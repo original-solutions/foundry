@@ -1,9 +1,10 @@
 import type { ReactNode } from "react";
 
+type Part = { kind: "text"; lines: string[] } | { kind: "list"; list: List } | { kind: "fence"; text: string };
+
 interface Item {
   number: number;
-  lines: string[];
-  lists: List[];
+  parts: Part[];
 }
 
 interface List {
@@ -44,6 +45,29 @@ function startsBlock(line: string, inParagraph: boolean): boolean {
   return item !== null && (!inParagraph || !item.ordered || item.start === 1);
 }
 
+const indentOf = (line: string) => line.length - line.trimStart().length;
+
+function addText(item: Item, line: string) {
+  const last = item.parts.at(-1);
+  if (last?.kind === "text") last.lines.push(line);
+  else item.parts.push({ kind: "text", lines: [line] });
+}
+
+function itemFence(lines: string[], from: number, indent: number, run: number): [string, number] {
+  const shown = [lines[from].slice(indent)];
+  let at = from + 1;
+  while (at < lines.length) {
+    const line = lines[at];
+    const own = indentOf(line);
+    const closes = closesFence(line.trimStart(), run);
+    if (!closes && !blank(line) && own < indent) break;
+    shown.push(line.slice(Math.min(own, indent)));
+    at += 1;
+    if (closes) break;
+  }
+  return [shown.join("\n"), at];
+}
+
 function parseList(lines: string[], from: number, first: Marker): [List, number] {
   const list: List = { ordered: first.ordered, start: first.start, indent: first.indent, items: [] };
   let at = from;
@@ -63,17 +87,25 @@ function parseList(lines: string[], from: number, first: Marker): [List, number]
       if (item.indent < list.indent) return [list, at];
       if (item.indent <= list.indent + 1 || !last) {
         if (item.ordered !== list.ordered) return [list, at];
-        list.items.push({ number: item.start, lines: [item.text], lists: [] });
+        list.items.push({ number: item.start, parts: [{ kind: "text", lines: [item.text] }] });
         at += 1;
         continue;
       }
       const [nested, next] = parseList(lines, at, item);
-      last.lists.push(nested);
+      last.parts.push({ kind: "list", list: nested });
       at = next;
       continue;
     }
-    if (opensFence(line) || HEADING.test(line) || !last) return [list, at];
-    last.lines.push(line.trim());
+    const indent = indentOf(line);
+    const run = opensFence(line.trimStart());
+    if (run && last && indent > list.indent) {
+      const [fence, next] = itemFence(lines, at, indent, run);
+      last.parts.push({ kind: "fence", text: fence });
+      at = next;
+      continue;
+    }
+    if (run || HEADING.test(line) || !last) return [list, at];
+    addText(last, line.trim());
     at += 1;
   }
   return [list, at];
@@ -255,12 +287,26 @@ function inline(text: string): ReactNode[] {
   return frames[0];
 }
 
+function Fence({ text }: { text: string }) {
+  return <pre className="rounded bg-neutral-900 p-2 font-mono text-xs whitespace-pre-wrap wrap-anywhere text-neutral-200">{text}</pre>;
+}
+
+function PartShown({ part }: { part: Part }) {
+  switch (part.kind) {
+    case "text":
+      return <>{inline(part.lines.join("\n"))}</>;
+    case "list":
+      return <ListShown list={part.list} />;
+    case "fence":
+      return <Fence text={part.text} />;
+  }
+}
+
 function ListShown({ list }: { list: List }) {
   const items = list.items.map((item, index) => (
     <li key={index} className="whitespace-pre-line" value={list.ordered && index > 0 && item.number !== list.items[index - 1].number + 1 ? item.number : undefined}>
-      {inline(item.lines.join("\n"))}
-      {item.lists.map((nested, at) => (
-        <ListShown key={at} list={nested} />
+      {item.parts.map((part, at) => (
+        <PartShown key={at} part={part} />
       ))}
     </li>
   ));
@@ -282,7 +328,7 @@ function BlockShown({ block }: { block: Block }) {
       return <Heading className="font-semibold text-neutral-100">{inline(block.text)}</Heading>;
     }
     case "fence":
-      return <pre className="rounded bg-neutral-900 p-2 font-mono text-xs whitespace-pre-wrap wrap-anywhere text-neutral-200">{block.text}</pre>;
+      return <Fence text={block.text} />;
     case "list":
       return <ListShown list={block.list} />;
   }
