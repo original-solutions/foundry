@@ -4159,6 +4159,47 @@ mod tests {
             assert!(!folder.exists());
         }
 
+        mod credential_links {
+            use super::*;
+
+            #[test]
+            fn the_folders_that_hold_only_credentials_are_searched() {
+                let mut searched: Vec<&str> = searched_credentials().collect();
+                searched.sort_unstable();
+                assert_eq!(
+                    searched,
+                    [
+                        ".aws",
+                        ".azure",
+                        ".config/gcloud",
+                        ".config/gh",
+                        ".gnupg",
+                        ".kube",
+                        ".ssh",
+                    ]
+                );
+            }
+
+            #[test]
+            fn every_other_home_place_is_named_as_left_out() {
+                for left_out in NOT_SEARCHED {
+                    let inside_one = searched_credentials()
+                        .any(|folder| Path::new(left_out).starts_with(folder));
+                    assert!(
+                        HOME_CREDENTIALS.contains(&left_out) || inside_one,
+                        "{left_out} is not a credential place"
+                    );
+                }
+                for path in HOME_CREDENTIALS {
+                    assert_ne!(
+                        searched_credentials().any(|folder| folder == path),
+                        NOT_SEARCHED.contains(&path),
+                        "{path}"
+                    );
+                }
+            }
+        }
+
         #[test]
         fn the_credential_paths_are_sp4s_home_and_claude_code_lists() {
             let home = Path::new("/home/t");

@@ -993,6 +993,17 @@ mod tests {
         claude: Vec<String>,
         codex: Vec<String>,
     ) -> (Rig, Arc<AtomicUsize>) {
+        rig_looking(dir, review, sandbox, None, claude, codex)
+    }
+
+    fn rig_looking(
+        dir: tempfile::TempDir,
+        review: Option<ReviewCheck>,
+        sandbox: Option<SandboxCheck>,
+        links: Option<LinkCheck>,
+        claude: Vec<String>,
+        codex: Vec<String>,
+    ) -> (Rig, Arc<AtomicUsize>) {
         let store = Arc::new(Mutex::new(
             Store::open(dir.path().join("foundry.db")).unwrap(),
         ));
@@ -1015,6 +1026,7 @@ mod tests {
             Some(skill.clone()),
             review,
             sandbox,
+            links,
             claude,
             codex,
             Some(dir.path().to_path_buf()),
@@ -1386,7 +1398,7 @@ mod tests {
             &secrets,
             &Mutex::default(),
             false,
-            false,
+            Err(None),
             None,
             KeysMode::Static,
             |_| None,
@@ -1404,7 +1416,7 @@ mod tests {
             &secrets,
             &Mutex::default(),
             false,
-            false,
+            Err(None),
             None,
             KeysMode::Static,
             |_| None,
@@ -1460,7 +1472,7 @@ mod tests {
             &secrets,
             &Mutex::default(),
             false,
-            false,
+            Err(None),
             None,
             KeysMode::Static,
             |_| None,
@@ -1514,7 +1526,7 @@ mod tests {
             &secrets,
             &Mutex::default(),
             false,
-            false,
+            Err(None),
             None,
             KeysMode::Static,
             |_| None,
@@ -1540,7 +1552,7 @@ mod tests {
             &secrets,
             &Mutex::default(),
             false,
-            false,
+            Err(None),
             None,
             KeysMode::Static,
             |_| None,
@@ -1563,7 +1575,7 @@ mod tests {
                 &unreadable,
                 &Mutex::default(),
                 false,
-                false,
+                Err(None),
                 None,
                 KeysMode::Static,
                 |_| None,
@@ -1593,7 +1605,7 @@ mod tests {
                 &secrets,
                 &Mutex::default(),
                 false,
-                false,
+                Err(None),
                 None,
                 KeysMode::Static,
                 |_| None,
@@ -1617,7 +1629,7 @@ mod tests {
             &secrets,
             &Mutex::default(),
             false,
-            false,
+            Err(None),
             None,
             KeysMode::Static,
             |_| None,
@@ -1638,7 +1650,7 @@ mod tests {
             &secrets,
             &Mutex::default(),
             false,
-            false,
+            Err(None),
             None,
             KeysMode::Static,
             |_| None,
@@ -1740,6 +1752,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             Vec::new(),
             Vec::new(),
             None,
@@ -1825,7 +1838,7 @@ mod tests {
             &secrets,
             &Mutex::default(),
             false,
-            false,
+            Err(None),
             None,
             KeysMode::Static,
             |_| None,
@@ -2030,6 +2043,156 @@ mod tests {
         }
     }
 
+    mod credential_links {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        use super::*;
+        use crate::sandbox::{CREDENTIALS_REASON, SANDBOX_REASON};
+        use crate::sessions::claude::Login;
+
+        struct Home {
+            dir: tempfile::TempDir,
+            walking: Arc<tokio::sync::Mutex<()>>,
+        }
+
+        impl Home {
+            fn new() -> Self {
+                let dir = tempfile::tempdir().unwrap();
+                std::fs::create_dir_all(dir.path().join(".aws")).unwrap();
+                std::fs::write(dir.path().join("hidden-name"), "made-up").unwrap();
+                Self {
+                    dir,
+                    walking: Arc::default(),
+                }
+            }
+
+            fn link(&self) -> PathBuf {
+                let link = self.dir.path().join(".aws/credentials");
+                symlink(self.dir.path().join("hidden-name"), &link).unwrap();
+                link
+            }
+
+            fn rig(&self, sandbox: Option<SandboxCheck>) -> Rig {
+                let links = LinkCheck::new(
+                    Some(self.dir.path().as_os_str().to_owned()),
+                    self.dir.path().join("data"),
+                    Arc::new(Login::new(Vec::new(), None)),
+                    self.walking.clone(),
+                );
+                let dir = tempfile::tempdir().unwrap();
+                let claude = fake_claude(dir.path()).display().to_string();
+                rig_looking(dir, None, sandbox, Some(links), vec![claude], Vec::new()).0
+            }
+        }
+
+        fn said(rig: &Rig) -> (Option<bool>, Option<String>) {
+            let held = held(rig).unwrap();
+            (held.sandbox, held.sandbox_reason)
+        }
+
+        fn link_named() -> (Option<bool>, Option<String>) {
+            let reason = format!(
+                "{CREDENTIALS_REASON}: the link ~/.aws/credentials leads out to a place the sandbox does not close"
+            );
+            (Some(false), Some(reason))
+        }
+
+        async fn changed(rig: &Rig, before: Option<u64>) -> Option<u64> {
+            for _ in 0..1_000 {
+                if version(rig) != before {
+                    break;
+                }
+                pass(rig, Duration::ZERO).await;
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_ne!(version(rig), before, "a new record");
+            version(rig)
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_machine_with_no_sandbox_check_is_looked_at_and_a_fixed_link_clears_it() {
+            let home = Home::new();
+            let link = home.link();
+            let rig = home.rig(None);
+            let first = version_after(&rig, None).await;
+            assert_eq!(said(&rig), link_named());
+
+            std::fs::remove_file(link).unwrap();
+            pass(&rig, SANDBOX_CHECK_EVERY).await;
+            let second = changed(&rig, first).await;
+            assert_eq!(said(&rig), (Some(true), None));
+
+            home.link();
+            pass(&rig, SANDBOX_CHECK_EVERY).await;
+            changed(&rig, second).await;
+            assert_eq!(said(&rig), link_named());
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_machine_whose_folder_cannot_be_read_says_so() {
+            let home = Home::new();
+            let folder = home.dir.path().join(".aws");
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let rig = home.rig(None);
+            version_after(&rig, None).await.expect("a record at once");
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(
+                said(&rig),
+                (
+                    Some(false),
+                    Some(format!(
+                        "{CREDENTIALS_REASON}: the folder ~/.aws cannot be read, so a link in it cannot be ruled out"
+                    ))
+                )
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_machine_that_passes_the_sandbox_check_is_still_looked_at() {
+            let home = Home::new();
+            home.link();
+            let rig = home.rig(Some(SandboxCheck {
+                bwrap: "true".into(),
+                socat: "true".into(),
+            }));
+            version_after(&rig, None).await.expect("a record at once");
+            assert_eq!(said(&rig), link_named());
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_sandbox_that_cannot_start_is_said_as_before_when_there_is_a_link_too() {
+            let home = Home::new();
+            home.link();
+            let rig = home.rig(Some(SandboxCheck {
+                bwrap: "false".into(),
+                socat: "true".into(),
+            }));
+            version_after(&rig, None).await.expect("a record at once");
+            assert_eq!(said(&rig), (Some(false), None));
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_machine_whose_look_has_not_ended_takes_nothing_yet_and_does_not_blame_bwrap() {
+            let home = Home::new();
+            let walking = home.walking.clone();
+            let held_up = walking.lock().await;
+            let rig = home.rig(None);
+            for _ in 0..1_000 {
+                if version(&rig).is_some() {
+                    break;
+                }
+                pass(&rig, Duration::from_secs(1)).await;
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let (able, reason) = said(&rig);
+            assert_eq!(able, Some(false));
+            let reason = reason.expect("a reason");
+            assert!(reason.starts_with(CREDENTIALS_REASON), "{reason}");
+            assert!(!reason.contains(SANDBOX_REASON), "{reason}");
+            drop(held_up);
+        }
+    }
+
     mod writes_lessons {
         use super::*;
 
@@ -2068,7 +2231,7 @@ mod tests {
                 secrets,
                 &Mutex::default(),
                 false,
-                false,
+                Err(None),
                 install,
                 KeysMode::Static,
                 |_| None,
@@ -2120,7 +2283,7 @@ mod tests {
                     &secrets,
                     &Mutex::default(),
                     false,
-                    false,
+                    Err(None),
                     install,
                     KeysMode::Static,
                     |_| None,
@@ -2177,7 +2340,7 @@ mod tests {
                 secrets,
                 &Mutex::default(),
                 false,
-                false,
+                Err(None),
                 install,
                 keys,
                 refused,
@@ -2319,6 +2482,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
                 Vec::new(),
                 Vec::new(),
                 None,
@@ -2356,6 +2520,7 @@ mod tests {
                 Some(INSTALL.to_owned()),
                 keys_in(KeysMode::Issued),
                 unread(),
+                None,
                 None,
                 None,
                 None,
@@ -3231,7 +3396,7 @@ mod tests {
                 secrets,
                 &Mutex::default(),
                 false,
-                false,
+                Err(None),
                 install,
                 mode,
                 |_| None,
@@ -3387,6 +3552,7 @@ mod tests {
                     None,
                     None,
                     None,
+                    None,
                     Vec::new(),
                     Vec::new(),
                     None,
@@ -3466,7 +3632,7 @@ mod tests {
                 secrets,
                 &Mutex::default(),
                 false,
-                false,
+                Err(None),
                 None,
                 KeysMode::Static,
                 |_| None,
@@ -3543,7 +3709,7 @@ mod tests {
                     &secrets,
                     &Mutex::default(),
                     false,
-                    false,
+                    Err(None),
                     None,
                     KeysMode::Static,
                     |_| None,
@@ -4147,7 +4313,7 @@ mod tests {
                 secrets,
                 &Mutex::default(),
                 false,
-                true,
+                Ok(()),
                 None,
                 KeysMode::Static,
                 |_| None,

@@ -4199,6 +4199,33 @@ pub(crate) mod tests {
         }
     }
 
+    mod held_sandbox_reason {
+        use super::*;
+
+        #[test]
+        fn a_held_record_without_a_reason_parses_and_leaves_it_out() {
+            let held: MachineHeld =
+                serde_json::from_str(r#"{"logins":[],"skill":true,"sandbox":false}"#).unwrap();
+            assert_eq!(held.sandbox_reason, None);
+            let json = serde_json::to_value(&held).unwrap();
+            assert!(json.get("sandbox_reason").is_none(), "{json}");
+        }
+
+        #[test]
+        fn a_reason_round_trips() {
+            let held = MachineHeld {
+                sandbox: Some(false),
+                sandbox_reason: Some("a link".into()),
+                ..MachineHeld::default()
+            };
+            assert_round_trip(&held);
+            assert_eq!(
+                serde_json::to_value(&held).unwrap()["sandbox_reason"],
+                "a link"
+            );
+        }
+    }
+
     mod held_review {
         use super::*;
 

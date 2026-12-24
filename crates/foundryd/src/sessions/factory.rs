@@ -7874,6 +7874,171 @@ exec "$agent" "$@""#;
         }
     }
 
+    mod credential_links {
+        use std::os::unix::fs::symlink;
+
+        use super::*;
+        use crate::sandbox::{CREDENTIALS_REASON, SANDBOX_REASON, SandboxCheck};
+
+        fn linked(f: &Fx) -> PathBuf {
+            let home = f.git_home.path();
+            std::fs::create_dir_all(home.join(".aws")).unwrap();
+            std::fs::create_dir_all(home.join("dotfiles")).unwrap();
+            std::fs::write(home.join("dotfiles/hidden-name"), "made-up").unwrap();
+            let link = home.join(".aws/credentials");
+            symlink(home.join("dotfiles/hidden-name"), &link).unwrap();
+            link
+        }
+
+        fn gate(project: ProjectId) -> GateStart {
+            GateStart {
+                project,
+                model: MODEL.into(),
+                effort: EFFORT.into(),
+            }
+        }
+
+        fn refused_for_the_link(error: &SessionError) {
+            assert!(matches!(error, SessionError::Sandbox(_)), "{error:?}");
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "{CREDENTIALS_REASON}: the link ~/.aws/credentials leads out to a place the sandbox does not close"
+                )
+            );
+        }
+
+        #[tokio::test]
+        async fn a_build_start_is_refused_for_a_link_made_after_the_last_start_until_it_is_gone() {
+            let f = Fx::new("- wait_input\n").await;
+            let start = |project| {
+                f.sessions.start_factory(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    f.start_for(project),
+                    f.line(),
+                )
+            };
+            start(ProjectId::random()).await.unwrap();
+
+            let link = linked(&f);
+            let project = ProjectId::random();
+            refused_for_the_link(&start(project).await.unwrap_err());
+            f.assert_nothing_left(&f.sessions, project);
+
+            std::fs::remove_file(link).unwrap();
+            start(project).await.unwrap();
+        }
+
+        #[tokio::test]
+        async fn a_resumed_build_start_is_refused_and_leaves_nothing() {
+            let f = Fx::new("- wait_input\n").await;
+            linked(&f);
+            let project = ProjectId::random();
+            let resume = crate::sessions::Resume {
+                workspace: WorkspaceId::random(),
+                model: MODEL.into(),
+                from: SessionId::random(),
+                name: None,
+                folder: None,
+                conversation: "conv-a".into(),
+                transcript: None,
+                account: None,
+            };
+            let error = f
+                .sessions
+                .start_factory_resumed(
+                    f.worktree.path(),
+                    &resume,
+                    f.start_for(project),
+                    f.line(),
+                    None,
+                )
+                .await
+                .unwrap_err();
+            refused_for_the_link(&error);
+            f.assert_nothing_left(&f.sessions, project);
+        }
+
+        #[tokio::test]
+        async fn a_gate_session_start_is_refused_and_leaves_nothing() {
+            let f = Fx::new("- wait_input\n").await;
+            linked(&f);
+            let project = ProjectId::random();
+            let error = f
+                .sessions
+                .start_gate_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    gate(project),
+                    f.line(),
+                )
+                .await
+                .unwrap_err();
+            refused_for_the_link(&error);
+            f.assert_nothing_left(&f.sessions, project);
+        }
+
+        #[tokio::test]
+        async fn a_sandbox_that_cannot_start_is_the_reason_before_a_link() {
+            let f = Fx::new("- wait_input\n").await;
+            linked(&f);
+            let missing = f.data.path().join("missing");
+            let sessions = f.again_checking(Some(SandboxCheck {
+                bwrap: missing.clone(),
+                socat: missing,
+            }));
+            let error = sessions
+                .start_factory(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    f.start_for(ProjectId::random()),
+                    f.line(),
+                )
+                .await
+                .unwrap_err();
+            assert!(error.to_string().starts_with(SANDBOX_REASON), "{error}");
+        }
+
+        #[tokio::test]
+        async fn a_review_a_council_seat_an_arbiter_and_a_director_start_beside_a_link() {
+            let f = Fx::new("- wait_input\n").await;
+            linked(&f);
+            let project = ProjectId::random();
+            let arbiter = || ArbiterStart {
+                project,
+                effort: EFFORT.into(),
+            };
+            let (at, line) = (f.worktree.path(), || f.line());
+            f.sessions
+                .start_review_session(WorkspaceId::random(), at, gate(project), line())
+                .await
+                .unwrap();
+            f.sessions
+                .start_council_session(
+                    WorkspaceId::random(),
+                    at,
+                    CouncilStart {
+                        project,
+                        lens: foundry_proto::settings::CouncilLens::Correctness,
+                        model: "opus".into(),
+                        effort: EFFORT.into(),
+                    },
+                    line(),
+                )
+                .await
+                .unwrap();
+            f.sessions
+                .start_arbiter_session(WorkspaceId::random(), at, arbiter(), line())
+                .await
+                .unwrap();
+            f.sessions
+                .start_director_session(WorkspaceId::random(), at, arbiter(), line())
+                .await
+                .unwrap();
+        }
+    }
+
     mod gate_session {
         use super::*;
 
