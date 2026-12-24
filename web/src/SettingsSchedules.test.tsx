@@ -1366,7 +1366,7 @@ describe("unattended work", () => {
       ["archived", "archived"],
       ["ended", "ended"],
       ["place_failed", "placement failed"],
-      ["not_started", "not started"],
+      ["not_started", "fired at Mon 30 Nov, 09:00, not started"],
       ["running", "still running"],
     ] as const;
     const slots: ScheduleSlot[] = ends.map(([end], day) => ({ slot: MON_9AM + day * 24 * 60 * MIN, end, events: [fired, placed] }));
@@ -1374,6 +1374,12 @@ describe("unattended work", () => {
     const list = await screen.findByRole("list", { name: "History of Bump the deps" });
     const lines = within(list).getAllByRole("group").map((slot) => slot.querySelector("p")!.textContent!.split(" · ").at(-1));
     expect(lines).toEqual(ends.map(([, words]) => words));
+  });
+
+  it("takes whether a run started from the daemon's end, not from its events", async () => {
+    await openHistory(json(200, { slots: [{ slot: MON_9AM, end: "running", events: [fired] }] }));
+    expect(await shown()).toEqual([["Mon 30 Nov, 09:00", "Mon 30 Nov, 09:00 fired"]]);
+    expect(screen.getByRole("group", { name: "Mon 30 Nov, 09:00" }).querySelector("p")!.textContent).toBe("Mon 30 Nov, 09:00 · still running");
   });
 
   it("says a schedule has no runs yet, for an orphan too, and hides the list again", async () => {

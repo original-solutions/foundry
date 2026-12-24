@@ -132,16 +132,17 @@ function Slot({ slot: { slot, end, events, transcript }, zone, fleet }: { slot: 
   const at = (kind: SlotEvent["event"]["event"]) => events.find((e) => e.event.event === kind)?.at;
   const machineName = (id: string) => fleet.find((m) => m.id === id)?.name ?? events.find((e) => e.writer === id)?.writer_name ?? id;
   const placed = events.flatMap(({ event }) => (event.event === "placed" ? [machineName(event.machine)] : []));
-  const only = events.length > 0 && events.every((e) => e.event.event === "fired") ? events[0] : undefined;
+  const firedAt = end === "not_started" ? at("fired") : undefined;
+  const onlyFired = firedAt !== undefined && events.every((e) => e.event.event === "fired");
   const from = at("started");
   const to = at("ended") ?? at("archived");
   const lasted = from !== undefined && to !== undefined ? [took(to - from)] : [];
-  const parts = only ? [time, `fired at ${slotText(only.at, zone)}, not started`] : [time, ...placed.slice(-1), endWords[end], ...lasted];
+  const parts = firedAt !== undefined ? [time, `fired at ${slotText(firedAt, zone)}, not started`] : [time, ...placed.slice(-1), endWords[end], ...lasted];
   return (
     <li>
       <div role="group" aria-label={time}>
         <p className="text-neutral-300">{parts.join(" · ")}</p>
-        {!only && (
+        {!onlyFired && (
           <ol className="mt-1 space-y-0.5 text-neutral-500">
             {events.map((e, i) => (
               <li key={i} className="break-words">
