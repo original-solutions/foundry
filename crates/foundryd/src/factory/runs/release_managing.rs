@@ -350,7 +350,7 @@ impl Asker<'_> {
 mod tests {
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
     use std::time::Duration;
 
     use foundry_proto::ids::{MachineId, WorkspaceId};

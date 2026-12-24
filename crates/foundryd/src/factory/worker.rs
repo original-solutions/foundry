@@ -220,6 +220,8 @@ pub struct RulingStart {
     pub base: String,
     pub head: String,
     pub run: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unseen_commits: Option<bool>,
 }
 
 impl std::fmt::Debug for RulingStart {
@@ -235,6 +237,7 @@ impl std::fmt::Debug for RulingStart {
             .field("base", &self.base)
             .field("head", &self.head)
             .field("run", &self.run)
+            .field("unseen_commits", &self.unseen_commits)
             .finish_non_exhaustive()
     }
 }

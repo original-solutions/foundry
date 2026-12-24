@@ -1,0 +1,23 @@
+{
+  "attempt_number": 1,
+  "cwd": "~/codex-contract-2147/src/target/tmp/.tmpMWksRu/foundry/worktrees/w",
+  "error": null,
+  "hook_event_name": "PostModelRequest",
+  "kind": "sampling",
+  "model": "gpt-6.3-astra",
+  "request_id": "2fb7bf67-606f-46a8-82c0-6d85d83fcc28",
+  "response_id": "resp_contract",
+  "session_id": "01a29fb0-2f3b-7db1-9549-5ecd70c2c843",
+  "status": "completed",
+  "thread_id": "01a29fb0-2f3b-7db1-9549-5ecd70c2c843",
+  "token_usage": {
+    "cache_write_input_tokens": 0,
+    "cached_input_tokens": 0,
+    "input_tokens": 1,
+    "output_tokens": 1,
+    "reasoning_output_tokens": 0,
+    "total_tokens": 2
+  },
+  "transcript_path": "~/codex-contract-2147/src/target/tmp/.tmpMWksRu/foundry/accounts/key/sessions/2026/12/23/rollout-2026-12-23T07-37-33-01a29fb0-2f3b-7db1-9549-5ecd70c2c843.jsonl",
+  "turn_id": "01a29fb0-2fb8-7023-a786-575bc803c80c"
+}

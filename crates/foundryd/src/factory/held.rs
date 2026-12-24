@@ -30,10 +30,11 @@ use crate::clock::Clock;
 use crate::codex_models::{self, CODEX_READ_HOME, CodexRead};
 use crate::file_stamp::FileStamp;
 use crate::process::ran;
-use crate::sandbox::{SANDBOX_REASON, SandboxCheck};
+use crate::sandbox::{CREDENTIALS_REASON, SANDBOX_REASON, SandboxCheck};
 use crate::secrets::SecretsError;
 use crate::secrets::{self, Secrets};
 use crate::sessions::claude::ClaudeVersion;
+use crate::sessions::links::LinkCheck;
 use crate::store::{Applied, Store, StoreError};
 
 /// Why a check wrote nothing.
@@ -104,6 +105,8 @@ pub const SANDBOX_NOT_SAID: &str =
 
 pub const SANDBOX_REFUSED: &str = "sandbox_refused";
 
+const SANDBOX_CHECK: &str = "the sandbox check";
+const NOT_CHECKED: &str = "it has not been checked yet";
 const UNKNOWN_AFTER: Duration = Duration::from_secs(60);
 const CLAUDE_READ_EVERY: Duration = Duration::from_secs(5 * 60);
 const CLAUDE_READ: &str = "claude --version";
@@ -114,35 +117,69 @@ pub(crate) struct ReviewCheck {
     pub(crate) python: PathBuf,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Unable {
+    Sandbox(String),
+    Credentials(String),
+}
+
+impl Unable {
+    fn said(&self) -> Option<String> {
+        match self {
+            Self::Sandbox(_) => None,
+            Self::Credentials(why) => Some(why.clone()),
+        }
+    }
+
+    fn warn(&self) {
+        match self {
+            Self::Sandbox(why) => tracing::warn!(%why, "{SANDBOX_REASON}"),
+            Self::Credentials(why) => tracing::warn!("{why}"),
+        }
+    }
+}
+
 struct SandboxWatch {
     check: Option<SandboxCheck>,
-    running: Option<tokio::task::JoinHandle<Result<(), String>>>,
+    links: Option<LinkCheck>,
+    running: Option<tokio::task::JoinHandle<Result<(), Unable>>>,
     began: Option<Duration>,
-    able: bool,
-    unable: Option<String>,
+    able: Result<(), Unable>,
 }
 
 impl SandboxWatch {
-    fn new(check: Option<SandboxCheck>) -> Self {
+    fn new(check: Option<SandboxCheck>, links: Option<LinkCheck>) -> Self {
+        let able = if check.is_some() {
+            Err(Unable::Sandbox(NOT_CHECKED.to_owned()))
+        } else if links.is_some() {
+            Err(Unable::Credentials(format!(
+                "{CREDENTIALS_REASON}: {NOT_CHECKED}"
+            )))
+        } else {
+            Ok(())
+        };
         Self {
-            able: check.is_none(),
             check,
+            links,
             running: None,
             began: None,
-            unable: None,
+            able,
         }
     }
 
     fn begin_when_due(&mut self, clock: &Arc<dyn Clock>) {
         let now = clock.now();
-        if let Some(check) = &self.check
+        if (self.check.is_some() || self.links.is_some())
             && self.running.is_none()
             && self
                 .began
                 .is_none_or(|at| now.saturating_sub(at) >= SANDBOX_CHECK_EVERY)
         {
-            let (check, clock) = (check.clone(), clock.clone());
-            self.running = Some(tokio::task::spawn_blocking(move || check.run(&*clock)));
+            self.running = Some(tokio::spawn(able_to_build(
+                self.check.clone(),
+                self.links.clone(),
+                clock.clone(),
+            )));
             self.began = Some(now);
         }
     }
@@ -174,29 +211,31 @@ impl SandboxWatch {
         }
     }
 
-    fn read(&mut self, done: Result<Result<(), String>, tokio::task::JoinError>) {
-        let result = done.unwrap_or_else(|error| {
-            Err(if error.is_panic() {
-                "the sandbox check panicked"
-            } else {
-                "the sandbox check was cancelled"
+    fn read(&mut self, done: Result<Result<(), Unable>, tokio::task::JoinError>) {
+        let able =
+            done.unwrap_or_else(|error| joined(SANDBOX_CHECK, Err(error)).map_err(Unable::Sandbox));
+        if able != self.able {
+            match &able {
+                Ok(()) => tracing::info!("this machine can take a factory build"),
+                Err(unable) => unable.warn(),
             }
-            .to_owned())
-        });
-        self.able = result.is_ok();
-        match result {
-            Ok(()) => {
-                if self.unable.take().is_some() {
-                    tracing::info!("this machine can start the sandbox again");
-                }
-            }
-            Err(why) => {
-                if self.unable.as_ref() != Some(&why) {
-                    tracing::warn!(%why, "{SANDBOX_REASON}");
-                    self.unable = Some(why);
-                }
-            }
+            self.able = able;
         }
+    }
+}
+
+async fn able_to_build(
+    check: Option<SandboxCheck>,
+    links: Option<LinkCheck>,
+    clock: Arc<dyn Clock>,
+) -> Result<(), Unable> {
+    if let Some(check) = check {
+        let ran = tokio::task::spawn_blocking(move || check.run(&*clock)).await;
+        joined(SANDBOX_CHECK, ran).map_err(Unable::Sandbox)?;
+    }
+    match links {
+        Some(links) => links.run().await.map_err(Unable::Credentials),
+        None => Ok(()),
     }
 }
 
@@ -286,7 +325,7 @@ impl CodexWatch {
 
 /// Keeps this machine's [`MachineHeld`] record current, for ever.
 #[allow(clippy::too_many_arguments)]
-pub async fn run(
+pub(crate) async fn run(
     store: Arc<Mutex<Store>>,
     me: MachineId,
     secrets: Arc<dyn Secrets>,
@@ -294,6 +333,7 @@ pub async fn run(
     keys: Arc<crate::session_keys::SessionKeys>,
     reader: Arc<crate::gateway::Reader>,
     sandbox: Option<SandboxCheck>,
+    links: LinkCheck,
     claude: Vec<String>,
     codex: Vec<String>,
     data: PathBuf,
@@ -314,6 +354,7 @@ pub async fn run(
         skill,
         review,
         sandbox,
+        Some(links),
         claude,
         codex,
         Some(data),
@@ -338,6 +379,7 @@ pub(crate) async fn run_with(
     hub: Option<PathBuf>,
     review: Option<ReviewCheck>,
     sandbox: Option<SandboxCheck>,
+    links: Option<LinkCheck>,
     claude: Vec<String>,
     codex: Vec<String>,
     data: Option<PathBuf>,
@@ -369,7 +411,7 @@ pub(crate) async fn run_with(
             .flatten()
     });
     let mut reading = Some(read_in_background(&claude, &clock));
-    let mut sandbox = SandboxWatch::new(sandbox);
+    let mut sandbox = SandboxWatch::new(sandbox, links);
     sandbox.begin_when_due(&clock);
     while let Some(first) = reading.as_mut()
         && clock.now().saturating_sub(started) < CHECK_EVERY
@@ -411,7 +453,7 @@ pub(crate) async fn run_with(
         codex.read_finished(checked).await;
         sandbox.read_finished().await;
         sandbox.begin_when_due(&clock);
-        let able = sandbox.able;
+        let able = sandbox.able.as_ref().copied().map_err(Unable::said);
         // No `last` makes the check write whatever it finds.
         let (store, secrets, install, keys, watch, link, probed) = (
             store.clone(),
@@ -555,7 +597,7 @@ fn check(
     secrets: &dyn Secrets,
     watch: &Mutex<HubWatch>,
     review: bool,
-    sandbox: bool,
+    sandbox: Result<(), Option<String>>,
     install: Option<&str>,
     keys: KeysMode,
     refused: impl Fn(&str) -> Option<String>,
@@ -637,7 +679,8 @@ fn check(
                 .any(|name| secrets::host_token(name) == Some(HostKind::Vims))
         }),
         review,
-        sandbox: Some(sandbox),
+        sandbox: Some(sandbox.is_ok()),
+        sandbox_reason: sandbox.err().flatten(),
         notify_webhook: names
             .as_ref()
             .map(|names| names.iter().any(|name| name == secrets::NOTIFY_WEBHOOK)),
@@ -993,6 +1036,17 @@ mod tests {
         claude: Vec<String>,
         codex: Vec<String>,
     ) -> (Rig, Arc<AtomicUsize>) {
+        rig_looking(dir, review, sandbox, None, claude, codex)
+    }
+
+    fn rig_looking(
+        dir: tempfile::TempDir,
+        review: Option<ReviewCheck>,
+        sandbox: Option<SandboxCheck>,
+        links: Option<LinkCheck>,
+        claude: Vec<String>,
+        codex: Vec<String>,
+    ) -> (Rig, Arc<AtomicUsize>) {
         let store = Arc::new(Mutex::new(
             Store::open(dir.path().join("foundry.db")).unwrap(),
         ));
@@ -1015,6 +1069,7 @@ mod tests {
             Some(skill.clone()),
             review,
             sandbox,
+            links,
             claude,
             codex,
             Some(dir.path().to_path_buf()),
@@ -1091,6 +1146,7 @@ mod tests {
                 }),
                 review: false,
                 sandbox: Some(true),
+                sandbox_reason: None,
                 session_keys: None,
                 claude: Some(ClaudeCode {
                     version: Some("2.1.322".into()),
@@ -1386,7 +1442,7 @@ mod tests {
             &secrets,
             &Mutex::default(),
             false,
-            false,
+            Err(None),
             None,
             KeysMode::Static,
             |_| None,
@@ -1404,7 +1460,7 @@ mod tests {
             &secrets,
             &Mutex::default(),
             false,
-            false,
+            Err(None),
             None,
             KeysMode::Static,
             |_| None,
@@ -1460,7 +1516,7 @@ mod tests {
             &secrets,
             &Mutex::default(),
             false,
-            false,
+            Err(None),
             None,
             KeysMode::Static,
             |_| None,
@@ -1514,7 +1570,7 @@ mod tests {
             &secrets,
             &Mutex::default(),
             false,
-            false,
+            Err(None),
             None,
             KeysMode::Static,
             |_| None,
@@ -1540,7 +1596,7 @@ mod tests {
             &secrets,
             &Mutex::default(),
             false,
-            false,
+            Err(None),
             None,
             KeysMode::Static,
             |_| None,
@@ -1563,7 +1619,7 @@ mod tests {
                 &unreadable,
                 &Mutex::default(),
                 false,
-                false,
+                Err(None),
                 None,
                 KeysMode::Static,
                 |_| None,
@@ -1593,7 +1649,7 @@ mod tests {
                 &secrets,
                 &Mutex::default(),
                 false,
-                false,
+                Err(None),
                 None,
                 KeysMode::Static,
                 |_| None,
@@ -1617,7 +1673,7 @@ mod tests {
             &secrets,
             &Mutex::default(),
             false,
-            false,
+            Err(None),
             None,
             KeysMode::Static,
             |_| None,
@@ -1638,7 +1694,7 @@ mod tests {
             &secrets,
             &Mutex::default(),
             false,
-            false,
+            Err(None),
             None,
             KeysMode::Static,
             |_| None,
@@ -1740,6 +1796,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             Vec::new(),
             Vec::new(),
             None,
@@ -1825,7 +1882,7 @@ mod tests {
             &secrets,
             &Mutex::default(),
             false,
-            false,
+            Err(None),
             None,
             KeysMode::Static,
             |_| None,
@@ -2030,6 +2087,156 @@ mod tests {
         }
     }
 
+    mod credential_links {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        use super::*;
+        use crate::sandbox::{CREDENTIALS_REASON, SANDBOX_REASON};
+        use crate::sessions::claude::Login;
+
+        struct Home {
+            dir: tempfile::TempDir,
+            walking: Arc<tokio::sync::Mutex<()>>,
+        }
+
+        impl Home {
+            fn new() -> Self {
+                let dir = tempfile::tempdir().unwrap();
+                std::fs::create_dir_all(dir.path().join(".aws")).unwrap();
+                std::fs::write(dir.path().join("hidden-name"), "made-up").unwrap();
+                Self {
+                    dir,
+                    walking: Arc::default(),
+                }
+            }
+
+            fn link(&self) -> PathBuf {
+                let link = self.dir.path().join(".aws/credentials");
+                symlink(self.dir.path().join("hidden-name"), &link).unwrap();
+                link
+            }
+
+            fn rig(&self, sandbox: Option<SandboxCheck>) -> Rig {
+                let links = LinkCheck::new(
+                    Some(self.dir.path().as_os_str().to_owned()),
+                    self.dir.path().join("data"),
+                    Arc::new(Login::new(Vec::new(), None)),
+                    self.walking.clone(),
+                );
+                let dir = tempfile::tempdir().unwrap();
+                let claude = fake_claude(dir.path()).display().to_string();
+                rig_looking(dir, None, sandbox, Some(links), vec![claude], Vec::new()).0
+            }
+        }
+
+        fn said(rig: &Rig) -> (Option<bool>, Option<String>) {
+            let held = held(rig).unwrap();
+            (held.sandbox, held.sandbox_reason)
+        }
+
+        fn link_named() -> (Option<bool>, Option<String>) {
+            let reason = format!(
+                "{CREDENTIALS_REASON}: the link ~/.aws/credentials leads out to a place the sandbox does not close"
+            );
+            (Some(false), Some(reason))
+        }
+
+        async fn changed(rig: &Rig, before: Option<u64>) -> Option<u64> {
+            for _ in 0..1_000 {
+                if version(rig) != before {
+                    break;
+                }
+                pass(rig, Duration::ZERO).await;
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_ne!(version(rig), before, "a new record");
+            version(rig)
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_machine_with_no_sandbox_check_is_looked_at_and_a_fixed_link_clears_it() {
+            let home = Home::new();
+            let link = home.link();
+            let rig = home.rig(None);
+            let first = version_after(&rig, None).await;
+            assert_eq!(said(&rig), link_named());
+
+            std::fs::remove_file(link).unwrap();
+            pass(&rig, SANDBOX_CHECK_EVERY).await;
+            let second = changed(&rig, first).await;
+            assert_eq!(said(&rig), (Some(true), None));
+
+            home.link();
+            pass(&rig, SANDBOX_CHECK_EVERY).await;
+            changed(&rig, second).await;
+            assert_eq!(said(&rig), link_named());
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_machine_whose_folder_cannot_be_read_says_so() {
+            let home = Home::new();
+            let folder = home.dir.path().join(".aws");
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let rig = home.rig(None);
+            version_after(&rig, None).await.expect("a record at once");
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(
+                said(&rig),
+                (
+                    Some(false),
+                    Some(format!(
+                        "{CREDENTIALS_REASON}: the folder ~/.aws cannot be read, so a link in it cannot be ruled out"
+                    ))
+                )
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_machine_that_passes_the_sandbox_check_is_still_looked_at() {
+            let home = Home::new();
+            home.link();
+            let rig = home.rig(Some(SandboxCheck {
+                bwrap: "true".into(),
+                socat: "true".into(),
+            }));
+            version_after(&rig, None).await.expect("a record at once");
+            assert_eq!(said(&rig), link_named());
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_sandbox_that_cannot_start_is_said_as_before_when_there_is_a_link_too() {
+            let home = Home::new();
+            home.link();
+            let rig = home.rig(Some(SandboxCheck {
+                bwrap: "false".into(),
+                socat: "true".into(),
+            }));
+            version_after(&rig, None).await.expect("a record at once");
+            assert_eq!(said(&rig), (Some(false), None));
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_machine_whose_look_has_not_ended_takes_nothing_yet_and_does_not_blame_bwrap() {
+            let home = Home::new();
+            let walking = home.walking.clone();
+            let held_up = walking.lock().await;
+            let rig = home.rig(None);
+            for _ in 0..1_000 {
+                if version(&rig).is_some() {
+                    break;
+                }
+                pass(&rig, Duration::from_secs(1)).await;
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let (able, reason) = said(&rig);
+            assert_eq!(able, Some(false));
+            let reason = reason.expect("a reason");
+            assert!(reason.starts_with(CREDENTIALS_REASON), "{reason}");
+            assert!(!reason.contains(SANDBOX_REASON), "{reason}");
+            drop(held_up);
+        }
+    }
+
     mod writes_lessons {
         use super::*;
 
@@ -2068,7 +2275,7 @@ mod tests {
                 secrets,
                 &Mutex::default(),
                 false,
-                false,
+                Err(None),
                 install,
                 KeysMode::Static,
                 |_| None,
@@ -2120,7 +2327,7 @@ mod tests {
                     &secrets,
                     &Mutex::default(),
                     false,
-                    false,
+                    Err(None),
                     install,
                     KeysMode::Static,
                     |_| None,
@@ -2177,7 +2384,7 @@ mod tests {
                 secrets,
                 &Mutex::default(),
                 false,
-                false,
+                Err(None),
                 install,
                 keys,
                 refused,
@@ -2319,6 +2526,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
                 Vec::new(),
                 Vec::new(),
                 None,
@@ -2356,6 +2564,7 @@ mod tests {
                 Some(INSTALL.to_owned()),
                 keys_in(KeysMode::Issued),
                 unread(),
+                None,
                 None,
                 None,
                 None,
@@ -3231,7 +3440,7 @@ mod tests {
                 secrets,
                 &Mutex::default(),
                 false,
-                false,
+                Err(None),
                 install,
                 mode,
                 |_| None,
@@ -3387,6 +3596,7 @@ mod tests {
                     None,
                     None,
                     None,
+                    None,
                     Vec::new(),
                     Vec::new(),
                     None,
@@ -3466,7 +3676,7 @@ mod tests {
                 secrets,
                 &Mutex::default(),
                 false,
-                false,
+                Err(None),
                 None,
                 KeysMode::Static,
                 |_| None,
@@ -3543,7 +3753,7 @@ mod tests {
                     &secrets,
                     &Mutex::default(),
                     false,
-                    false,
+                    Err(None),
                     None,
                     KeysMode::Static,
                     |_| None,
@@ -4147,7 +4357,7 @@ mod tests {
                 secrets,
                 &Mutex::default(),
                 false,
-                true,
+                Ok(()),
                 None,
                 KeysMode::Static,
                 |_| None,

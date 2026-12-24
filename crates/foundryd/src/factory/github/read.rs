@@ -1221,12 +1221,12 @@ pub fn pull_request_summary<G: Gh + ?Sized>(
     })
 }
 
-/// The open pull requests from a branch named `head`, forks included.
-pub fn open_pull_requests_on_head<G: Gh + ?Sized>(
+fn listed_on_head<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     head: &str,
-) -> Result<Vec<OpenPullRequest>, TrackerError> {
+    state: &str,
+) -> Result<Vec<RawListedPullRequest>, TrackerError> {
     if !is_plain_ref_name(head) {
         return Err(invalid_argument(head, "a plain branch name"));
     }
@@ -1236,7 +1236,7 @@ pub fn open_pull_requests_on_head<G: Gh + ?Sized>(
         "--repo".into(),
         repo.into(),
         "--state".into(),
-        "open".into(),
+        state.into(),
         "--head".into(),
         head.into(),
         "--limit".into(),
@@ -1244,8 +1244,26 @@ pub fn open_pull_requests_on_head<G: Gh + ?Sized>(
         "--json".into(),
         PR_LIST_FIELDS.into(),
     ];
-    let rows: Vec<RawListedPullRequest> = gh_json(gh, &args, "a JSON array of pull requests")?;
-    Ok(rows
+    gh_json(gh, &args, "a JSON array of pull requests")
+}
+
+pub fn branch_merged<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    branch: &str,
+) -> Result<bool, TrackerError> {
+    Ok(listed_on_head(gh, repo, branch, "merged")?
+        .iter()
+        .any(|pull| !pull.is_cross_repository))
+}
+
+/// The open pull requests from a branch named `head`, forks included.
+pub fn open_pull_requests_on_head<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    head: &str,
+) -> Result<Vec<OpenPullRequest>, TrackerError> {
+    Ok(listed_on_head(gh, repo, head, "open")?
         .into_iter()
         .map(|node| OpenPullRequest {
             number: node.number,
@@ -6247,6 +6265,63 @@ mod tests {
             let fake = FakeTracker::answering([Answer::ok(text)]);
             let error = open_pull_requests_on_head(&fake, REPO, "t3code/abc").unwrap_err();
             assert!(is_parse(&error), "{text}: {error}");
+        }
+    }
+
+    mod a_merged_branch {
+        use super::*;
+
+        fn merged(cross_repository: bool) -> String {
+            serde_json::json!({
+                "number": 14,
+                "url": "https://github.com/rawphp/softfac/pull/14",
+                "headRefName": "fac/5-1",
+                "baseRefName": "main",
+                "isCrossRepository": cross_repository,
+                "author": {"login": "rawphp"},
+            })
+            .to_string()
+        }
+
+        #[test]
+        fn is_one_a_merged_pull_request_of_the_repo_came_from_and_never_a_forks() {
+            for (listed, expected) in [
+                (vec![], false),
+                (vec![merged(false)], true),
+                (vec![merged(true)], false),
+                (vec![merged(true), merged(false)], true),
+            ] {
+                let fake = FakeTracker::answering([Answer::ok(format!("[{}]", listed.join(",")))]);
+                assert_eq!(
+                    branch_merged(&fake, REPO, "fac/5-1").unwrap(),
+                    expected,
+                    "{listed:?}"
+                );
+                let call = pr_list_call("fac/5-1")
+                    .into_iter()
+                    .map(|arg| if arg == "open" { "merged".into() } else { arg })
+                    .collect::<Vec<String>>();
+                assert_eq!(fake.calls(), vec![call]);
+            }
+        }
+
+        #[test]
+        fn is_not_asked_for_by_a_name_that_could_be_taken_for_an_option() {
+            for head in ["-x", "--force", "a b", ""] {
+                let fake = FakeTracker::answering([Answer::ok("[]")]);
+                let error = branch_merged(&fake, REPO, head).unwrap_err();
+                assert!(is_refused(&error), "{head:?}: {error}");
+                assert!(fake.calls().is_empty(), "{head:?}");
+            }
+        }
+
+        #[test]
+        fn is_an_error_when_the_answer_cannot_be_read() {
+            for text in ["", "no", "{}"] {
+                let fake = FakeTracker::answering([Answer::ok(text)]);
+                let error = branch_merged(&fake, REPO, "fac/5-1").unwrap_err();
+                assert!(is_parse(&error), "{text}: {error}");
+            }
         }
     }
 

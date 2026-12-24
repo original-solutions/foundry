@@ -2188,6 +2188,7 @@ mod tests {
                 base: BASE.into(),
                 head: HEAD.into(),
                 run: "9-1-a1".into(),
+                unseen_commits: None,
             }
         }
 
@@ -2229,6 +2230,21 @@ mod tests {
                 serde_json::from_value::<RulingStart>(body).unwrap(),
                 start()
             );
+        }
+
+        #[test]
+        fn a_start_that_says_what_the_review_saw_carries_it_and_reads_back() {
+            for unseen in [true, false] {
+                let start = RulingStart {
+                    unseen_commits: Some(unseen),
+                    ..start()
+                };
+                let request =
+                    arbiter_start_request(WorkspaceId(uuid::Uuid::from_u128(0x55)), &start);
+                let body = request.body.unwrap();
+                assert_eq!(body["unseen_commits"], unseen);
+                assert_eq!(serde_json::from_value::<RulingStart>(body).unwrap(), start);
+            }
         }
 
         #[test]

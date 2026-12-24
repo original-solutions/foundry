@@ -1157,6 +1157,28 @@ fn netrc_findings(path: &Path) -> Vec<Finding> {
     found
 }
 
+async fn may_start(
+    inner: &Arc<Inner>,
+    worktree: &Path,
+    sandboxed: bool,
+) -> Result<(), SessionError> {
+    let (home, worktree) = (inner.git_home(), worktree.to_path_buf());
+    let sandbox = inner.config.sandbox.clone().filter(|_| sandboxed);
+    blocking(move || {
+        owner_setup_refusal(home.as_deref(), &worktree)?;
+        sandbox_refusal(sandbox.as_ref())
+    })
+    .await??;
+    if sandboxed {
+        inner
+            .link_check()
+            .run()
+            .await
+            .map_err(SessionError::Sandbox)?;
+    }
+    Ok(())
+}
+
 async fn local_launch(
     inner: &Arc<Inner>,
     worktree: &Path,
@@ -1166,16 +1188,12 @@ async fn local_launch(
 ) -> Result<FactoryLaunch, SessionError> {
     let secrets = inner.secrets.get().cloned();
     let (login, data) = (start.login.clone(), inner.data.clone());
-    let (home, checked) = (inner.git_home(), worktree.to_path_buf());
     let hub_home = inner.hub_home();
-    let sandbox = inner.config.sandbox.clone();
     let id = SessionId::random();
     let own = folder(&inner.dir, id);
     let starting = inner.clone();
+    may_start(inner, worktree, true).await?;
     let (env, hub) = blocking(move || {
-        // First, before the token is read or anything is written.
-        owner_setup_refusal(home.as_deref(), &checked)?;
-        sandbox_refusal(sandbox.as_ref())?;
         let hub = crate::skills::hub::find(hub_home)
             .filter(|hub| hub.listing.has(crate::skills::hub::FACTORY_BUILD));
         let Some(hub) = hub else {
@@ -1667,15 +1685,7 @@ impl Sessions {
         let prompt = super::first_prompt(&first.line);
         let first_body = first.body;
         tokio::spawn(async move {
-            let (home, checked) = (inner.git_home(), worktree.clone());
-            let sandbox = matches!(args, FactoryArgs::Local)
-                .then(|| inner.config.sandbox.clone())
-                .flatten();
-            blocking(move || {
-                owner_setup_refusal(home.as_deref(), &checked)?;
-                sandbox_refusal(sandbox.as_ref())
-            })
-            .await??;
+            may_start(&inner, &worktree, args == FactoryArgs::Local).await?;
             let id = SessionId::random();
             let mut env = git_auth::helpers_off_env();
             if args == FactoryArgs::Local {
@@ -7908,6 +7918,173 @@ exec "$agent" "$@""#;
         }
     }
 
+    mod credential_links {
+        use std::os::unix::fs::symlink;
+
+        use super::*;
+        use crate::sandbox::{CREDENTIALS_REASON, SANDBOX_REASON, SandboxCheck};
+
+        fn linked(f: &Fx) -> PathBuf {
+            let home = f.git_home.path();
+            std::fs::create_dir_all(home.join(".aws")).unwrap();
+            std::fs::create_dir_all(home.join("dotfiles")).unwrap();
+            std::fs::write(home.join("dotfiles/hidden-name"), "made-up").unwrap();
+            let link = home.join(".aws/credentials");
+            symlink(home.join("dotfiles/hidden-name"), &link).unwrap();
+            link
+        }
+
+        fn gate(project: ProjectId) -> GateStart {
+            GateStart {
+                project,
+                model: MODEL.into(),
+                effort: EFFORT.into(),
+            }
+        }
+
+        fn refused_for_the_link(error: &SessionError) {
+            assert!(matches!(error, SessionError::Sandbox(_)), "{error:?}");
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "{CREDENTIALS_REASON}: the link ~/.aws/credentials leads out to a place the sandbox does not close"
+                )
+            );
+        }
+
+        #[tokio::test]
+        async fn a_build_start_is_refused_for_a_link_made_after_the_last_start_until_it_is_gone() {
+            let f = Fx::new("- wait_input\n").await;
+            let start = |project| {
+                f.sessions.start_factory(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    f.start_for(project),
+                    f.line(),
+                )
+            };
+            start(ProjectId::random()).await.unwrap();
+
+            let link = linked(&f);
+            let project = ProjectId::random();
+            refused_for_the_link(&start(project).await.unwrap_err());
+            assert_eq!(f.session_records(), 1);
+            assert_eq!(crate::sessions::lock(&f.sessions.inner.live).len(), 1);
+            assert!(f.sessions.factory_sessions(project).is_empty());
+
+            std::fs::remove_file(link).unwrap();
+            start(project).await.unwrap();
+        }
+
+        #[tokio::test]
+        async fn a_resumed_build_start_is_refused_and_leaves_nothing() {
+            let f = Fx::new("- wait_input\n").await;
+            linked(&f);
+            let project = ProjectId::random();
+            let resume = crate::sessions::Resume {
+                workspace: WorkspaceId::random(),
+                model: MODEL.into(),
+                from: SessionId::random(),
+                name: None,
+                folder: None,
+                conversation: "conv-a".into(),
+                transcript: None,
+                account: None,
+            };
+            let error = f
+                .sessions
+                .start_factory_resumed(
+                    f.worktree.path(),
+                    &resume,
+                    f.start_for(project),
+                    f.line(),
+                    None,
+                )
+                .await
+                .unwrap_err();
+            refused_for_the_link(&error);
+            f.assert_nothing_left(&f.sessions, project);
+        }
+
+        #[tokio::test]
+        async fn a_gate_session_start_is_refused_and_leaves_nothing() {
+            let f = Fx::new("- wait_input\n").await;
+            linked(&f);
+            let project = ProjectId::random();
+            let error = f
+                .sessions
+                .start_gate_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    gate(project),
+                    f.line(),
+                )
+                .await
+                .unwrap_err();
+            refused_for_the_link(&error);
+            f.assert_nothing_left(&f.sessions, project);
+        }
+
+        #[tokio::test]
+        async fn a_sandbox_that_cannot_start_is_the_reason_before_a_link() {
+            let f = Fx::new("- wait_input\n").await;
+            linked(&f);
+            let missing = f.data.path().join("missing");
+            let sessions = f.again_checking(Some(SandboxCheck {
+                bwrap: missing.clone(),
+                socat: missing,
+            }));
+            let error = sessions
+                .start_factory(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    f.start_for(ProjectId::random()),
+                    f.line(),
+                )
+                .await
+                .unwrap_err();
+            assert!(error.to_string().starts_with(SANDBOX_REASON), "{error}");
+        }
+
+        #[tokio::test]
+        async fn a_review_a_council_seat_an_arbiter_and_a_director_start_beside_a_link() {
+            let f = Fx::new("- wait_input\n").await;
+            linked(&f);
+            let project = ProjectId::random();
+            let arbiter = || ArbiterStart {
+                project,
+                effort: EFFORT.into(),
+            };
+            let (at, line) = (f.worktree.path(), || f.line());
+            f.sessions
+                .start_review_session(WorkspaceId::random(), at, gate(project), line())
+                .await
+                .unwrap();
+            f.sessions
+                .start_council_session(
+                    WorkspaceId::random(),
+                    at,
+                    CouncilStart {
+                        project,
+                        lens: foundry_proto::settings::CouncilLens::Correctness,
+                        model: "opus".into(),
+                        effort: EFFORT.into(),
+                    },
+                    line(),
+                )
+                .await
+                .unwrap();
+            f.sessions
+                .start_arbiter_session(WorkspaceId::random(), at, arbiter(), line())
+                .await
+                .unwrap();
+            f.sessions
+                .start_director_session(WorkspaceId::random(), at, arbiter(), line())
+                .await
+                .unwrap();
+        }
+    }
+
     mod gate_session {
         use super::*;
 
@@ -10399,6 +10576,37 @@ exec "$agent" "$@""#;
                     assert!(reads.contains(&path.as_str()), "{kind:?} {path} {reads:?}");
                 }
                 assert!(f.worktree.path().join(".claude").is_dir());
+            }
+        }
+
+        #[tokio::test]
+        async fn the_look_for_links_knows_each_part_of_foundrys_home_a_session_may_read() {
+            let mut f = Fx::new(HELD).await;
+            let workspace = foundry_proto::record::Workspace {
+                id: WorkspaceId::random(),
+                project: ProjectId::random(),
+                name: "a".into(),
+                branch: "a".into(),
+                base: "main".into(),
+                setup: None,
+            };
+            let trees = crate::workspaces::folder_in(f.data.path(), &workspace);
+            std::fs::create_dir_all(&trees).unwrap();
+            f.worktree = tempfile::tempdir_in(&trees).unwrap();
+            let data = PathBuf::from(real(f.data.path()));
+            let mut known = crate::sessions::links::OPENED;
+            known.sort_unstable();
+            for kind in [Start::Build, Start::Resumed, Start::Gate] {
+                let id = start(&f, kind).await.unwrap();
+                let settings = settings(&f, id);
+                let mut parts: Vec<&str> = paths(&settings, "allowRead")
+                    .into_iter()
+                    .filter_map(|path| Path::new(path).strip_prefix(&data).ok())
+                    .map(|part| part.iter().next().unwrap().to_str().unwrap())
+                    .collect();
+                parts.sort_unstable();
+                parts.dedup();
+                assert_eq!(parts, known, "{kind:?} {settings}");
             }
         }
 

@@ -101,7 +101,8 @@ pub const PULL_READ_SINCE: u16 = 52;
 pub const AGENT_PROVIDERS_SINCE: u16 = 53;
 pub const COUNCIL_MERGE_SINCE: u16 = 54;
 pub const SUITE_ELSEWHERE_SINCE: u16 = 55;
-pub const RELEASE_MANAGER_SINCE: u16 = 56;
+pub const RULING_UNSEEN_SINCE: u16 = 56;
+pub const RELEASE_MANAGER_SINCE: u16 = 57;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -1444,6 +1445,7 @@ mod tests {
                 agents: Vec::new(),
                 writes_lessons: false,
                 sandbox: None,
+                sandbox_reason: None,
                 vims: None,
                 logins: vec!["os-factory".into()],
                 skill: true,
@@ -1995,13 +1997,24 @@ mod suite_elsewhere_tests {
 }
 
 #[cfg(test)]
+mod ruling_unseen_tests {
+    use super::*;
+
+    #[test]
+    fn a_ruling_start_that_says_what_the_review_saw_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(RULING_UNSEEN_SINCE, SUITE_ELSEWHERE_SINCE + 1);
+        const { assert!(PROTOCOL >= RULING_UNSEEN_SINCE) };
+    }
+}
+
+#[cfg(test)]
 mod release_manager_tests {
     use super::*;
 
     #[test]
-    fn a_release_manager_session_needs_the_protocol_after_a_suite_elsewhere_and_this_build_speaks_it()
+    fn a_release_manager_session_needs_the_protocol_after_an_unseen_ruling_and_this_build_speaks_it()
      {
-        assert_eq!(RELEASE_MANAGER_SINCE, SUITE_ELSEWHERE_SINCE + 1);
+        assert_eq!(RELEASE_MANAGER_SINCE, RULING_UNSEEN_SINCE + 1);
         const { assert!(PROTOCOL >= RELEASE_MANAGER_SINCE) };
     }
 }

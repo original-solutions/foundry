@@ -77,7 +77,7 @@ pub fn council_history(
     ))
 }
 
-fn issue_events(store: &Store, repo: &str, issue: u64) -> Result<Vec<RunEvent>, StoreError> {
+pub fn issue_events(store: &Store, repo: &str, issue: u64) -> Result<Vec<RunEvent>, StoreError> {
     let mut read = Vec::new();
     for run in store.runs_of(repo)? {
         if run.issue() == issue {
