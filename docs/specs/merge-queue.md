@@ -259,4 +259,4 @@ Three rounds on 2026-12-24. All five seats hold: Foundry's own queue; three test
 
 Cut on their advice: the Release Manager holding a pull request back, its view of the runs at the gate, a fleet switch to pause it, joining by CN8 under `press`, and merging with no candidate when the head holds the tip.
 
-They told Tom plainly that at three places the Release Manager will seldom have two waiting to order. It is here because he chose it, and the trial counts what it changes.
+Two seats noted that with three places the Release Manager is asked only when five pull requests are ready at once, so it will order seldom. It is here because Tom chose it, and the trial counts what it changes.
