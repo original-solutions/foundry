@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { ReplyText } from "./ReplyText";
 
 const shown = (text: string) => render(<ReplyText text={text} />).container;
-const all = (root: HTMLElement, selector: string) => Array.from(root.querySelectorAll(selector)).map((element) => element.textContent);
+const all = (root: ParentNode, selector: string) => Array.from(root.querySelectorAll(selector)).map((element) => element.textContent);
 
 describe("ReplyText", () => {
   it("shows bold and code as elements, with no marker characters left", () => {
