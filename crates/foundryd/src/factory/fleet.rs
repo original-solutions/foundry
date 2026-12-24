@@ -670,14 +670,17 @@ fn review_state_read(answer: &Answer) -> Result<ReviewRead, WorkerError> {
     let read = serde_json::from_slice::<ReviewRead>(&answer.body).map_err(|e| {
         WorkerError::Failed(format!("the machine's answer is not a review state: {e}"))
     })?;
+    let shown = |why: String| -> String {
+        crate::secrets::redact(&why)
+            .chars()
+            .take(REVIEW_WHY_CHARS)
+            .collect()
+    };
     Ok(ReviewRead {
-        why: read.why.map(|why| {
-            crate::secrets::redact(&why)
-                .chars()
-                .take(REVIEW_WHY_CHARS)
-                .collect()
-        }),
-        ..read
+        state: read.state,
+        why: read.why.map(shown),
+        diff_facts: read.diff_facts,
+        diff_facts_failed: shown(read.diff_facts_failed),
     })
 }
 

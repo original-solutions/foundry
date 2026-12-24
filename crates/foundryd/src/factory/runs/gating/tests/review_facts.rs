@@ -21,7 +21,7 @@ fn change_of(path: &str) -> String {
 
 fn changed(path: &str) -> FileFact {
     FileFact {
-        old_path: None,
+        old_path: path.into(),
         new_path: path.into(),
         old_mode: "100644".into(),
         new_mode: "100644".into(),
@@ -162,7 +162,7 @@ mod written {
     #[test]
     fn a_pass_writes_its_facts_once_with_the_round_and_the_head_before_the_review_is_saved() {
         let facts = change_of("src/lib.rs");
-        let (mut flow, step) = reviewed(
+        let (flow, step) = reviewed(
             read_with(Some(facts.clone()), ""),
             &result(0, "done", 1, (0, 0)),
         );

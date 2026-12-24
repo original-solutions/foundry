@@ -155,6 +155,14 @@ pub struct CouncilSeatEnd {
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ReviewedDiff {
+    pub diff_facts: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub diff_facts_failed: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CouncilEnd {
     pub seats: Vec<CouncilSeatEnd>,
     pub clean: bool,
@@ -260,10 +268,7 @@ fn council_found(text: &str) -> Option<CouncilFound> {
 
 fn council_end(text: &str) -> Option<CouncilEnd> {
     let end: CouncilEnd = serde_json::from_str(text).ok()?;
-    let facts_ok = end
-        .diff_facts
-        .as_ref()
-        .is_none_or(|facts| facts.len().is_multiple_of(2) && facts.bytes().all(is_lower_hex));
+    let facts_ok = end.diff_facts.as_deref().is_none_or(is_facts);
     let seats_ok = !end.seats.is_empty()
         && end
             .seats
@@ -274,6 +279,18 @@ fn council_end(text: &str) -> Option<CouncilEnd> {
 
 fn is_lower_hex(byte: u8) -> bool {
     matches!(byte, b'0'..=b'9' | b'a'..=b'f')
+}
+
+fn is_facts(text: &str) -> bool {
+    text.len().is_multiple_of(2) && text.bytes().all(is_lower_hex)
+}
+
+fn reviewed_diff(text: &str) -> Option<ReviewedDiff> {
+    let diff: ReviewedDiff = serde_json::from_str(text).ok()?;
+    diff.diff_facts
+        .as_deref()
+        .is_none_or(is_facts)
+        .then_some(diff)
 }
 
 fn council_outcome(text: &str) -> Option<CouncilOutcome> {
@@ -483,6 +500,11 @@ pub enum Step {
     },
     ReviewPassed {
         k: u32,
+    },
+    ReviewFacts {
+        k: u32,
+        head: String,
+        diff: ReviewedDiff,
     },
     RulingRequested {
         k: u32,
@@ -1393,6 +1415,15 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("review-passed", Some(rest)) => Some(Step::ReviewPassed {
             k: canonical(rest)?,
         }),
+        ("review-facts", Some(rest)) => {
+            let mut part = rest.splitn(3, ' ');
+            let (k, head, diff) = (part.next()?, part.next()?, part.next()?);
+            Some(Step::ReviewFacts {
+                k: canonical(k)?,
+                head: is_commit_id(head).then(|| head.to_owned())?,
+                diff: reviewed_diff(diff)?,
+            })
+        }
         ("ruling-requested", Some(rest)) => {
             let part: Vec<&str> = rest.split(' ').collect();
             let [k, head, machine, ids] = part[..] else {
@@ -1778,8 +1809,34 @@ impl FromStr for Step {
 }
 
 pub const FACTS_TOO_LARGE: &str = "the diff's facts were too large to keep";
+const FACTS_NOT_HEX: &str = "the worker's diff facts are not lowercase hex";
 
 impl Step {
+    pub fn review_facts(k: u32, head: &str, facts: Result<String, String>) -> Step {
+        let of = |facts: Result<String, String>| {
+            let (diff_facts, diff_facts_failed) = match facts {
+                Ok(facts) => (Some(facts), String::new()),
+                Err(why) => (None, why),
+            };
+            Step::ReviewFacts {
+                k,
+                head: head.to_owned(),
+                diff: ReviewedDiff {
+                    diff_facts,
+                    diff_facts_failed,
+                },
+            }
+        };
+        if facts.as_deref().is_ok_and(|facts| !is_facts(facts)) {
+            return of(Err(FACTS_NOT_HEX.to_owned()));
+        }
+        let step = of(facts);
+        if step.to_string().len() <= super::OUTPUT_LIMIT {
+            return step;
+        }
+        of(Err(FACTS_TOO_LARGE.to_owned()))
+    }
+
     pub fn council_ended(k: u32, end: CouncilEnd) -> Step {
         let step = Step::CouncilEnded { k, end };
         if step.to_string().len() <= super::OUTPUT_LIMIT {
@@ -1957,6 +2014,10 @@ impl fmt::Display for Step {
                 }
             }
             Step::ReviewPassed { k } => write!(f, "review-passed {k}"),
+            Step::ReviewFacts { k, head, diff } => {
+                let json = serde_json::to_string(diff).map_err(|_| fmt::Error)?;
+                write!(f, "review-facts {k} {head} {json}")
+            }
             Step::RulingRequested {
                 k,
                 head,
@@ -2319,7 +2380,7 @@ mod tests {
     mod typed {
         use super::super::{
             CouncilEnd, CouncilKind, CouncilSeatEnd, CouncilSettle, CouncilSite, MergeHeld,
-            QueuedKind, ReadResult, RoundKind, Step,
+            QueuedKind, ReadResult, ReviewedDiff, RoundKind, Step,
         };
         use super::super::{
             council_forms, director_forms, end_forms, gate_forms, launch_forms, merge_forms,
@@ -2488,7 +2549,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 131);
+            assert_eq!(distinct.len(), 132);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -3178,7 +3239,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 131);
+            assert_eq!(named.len(), 132);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());

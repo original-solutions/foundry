@@ -43,6 +43,7 @@ pub(in crate::factory::runs) struct CouncilOf {
     pub next_free: u64,
 }
 
+const NO_FACTS_SENT: &str = "the worker sent no diff facts";
 const COUNCIL_NO_CHANGE: &str =
     "the council was asked to review a head it already reviewed with findings still open";
 const COUNCIL_ROUNDS_SPENT: &str =
@@ -102,6 +103,12 @@ fn left_on_gone_machine(req: &Req) -> bool {
         && req.ended.is_none()
         && req.archive_failed < ARCHIVE_TRIES
         && matches!(req.left.as_deref(), Some(LEFT_GONE | LEFT_UNREACHABLE))
+}
+
+fn verdict_on<'a>(file: &'a review::ResultFile, req: &Req) -> Option<&'a Saved> {
+    file.last
+        .as_ref()
+        .filter(|saved| saved.head.eq_ignore_ascii_case(&req.sha))
 }
 
 fn saying(what: &str, said: Option<&str>) -> String {
@@ -468,6 +475,7 @@ impl Gate<'_, '_> {
             Ok(ReviewRead {
                 state: state @ (ReviewState::Lost | ReviewState::TimedOut),
                 why: said,
+                ..
             }) => {
                 match self.review_session_wrote(&req, workspace)? {
                     Ok(true) => return self.session_stuck(gate_req, SessionStuck::Wrote),
@@ -495,10 +503,12 @@ impl Gate<'_, '_> {
                 };
                 self.could_not_run_as(ReqKind::Review, log, attempt, req.k, &why, None)
             }
-            Ok(ReviewRead {
-                state: ReviewState::Done,
-                why: said,
-            }) => self.read_review_result(&req, gate_req, workspace, turn, said.as_deref()),
+            Ok(
+                done @ ReviewRead {
+                    state: ReviewState::Done,
+                    ..
+                },
+            ) => self.read_review_result(&req, gate_req, workspace, turn, done),
             Err(error) => self.read_waits(
                 &req,
                 &format!("the review session's state could not be read: {error}"),
@@ -1208,7 +1218,7 @@ impl Gate<'_, '_> {
         gate_req: &Req,
         workspace: WorkspaceId,
         turn: Option<u64>,
-        said: Option<&str>,
+        done: ReviewRead,
     ) -> Result<GateStep, RunError> {
         let ctx = self.ctx;
         let (_, log) = self.fresh()?;
@@ -1231,12 +1241,18 @@ impl Gate<'_, '_> {
         let could_not =
             |why: &str| self.could_not_run_as(ReqKind::Review, &log, req.attempt, req.k, why, None);
         let Some(text) = read.text else {
-            return could_not(&saying("the review session left no result file", said));
+            return could_not(&saying(
+                "the review session left no result file",
+                done.why.as_deref(),
+            ));
         };
         let Some(file) = review::parse(text.as_bytes()) else {
             return could_not("the review session's result file could not be read");
         };
         let code = i32::try_from(file.exit).unwrap_or(i32::MAX);
+        if verdict_on(&file, req).is_some() {
+            self.save_facts(&log, req, done)?;
+        }
         self.record_end(req, &log, &gate::name(self.run, req.k), code, || Ok(text))?;
         let (_, log) = self.fresh()?;
         let Some(ended) = log
@@ -1274,10 +1290,12 @@ impl Gate<'_, '_> {
             return Ok(());
         };
         let workspace = workspace_id(created)?;
-        let Ok(ReviewRead {
-            state: ReviewState::Done,
-            ..
-        }) = self.ctx.worker()?.review_state(workspace, &req.sha)
+        let Ok(
+            done @ ReviewRead {
+                state: ReviewState::Done,
+                ..
+            },
+        ) = self.ctx.worker()?.review_state(workspace, &req.sha)
         else {
             return Ok(());
         };
@@ -1294,11 +1312,9 @@ impl Gate<'_, '_> {
         let Some(file) = review::parse(text.as_bytes()) else {
             return Ok(());
         };
-        if let Some(saved) = file
-            .last
-            .filter(|saved| saved.head.eq_ignore_ascii_case(&req.sha))
-        {
-            self.save_round(log, req, &saved)?;
+        if let Some(saved) = verdict_on(&file, req) {
+            self.save_facts(log, req, done)?;
+            self.save_round(log, req, saved)?;
         }
         Ok(())
     }
@@ -1577,6 +1593,24 @@ impl Gate<'_, '_> {
                 self.review_stuck(stuck, None, saved.as_ref().map(|saved| (saved, findings)))
             }
         }
+    }
+
+    fn save_facts(&self, log: &Log, req: &Req, done: ReviewRead) -> Result<(), RunError> {
+        if log.review_facts.contains_key(&req.k) {
+            return Ok(());
+        }
+        let facts = done.diff_facts.ok_or_else(|| {
+            if done.diff_facts_failed.is_empty() {
+                NO_FACTS_SENT.to_owned()
+            } else {
+                done.diff_facts_failed
+            }
+        });
+        self.write(
+            &Step::review_facts(req.k, &req.sha, facts),
+            "review-facts",
+            Some(req.attempt),
+        )
     }
 
     fn save_round(&self, log: &Log, req: &Req, saved: &Saved) -> Result<(), RunError> {

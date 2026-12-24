@@ -191,11 +191,20 @@ pub struct ReviewRead {
     pub state: ReviewState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_facts: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub diff_facts_failed: String,
 }
 
 impl From<ReviewState> for ReviewRead {
     fn from(state: ReviewState) -> Self {
-        Self { state, why: None }
+        Self {
+            state,
+            why: None,
+            diff_facts: None,
+            diff_facts_failed: String::new(),
+        }
     }
 }
 

@@ -2241,13 +2241,12 @@ mod tests {
         use super::*;
         use crate::api::review_round::tests::review_facts::of_a_passed_round;
         use crate::factory::council::FileFact;
-        use crate::factory::ledger::RunEvent;
-        use crate::factory::ledger::RunId;
         use crate::factory::ledger::events::Event;
         use crate::factory::ledger::steps::{
             CouncilEnd, CouncilKind, CouncilSeatEnd, ReviewedDiff, Step,
         };
         use crate::factory::runs::gating::reviewed_files;
+        use foundry_proto::factory::{RunEvent, RunId};
 
         fn many_kinds() -> Repo {
             let mut repo = repo();
@@ -2256,7 +2255,7 @@ mod tests {
             let long: String = (0..40).map(|n| format!("line {n}\n")).collect();
             std::fs::write(tree.join("before.rs"), &long).unwrap();
             std::fs::write(tree.join("gone.rs"), "a\nb\n").unwrap();
-            std::fs::write(tree.join("link"), "a.rs").unwrap();
+            std::fs::write(tree.join("link"), "not a link\n").unwrap();
             std::fs::write(tree.join("logo.bin"), b"\x00\x01\x02").unwrap();
             git(&tree, &["add", "before.rs", "gone.rs", "link", "logo.bin"]);
             git(&tree, &["commit", "-q", "-m", "base"]);
@@ -2274,13 +2273,13 @@ mod tests {
         }
 
         fn fact(
-            paths: (Option<&str>, &str),
+            paths: (&str, &str),
             modes: (&str, &str),
             status: char,
             lines: Option<(u64, u64)>,
         ) -> FileFact {
             FileFact {
-                old_path: paths.0.map(str::to_owned),
+                old_path: paths.0.to_owned(),
                 new_path: paths.1.to_owned(),
                 old_mode: modes.0.to_owned(),
                 new_mode: modes.1.to_owned(),
@@ -2409,14 +2408,14 @@ mod tests {
                 council,
                 Some(vec![
                     fact(
-                        (Some("before.rs"), "after name.rs"),
+                        ("before.rs", "after name.rs"),
                         (file, file),
                         'R',
                         Some((1, 0))
                     ),
-                    fact((None, "gone.rs"), (file, "000000"), 'D', Some((0, 2))),
-                    fact((None, "link"), (file, "120000"), 'T', Some((1, 1))),
-                    fact((None, "logo.bin"), (file, file), 'M', None),
+                    fact(("gone.rs", "gone.rs"), (file, "000000"), 'D', Some((0, 2))),
+                    fact(("link", "link"), (file, "120000"), 'T', Some((1, 1))),
+                    fact(("logo.bin", "logo.bin"), (file, file), 'M', None),
                 ])
             );
             assert_eq!(review_gate, council);

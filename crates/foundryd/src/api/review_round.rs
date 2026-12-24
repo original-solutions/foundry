@@ -9,6 +9,7 @@ use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
 use futures::future::BoxFuture;
 use tokio::process::Command;
 
+use super::diff_facts::{self, FACTS_LIMIT};
 use super::jobs::Jobs;
 use crate::factory::messages::{Message, review_session_again, review_session_first};
 use crate::factory::worker::{ReviewRead, ReviewStart, ReviewState};
@@ -363,13 +364,21 @@ impl Phase {
 struct Progress {
     phase: Phase,
     why: Option<String>,
+    facts: Option<Result<String, String>>,
 }
 
 impl Progress {
     fn read(&self) -> ReviewRead {
+        let (diff_facts, failed) = match self.facts.clone() {
+            Some(Ok(facts)) => (Some(facts), None),
+            Some(Err(why)) => (None, Some(why)),
+            None => (None, None),
+        };
         ReviewRead {
             state: self.phase.state(),
             why: self.why.clone(),
+            diff_facts,
+            diff_facts_failed: failed.unwrap_or_default(),
         }
     }
 }
@@ -382,6 +391,7 @@ pub(crate) struct Rounds {
     limit: Duration,
     nudge_every: Duration,
     look_every: Duration,
+    facts_limit: usize,
 }
 
 impl Rounds {
@@ -393,6 +403,7 @@ impl Rounds {
             limit: REVIEW_LIMIT,
             nudge_every: NUDGE_EVERY,
             look_every: LOOK_EVERY,
+            facts_limit: FACTS_LIMIT,
         }
     }
 
@@ -435,6 +446,7 @@ impl Rounds {
         let progress = Arc::new(Mutex::new(Progress {
             phase: Phase::Preparing,
             why: None,
+            facts: None,
         }));
         let held = progress.clone();
         self.jobs.begin(workspace, key, held, |stopped| {
@@ -451,6 +463,7 @@ impl Rounds {
                 limit: self.limit,
                 nudge_every: self.nudge_every,
                 look_every: self.look_every,
+                facts_limit: self.facts_limit,
             }))
         });
     }
@@ -469,6 +482,7 @@ struct Job {
     limit: Duration,
     nudge_every: Duration,
     look_every: Duration,
+    facts_limit: usize,
 }
 
 impl Job {
@@ -480,8 +494,25 @@ impl Job {
         *lock(&self.progress) = Progress {
             phase,
             why: Some(why.to_owned()),
+            facts: None,
         };
     }
+
+    async fn reviewed(&self, folder: &Folder, worktree: &Path) {
+        if has_verdict(plain_file(worktree, REVIEW_RESULT).as_ref()) {
+            let (base, head) = (&self.review.base_sha, &self.review.head);
+            let copy = folder.facts();
+            let facts = diff_facts::of(&copy, worktree, base, head, self.facts_limit).await;
+            lock(&self.progress).facts = Some(facts);
+        }
+        self.set(Phase::Done);
+    }
+}
+
+fn has_verdict(result: Option<&Plain>) -> bool {
+    result
+        .and_then(|plain| crate::factory::review::parse(&plain.head))
+        .is_some_and(|file| file.last.is_some())
 }
 
 fn unprepared(workspace: WorkspaceId, unprepared: Unprepared, failed: &str) -> String {
@@ -540,15 +571,11 @@ async fn run(job: Job) {
     let tree = Some(tree.as_path());
     let prepared = child(&program, "prepare", &worktree, tree, &env).await;
     let result = plain_file(&worktree, REVIEW_RESULT);
-    let saved = result
-        .as_ref()
-        .and_then(|plain| crate::factory::review::parse(&plain.head))
-        .is_some_and(|file| file.last.is_some());
-    if prepared != Some(0) && !saved {
+    if prepared != Some(0) && !has_verdict(result.as_ref()) {
         return job.ends(Phase::Done, &exited("prepare", prepared));
     }
     if result.is_some() {
-        return job.set(Phase::Done);
+        return job.reviewed(&folder, &worktree).await;
     }
     let pinned = Pinned::read(&worktree).await;
     job.set(Phase::Reviewing);
@@ -626,7 +653,7 @@ async fn run(job: Job) {
     }
     job.set(Phase::Posting);
     child(&program, "post", &worktree, tree, &env).await;
-    job.set(Phase::Done);
+    job.reviewed(&folder, &worktree).await;
 }
 
 async fn sweep(reviews: PathBuf) {
@@ -658,6 +685,10 @@ impl Folder {
 
     fn tree(&self) -> PathBuf {
         self.0.join("tree")
+    }
+
+    fn facts(&self) -> PathBuf {
+        self.0.join("facts")
     }
 }
 
