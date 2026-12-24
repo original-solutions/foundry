@@ -10,7 +10,7 @@ The sandbox cannot be told to follow such links: its list is written once, when 
 
 ## Decision
 
-- The machine's sandbox check also looks for links in the credential folders. It runs on Linux and macOS, every minute, and again at each start of a build, a gate session or a council review. A machine that fails is refused all three, for any agent.
+- The machine's sandbox check also looks for links in the credential folders. It runs on Linux and macOS, every minute, and again at each start of a build or a gate session. A machine that fails is refused builds, gate sessions and council reviews, for any agent. A council review is refused only when it is placed, from the last minute's check: its seats run no command, so their start does not look.
 - The folders come from `HOME_CREDENTIALS`, the list the sandbox's own is made from. `NOT_SEARCHED` names what is left out, so a place added to the list is looked in until someone names it there.
 - These are left out:
   - The places that are single files. Going into them finds nothing, and the folder above one, such as `~/.docker` or `~/.cargo`, holds other things too.
