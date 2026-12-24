@@ -191,6 +191,7 @@ function closingTicks(text: string, from: number, count: number): number {
 
 const WORD = /[\p{L}\p{N}\p{M}]/u;
 const PUNCTUATION = /[\p{P}\p{S}]/u;
+const SEPARATOR = /[,.;:)]/;
 
 const space = (char: string | undefined) => char === undefined || /\s/.test(char);
 const punctuation = (char: string | undefined) => char !== undefined && PUNCTUATION.test(char);
@@ -233,7 +234,7 @@ function tokens(text: string): Token[] {
       while (text[end] === "*") end += 1;
       const before = text[at - 1];
       const after = text[end];
-      const opens = opensBold(before, after);
+      const opens = opensBold(before, after) && !(before === "/" && after !== undefined && SEPARATOR.test(after));
       const closes = closesBold(before, after);
       if (end - at === 2 && !(before === "/" && after === "/") && (opens || closes)) {
         flush();
