@@ -345,6 +345,7 @@ fn build_heavy_fleet(
                     legacy_login: false,
                     merge_queue: MergeQueue::Off,
                     release_manager: true,
+                    queue_stamp: Stamp::NONE,
                 },
             );
         }
@@ -1341,6 +1342,7 @@ async fn bench_s4_workspace_create(scale: usize) -> BenchResult {
             legacy_login: false,
             merge_queue: MergeQueue::Off,
             release_manager: true,
+            queue_stamp: Stamp::NONE,
         },
     );
     raw_store.apply_settings(settings).expect("apply settings");

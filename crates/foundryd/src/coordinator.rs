@@ -10669,6 +10669,7 @@ mod tests {
             let without = |factory: &mut ProjectFactory| {
                 factory.merge_queue = MergeQueue::Off;
                 factory.release_manager = true;
+                factory.queue_stamp = Stamp::NONE;
             };
             let mut copy = settings.clone();
             copy.project_factory.values_mut().for_each(without);
@@ -10963,7 +10964,8 @@ mod tests {
                     once_updated(&ours, stored.clone()),
                     once_updated(&stored, ours.clone()),
                 ] {
-                    assert_eq!(at(&out), &set);
+                    assert_eq!(queue_of(at(&out)), queue_of(&set));
+                    assert_eq!(at(&out), at(&ours));
                     assert_eq!(stamp_of(&out), stamp_of(&ours));
                     assert_eq!(out.overwritten, BTreeMap::new());
                 }
@@ -10979,10 +10981,44 @@ mod tests {
                 once_updated(&ours, stored.clone()),
                 once_updated(&stored, ours.clone()),
             ] {
-                assert_eq!(at(&out), &paused(queued(MergeQueue::Press)));
+                assert_eq!(queue_of(at(&out)), (MergeQueue::Press, false));
+                assert_eq!(at(&out), &paused(at(&held).clone()));
                 assert_eq!(stamp_of(&out), stamp_of(&stored));
                 assert_eq!(out.overwritten, BTreeMap::new());
             }
+        }
+
+        #[test]
+        fn only_a_save_that_changes_the_queue_moves_its_stamp_whatever_stamp_it_carries() {
+            let sent = Stamp { seq: 99, by: id(B) };
+            let save = |held: &SharedSettings, factory: ProjectFactory| {
+                numbered(
+                    held,
+                    &edit_of(ProjectFactory {
+                        queue_stamp: sent,
+                        ..factory
+                    }),
+                    id(A),
+                )
+            };
+            let plain = save(&base(), unqueued());
+            assert_eq!(at(&plain).queue_stamp, Stamp::NONE);
+            let pressed = save(&plain, queued(MergeQueue::Press));
+            let set = at(&pressed).queue_stamp;
+            assert_eq!(set, stamp_of(&pressed));
+            let toggled = save(&pressed, paused(queued(MergeQueue::Press)));
+            assert_eq!(at(&toggled).queue_stamp, set);
+            assert!(stamp_of(&toggled) > set);
+            let managed = save(
+                &toggled,
+                ProjectFactory {
+                    release_manager: true,
+                    ..queued(MergeQueue::Press)
+                },
+            );
+            assert_eq!(at(&managed).queue_stamp, stamp_of(&managed));
+            let first = save(&base(), queued(MergeQueue::Auto));
+            assert_eq!(at(&first).queue_stamp, stamp_of(&first));
         }
 
         #[test]
@@ -11122,35 +11158,44 @@ mod tests {
                 );
                 assert_eq!(
                     item.lost,
-                    Some(SettingValue::ProjectFactory(queued(MergeQueue::Press)))
+                    Some(SettingValue::ProjectFactory(at(&ours).clone()))
                 );
             }
         }
 
         #[test]
         fn an_overwritten_factory_an_updated_machine_stored_keeps_each_sides_queue_both_ways() {
-            let mut ours = in_queue();
             let by = id(A);
             let key = SettingKey::ProjectFactory(portal().id);
-            ours.stamps
-                .insert(StampKey::Overwritten(key.clone()), Stamp { seq: 2, by });
-            ours.overwritten.insert(
-                key,
-                Overwritten {
-                    kept: Some(SettingValue::ProjectFactory(queued(MergeQueue::Press))),
-                    lost: Some(SettingValue::ProjectFactory(paused(queued(
-                        MergeQueue::Auto,
-                    )))),
-                    lost_stamp: Stamp { seq: 1, by },
-                },
-            );
-            let stored = as_older(&ours);
-            for out in [
-                once_updated(&ours, stored.clone()),
-                once_updated(&stored, ours.clone()),
+            for [kept_stamp, lost_stamp] in [
+                [Stamp { seq: 2, by }, Stamp { seq: 1, by }],
+                [Stamp::NONE, Stamp::NONE],
             ] {
-                assert_eq!(out.overwritten, ours.overwritten);
-                assert_eq!(at(&out), at(&ours));
+                let mut ours = in_queue();
+                ours.stamps
+                    .insert(StampKey::Overwritten(key.clone()), Stamp { seq: 2, by });
+                ours.overwritten.insert(
+                    key.clone(),
+                    Overwritten {
+                        kept: Some(SettingValue::ProjectFactory(ProjectFactory {
+                            queue_stamp: kept_stamp,
+                            ..queued(MergeQueue::Press)
+                        })),
+                        lost: Some(SettingValue::ProjectFactory(ProjectFactory {
+                            queue_stamp: lost_stamp,
+                            ..paused(queued(MergeQueue::Auto))
+                        })),
+                        lost_stamp: Stamp { seq: 1, by },
+                    },
+                );
+                let stored = as_older(&ours);
+                for out in [
+                    once_updated(&ours, stored.clone()),
+                    once_updated(&stored, ours.clone()),
+                ] {
+                    assert_eq!(out.overwritten, ours.overwritten);
+                    assert_eq!(at(&out), at(&ours));
+                }
             }
         }
 

@@ -2524,6 +2524,7 @@ pub struct ProjectFactory {
     pub director: String,
     pub merge_queue: MergeQueue,
     pub release_manager: bool,
+    pub queue_stamp: Stamp,
     pub legacy_login: bool,
 }
 
@@ -2544,6 +2545,7 @@ impl PartialEq for ProjectFactory {
             director,
             merge_queue,
             release_manager,
+            queue_stamp,
             legacy_login: _,
         } = self;
         *on == other.on
@@ -2554,6 +2556,7 @@ impl PartialEq for ProjectFactory {
             && *director == other.director
             && *merge_queue == other.merge_queue
             && *release_manager == other.release_manager
+            && *queue_stamp == other.queue_stamp
     }
 }
 
@@ -2575,6 +2578,7 @@ struct ProjectFactoryRead {
     director: String,
     merge_queue: MergeQueue,
     release_manager: Option<bool>,
+    queue_stamp: Stamp,
 }
 
 #[derive(Serialize)]
@@ -2603,6 +2607,9 @@ struct ProjectFactoryWrite<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     release_manager: Option<bool>,
+    #[serde(skip_serializing_if = "Stamp::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Stamp>"))]
+    queue_stamp: Stamp,
 }
 
 impl From<ProjectFactoryRead> for ProjectFactory {
@@ -2621,6 +2628,7 @@ impl From<ProjectFactoryRead> for ProjectFactory {
             director: read.director,
             merge_queue: read.merge_queue,
             release_manager: read.release_manager.unwrap_or(true),
+            queue_stamp: read.queue_stamp,
             legacy_login: false,
         }
     }
@@ -2653,6 +2661,7 @@ impl Serialize for ProjectFactory {
             director: &self.director,
             merge_queue: self.merge_queue,
             release_manager: (!self.release_manager).then_some(false),
+            queue_stamp: self.queue_stamp,
         }
         .serialize(serializer)
     }
@@ -5079,6 +5088,7 @@ pub(crate) mod tests {
             legacy_login: false,
             merge_queue: MergeQueue::Off,
             release_manager: true,
+            queue_stamp: Stamp::NONE,
         };
         assert_eq!(setting.with_legacy_login(), setting);
         assert_eq!(setting, setting.with_legacy_login());
@@ -5096,6 +5106,7 @@ pub(crate) mod tests {
             legacy_login: false,
             merge_queue: MergeQueue::Off,
             release_manager: true,
+            queue_stamp: Stamp::NONE,
         };
         let changed = [
             ProjectFactory {
@@ -8149,10 +8160,32 @@ pub(crate) mod tests {
         }
 
         #[test]
-        fn a_setting_at_its_defaults_writes_neither_field() {
+        fn a_setting_at_its_defaults_writes_none_of_the_queue_fields() {
             let json = serde_json::to_value(ProjectFactory::default()).unwrap();
             assert!(json.get("merge_queue").is_none(), "{json}");
             assert!(json.get("release_manager").is_none(), "{json}");
+            assert!(json.get("queue_stamp").is_none(), "{json}");
+        }
+
+        #[test]
+        fn the_stamp_of_the_queue_round_trips_and_reads_as_none_when_it_is_left_out() {
+            let stamp = Stamp {
+                seq: 10,
+                by: MachineId::random(),
+            };
+            let setting = ProjectFactory {
+                merge_queue: MergeQueue::Press,
+                queue_stamp: stamp,
+                ..ProjectFactory::default()
+            };
+            let mut json = serde_json::to_value(&setting).unwrap();
+            assert_eq!(json["queue_stamp"]["seq"], 10, "{json}");
+            assert_eq!(read(&json.to_string()), setting);
+            json.as_object_mut().unwrap().remove("queue_stamp");
+            let unstamped = read(&json.to_string());
+            assert_eq!(unstamped.queue_stamp, Stamp::NONE);
+            assert_eq!(unstamped.merge_queue, MergeQueue::Press);
+            assert_ne!(unstamped, setting);
         }
 
         #[test]

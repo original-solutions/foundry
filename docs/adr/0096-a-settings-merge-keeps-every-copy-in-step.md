@@ -10,7 +10,7 @@ Copies of the shared settings meet in `merge`, and a copy from a peer is merged 
 
 - A copy from a peer below a family's protocol is taken as holding this machine's copy of that family: its values, stamps, "setting overwritten" items and `seen`. A copy from before `ANSWERS_SINCE` is taken as holding this machine's numbered ids. Otherwise every merge with that peer differs from both copies and takes a new number.
 - A project's factory fields that a peer's protocol is too old to hold, the Director's settings below `DIRECTOR_SETTINGS_SINCE` and the merge queue's settings below `QUEUE_RECORD_SINCE`, are taken as this machine's own copy of them, not as a change that peer made.
-- When both copies hold a project's factory settings under the same stamp and only one has the merge queue's settings, on the setting or on a side of its "setting overwritten" item, the result has them. One stamp is one save, so the other copy was stored by a build that could not hold them, on a machine updated since. Turning them off is a later save with its own stamp, and that save holds. A save such a machine numbered itself before its update, and that no copy with the settings met until after it, has a later stamp and no mark that they are missing, so it still resets them.
+- The merge queue's two settings on a project carry a stamp of their own, `queue_stamp`, as a schedule's limits carry `limit_stamp`. The machine that numbers a save moves it only when the save changes either of the two, whatever stamp the edit carries. A merge gives the settings the pair with the later stamp, whichever copy's save holds the rest. When each side of a split changed the pair, the earlier one shows in the "setting overwritten" item. When one side did, its pair shows on both sides of the item, so the item offers only what was replaced. A build that cannot hold the pair drops the stamp with it, so a copy it stored or a save it numbered before its update has no stamp, reads as older than any choice, and resets nothing. When neither copy has a stamp, a pair that is not the default holds: only a side of an item an older peer relayed is filled in without one.
 - A machine's key that the copy lacks, where the held copy has the same stamp for that machine, is put back, for the same reason.
 - The merged `seq` is the higher of the two, plus one unless the result equals every copy at that `seq`, with each family's `seen` as read. A result that is only the lower copy's settings also takes a new number, so a store holding the top copy still takes the lower copy's edits.
 - When both copies hold a schedule, the later `fired` holds, and a difference only in `fired` or `armed` raises no "setting overwritten" item.
@@ -23,7 +23,8 @@ Copies of the shared settings meet in `merge`, and a copy from a peer is merged 
 - `crates/foundryd/src/coordinator/merge.rs`: `with_copy`
 - `crates/foundryd/src/coordinator/merge.rs`: `keep_keys`
 - `crates/foundryd/src/coordinator/merge.rs`: `keep_project_fields`
-- `crates/foundryd/src/coordinator/merge.rs`: `take_set_queue`
+- `crates/foundryd/src/coordinator/merge.rs`: `queue_stamp`
+- `crates/foundryd/src/coordinator/merge.rs`: `later_queue_first`
 - `crates/foundryd/src/coordinator/merge.rs`: `keep_returned`
 - `crates/foundryd/src/coordinator/merge.rs`: `vouch`
 - `crates/foundryd/src/coordinator/merge.rs`: `known`

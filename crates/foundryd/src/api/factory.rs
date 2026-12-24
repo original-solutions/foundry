@@ -3411,6 +3411,7 @@ async fn project_factory(
     let ProjectFactory {
         merge_queue,
         release_manager,
+        queue_stamp,
         ..
     } = settings
         .project_factory
@@ -3428,6 +3429,7 @@ async fn project_factory(
             .unwrap_or_else(|| settings.priority_of(project)),
         merge_queue,
         release_manager,
+        queue_stamp,
         ..ProjectFactory::default()
     };
     view.readable().await?;
