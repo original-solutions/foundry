@@ -12221,7 +12221,7 @@ mod limit {
     fn prompted_after_the_read(run: &Run) {
         let store = run.f.store.clone();
         let (me, schedule, slot) = (run.f.me, run.schedule, run.slot);
-        *run.f.sessions.inner.limit.after_read.lock().unwrap() = Some(Box::new(move || {
+        *run.f.sessions.inner.limit.after_read.lock().unwrap() = Some(Box::pin(async move {
             store
                 .lock()
                 .unwrap()
@@ -12272,7 +12272,7 @@ mod limit {
         pass_time(&run, 120 * MINUTE);
         let store = run.f.store.clone();
         let longer = schedule(run.schedule, Some(240), Some(OnLimit::Stop));
-        *run.f.sessions.inner.limit.after_read.lock().unwrap() = Some(Box::new(move || {
+        *run.f.sessions.inner.limit.after_read.lock().unwrap() = Some(Box::pin(async move {
             let settings = SharedSettings {
                 seq: 2,
                 schedules: BTreeMap::from([(longer.id, longer)]),
@@ -12293,7 +12293,7 @@ mod limit {
         pass_time(&run, 120 * MINUTE);
         let store = run.f.store.clone();
         let notify = schedule(run.schedule, None, Some(OnLimit::Notify));
-        *run.f.sessions.inner.limit.after_read.lock().unwrap() = Some(Box::new(move || {
+        *run.f.sessions.inner.limit.after_read.lock().unwrap() = Some(Box::pin(async move {
             let settings = SharedSettings {
                 seq: 2,
                 schedules: BTreeMap::from([(notify.id, notify)]),
@@ -12315,8 +12315,8 @@ mod limit {
 
     fn idle_after_the_read(run: &Run) {
         let live = run.f.sessions.inner.live(run.id).unwrap();
-        *run.f.sessions.inner.limit.after_read.lock().unwrap() = Some(Box::new(move || {
-            live.body.try_lock().unwrap().state = SessionState::Idle;
+        *run.f.sessions.inner.limit.after_read.lock().unwrap() = Some(Box::pin(async move {
+            live.body.lock().await.state = SessionState::Idle;
         }));
     }
 
