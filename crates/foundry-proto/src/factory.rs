@@ -3266,6 +3266,11 @@ pub(crate) mod tests {
                 version: 13,
                 body: FactoryBody::CouncilSettle(settle_from_foundry::settle()),
             },
+            FactoryRecord {
+                owner,
+                version: 14,
+                body: FactoryBody::Queue(queue_records::queue()),
+            },
         ]
     }
 
@@ -3953,6 +3958,7 @@ pub(crate) mod tests {
             "schedule_event",
             "away_post",
             "council_settle",
+            "queue",
         ];
         assert_eq!(records().len(), kinds.len());
         for (record, kind) in records().into_iter().zip(kinds) {
@@ -7725,6 +7731,205 @@ pub(crate) mod tests {
             let json = serde_json::to_string(&ask()).unwrap();
             parse_error::<ResumeAsk>(&json.replace(r#""starting""#, r#""pondering""#));
             parse_error::<ResumeAsk>(&json.replace(r#""card""#, r#""pigeon""#));
+        }
+    }
+
+    pub(crate) mod queue_records {
+        use super::*;
+
+        pub(crate) fn queue() -> QueueRecord {
+            QueueRecord {
+                project: "d61d4e76-6be5-4d1b-b609-1f62d2a1faad".parse().unwrap(),
+                generation: 4,
+                order: vec![QueuePlace {
+                    run: new_run("original-solutions/foundry", 2101, 1),
+                    head: "a".repeat(40),
+                    why: "unblocks 3 issues".into(),
+                }],
+                next: vec![
+                    new_run("original-solutions/foundry", 2103, 1),
+                    new_run("original-solutions/foundry", 2101, 1),
+                ],
+                presses: vec![QueuePress {
+                    run: new_run("original-solutions/foundry", 2102, 2),
+                    head: "b".repeat(40),
+                    waives: vec!["path:.github/workflows/check.yml".into()],
+                }],
+                try_again: true,
+            }
+        }
+
+        #[test]
+        fn a_queue_record_is_keyed_by_its_project_and_generation_and_needs_queue_record_since() {
+            let record = FactoryRecord {
+                owner: MachineId::random(),
+                version: 5,
+                body: FactoryBody::Queue(queue()),
+            };
+            let key = record.key();
+            assert_eq!(key.kind, "queue");
+            assert_eq!(key.id, "d61d4e76-6be5-4d1b-b609-1f62d2a1faad/4");
+            assert_eq!(record.body.since(), crate::messages::QUEUE_RECORD_SINCE);
+            assert_eq!(record.body.place(), None);
+            assert_round_trip(&record);
+        }
+
+        #[test]
+        fn the_order_the_marks_and_the_presses_keep_their_order_on_the_wire() {
+            let json = serde_json::to_value(queue()).unwrap();
+            assert_eq!(json["order"][0]["why"], "unblocks 3 issues", "{json}");
+            assert_eq!(
+                json["next"],
+                serde_json::json!([
+                    "original-solutions__foundry__2103__1",
+                    "original-solutions__foundry__2101__1"
+                ])
+            );
+            assert_eq!(
+                json["presses"][0]["waives"],
+                serde_json::json!(["path:.github/workflows/check.yml"])
+            );
+            assert_eq!(json["try_again"], true);
+        }
+
+        #[test]
+        fn a_queue_nobody_touched_writes_only_its_project_and_generation() {
+            let bare = r#"{"project":"d61d4e76-6be5-4d1b-b609-1f62d2a1faad","generation":4}"#;
+            let queue: QueueRecord = serde_json::from_str(bare).unwrap();
+            assert_eq!(queue, QueueRecord::new(queue.project, 4));
+            assert_eq!(serde_json::to_string(&queue).unwrap(), bare);
+        }
+    }
+
+    mod queue_on_the_wire {
+        use super::*;
+
+        fn queue(json: &str) -> RunQueue {
+            let queue: RunQueue = serde_json::from_str(json).unwrap();
+            assert_eq!(serde_json::to_string(&queue).unwrap(), json);
+            queue
+        }
+
+        #[test]
+        fn a_runs_place_is_written_as_the_contract_says() {
+            let testing = queue(r#"{"state":"testing","head":"abc","place":1}"#);
+            assert_eq!(testing.state, RunQueueState::Testing);
+            assert_eq!(testing.place, Some(1));
+            assert!(!testing.next);
+            let waiting = queue(
+                r#"{"state":"waiting","head":"abc","place":4,"why":"unblocks 3 issues","next":true}"#,
+            );
+            assert_eq!(waiting.state, RunQueueState::Waiting);
+            assert_eq!(waiting.why.as_deref(), Some("unblocks 3 issues"));
+            assert!(waiting.next);
+            let out = queue(r#"{"state":"out","head":"abc","why":"lint has not finished"}"#);
+            assert_eq!(out.state, RunQueueState::Out);
+            let person = queue(
+                r#"{"state":"person","head":"abc","holds":[{"key":"path:.github/workflows/check.yml","text":"It changes the protected file .github/workflows/check.yml."}]}"#,
+            );
+            assert_eq!(person.state, RunQueueState::Person);
+            assert_eq!(person.holds[0].key, "path:.github/workflows/check.yml");
+        }
+
+        #[test]
+        fn a_projects_line_is_written_as_the_contract_says() {
+            let json = r#"{"line":"main is red: lint"}"#;
+            let line: QueueLine = serde_json::from_str(json).unwrap();
+            assert_eq!(line.line.as_deref(), Some("main is red: lint"));
+            assert!(!line.try_again);
+            assert_eq!(serde_json::to_string(&line).unwrap(), json);
+            let stopped = QueueLine {
+                line: Some("The queue stopped.".into()),
+                try_again: true,
+            };
+            assert_eq!(serde_json::to_value(&stopped).unwrap()["try_again"], true);
+            assert_round_trip(&stopped);
+        }
+
+        #[test]
+        fn a_live_run_and_a_status_carry_the_queue_only_when_there_is_one() {
+            let mut status = status();
+            let bare = serde_json::to_value(&status).unwrap();
+            assert!(bare.get("queue").is_none(), "{bare}");
+            assert!(bare["runs"][0].get("queue").is_none(), "{bare}");
+            status.queue = Some(QueueLine {
+                line: Some("main is red: lint".into()),
+                try_again: false,
+            });
+            status.runs[0].queue = Some(RunQueue {
+                state: RunQueueState::Waiting,
+                head: "a".repeat(40),
+                place: Some(4),
+                why: None,
+                next: true,
+                holds: Vec::new(),
+            });
+            let json = serde_json::to_value(&status).unwrap();
+            assert_eq!(json["queue"]["line"], "main is red: lint");
+            assert_eq!(json["runs"][0]["queue"]["place"], 4);
+            assert_round_trip(&status);
+        }
+    }
+
+    mod merge_queue_setting {
+        use super::*;
+
+        fn read(json: &str) -> ProjectFactory {
+            serde_json::from_str(json).unwrap()
+        }
+
+        #[test]
+        fn a_setting_from_before_the_queue_reads_it_off_with_the_release_manager_on() {
+            let old = read(r#"{"on":true,"logins":["a"],"paused":false,"priority":"normal"}"#);
+            assert_eq!(old.merge_queue, MergeQueue::Off);
+            assert!(old.release_manager);
+            assert_eq!(ProjectFactory::default().merge_queue, MergeQueue::Off);
+            assert!(ProjectFactory::default().release_manager);
+        }
+
+        #[test]
+        fn a_setting_at_its_defaults_writes_neither_field() {
+            let json = serde_json::to_value(ProjectFactory::default()).unwrap();
+            assert!(json.get("merge_queue").is_none(), "{json}");
+            assert!(json.get("release_manager").is_none(), "{json}");
+        }
+
+        #[test]
+        fn each_mode_and_a_release_manager_turned_off_round_trip() {
+            for (mode, word) in [
+                (MergeQueue::Off, "off"),
+                (MergeQueue::Press, "press"),
+                (MergeQueue::Auto, "auto"),
+            ] {
+                assert_eq!(serde_json::to_value(mode).unwrap(), word);
+                assert_eq!(
+                    read(&format!(r#"{{"merge_queue":"{word}"}}"#)).merge_queue,
+                    mode
+                );
+                let setting = ProjectFactory {
+                    merge_queue: mode,
+                    release_manager: false,
+                    ..ProjectFactory::default()
+                };
+                let json = serde_json::to_value(&setting).unwrap();
+                assert_eq!(json["release_manager"], false);
+                assert_eq!(read(&json.to_string()), setting);
+            }
+        }
+
+        #[test]
+        fn settings_that_differ_only_in_the_queue_are_not_equal() {
+            let base = ProjectFactory::default();
+            let queued = ProjectFactory {
+                merge_queue: MergeQueue::Auto,
+                ..base.clone()
+            };
+            let unmanaged = ProjectFactory {
+                release_manager: false,
+                ..base.clone()
+            };
+            assert_ne!(base, queued);
+            assert_ne!(base, unmanaged);
         }
     }
 
