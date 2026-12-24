@@ -3684,6 +3684,49 @@ mod tests {
         }
     }
 
+    mod release_manager {
+        use super::*;
+
+        fn asks_in(name: &str) -> Vec<String> {
+            let mut world = World::new();
+            let session = world.session(world.me, SessionState::WaitingForYou);
+            let body = Workspace {
+                id: session.workspace,
+                project: ProjectId::random(),
+                name: name.to_owned(),
+                branch: String::new(),
+                base: "main".into(),
+                setup: None,
+            };
+            let record = world.record(world.me, false, body);
+            world.put(AnyRecord::Workspace(record));
+            world
+                .of(Kind::SessionWaiting)
+                .into_iter()
+                .map(|item| item.what)
+                .collect()
+        }
+
+        #[test]
+        fn a_waiting_session_reads_as_release_manager() {
+            let name = crate::factory::runs::progress::release_manager_name();
+            assert_eq!(
+                asks_in(&name),
+                ["A session in Release Manager on this-mac is waiting for you"]
+            );
+        }
+
+        #[test]
+        fn another_workspace_keeps_its_own_name() {
+            for name in ["fac/12-1", "release-manager"] {
+                assert_eq!(
+                    asks_in(name),
+                    [format!("A session in {name} on this-mac is waiting for you")]
+                );
+            }
+        }
+    }
+
     mod director {
         use super::*;
         use foundry_proto::settings::{

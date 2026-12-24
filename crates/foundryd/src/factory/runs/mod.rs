@@ -38,6 +38,7 @@ pub mod feedback;
 pub mod gating;
 pub mod merging;
 pub mod progress;
+pub mod release_managing;
 pub mod resume;
 pub mod resumed;
 mod round;

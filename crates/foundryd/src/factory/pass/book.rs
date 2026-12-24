@@ -217,6 +217,26 @@ pub(super) struct Queueing<'a> {
     pub(super) pass: u64,
 }
 
+impl Queueing<'_> {
+    pub(super) fn place_alone(
+        &self,
+        view: &dyn FleetView,
+        settings: &SharedSettings,
+        login: &str,
+        need: placing::Need,
+        _name: &str,
+    ) -> Result<MachineId, placing::Refused> {
+        placing::place_check(
+            view,
+            settings,
+            login,
+            need,
+            &|_| 0,
+            &placing::ForGates::default(),
+        )
+    }
+}
+
 impl placing::GateRoom for Queueing<'_> {
     fn wait(&self, wait: placing::GateWait<'_>) -> placing::InLine {
         let mut state = self.book.lock();

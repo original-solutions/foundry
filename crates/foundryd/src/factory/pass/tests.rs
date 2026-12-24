@@ -11030,6 +11030,56 @@ mod director {
             workspace
         }
 
+        mod release_manager {
+            use super::*;
+            use crate::factory::runs::progress::release_manager_name;
+            use crate::factory::runs::release_managing::Asked;
+
+            fn there(rig: &mut Rig) -> WorkspaceId {
+                let workspace = WorkspaceId::random();
+                let mut record =
+                    workspace_record(builder_machine(), workspace, &release_manager_name());
+                record.body.branch = String::new();
+                rig.view = fleet_for(Some(SANDBOX_SINCE), vec![record], None);
+                workspace
+            }
+
+            fn gates(rig: &Rig) -> u32 {
+                rig.book.lock().held[&project_id()].gates
+            }
+
+            #[test]
+            fn one_a_restarted_coordinator_left_is_ended_and_holds_no_slot() {
+                let mut rig = Rig::new();
+                let workspace = there(&mut rig);
+                let report = rig.pass();
+                assert_eq!(report.failed, None);
+                let calls = rig.worker.inner.calls();
+                assert!(calls.contains(&Call::EndSessions { workspace }), "{calls:?}");
+                assert_eq!(archives_of(&rig, workspace), 1);
+                assert_eq!(gates(&rig), 0);
+            }
+
+            #[test]
+            fn the_one_that_is_asked_is_kept_and_holds_a_gate_slot() {
+                let mut rig = Rig::new();
+                let workspace = there(&mut rig);
+                *rig.memo.asked.lock().unwrap() = Some(Asked {
+                    machine: builder_machine(),
+                    workspace,
+                    commit: String::new(),
+                    waiting: vec![5],
+                    since: Duration::ZERO,
+                    unread: 0,
+                });
+                let report = rig.pass();
+                assert_eq!(report.failed, None);
+                assert_eq!(archives_of(&rig, workspace), 0);
+                assert_eq!(gates(&rig), 1);
+                assert!(rig.memo.shadows_made().contains(&release_manager_name()));
+            }
+        }
+
         #[test]
         fn a_second_director_workspace_left_behind_after_the_first_was_archived_is_archived_too() {
             let mut rig = Rig::new();
@@ -22707,6 +22757,69 @@ mod gate_queue {
             refused.reasons,
             vec!["builder: kept for a waiting gate".to_owned()]
         );
+    }
+
+    mod release_manager {
+        use super::*;
+        use crate::factory::runs::progress::release_manager_name;
+
+        fn place(book: &Book, ticket: Ticket, view: &StoreView) -> Result<MachineId, Refused> {
+            Queueing {
+                book,
+                ticket,
+                pass: 1,
+            }
+            .place_alone(
+                view,
+                &settings(1),
+                LOGIN,
+                Need::ReleaseManager,
+                &release_manager_name(),
+            )
+        }
+
+        fn asked() -> Held {
+            Held {
+                shadows: [release_manager_name()].into(),
+                ..Held::default()
+            }
+        }
+
+        #[test]
+        fn one_that_is_placed_is_held_until_it_is_asked_no_more() {
+            let book = Book::default();
+            let a = begun(&book, project_id());
+            let view = one_machine(0);
+            assert_eq!(place(&book, a, &view), Ok(builder_machine()));
+            assert_eq!(on_builder(&book, &view), Some(1));
+            book.finish(a, asked());
+            assert_eq!(on_builder(&book, &view), Some(1));
+            assert!(book.begin(a, asked()));
+            assert_eq!(on_builder(&book, &view), Some(1));
+            book.finish(a, Held::default());
+            assert_eq!(on_builder(&book, &view), None);
+        }
+
+        #[test]
+        fn one_that_is_placed_again_is_held_once() {
+            let book = Book::default();
+            let a = begun(&book, project_id());
+            let view = one_machine(0);
+            place(&book, a, &view).unwrap();
+            place(&book, a, &view).unwrap();
+            assert_eq!(on_builder(&book, &view), Some(1));
+        }
+
+        #[test]
+        fn it_takes_no_machine_kept_for_a_waiting_gate() {
+            let book = Book::default();
+            let a = begun(&book, project_id());
+            wait(&book, a, &gate(5), Need::GateSession, true, 100);
+            assert_eq!(
+                place(&book, a, &one_machine(0)).unwrap_err().reasons,
+                ["builder: kept for a waiting gate"]
+            );
+        }
     }
 
     #[test]

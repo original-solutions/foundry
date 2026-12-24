@@ -1982,6 +1982,10 @@ fn highest(events: &[RunEvent], name: &str, count: impl Fn(Event) -> Option<u32>
 
 const FACTORY_WORKSPACE: &str = "fac/";
 
+pub(crate) fn release_manager_name() -> String {
+    format!("{FACTORY_WORKSPACE}release-manager")
+}
+
 /// The build workspace's name: `fac/<N>-<attempt>`.
 pub(crate) fn build_name(run: &RunId) -> String {
     format!("{FACTORY_WORKSPACE}{}-{}", run.issue(), run.attempt())

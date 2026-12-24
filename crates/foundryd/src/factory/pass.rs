@@ -231,6 +231,7 @@ use super::runs::merging;
 use super::runs::progress::{
     Seen, build_name, read_placement, read_progress, session_of, stuck_machine, workspaces_of,
 };
+use super::runs::release_managing;
 use super::runs::resume::{self, ResumeStep};
 use super::runs::resumed;
 use super::runs::ruling;
@@ -421,6 +422,7 @@ pub struct Memo {
     sweep_after: Option<RunId>,
     unseen: Mutex<BTreeMap<RunId, u32>>,
     resent: Mutex<BTreeSet<RunId>>,
+    asked: Mutex<Option<release_managing::Asked>>,
     /// The runs seen finished, by run id: a finished run's summary never changes, so its
     /// events are read once. `None` for one this build cannot show.
     finished: BTreeMap<RunId, Option<Done>>,

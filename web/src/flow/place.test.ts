@@ -157,6 +157,13 @@ describe("card identity", () => {
     expect(c.workspaces).toEqual([]);
   });
 
+  it("titles the Release Manager's card by its name and puts it on no run", () => {
+    const board = build({ records: [workspace(ME, "w1", "fac/release-manager"), session(ME, "s-w1", "w1", "t-w1", "working")], statuses: runs(liveRun({ run: RUN })) });
+    const found = card(board, "w1");
+    expect(found).toMatchObject({ kind: "manual", title: "Release Manager" });
+    expect(found.run).toBeUndefined();
+  });
+
   it("gives every fleet workspace no run claims a manual card keyed by its id", () => {
     const board = build({ records: manualWith("working") });
     const c = card(board, "w1");
