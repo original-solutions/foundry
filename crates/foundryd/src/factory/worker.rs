@@ -612,6 +612,7 @@ impl From<DirectorState> for DirectorRead {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReleaseManagerStart {
     pub project: ProjectId,
     pub effort: String,

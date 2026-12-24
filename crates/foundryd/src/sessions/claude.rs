@@ -1066,6 +1066,8 @@ pub fn watching_factory_args(effort: &str) -> Vec<String> {
 
 pub const ARBITER_MODEL: &str = "fable";
 
+pub const RELEASE_MANAGER_MODEL: &str = "opus";
+
 pub fn arbiter_factory_args(effort: &str) -> Vec<String> {
     let mut args = factory_args(effort);
     args.extend([

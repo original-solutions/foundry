@@ -33,11 +33,13 @@ use super::director_thread::sessions::{
 use super::held::SANDBOX_REFUSED;
 use super::messages::Message;
 use super::pass::Book;
+use super::release_manager::Placed;
 use super::worker::{
     CouncilReviewRead, CouncilReviewStart, CreateWorkspace, DirectorCitation, DirectorRead,
     DirectorResult, DirectorStart, DirectorState, FactoryFile, FileRead, ReleaseManagerRead,
-    ReleaseManagerStart, ResumeRefused, Resumed, ReviewRead, ReviewStart, RulingRead, RulingStart,
-    RulingStop, RulingStopRead, StoreView, Target, Worker, WorkerError, fleet_machine,
+    ReleaseManagerResult, ReleaseManagerStart, ReleaseManagerState, ResumeRefused, Resumed,
+    ReviewRead, ReviewStart, RulingRead, RulingStart, RulingStop, RulingStopRead, StoreView,
+    Target, Worker, WorkerError, fleet_machine,
 };
 use crate::secrets::redact;
 use crate::sessions::factory::{FactoryStart, GateStart, SendRefused};
@@ -694,11 +696,32 @@ fn release_manager_state_read(answer: &Answer) -> Result<ReleaseManagerRead, Wor
     if !success(answer) {
         return Err(WorkerError::Failed(reason(answer)));
     }
-    serde_json::from_slice::<ReleaseManagerRead>(&answer.body).map_err(|e| {
+    let read = serde_json::from_slice::<ReleaseManagerRead>(&answer.body).map_err(|e| {
         WorkerError::Failed(format!(
             "the machine's answer is not a release manager state: {e}"
         ))
-    })
+    })?;
+    let state = match read.state {
+        ReleaseManagerState::Done { result } => ReleaseManagerState::Done {
+            result: match result {
+                ReleaseManagerResult::Order { order } => ReleaseManagerResult::Order {
+                    order: order
+                        .into_iter()
+                        .map(|placed| Placed {
+                            why: redact(&placed.why),
+                            ..placed
+                        })
+                        .collect(),
+                },
+                ReleaseManagerResult::NoAnswer { why } => {
+                    ReleaseManagerResult::NoAnswer { why: redact(&why) }
+                }
+                ReleaseManagerResult::Unknown => ReleaseManagerResult::Unknown,
+            },
+        },
+        other => other,
+    };
+    Ok(ReleaseManagerRead { state, ..read })
 }
 
 const REVIEW_WHY_CHARS: usize = 200;
@@ -2496,7 +2519,7 @@ mod tests {
 
     mod release_manager {
         use super::*;
-        use crate::factory::release_manager::{Candidate, Placed};
+        use crate::factory::release_manager::Candidate;
         use crate::factory::worker::{ReleaseManagerResult, ReleaseManagerState};
 
         const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";

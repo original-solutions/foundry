@@ -202,7 +202,18 @@ impl ReleaseManagers {
     }
 
     pub(crate) fn begin(&self, workspace: WorkspaceId, start: ReleaseManagerStart) {
-        let _ = (workspace, start);
+        let key = key(&start.head);
+        session_job::begin(&self.jobs, workspace, key, |stopped| {
+            Job {
+                workspace,
+                start,
+                host: self.host.clone(),
+                look_every: self.look_every,
+                limit: self.limit,
+                stopped,
+            }
+            .run()
+        });
     }
 
     pub(crate) fn stop(&self, workspace: WorkspaceId) -> bool {

@@ -1210,6 +1210,13 @@ async fn local_launch(
     })
 }
 
+fn reader_model(kind: MarkKind) -> &'static str {
+    match kind {
+        MarkKind::ReleaseManager => claude::RELEASE_MANAGER_MODEL,
+        _ => claude::ARBITER_MODEL,
+    }
+}
+
 impl Sessions {
     pub(crate) fn with_github(self, http: Arc<dyn Http>) -> Self {
         self.inner.identities.read_with(http);
@@ -1367,7 +1374,7 @@ impl Sessions {
         start: ArbiterStart,
         first: Message,
     ) -> Result<SessionId, SessionError> {
-        self.start_reader(workspace, worktree, start, first, MarkKind::Draft)
+        self.start_reader(workspace, worktree, start, first, MarkKind::ReleaseManager)
             .await
     }
 
@@ -1382,7 +1389,7 @@ impl Sessions {
         let mark = Mark::of(start.project, kind);
         let start = GateStart {
             project: start.project,
-            model: claude::ARBITER_MODEL.into(),
+            model: reader_model(kind).into(),
             effort: start.effort,
         };
         self.start_gate_kind(
@@ -8205,6 +8212,13 @@ exec "$agent" "$@""#;
             assert_eq!(typed, ARBITER_LINE);
             assert_eq!(f.sessions.is_factory(id), Some(project));
             assert!(f.sessions.is_gate_session(id));
+        }
+
+        #[test]
+        fn only_the_release_manager_reads_on_opus() {
+            assert_eq!(reader_model(MarkKind::ReleaseManager), "opus");
+            assert_eq!(reader_model(MarkKind::Ruling), "fable");
+            assert_eq!(reader_model(MarkKind::Draft), "fable");
         }
 
         #[tokio::test]
