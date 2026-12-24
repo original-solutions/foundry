@@ -52,7 +52,7 @@ export function SettingsAway({ state, machines, here, holds }: PageProps & { hol
   const [answered, setAnswered] = useState<{ seq: number; settings: AwaySettings }>();
   const saved = answered && answered.seq === seq ? answered.settings : state.settings.away;
   return (
-    <Section title="When nobody is watching" sub="For every machine and browser.">
+    <Section title="When nobody is watching" sub="For every machine and browser." className="mt-8">
       <Form saved={saved ?? neverSaved()} off={state.synced && !saved} access={access} onSaved={(settings) => setAnswered({ seq, settings })} />
       <Machines machines={rankedMachines(machines)} holds={holds} />
     </Section>
