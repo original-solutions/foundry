@@ -6920,7 +6920,7 @@ exec "$agent" "$@""#;
 
             use super::*;
 
-            fn key(f: &Fx, status: AccountStatus) -> AccountRecord {
+            pub(super) fn key(f: &Fx, status: AccountStatus) -> AccountRecord {
                 let record = account(f, "Team key", status);
                 let record = AccountRecord {
                     kind: AccountKind::ApiKey,
@@ -7229,6 +7229,7 @@ exec "$agent" "$@""#;
             let _ = held(&mut f).await;
             let first = account(&f, "a@x.com", AccountStatus::Ready);
             let second = account(&f, "b@x.com", AccountStatus::Ready);
+            let key = on_a_key::key(&f, AccountStatus::Ready);
             ordered(&f, &[&first, &second]);
 
             let id = f
@@ -7246,7 +7247,12 @@ exec "$agent" "$@""#;
             let settings: serde_json::Value = serde_json::from_str(&text).unwrap();
             let denied = settings["permissions"]["deny"].as_array().unwrap();
             let default = f.data.path().join("default-login").display().to_string();
-            for directory in [&first.directory, &second.directory, &default] {
+            for directory in [
+                &first.directory,
+                &second.directory,
+                &key.directory,
+                &default,
+            ] {
                 for entry in [".credentials.json", ".claude.json", "projects/**/*.jsonl"] {
                     let rule = format!("Read(/{directory}/{entry})");
                     assert!(

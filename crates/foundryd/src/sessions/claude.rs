@@ -6453,6 +6453,78 @@ mod account_checks {
         }
 
         #[tokio::test]
+        async fn a_sign_in_at_its_limit_refuses_the_start_and_the_key_beside_it_is_not_used() {
+            for kind in KINDS {
+                let rig = Rig::new(None);
+                let key = held_key(&rig, kind, AccountStatus::Ready);
+                let sign_in = signed_in_here(&rig, "a@example.com");
+                let at_limit = AccountRecord {
+                    status: AccountStatus::AtLimit,
+                    ..sign_in
+                };
+                rig.write(&at_limit);
+
+                let (reason, said) = refused(&rig, None).await;
+
+                assert_eq!(reason, "account_at_limit", "{kind:?}");
+                assert_eq!(
+                    said,
+                    "a@example.com hit its usage limit on this machine. Try again, or pick another account."
+                );
+                assert_eq!(rig.record(at_limit.id), at_limit);
+                assert_eq!(rig.record(key.id), key);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_sign_in_found_logged_out_refuses_the_start_and_the_key_beside_it_is_not_used() {
+            for kind in KINDS {
+                let rig = Rig::new(None);
+                let key = held_key(&rig, kind, AccountStatus::Ready);
+                let sign_in = signed_in_here(&rig, "a@example.com");
+                rig.answer(Path::new(&sign_in.directory), None);
+
+                assert_eq!(
+                    refused(&rig, None).await.0,
+                    "account_signed_out",
+                    "{kind:?}"
+                );
+                assert_eq!(rig.record(sign_in.id).status, AccountStatus::SignedOut);
+                assert_eq!(
+                    refused(&rig, None).await.0,
+                    "account_signed_out",
+                    "{kind:?}"
+                );
+                assert_eq!(rig.record(key.id), key);
+            }
+        }
+
+        #[tokio::test]
+        async fn the_folder_of_every_kind_of_account_held_here_is_closed_to_a_factory_session() {
+            let rig = Rig::new(None);
+            let mut held: Vec<PathBuf> = [
+                AccountKind::Subscription,
+                AccountKind::ApiKey,
+                AccountKind::Endpoint,
+                AccountKind::Unknown,
+            ]
+            .map(|kind| PathBuf::from(held_key(&rig, kind, AccountStatus::Ready).directory))
+            .into();
+            held.push(rig.default_location());
+            held.sort();
+            let removed = held_key(&rig, AccountKind::ApiKey, AccountStatus::Ready);
+            rig.write(&AccountRecord {
+                removed: true,
+                ..removed
+            });
+
+            let mut closed = rig.login.config_dirs().await.unwrap();
+
+            closed.sort();
+            assert_eq!(closed, held);
+        }
+
+        #[tokio::test]
         async fn a_picked_key_starts_past_the_sign_ins_and_asks_for_no_login() {
             let rig = Rig::new(None);
             let key = held_key(&rig, AccountKind::Endpoint, AccountStatus::Ready);
