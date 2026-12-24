@@ -2281,7 +2281,7 @@ mod codex_hooks {
     }
 
     #[tokio::test]
-    async fn a_prompt_records_the_conversation_and_a_null_transcript_leaves_the_one_there() {
+    async fn a_null_transcript_leaves_the_one_there_only_while_the_conversation_is_the_same() {
         let mut f = Fixture::new(SCRIPT).await;
         let id = codex(&mut f).await;
         let prompt = payload(PROMPT);
@@ -2295,11 +2295,16 @@ mod codex_hooks {
         assert_eq!(held.transcript, transcript);
 
         let mut next = with(PROMPT, "transcript_path", Value::Null);
+        post(&f, id, &next).await;
+        let held = f.record(id).unwrap().body;
+        assert_eq!(held.conversation.as_deref(), prompt["session_id"].as_str());
+        assert_eq!(held.transcript, transcript);
+
         next["session_id"] = json!("01a29fb0-next");
         post(&f, id, &next).await;
         let held = f.record(id).unwrap().body;
         assert_eq!(held.conversation.as_deref(), Some("01a29fb0-next"));
-        assert_eq!(held.transcript, transcript);
+        assert_eq!(held.transcript, None);
     }
 
     #[tokio::test]

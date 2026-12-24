@@ -182,6 +182,14 @@ fn ran(body: &mut Session, model: Option<&str>) {
     }
 }
 
+fn transcript_after(body: &Session, conversation: &str, named: Option<&str>) -> Option<String> {
+    let keeps =
+        body.provider == Provider::Codex && body.conversation.as_deref() == Some(conversation);
+    named
+        .map(str::to_owned)
+        .or_else(|| body.transcript.clone().filter(|_| keeps))
+}
+
 fn trail_state(state: SessionState) -> Option<TrailState> {
     match state {
         SessionState::Working => Some(TrailState::Working),
@@ -1888,10 +1896,8 @@ impl Inner {
     }
 
     async fn take_prompt(&self, body: &mut Session, conversation: &str, transcript: Option<&str>) {
+        body.transcript = transcript_after(body, conversation, transcript);
         body.conversation = Some(conversation.to_owned());
-        if transcript.is_some() || body.provider != Provider::Codex {
-            body.transcript = transcript.map(str::to_owned);
-        }
         if body.folder.is_none() {
             body.folder = self.workspace_folder(body.workspace).await;
         }
@@ -2922,6 +2928,47 @@ async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, SessionError> {
     Ok(tokio::task::spawn_blocking(work).await?)
+}
+
+#[cfg(test)]
+mod prompt_transcript {
+    use super::*;
+
+    fn held(provider: Provider) -> Session {
+        serde_json::from_value(serde_json::json!({
+            "id": uuid::Uuid::nil(),
+            "workspace": uuid::Uuid::nil(),
+            "terminal": uuid::Uuid::nil(),
+            "model": "gpt-5.5-codex",
+            "state": "idle",
+            "provider": provider,
+            "conversation": "conv-a",
+            "transcript": "/codex/conv-a.jsonl",
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_null_path_keeps_the_one_there_only_in_the_same_codex_conversation() {
+        let codex = held(Provider::Codex);
+        assert_eq!(
+            transcript_after(&codex, "conv-a", None).as_deref(),
+            Some("/codex/conv-a.jsonl")
+        );
+        assert_eq!(transcript_after(&codex, "conv-b", None), None);
+        let claude = held(Provider::Claude);
+        assert_eq!(transcript_after(&claude, "conv-a", None), None);
+    }
+
+    #[test]
+    fn a_named_path_is_taken_in_any_conversation() {
+        for provider in [Provider::Codex, Provider::Claude] {
+            for conversation in ["conv-a", "conv-b"] {
+                let path = transcript_after(&held(provider), conversation, Some("/new.jsonl"));
+                assert_eq!(path.as_deref(), Some("/new.jsonl"));
+            }
+        }
+    }
 }
 
 /// [`Sessions::adopt`] against a store that is busy for a while. The sessions are ones whose
