@@ -1,14 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{
-    AccountKind, HostKind, HostOptions, HostSettings, IdentityKey, PoolMode, ProjectFactory,
-    ProjectHost, Provider,
+    AccountKind, HostKind, HostOptions, HostSettings, IdentityKey, MergeQueue, PoolMode,
+    ProjectFactory, ProjectHost, Provider,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
     AGENT_PROVIDERS_SINCE, AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE,
-    OVERFLOW_SINCE, POOL_SINCE, RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE,
-    SCHEDULES_SINCE,
+    OVERFLOW_SINCE, POOL_SINCE, QUEUE_RECORD_SINCE, RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE,
+    SCHEDULE_EFFORT_SINCE, SCHEDULES_SINCE,
 };
 use foundry_proto::settings::{
     CODEX_KEYS, Edit, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Project, ProviderAccounts,
@@ -22,6 +22,7 @@ use crate::factory::ledger::events::names::FINISHED;
 use crate::factory::vims::rules::{self, Refusal, VimsAsk, field};
 use crate::store::{Store, StoreError};
 
+use super::merge::keep_queue;
 use super::{Facts, Verdict, fold, holding, known, passed_on_refusal};
 
 pub(super) fn breaks(
@@ -36,6 +37,7 @@ pub(super) fn breaks(
             if let Err(refusal) = keep_director(held, &mut kept, speaks) {
                 return Ok(Verdict::Breaks(refusal));
             }
+            keep_merge_queue(held, &mut kept, speaks);
             keep_schedule_effort(&mut kept, speaks);
             Some(kept)
         }
@@ -310,6 +312,7 @@ pub(super) fn held_pool(held: &SharedSettings) -> PoolMode {
 pub(super) struct Held<'a> {
     pub pool: PoolMode,
     pub director: &'a str,
+    pub queue: Option<(MergeQueue, bool)>,
     pub schedule_effort: Option<&'a str>,
     pub codex: Option<&'a SharedSettings>,
 }
@@ -319,6 +322,13 @@ impl<'a> Held<'a> {
         let director = match edit {
             Edit::SetProjectFactory { project, .. } => held_director(settings, project),
             _ => "",
+        };
+        let queue = match edit {
+            Edit::SetProjectFactory { project, .. } => settings
+                .project_factory
+                .get(project)
+                .map(|factory| (factory.merge_queue, factory.release_manager)),
+            _ => None,
         };
         let schedule_effort = match edit {
             Edit::ChangeSchedule { id, .. } => settings
@@ -330,6 +340,7 @@ impl<'a> Held<'a> {
         Self {
             pool: held_pool(settings),
             director,
+            queue,
             schedule_effort,
             codex: (adds_codex(settings, edit) || CODEX_KEYS.contains(edit.key().setting()))
                 .then_some(settings),
@@ -365,6 +376,21 @@ pub(super) fn changes_director(edit: &Edit, held: Held) -> bool {
 
 pub(super) fn held_back_for_director(edit: &Edit, speaks: u16, held: Held) -> bool {
     changes_director(edit, held) && speaks >= edit.key().setting().since()
+}
+
+pub(super) fn changes_merge_queue(edit: &Edit, held: Held) -> bool {
+    let Edit::SetProjectFactory { factory, .. } = edit else {
+        return false;
+    };
+    let unset = ProjectFactory::default();
+    let queue = held
+        .queue
+        .unwrap_or((unset.merge_queue, unset.release_manager));
+    (factory.merge_queue, factory.release_manager) != queue
+}
+
+pub(super) fn held_back_for_merge_queue(edit: &Edit, speaks: u16, held: Held) -> bool {
+    changes_merge_queue(edit, held) && speaks >= edit.key().setting().since()
 }
 
 pub(super) fn changes_schedule(edit: &Edit) -> bool {
@@ -434,6 +460,15 @@ pub(super) fn keep_director(
     Ok(())
 }
 
+pub(super) fn keep_merge_queue(held: &SharedSettings, edit: &mut Edit, speaks: u16) {
+    if speaks < QUEUE_RECORD_SINCE
+        && let Edit::SetProjectFactory { project, factory } = edit
+    {
+        let unset = ProjectFactory::default();
+        keep_queue(factory, held.project_factory.get(project).unwrap_or(&unset));
+    }
+}
+
 fn kept_director_refusal(factory: &ProjectFactory, speaks: u16) -> Option<Refusal> {
     if factory.director.is_empty() {
         return None;
@@ -470,10 +505,17 @@ pub(super) fn passed_on_refusal_of(
              protocol {speaks}: the pool setting needs protocol {POOL_SINCE}"
         );
     }
-    if held_back_for_director(edit, speaks, held) {
+    if speaks < DIRECTOR_SETTINGS_SINCE && held_back_for_director(edit, speaks, held) {
         return format!(
             "cannot pass a project's Director login on to {acting}, the acting coordinator, \
              which speaks protocol {speaks}: the Director login needs protocol {DIRECTOR_SETTINGS_SINCE}"
+        );
+    }
+    if held_back_for_merge_queue(edit, speaks, held) {
+        return format!(
+            "cannot pass a project's merge queue settings on to {acting}, the acting coordinator, \
+             which speaks protocol {speaks}: the merge queue settings need protocol \
+             {QUEUE_RECORD_SINCE}"
         );
     }
     if held_back_for_schedule_change(edit, speaks) {

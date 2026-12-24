@@ -2496,10 +2496,11 @@ impl Priority {
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum MergeQueue {
-    #[default]
-    Off,
     Press,
     Auto,
+    #[default]
+    #[serde(other)]
+    Off,
 }
 
 impl MergeQueue {

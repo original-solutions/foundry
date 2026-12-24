@@ -44,8 +44,8 @@ use foundry_proto::messages::{
     ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, COUNCIL_SETTLE_SINCE, Call, DIRECTOR_CALLS_SINCE,
     DIRECTOR_SAVE_SINCE, DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE, FACTORY_CONFIG_SINCE,
     FACTORY_RESUME_SINCE, FORGET_SINCE, HOSTS_SINCE, ISSUE_SEARCH_SINCE, MACHINE_SETTINGS_SINCE,
-    MIN_PROTOCOL, PROTOCOL, PULL_READ_SINCE, PeerMessage, RESUME_COMMENTS_SINCE, SETTLE_SINCE,
-    STORAGE_SINCE, UPDATES_SINCE,
+    MIN_PROTOCOL, PROTOCOL, PULL_READ_SINCE, PeerMessage, QUEUE_RECORD_SINCE,
+    RESUME_COMMENTS_SINCE, SETTLE_SINCE, STORAGE_SINCE, UPDATES_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -140,6 +140,8 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         ["", "api", "machines", _, "director", "work"] => DIRECTOR_THREAD_SINCE,
         ["", "api", "factory", "runs", _, "settle"] => COUNCIL_SETTLE_SINCE,
         ["", "api", "factory", "runs", _, "pull"] => PULL_READ_SINCE,
+        ["", "api", "factory", "runs", _, "queue"]
+        | ["", "api", "projects", _, "merge-queue", "try-again"] => QUEUE_RECORD_SINCE,
         ["", "api", "machines", _, "director-thread", _] => DIRECTOR_CALLS_SINCE,
         [
             "",

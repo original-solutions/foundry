@@ -114,6 +114,13 @@ impl QueueRecords {
         })
     }
 
+    pub fn take_out(&self, project: ProjectId, run: &RunId) -> Result<(), QueueError> {
+        self.change(project, |record| {
+            record.presses.retain(|press| press.run != *run);
+            record.next.retain(|marked| marked != run);
+        })
+    }
+
     pub fn next(&self, project: ProjectId, run: &RunId) -> Result<bool, QueueError> {
         self.change(project, |record| {
             let marked = !record.next.contains(run);
@@ -390,6 +397,30 @@ mod tests {
         assert!(queue.next(project, &run(7)).unwrap());
         assert!(!queue.next(project, &run(9)).unwrap());
         assert_eq!(queue.read(project).unwrap().unwrap().next, [run(9), run(7)]);
+    }
+
+    #[test]
+    fn taking_a_run_out_removes_only_its_own_press_and_mark() {
+        let machine = machine();
+        let project = ProjectId::random();
+        let queue = machine.queue(3);
+        queue.take_out(project, &run(9)).unwrap();
+        assert_eq!(machine.records(machine.me), [], "nothing to remove");
+        for issue in [7, 9, 8] {
+            add(&queue, project, issue, HEAD, &["title"]);
+            assert!(queue.next(project, &run(issue)).unwrap());
+        }
+        queue.ask_try_again(project).unwrap();
+        queue.take_out(project, &run(9)).unwrap();
+        assert_eq!(
+            queue.read(project).unwrap(),
+            Some(QueueRecord {
+                next: vec![run(7), run(8)],
+                presses: vec![pressed(7, HEAD, &["title"]), pressed(8, HEAD, &["title"])],
+                try_again: true,
+                ..QueueRecord::new(project, 3)
+            })
+        );
     }
 
     #[test]

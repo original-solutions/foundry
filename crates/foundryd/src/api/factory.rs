@@ -2604,6 +2604,7 @@ enum QueueAsk {
 const NOT_ADDED: &str = "the pull request was not added to the merge queue";
 const NOT_MARKED: &str = "the pull request was not marked to merge next";
 const NOT_TAKEN_OUT: &str = "the pull request was not taken out of the merge queue";
+const STILL_STORED: &str = "the pull request's label queue:out is on, but its press and its mark to merge next were not removed; take it out again to remove them";
 const NOT_ASKED_AGAIN: &str = "the merge queue was not asked to try again";
 
 impl QueueAsk {
@@ -2883,7 +2884,7 @@ async fn queue_next(view: &View, here: QueueHere, run: RunId) -> Result<Response
 
 async fn queue_take_out(view: &View, here: QueueHere, run: RunId) -> Result<Response, ApiError> {
     let (settings, pr, _) = ready_pull(view, &run).await?;
-    let guard = here.guard;
+    let guard = here.guard.clone();
     let labelled = on_tracker(
         view,
         &settings,
@@ -2922,6 +2923,10 @@ async fn queue_take_out(view: &View, here: QueueHere, run: RunId) -> Result<Resp
     if let Err(lost) = labelled {
         return Err(lease_lost(view, &lost, NOT_TAKEN_OUT).await);
     }
+    queue_stored(view, here, STILL_STORED, move |records, project| {
+        records.take_out(project, &run)
+    })
+    .await?;
     view.answer_made(serde_json::json!({ "out": true })).await
 }
 

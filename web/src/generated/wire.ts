@@ -152,7 +152,7 @@ export type MachineStatus = "online" | "offline" | "unknown";
 
 export type ManualWorkspace = { workspace: WorkspaceId, owner: MachineId, vims_id?: string, name: string, project: ProjectId, branch: string, source: string, vcpu?: number, power: Power, created?: string, setup_failed?: boolean, removal_asked?: boolean, removed?: boolean, };
 
-export type MergeQueue = "off" | "press" | "auto";
+export type MergeQueue = "press" | "auto" | "off";
 
 export type Minute = number;
 
