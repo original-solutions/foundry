@@ -6829,6 +6829,117 @@ pub(crate) mod tests {
         }
     }
 
+    mod merge_queue {
+        use super::*;
+
+        const STATUS_BEFORE: &str = r#"{"project":"d61d4e76-6be5-4d1b-b609-1f62d2a1faad","pass":41,"holds":true,"generation":3,"not_holding":null,"idle":null,"owner_ignored":false,"ready":[],"feedback_waiting":[],"runs":[],"held_up":[],"gate_infra":[],"finished":[],"foreign":[],"credential":null}"#;
+
+        fn run() -> serde_json::Value {
+            serde_json::json!({
+                "run": "original-solutions__foundry__129__1", "title": "t", "step": "pr-open",
+                "machine": "2adbf5e7-c151-48fb-a4c4-476578179f16", "gate_retries_used": 0,
+                "minutes_used": 1, "workspaces": [], "sessions": [], "holds_slot": false,
+                "holds_gate": false, "relaunching": false,
+            })
+        }
+
+        fn queue(state: RunQueueState) -> RunQueue {
+            RunQueue {
+                state,
+                head: "abc".into(),
+                place: None,
+                why: None,
+                next: false,
+                holds: Vec::new(),
+            }
+        }
+
+        fn assert_run_reads_and_writes(json: serde_json::Value, expected: RunQueue) {
+            let mut with = run();
+            with["queue"] = json;
+            let read: LiveRun = serde_json::from_value(with.clone()).unwrap();
+            assert_eq!(read.queue, Some(expected));
+            assert_eq!(serde_json::to_value(&read).unwrap(), with);
+        }
+
+        #[test]
+        fn a_run_reads_and_writes_each_queue_state_of_the_contract() {
+            use serde_json::json;
+            assert_run_reads_and_writes(
+                json!({"state": "testing", "head": "abc", "place": 1}),
+                RunQueue {
+                    place: Some(1),
+                    ..queue(RunQueueState::Testing)
+                },
+            );
+            assert_run_reads_and_writes(
+                json!({"state": "waiting", "head": "abc", "place": 4, "why": "unblocks 3 issues", "next": true}),
+                RunQueue {
+                    place: Some(4),
+                    why: Some("unblocks 3 issues".into()),
+                    next: true,
+                    ..queue(RunQueueState::Waiting)
+                },
+            );
+            assert_run_reads_and_writes(
+                json!({"state": "out", "head": "abc", "why": "lint has not finished"}),
+                RunQueue {
+                    why: Some("lint has not finished".into()),
+                    ..queue(RunQueueState::Out)
+                },
+            );
+            assert_run_reads_and_writes(
+                json!({"state": "person", "head": "abc", "holds": [{"key": "path:a.yml", "text": "It changes the protected file a.yml."}]}),
+                RunQueue {
+                    holds: vec![QueueHold {
+                        key: "path:a.yml".into(),
+                        text: "It changes the protected file a.yml.".into(),
+                    }],
+                    ..queue(RunQueueState::Person)
+                },
+            );
+        }
+
+        #[test]
+        fn a_run_and_a_status_from_before_the_queue_read_none_and_write_no_key() {
+            let read: LiveRun = serde_json::from_value(run()).unwrap();
+            assert_eq!(read.queue, None);
+            assert_eq!(serde_json::to_value(&read).unwrap(), run());
+            let status: FactoryStatus = serde_json::from_str(STATUS_BEFORE).unwrap();
+            assert_eq!(status.queue, None);
+            assert_eq!(serde_json::to_string(&status).unwrap(), STATUS_BEFORE);
+        }
+
+        #[test]
+        fn a_status_reads_and_writes_its_queue_line_and_skips_what_is_empty() {
+            for (line, try_again, text) in [
+                (
+                    Some("main is red: lint"),
+                    false,
+                    r#"{"line":"main is red: lint"}"#,
+                ),
+                (
+                    Some("Stopped"),
+                    true,
+                    r#"{"line":"Stopped","try_again":true}"#,
+                ),
+                (None, false, "{}"),
+            ] {
+                let mut status: FactoryStatus = serde_json::from_str(STATUS_BEFORE).unwrap();
+                status.queue = Some(QueueLine {
+                    line: line.map(Into::into),
+                    try_again,
+                });
+                assert_round_trip(&status);
+                let json = serde_json::to_value(&status).unwrap();
+                assert_eq!(
+                    json["queue"],
+                    serde_json::from_str::<serde_json::Value>(text).unwrap()
+                );
+            }
+        }
+    }
+
     mod agent_providers {
         use super::*;
 
