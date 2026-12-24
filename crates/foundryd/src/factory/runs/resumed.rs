@@ -275,9 +275,13 @@ fn left_stuck(issue: u64, closed: bool, labels: &[String]) -> Option<String> {
     if closed {
         return Some(format!("issue {issue} is closed"));
     }
-    let stuck = State::Stuck.label();
-    (!labels.iter().any(|label| label == stuck))
-        .then(|| format!("issue {issue} no longer carries {stuck}"))
+    let stuck = State::Stuck;
+    (!has_label(labels, stuck))
+        .then(|| format!("issue {issue} no longer carries {}", stuck.label()))
+}
+
+fn has_label(labels: &[String], state: State) -> bool {
+    labels.iter().any(|label| label == state.label())
 }
 
 fn issue_allows<T: Commenting + ?Sized>(
@@ -554,6 +558,23 @@ fn held_for_a_merge(
     end_held(ctx, ask, pr).map(Some)
 }
 
+fn moved_by_the_hold(
+    ctx: &RunContext<'_>,
+    ask: &ResumeAsk,
+) -> Result<Option<ResumedStep>, RunError> {
+    let (repo, issue) = (ctx.repo(), ask.run.issue());
+    let own = newest_own(ctx, issue)?;
+    let Some(pr) = own.and_then(|own| merged_hold::told(&own.body)) else {
+        return Ok(None);
+    };
+    let instructors = &ctx.config.instructors;
+    match merged_hold::judge(ctx.ledger, ctx.tracker()?, repo, issue, instructors)? {
+        Judged::Held(pull) if pull.number == pr => end_held(ctx, ask, pr).map(Some),
+        Judged::Waits(why) => Ok(Some(ResumedStep::WaitsFor(why))),
+        Judged::Held(_) | Judged::Clear => Ok(None),
+    }
+}
+
 fn end_held(ctx: &RunContext<'_>, ask: &ResumeAsk, pr: u64) -> Result<ResumedStep, RunError> {
     let why = merged_hold::reason(ask.run.issue(), pr);
     let state = match ask.asked_by {
@@ -588,9 +609,11 @@ pub fn advance(ctx: &RunContext<'_>, held: &StoredResumeAsk) -> Result<ResumedSt
     } else {
         let detail = ctx.tracker()?.issue(ctx.repo(), run.issue())?;
         if let Some(why) = left_stuck(run.issue(), detail.closed, &detail.labels) {
-            let own = newest_own(ctx, run.issue())?;
-            if let Some(pr) = own.and_then(|own| merged_hold::told(&own.body)) {
-                return end_held(ctx, ask, pr);
+            if !detail.closed
+                && has_label(&detail.labels, State::Proposed)
+                && let Some(step) = moved_by_the_hold(ctx, ask)?
+            {
+                return Ok(step);
             }
             finish(ctx, ask, ResumeState::Deleted)?;
             return Ok(ResumedStep::Withdrawn(why));

@@ -85,15 +85,43 @@ fn the_answer_to_the_move_is_lost(rig: &mut Rig) {
     );
 }
 
-fn note_of(rig: &mut Rig, run: &RunId) -> String {
-    let report = rig.pass();
-    assert_eq!(report.failed, None, "{report:?}");
-    report
-        .runs
+fn reason_on_the_card(rig: &Rig, run: &RunId) -> String {
+    let held_up = rig.status().held_up;
+    held_up
         .iter()
-        .find(|(noted, _)| noted == run)
-        .map(|(_, said)| said.clone())
-        .unwrap_or_else(|| panic!("run {run} has no note: {report:?}"))
+        .find(|held| held.run == *run)
+        .map(|held| held.reason.clone())
+        .unwrap_or_else(|| panic!("run {run} is not held up: {held_up:?}"))
+}
+
+fn is_told_and_not_moved(rig: &mut Rig, run: &RunId) {
+    rig.hub.merge_at(12, "fac/7-1", SECOND);
+    rig.hub.fail("--add-label factory:proposed", 1);
+    again(rig);
+    assert_eq!(said(rig).len(), 1, "{:?}", said(rig));
+    assert_eq!(rig.hub.labels(7), ["factory:stuck"]);
+    assert_eq!(ask_state(rig, run), Some(ResumeState::Starting));
+}
+
+type Move = (&'static str, fn(&Rig));
+
+fn moves_that_are_not_the_holds() -> [Move; 4] {
+    [
+        ("is closed", |rig| {
+            rig.hub.edit(7, |issue| issue.closed = true)
+        }),
+        ("is closed", |rig| {
+            relabel(rig, "factory:proposed");
+            rig.hub.edit(7, |issue| issue.closed = true);
+        }),
+        ("no longer carries factory:stuck", |rig| {
+            relabel(rig, "factory:needs-info");
+        }),
+        ("no longer carries factory:stuck", |rig| {
+            rig.hub.edit_body(7, "tom", AFTER);
+            relabel(rig, "factory:proposed");
+        }),
+    ]
 }
 
 fn is_refused_for_the_merge(state: Option<ResumeState>) {
@@ -425,6 +453,39 @@ mod asked_to_resume_by_a_comment {
         assert_eq!(resume_calls(&rig), []);
         assert_eq!(failures(&rig), Vec::<String>::new());
     }
+
+    #[test]
+    fn is_told_it_failed_when_something_else_moved_the_issue() {
+        for (why, moved) in moves_that_are_not_the_holds() {
+            let mut rig = Rig::new();
+            let run = resumable(&mut rig);
+            tom(&rig, "try the other approach", FIRST);
+            clean(&mut rig);
+            is_told_and_not_moved(&mut rig, &run);
+            moved(&rig);
+            again(&mut rig);
+            assert_ne!(ask_state(&rig, &run), Some(ResumeState::Starting), "{why}");
+            assert_eq!(resume_calls(&rig), [], "{why}");
+            let failures = failures(&rig);
+            assert_eq!(failures.len(), 1, "{why}: {failures:?}");
+            assert!(failures[0].contains(why), "{why}: {failures:?}");
+        }
+    }
+
+    #[test]
+    fn is_not_told_or_moved_when_the_lease_is_lost_while_the_merges_are_read() {
+        let mut rig = Rig::new();
+        let run = resumable(&mut rig);
+        rig.hub.merge_at(12, "fac/7-1", SECOND);
+        tom(&rig, "try the other approach", THIRD);
+        lost_after(&mut rig, "mergedAt");
+        rig.pass();
+        assert_eq!(calls_with(&rig, "mergedAt"), 1);
+        assert_eq!(rig.hub.labels(7), ["factory:stuck"]);
+        assert_eq!(said(&rig), Vec::<String>::new());
+        assert_eq!(ask_state(&rig, &run), None);
+        assert_eq!(rig.hub.late_writes(), Vec::<String>::new());
+    }
 }
 
 mod asked_to_resume_on_the_card {
@@ -446,20 +507,55 @@ mod asked_to_resume_on_the_card {
     }
 
     #[test]
-    fn says_on_the_run_why_it_waits() {
+    fn says_on_the_card_why_it_waits() {
         let mut rig = Rig::new();
         let run = started(&mut rig, None);
         rig.hub.fail("mergedAt", 1);
-        let said = note_of(&mut rig, &run);
-        assert!(said.contains("could not be read"), "{said}");
+        clean(&mut rig);
+        let why = reason_on_the_card(&rig, &run);
+        assert!(why.contains("could not be read"), "{why}");
 
         rig.hub.merge_at(12, "fac/7-1", MERGED);
+        rig.hub.lock().edits_total.insert(7, 150);
+        again(&mut rig);
+        let why = reason_on_the_card(&rig, &run);
+        assert!(why.contains("is cut off"), "{why}");
+
+        rig.hub.lock().edits_total.clear();
         rig.hub.fail("what is still owed", 1);
-        rig.clock.advance(SNAPSHOT_EVERY);
-        let said = note_of(&mut rig, &run);
-        assert!(said.contains("could not be put back"), "{said}");
+        again(&mut rig);
+        let why = reason_on_the_card(&rig, &run);
+        assert!(why.contains("could not be put back"), "{why}");
         assert_eq!(rig.hub.labels(7), ["factory:stuck"]);
         assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting));
+    }
+
+    #[test]
+    fn is_not_said_to_be_held_when_something_else_moved_the_issue() {
+        for (why, moved) in moves_that_are_not_the_holds() {
+            let mut rig = Rig::new();
+            let run = started(&mut rig, None);
+            is_told_and_not_moved(&mut rig, &run);
+            moved(&rig);
+            again(&mut rig);
+            assert_eq!(ask_state(&rig, &run), Some(ResumeState::Deleted), "{why}");
+            assert_eq!(resume_calls(&rig), [], "{why}");
+        }
+    }
+
+    #[test]
+    fn waits_when_whether_the_hold_moved_the_issue_cannot_be_read() {
+        let mut rig = Rig::new();
+        let run = started(&mut rig, None);
+        rig.hub.merge_at(12, "fac/7-1", MERGED);
+        the_answer_to_the_move_is_lost(&mut rig);
+        clean(&mut rig);
+        rig.hub.fail("mergedAt", 1);
+        again(&mut rig);
+        assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting));
+        again(&mut rig);
+        is_held(&rig, 1);
+        is_refused_for_the_merge(ask_state(&rig, &run));
     }
 
     #[test]

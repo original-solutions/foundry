@@ -1331,7 +1331,7 @@ impl<'a, 'w> Pass<'a, 'w> {
 
     fn note(&mut self, run: &RunId, said: impl Into<String>) {
         let said = said.into();
-        if said.starts_with("error: ") || said.starts_with("the resume waits for ") {
+        if said.starts_with("error: ") || said.starts_with("the resume waits") {
             self.notes.insert(run.clone(), said.clone());
         }
         self.report.runs.push((run.clone(), said));
@@ -3050,6 +3050,12 @@ impl<'a, 'w> Pass<'a, 'w> {
                         Some(ResumeState::Failed { cause, reason }) => {
                             messages::resume_failed(cause.word(), reason.as_deref().unwrap_or(""))
                         }
+                        Some(ResumeState::Starting) => self
+                            .notes
+                            .get(&done.run.run)
+                            .map(|why| world.tracker.hide(why))
+                            .or_else(|| done.reason.clone())
+                            .unwrap_or_default(),
                         _ => done.reason.clone().unwrap_or_default(),
                     };
                     self.results.held_up.push(HeldUp {
