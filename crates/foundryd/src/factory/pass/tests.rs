@@ -9802,6 +9802,58 @@ mod director {
                 assert_eq!(gates(&rig), 1);
                 assert!(rig.memo.shadows_made().contains(&release_manager_name()));
             }
+
+            fn gate_slot_free_after(lose: impl FnOnce(&mut Rig)) -> bool {
+                let mut rig = Rig::new();
+                let workspace = there(&mut rig);
+                *rig.memo.asked.lock().unwrap() = Some(Asked {
+                    machine: builder_machine(),
+                    workspace,
+                    commit: String::new(),
+                    waiting: vec![5],
+                    since: Duration::ZERO,
+                    unread: 0,
+                });
+                rig.pass();
+                let other = rig.book.ticket(other_project());
+                assert!(!rig.book.take_gate(other, 1, None));
+                lose(&mut rig);
+                rig.pass();
+                rig.book.take_gate(other, 1, None)
+            }
+
+            #[test]
+            fn a_pass_without_the_lease_token_frees_the_slot_of_the_one_asked() {
+                assert!(gate_slot_free_after(|rig| rig.lease = LeaseState::NoToken));
+            }
+
+            #[test]
+            fn a_pass_whose_guard_fails_frees_the_slot_of_the_one_asked() {
+                assert!(gate_slot_free_after(|rig| rig.guard = Box::new(Lost)));
+            }
+
+            #[test]
+            fn a_pass_whose_guard_fails_and_whose_config_is_not_read_frees_the_slot() {
+                assert!(gate_slot_free_after(|rig| {
+                    rig.guard = Box::new(Lost);
+                    rig.hub.fail("git/ref/heads/main", 1);
+                }));
+            }
+
+            #[test]
+            fn a_pass_that_loses_the_lease_part_way_frees_the_slot_of_the_one_asked() {
+                assert!(gate_slot_free_after(|rig| {
+                    rig.hub.ready(5);
+                    rig.guard_for(1);
+                }));
+            }
+
+            #[test]
+            fn a_pass_that_fails_and_still_holds_the_lease_keeps_the_slot() {
+                assert!(!gate_slot_free_after(|rig| rig
+                    .hub
+                    .fail("factory:ready", 1)));
+            }
         }
 
         #[test]
@@ -21591,6 +21643,8 @@ mod gate_queue {
     mod release_manager {
         use super::*;
         use crate::factory::runs::progress::release_manager_name;
+        use crate::factory::runs::release_managing::Room as _;
+        use foundry_proto::messages::{PROTOCOL, RELEASE_MANAGER_SINCE};
 
         fn place(book: &Book, ticket: Ticket, view: &StoreView) -> Result<MachineId, Refused> {
             Queueing {
@@ -21648,6 +21702,109 @@ mod gate_queue {
                 place(&book, a, &one_machine(0)).unwrap_err().reasons,
                 ["builder: kept for a waiting gate"]
             );
+        }
+
+        fn two_machines(builder: u16, reviewer: u16) -> StoreView {
+            [(builder_machine(), builder), (reviewer_machine(), reviewer)]
+                .into_iter()
+                .fold(
+                    StoreView::builder().online(me()),
+                    |view, (machine, speaks)| {
+                        view.online(machine)
+                            .sample(sample(machine, 0))
+                            .held(machine, holding(true))
+                            .speaks(machine, speaks)
+                    },
+                )
+                .build()
+        }
+
+        fn held_on(book: &Book, view: &StoreView, machine: MachineId) -> u32 {
+            book.lock()
+                .counted(view)
+                .get(&machine)
+                .copied()
+                .unwrap_or(0)
+        }
+
+        fn beside_a_claim() -> (Book, Ticket, StoreView, MachineId, MachineId) {
+            let book = Book::default();
+            let a = begun(&book, project_id());
+            let view = two_machines(PROTOCOL, PROTOCOL);
+            let its = place(&book, a, &view).unwrap();
+            let Target::Machine(claims) = claim(&book, a, &view).unwrap() else {
+                panic!("the claim is on no machine");
+            };
+            assert_ne!(its, claims);
+            (book, a, view, its, claims)
+        }
+
+        #[test]
+        fn a_claim_that_is_made_takes_its_own_hold_and_not_this_one() {
+            let (book, a, view, its, claims) = beside_a_claim();
+            book.claimed(a, &gate(7));
+            book.unclaimed(a);
+            assert_eq!(held_on(&book, &view, its), 1);
+            assert_eq!(held_on(&book, &view, claims), 1);
+        }
+
+        #[test]
+        fn a_claim_that_is_not_made_drops_its_own_hold_and_not_this_one() {
+            let (book, a, view, its, claims) = beside_a_claim();
+            book.unclaimed(a);
+            assert_eq!(held_on(&book, &view, its), 1);
+            assert_eq!(held_on(&book, &view, claims), 0);
+        }
+
+        fn room(book: &Book, ticket: Ticket) -> ReleaseRoom<'_> {
+            ReleaseRoom {
+                book,
+                ticket,
+                pass: 1,
+                max_gates: 1,
+            }
+        }
+
+        #[test]
+        fn its_room_takes_no_slot_another_project_holds_and_gives_back_its_own() {
+            let book = Book::default();
+            let a = room(&book, begun(&book, project_id()));
+            let b = room(&book, begun(&book, other_project()));
+            assert!(b.take());
+            assert!(!a.take());
+            b.give();
+            assert!(a.take());
+            assert!(!b.take());
+            a.give();
+            assert!(b.take());
+        }
+
+        #[test]
+        fn its_room_places_it_on_a_machine_that_knows_it_and_holds_it_there() {
+            let book = Book::default();
+            let a = room(&book, begun(&book, project_id()));
+            let name = release_manager_name();
+            let old = RELEASE_MANAGER_SINCE - 1;
+            let refused = a
+                .place(&two_machines(old, old), &settings(1), LOGIN, &name)
+                .unwrap_err();
+            assert!(
+                refused.reasons.contains(&format!(
+                    "builder: speaks protocol {old}, below RELEASE_MANAGER_SINCE"
+                )),
+                "{refused:?}"
+            );
+            for (builder, reviewer, picked) in [
+                (RELEASE_MANAGER_SINCE, old, builder_machine()),
+                (old, RELEASE_MANAGER_SINCE, reviewer_machine()),
+            ] {
+                let view = two_machines(builder, reviewer);
+                assert_eq!(a.place(&view, &settings(1), LOGIN, &name), Ok(picked));
+                assert_eq!(held_on(&book, &view, picked), 1);
+            }
+            let view = two_machines(PROTOCOL, PROTOCOL);
+            assert_eq!(held_on(&book, &view, builder_machine()), 0);
+            assert_eq!(book.lock().holds[&project_id()].len(), 1);
         }
     }
 
