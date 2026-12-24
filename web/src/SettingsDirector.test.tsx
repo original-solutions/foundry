@@ -662,7 +662,6 @@ describe("director defaults", () => {
 });
 
 describe("the Director's thread", () => {
-  const noEffect = "This is saved, but has no effect yet.";
   const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
   const save = () => act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
   const helpOf = (el: HTMLElement) => within(row(el)).getByText(/^Default: /).parentElement!.textContent!.trim();
@@ -678,11 +677,10 @@ describe("the Director's thread", () => {
     expect(screen.queryAllByRole("button", { name: /^Use default/ })).toHaveLength(0);
   });
 
-  it("says on the rows of Compact at and Days kept alone that they have no effect yet", async () => {
+  it("says of no setting that it has no effect yet", async () => {
     await show(undefined);
-    expect(within(row(compactAt())).getByText(noEffect)).toBeDefined();
-    expect(within(row(daysKept())).getByText(noEffect)).toBeDefined();
-    expect(screen.getAllByText(noEffect)).toHaveLength(2);
+    expect(daysKept()).toBeDefined();
+    expect(screen.queryAllByText(/no effect/)).toHaveLength(0);
   });
 
   it("shows both defaults for a copy written before they existed, with nothing to save", async () => {

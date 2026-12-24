@@ -27,6 +27,10 @@ use crate::attention::{Attention, Marks, Retrier};
 use crate::claude_auth;
 use crate::clock::{self, Clock};
 use crate::coordinator::Coordinator;
+use crate::factory::director_thread::conversation;
+use crate::factory::director_thread::sessions::ThreadSessions;
+use crate::factory::fleet::FleetThreads;
+use crate::factory::ledger::Hide;
 use crate::factory::status::Freshness;
 use crate::gateway;
 use crate::github_http::{Http, UreqHttp};
@@ -754,11 +758,35 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     let machine_update_routes = api::machine_update::bare(api.clone(), home.clone(), stop, exe);
     let machine_settings_routes = api::machine_settings::bare(&api, gateway_reader.clone());
     let machine_priority_routes = api::machine_priority::router(coordinator.clone(), store.clone());
-    let director_routes = api::director_settings::router(coordinator.clone(), store.clone()).merge(
-        api::director_save::router(coordinator.clone(), store.clone(), peers.clone()),
+    let director_threads: Arc<dyn ThreadSessions> = Arc::new(FleetThreads::new(
+        crate::api::factory::reach(&placing),
+        tokio::runtime::Handle::current(),
+        leases.book(),
+    ));
+    let hide: Hide = {
+        let secrets = secrets.clone();
+        Arc::new(move |text: &str| crate::secrets::hide_known(text, &*secrets))
+    };
+    let director_routes = api::director_settings::router(coordinator.clone(), store.clone())
+        .merge(api::director_save::router(
+            coordinator.clone(),
+            store.clone(),
+            peers.clone(),
+        ))
+        .merge(api::director_thread::messages(
+            coordinator.clone(),
+            store.clone(),
+            peers.clone(),
+            hide.clone(),
+        ));
+    let director_thread_routes = api::director_thread::router(
+        store.clone(),
+        me,
+        secrets.clone(),
+        default_claude,
+        api.workspaces.data_dir().to_path_buf(),
+        director_threads.clone(),
     );
-    let director_thread_routes =
-        api::director_thread::router(store.clone(), me, secrets.clone(), default_claude);
     let council_routes = api::council_settings::router(coordinator.clone(), store.clone());
     let away_routes = api::away_settings::router(coordinator.clone(), store.clone());
     let account_routes = api::accounts::router(coordinator.clone(), store.clone());
@@ -917,6 +945,18 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 factory_lessons,
                 relay.clone(),
             )),
+        ),
+        (
+            "the Director conversation",
+            Box::pin(conversation::run(conversation::Driver {
+                me,
+                store: store.clone(),
+                hide,
+                wall: Arc::new(crate::wall::system_ms),
+                clock: clock.clone(),
+                acts: coordinator.clone(),
+                sessions: director_threads,
+            })),
         ),
         ("the relay", Box::pin(relay.run())),
         (
@@ -2632,6 +2672,7 @@ mod tests {
                     "schedules",
                     "the notify webhook",
                     "the factory",
+                    "the Director conversation",
                     "the relay",
                     "the cut-off",
                     "background fetches",
