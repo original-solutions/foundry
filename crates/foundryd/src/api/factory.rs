@@ -191,6 +191,7 @@ use crate::factory::worker::{
 };
 use crate::factory::{ActingCoordinator, Answering, Leased, Leases, github_repo, status};
 use crate::git_auth::{GITHUB_WEB, NoToken, github_page};
+use crate::lock::lock;
 use crate::secrets::{self, Secrets, redact};
 use crate::sessions::FactoryResumed;
 use crate::sessions::SessionError;
@@ -2253,6 +2254,35 @@ async fn resume_here(
     Err(ApiError::Rejected(status, view.hide(said).await))
 }
 
+fn merges_through_its_queue(
+    settings: &SharedSettings,
+    repo: &str,
+    held: Option<ProjectId>,
+) -> bool {
+    if let Some(project) = held {
+        return merging::queued(settings, project);
+    }
+    let on_repo: Vec<ProjectId> = settings
+        .projects
+        .iter()
+        .filter(|project| {
+            github_repo(&project.repo).is_some_and(|of| of.eq_ignore_ascii_case(repo))
+        })
+        .map(|project| project.id)
+        .collect();
+    let on = |project: &ProjectId| {
+        settings
+            .project_factory
+            .get(project)
+            .is_some_and(|factory| factory.on)
+    };
+    let any_on = on_repo.iter().any(on);
+    on_repo
+        .iter()
+        .filter(|project| !any_on || on(project))
+        .any(|project| merging::queued(settings, *project))
+}
+
 async fn merge_run(
     State(view): State<Arc<View>>,
     headers: HeaderMap,
@@ -2260,17 +2290,13 @@ async fn merge_run(
 ) -> Result<Response, ApiError> {
     let run = run_named(&id)?;
     let settings = on_store(&view.store, |store| store.settings()).await?;
-    let queued = settings.projects.iter().any(|project| {
-        github_repo(&project.repo).is_some_and(|repo| repo.eq_ignore_ascii_case(run.repo()))
-            && merging::queued(&settings, project.id)
-    });
-    if queued {
-        return Err(conflict(MERGES_THROUGH_ITS_QUEUE.to_owned()));
-    }
     let held = view
         .leases
         .of_repo(run.repo())
         .and_then(|(project, leased): (ProjectId, Leased)| leased.holding().map(|_| project));
+    if merges_through_its_queue(&settings, run.repo(), held) {
+        return Err(conflict(MERGES_THROUGH_ITS_QUEUE.to_owned()));
+    }
     if let Some(project) = held {
         view.readable().await?;
         return merge_here(&view, run, project).await;
@@ -2579,15 +2605,29 @@ async fn merge_here(view: &View, run: RunId, project: ProjectId) -> Result<Respo
             "the gate has not passed on this pull request's head".to_owned(),
         ));
     };
-    on_tracker(
+    let store = Arc::clone(&view.store);
+    let sent = on_tracker(
         view,
         &settings,
         project,
         run.repo(),
         "the merge was not made",
-        move |tracker, repo| Ok(tracker.merge_pull_request(repo, pr, &pass.sha)?),
+        move |tracker, repo| {
+            let newest = lock(&store).settings();
+            match newest.map(|settings| merging::queued(&settings, project)) {
+                Ok(false) => {
+                    tracker.merge_pull_request(repo, pr, &pass.sha)?;
+                    Ok(Ok(true))
+                }
+                Ok(true) => Ok(Ok(false)),
+                Err(error) => Ok(Err(error)),
+            }
+        },
     )
-    .await?;
+    .await??;
+    if !sent {
+        return Err(conflict(MERGES_THROUGH_ITS_QUEUE.to_owned()));
+    }
     view.answer_made(serde_json::json!({ "merged": true }))
         .await
 }
