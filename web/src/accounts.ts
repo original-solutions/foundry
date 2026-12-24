@@ -1,6 +1,6 @@
-import { post, refused } from "./api";
-import { CODEX_OPEN, EFFORTS, KNOWN_MODELS } from "./generated/limits";
-import type { AccountKind, AccountRecord, AccountSettings, AccountStatus, IdentityKey, Plan, Provider, SessionDefaults } from "./generated/wire";
+import { post, refused, type MachineHeld } from "./api";
+import { AGENT_PROVIDERS_SINCE, CODEX_OPEN, EFFORTS, KNOWN_MODELS } from "./generated/limits";
+import type { AccountKind, AccountRecord, AccountSettings, AccountStatus, AgentHeld, AgentHeldModel, IdentityKey, Plan, Provider, SessionDefaults } from "./generated/wire";
 import { plural } from "./labels";
 import { Unconfirmed } from "./machineSecrets";
 
@@ -72,6 +72,49 @@ export const startEffort = (effort: string) => (EFFORTS.includes(effort) ? effor
 const providerNames: Record<string, string> = { claude: "Claude", codex: "Codex" };
 
 export const providerLabel = (provider: string) => providerNames[provider] ?? provider;
+
+const payLabels: Partial<Record<AccountKind, string>> = { subscription: "Subscription", api_key: "API key", endpoint: "Endpoint" };
+
+export const payLabel = (kind: AccountKind): string | undefined => payLabels[kind];
+
+export type SessionProvider = "claude" | "codex";
+
+export interface AgentFleet {
+  synced: boolean;
+  held: Record<string, MachineHeld>;
+  protocol?: number;
+  protocols?: Record<string, number>;
+}
+
+export function codexOn(fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): AgentHeld | "missing" | undefined {
+  if (!CODEX_OPEN.sessions || !fleet?.synced || machine === undefined) return undefined;
+  const held = fleet.held[machine];
+  const speaks = machine === here ? fleet.protocol : fleet.protocols?.[machine];
+  if (held === undefined || speaks === undefined || speaks < AGENT_PROVIDERS_SINCE) return undefined;
+  return held.agents?.find((agent) => agent.provider === "codex") ?? "missing";
+}
+
+export interface CodexPick {
+  models: string[];
+  efforts: readonly string[];
+  model: string;
+  effort?: string;
+}
+
+export function codexPick(reported: AgentHeldModel[] | undefined, model: string | undefined, effort: string | undefined): CodexPick {
+  const entry = reported?.find((m) => m.model === model) ?? reported?.[0];
+  const efforts = entry ? (entry.efforts ?? []).filter((e) => EFFORTS.includes(e)) : EFFORTS;
+  return {
+    models: (reported ?? []).map((m) => m.model),
+    efforts,
+    model: entry ? entry.model : (model ?? ""),
+    effort: effort !== undefined && efforts.includes(effort) ? effort : undefined,
+  };
+}
+
+export const CODEX_SKILLS = "Codex reads its own skills folder, not this machine's skills hub.";
+
+export const notInstalled = (provider: SessionProvider, machine: string) => `${providerLabel(provider)} is not installed on ${machine}.`;
 
 export { EFFORTS, KNOWN_MODELS };
 

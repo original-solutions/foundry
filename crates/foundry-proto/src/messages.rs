@@ -99,7 +99,8 @@ pub const DIRECTOR_SAVE_SINCE: u16 = 50;
 pub const DIRECTOR_CALLS_SINCE: u16 = 51;
 pub const PULL_READ_SINCE: u16 = 52;
 pub const AGENT_PROVIDERS_SINCE: u16 = 53;
-pub const SUITE_ELSEWHERE_SINCE: u16 = 54;
+pub const COUNCIL_MERGE_SINCE: u16 = 54;
+pub const SUITE_ELSEWHERE_SINCE: u16 = 55;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -936,6 +937,16 @@ mod tests {
          {
             assert_eq!(PULL_READ_SINCE, DIRECTOR_CALLS_SINCE + 1);
             const { assert!(PROTOCOL >= PULL_READ_SINCE) };
+        }
+    }
+
+    mod council_merge {
+        use super::super::*;
+
+        #[test]
+        fn the_council_merge_needs_the_protocol_after_agent_providers_and_this_build_speaks_it() {
+            assert_eq!(COUNCIL_MERGE_SINCE, AGENT_PROVIDERS_SINCE + 1);
+            const { assert!(PROTOCOL >= COUNCIL_MERGE_SINCE) };
         }
     }
 
@@ -1977,7 +1988,7 @@ mod suite_elsewhere_tests {
 
     #[test]
     fn a_suite_that_runs_elsewhere_is_the_newest_thing_this_build_speaks() {
-        assert_eq!(SUITE_ELSEWHERE_SINCE, AGENT_PROVIDERS_SINCE + 1);
+        assert_eq!(SUITE_ELSEWHERE_SINCE, COUNCIL_MERGE_SINCE + 1);
         const { assert!(PROTOCOL >= SUITE_ELSEWHERE_SINCE) };
     }
 }

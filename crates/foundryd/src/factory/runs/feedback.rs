@@ -1466,6 +1466,10 @@ struct ReadWindow<'a> {
     floor: &'a str,
 }
 
+pub(super) fn waiting(events: &[RunEvent]) -> bool {
+    round_pending(events) || conflicts_pending(events) || ReadLog::read(events).found
+}
+
 fn review_gate_comment_ids(events: &[RunEvent]) -> std::collections::BTreeSet<String> {
     events
         .iter()

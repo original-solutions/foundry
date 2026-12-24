@@ -203,13 +203,13 @@ use std::time::Duration;
 use foundry_proto::factory::{
     ActingAs, DirectorState, DirectorStop, FactoryBody, FactoryStatus, FinishedRun, ForeignClaim,
     GateInfraDetail, HeldResume, HeldResumeState, HeldUp, HeldUpKind, HostKind, IssueRef, LiveRun,
-    NotHolding, ResumeState, RunId, RunOnHost, RunOutcome, StuckCode, TurnMode, Waiting,
+    NotHolding, ResumeState, RunEvent, RunId, RunOnHost, RunOutcome, StuckCode, TurnMode, Waiting,
     WaitingDirector,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::{NeedsInfoMode, SharedSettings, StuckRetryMode};
 
-use super::config::{self, ProjectConfig};
+use super::config::{self, Autonomy, ProjectConfig};
 use super::github::write::post_comment_if;
 use super::github::{
     Blocker, Claim, Commenting, IssueSnapshot, IssueSummary, Listing, TrackerError, newest_claim,
@@ -227,6 +227,7 @@ use super::runs::building::{self, BuildStep, LimitStep};
 use super::runs::directing::{self, Checks, Director, Drafter, Room, Rounds};
 use super::runs::feedback::{self, FeedbackStep};
 use super::runs::gating::{self, GateStep};
+use super::runs::merging;
 use super::runs::progress::{
     Seen, build_name, read_placement, read_progress, session_of, stuck_machine, workspaces_of,
 };
@@ -849,6 +850,11 @@ impl World<'_> {
             .collect();
         online.insert(self.me);
         online
+    }
+
+    fn newest(&self) -> Result<Arc<SharedSettings>, RunError> {
+        let store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(store.settings_shared()?)
     }
 }
 
@@ -1596,6 +1602,27 @@ impl<'a, 'w> Pass<'a, 'w> {
                     };
                     self.note(run, said);
                     continue;
+                }
+                let config = run_config(self.config, k.info.base.as_deref());
+                let next = {
+                    let ctx = context(self.world, self.ledger, self.settings, &config, self.memo);
+                    merging::advance(&ctx, run, &k.events, &|| self.world.newest(), self.world.me)
+                };
+                match next {
+                    Ok(merging::Next::Later(said)) => {
+                        if let Some(said) = said {
+                            self.note(run, said);
+                        }
+                    }
+                    Ok(merging::Next::Held(said)) => {
+                        self.note(run, said.unwrap_or_else(|| "its merge was read".to_owned()));
+                        continue;
+                    }
+                    Err(error) => {
+                        let said = ending(error)?;
+                        self.note(run, said);
+                        continue;
+                    }
                 }
                 later.push(k);
                 continue;
@@ -2623,6 +2650,18 @@ impl<'a, 'w> Pass<'a, 'w> {
         Ok(())
     }
 
+    fn merge_note(&self, run: &RunId, events: &[RunEvent]) -> Option<String> {
+        let reads = self
+            .memo
+            .reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let merging = self.config.autonomy == Autonomy::Merge && !reads.merge_left(run);
+        merging
+            .then(|| super::runs::activity::merge_note(events))
+            .flatten()
+    }
+
     /// The live runs, the held-up runs and the finished runs, for the status.
     /// Answers the unfinished runs it read.
     fn results_of(&mut self) -> Result<Vec<Known>, Ended> {
@@ -2762,6 +2801,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                                 .lock()
                                 .unwrap_or_else(PoisonError::into_inner)
                                 .conflicting(&run),
+                        merge_note: self.merge_note(&run, &k.events),
                         merge_blocked: (state == Some(State::PrOpen))
                             .then(|| {
                                 self.memo
