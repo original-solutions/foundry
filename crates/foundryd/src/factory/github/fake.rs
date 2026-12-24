@@ -3805,3 +3805,1080 @@ mod council {
         );
     }
 }
+
+#[cfg(test)]
+mod merge_queue {
+    use std::sync::Arc;
+
+    use super::super::gh::testing::fake_gh;
+    use super::super::gh::{Budgets, GhCli};
+    use super::super::read::{
+        CommitShape, ComparedFile, Comparison, RefCheck, RefCheckState, RefJob, RefRun,
+    };
+    use super::super::write::{QueueMerge, QueueRef, QueueRefGone, TreeCommit};
+    use super::*;
+
+    const REPO: &str = "o/r";
+    const TIP: &str = "1111111111111111111111111111111111111111";
+    const HEAD: &str = "2222222222222222222222222222222222222222";
+    const LATER: &str = "3333333333333333333333333333333333333333";
+    const TREE: &str = "4444444444444444444444444444444444444444";
+    const SECOND: &str = "6666666666666666666666666666666666666666";
+    const MADE: &str = "7777777777777777777777777777777777777777";
+    const BUILD: &str = "foundry-queue-build/1-1";
+    const CANDIDATE: &str = "foundry-queue/1-1";
+    const LANDING: &str = "foundry-queue-build/1-1-tip";
+    const LABEL: &str = "queue:out";
+
+    fn changed(name: &str, before: Option<&str>) -> ChangedFile {
+        ChangedFile {
+            filename: name.into(),
+            previous_filename: before.map(Into::into),
+        }
+    }
+
+    fn ready(number: u64, head: &str, files: Vec<ChangedFile>) -> FakePull {
+        let mut pull = FakePull::new(number, &format!("feat-{number}"), head);
+        pull.pull.is_draft = false;
+        pull.files = files;
+        pull
+    }
+
+    fn hub() -> FakeGitHub {
+        let hub = FakeGitHub::new("tom", Arc::new(str::to_owned));
+        hub.add_repo(REPO, "main");
+        hub.set_tip(REPO, "main", TIP);
+        hub.put_pull(REPO, ready(12, HEAD, vec![changed("a.rs", None)]));
+        hub.put_pull(
+            REPO,
+            ready(13, SECOND, vec![changed("new.rs", Some("old.rs"))]),
+        );
+        hub
+    }
+
+    fn merged(hub: &FakeGitHub, branch: &str, base: &str, head: &str) -> (String, String) {
+        assert_eq!(
+            hub.create_queue_ref(REPO, branch, base).unwrap(),
+            QueueRef::Made
+        );
+        match hub.merge_into_queue_ref(REPO, branch, base, head).unwrap() {
+            QueueMerge::Made { sha, tree } => (sha, tree),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn candidate(hub: &FakeGitHub, name: &str, base: &str, head: &str) -> (String, String) {
+        let build = format!("foundry-queue-build/{name}");
+        let (_, tree) = merged(hub, &build, base, head);
+        let made = hub.commit_tree(REPO, &tree, base, name).unwrap();
+        let TreeCommit::Made { sha } = made else {
+            panic!("{made:?}")
+        };
+        let queue = format!("foundry-queue/{name}");
+        assert_eq!(
+            hub.create_queue_ref(REPO, &queue, &sha).unwrap(),
+            QueueRef::Made
+        );
+        assert_eq!(
+            hub.delete_queue_ref(REPO, &build).unwrap(),
+            QueueRefGone::Deleted
+        );
+        (sha, tree)
+    }
+
+    fn squashed(hub: &FakeGitHub, pr: u64, head: &str) -> String {
+        match hub.squash_merge(REPO, pr, head, "m").unwrap() {
+            SquashMerge::Merged { sha } => sha,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn tree_of(hub: &FakeGitHub, sha: &str) -> String {
+        hub.commit_shape(REPO, sha).unwrap().tree
+    }
+
+    fn tip(hub: &FakeGitHub, branch: &str) -> String {
+        hub.branch_tip(REPO, branch).unwrap()
+    }
+
+    #[test]
+    fn a_candidate_has_one_parent_and_the_tree_of_its_landing_and_of_its_squash() {
+        let hub = hub();
+        let (first, first_tree) = candidate(&hub, "1-1", TIP, HEAD);
+        let (second, second_tree) = candidate(&hub, "2-1", &first, SECOND);
+        assert_eq!(
+            hub.commit_shape(REPO, &second).unwrap(),
+            CommitShape {
+                tree: second_tree.clone(),
+                parents: vec![first.clone()],
+            }
+        );
+        assert_ne!(first_tree, second_tree);
+        assert_ne!(tree_of(&hub, TIP), first_tree);
+        let landed = squashed(&hub, 12, HEAD);
+        assert_eq!(
+            hub.commit_shape(REPO, &landed).unwrap(),
+            CommitShape {
+                tree: first_tree,
+                parents: vec![TIP.into()],
+            }
+        );
+        assert_eq!(tip(&hub, "main"), landed);
+        let (_, landing) = merged(&hub, "foundry-queue-build/2-1-tip", &landed, SECOND);
+        assert_eq!(landing, second_tree);
+        let last = squashed(&hub, 13, SECOND);
+        assert_ne!(last, landed);
+        assert_eq!(tip(&hub, "main"), last);
+        assert_eq!(tree_of(&hub, &last), second_tree);
+    }
+
+    #[test]
+    fn a_merge_moves_its_queue_ref_and_no_other_and_a_deleted_ref_is_gone() {
+        let hub = hub();
+        let (sha, _) = merged(&hub, BUILD, TIP, HEAD);
+        assert_eq!(tip(&hub, BUILD), sha);
+        assert_eq!(tip(&hub, "main"), TIP);
+        assert_eq!(
+            hub.commit_shape(REPO, &sha).unwrap().parents,
+            [TIP.to_owned(), HEAD.to_owned()]
+        );
+        hub.delete_queue_ref(REPO, BUILD).unwrap();
+        assert!(matches!(
+            hub.branch_tip(REPO, BUILD).unwrap_err(),
+            TrackerError::NotFound { .. }
+        ));
+        assert_eq!(tip(&hub, "main"), TIP);
+    }
+
+    #[test]
+    fn a_merge_onto_the_tip_differs_conflicts_or_gives_no_answer_when_told_to() {
+        let hub = hub();
+        let (_, tested) = candidate(&hub, "1-1", TIP, HEAD);
+        hub.set_tip(REPO, "main", LATER);
+        hub.put_merge(REPO, LATER, HEAD, FakeMerge::Tree(TREE.into()));
+        let (_, landing) = merged(&hub, LANDING, LATER, HEAD);
+        assert_eq!(landing, TREE);
+        assert_ne!(landing, tested);
+        hub.delete_queue_ref(REPO, LANDING).unwrap();
+
+        hub.put_merge(REPO, LANDING, HEAD, FakeMerge::Conflict);
+        hub.create_queue_ref(REPO, LANDING, LATER).unwrap();
+        let ask = || hub.merge_into_queue_ref(REPO, LANDING, LATER, HEAD);
+        assert_eq!(ask().unwrap(), QueueMerge::Conflict);
+        hub.put_merge(REPO, LANDING, HEAD, FakeMerge::NoAnswer);
+        assert!(matches!(
+            ask().unwrap_err(),
+            TrackerError::Other {
+                kind: OtherKind::NoAnswer,
+                ..
+            }
+        ));
+        assert_eq!(tip(&hub, LANDING), LATER);
+    }
+
+    #[test]
+    fn a_squash_gives_the_scripted_tree_or_is_refused_for_a_conflict_or_gives_no_answer() {
+        let hub = hub();
+        hub.put_merge(REPO, "main", HEAD, FakeMerge::Conflict);
+        assert_eq!(
+            hub.squash_merge(REPO, 12, HEAD, "m").unwrap(),
+            SquashMerge::Refused {
+                message: "Pull Request has merge conflicts".into()
+            }
+        );
+        hub.put_merge(REPO, "main", HEAD, FakeMerge::NoAnswer);
+        hub.squash_merge(REPO, 12, HEAD, "m").unwrap_err();
+        assert_eq!(tip(&hub, "main"), TIP);
+        assert!(hub.pull_to_merge(REPO, 12).unwrap().open);
+        hub.put_merge(REPO, "main", HEAD, FakeMerge::Tree(TREE.into()));
+        let landed = squashed(&hub, 12, HEAD);
+        assert_eq!(tree_of(&hub, &landed), TREE);
+    }
+
+    #[test]
+    fn an_open_pulls_test_merge_stays_on_its_old_parent_when_the_tip_moves() {
+        let hub = hub();
+        hub.set_tip(REPO, "main", LATER);
+        let before = hub.pull_to_merge(REPO, 13).unwrap();
+        let test = before.merge_commit_sha.clone().unwrap();
+        let shape = hub.commit_shape(REPO, &test).unwrap();
+        assert_eq!(shape.parents, [TIP.to_owned(), SECOND.to_owned()]);
+        squashed(&hub, 12, HEAD);
+        let after = hub.pull_to_merge(REPO, 13).unwrap();
+        assert_eq!(after, before);
+        assert_eq!(after.mergeable, Mergeable::Mergeable);
+        let (_, landing) = merged(&hub, LANDING, SQUASHED_AS, SECOND);
+        assert_ne!(landing, shape.tree);
+        hub.put_pull(REPO, ready(13, MADE, Vec::new()));
+        let pushed = hub.pull_to_merge(REPO, 13).unwrap().merge_commit_sha;
+        assert_eq!(
+            hub.commit_shape(REPO, &pushed.unwrap()).unwrap().parents,
+            [SQUASHED_AS.to_owned(), MADE.to_owned()]
+        );
+    }
+
+    #[test]
+    fn an_open_pull_that_comes_to_conflict_reads_as_not_mergeable() {
+        let hub = hub();
+        hub.put_merge(REPO, LATER, HEAD, FakeMerge::Conflict);
+        assert_eq!(
+            hub.pull_request(REPO, 12).unwrap().unwrap().mergeable,
+            Mergeable::Mergeable
+        );
+        hub.set_tip(REPO, "main", LATER);
+        let pull = hub.pull_to_merge(REPO, 12).unwrap();
+        assert_eq!(pull.mergeable, Mergeable::Conflicting);
+        assert_eq!(pull.merge_commit_sha, None);
+        assert_eq!(
+            hub.pull_request(REPO, 12).unwrap().unwrap().mergeable,
+            Mergeable::Conflicting
+        );
+        assert_eq!(
+            hub.pull_to_merge(REPO, 13).unwrap().mergeable,
+            Mergeable::Mergeable
+        );
+    }
+
+    #[test]
+    fn a_tip_moved_just_before_a_send_is_the_parent_of_the_squash() {
+        let hub = hub();
+        let (_, tested) = candidate(&hub, "1-1", TIP, HEAD);
+        hub.move_tip_before_send(REPO, "main", LATER);
+        assert_eq!(tip(&hub, "main"), TIP);
+        let landed = squashed(&hub, 12, HEAD);
+        let shape = hub.commit_shape(REPO, &landed).unwrap();
+        assert_eq!(shape.parents, [LATER.to_owned()]);
+        assert_ne!(shape.tree, tested);
+        let next = squashed(&hub, 13, SECOND);
+        assert_eq!(hub.commit_shape(REPO, &next).unwrap().parents, [landed]);
+    }
+
+    #[test]
+    fn an_answer_lost_after_the_write_leaves_the_write_done() {
+        let hub = hub();
+        hub.lose(Op::CreateQueueRef, 1);
+        hub.create_queue_ref(REPO, BUILD, TIP).unwrap_err();
+        assert_eq!(
+            hub.create_queue_ref(REPO, BUILD, TIP).unwrap(),
+            QueueRef::Exists
+        );
+        hub.lose(Op::MergeIntoQueueRef, 1);
+        hub.merge_into_queue_ref(REPO, BUILD, TIP, HEAD)
+            .unwrap_err();
+        assert_ne!(tip(&hub, BUILD), TIP);
+        hub.lose(Op::DeleteQueueRef, 1);
+        hub.delete_queue_ref(REPO, BUILD).unwrap_err();
+        assert_eq!(
+            hub.delete_queue_ref(REPO, BUILD).unwrap(),
+            QueueRefGone::Missing
+        );
+        hub.lose(Op::SetPullLabel, 1);
+        hub.set_pull_label(REPO, 12, LABEL, true).unwrap_err();
+        assert!(hub.has_pull_label(REPO, 12, LABEL).unwrap());
+        hub.lose(Op::SquashMerge, 1);
+        hub.squash_merge(REPO, 12, HEAD, "m").unwrap_err();
+        assert_eq!(tip(&hub, "main"), SQUASHED_AS);
+        let pull = hub.pull_to_merge(REPO, 12).unwrap();
+        assert!(pull.merged);
+        assert_eq!(pull.merge_commit_sha.as_deref(), Some(SQUASHED_AS));
+    }
+
+    #[test]
+    fn a_squash_keeps_the_files_that_were_read_at_the_tip() {
+        let hub = hub();
+        hub.put_file(REPO, ".dw/config.yml", TIP, "factory: {}");
+        let landed = squashed(&hub, 12, HEAD);
+        assert_eq!(
+            hub.file_at(REPO, ".dw/config.yml", &landed).unwrap(),
+            "factory: {}"
+        );
+    }
+
+    #[test]
+    fn a_comparison_lists_the_files_of_the_pulls_between_and_a_scripted_one_wins() {
+        let hub = hub();
+        let (first, _) = candidate(&hub, "1-1", TIP, HEAD);
+        let (second, _) = candidate(&hub, "2-1", &first, SECOND);
+        let one = hub.compare_commits(REPO, &first, &second).unwrap();
+        assert_eq!(
+            one,
+            Comparison {
+                files: vec![ComparedFile {
+                    filename: "new.rs".into(),
+                    previous_filename: Some("old.rs".into()),
+                    status: "renamed".into(),
+                }],
+                complete: true,
+            }
+        );
+        let both = hub.compare_commits(REPO, TIP, &second).unwrap();
+        assert_eq!(both.files.len(), 2);
+        assert!(both.complete);
+        assert!(!hub.compare_commits(REPO, &second, TIP).unwrap().complete);
+        let part = Comparison {
+            files: Vec::new(),
+            complete: false,
+        };
+        hub.put_comparison(REPO, &first, &second, part.clone());
+        assert_eq!(hub.compare_commits(REPO, &first, &second).unwrap(), part);
+    }
+
+    #[test]
+    fn the_fake_refuses_what_is_out_of_bounds_before_a_call_is_recorded() {
+        let hub = hub();
+        let refused = |error: TrackerError| {
+            assert!(
+                matches!(
+                    error,
+                    TrackerError::Other {
+                        kind: OtherKind::InvalidArgument,
+                        ..
+                    }
+                ),
+                "{error:?}"
+            );
+        };
+        for branch in [
+            "main",
+            "foundry-queue/",
+            "foundry-queue/a/b",
+            "foundry-queue",
+        ] {
+            refused(hub.create_queue_ref(REPO, branch, TIP).unwrap_err());
+            refused(hub.delete_queue_ref(REPO, branch).unwrap_err());
+            refused(
+                hub.merge_into_queue_ref(REPO, branch, TIP, HEAD)
+                    .unwrap_err(),
+            );
+        }
+        refused(hub.create_queue_ref(REPO, BUILD, "1111111").unwrap_err());
+        refused(
+            hub.merge_into_queue_ref(REPO, BUILD, "main", HEAD)
+                .unwrap_err(),
+        );
+        refused(
+            hub.merge_into_queue_ref(REPO, BUILD, TIP, "feat")
+                .unwrap_err(),
+        );
+        refused(hub.commit_tree(REPO, "main", TIP, "m").unwrap_err());
+        refused(hub.commit_tree(REPO, TREE, "main", "m").unwrap_err());
+        refused(hub.commit_shape(REPO, "main").unwrap_err());
+        refused(hub.compare_commits(REPO, "main", HEAD).unwrap_err());
+        refused(hub.compare_commits(REPO, TIP, "feat").unwrap_err());
+        refused(hub.set_pull_label(REPO, 12, " ", true).unwrap_err());
+        refused(hub.has_pull_label(REPO, 12, "").unwrap_err());
+        refused(
+            hub.ref_checks(REPO, "main", "push", "main", &[])
+                .unwrap_err(),
+        );
+        assert!(hub.calls().is_empty());
+        assert_eq!(tip(&hub, "main"), TIP);
+    }
+
+    fn a_run(id: u64, branch: &str, status: &str) -> RefRun {
+        RefRun {
+            id,
+            workflow_id: 5,
+            event: "push".into(),
+            head_sha: TIP.into(),
+            head_branch: Some(branch.into()),
+            same_repo: true,
+            status: status.into(),
+            html_url: format!("https://github.com/o/r/actions/runs/{id}"),
+        }
+    }
+
+    fn a_job(name: &str, status: &str, conclusion: Option<&str>) -> RefJob {
+        RefJob {
+            name: name.into(),
+            status: status.into(),
+            conclusion: conclusion.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn a_run_on_a_queue_branch_never_changes_how_the_tip_reads() {
+        let hub = hub();
+        let names = ["check".to_owned()];
+        hub.put_ref_run(
+            REPO,
+            a_run(9, CANDIDATE, "completed"),
+            vec![a_job("check", "completed", Some("failure"))],
+        );
+        let at = |branch: &str| {
+            hub.ref_checks(REPO, TIP, "push", branch, &names)
+                .unwrap()
+                .remove(0)
+        };
+        assert_eq!(at("main").state, RefCheckState::NoRun);
+        hub.put_ref_run(
+            REPO,
+            a_run(8, "main", "completed"),
+            vec![a_job("check", "completed", Some("success"))],
+        );
+        assert_eq!(
+            at("main"),
+            RefCheck {
+                name: "check".into(),
+                state: RefCheckState::Passed,
+                conclusion: "success".into(),
+                run: Some("https://github.com/o/r/actions/runs/8".into()),
+            }
+        );
+        assert_eq!(at(CANDIDATE).state, RefCheckState::Failed);
+    }
+
+    type Ask = Box<dyn Fn(&dyn Tracker) -> String>;
+
+    struct Case {
+        name: &'static str,
+        gh: Vec<(Vec<String>, Answer)>,
+        fake: Box<dyn Fn(&FakeGitHub)>,
+        ask: Ask,
+        says: &'static str,
+    }
+
+    fn shown<T: std::fmt::Debug>(answer: Result<T, TrackerError>) -> String {
+        match answer {
+            Ok(answer) => {
+                let text = format!("{answer:?}");
+                match text.strip_prefix("Made {") {
+                    Some(_) => "Made".into(),
+                    None => text,
+                }
+            }
+            Err(TrackerError::NotFound { .. }) => "Err(NotFound)".into(),
+            Err(TrackerError::Other { kind, .. }) => format!("Err({kind:?})"),
+            Err(other) => format!("Err({other:?})"),
+        }
+    }
+
+    fn args(words: &[&str]) -> Vec<String> {
+        words.iter().map(|word| (*word).to_owned()).collect()
+    }
+
+    const SHAPE: &str = "{sha, tree: .tree.sha, parents: [.parents[].sha]}";
+
+    fn shape_call(sha: &str) -> Vec<String> {
+        args(&[
+            "api",
+            &format!("repos/{REPO}/git/commits/{sha}"),
+            "--jq",
+            SHAPE,
+        ])
+    }
+
+    fn shape_answer(sha: &str, tree: &str, parents: &[&str]) -> Answer {
+        Answer::ok(&serde_json::json!({ "sha": sha, "tree": tree, "parents": parents }).to_string())
+    }
+
+    fn create_call(branch: &str, sha: &str) -> Vec<String> {
+        args(&[
+            "api",
+            "-X",
+            "POST",
+            &format!("repos/{REPO}/git/refs"),
+            "-f",
+            &format!("ref=refs/heads/{branch}"),
+            "-f",
+            &format!("sha={sha}"),
+        ])
+    }
+
+    fn delete_call(branch: &str) -> Vec<String> {
+        args(&[
+            "api",
+            "-X",
+            "DELETE",
+            &format!("repos/{REPO}/git/refs/heads/{branch}"),
+        ])
+    }
+
+    fn merge_call(head: &str) -> Vec<String> {
+        args(&[
+            "api",
+            "-X",
+            "POST",
+            &format!("repos/{REPO}/merges"),
+            "-f",
+            &format!("base={BUILD}"),
+            "-f",
+            &format!("head={head}"),
+            "--jq",
+            "{sha, tree: .commit.tree.sha, parents: [.parents[].sha]}",
+        ])
+    }
+
+    fn commit_call(tree: &str) -> Vec<String> {
+        args(&[
+            "api",
+            "-X",
+            "POST",
+            &format!("repos/{REPO}/git/commits"),
+            "-f",
+            "message=m",
+            "-f",
+            &format!("tree={tree}"),
+            "-f",
+            &format!("parents[]={TIP}"),
+            "--jq",
+            SHAPE,
+        ])
+    }
+
+    fn compare_call() -> Vec<String> {
+        args(&[
+            "api",
+            &format!("repos/{REPO}/compare/{TIP}...{HEAD}"),
+            "--jq",
+            "{merge_base: .merge_base_commit.sha, files: [.files | .[] | {filename, previous_filename, status}]}",
+        ])
+    }
+
+    fn labels_call(pr: u64) -> Vec<String> {
+        args(&[
+            "api",
+            &format!("repos/{REPO}/issues/{pr}/labels?per_page=100"),
+            "--paginate",
+            "--jq",
+            "[.[].name]",
+        ])
+    }
+
+    fn runs_call() -> Vec<String> {
+        args(&[
+            "api",
+            &format!(
+                "repos/{REPO}/actions/runs?head_sha={TIP}&event=push&branch=main&per_page=100"
+            ),
+            "--paginate",
+            "--jq",
+            "[.workflow_runs[] | {id, workflow_id, event, head_sha, head_branch, status, html_url, same_repo: (.head_repository.full_name == .repository.full_name)}]",
+        ])
+    }
+
+    fn jobs_call(id: u64) -> Vec<String> {
+        args(&[
+            "api",
+            &format!("repos/{REPO}/actions/runs/{id}/jobs?filter=latest&per_page=100"),
+            "--paginate",
+            "--jq",
+            "[.jobs[] | {name, status, conclusion}]",
+        ])
+    }
+
+    fn create(branch: &'static str, sha: &'static str) -> Ask {
+        Box::new(move |on| shown(on.create_queue_ref(REPO, branch, sha)))
+    }
+
+    fn delete(branch: &'static str) -> Ask {
+        Box::new(move |on| shown(on.delete_queue_ref(REPO, branch)))
+    }
+
+    fn merge(base: &'static str, head: &'static str) -> Ask {
+        Box::new(move |on| shown(on.merge_into_queue_ref(REPO, BUILD, base, head)))
+    }
+
+    fn built(script: Option<FakeMerge>) -> Box<dyn Fn(&FakeGitHub)> {
+        Box::new(move |hub| {
+            hub.create_queue_ref(REPO, BUILD, TIP).unwrap();
+            if let Some(merge) = &script {
+                hub.put_merge(REPO, TIP, HEAD, merge.clone());
+            }
+        })
+    }
+
+    fn ref_cases() -> Vec<Case> {
+        vec![
+            Case {
+                name: "a ref is made",
+                gh: vec![(create_call(BUILD, TIP), Answer::ok("{}"))],
+                fake: Box::new(|_| {}),
+                ask: create(BUILD, TIP),
+                says: "Made",
+            },
+            Case {
+                name: "a ref that is there",
+                gh: vec![(
+                    create_call(BUILD, TIP),
+                    Answer::fail(1, "gh: Reference already exists (HTTP 422)"),
+                )],
+                fake: built(None),
+                ask: create(BUILD, TIP),
+                says: "Exists",
+            },
+            Case {
+                name: "a ref at no commit",
+                gh: vec![(
+                    create_call(BUILD, MADE),
+                    Answer::fail(1, "gh: Object does not exist (HTTP 422)"),
+                )],
+                fake: Box::new(|_| {}),
+                ask: create(BUILD, MADE),
+                says: r#"Refused { message: "Object does not exist" }"#,
+            },
+            Case {
+                name: "a ref out of bounds",
+                gh: Vec::new(),
+                fake: Box::new(|_| {}),
+                ask: create("main", TIP),
+                says: "Err(InvalidArgument)",
+            },
+            Case {
+                name: "a ref is deleted",
+                gh: vec![(delete_call(BUILD), Answer::ok(""))],
+                fake: built(None),
+                ask: delete(BUILD),
+                says: "Deleted",
+            },
+            Case {
+                name: "a ref that is not there",
+                gh: vec![(
+                    delete_call(BUILD),
+                    Answer::fail(1, "gh: Reference does not exist (HTTP 422)"),
+                )],
+                fake: Box::new(|_| {}),
+                ask: delete(BUILD),
+                says: "Missing",
+            },
+        ]
+    }
+
+    fn merge_cases() -> Vec<Case> {
+        let base = || (shape_call(TIP), shape_answer(TIP, TREE, &[]));
+        let landed = || {
+            (
+                shape_call(SQUASHED_AS),
+                shape_answer(SQUASHED_AS, TREE, &[TIP]),
+            )
+        };
+        vec![
+            Case {
+                name: "a merge is made",
+                gh: vec![
+                    base(),
+                    (merge_call(HEAD), shape_answer(MADE, LATER, &[TIP, HEAD])),
+                ],
+                fake: built(None),
+                ask: merge(TIP, HEAD),
+                says: "Made",
+            },
+            Case {
+                name: "a merge conflicts",
+                gh: vec![
+                    base(),
+                    (
+                        merge_call(HEAD),
+                        Answer::fail(1, "gh: Merge conflict (HTTP 409)"),
+                    ),
+                ],
+                fake: built(Some(FakeMerge::Conflict)),
+                ask: merge(TIP, HEAD),
+                says: "Conflict",
+            },
+            Case {
+                name: "a head that is in the base",
+                gh: vec![base(), (merge_call(TIP), Answer::ok(""))],
+                fake: built(None),
+                ask: merge(TIP, TIP),
+                says: "Nothing",
+            },
+            Case {
+                name: "a head whose squash is in the base",
+                gh: vec![
+                    landed(),
+                    (
+                        merge_call(HEAD),
+                        shape_answer(MADE, TREE, &[SQUASHED_AS, HEAD]),
+                    ),
+                ],
+                fake: Box::new(|hub| {
+                    squashed(hub, 12, HEAD);
+                    hub.create_queue_ref(REPO, BUILD, SQUASHED_AS).unwrap();
+                }),
+                ask: merge(SQUASHED_AS, HEAD),
+                says: "Nothing",
+            },
+            Case {
+                name: "a merge with no answer",
+                gh: vec![base(), (merge_call(HEAD), Answer::signal_killed())],
+                fake: built(Some(FakeMerge::NoAnswer)),
+                ask: merge(TIP, HEAD),
+                says: "Err(NoAnswer)",
+            },
+            Case {
+                name: "a merge into a ref that is not there",
+                gh: vec![
+                    base(),
+                    (
+                        merge_call(HEAD),
+                        Answer::fail(1, "gh: Base does not exist (HTTP 404)"),
+                    ),
+                ],
+                fake: Box::new(|_| {}),
+                ask: merge(TIP, HEAD),
+                says: "Err(NotFound)",
+            },
+            Case {
+                name: "a merge onto a ref that is not at the base",
+                gh: vec![
+                    base(),
+                    (merge_call(HEAD), shape_answer(MADE, LATER, &[SECOND, HEAD])),
+                ],
+                fake: Box::new(|hub| {
+                    hub.create_queue_ref(REPO, BUILD, SECOND).unwrap();
+                }),
+                ask: merge(TIP, HEAD),
+                says: "Err(Parse)",
+            },
+        ]
+    }
+
+    fn commit_cases() -> Vec<Case> {
+        vec![
+            Case {
+                name: "a commit is made",
+                gh: vec![
+                    (shape_call(TIP), shape_answer(TIP, TREE, &[])),
+                    (commit_call(TREE), shape_answer(MADE, TREE, &[TIP])),
+                ],
+                fake: Box::new(|_| {}),
+                ask: Box::new(|on| {
+                    let tree = on.commit_shape(REPO, TIP).unwrap().tree;
+                    shown(on.commit_tree(REPO, &tree, TIP, "m"))
+                }),
+                says: "Made",
+            },
+            Case {
+                name: "a commit of no tree",
+                gh: vec![(
+                    commit_call(TREE),
+                    Answer::fail(1, "gh: Tree SHA does not exist (HTTP 422)"),
+                )],
+                fake: Box::new(|_| {}),
+                ask: Box::new(|on| shown(on.commit_tree(REPO, TREE, TIP, "m"))),
+                says: r#"Refused { message: "Tree SHA does not exist" }"#,
+            },
+            Case {
+                name: "the shape of no commit",
+                gh: vec![(
+                    shape_call(MADE),
+                    Answer::fail(1, "gh: Not Found (HTTP 404)"),
+                )],
+                fake: Box::new(|_| {}),
+                ask: Box::new(|on| shown(on.commit_shape(REPO, MADE))),
+                says: "Err(NotFound)",
+            },
+        ]
+    }
+
+    fn compare_cases() -> Vec<Case> {
+        let answer = |base: &str, count: usize| {
+            let files: Vec<_> = (0..count)
+                .map(|n| serde_json::json!({ "filename": format!("f{n}"), "previous_filename": null, "status": "modified" }))
+                .collect();
+            Answer::ok(&serde_json::json!({ "merge_base": base, "files": files }).to_string())
+        };
+        let files = |count: usize| -> Box<dyn Fn(&FakeGitHub)> {
+            Box::new(move |hub| {
+                let files = (0..count).map(|n| changed(&format!("f{n}"), None));
+                hub.put_pull(REPO, ready(14, LATER, files.collect()));
+                let (sha, _) = merged(hub, BUILD, TIP, LATER);
+                let whole = hub.compare_commits(REPO, TIP, &sha).unwrap();
+                hub.put_comparison(REPO, TIP, HEAD, whole);
+            })
+        };
+        let ask = || -> Ask {
+            Box::new(|on| {
+                shown(
+                    on.compare_commits(REPO, TIP, HEAD)
+                        .map(|seen| (seen.files.len(), seen.complete)),
+                )
+            })
+        };
+        vec![
+            Case {
+                name: "a whole comparison",
+                gh: vec![(compare_call(), answer(TIP, 299))],
+                fake: files(299),
+                ask: ask(),
+                says: "(299, true)",
+            },
+            Case {
+                name: "a comparison at the limit",
+                gh: vec![(compare_call(), answer(TIP, 300))],
+                fake: files(301),
+                ask: ask(),
+                says: "(300, false)",
+            },
+        ]
+    }
+
+    fn label_cases() -> Vec<Case> {
+        let on_twelve = |on: bool| -> Ask {
+            Box::new(move |tracker| {
+                shown(
+                    tracker
+                        .set_pull_label(REPO, 12, LABEL, on)
+                        .and_then(|()| tracker.has_pull_label(REPO, 12, LABEL)),
+                )
+            })
+        };
+        vec![
+            Case {
+                name: "a label that is on",
+                gh: vec![
+                    (labels_call(12), Answer::ok(r#"["Queue:Out"]"#)),
+                    (labels_call(12), Answer::ok(r#"["Queue:Out"]"#)),
+                ],
+                fake: Box::new(|hub| {
+                    hub.set_pull_label(REPO, 12, "Queue:Out", true).unwrap();
+                }),
+                ask: on_twelve(true),
+                says: "true",
+            },
+            Case {
+                name: "a label that is off",
+                gh: vec![
+                    (labels_call(12), Answer::ok("[]")),
+                    (labels_call(12), Answer::ok("[]")),
+                ],
+                fake: Box::new(|_| {}),
+                ask: on_twelve(false),
+                says: "false",
+            },
+            Case {
+                name: "a label is added",
+                gh: vec![
+                    (labels_call(12), Answer::ok("[]")),
+                    (
+                        args(&[
+                            "api",
+                            "-X",
+                            "POST",
+                            &format!("repos/{REPO}/issues/12/labels"),
+                            "-f",
+                            "labels[]=queue:out",
+                        ]),
+                        Answer::ok("[]"),
+                    ),
+                    (labels_call(12), Answer::ok(r#"["queue:out"]"#)),
+                ],
+                fake: Box::new(|_| {}),
+                ask: on_twelve(true),
+                says: "true",
+            },
+            Case {
+                name: "a label is removed",
+                gh: vec![
+                    (labels_call(12), Answer::ok(r#"["queue:out"]"#)),
+                    (
+                        args(&[
+                            "api",
+                            "-X",
+                            "DELETE",
+                            &format!("repos/{REPO}/issues/12/labels/queue%3Aout"),
+                        ]),
+                        Answer::ok("[]"),
+                    ),
+                    (labels_call(12), Answer::ok("[]")),
+                ],
+                fake: Box::new(|hub| {
+                    hub.set_pull_label(REPO, 12, LABEL, true).unwrap();
+                }),
+                ask: on_twelve(false),
+                says: "false",
+            },
+            Case {
+                name: "a label on no pull request",
+                gh: vec![(labels_call(99), Answer::fail(1, "gh: Not Found (HTTP 404)"))],
+                fake: Box::new(|_| {}),
+                ask: Box::new(|on| shown(on.set_pull_label(REPO, 99, LABEL, true))),
+                says: "Err(NotFound)",
+            },
+        ]
+    }
+
+    fn check_cases() -> Vec<Case> {
+        fn case(
+            name: &'static str,
+            run: Option<RefRun>,
+            jobs: Vec<RefJob>,
+            says: &'static str,
+        ) -> Case {
+            let rows: Vec<_> = run
+                .iter()
+                .map(|run| {
+                    serde_json::json!({
+                        "id": run.id, "workflow_id": run.workflow_id, "event": run.event,
+                        "head_sha": run.head_sha, "head_branch": run.head_branch,
+                        "same_repo": run.same_repo, "status": run.status,
+                        "html_url": run.html_url,
+                    })
+                })
+                .collect();
+            let listed: Vec<_> = jobs
+                .iter()
+                .map(|job| {
+                    serde_json::json!({ "name": job.name, "status": job.status, "conclusion": job.conclusion })
+                })
+                .collect();
+            Case {
+                name,
+                gh: vec![
+                    (
+                        runs_call(),
+                        Answer::ok(&serde_json::Value::from(rows).to_string()),
+                    ),
+                    (
+                        jobs_call(8),
+                        Answer::ok(&serde_json::Value::from(listed).to_string()),
+                    ),
+                ],
+                fake: Box::new(move |hub| {
+                    if let Some(run) = &run {
+                        hub.put_ref_run(REPO, run.clone(), jobs.clone());
+                    }
+                }),
+                ask: Box::new(|on| {
+                    let names = ["check".to_owned()];
+                    shown(
+                        on.ref_checks(REPO, TIP, "push", "main", &names)
+                            .map(|seen| {
+                                let check = &seen[0];
+                                (check.state, check.conclusion.clone(), check.run.is_some())
+                            }),
+                    )
+                }),
+                says,
+            }
+        }
+        let done = |conclusion| {
+            (
+                Some(a_run(8, "main", "completed")),
+                vec![a_job("check", "completed", Some(conclusion))],
+            )
+        };
+        let mut cases: Vec<Case> = [
+            ("a passed check", "success", r#"(Passed, "success", true)"#),
+            ("a failed check", "failure", r#"(Failed, "failure", true)"#),
+            ("a neutral check", "neutral", r#"(Failed, "neutral", true)"#),
+            (
+                "a skipped check",
+                "skipped",
+                r#"(Missing, "skipped", true)"#,
+            ),
+            (
+                "a cancelled check",
+                "cancelled",
+                r#"(Interrupted, "cancelled", true)"#,
+            ),
+            (
+                "a timed out check",
+                "timed_out",
+                r#"(Interrupted, "timed_out", true)"#,
+            ),
+        ]
+        .into_iter()
+        .map(|(name, conclusion, says)| {
+            let (run, jobs) = done(conclusion);
+            case(name, run, jobs, says)
+        })
+        .collect();
+        cases.push(case(
+            "a running check",
+            Some(a_run(8, "main", "in_progress")),
+            vec![a_job("check", "in_progress", None)],
+            r#"(Pending, "in_progress", true)"#,
+        ));
+        cases.push(case(
+            "a check a completed run does not name",
+            Some(a_run(8, "main", "completed")),
+            Vec::new(),
+            r#"(Missing, "", true)"#,
+        ));
+        cases.push(case(
+            "a run on another ref",
+            Some(a_run(8, CANDIDATE, "completed")),
+            vec![a_job("check", "completed", Some("failure"))],
+            r#"(NoRun, "", false)"#,
+        ));
+        cases.push(case("no run", None, Vec::new(), r#"(NoRun, "", false)"#));
+        cases
+    }
+
+    #[test]
+    fn the_real_client_and_the_fake_give_the_same_variant_for_each_case() {
+        let cases = [
+            ref_cases(),
+            merge_cases(),
+            commit_cases(),
+            compare_cases(),
+            label_cases(),
+            check_cases(),
+        ];
+        for case in cases.into_iter().flatten() {
+            let gh = FakeTracker::new();
+            for (call, answer) in case.gh {
+                gh.on(call, answer);
+            }
+            let hub = hub();
+            (case.fake)(&hub);
+            assert_eq!((case.ask)(&gh), case.says, "gh: {}", case.name);
+            assert_eq!((case.ask)(&hub), case.says, "fake: {}", case.name);
+        }
+    }
+
+    #[test]
+    fn an_error_from_any_queue_call_holds_no_token() {
+        const TOKEN: &str = "ghs_queueSecretQueueSecretQueueSecret";
+        let names = ["check".to_owned()];
+        let asks: Vec<(&str, Ask)> = vec![
+            ("create", create(BUILD, TIP)),
+            ("delete", delete(BUILD)),
+            ("merge", merge(TIP, HEAD)),
+            (
+                "commit",
+                Box::new(|on| whole(on.commit_tree(REPO, TREE, TIP, "m"))),
+            ),
+            ("shape", Box::new(|on| whole(on.commit_shape(REPO, TIP)))),
+            (
+                "compare",
+                Box::new(|on| whole(on.compare_commits(REPO, TIP, HEAD))),
+            ),
+            (
+                "has label",
+                Box::new(|on| whole(on.has_pull_label(REPO, 12, LABEL))),
+            ),
+            (
+                "set label",
+                Box::new(|on| whole(on.set_pull_label(REPO, 12, LABEL, true))),
+            ),
+            (
+                "checks",
+                Box::new(move |on| whole(on.ref_checks(REPO, TIP, "push", "main", &names))),
+            ),
+        ];
+        fn whole<T: std::fmt::Debug>(answer: Result<T, TrackerError>) -> String {
+            match answer {
+                Ok(answer) => format!("{answer:?}"),
+                Err(error) => format!("{error} {error:?}"),
+            }
+        }
+        for body in [
+            r#"[ -n "$GH_TOKEN" ] && echo "gh: refused $* (HTTP 422)" >&2; exit 1"#,
+            r#"[ -n "$GH_TOKEN" ] && echo "gh: server error $* (HTTP 502)" >&2; exit 1"#,
+            r#"[ -n "$GH_TOKEN" ] && echo "gh: not found $* (HTTP 404)" >&2; exit 1"#,
+            r#"echo "$GH_TOKEN""#,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let clock: Arc<dyn crate::clock::Clock> = Arc::new(crate::clock::FakeClock::new());
+            let gh = GhCli::new("tom", TOKEN, clock, Budgets::default().of("tom"))
+                .with_program(fake_gh(dir.path(), body));
+            for (name, ask) in &asks {
+                let said = ask(&gh);
+                assert!(!said.contains(TOKEN), "{name}: {said}");
+            }
+        }
+    }
+}

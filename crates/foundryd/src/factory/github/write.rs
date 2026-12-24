@@ -4203,3 +4203,404 @@ mod council {
             .unwrap_err();
     }
 }
+
+#[cfg(test)]
+mod merge_queue {
+    use super::super::fake::FakeTracker;
+    use super::super::gh::Answer;
+    use super::*;
+
+    const REPO: &str = "rawphp/softfac";
+    const BUILD: &str = "foundry-queue-build/2256-1";
+    const QUEUE: &str = "foundry-queue/2256-1";
+    const BASE: &str = "ba5eba5eba5eba5eba5eba5eba5eba5eba5eba5e";
+    const HEAD: &str = "4ead4ead4ead4ead4ead4ead4ead4ead4ead4ead";
+    const MADE: &str = "3ade3ade3ade3ade3ade3ade3ade3ade3ade3ade";
+    const BASE_TREE: &str = "7ba57ba57ba57ba57ba57ba57ba57ba57ba57ba5";
+    const TREE: &str = "7ee07ee07ee07ee07ee07ee07ee07ee07ee07ee0";
+
+    fn scripted(answers: impl IntoIterator<Item = Answer>) -> FakeTracker {
+        FakeTracker::answering(answers)
+    }
+
+    fn base_read() -> Answer {
+        Answer::ok(format!(
+            r#"{{"sha":"{BASE}","tree":"{BASE_TREE}","parents":[]}}"#
+        ))
+    }
+
+    fn merged(tree: &str, parents: &[&str]) -> Answer {
+        Answer::ok(serde_json::json!({"sha": MADE, "tree": tree, "parents": parents}).to_string())
+    }
+
+    fn refused(said: &str) -> Answer {
+        Answer::fail(1, format!("gh: {said}\n"))
+    }
+
+    fn is_invalid<T: std::fmt::Debug>(answer: Result<T, TrackerError>) -> bool {
+        matches!(
+            answer,
+            Err(TrackerError::Other {
+                kind: OtherKind::InvalidArgument,
+                ..
+            })
+        )
+    }
+
+    fn is_parse<T: std::fmt::Debug>(answer: Result<T, TrackerError>) -> bool {
+        matches!(
+            answer,
+            Err(TrackerError::Other {
+                kind: OtherKind::Parse,
+                ..
+            })
+        )
+    }
+
+    #[test]
+    fn a_ref_is_made_with_one_exact_call() {
+        let gh = scripted([Answer::ok("{}")]);
+        assert_eq!(gh.create_queue_ref(REPO, BUILD, BASE), Ok(QueueRef::Made));
+        assert_eq!(
+            gh.calls(),
+            [[
+                "api",
+                "-X",
+                "POST",
+                "repos/rawphp/softfac/git/refs",
+                "-f",
+                "ref=refs/heads/foundry-queue-build/2256-1",
+                "-f",
+                &format!("sha={BASE}"),
+            ]]
+        );
+    }
+
+    #[test]
+    fn a_ref_that_exists_is_told_from_one_github_refuses() {
+        for (said, answer) in [
+            ("Reference already exists (HTTP 422)", QueueRef::Exists),
+            (
+                "Object does not exist (HTTP 422)",
+                QueueRef::Refused {
+                    message: "Object does not exist".into(),
+                },
+            ),
+            (
+                "Resource not accessible by personal access token (HTTP 403)",
+                QueueRef::Refused {
+                    message: "Resource not accessible by personal access token".into(),
+                },
+            ),
+        ] {
+            let gh = scripted([refused(said)]);
+            assert_eq!(gh.create_queue_ref(REPO, QUEUE, BASE), Ok(answer), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_ref_is_deleted_with_one_exact_call() {
+        let gh = scripted([Answer::ok("")]);
+        assert_eq!(gh.delete_queue_ref(REPO, BUILD), Ok(QueueRefGone::Deleted));
+        assert_eq!(
+            gh.calls(),
+            [[
+                "api",
+                "-X",
+                "DELETE",
+                "repos/rawphp/softfac/git/refs/heads/foundry-queue-build/2256-1",
+            ]]
+        );
+    }
+
+    #[test]
+    fn a_ref_already_gone_is_told_from_one_github_will_not_delete() {
+        for (said, answer) in [
+            ("Reference does not exist (HTTP 422)", QueueRefGone::Missing),
+            (
+                "Repository rule violations found (HTTP 422)",
+                QueueRefGone::Refused {
+                    message: "Repository rule violations found".into(),
+                },
+            ),
+        ] {
+            let gh = scripted([refused(said)]);
+            assert_eq!(gh.delete_queue_ref(REPO, BUILD), Ok(answer), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_merge_reads_the_bases_tree_and_then_makes_one_exact_call() {
+        let gh = scripted([base_read(), merged(TREE, &[BASE, HEAD])]);
+        assert_eq!(
+            gh.merge_into_queue_ref(REPO, BUILD, BASE, HEAD),
+            Ok(QueueMerge::Made {
+                sha: MADE.into(),
+                tree: TREE.into()
+            })
+        );
+        let calls = gh.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(
+            calls[0][..2],
+            [
+                "api".to_owned(),
+                format!("repos/rawphp/softfac/git/commits/{BASE}")
+            ]
+        );
+        assert_eq!(
+            calls[1],
+            [
+                "api",
+                "-X",
+                "POST",
+                "repos/rawphp/softfac/merges",
+                "-f",
+                "base=foundry-queue-build/2256-1",
+                "-f",
+                &format!("head={HEAD}"),
+                "--jq",
+                "{sha, tree: .commit.tree.sha, parents: [.parents[].sha]}",
+            ]
+        );
+    }
+
+    #[test]
+    fn nothing_to_merge_is_a_204_or_a_merge_with_the_bases_own_tree() {
+        for answer in [Answer::ok(""), merged(BASE_TREE, &[BASE, HEAD])] {
+            let gh = scripted([base_read(), answer]);
+            assert_eq!(
+                gh.merge_into_queue_ref(REPO, BUILD, BASE, HEAD),
+                Ok(QueueMerge::Nothing)
+            );
+        }
+    }
+
+    #[test]
+    fn a_conflict_is_told_from_every_other_refusal_and_from_no_answer() {
+        for (said, answer) in [
+            ("Merge conflict (HTTP 409)", QueueMerge::Conflict),
+            (
+                "Git Repository is empty. (HTTP 409)",
+                QueueMerge::Refused {
+                    message: "Git Repository is empty.".into(),
+                },
+            ),
+            (
+                "Resource not accessible by integration (HTTP 403)",
+                QueueMerge::Refused {
+                    message: "Resource not accessible by integration".into(),
+                },
+            ),
+            (
+                "Merge conflict (HTTP 422)",
+                QueueMerge::Refused {
+                    message: "Merge conflict".into(),
+                },
+            ),
+        ] {
+            let gh = scripted([base_read(), refused(said)]);
+            assert_eq!(
+                gh.merge_into_queue_ref(REPO, BUILD, BASE, HEAD),
+                Ok(answer),
+                "{said}"
+            );
+        }
+        for said in [
+            "Server Error (HTTP 502)",
+            "Head does not exist (HTTP 404)",
+            "You have exceeded a secondary rate limit (HTTP 403)",
+        ] {
+            let gh = scripted([base_read(), refused(said)]);
+            gh.merge_into_queue_ref(REPO, BUILD, BASE, HEAD)
+                .unwrap_err();
+        }
+    }
+
+    #[test]
+    fn a_merge_onto_another_commit_or_without_full_ids_is_no_merge() {
+        for answer in [
+            merged(TREE, &[MADE, HEAD]),
+            merged(TREE, &[BASE]),
+            merged("7ee0", &[BASE, HEAD]),
+            Answer::ok(r#"{"sha":null,"tree":null,"parents":[]}"#),
+        ] {
+            let gh = scripted([base_read(), answer]);
+            assert!(is_parse(gh.merge_into_queue_ref(REPO, BUILD, BASE, HEAD)));
+        }
+    }
+
+    #[test]
+    fn a_base_whose_tree_cannot_be_read_is_never_merged_into() {
+        let gh = scripted([refused("Server Error (HTTP 502)")]);
+        gh.merge_into_queue_ref(REPO, BUILD, BASE, HEAD)
+            .unwrap_err();
+        assert_eq!(gh.calls().len(), 1);
+    }
+
+    #[test]
+    fn a_commit_is_made_from_a_tree_with_one_parent_in_one_exact_call() {
+        let gh = scripted([merged(TREE, &[BASE])]);
+        assert_eq!(
+            gh.commit_tree(REPO, TREE, BASE, QUEUE),
+            Ok(TreeCommit::Made { sha: MADE.into() })
+        );
+        assert_eq!(
+            gh.calls(),
+            [[
+                "api",
+                "-X",
+                "POST",
+                "repos/rawphp/softfac/git/commits",
+                "-f",
+                "message=foundry-queue/2256-1",
+                "-f",
+                &format!("tree={TREE}"),
+                "-f",
+                &format!("parents[]={BASE}"),
+                "--jq",
+                "{sha, tree: .tree.sha, parents: [.parents[].sha]}",
+            ]]
+        );
+    }
+
+    #[test]
+    fn a_commit_github_refuses_keeps_its_words_and_one_of_another_shape_is_an_error() {
+        let gh = scripted([refused("Tree SHA does not exist (HTTP 422)")]);
+        assert_eq!(
+            gh.commit_tree(REPO, TREE, BASE, QUEUE),
+            Ok(TreeCommit::Refused {
+                message: "Tree SHA does not exist".into()
+            })
+        );
+        for answer in [
+            merged(BASE_TREE, &[BASE]),
+            merged(TREE, &[HEAD]),
+            merged(TREE, &[BASE, HEAD]),
+            merged(TREE, &[]),
+        ] {
+            assert!(is_parse(
+                scripted([answer]).commit_tree(REPO, TREE, BASE, QUEUE)
+            ));
+        }
+    }
+
+    #[test]
+    fn only_a_queue_branch_is_ever_named_in_a_ref_call() {
+        for branch in [
+            "main",
+            "fac/2256-1",
+            "foundry-queue",
+            "foundry-queue/",
+            "foundry-queue-build/",
+            "foundry-queue-other/2256-1",
+            "Foundry-queue/2256-1",
+            "refs/heads/foundry-queue/2256-1",
+            "/foundry-queue/2256-1",
+            "foundry-queue/../main",
+            "foundry-queue/..",
+            "foundry-queue/a/b",
+            "foundry-queue/a b",
+            "foundry-queue/a%2F..",
+            "foundry-queue/a?x=1",
+            "foundry-queue/a#b",
+            "foundry-queue/a\nb",
+            "",
+        ] {
+            let gh = scripted([]);
+            assert!(
+                is_invalid(gh.create_queue_ref(REPO, branch, BASE)),
+                "{branch}"
+            );
+            assert!(is_invalid(gh.delete_queue_ref(REPO, branch)), "{branch}");
+            assert!(
+                is_invalid(gh.merge_into_queue_ref(REPO, branch, BASE, HEAD)),
+                "{branch}"
+            );
+            assert_eq!(gh.calls(), Vec::<Vec<String>>::new(), "{branch}");
+        }
+    }
+
+    #[test]
+    fn an_id_that_is_not_a_full_commit_id_is_refused_before_any_call() {
+        for id in [
+            "",
+            "main",
+            "HEAD",
+            "ba5eba5",
+            &format!("{BASE}0"),
+            &"g".repeat(40),
+        ] {
+            let gh = scripted([]);
+            assert!(is_invalid(gh.create_queue_ref(REPO, BUILD, id)), "{id}");
+            assert!(
+                is_invalid(gh.merge_into_queue_ref(REPO, BUILD, id, HEAD)),
+                "{id}"
+            );
+            assert!(
+                is_invalid(gh.merge_into_queue_ref(REPO, BUILD, BASE, id)),
+                "{id}"
+            );
+            assert!(is_invalid(gh.commit_tree(REPO, id, BASE, QUEUE)), "{id}");
+            assert!(is_invalid(gh.commit_tree(REPO, TREE, id, QUEUE)), "{id}");
+            assert_eq!(gh.calls(), Vec::<Vec<String>>::new(), "{id}");
+        }
+    }
+
+    const LABELS: &str = "repos/rawphp/softfac/issues/12/labels";
+
+    #[test]
+    fn a_label_is_added_to_a_pull_request_only_when_it_lacks_it() {
+        let gh = scripted([Answer::ok(r#"["bug"]"#), Answer::ok("[]")]);
+        gh.set_pull_label(REPO, 12, "queue:out", true).unwrap();
+        assert_eq!(
+            gh.calls()[1..],
+            [["api", "-X", "POST", LABELS, "-f", "labels[]=queue:out"]]
+        );
+        let gh = scripted([Answer::ok(r#"["Queue:Out"]"#)]);
+        gh.set_pull_label(REPO, 12, "queue:out", true).unwrap();
+        assert_eq!(gh.calls().len(), 1);
+    }
+
+    #[test]
+    fn a_label_is_removed_by_the_name_the_pull_request_holds_and_only_when_it_has_it() {
+        let gh = scripted([Answer::ok(r#"["bug","Queue:Out now/é"]"#), Answer::ok("[]")]);
+        gh.set_pull_label(REPO, 12, "queue:out now/é", false)
+            .unwrap();
+        assert_eq!(
+            gh.calls()[1..],
+            [[
+                "api",
+                "-X",
+                "DELETE",
+                &format!("{LABELS}/Queue%3AOut%20now%2F%C3%A9")
+            ]]
+        );
+        let gh = scripted([Answer::ok(r#"["bug"]"#)]);
+        gh.set_pull_label(REPO, 12, "queue:out", false).unwrap();
+        assert_eq!(gh.calls().len(), 1);
+    }
+
+    #[test]
+    fn a_label_taken_off_meanwhile_is_off_and_a_missing_pull_request_is_an_error() {
+        let held = || Answer::ok(r#"["queue:out"]"#);
+        scripted([held(), refused("Label does not exist (HTTP 404)")])
+            .set_pull_label(REPO, 12, "queue:out", false)
+            .unwrap();
+        scripted([held(), refused("Not Found (HTTP 404)")])
+            .set_pull_label(REPO, 12, "queue:out", false)
+            .unwrap_err();
+        scripted([Answer::ok("[]"), refused("Label does not exist (HTTP 404)")])
+            .set_pull_label(REPO, 12, "queue:out", true)
+            .unwrap_err();
+    }
+
+    #[test]
+    fn a_blank_label_is_refused_before_any_call() {
+        for on in [true, false] {
+            let gh = scripted([]);
+            assert!(is_invalid(gh.set_pull_label(REPO, 12, " ", on)));
+            assert_eq!(gh.calls(), Vec::<Vec<String>>::new());
+        }
+    }
+}
