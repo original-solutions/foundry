@@ -2795,6 +2795,23 @@ mod session_file_owners {
     }
 
     #[test]
+    fn only_file_read_opens_a_worktrees_file_without_following_a_link() {
+        let namers: BTreeSet<String> = production_files()
+            .into_keys()
+            .filter(|path| names(path, "O_NOFOLLOW"))
+            .collect();
+        assert_eq!(
+            namers,
+            set(&["factory/file_read.rs", "workspaces/writable.rs"]),
+            "read it with file_read::plain_file; writable.rs only opens folders it is about to delete"
+        );
+        assert!(
+            !names("workspaces/writable.rs", "read_to_end"),
+            "writable.rs reads no file"
+        );
+    }
+
+    #[test]
     fn each_shape_is_seen_in_code_and_not_in_strings_or_tests() {
         let gone = ["Look", "::", "Gone"];
         assert_eq!(count("fn f() -> Look { Look::Gone }", &gone), 1);

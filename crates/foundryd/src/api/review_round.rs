@@ -10,6 +10,7 @@ use futures::future::BoxFuture;
 use tokio::process::Command;
 
 use super::jobs::Jobs;
+use crate::factory::file_read::{Plain, plain_file};
 use crate::factory::messages::{Message, review_session_again, review_session_first};
 use crate::factory::worker::{ReviewRead, ReviewStart, ReviewState};
 use crate::lock::lock;
@@ -539,7 +540,7 @@ async fn run(job: Job) {
     let tree = folder.tree();
     let tree = Some(tree.as_path());
     let prepared = child(&program, "prepare", &worktree, tree, &env).await;
-    let result = plain_file(&worktree, REVIEW_RESULT);
+    let result = plain_file(&worktree, REVIEW_RESULT, SEEN_CAP);
     let saved = result
         .as_ref()
         .and_then(|plain| crate::factory::review::parse(&plain.head))
@@ -680,55 +681,6 @@ impl Drop for Folder {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-struct Plain {
-    len: u64,
-    head: Vec<u8>,
-}
-
-fn plain_file(worktree: &Path, relative: &str) -> Option<Plain> {
-    use nix::fcntl::{OFlag, open, openat};
-    use nix::sys::stat::{Mode, SFlag, fstat};
-    use std::io::Read as _;
-    let mut parts: Vec<&str> = relative.split('/').collect();
-    let name = parts.pop()?;
-    let mut folder = open(
-        worktree,
-        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
-        Mode::empty(),
-    )
-    .ok()?;
-    for part in parts {
-        folder = openat(
-            &folder,
-            part,
-            OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
-            Mode::empty(),
-        )
-        .ok()?;
-    }
-    let handle = openat(
-        &folder,
-        name,
-        OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC,
-        Mode::empty(),
-    )
-    .ok()?;
-    let stat = fstat(&handle).ok()?;
-    if stat.st_mode & SFlag::S_IFMT.bits() != SFlag::S_IFREG.bits() {
-        return None;
-    }
-    let mut head = Vec::new();
-    std::fs::File::from(handle)
-        .take(SEEN_CAP)
-        .read_to_end(&mut head)
-        .ok()?;
-    Some(Plain {
-        len: u64::try_from(stat.st_size).ok()?,
-        head,
-    })
-}
-
 #[derive(Default)]
 struct Seen {
     phase: Option<String>,
@@ -741,12 +693,12 @@ impl Seen {
         let status = format!("{REVIEW_OUT}/status.json");
         let report = report.to_owned();
         tokio::task::spawn_blocking(move || {
-            let phase = plain_file(&worktree, &status)
+            let phase = plain_file(&worktree, &status, SEEN_CAP)
                 .and_then(|plain| serde_json::from_slice::<serde_json::Value>(&plain.head).ok())
                 .and_then(|status| status.get("phase")?.as_str().map(str::to_owned));
             Seen {
                 phase,
-                report: plain_file(&worktree, &report),
+                report: plain_file(&worktree, &report, SEEN_CAP),
             }
         })
         .await
@@ -1851,7 +1803,7 @@ mod tests {
             std::fs::create_dir_all(&out).unwrap();
             let long = vec![b'x'; usize::try_from(SEEN_CAP).unwrap() + 10];
             std::fs::write(out.join("report.md"), &long).unwrap();
-            let seen = plain_file(dir.path(), REPORT).unwrap();
+            let seen = plain_file(dir.path(), REPORT, SEEN_CAP).unwrap();
             assert_eq!(seen.len, SEEN_CAP + 10);
             assert_eq!(seen.head.len(), usize::try_from(SEEN_CAP).unwrap());
         }
@@ -1864,8 +1816,10 @@ mod tests {
             for name in ["report.md", "status.json"] {
                 nix::unistd::mkfifo(&out.join(name), nix::sys::stat::Mode::S_IRWXU).unwrap();
             }
-            assert!(plain_file(dir.path(), REPORT).is_none());
-            assert!(plain_file(dir.path(), &format!("{REVIEW_OUT}/status.json")).is_none());
+            assert!(plain_file(dir.path(), REPORT, SEEN_CAP).is_none());
+            assert!(
+                plain_file(dir.path(), &format!("{REVIEW_OUT}/status.json"), SEEN_CAP).is_none()
+            );
         }
     }
 

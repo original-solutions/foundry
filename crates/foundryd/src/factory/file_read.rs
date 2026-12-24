@@ -256,40 +256,57 @@ fn tree_blobs(listed: &str) -> Vec<(String, String, u64)> {
 }
 
 fn file_text(worktree: &std::path::Path, file: FactoryFile) -> Option<String> {
+    let plain = plain_file(worktree, file.path(), RECEIPT_CAP as u64 + 1)?;
+    Some(String::from_utf8_lossy(&plain.head).into_owned())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Plain {
+    pub(crate) len: u64,
+    pub(crate) head: Vec<u8>,
+}
+
+pub(crate) fn plain_file(worktree: &std::path::Path, relative: &str, cap: u64) -> Option<Plain> {
     use nix::fcntl::{OFlag, open, openat};
     use nix::sys::stat::{Mode, SFlag, fstat};
-    use std::io::Read;
-
-    let (dir, name) = file.path().split_once('/')?;
-    let root = open(
+    use std::io::Read as _;
+    let mut parts: Vec<&str> = relative.split('/').collect();
+    let name = parts.pop()?;
+    let mut folder = open(
         worktree,
         OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
         Mode::empty(),
     )
     .ok()?;
-    let factory = openat(
-        &root,
-        dir,
-        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
-        Mode::empty(),
-    )
-    .ok()?;
+    for part in parts {
+        folder = openat(
+            &folder,
+            part,
+            OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+            Mode::empty(),
+        )
+        .ok()?;
+    }
     let handle = openat(
-        &factory,
+        &folder,
         name,
         OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC,
         Mode::empty(),
     )
     .ok()?;
-    if fstat(&handle).ok()?.st_mode & SFlag::S_IFMT.bits() != SFlag::S_IFREG.bits() {
+    let stat = fstat(&handle).ok()?;
+    if stat.st_mode & SFlag::S_IFMT.bits() != SFlag::S_IFREG.bits() {
         return None;
     }
-    let mut bytes = Vec::new();
+    let mut head = Vec::new();
     std::fs::File::from(handle)
-        .take(RECEIPT_CAP as u64 + 1)
-        .read_to_end(&mut bytes)
+        .take(cap)
+        .read_to_end(&mut head)
         .ok()?;
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    Some(Plain {
+        len: u64::try_from(stat.st_size).ok()?,
+        head,
+    })
 }
 
 fn plain_path(path: &str) -> bool {
