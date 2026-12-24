@@ -5593,6 +5593,26 @@ mod tests {
             assert!(rig.names(&run).contains(&"questions_posted".to_string()));
         }
 
+        #[test]
+        fn another_comment_of_the_factory_is_not_taken_as_the_questions_that_never_landed() {
+            let rig = Rig::new();
+            let run = run_id(1);
+            building(&rig, &run);
+            rig.step(&run, "questions-commenting 0");
+            rig.tracker
+                .post_comment(REPO, ISSUE, "A comment was dropped.")
+                .unwrap();
+            ask(&rig, &run).unwrap();
+            let posted = rig
+                .sim
+                .comments()
+                .iter()
+                .filter(|c| c.contains("which one?"))
+                .count();
+            assert_eq!(posted, 1);
+            assert!(rig.names(&run).contains(&"questions_posted".to_string()));
+        }
+
         /// An earlier stop's identical questions are not this stop's: the intent records the
         /// newest comment's id, and a post that failed is made on the next pass.
         #[test]
