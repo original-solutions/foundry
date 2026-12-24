@@ -60,6 +60,34 @@ describe("ReplyText", () => {
     expect(all(root, "ol > li")).toHaveLength(2);
   });
 
+  it("shows a fence after a blank line under a nested item as a block of that item", () => {
+    const root = shown("- a\n  - b\n\n    ```yaml\n    steps:\n    - run: x\n    ```\n- c");
+    expect(all(root, "ul ul > li > pre")).toEqual(["```yaml\nsteps:\n- run: x\n```"]);
+    expect(root.querySelectorAll("ul ul ul, p")).toHaveLength(0);
+    expect(root.querySelector(":scope > div > ul")?.children).toHaveLength(2);
+  });
+
+  it("shows a fence after a blank line under a two-digit item as a block of that item", () => {
+    const root = shown("10. Deploy:\n\n    ```\n    **x**\n    ```\n11. Check");
+    expect(all(root, "ol > li > pre")).toEqual(["```\n**x**\n```"]);
+    expect(root.querySelectorAll("strong, p")).toHaveLength(0);
+    expect(all(root, ":scope > div > ol > li")).toHaveLength(2);
+  });
+
+  it("keeps a blank line and a dash line inside an item's fence in that one block", () => {
+    const root = shown("- a\n  ```\n  x\n\n  - y\n  ```\n- b");
+    expect(all(root, "pre")).toEqual(["```\nx\n\n- y\n```"]);
+    expect(root.querySelectorAll("ul ul")).toHaveLength(0);
+    expect(all(root, ":scope > div > ul > li")).toEqual(["a```\nx\n\n- y\n```", "b"]);
+  });
+
+  it("ends an item's unclosed fence at a line indented less than it, keeping the rest outside", () => {
+    const root = shown("- a\n  ```\n  x\n- b\n\nDone");
+    expect(all(root, "pre")).toEqual(["```\nx"]);
+    expect(all(root, ":scope > div > ul > li")).toEqual(["a```\nx", "b"]);
+    expect(all(root, ":scope > div > p")).toEqual(["Done"]);
+  });
+
   it("keeps a list with blank lines between its items and before a nested bullet as one list", () => {
     const root = shown("1. Answer #12\n\n   - run `cargo fmt`\n\n2. Retry #14");
     const lists = root.querySelectorAll(":scope > div > ol");
@@ -229,6 +257,18 @@ describe("ReplyText", () => {
     const root = shown(text);
     expect(root.querySelectorAll("strong")).toHaveLength(0);
     expect(root.textContent).toBe(text);
+  });
+
+  it.each([
+    ["Access is **read**/**write**", ["read", "write"], "Access is read/write"],
+    ["the **12**th run", ["12"], "the 12th run"],
+    ["three **PR**s open", ["PR"], "three PRs open"],
+    ["**see src/**/*.ts** first", ["see src/**/*.ts"], "see src/**/*.ts first"],
+    ["2**10 and 2**20 is **big**", ["big"], "2**10 and 2**20 is big"],
+  ])("bolds a word next to a slash or a suffix, and still leaves a glob or a power as typed: %s", (text, strong, plain) => {
+    const root = shown(text);
+    expect(all(root, "strong")).toEqual(strong);
+    expect(root.textContent).toBe(plain);
   });
 
   it("shows a long reply of unclosed bold quickly", () => {
