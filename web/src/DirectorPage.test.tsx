@@ -497,3 +497,47 @@ describe("directorWork", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 });
+
+describe("DirectorPage reply formatting", () => {
+  const marked = "Is **12** `held`?\n- one";
+
+  it("shows an answered reply's bold, code, lists, headings and paragraphs as elements, with no marker characters left", async () => {
+    const text = "# What waits on you\n\nTwo runs wait on **you**:\n- **#12** needs `cargo fmt`\n- **#14** is stuck\n\n1. Answer #12\n2. Retry #14\n\nThat is all.";
+    await openPage(threadOf(said(1, asked, "What waits on me?"), replyTo(2, asked, "What waits on me?", { state: "answered", text })));
+    const answered = (await screen.findAllByRole("article"))[1];
+    expect(within(answered).getByRole("heading", { level: 3 }).textContent).toBe("What waits on you");
+    expect(Array.from(answered.querySelectorAll("strong")).map((element) => element.textContent)).toEqual(["you", "#12", "#14"]);
+    expect(Array.from(answered.querySelectorAll("code")).map((element) => element.textContent)).toEqual(["cargo fmt"]);
+    expect(Array.from(answered.querySelectorAll("ul > li")).map((element) => element.textContent)).toEqual(["#12 needs cargo fmt", "#14 is stuck"]);
+    expect(Array.from(answered.querySelectorAll("ol > li")).map((element) => element.textContent)).toEqual(["Answer #12", "Retry #14"]);
+    expect(Array.from(answered.querySelectorAll("p")).map((element) => element.textContent)).toEqual(["Two runs wait on you:", "That is all."]);
+    const reply = answered.querySelector("blockquote")?.nextElementSibling?.textContent ?? "";
+    expect(reply).not.toMatch(/\*\*|`|^#|- |1\. /);
+  });
+
+  it("shows HTML, a javascript link and an unclosed bold in a reply as the text the Director wrote, with no element made from them", async () => {
+    const text = "See <img src=x onerror=alert(1)> and [a](javascript:alert(1)) and **unclosed";
+    await openPage(threadOf(replyTo(2, asked, "Why?", { state: "answered", text })));
+    const answered = await screen.findByRole("article");
+    expect(answered.querySelectorAll("img, a, script, strong")).toHaveLength(0);
+    expect(within(answered).getByText(text)).toBeDefined();
+  });
+
+  it("shows a person's message, the quoted question, event text and a failed reply's reason exactly as typed", async () => {
+    await openPage(
+      threadOf(
+        said(1, asked, marked),
+        replyTo(2, asked, marked, { state: "answered", text: "Plain." }),
+        replyTo(3, asked, marked, { state: "failed", reason: "**no** `slot`" }),
+        event(4, { text: marked }),
+      ),
+    );
+    const [message, answered, failed, happened] = await screen.findAllByRole("article");
+    expect(within(message).getByText(marked, { normalizer: (shown) => shown })).toBeDefined();
+    expect(within(answered).getByText(marked, { normalizer: (shown) => shown }).tagName).toBe("BLOCKQUOTE");
+    expect(within(failed).getByText("The reply failed: **no** `slot`")).toBeDefined();
+    expect(within(happened).getByText(marked, { normalizer: (shown) => shown })).toBeDefined();
+    for (const article of [message, failed, happened]) expect(article.querySelectorAll("strong, code, ul, ol")).toHaveLength(0);
+    expect(answered.querySelector("blockquote")?.querySelectorAll("strong, code, ul, ol")).toHaveLength(0);
+  });
+});
