@@ -327,7 +327,7 @@ impl Default for QueueSettings {
     }
 }
 
-fn held_queue(held: &SharedSettings, project: &ProjectId) -> QueueSettings {
+pub(super) fn held_queue(held: &SharedSettings, project: &ProjectId) -> QueueSettings {
     held.project_factory
         .get(project)
         .map(QueueSettings::of)

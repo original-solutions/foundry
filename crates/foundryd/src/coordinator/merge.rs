@@ -13,7 +13,7 @@ use foundry_proto::settings::{
 };
 use serde::Serialize;
 
-use super::edit_rules::QueueSettings;
+use super::edit_rules::{QueueSettings, held_director, held_queue};
 
 pub(super) const NUMBERED_KEPT: u64 = 128;
 
@@ -42,6 +42,12 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
         )
     ) {
         next.pool_stamp = Stamp { seq, by: me };
+    }
+    if let Edit::SetProjectFactory { project, factory } = edit
+        && QueueSettings::of(factory) != held_queue(held, project)
+    {
+        next.queue_stamps.insert(*project, Stamp { seq, by: me });
+        next.queue_seen.insert(me, seq);
     }
     if let Edit::RemoveMachine { id } = edit
         && held.paused.contains(id)
@@ -117,7 +123,7 @@ pub(super) fn with_copy_among(
         refused = keep_directors(held, &mut copy, speaks);
     }
     if speak < MERGE_QUEUE_SETTINGS_SINCE {
-        refused.extend(keep_queue_settings(held, &mut copy, speaks));
+        keep_queue_settings(held, &mut copy);
     }
     if speak < RE_ADDS_SINCE {
         keep_returned(held, &mut copy);
@@ -262,48 +268,6 @@ fn keep_directors(
     copy: &mut SharedSettings,
     speaks: &BTreeMap<MachineId, u16>,
 ) -> BTreeSet<SettingKey> {
-    keep_in_project_factories(
-        held,
-        copy,
-        speaks,
-        DIRECTOR_SETTINGS_SINCE,
-        |theirs, ours| theirs.director.clone_from(&ours.director),
-    )
-}
-
-fn keep_queue_settings(
-    held: &SharedSettings,
-    copy: &mut SharedSettings,
-    speaks: &BTreeMap<MachineId, u16>,
-) -> BTreeSet<SettingKey> {
-    keep_in_project_factories(
-        held,
-        copy,
-        speaks,
-        MERGE_QUEUE_SETTINGS_SINCE,
-        |theirs, ours| QueueSettings::of(ours).put_in(theirs),
-    )
-}
-
-fn sets_queue(factory: &ProjectFactory) -> bool {
-    QueueSettings::of(factory) != QueueSettings::default()
-}
-
-fn restore_queue(one: &mut ProjectFactory, other: &mut ProjectFactory) {
-    match (sets_queue(one), sets_queue(other)) {
-        (true, false) => QueueSettings::of(one).put_in(other),
-        (false, true) => QueueSettings::of(other).put_in(one),
-        _ => {}
-    }
-}
-
-fn keep_in_project_factories(
-    held: &SharedSettings,
-    copy: &mut SharedSettings,
-    speaks: &BTreeMap<MachineId, u16>,
-    since: u16,
-    keep: impl Fn(&mut ProjectFactory, &ProjectFactory),
-) -> BTreeSet<SettingKey> {
     let held_at = |project: &ProjectId| {
         stamp(
             held,
@@ -311,19 +275,17 @@ fn keep_in_project_factories(
         )
     };
     let held_seen = family_seen(held, Family::Factory);
-    let author_known = |by: &MachineId, seq: u64| {
-        speaks.get(by).is_some_and(|speak| *speak < since)
+    let director_known = |by: &MachineId, seq: u64| {
+        speaks
+            .get(by)
+            .is_some_and(|speak| *speak < DIRECTOR_SETTINGS_SINCE)
             || held_seen.get(by).is_some_and(|held| *held >= seq)
     };
     let copy_seen = family_seen(copy, Family::Factory);
-    let covered = copy_seen.iter().all(|(by, seq)| author_known(by, *seq));
+    let covered = copy_seen.iter().all(|(by, seq)| director_known(by, *seq));
     let kept = |project: &ProjectId, at: Stamp| {
-        let ours = held
-            .project_factory
-            .get(project)
-            .cloned()
-            .unwrap_or_default();
-        (at <= held_at(project) || (covered && author_known(&at.by, at.seq))).then_some(ours)
+        (at <= held_at(project) || (covered && director_known(&at.by, at.seq)))
+            .then(|| held_director(held, project).to_owned())
     };
     let mut refused = BTreeSet::new();
     let stamps = copy.stamps.clone();
@@ -335,7 +297,7 @@ fn keep_in_project_factories(
     };
     for (project, theirs) in &mut copy.project_factory {
         match kept(project, at(project)) {
-            Some(ours) => keep(theirs, &ours),
+            Some(director) => theirs.director = director,
             None => {
                 refused.insert(SettingKey::ProjectFactory(*project));
             }
@@ -362,12 +324,14 @@ fn keep_in_project_factories(
                 kept(project, lost_stamp),
             ),
         ] {
-            let ours = match ours {
-                Some(Some(SettingValue::ProjectFactory(ours))) => Some(ours),
-                _ => guess.as_ref(),
+            let director = match ours {
+                Some(Some(SettingValue::ProjectFactory(ours))) => Some(ours.director.clone()),
+                _ => guess,
             };
-            match (theirs, ours) {
-                (Some(SettingValue::ProjectFactory(theirs)), Some(ours)) => keep(theirs, ours),
+            match (theirs, director) {
+                (Some(SettingValue::ProjectFactory(theirs)), Some(director)) => {
+                    theirs.director = director;
+                }
                 (Some(SettingValue::ProjectFactory(_)), None) => {
                     refused.insert(key.clone());
                 }
@@ -383,7 +347,7 @@ fn keep_in_project_factories(
             .iter()
             .filter(|(key, stamp)| {
                 key.setting().family() == Some(Family::Factory)
-                    && !author_known(&stamp.by, stamp.seq)
+                    && !director_known(&stamp.by, stamp.seq)
             })
             .map(|(key, _)| key.setting().clone()),
     );
@@ -408,7 +372,7 @@ fn keep_in_project_factories(
     }
     let mut seen: BTreeMap<MachineId, u64> = copy_seen
         .into_iter()
-        .filter(|(by, seq)| author_known(by, *seq))
+        .filter(|(by, seq)| director_known(by, *seq))
         .collect();
     for (by, low) in &lowest {
         if let Some(seq) = seen.get_mut(by) {
@@ -423,6 +387,58 @@ fn keep_in_project_factories(
     }
     *copy.seen_mut(Family::Factory) = seen;
     refused
+}
+
+fn keep_queue_settings(held: &SharedSettings, copy: &mut SharedSettings) {
+    copy.queue_stamps = held.queue_stamps.clone();
+    copy.queue_seen = held.queue_seen.clone();
+    for (project, theirs) in &mut copy.project_factory {
+        held_queue(held, project).put_in(theirs);
+    }
+    for (key, theirs) in &mut copy.overwritten {
+        let SettingKey::ProjectFactory(project) = key else {
+            continue;
+        };
+        let ours = held
+            .overwritten
+            .get(key)
+            .filter(|ours| ours.lost_stamp == theirs.lost_stamp);
+        for (theirs, ours) in [
+            (&mut theirs.kept, ours.map(|ours| &ours.kept)),
+            (&mut theirs.lost, ours.map(|ours| &ours.lost)),
+        ] {
+            let queue = match ours {
+                Some(Some(SettingValue::ProjectFactory(ours))) => QueueSettings::of(ours),
+                _ => held_queue(held, project),
+            };
+            if let Some(SettingValue::ProjectFactory(theirs)) = theirs {
+                queue.put_in(theirs);
+            }
+        }
+    }
+}
+
+fn later_queue_first(
+    (kept, kept_stamp): (&mut ProjectFactory, Stamp),
+    (other, other_stamp): (&mut ProjectFactory, Stamp),
+) {
+    if other_stamp > kept_stamp {
+        let earlier = QueueSettings::of(kept);
+        QueueSettings::of(other).put_in(kept);
+        earlier.put_in(other);
+    }
+}
+
+fn sets_queue(factory: &ProjectFactory) -> bool {
+    QueueSettings::of(factory) != QueueSettings::default()
+}
+
+fn restore_queue(one: &mut ProjectFactory, other: &mut ProjectFactory) {
+    match (sets_queue(one), sets_queue(other)) {
+        (true, false) => QueueSettings::of(one).put_in(other),
+        (false, true) => QueueSettings::of(other).put_in(one),
+        _ => {}
+    }
 }
 
 fn keep_factory_value(held: &SharedSettings, copy: &mut SharedSettings, key: &SettingKey) {
@@ -600,6 +616,17 @@ fn settle_items(kept: &mut Overwritten, other: &mut Overwritten) {
     }
 }
 
+fn queue_seen<'a>(
+    settings: &'a SharedSettings,
+    key: &StampKey,
+) -> (Stamp, &'a BTreeMap<MachineId, u64>) {
+    let stamp = match key.setting() {
+        SettingKey::ProjectFactory(project) => settings.queue_stamps.get(project).copied(),
+        _ => None,
+    };
+    (stamp.unwrap_or(Stamp::NONE), &settings.queue_seen)
+}
+
 pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings {
     let pool_stamp = first.pool_stamp.max(second.pool_stamp);
     let pool = if second.pool_stamp > first.pool_stamp {
@@ -626,15 +653,7 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
     };
     for key in keys(a).union(&keys(b)) {
         let (sa, sb) = (stamp(a, key), stamp(b, key));
-        let (mut va, mut vb) = (get(a, key), get(b, key));
-        if sa == sb
-            && let (
-                Some(Value::Setting(SettingValue::ProjectFactory(one))),
-                Some(Value::Setting(SettingValue::ProjectFactory(other))),
-            ) = (&mut va, &mut vb)
-        {
-            restore_queue(one, other);
-        }
+        let (va, vb) = (get(a, key), get(b, key));
         let (ra, rb) = match key {
             StampKey::Setting(SettingKey::Machine(id) | SettingKey::Paused(id)) => {
                 (a.is_removed(*id), b.is_removed(*id))
@@ -679,7 +698,33 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         } else {
             (seen_b, seen_a)
         };
+        let mut lost_queue = None;
         let (held, alike) = match (held, &mut lost) {
+            (
+                Some(Value::Setting(SettingValue::ProjectFactory(mut kept))),
+                Some(Value::Setting(SettingValue::ProjectFactory(other))),
+            ) => {
+                let [(held_at, held_seen), (lost_at, lost_seen)] = if a_holds {
+                    [queue_seen(a, key), queue_seen(b, key)]
+                } else {
+                    [queue_seen(b, key), queue_seen(a, key)]
+                };
+                let both_chose = !covers(held_seen, lost_at) && !covers(lost_seen, held_at);
+                later_queue_first((&mut kept, held_at), (other, lost_at));
+                let queue = QueueSettings::of(&kept);
+                if !both_chose {
+                    queue.put_in(other);
+                } else if QueueSettings::of(other) != queue {
+                    let mut without = kept.clone();
+                    QueueSettings::of(other).put_in(&mut without);
+                    lost_queue = Some((without, held_at.min(lost_at)));
+                }
+                let alike = kept == *other;
+                (
+                    Some(Value::Setting(SettingValue::ProjectFactory(kept))),
+                    alike,
+                )
+            }
             (
                 Some(Value::Setting(SettingValue::Schedule(mut kept))),
                 Some(Value::Setting(SettingValue::Schedule(other))),
@@ -724,6 +769,15 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
                 lost_stamp,
             };
             conflicts.push((setting.clone(), item, stamp));
+        } else if let StampKey::Setting(setting) = key
+            && let Some((lost, lost_stamp)) = lost_queue
+        {
+            let item = Overwritten {
+                kept: self::setting(&held),
+                lost: Some(SettingValue::ProjectFactory(lost)),
+                lost_stamp,
+            };
+            conflicts.push((setting.clone(), item, stamp));
         }
         put(&mut out, key, held, stamp);
     }
@@ -756,6 +810,12 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         keep_higher(&mut out.numbered, *id, *stamp);
     }
     forget_old(&mut out.numbered);
+    out.queue_stamps = a.queue_stamps.clone();
+    for (project, stamp) in &b.queue_stamps {
+        let held = out.queue_stamps.entry(*project).or_insert(*stamp);
+        *held = (*held).max(*stamp);
+    }
+    *out.queue_seen = higher_of_each(&a.queue_seen, &b.queue_seen);
     out.seen = higher_of_each(&a.seen, &b.seen);
     for (family, [seen_a, seen_b]) in &family_seens {
         *out.seen_mut(*family) = higher_of_each(seen_a, seen_b);
@@ -828,6 +888,8 @@ fn same_settings_with_seens(
         pool_stamp,
         project_factory,
         factory_seen: _,
+        queue_stamps,
+        queue_seen,
         host,
         project_host,
         host_seen: _,
@@ -862,6 +924,8 @@ fn same_settings_with_seens(
         && factory == &b.factory
         && pool_stamp == &b.pool_stamp
         && project_factory == &b.project_factory
+        && queue_stamps == &b.queue_stamps
+        && queue_seen == &b.queue_seen
         && host == &b.host
         && project_host == &b.project_host
         && schedules == &b.schedules
@@ -893,6 +957,8 @@ pub(super) fn same_settings(a: &SharedSettings, b: &SharedSettings) -> bool {
         pool_stamp,
         project_factory,
         factory_seen,
+        queue_stamps,
+        queue_seen,
         host,
         project_host,
         host_seen,
@@ -927,6 +993,8 @@ pub(super) fn same_settings(a: &SharedSettings, b: &SharedSettings) -> bool {
         && factory == &b.factory
         && pool_stamp == &b.pool_stamp
         && project_factory == &b.project_factory
+        && queue_stamps == &b.queue_stamps
+        && queue_seen == &b.queue_seen
         && factory_seen == &b.factory_seen
         && host == &b.host
         && project_host == &b.project_host
@@ -1070,6 +1138,8 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
         pool_stamp: _,
         project_factory,
         factory_seen: _,
+        queue_stamps: _,
+        queue_seen: _,
         host,
         project_host,
         host_seen: _,

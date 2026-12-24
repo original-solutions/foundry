@@ -27,7 +27,7 @@ use crate::messages::{Capabilities, MachineStatus, PROTOCOL, UiMessage};
 use crate::record::tests::{machine_sample, session, terminal, workspace};
 use crate::record::{AnyRecord, MachineSample, Record, Session, Terminal, Workspace};
 use crate::settings::tests::settings_with_lessons;
-use crate::settings::{Lesson, Limits, Machine, Project, SharedSettings};
+use crate::settings::{Lesson, Limits, Machine, Project, SharedSettings, Stamp};
 use crate::state::{SessionState, TerminalState};
 
 const REGENERATE: &str = "FOUNDRY_BLESS=1 cargo nextest run -p foundry-proto wire_ts";
@@ -375,6 +375,8 @@ fn sent() -> Vec<UiMessage> {
     let mut settings = settings_with_lessons();
     let (mac, vps) = (settings.machines[0].id, settings.machines[1].id);
     *settings.factory_seen = [(mac, 46), (vps, 12)].into();
+    settings.queue_stamps = [(settings.projects[0].id, Stamp { seq: 44, by: mac })].into();
+    *settings.queue_seen = [(mac, 44)].into();
     let mut filled = vims_status();
     filled.runs[0].gating = true;
     filled.runs[0].pr_url = Some("https://github.com/original-solutions/foundry/pull/8".into());

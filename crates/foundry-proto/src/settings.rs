@@ -50,6 +50,18 @@ pub struct SharedSettings {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[cfg_attr(
         any(test, feature = "ts"),
+        ts(optional, as = "Option<BTreeMap<ProjectId, Stamp>>")
+    )]
+    pub queue_stamps: BTreeMap<ProjectId, Stamp>,
+    #[serde(default, skip_serializing_if = "is_unseen")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
+    )]
+    pub queue_seen: Box<BTreeMap<MachineId, u64>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
         ts(optional, as = "Option<BTreeMap<HostKind, HostSettings>>")
     )]
     pub host: BTreeMap<HostKind, HostSettings>,
@@ -971,6 +983,10 @@ impl SharedSettings {
                 }
             }
         }
+        if protocol < crate::messages::MERGE_QUEUE_SETTINGS_SINCE {
+            copy.queue_stamps.clear();
+            copy.queue_seen.clear();
+        }
         if protocol < crate::messages::RE_ADDS_SINCE {
             for held in copy.accounts.providers.values_mut() {
                 held.returned.clear();
@@ -1020,6 +1036,8 @@ impl SharedSettings {
                 self.factory = None;
                 self.pool_stamp = Stamp::NONE;
                 self.project_factory.clear();
+                self.queue_stamps.clear();
+                self.queue_seen.clear();
             }
             Family::Host => {
                 self.host.clear();
@@ -2874,6 +2892,8 @@ pub(crate) mod tests {
             pool_stamp: Stamp::NONE,
             project_factory: BTreeMap::new(),
             factory_seen: Box::default(),
+            queue_stamps: BTreeMap::new(),
+            queue_seen: Box::default(),
             host: BTreeMap::new(),
             project_host: BTreeMap::new(),
             host_seen: Box::default(),
@@ -8562,6 +8582,56 @@ pub(crate) mod tests {
             assert_eq!(parsed.pool_stamp, Stamp::NONE);
             let written = serde_json::to_value(&parsed).unwrap();
             assert!(written.get("pool_stamp").is_none(), "{written}");
+        }
+    }
+
+    mod queue_stamps {
+        use super::*;
+        use crate::messages::MERGE_QUEUE_SETTINGS_SINCE;
+
+        fn stamped() -> SharedSettings {
+            let mut settings = settings_with_factory();
+            let by = settings.machines[0].id;
+            let project = settings.projects[0].id;
+            settings.queue_stamps.insert(project, Stamp { seq: 43, by });
+            settings.queue_seen.insert(by, 43);
+            settings
+        }
+
+        fn unstamped(settings: &SharedSettings) -> SharedSettings {
+            SharedSettings {
+                queue_stamps: BTreeMap::new(),
+                queue_seen: Box::default(),
+                ..settings.clone()
+            }
+        }
+
+        #[test]
+        fn a_copy_carries_when_each_queue_changed_only_to_a_peer_from_merge_queue_settings_since() {
+            let settings = stamped();
+            assert_eq!(settings.for_protocol(MERGE_QUEUE_SETTINGS_SINCE), settings);
+            let copy = settings.for_protocol(MERGE_QUEUE_SETTINGS_SINCE - 1);
+            assert_eq!(copy, unstamped(&settings));
+        }
+
+        #[test]
+        fn a_copy_without_queue_stamps_parses_with_none_and_one_with_none_writes_neither_field() {
+            let settings = stamped();
+            let mut json = serde_json::to_value(&settings).unwrap();
+            for field in ["queue_stamps", "queue_seen"] {
+                assert!(json.as_object_mut().unwrap().remove(field).is_some());
+            }
+            let parsed: SharedSettings = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(parsed, unstamped(&settings));
+            assert_eq!(serde_json::to_value(&parsed).unwrap(), json);
+        }
+
+        #[test]
+        fn clearing_the_factory_family_clears_when_each_queue_changed() {
+            let mut settings = stamped();
+            settings.clear_family(Family::Factory);
+            assert!(settings.queue_stamps.is_empty());
+            assert!(settings.queue_seen.is_empty());
         }
     }
 
