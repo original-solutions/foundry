@@ -137,14 +137,14 @@ A machine on a `foundryd` from before this check, a Mac included, takes no facto
 
 A machine below `SANDBOX_SINCE`, the build that checks each tool call of a factory session, also takes no council, arbiter or Director session. Its reason says it is below `SANDBOX_SINCE`. Update foundryd on it.
 
-To check a machine by hand, run what the daemon runs, as the user that runs the service. Both commands must exit 0:
+To check the sandbox by hand, run what the daemon runs, as the user that runs the service. Both commands must exit 0:
 
 ```sh
 bwrap --unshare-user --unshare-pid --dev-bind / / --proc /proc unshare -Ur true
 socat -V
 ```
 
-A Mac needs nothing more and is not checked.
+A Mac needs none of these and is not checked for them.
 
 #### Ubuntu
 
@@ -198,6 +198,20 @@ Load them in this order, then run the check above again:
 sudo apparmor_parser -r /etc/apparmor.d/foundry_bwrap
 sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
 ```
+
+### Links in credential folders
+
+On Linux and on a Mac, a factory build cannot read the folders that hold your credentials. A link inside one of them can still lead to a file it can read: when `~/.aws/credentials` is a link to `~/dotfiles/aws/credentials`, the sandbox closes `~/.aws` and not `~/dotfiles`. The daemon looks for such links in `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.azure`, `~/.kube`, `~/.config/gh` and `~/.config/gcloud` (without its `virtenv`). It reads the names and the links there and opens no file.
+
+A machine with a link that leads out to a place a build may read takes no factory build and no gate session. An issue waiting for a machine shows the reason with the link's name: +REASON+. A credential folder the daemon cannot read holds the machine in the same way. Manual sessions and tasks still run.
+
+To make the machine able again, do one of these. The daemon looks every minute, so it needs no restart.
+
+- Put the file itself in the folder, in place of the link.
+- Make the whole folder the link: `~/.aws` as a link to `~/dotfiles/aws`. On Linux the sandbox then closes the folder it leads to. The look passes this on a Mac too, but nobody has checked there that the sandbox closes it, so on a Mac use the first way.
+- For a folder that cannot be read, give it back to the user that runs the service.
+
+The look does not find everything. A hard link to a credential, a second mount of its folder, and a link made while a build runs all leave the file readable to that build. Keep such files off a machine that takes factory runs.
 
 ## Add a machine
 
