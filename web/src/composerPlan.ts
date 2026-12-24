@@ -1,3 +1,4 @@
+import { providerLabel } from "./accounts";
 import { MAX_CARRIED_FILE, type Project, type When } from "./api";
 import { safeBranch, sameBranch } from "./branch";
 import type { Draft } from "./composerDraft";
@@ -10,7 +11,7 @@ import { namedSkill } from "./slashSkills";
 import type { Planned } from "./SplitTasks";
 import { ITEM, listOf } from "./tasks";
 
-export const filesNeedTask = "Say what Claude should do with the files";
+export const filesNeedTask = (agent: string) => `Say what ${agent} should do with the files`;
 export const filesNeedMachine = "Pick a machine to send files with the task";
 export const noSkill = (machine: string, skill: string) => `${machine} has no ${skill} skill. Pick a machine that has it, or let Foundry choose.`;
 export const filesTooBig = (name: string) => `${name} is over ${MAX_CARRIED_FILE >> 20} MB, the most sent to another machine`;
@@ -130,6 +131,7 @@ export interface PlanInput {
   project: Project | undefined;
   workspaces: WorkspaceView[];
   launch: { pending: boolean; name: string | undefined };
+  agent?: string;
   skills?: { all: HubSkill[]; there: { name: string; hub: HubSkill[] } | undefined };
 }
 
@@ -143,7 +145,7 @@ function lacking(prompts: (string | undefined)[], repeating: boolean, skills: Pl
   return undefined;
 }
 
-export function composerPlan({ draft, machine, repeating, split, attaching, busy, made, scheduled, tooBig, sending, limitOff, sent, project, workspaces, launch, skills }: PlanInput) {
+export function composerPlan({ draft, machine, repeating, split, attaching, busy, made, scheduled, tooBig, sending, limitOff, sent, project, workspaces, launch, agent = providerLabel("claude"), skills }: PlanInput) {
   const { task, name, model } = draft;
   const prompt = promptOf(task);
   const suggestions = repeating ? [scheduleStem(taskName(task))].filter(Boolean) : freeNames(taskName(task), project, workspaces);
@@ -177,7 +179,7 @@ export function composerPlan({ draft, machine, repeating, split, attaching, busy
         : missing
           ? missing
           : attaching && !prompt
-            ? filesNeedTask
+            ? filesNeedTask(agent)
             : attaching && (machine === "choose" || machine === "vims")
               ? filesNeedMachine
               : tooBig

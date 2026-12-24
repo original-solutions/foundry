@@ -340,6 +340,7 @@ export type SessionPick = Omit<SessionStartAsk, "prompt">;
 export async function startSession(workspace: string, pick: SessionPick, prompt?: string): Promise<string> {
   const body = {
     model: pick.model,
+    ...(pick.provider === "codex" ? { provider: pick.provider } : {}),
     ...(pick.effort === undefined ? {} : { effort: pick.effort }),
     ...(pick.account === undefined ? {} : { account: pick.account }),
     ...(pick.try_again ? { try_again: true } : {}),
