@@ -546,6 +546,13 @@ export async function resolveConflictsRun(run: string): Promise<void> {
   if (status !== 200) throw refused(status, json);
 }
 
+export type QueueAct = { do: "add"; head: string; waives: string[] } | { do: "next" } | { do: "take-out" };
+
+export async function queueRun(run: string, act: QueueAct): Promise<void> {
+  const { status, json } = await post(`/api/factory/runs/${encodeURIComponent(run)}/queue`, act);
+  if (status !== 200) throw refused(status, json);
+}
+
 export async function setIssueLabels(project: string, issue: number, change: { priority?: "high" | "normal"; postponed?: boolean }): Promise<void> {
   const { status, json } = await post(`/api/projects/${encodeURIComponent(project)}/issues/${issue}/labels`, change);
   if (status !== 200) throw refused(status, json);

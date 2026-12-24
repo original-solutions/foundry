@@ -239,7 +239,7 @@ describe("Add to queue", () => {
     expect(alert.className).toContain("text-(--flow-err)");
     expect(press("Add to queue").disabled).toBe(false);
     fireEvent.click(press("Add to queue"));
-    expect(within(card()).queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("alert", { hidden: true })).toBeNull();
     fireEvent.click(press("Add to queue", dialog()));
     await waitFor(() => expect(press("Added").disabled).toBe(true));
     expect(daemon.calls).toHaveLength(2);

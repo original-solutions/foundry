@@ -9,6 +9,8 @@ export type Forget = (m: Mutation<unknown, Error, unknown>) => boolean;
 
 export const refused: Forget = (m) => m.state.status === "error";
 
+export const settled: Forget = (m) => refused(m) || m.state.status === "success";
+
 export function useForgetRefused(mutationKey: string[], forget: Forget = refused) {
   const client = useQueryClient();
   const id = JSON.stringify(mutationKey);
