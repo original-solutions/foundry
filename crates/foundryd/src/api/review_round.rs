@@ -2050,11 +2050,7 @@ pub(super) mod tests {
             );
             rig.until_reviewing().await;
             rig.release();
-            let posted = ReviewRead {
-                posted: Some(true),
-                ..read(ReviewState::Done, None)
-            };
-            until_read(&rig, posted).await;
+            until_read(&rig, read(ReviewState::Done, None)).await;
         }
 
         #[tokio::test]
@@ -2163,17 +2159,10 @@ pub(super) mod tests {
             reviewed(&rig, base, head, Some(&verdict("done", head))).await
         }
 
-        fn posted_and_done() -> ReviewRead {
-            ReviewRead {
-                posted: Some(true),
-                ..ReviewRead::from(ReviewState::Done)
-            }
-        }
-
         fn failed(why: &str) -> ReviewRead {
             ReviewRead {
                 diff_facts_failed: why.to_owned(),
-                ..posted_and_done()
+                ..ReviewRead::from(ReviewState::Done)
             }
         }
 
@@ -2225,8 +2214,14 @@ pub(super) mod tests {
         }
 
         #[tokio::test]
-        async fn a_done_round_still_says_whether_post_wrote_the_result() {
-            for (code, posted) in [(0, true), (10, true), (15, true), (2, false), (9, false)] {
+        async fn a_done_round_says_so_only_when_post_wrote_nothing() {
+            for (code, posted) in [
+                (0, None),
+                (10, None),
+                (15, None),
+                (2, Some(false)),
+                (9, Some(false)),
+            ] {
                 let rig = Rig::new(0);
                 post_exits(&rig, code);
                 let (base, head) = committed(&rig);
@@ -2236,17 +2231,17 @@ pub(super) mod tests {
                 rig.release();
                 let read = ended(&rig, &head).await;
                 assert_eq!(read.state, ReviewState::Done, "post exited {code}");
-                assert_eq!(read.posted, Some(posted), "post exited {code}");
+                assert_eq!(read.posted, posted, "post exited {code}");
             }
         }
 
         #[tokio::test]
-        async fn a_round_that_prepare_found_posted_says_so_once_done() {
+        async fn a_round_that_prepare_found_posted_says_nothing_once_done() {
             let rig = Rig::new(0);
             let (base, head) = committed(&rig);
             rig.write(REVIEW_RESULT, &verdict("done", &head));
             begin(&rig, &base, &head);
-            assert_eq!(ended(&rig, &head).await.posted, Some(true));
+            assert_eq!(ended(&rig, &head).await.posted, None);
         }
 
         #[tokio::test]
@@ -2315,7 +2310,7 @@ pub(super) mod tests {
                 let (base, head) = committed(&rig);
                 assert_eq!(
                     reviewed(&rig, &base, &head, result.as_deref()).await,
-                    posted_and_done()
+                    ReviewRead::from(ReviewState::Done)
                 );
             }
         }
@@ -2337,7 +2332,7 @@ pub(super) mod tests {
             let (_, head) = committed(&rig);
             assert_eq!(
                 reviewed(&rig, "", &head, Some(&verdict("done", &head))).await,
-                posted_and_done()
+                ReviewRead::from(ReviewState::Done)
             );
         }
 
