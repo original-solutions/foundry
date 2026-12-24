@@ -108,6 +108,33 @@ describe("ReplyText", () => {
     expect(root.firstElementChild?.className).toMatch(/wrap-anywhere|break-words/);
   });
 
+  it("closes a fence of four backticks only on a run at least as long", () => {
+    const root = shown("````\n```\nx\n````\nafter **b**");
+    expect(all(root, "pre")).toEqual(["````\n```\nx\n````"]);
+    expect(all(root, "strong")).toEqual(["b"]);
+  });
+
+  it("does not open a fence on a line whose backticks close on it", () => {
+    const root = shown("```js``` inline\nnext **b**");
+    expect(root.querySelectorAll("pre")).toHaveLength(0);
+    expect(all(root, "strong")).toEqual(["b"]);
+  });
+
+  it("leaves runs of stars as typed", () => {
+    const text = "***** and ***bold*** and ****";
+    const root = shown(text);
+    expect(root.querySelectorAll("strong")).toHaveLength(0);
+    expect(root.textContent).toBe(text);
+  });
+
+  it("shows a long reply of unclosed bold quickly", () => {
+    const text = "**a ".repeat(20000);
+    const started = performance.now();
+    const root = shown(text);
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(root.textContent).toBe(text.trim());
+  });
+
   it("shows nothing for an empty reply", () => {
     expect(shown("").textContent).toBe("");
   });

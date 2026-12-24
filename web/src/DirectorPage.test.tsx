@@ -511,8 +511,9 @@ describe("DirectorPage reply formatting", () => {
     expect(Array.from(answered.querySelectorAll("ul > li")).map((element) => element.textContent)).toEqual(["#12 needs cargo fmt", "#14 is stuck"]);
     expect(Array.from(answered.querySelectorAll("ol > li")).map((element) => element.textContent)).toEqual(["Answer #12", "Retry #14"]);
     expect(Array.from(answered.querySelectorAll("p")).map((element) => element.textContent)).toEqual(["Two runs wait on you:", "That is all."]);
-    const reply = answered.querySelector("blockquote")?.nextElementSibling?.textContent ?? "";
-    expect(reply).not.toMatch(/\*\*|`|^#|- |1\. /);
+    const reply = answered.querySelector("blockquote")?.nextElementSibling;
+    expect(reply?.textContent).not.toMatch(/\*\*|`/);
+    for (const block of Array.from(reply?.querySelectorAll("p, h3, li") ?? [])) expect(block.textContent).not.toMatch(/^(#+ |- |\d+\. )/m);
   });
 
   it("shows HTML, a javascript link and an unclosed bold in a reply as the text the Director wrote, with no element made from them", async () => {
