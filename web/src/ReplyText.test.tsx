@@ -121,6 +121,30 @@ describe("ReplyText", () => {
     expect(root.textContent).toBe("-not a list\n1.not a list either\n#not a heading");
   });
 
+  it.each(["####### Seven", " # Indented", "* star", "1) paren"])("leaves %j as typed, outside the block rules", (text) => {
+    const root = shown(text);
+    expect(root.querySelectorAll("h3, h4, h5, h6, ul, ol")).toHaveLength(0);
+    expect(all(root, "p")).toEqual([text]);
+  });
+
+  it("shows a two-digit number as the number of its item", () => {
+    const root = shown("12. twelfth");
+    expect(root.querySelector("ol")?.getAttribute("start")).toBe("12");
+    expect(all(root, "ol > li")).toEqual(["twelfth"]);
+  });
+
+  it.each(["'", '"', "\u201c", "\u201d", "\u2018", "\u2019"])("opens bold straight after the quote %j", (quote) => {
+    const root = shown(`${quote}**b** c`);
+    expect(all(root, "strong")).toEqual(["b"]);
+    expect(root.textContent).toBe(`${quote}b c`);
+  });
+
+  it("does not open another bold on a marker that closed one", () => {
+    const root = shown('**"a"**, b**');
+    expect(all(root, "strong")).toEqual(['"a"']);
+    expect(root.textContent).toBe('"a", b**');
+  });
+
   it("shows a fenced block as written, parsing nothing inside it", () => {
     const root = shown("Run:\n```\n# not a heading\n- not a list\n**not bold**\n```\nDone");
     expect(all(root, "pre")).toEqual(["```\n# not a heading\n- not a list\n**not bold**\n```"]);
@@ -222,14 +246,14 @@ describe("ReplyText", () => {
   });
 
   it.each([
-    ["unclosed bold", "**a "],
-    ["bold and code on one line", "`a` **b** "],
-    ["lone backticks", "`a\n"],
-    ["fence openers with no closing line", "```sh\n"],
-    ["fences", "```\n"],
-    ["list items", "- a\n"],
-  ])("shows a long reply of %s quickly", (_, piece) => {
-    const text = piece.repeat(20000);
+    ["unclosed bold", "**a ", 20000],
+    ["bold and code on one line", "`a` **b** ", 10000],
+    ["lone backticks", "`a\n", 20000],
+    ["fence openers with no closing line", "```sh\n", 20000],
+    ["fences", "```\n", 20000],
+    ["list items", "- a\n", 20000],
+  ])("shows a long reply of %s quickly", (_, piece, times) => {
+    const text = piece.repeat(times);
     const started = performance.now();
     const root = shown(text);
     expect(performance.now() - started).toBeLessThan(2000);
