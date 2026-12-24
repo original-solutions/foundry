@@ -112,6 +112,12 @@ describe("ReplyText", () => {
     expect(all(root, ":scope > div > p")).toEqual(["  Then rest"]);
   });
 
+  it("ends a list at a heading after a blank line, even one indented to the item's text", () => {
+    const root = shown("1. Deploy\n\n   # Next steps\n2. Check");
+    expect(all(root, "h3")).toEqual(["Next steps"]);
+    expect(all(root, "ol > li")).toEqual(["Deploy", "Check"]);
+  });
+
   it("keeps an item's fence whole when its code is not indented, and goes on with the list after it", () => {
     const root = shown("1. Run:\n\n   ```\nnpm ci\n   ```\n2. Next\n\nDone");
     expect(all(root, "pre")).toEqual(["```\nnpm ci\n```"]);
@@ -298,6 +304,7 @@ describe("ReplyText", () => {
     ["2**10 and 2**20 is **big**", ["big"], "2**10 and 2**20 is big"],
     ["Access is **read**/**write**/**admin**", ["read", "write", "admin"], "Access is read/write/admin"],
     ["Waiting on **#12**/**#14**/**#15**", ["#12", "#14", "#15"], "Waiting on #12/#14/#15"],
+    ["Check the **API**/**CLI**s", ["API", "CLI"], "Check the API/CLIs"],
   ])("bolds a word next to a slash or a suffix, and still leaves a glob or a power as typed: %s", (text, strong, plain) => {
     const root = shown(text);
     expect(all(root, "strong")).toEqual(strong);
