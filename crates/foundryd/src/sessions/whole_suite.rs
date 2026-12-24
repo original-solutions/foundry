@@ -233,10 +233,7 @@ fn name_of(flag: &str) -> &str {
 }
 
 fn picks_one(flag: &str) -> bool {
-    matches!(
-        name_of(flag),
-        "--manifest-path" | "-m" | "-C" | "--test" | "--bin" | "--example" | "--bench"
-    )
+    matches!(name_of(flag), "--test" | "--bin" | "--example" | "--bench")
 }
 
 fn narrows(flag: &str) -> bool {
@@ -607,6 +604,14 @@ mod tests {
             no_member_named_and_every_library: "cargo test --lib",
             no_member_named_and_every_target: "cargo test --all-targets",
             no_member_named_and_a_name_after_the_dashes: "cargo test -- some_test",
+            the_root_manifest: "cargo test --manifest-path Cargo.toml",
+            the_root_manifest_by_its_full_path:
+                "cargo nextest run --manifest-path /x/Cargo.toml > full.log 2>&1",
+            the_root_manifest_joined: "cargo test --manifest-path=Cargo.toml",
+            the_root_manifest_by_the_short_option: "cargo test -m Cargo.toml",
+            the_root_folder: "cargo -C . test",
+            one_crates_manifest: "cargo test --manifest-path crates/x/Cargo.toml",
+            one_crates_folder: "cargo -C crates/x test",
             a_manifest_and_every_member: "cargo test --workspace --manifest-path x/Cargo.toml",
             a_short_manifest_and_every_member: "cargo test --workspace -m x/Cargo.toml",
             a_folder_and_every_member: "cargo -C x test --workspace",
@@ -634,6 +639,65 @@ mod tests {
             after_a_string_that_ends_in_a_backslash:
                 "echo 'x\\'; cargo test --workspace; echo 'y'",
             after_an_escaped_string: "echo $'it\\'s'; cargo test --workspace",
+        }
+
+        #[test]
+        fn behind_each_shell_that_reads_a_string() {
+            for shell in ["bash", "sh", "zsh", "dash"] {
+                let command = format!("{shell} -c 'cargo nextest run --workspace'");
+                assert!(runs_it(&command), "{command}");
+            }
+        }
+
+        #[test]
+        fn behind_each_word_the_shell_keeps_for_itself() {
+            for command in [
+                "for k in 1 2; do cargo nextest run --workspace; done",
+                "if true; then cargo nextest run --workspace; fi",
+                "if true; then :; else cargo nextest run --workspace; fi",
+                "if false; then :; elif cargo nextest run --workspace; then :; fi",
+                "if cargo nextest run --workspace; then :; fi",
+                "while cargo nextest run --workspace; do :; done",
+                "until cargo nextest run --workspace; do :; done",
+                "! cargo nextest run --workspace",
+                "{ cargo nextest run --workspace; }",
+            ] {
+                assert!(runs_it(command), "{command}");
+            }
+        }
+
+        #[test]
+        fn behind_each_wrapper_option_that_takes_a_value() {
+            for wrapper in [
+                "time -f x",
+                "time -o x",
+                "time --format x",
+                "time --output x",
+                "nice -n 5",
+                "nice --adjustment 5",
+                "env -u X",
+                "env --unset X",
+                "env -C x",
+                "env --chdir x",
+                "timeout -s INT 600",
+                "timeout --signal INT 600",
+                "timeout -k 5 600",
+                "timeout --kill-after 5 600",
+                "stdbuf -i L",
+                "stdbuf -o L",
+                "stdbuf -e L",
+                "stdbuf --input L",
+                "stdbuf --output L",
+                "stdbuf --error L",
+                "ionice -c 3",
+                "ionice -n 7",
+                "ionice --class 3",
+                "ionice --classdata 7",
+                "exec -a x",
+            ] {
+                let command = format!("{wrapper} cargo nextest run --workspace");
+                assert!(runs_it(&command), "{command}");
+            }
         }
 
         #[test]
@@ -720,10 +784,9 @@ mod tests {
             a_filter_and_no_member: "cargo nextest run -E 'test(x)'",
             built_only_and_no_member: "cargo test --no-run",
             doctests_and_no_member: "cargo test --doc",
-            a_manifest: "cargo test --manifest-path crates/x/Cargo.toml",
-            a_joined_manifest: "cargo test --manifest-path=crates/x/Cargo.toml",
-            a_short_manifest: "cargo test -m crates/x/Cargo.toml",
-            a_folder: "cargo -C crates/x test",
+            a_manifest_and_one_crate: "cargo test --manifest-path Cargo.toml -p foundryd",
+            a_folder_and_a_filter: "cargo -C . nextest run -E 'test(x)'",
+            a_manifest_and_a_test_name: "cargo test --manifest-path Cargo.toml some_test",
             a_test_target: "cargo test --test no_comments",
             a_joined_test_target: "cargo test --test=no_comments",
             a_binary: "cargo nextest run --bin x",
