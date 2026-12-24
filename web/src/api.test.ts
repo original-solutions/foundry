@@ -443,6 +443,26 @@ describe("saveFactorySettings", () => {
     answer(json(200, { settings: reply }));
     expect(await saveFactorySettings(sent)).toEqual(reply);
   });
+
+  describe("builds on Codex", () => {
+    const codex = { model: "gpt-5.6-sol", effort: "high" };
+    const hidden = { model: "•••", effort: "•••" };
+
+    it("keeps the Codex choice sent when the answer hides it", async () => {
+      answer(json(200, { unreadable: true, settings: { ...sent, ...hidden, codex: hidden } }));
+      expect(await saveFactorySettings({ ...sent, codex })).toEqual({ ...sent, codex });
+    });
+
+    it("keeps the Codex choice last read when none was sent and the answer hides it", async () => {
+      answer(json(200, { unreadable: true, settings: { ...sent, ...hidden, codex: hidden } }));
+      expect(await saveFactorySettings(sent, codex)).toEqual({ ...sent, codex });
+    });
+
+    it("holds no Codex choice when a hidden answer has none", async () => {
+      answer(json(200, { unreadable: true, settings: { ...sent, ...hidden } }));
+      expect(await saveFactorySettings({ ...sent, codex: null }, codex)).toEqual(sent);
+    });
+  });
 });
 
 describe("the skill types", () => {

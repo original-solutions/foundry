@@ -221,6 +221,33 @@ impl Mergeable {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MergeState {
+    Behind,
+    Blocked,
+    Clean,
+    Dirty,
+    Draft,
+    HasHooks,
+    Unstable,
+    Unknown,
+}
+
+impl MergeState {
+    fn named(name: Option<&str>) -> Self {
+        match name {
+            Some("BEHIND") => Self::Behind,
+            Some("BLOCKED") => Self::Blocked,
+            Some("CLEAN") => Self::Clean,
+            Some("DIRTY") => Self::Dirty,
+            Some("DRAFT") => Self::Draft,
+            Some("HAS_HOOKS") => Self::HasHooks,
+            Some("UNSTABLE") => Self::Unstable,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 /// One pull request, as `gh pr view` reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PullRequest {
@@ -239,6 +266,7 @@ pub struct PullRequest {
     /// The commit the head branch points at, as GitHub reports it.
     pub head_sha: String,
     pub mergeable: Mergeable,
+    pub merge_state: MergeState,
     /// When it was opened, as GitHub writes it: `YYYY-MM-DDTHH:MM:SSZ`.
     pub created_at: String,
 }
@@ -392,6 +420,8 @@ struct RawPullRequest {
     #[serde(rename = "headRefOid")]
     head_ref_oid: String,
     mergeable: String,
+    #[serde(rename = "mergeStateStatus", default)]
+    merge_state_status: serde_json::Value,
     #[serde(rename = "createdAt")]
     created_at: String,
 }
@@ -988,7 +1018,7 @@ pub fn pull_request<G: Gh + ?Sized>(
         "--repo".into(),
         repo.into(),
         "--json".into(),
-        "number,isDraft,state,headRefName,isCrossRepository,baseRefName,headRefOid,mergeable,createdAt"
+        "number,isDraft,state,headRefName,isCrossRepository,baseRefName,headRefOid,mergeable,mergeStateStatus,createdAt"
             .into(),
     ];
     let stdout = match gh.gh(&args) {
@@ -1031,6 +1061,7 @@ pub fn pull_request<G: Gh + ?Sized>(
         base_ref: raw.base_ref_name,
         head_sha: raw.head_ref_oid,
         mergeable: Mergeable::named(&raw.mergeable),
+        merge_state: MergeState::named(raw.merge_state_status.as_str()),
         created_at: raw.created_at,
     }))
 }
@@ -1064,6 +1095,8 @@ pub fn pull_request_text<G: Gh + ?Sized>(
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct PullSummary {
     pub pr: crate::workspaces::PullRequest,
+    #[serde(skip)]
+    pub checks_running: bool,
     pub mergeable: Mergeable,
     pub base: String,
     pub added: u64,
@@ -1119,10 +1152,12 @@ pub fn pull_request_summary<G: Gh + ?Sized>(
     ];
     let expected = "an object with a pull request's state, checks and files";
     let raw: RawSummary = gh_json(gh, &args, expected)?;
+    let checks_running = raw.pull.checks_running();
     let pr =
         crate::workspaces::listed_pull(raw.pull).ok_or_else(|| parse_error(&args, expected))?;
     Ok(PullSummary {
         pr,
+        checks_running,
         mergeable: Mergeable::named(&raw.mergeable),
         base: raw.base_ref_name,
         added: raw.additions,
@@ -4606,7 +4641,7 @@ mod tests {
 
     // Pull requests.
 
-    const PR_VIEW: &str = "{\"createdAt\":\"2026-10-29T05:50:00Z\",\"baseRefName\":\"main\",\"headRefName\":\"t3code/2bb65018\",\"headRefOid\":\"4f1c2d3e4a5b60718293a4b5c6d7e8f901234567\",\"isCrossRepository\":false,\"isDraft\":true,\"mergeable\":\"MERGEABLE\",\"number\":2,\"state\":\"OPEN\"}";
+    const PR_VIEW: &str = "{\"createdAt\":\"2026-10-29T05:50:00Z\",\"baseRefName\":\"main\",\"headRefName\":\"t3code/2bb65018\",\"headRefOid\":\"4f1c2d3e4a5b60718293a4b5c6d7e8f901234567\",\"isCrossRepository\":false,\"isDraft\":true,\"mergeStateStatus\":\"BLOCKED\",\"mergeable\":\"MERGEABLE\",\"number\":2,\"state\":\"OPEN\"}";
 
     fn pr_view(state: &str, draft: bool) -> String {
         format!(
@@ -4622,7 +4657,7 @@ mod tests {
             "--repo",
             REPO,
             "--json",
-            "number,isDraft,state,headRefName,isCrossRepository,baseRefName,headRefOid,mergeable,createdAt",
+            "number,isDraft,state,headRefName,isCrossRepository,baseRefName,headRefOid,mergeable,mergeStateStatus,createdAt",
         ])
     }
 
@@ -4643,9 +4678,48 @@ mod tests {
                 base_ref: "main".into(),
                 head_sha: HEAD_SHA.into(),
                 mergeable: Mergeable::Mergeable,
+                merge_state: MergeState::Blocked,
                 created_at: "2026-10-29T05:50:00Z".into(),
             })
         );
+    }
+
+    mod merge_blocked {
+        use super::*;
+
+        #[test]
+        fn pull_request_reads_githubs_merge_state_and_anything_else_as_unknown() {
+            for (raw, merge_state) in [
+                ("\"BEHIND\"", MergeState::Behind),
+                ("\"BLOCKED\"", MergeState::Blocked),
+                ("\"CLEAN\"", MergeState::Clean),
+                ("\"DIRTY\"", MergeState::Dirty),
+                ("\"DRAFT\"", MergeState::Draft),
+                ("\"HAS_HOOKS\"", MergeState::HasHooks),
+                ("\"UNSTABLE\"", MergeState::Unstable),
+                ("\"UNKNOWN\"", MergeState::Unknown),
+                ("\"SOMETHING_NEW\"", MergeState::Unknown),
+                ("\"\"", MergeState::Unknown),
+                ("null", MergeState::Unknown),
+                ("7", MergeState::Unknown),
+            ] {
+                let fake =
+                    FakeTracker::answering([Answer::ok(PR_VIEW.replace("\"BLOCKED\"", raw))]);
+                let pr = pull_request(&fake, REPO, 2).unwrap().unwrap();
+                assert_eq!(fake.calls(), vec![pr_view_call("2")], "{raw}");
+                assert_eq!(pr.merge_state, merge_state, "{raw}");
+            }
+        }
+
+        #[test]
+        fn a_view_without_the_merge_state_reads_as_unknown() {
+            let fake = FakeTracker::answering([Answer::ok(
+                PR_VIEW.replace("\"mergeStateStatus\":\"BLOCKED\",", ""),
+            )]);
+            let pr = pull_request(&fake, REPO, 2).unwrap().unwrap();
+            assert_eq!(pr.merge_state, MergeState::Unknown);
+            assert_eq!(pr.mergeable, Mergeable::Mergeable);
+        }
     }
 
     #[test]
@@ -5129,6 +5203,32 @@ mod tests {
         );
         assert_eq!(pull_request_summary(&fake, REPO, 7).unwrap().files, []);
         assert!(pull_request_summary(&fake, REPO, 7).is_err());
+    }
+
+    #[test]
+    fn pull_request_summary_says_a_check_still_runs_beside_one_that_failed() {
+        use crate::workspaces::Checks;
+        let failed = r#"{"status":"COMPLETED","conclusion":"FAILURE"}"#;
+        let passed = r#"{"status":"COMPLETED","conclusion":"SUCCESS"}"#;
+        let runs = r#"{"status":"IN_PROGRESS","conclusion":""}"#;
+        let waits = r#"{"state":"PENDING"}"#;
+        for (rollup, checks, running) in [
+            (format!("[{failed},{runs}]"), Checks::Failing, true),
+            (format!("[{waits},{failed}]"), Checks::Failing, true),
+            (format!("[{passed},{runs}]"), Checks::Pending, true),
+            (format!("[{failed},{passed}]"), Checks::Failing, false),
+            ("null".to_string(), Checks::None, false),
+        ] {
+            let fake = FakeTracker::answering([Answer::ok(format!(
+                r#"{{"number":7,"state":"OPEN","statusCheckRollup":{rollup},"mergeable":"MERGEABLE","baseRefName":"main","additions":0,"deletions":0,"changedFiles":0,"files":[]}}"#
+            ))]);
+            let got = pull_request_summary(&fake, REPO, 7).unwrap();
+            assert_eq!(
+                (got.pr.checks, got.checks_running),
+                (checks, running),
+                "{rollup}"
+            );
+        }
     }
 
     fn files_call() -> Vec<String> {

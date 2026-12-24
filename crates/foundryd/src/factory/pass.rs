@@ -2802,6 +2802,15 @@ impl<'a, 'w> Pass<'a, 'w> {
                                 .unwrap_or_else(PoisonError::into_inner)
                                 .conflicting(&run),
                         merge_note: self.merge_note(&run, &k.events),
+                        merge_blocked: (state == Some(State::PrOpen))
+                            .then(|| {
+                                self.memo
+                                    .reads
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .merge_blocked(&run)
+                            })
+                            .flatten(),
                         run,
                     });
                 }
@@ -3450,7 +3459,7 @@ pub(crate) fn blocked_by(repo: &str, blockers: &[super::github::Blocker], suffix
 /// GitHub in memory for the pass's tests and the service's: many issues of one repo.
 #[cfg(test)]
 pub(crate) mod testing {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, PoisonError};
 
@@ -3512,6 +3521,9 @@ pub(crate) mod testing {
         pub(crate) tips: BTreeMap<String, String>,
         pub(crate) pull_files: BTreeMap<u64, Vec<(String, Option<String>)>>,
         pub(crate) mergeable: BTreeMap<u64, String>,
+        pub(crate) merge_state: BTreeMap<u64, String>,
+        pub(crate) undrafted: BTreeSet<u64>,
+        pub(crate) rollup: BTreeMap<u64, serde_json::Value>,
     }
 
     /// GitHub as one login sees one repo, every issue kept, every call recorded.
@@ -3914,6 +3926,10 @@ pub(crate) mod testing {
                     }
                 }
                 (Some("pr"), Some("list")) => Ok("[]".into()),
+                (Some("pr"), Some("ready")) => {
+                    state.undrafted.insert(number(2).unwrap_or(0));
+                    Ok(String::new())
+                }
                 (Some("pr"), Some("view")) => {
                     let n = number(2).unwrap_or(0);
                     let head = state
@@ -3925,13 +3941,21 @@ pub(crate) mod testing {
                         "number": n,
                         "title": format!("Issue {n}"),
                         "body": "",
-                        "isDraft": !merged,
+                        "url": crate::factory::pull_url(REPO, n),
+                        "isDraft": !merged && !state.undrafted.contains(&n),
                         "state": if merged { "MERGED" } else { "OPEN" },
                         "headRefName": head,
                         "isCrossRepository": false,
                         "baseRefName": "main",
                         "headRefOid": SHA,
                         "mergeable": state.mergeable.get(&n).map_or("MERGEABLE", String::as_str),
+                        "mergeStateStatus": state.merge_state.get(&n).map_or("CLEAN", String::as_str),
+                        "statusCheckRollup": state.rollup.get(&n).cloned().unwrap_or_else(|| json!([])),
+                        "reviewDecision": "",
+                        "additions": 0,
+                        "deletions": 0,
+                        "changedFiles": 0,
+                        "files": [],
                         "createdAt": LABELED_AT,
                     })
                     .to_string())

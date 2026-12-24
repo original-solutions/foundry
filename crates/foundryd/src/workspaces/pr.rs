@@ -426,6 +426,12 @@ fn pull_requests_from(out: &str) -> Option<Vec<PullRequest>> {
     listed.into_iter().map(pull_request).collect()
 }
 
+impl Listed {
+    pub(crate) fn checks_running(&self) -> bool {
+        self.status_check_rollup.iter().flatten().any(running)
+    }
+}
+
 pub(crate) fn pull_request(first: Listed) -> Option<PullRequest> {
     let state = match first.state.as_str() {
         "OPEN" => PrState::Open,
@@ -451,6 +457,14 @@ pub(crate) fn pull_request(first: Listed) -> Option<PullRequest> {
     })
 }
 
+fn running(check: &Check) -> bool {
+    match (&check.status, &check.state) {
+        (Some(status), _) => status != "COMPLETED",
+        (None, Some(state)) => state == "PENDING" || state == "EXPECTED",
+        (None, None) => false,
+    }
+}
+
 fn rolled_up(checks: &[Check]) -> Checks {
     const FAILED: &[&str] = &[
         "FAILURE",
@@ -465,11 +479,6 @@ fn rolled_up(checks: &[Check]) -> Checks {
             .into_iter()
             .flatten()
             .any(|s| FAILED.contains(&s.as_str()))
-    };
-    let running = |c: &Check| match (&c.status, &c.state) {
-        (Some(status), _) => status != "COMPLETED",
-        (None, Some(state)) => state == "PENDING" || state == "EXPECTED",
-        (None, None) => false,
     };
     if checks.is_empty() {
         Checks::None

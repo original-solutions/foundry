@@ -37,8 +37,8 @@ pub use read::{
     Activity, Actor, Blocker, BodyEdit, BranchRules, ChangedFile, ChangedFiles, CheckState,
     CheckStatus, ChecksRule, Comment, DropReason, Dropped, FactoryIdentity, Feedback, FeedbackKind,
     InlineComment, IssueDetail, IssueLabels, IssueSnapshot, IssueSummary, LatestReview, Listing,
-    Mergeable, OpenPullRequest, PullFile, PullHead, PullRequest, PullSummary, PullToMerge,
-    ReviewState, RulesetView, RunPull, SnapshotIssue, WorkflowRun,
+    MergeState, Mergeable, OpenPullRequest, PullFile, PullHead, PullRequest, PullSummary,
+    PullToMerge, ReviewState, RulesetView, RunPull, SnapshotIssue, WorkflowRun,
 };
 pub use write::{
     Claim, CommentBody, GhCouncil, GhDirector, IssueComment, MARKER, OwnComment, Retried,

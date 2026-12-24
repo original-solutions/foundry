@@ -1352,16 +1352,14 @@ fn read_and_decide(
     }
     converted.extend(items.iter().map(to_message));
     ids.extend(items.iter().map(|item| item.id.clone()));
-    let first = messages::reviewed(
-        messages::feedback(
-            ctx.repo(),
-            issue,
-            ctx.acting_login(seen),
-            &pull.head_ref,
-            &last.url,
-            &converted,
-            BODY_PATH,
-        ),
+    let first = messages::reviewed_feedback(
+        ctx.repo(),
+        issue,
+        ctx.acting_login(seen),
+        &pull.head_ref,
+        &last.url,
+        &converted,
+        BODY_PATH,
         ctx.config.review_gate,
     );
     let round = Round {
@@ -1968,7 +1966,7 @@ mod tests {
     use crate::factory::github::read::{
         Activity, Comment, Feedback as Item, FeedbackKind as ItemKind, InlineComment as ItemInline,
     };
-    use crate::factory::github::{FakeIssue, Mergeable, PullRequest};
+    use crate::factory::github::{FakeIssue, MergeState, Mergeable, PullRequest};
     use crate::factory::ledger::events::{Cause, CauseStep, Event, ResumedFrom};
     use crate::factory::lifecycle::State;
     use crate::factory::messages::{self, LAUNCH_FAILED};
@@ -2139,6 +2137,7 @@ mod tests {
             base_ref: base.into(),
             head_sha: SHA.into(),
             mergeable: Mergeable::Mergeable,
+            merge_state: MergeState::Clean,
             created_at: LABELED_AT.into(),
         }
     }
@@ -3185,6 +3184,8 @@ mod tests {
             assert!(world.rig.worker.calls().is_empty());
         }
 
+        const REVIEW_LINE: &str = "The factory's gate session checks the acceptance criteria. The suite and the factory review run outside your session. Do not run `factory.gate`. Do not run the persona panel. Never settle a finding, and never edit `.review.md` or `.dw/config.yml`. Merge the base branch only when your branch conflicts with it, when a required check failed because of a change on it, or when you need code that landed there, not each time it moves. Check for a conflict once, just before you report. After a merge, compile and run only the tests that cover the files the merge conflicted in and the files you changed. This replaces any rule in the skill to merge whenever the base moves.";
+
         #[test]
         fn a_feedback_round_carries_the_review_line_only_with_review_gate_on() {
             for on in [true, false] {
@@ -3203,11 +3204,39 @@ mod tests {
                 let base = block(&[review(11, "2026-10-04T11:00:00Z")]);
                 assert_eq!(sent, messages::reviewed(base, on));
                 let body = sent.body.unwrap_or_default();
-                assert_eq!(
-                    body.contains("The suite and the factory review run outside your session."),
-                    on,
-                    "{body}"
+                assert_eq!(body.matches(REVIEW_LINE).count(), usize::from(on), "{body}");
+            }
+        }
+
+        #[test]
+        fn feedback_too_long_for_one_message_keeps_the_launch_s_words_and_the_review_line() {
+            for on in [true, false] {
+                let mut world = World::new();
+                let long = pr_comment(3, "2026-10-04T11:00:00Z", &"\u{1F600}".repeat(20_000));
+                world.set_feedback(vec![long.clone()]);
+                world.rig.config.review_gate = on;
+                world.rig.settings.machines = vec![named_machine(m1(), "foundry-w1")];
+                world.round();
+                let Call::StartSession { first: sent, .. } = world.starts().remove(0) else {
+                    unreachable!()
+                };
+                if !on {
+                    assert_eq!(sent, block(std::slice::from_ref(&long)));
+                }
+                let body = sent.body.unwrap_or_default();
+                assert!(body.len() <= messages::BODY_LIMIT, "{}", body.len());
+                assert!(
+                    body.starts_with("The factory daemon launched this session unattended"),
+                    "{}",
+                    body.chars().take(80).collect::<String>()
                 );
+                assert_eq!(body.matches(REVIEW_LINE).count(), usize::from(on));
+                assert!(body.contains(messages::END_WITH_DONE));
+                let kept = body.matches('\u{1F600}').count();
+                assert!(kept > 14_000, "{kept} kept");
+                assert!(body.ends_with(&format!(
+                    "\n\n[The factory cut this feedback at {kept} characters. Read all of it on the pull request {URL12} and on its issue.]"
+                )));
             }
         }
 
