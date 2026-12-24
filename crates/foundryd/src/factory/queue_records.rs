@@ -4,7 +4,6 @@ use foundry_proto::factory::{FactoryBody, QueuePress, QueueRecord, RunEvent, Run
 use foundry_proto::ids::{MachineId, ProjectId};
 
 use crate::factory::ledger::Hide;
-use crate::factory::ledger::events::{Event, names};
 use crate::factory::ledger::read;
 use crate::factory::ledger::steps::Step;
 use crate::factory::runs::progress::read_progress;
@@ -199,7 +198,7 @@ impl QueueRecords {
 pub fn waiting(events: &[RunEvent]) -> bool {
     events
         .iter()
-        .filter_map(step_of)
+        .filter_map(Step::of)
         .fold(false, |waiting, step| match step {
             Step::QueueJoined { .. } => true,
             Step::QueueBuilding { .. } | Step::QueueLeft { .. } | Step::QueueSentBack { .. } => {
@@ -207,16 +206,6 @@ pub fn waiting(events: &[RunEvent]) -> bool {
             }
             _ => waiting,
         })
-}
-
-fn step_of(event: &RunEvent) -> Option<Step> {
-    if event.event != names::STEP_CHANGED {
-        return None;
-    }
-    match Event::from_parts(&event.event, &event.data)? {
-        Event::StepChanged { step } => Some(Step::parse(&step)),
-        _ => None,
-    }
 }
 
 fn drop_finished(store: &Store, record: &mut QueueRecord) -> Result<(), StoreError> {
@@ -245,7 +234,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::factory::ledger::events::{Cause, CauseStep, Outcome};
+    use crate::factory::ledger::events::{Cause, CauseStep, Event, Outcome};
     use crate::factory::ledger::steps::{QueueJoinedBy, QueueResult, QueueSentBack};
 
     const HEAD: &str = "89abcdef0123456789abcdef0123456789abcdef";

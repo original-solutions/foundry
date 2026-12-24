@@ -1,10 +1,10 @@
-use super::events::CauseStep;
+use super::events::{CauseStep, Event, names};
 
 use std::convert::Infallible;
 use std::fmt;
 use std::str::FromStr;
 
-use foundry_proto::factory::{Provider, RunId};
+use foundry_proto::factory::{Provider, RunEvent, RunId};
 use foundry_proto::ids::{MachineId, SessionId};
 use foundry_proto::settings::CouncilLens;
 use uuid::Uuid;
@@ -990,6 +990,16 @@ pub enum ReadResult {
 impl Step {
     pub fn parse(text: &str) -> Step {
         parse_gate(text).unwrap_or_else(|| Step::Unknown(text.to_owned()))
+    }
+
+    pub fn of(event: &RunEvent) -> Option<Step> {
+        if event.event != names::STEP_CHANGED {
+            return None;
+        }
+        match Event::from_parts(&event.event, &event.data)? {
+            Event::StepChanged { step } => Some(Step::parse(&step)),
+            _ => None,
+        }
     }
 }
 
