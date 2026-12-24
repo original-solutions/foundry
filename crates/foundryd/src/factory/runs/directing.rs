@@ -3542,13 +3542,6 @@ mod tests {
                     },
                 ),
                 (
-                    "review send-back",
-                    Seen {
-                        sent_back_kind: Some("review".into()),
-                        ..server()
-                    },
-                ),
-                (
                     "review send-back with red checks",
                     Seen {
                         sent_back_kind: Some("review".into()),
@@ -3572,6 +3565,101 @@ mod tests {
                 red(&hub, TIP, &["test"]);
                 assert_eq!(classified(&hub, &seen, &["test"]).unwrap(), None, "{case}");
                 assert!(hub.calls().is_empty(), "{case}: {:?}", hub.calls());
+            }
+        }
+
+        mod server_error_after_a_review {
+            use super::*;
+            use crate::factory::runs::directing::NEVER_RETRIED;
+
+            fn after_a_review(code: StuckCode, api_error: Option<&str>) -> Seen {
+                Seen {
+                    sent_back_kind: Some("review".into()),
+                    ..stopped(code, api_error)
+                }
+            }
+
+            fn reads(seen: &Seen) -> (Option<DirectorDraft>, usize) {
+                let hub = hub();
+                red(&hub, HEAD, &["test"]);
+                red(&hub, TIP, &["test"]);
+                let draft = classified(&hub, seen, &["test"]).unwrap();
+                (draft, hub.calls().len())
+            }
+
+            #[test]
+            fn a_server_error_after_a_review_is_drafted_a_retry() {
+                let seen = after_a_review(StuckCode::SessionApiError, Some("server_error"));
+                assert_eq!(reads(&seen), (Some(retry(SERVER_FAILED, &[], None)), 0));
+
+                let rig = Rig::new();
+                rig.retry(&seen);
+                let held = rig.record().unwrap().record;
+                assert_eq!(held.state, DirectorState::Drafted);
+                assert_eq!(held.draft, Some(retry(SERVER_FAILED, &[], None)));
+            }
+
+            #[test]
+            fn every_other_stop_after_a_review_is_not_drafted() {
+                let mut cases: Vec<Seen> = NEVER_RETRIED
+                    .into_iter()
+                    .chain([
+                        StuckCode::SessionStuck,
+                        StuckCode::SessionGone,
+                        StuckCode::GateRetriesUsedUp,
+                    ])
+                    .flat_map(|code| {
+                        [None, Some("server_error")]
+                            .map(|error| after_a_review(code.clone(), error))
+                    })
+                    .collect();
+                cases.extend(
+                    [None, Some("rate_limit"), Some("overloaded")]
+                        .map(|error| after_a_review(StuckCode::SessionApiError, error)),
+                );
+                let server = || after_a_review(StuckCode::SessionApiError, Some("server_error"));
+                cases.extend([
+                    Seen {
+                        approved_at: None,
+                        ..server()
+                    },
+                    Seen {
+                        machine: Some("vims".into()),
+                        ..server()
+                    },
+                    Seen {
+                        stop_requested: true,
+                        ..server()
+                    },
+                ]);
+                for seen in cases {
+                    let case = format!("{:?} {:?}", seen.stuck_stop, seen.machine);
+                    assert_eq!(reads(&seen), (None, 0), "{case}");
+                }
+            }
+
+            #[test]
+            fn each_code_that_is_never_retried_is_named_and_not_drafted_with_or_without_a_review() {
+                for code in [
+                    StuckCode::StopRequested,
+                    StuckCode::ReviewNoProgress,
+                    StuckCode::ReviewNoChange,
+                    StuckCode::ArbiterUnsure,
+                    StuckCode::ArbiterCouldNotRule,
+                    StuckCode::ArbiterRuledAgain,
+                    StuckCode::GateNoChange,
+                    StuckCode::GateCouldNotRun,
+                ] {
+                    assert!(NEVER_RETRIED.contains(&code), "{code:?}");
+                    for kind in [None, Some("review"), Some("gate")] {
+                        let seen = Seen {
+                            sent_back_kind: kind.map(str::to_owned),
+                            ..stopped(code.clone(), Some("server_error"))
+                        };
+                        assert_eq!(reads(&seen), (None, 0), "{code:?} {kind:?}");
+                    }
+                }
+                assert_eq!(NEVER_RETRIED.len(), 8);
             }
         }
 
@@ -3743,7 +3831,7 @@ mod tests {
             let rig = Rig::new();
             rig.retry(&Seen {
                 sent_back_kind: Some("review".into()),
-                ..stopped(StuckCode::SessionApiError, Some("server_error"))
+                ..stopped(StuckCode::SessionStuck, None)
             });
             assert_eq!(
                 rig.record().unwrap().record.state,

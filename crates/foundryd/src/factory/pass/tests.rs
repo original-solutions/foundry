@@ -15129,6 +15129,7 @@ mod director {
             }
 
             mod director_thread;
+            mod stop_comment;
         }
 
         mod project_connection {
@@ -16162,6 +16163,15 @@ mod director {
         }
 
         pub(super) fn stuck_on_a_server_error_at(rig: &Rig, issue: u64, attempt: u32) -> RunId {
+            stuck_on_a_server_error_after(rig, issue, attempt, Vec::new())
+        }
+
+        pub(super) fn stuck_on_a_server_error_after(
+            rig: &Rig,
+            issue: u64,
+            attempt: u32,
+            before: Vec<Event>,
+        ) -> RunId {
             let run = RunId::new(REPO, issue, attempt).unwrap();
             let cause = Cause::new(CauseStep::Start, "test");
             let decision = StuckStop {
@@ -16191,6 +16201,10 @@ mod director {
                         from: State::Triage,
                         to: State::Building,
                     },
+                ]
+                .into_iter()
+                .chain(before)
+                .chain([
                     Event::StepChanged {
                         step: format!("stuck-stop {}", serde_json::to_string(&decision).unwrap()),
                     },
@@ -16211,8 +16225,7 @@ mod director {
                         pr_url: None,
                         pr_end: None,
                     },
-                ]
-                .into_iter()
+                ])
                 .map(|event| (event, cause.clone())),
             );
             for (event, cause) in events {
