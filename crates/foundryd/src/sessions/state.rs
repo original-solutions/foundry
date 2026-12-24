@@ -38,6 +38,12 @@ const EVENT_NAMES: [(Hook, &str); 10] = [
     (Hook::PreSkillShellCommand, "PreSkillShellCommand"),
 ];
 
+const CODEX_ONLY_EVENT_NAMES: [(Hook, &str); 3] = [
+    (Hook::PreModelRequest, "PreModelRequest"),
+    (Hook::PostModelRequest, "PostModelRequest"),
+    (Hook::Interrupt, "Interrupt"),
+];
+
 /// A Claude Code hook event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hook {
@@ -66,6 +72,11 @@ pub enum Hook {
     /// is asked: the tool and its input.
     PermissionRequest,
     PreSkillShellCommand,
+    PreModelRequest,
+    PostModelRequest,
+    Interrupt,
+    CodexPermissionRequest,
+    CodexSessionEnd,
     /// Any event the session state does not depend on.
     Other,
 }
@@ -73,10 +84,7 @@ pub enum Hook {
 impl Hook {
     /// The hook a `hook_event_name` names. An unknown name is [`Hook::Other`].
     pub fn from_name(name: &str) -> Self {
-        EVENT_NAMES
-            .iter()
-            .find(|(_, named)| *named == name)
-            .map_or(Self::Other, |(hook, _)| *hook)
+        named_in(&EVENT_NAMES, name)
     }
 
     pub fn name(self) -> Option<&'static str> {
@@ -115,6 +123,27 @@ impl Hook {
             hook => hook,
         })
     }
+
+    pub fn from_codex_payload(payload: &serde_json::Value) -> Option<Self> {
+        let name = payload.get("hook_event_name")?.as_str()?;
+        Some(match Self::from_name(name) {
+            Self::PermissionRequest => Self::CodexPermissionRequest,
+            Self::SessionEnd => Self::CodexSessionEnd,
+            shared @ (Self::SessionStart
+            | Self::UserPromptSubmit
+            | Self::PreToolUse
+            | Self::PostToolUse
+            | Self::Stop) => shared,
+            _ => named_in(&CODEX_ONLY_EVENT_NAMES, name),
+        })
+    }
+}
+
+fn named_in(names: &[(Hook, &str)], name: &str) -> Hook {
+    names
+        .iter()
+        .find(|(_, named)| *named == name)
+        .map_or(Hook::Other, |(hook, _)| *hook)
 }
 
 pub fn at_rest_after(hook: Hook, payload: &serde_json::Value) -> Option<bool> {
@@ -196,17 +225,23 @@ pub fn next_state(state: SessionState, event: Event) -> SessionState {
             {
                 Working
             }
-            Hook::UserPromptSubmit | Hook::PreToolUse | Hook::PostToolUse => Working,
+            Hook::UserPromptSubmit
+            | Hook::PreModelRequest
+            | Hook::PreToolUse
+            | Hook::PostToolUse => Working,
+            Hook::CodexPermissionRequest => WaitingForYou,
             // A session that is idle, or waits on a question already, is not waiting on a new
             // one: the question it waits on stays.
             Hook::Notification if matches!(state, Starting | Working | Stuck) => WaitingForYou,
-            Hook::Stop | Hook::StopFailure => Idle,
+            Hook::Stop | Hook::StopFailure | Hook::Interrupt => Idle,
             Hook::StopAwaitingBackground => Working,
             Hook::SessionStart
             | Hook::Notification
             | Hook::IdleNotice
             | Hook::PermissionRequest
             | Hook::PreSkillShellCommand
+            | Hook::PostModelRequest
+            | Hook::CodexSessionEnd
             | Hook::Other => state,
         },
         Event::Output if state == Stuck => Working,
@@ -738,6 +773,159 @@ mod tests {
                 assert_eq!(hook.name(), None, "{hook:?}");
             }
             assert_eq!(Hook::from_name("Elicitation"), Hook::Other);
+        }
+    }
+}
+
+#[cfg(test)]
+mod codex_events {
+    use SessionState::*;
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    const LIVE: [SessionState; 5] = [Starting, Working, WaitingForYou, Idle, Stuck];
+
+    mod recorded {
+        pub const SESSION_START: &str =
+            include_str!("../fixtures/codex/hooks/recorded/session_start.json");
+        pub const USER_PROMPT_SUBMIT: &str =
+            include_str!("../fixtures/codex/hooks/recorded/user_prompt_submit.json");
+        pub const PRE_MODEL_REQUEST: &str =
+            include_str!("../fixtures/codex/hooks/recorded/pre_model_request.json");
+        pub const POST_MODEL_REQUEST: &str =
+            include_str!("../fixtures/codex/hooks/recorded/post_model_request.json");
+        pub const STOP: &str = include_str!("../fixtures/codex/hooks/recorded/stop.json");
+    }
+
+    mod from_documentation {
+        pub const PRE_TOOL_USE: &str =
+            include_str!("../fixtures/codex/hooks/from_documentation/pre_tool_use.json");
+        pub const POST_TOOL_USE: &str =
+            include_str!("../fixtures/codex/hooks/from_documentation/post_tool_use.json");
+        pub const PERMISSION_REQUEST: &str =
+            include_str!("../fixtures/codex/hooks/from_documentation/permission_request.json");
+        pub const INTERRUPT: &str =
+            include_str!("../fixtures/codex/hooks/from_documentation/interrupt.json");
+        pub const SESSION_END: &str =
+            include_str!("../fixtures/codex/hooks/from_documentation/session_end.json");
+    }
+
+    fn payload(fixture: &str) -> Value {
+        serde_json::from_str(fixture).unwrap()
+    }
+
+    fn after(state: SessionState, payload: &Value) -> SessionState {
+        next_state(
+            state,
+            Event::Hook(Hook::from_codex_payload(payload).unwrap()),
+        )
+    }
+
+    fn every_live_state_becomes(fixture: &str, want: SessionState) {
+        for state in LIVE {
+            assert_eq!(after(state, &payload(fixture)), want, "{state:?} {fixture}");
+        }
+    }
+
+    fn no_live_state_changes(payload: &Value) {
+        for state in LIVE {
+            assert_eq!(after(state, payload), state, "{payload}");
+        }
+    }
+
+    #[test]
+    fn session_start_is_idle_when_starting_and_ends_no_turn() {
+        let start = payload(recorded::SESSION_START);
+        assert_eq!(after(Starting, &start), Idle);
+        for state in [Working, WaitingForYou, Idle] {
+            assert_eq!(after(state, &start), state);
+        }
+    }
+
+    #[test]
+    fn a_prompt_a_model_request_and_a_tool_call_are_working() {
+        every_live_state_becomes(recorded::USER_PROMPT_SUBMIT, Working);
+        every_live_state_becomes(recorded::PRE_MODEL_REQUEST, Working);
+        every_live_state_becomes(from_documentation::PRE_TOOL_USE, Working);
+        every_live_state_becomes(from_documentation::POST_TOOL_USE, Working);
+    }
+
+    #[test]
+    fn a_permission_request_waits_for_you() {
+        every_live_state_becomes(from_documentation::PERMISSION_REQUEST, WaitingForYou);
+    }
+
+    #[test]
+    fn a_stop_and_an_interrupt_are_idle() {
+        every_live_state_becomes(recorded::STOP, Idle);
+        every_live_state_becomes(from_documentation::INTERRUPT, Idle);
+    }
+
+    #[test]
+    fn a_model_request_that_ended_changes_no_state_whatever_its_status() {
+        let mut ended = payload(recorded::POST_MODEL_REQUEST);
+        no_live_state_changes(&ended);
+        for status in [json!("failed"), json!("cancelled"), Value::Null] {
+            ended["status"] = status;
+            no_live_state_changes(&ended);
+        }
+    }
+
+    #[test]
+    fn a_session_end_changes_no_state_and_only_an_exit_finishes() {
+        let end = payload(from_documentation::SESSION_END);
+        no_live_state_changes(&end);
+        let idle = after(Idle, &end);
+        let working = after(idle, &payload(recorded::USER_PROMPT_SUBMIT));
+        assert_eq!(working, Working);
+        assert_eq!(
+            after(working, &payload(from_documentation::PERMISSION_REQUEST)),
+            WaitingForYou
+        );
+        assert_eq!(after(working, &payload(recorded::STOP)), Idle);
+        assert_eq!(next_state(idle, Event::Exited(Some(0))), Finished);
+    }
+
+    #[test]
+    fn no_event_brings_back_a_session_that_ended_or_cannot_be_reached() {
+        for fixture in [
+            recorded::USER_PROMPT_SUBMIT,
+            from_documentation::PERMISSION_REQUEST,
+            from_documentation::INTERRUPT,
+        ] {
+            for state in [Finished, Failed, Unreachable] {
+                assert_eq!(after(state, &payload(fixture)), state);
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_only_claude_uses_and_an_unknown_one_are_other_and_no_name_is_no_hook() {
+        for name in ["Notification", "StopFailure", "PreSkillShellCommand", "New"] {
+            let payload = json!({"hook_event_name": name, "error": "rate_limit"});
+            assert_eq!(Hook::from_codex_payload(&payload), Some(Hook::Other));
+        }
+        assert_eq!(Hook::from_codex_payload(&json!({"cwd": "/w"})), None);
+    }
+
+    #[test]
+    fn claude_keeps_its_own_meaning_of_every_name() {
+        let claude = |fixture: &str| Hook::from_payload(&payload(fixture));
+        assert_eq!(
+            claude(from_documentation::SESSION_END),
+            Some(Hook::SessionEnd)
+        );
+        assert_eq!(
+            claude(from_documentation::PERMISSION_REQUEST),
+            Some(Hook::PermissionRequest)
+        );
+        for fixture in [
+            recorded::PRE_MODEL_REQUEST,
+            recorded::POST_MODEL_REQUEST,
+            from_documentation::INTERRUPT,
+        ] {
+            assert_eq!(claude(fixture), Some(Hook::Other));
         }
     }
 }

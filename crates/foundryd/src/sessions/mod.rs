@@ -29,7 +29,7 @@ use axum::Router;
 use axum::routing::{get, post};
 use bytes::Bytes;
 use foundry_proto::away::{ScheduleEvent, TrailEvent, TrailState};
-use foundry_proto::factory::IdentityKey;
+use foundry_proto::factory::{IdentityKey, Provider};
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Origin, Record, Session, Terminal, Workspace};
 use foundry_proto::settings::OnLimit;
@@ -183,6 +183,14 @@ fn ran(body: &mut Session, model: Option<&str>) {
     }
 }
 
+fn transcript_after(body: &Session, conversation: &str, named: Option<&str>) -> Option<String> {
+    let keeps =
+        body.provider == Provider::Codex && body.conversation.as_deref() == Some(conversation);
+    named
+        .map(str::to_owned)
+        .or_else(|| body.transcript.clone().filter(|_| keeps))
+}
+
 fn trail_state(state: SessionState) -> Option<TrailState> {
     match state {
         SessionState::Working => Some(TrailState::Working),
@@ -297,6 +305,7 @@ struct Inner {
 /// A session this daemon started, or took up from the daemon before it.
 struct Live {
     id: SessionId,
+    provider: foundry_proto::factory::Provider,
     /// What the session's hooks present as a bearer token.
     token: String,
     /// What the session was given and the store may since have let go of. Read back from the given
@@ -971,12 +980,14 @@ impl Inner {
         }
 
         let (activity, _) = watch::channel(Instant::now());
+        let provider = foundry_proto::factory::Provider::Claude;
         let live = Arc::new(Live {
             id,
+            provider,
             token,
             given: given_values.clone(),
             body: tokio::sync::Mutex::new(Session {
-                provider: foundry_proto::factory::Provider::Claude,
+                provider,
                 id,
                 workspace,
                 terminal: TerminalId(uuid::Uuid::nil()),
@@ -1479,6 +1490,7 @@ impl Inner {
         let started = (session.state != SessionState::Starting).then(Instant::now);
         let live = Arc::new(Live {
             id,
+            provider: session.provider,
             token,
             given,
             body: tokio::sync::Mutex::new(session),
@@ -1900,8 +1912,8 @@ impl Inner {
     }
 
     async fn take_prompt(&self, body: &mut Session, conversation: &str, transcript: Option<&str>) {
+        body.transcript = transcript_after(body, conversation, transcript);
         body.conversation = Some(conversation.to_owned());
-        body.transcript = transcript.map(str::to_owned);
         if body.folder.is_none() {
             body.folder = self.workspace_folder(body.workspace).await;
         }
@@ -2932,6 +2944,47 @@ async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, SessionError> {
     Ok(tokio::task::spawn_blocking(work).await?)
+}
+
+#[cfg(test)]
+mod prompt_transcript {
+    use super::*;
+
+    fn held(provider: Provider) -> Session {
+        serde_json::from_value(serde_json::json!({
+            "id": uuid::Uuid::nil(),
+            "workspace": uuid::Uuid::nil(),
+            "terminal": uuid::Uuid::nil(),
+            "model": "gpt-5.5-codex",
+            "state": "idle",
+            "provider": provider,
+            "conversation": "conv-a",
+            "transcript": "/codex/conv-a.jsonl",
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_null_path_keeps_the_one_there_only_in_the_same_codex_conversation() {
+        let codex = held(Provider::Codex);
+        assert_eq!(
+            transcript_after(&codex, "conv-a", None).as_deref(),
+            Some("/codex/conv-a.jsonl")
+        );
+        assert_eq!(transcript_after(&codex, "conv-b", None), None);
+        let claude = held(Provider::Claude);
+        assert_eq!(transcript_after(&claude, "conv-a", None), None);
+    }
+
+    #[test]
+    fn a_named_path_is_taken_in_any_conversation() {
+        for provider in [Provider::Codex, Provider::Claude] {
+            for conversation in ["conv-a", "conv-b"] {
+                let path = transcript_after(&held(provider), conversation, Some("/new.jsonl"));
+                assert_eq!(path.as_deref(), Some("/new.jsonl"));
+            }
+        }
+    }
 }
 
 /// [`Sessions::adopt`] against a store that is busy for a while. The sessions are ones whose
