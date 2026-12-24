@@ -2284,4 +2284,68 @@ mod shared_rules {
         assert_eq!(in_api("conflict"), once_in("api/actions.rs"));
         assert_eq!(in_api("unprocessable"), once_in("api/actions.rs"));
     }
+
+    #[test]
+    fn a_rulings_words_and_a_run_names_numbers_are_read_in_one_place() {
+        let lists_the_verdicts = |path: &String| {
+            let source = fs::read_to_string(src().join(path)).unwrap();
+            tokens(&strip_test_items(&code_only(&source)))
+                .windows(3)
+                .any(|t| t[0] == "[" && t[1] == "Verdict" && t[2] == "::")
+        };
+        let found: BTreeSet<String> = production_files()
+            .into_keys()
+            .filter(lists_the_verdicts)
+            .collect();
+        assert_eq!(
+            found,
+            set(&["factory/arbiter.rs"]),
+            "read a ruling's word with arbiter::Verdict::from_word"
+        );
+        assert_eq!(definers("digits"), once_in("factory/text.rs"));
+        for path in ["api/arbiter.rs", "api/director.rs", "factory/arbiter.rs"] {
+            assert!(
+                !names(path, "is_ascii_digit"),
+                "{path}: read a number of a run's name with factory::text::digits"
+            );
+        }
+    }
+
+    #[test]
+    fn one_place_says_an_issue_is_postponed_and_who_sent_the_directors_answer() {
+        assert_eq!(definers("postponed"), once_in("factory/pass.rs"));
+        let compares: BTreeSet<String> = production_files()
+            .into_keys()
+            .filter(|path| {
+                let source = fs::read_to_string(src().join(path)).unwrap();
+                tokens(&strip_test_items(&code_only(&source)))
+                    .windows(3)
+                    .any(|t| t[0] == "eq_ignore_ascii_case" && t[2] == "POSTPONED")
+            })
+            .collect();
+        assert_eq!(
+            compares,
+            set(&["factory/pass.rs"]),
+            "ask pass::postponed whether an issue is parked"
+        );
+        for (needle, owner, use_this) in [
+            (
+                "labelled postponed",
+                "factory/pass.rs",
+                "pass::POSTPONED_WAIT",
+            ),
+            (
+                "No person sent this",
+                "factory/director.rs",
+                "director::Sent::line",
+            ),
+            (
+                "ent by a person from",
+                "factory/director.rs",
+                "director::Sent::line",
+            ),
+        ] {
+            assert_eq!(files_with_string(needle), set(&[owner]), "use {use_this}");
+        }
+    }
 }

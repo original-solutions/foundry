@@ -454,12 +454,6 @@ fn work_of(target: Target, transcript: Option<String>) -> Option<DirectorWork> {
     })
 }
 
-fn verdict(word: &str) -> Option<Verdict> {
-    [Verdict::Stands, Verdict::Wrong, Verdict::Unsure]
-        .into_iter()
-        .find(|verdict| verdict.word() == word)
-}
-
 pub fn owns(events: &[RunEvent]) -> bool {
     Log::read(events).owned().is_some()
 }
@@ -1729,7 +1723,7 @@ impl Arbiter<'_, '_> {
         let (word, reason) = rest.split_once(':')?;
         Some(arbiter::Ruling {
             id: id.to_owned(),
-            verdict: verdict(word.trim())?,
+            verdict: Verdict::from_word(word.trim())?,
             reason: self.ctx.hide(reason.trim()),
         })
     }

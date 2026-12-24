@@ -188,18 +188,11 @@ pub(crate) fn names_head(result: &str, head: &str) -> bool {
         .is_some_and(|named| !head.is_empty() && named.trim_end().eq_ignore_ascii_case(head))
 }
 
-fn number<T: std::str::FromStr>(text: &str) -> Option<T> {
-    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    text.parse().ok()
-}
-
 pub(crate) fn run_name(repo: &str, run: &str) -> Option<(RunId, u32)> {
     let mut parts = run.split('-');
-    let issue: u64 = number(parts.next()?)?;
-    let attempt: u32 = number(parts.next()?)?;
-    let k: u32 = number(parts.next()?.strip_prefix('a')?)?;
+    let issue: u64 = crate::factory::text::digits(parts.next()?)?;
+    let attempt: u32 = crate::factory::text::digits(parts.next()?)?;
+    let k: u32 = crate::factory::text::digits(parts.next()?.strip_prefix('a')?)?;
     if parts.next().is_some() || issue == 0 || attempt == 0 || k == 0 {
         return None;
     }

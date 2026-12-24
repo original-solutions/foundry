@@ -297,6 +297,13 @@ pub fn sanitize(text: &str, keep_layout: bool) -> String {
         .collect()
 }
 
+pub(crate) fn digits<T: std::str::FromStr>(text: &str) -> Option<T> {
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
 /// A command as one short line: sanitised, newlines and tabs turned into spaces, cut at 300
 /// characters.
 pub fn command_line(command: &str) -> String {
