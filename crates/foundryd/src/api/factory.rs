@@ -3063,6 +3063,15 @@ async fn project_factory(
             }
         }
     }
+    let ProjectFactory {
+        merge_queue,
+        release_manager,
+        ..
+    } = settings
+        .project_factory
+        .get(&project)
+        .cloned()
+        .unwrap_or_default();
     let factory = ProjectFactory {
         on: edit.on,
         logins,
@@ -3072,6 +3081,8 @@ async fn project_factory(
         priority: edit
             .priority
             .unwrap_or_else(|| settings.priority_of(project)),
+        merge_queue,
+        release_manager,
         ..ProjectFactory::default()
     };
     view.readable().await?;
@@ -5918,6 +5929,7 @@ mod view_tests {
             unreadable: vec![],
             gate_infra_detail: vec![],
             director_token_missing: vec![],
+            queue: None,
         }
     }
 

@@ -220,6 +220,15 @@ impl Ledger {
         )
     }
 
+    pub fn queue_records(&self) -> crate::factory::queue_records::QueueRecords {
+        crate::factory::queue_records::QueueRecords::new(
+            self.store.clone(),
+            self.me,
+            self.generation,
+            self.hide.clone(),
+        )
+    }
+
     /// The same ledger, stamping events with `wall`.
     pub fn with_wall(self, wall: WallClock) -> Self {
         Self { wall, ..self }

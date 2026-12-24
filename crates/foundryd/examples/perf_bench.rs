@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use foundry_proto::factory::{
-    FactoryBody, FactoryRecord, FactorySettings, FactoryStatus, PoolMode, Priority, ProjectFactory,
-    RunEvent, RunId,
+    FactoryBody, FactoryRecord, FactorySettings, FactoryStatus, MergeQueue, PoolMode, Priority,
+    ProjectFactory, RunEvent, RunId,
 };
 use foundry_proto::hex::Hex;
 use foundry_proto::ids::{
@@ -217,6 +217,7 @@ fn empty_factory_status(project: ProjectId, pass: u64) -> FactoryStatus {
         unreadable: vec![],
         gate_infra_detail: vec![],
         director_token_missing: vec![],
+        queue: None,
     }
 }
 
@@ -342,6 +343,8 @@ fn build_heavy_fleet(
                     arbiter: String::new(),
                     director: String::new(),
                     legacy_login: false,
+                    merge_queue: MergeQueue::Off,
+                    release_manager: true,
                 },
             );
         }
@@ -1336,6 +1339,8 @@ async fn bench_s4_workspace_create(scale: usize) -> BenchResult {
             arbiter: String::new(),
             director: String::new(),
             legacy_login: false,
+            merge_queue: MergeQueue::Off,
+            release_manager: true,
         },
     );
     raw_store.apply_settings(settings).expect("apply settings");

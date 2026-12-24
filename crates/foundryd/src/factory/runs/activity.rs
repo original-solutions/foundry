@@ -341,6 +341,12 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::MergeSent { .. }
         | Step::MergeRecorded { .. }
         | Step::MergeCommented { .. }
+        | Step::QueueJoined { .. }
+        | Step::QueueBuilding { .. }
+        | Step::QueueBuilt { .. }
+        | Step::QueueResult { .. }
+        | Step::QueueLeft { .. }
+        | Step::QueueSentBack { .. }
         | Step::CouncilSaved { .. }
         | Step::CouncilShadowAsked { .. }
         | Step::CouncilShadowChosen { .. }

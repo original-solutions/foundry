@@ -1957,7 +1957,13 @@ impl Log {
             | Step::MergeHeld { .. }
             | Step::MergeSent { .. }
             | Step::MergeRecorded { .. }
-            | Step::MergeCommented { .. } => {}
+            | Step::MergeCommented { .. }
+            | Step::QueueJoined { .. }
+            | Step::QueueBuilding { .. }
+            | Step::QueueBuilt { .. }
+            | Step::QueueResult { .. }
+            | Step::QueueLeft { .. }
+            | Step::QueueSentBack { .. } => {}
             Step::RulingGateRequested {
                 attempt,
                 k,
