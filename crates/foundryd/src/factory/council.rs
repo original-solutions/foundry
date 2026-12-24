@@ -11,7 +11,7 @@ use crate::factory::ledger::steps::{
     CouncilKind, CouncilSeatEnd, CouncilSettle, CouncilSite, PERSON_AT_FOUNDRY, RoundKind, Step,
     council_number,
 };
-use crate::factory::text::short_sha;
+use crate::factory::text::{digits, short_sha};
 use crate::factory::worker::{CouncilFindingHeld, CouncilFindingState};
 use crate::secrets::is_login;
 use crate::store::StoreError;
@@ -634,6 +634,10 @@ pub(super) fn council_site(site: &Site) -> Option<CouncilSite> {
 }
 
 impl Record {
+    pub fn any_settled(&self) -> bool {
+        self.held.values().any(|held| held.state == State::Settled)
+    }
+
     pub fn new(pr: u64, kind: CouncilKind) -> Record {
         Record {
             pr,
@@ -1133,8 +1137,21 @@ pub fn record_text(posted: &Posted<'_>, hide: &dyn Fn(&str) -> String) -> String
 pub const SHADOW_HEADING: &str = "Shadow council: decides nothing";
 const WOULD_MERGE: &str = "Would merge with review: council and autonomy: merge:";
 const COUNTED_BY_THE_SHADOW: [usize; 6] = [1, 2, 4, 5, 6, 7];
-const NOT_READ: &str = "not read by the shadow";
 const UNREAD: &str = "could not be read";
+pub(super) const RUNS_BRANCH_GONE: &str =
+    "not known, because the pull request's branch was deleted";
+
+pub fn merged_marker(run: &RunId, sha: &str) -> String {
+    format!(
+        "<!-- foundry-merged {}-{} {sha} -->",
+        run.issue(),
+        run.attempt()
+    )
+}
+
+pub fn merged_text(sha: &str) -> String {
+    format!("The factory merged this pull request as {sha}. To undo it, run `git revert {sha}`.")
+}
 
 pub fn shadow_marker(run: &RunId, k: u32, head: &str) -> String {
     format!(
@@ -1202,10 +1219,26 @@ fn as_they_stood(facts: &MergeFacts, hide: &dyn Fn(&str) -> String) -> String {
         Some(false) => no,
         None => UNREAD,
     };
-    let checks = if facts.ci_attempt == Some(false) {
-        String::new()
+    let count = |value: Option<u32>| value.map_or_else(|| UNREAD.to_owned(), |n| n.to_string());
+    let all = conditions(facts);
+    let told = |n: usize| match &all[n - 1] {
+        Condition::Holds => "It holds.".to_owned(),
+        Condition::Fails(words) => format!(
+            "It fails: {}",
+            hide(words.strip_prefix(NOT_MERGED).unwrap_or(words))
+        ),
+        Condition::Waits(wait) => format!("It waits for {}.", hide(wait)),
+    };
+    let (checks, runs) = if facts.ci_attempt == Some(false) {
+        (String::new(), String::new())
     } else {
-        format!(" Required checks: {}.", checks_as_they_stood(facts, hide))
+        (
+            format!(" Required checks: {}.", checks_as_they_stood(facts, hide)),
+            format!(
+                " The checks' workflow runs: {}.",
+                runs_as_they_stood(facts, hide)
+            ),
+        )
     };
     let mergeable = match facts.mergeable {
         Some(Mergeable::Clean) => "yes",
@@ -1215,18 +1248,26 @@ fn as_they_stood(facts: &MergeFacts, hide: &dyn Fn(&str) -> String) -> String {
     };
     [
         format!(
-            "- 3. Gated in CI: {}.{checks} Built on Vims: {}. The checks' workflow runs: \
-             {NOT_READ}.",
+            "- 3. Gated in CI: {}.{checks} Built on Vims: {}.{runs} {}",
             stood(facts.ci_attempt, "yes", "no"),
             stood(facts.built_on_vims, "yes", "no"),
+            told(3),
         ),
         format!(
-            "- 8. The default branch is still the reviewed base: {}. Its rulesets: {NOT_READ}. \
-             Who can bypass them: {NOT_READ}.",
+            "- 8. The default branch is still the reviewed base: {}. Its rulesets require checks \
+             and up-to-date branches: {}. Whether the merging login can bypass them: {}. {}",
             stood(facts.base_is_tip, "yes", "no"),
+            stood(facts.rules_require_checks_and_up_to_date, "yes", "no"),
+            bypass_as_it_stood(facts, hide),
+            told(8),
         ),
         format!("- 9. Mergeable: {mergeable}."),
-        format!("- 10. Review threads: {NOT_READ}. Reviews: {NOT_READ}."),
+        format!(
+            "- 10. Unresolved review threads: {}. Reviews that request changes: {}. {}",
+            count(facts.unresolved_threads),
+            count(facts.changes_requested),
+            told(10),
+        ),
         format!(
             "- 11. The factory pause: {}. The project's Factory switch: {}. The pause on this \
              machine: {}.",
@@ -1234,8 +1275,55 @@ fn as_they_stood(facts: &MergeFacts, hide: &dyn Fn(&str) -> String) -> String {
             stood(facts.factory_switch_on, "on", "off"),
             stood(facts.coordinator_paused, "on", "off"),
         ),
+        format!(
+            "- 12. Acceptance criteria that need a person: {}. {}",
+            count(facts.needs_person),
+            told(12),
+        ),
     ]
     .join("\n")
+}
+
+fn runs_as_they_stood(facts: &MergeFacts, hide: &dyn Fn(&str) -> String) -> String {
+    let Some(checks) = &facts.checks else {
+        return UNREAD.to_owned();
+    };
+    if checks.is_empty() {
+        return "none is set".to_owned();
+    }
+    if checks.iter().any(|check| check.branch_gone) {
+        return RUNS_BRANCH_GONE.to_owned();
+    }
+    let others: Vec<String> = checks
+        .iter()
+        .filter(|check| !check.bound)
+        .map(|check| shown(&check.name, hide))
+        .collect();
+    if others.is_empty() {
+        "all from this pull request".to_owned()
+    } else {
+        format!("not from this pull request for {}", others.join(", "))
+    }
+}
+
+fn bypass_as_it_stood(facts: &MergeFacts, hide: &dyn Fn(&str) -> String) -> String {
+    let Some(rulesets) = &facts.rulesets else {
+        return UNREAD.to_owned();
+    };
+    if rulesets.is_empty() {
+        return "there is no ruleset".to_owned();
+    }
+    let told: Vec<String> = rulesets
+        .iter()
+        .map(|ruleset| {
+            let says = ruleset
+                .current_user_can_bypass
+                .as_deref()
+                .unwrap_or("does not say");
+            format!("{} {}", shown(&ruleset.name, hide), shown(says, hide))
+        })
+        .collect();
+    told.join(", ")
 }
 
 fn checks_as_they_stood(facts: &MergeFacts, hide: &dyn Fn(&str) -> String) -> String {
@@ -1273,6 +1361,7 @@ pub const BUILT_ON_VIMS: &str = "the run was built on Vims.";
 pub const NO_REQUIRED_CHECK: &str = "no required check is set for the default branch.";
 pub const CHECK_NOT_BOUND: &str =
     "the required check <name> is not from a workflow run of this pull request.";
+pub const CHECK_BRANCH_GONE: &str = "the pull request's branch was deleted, so GitHub can no longer show that the required check <name> ran on it.";
 pub const CHECK_TIMED_OUT: &str = "the required check <name> did not finish in time.";
 pub const CHECK_FAILED: &str = "the required check <name> failed.";
 pub const SETTLED: &str = "a finding on this pull request was settled by a person or a ruling.";
@@ -1296,6 +1385,10 @@ pub const MERGEABLE_UNKNOWN: &str =
     "GitHub did not say the pull request is mergeable after three reads.";
 pub const UNRESOLVED_THREAD: &str = "the pull request has an unresolved review thread.";
 pub const CHANGES_REQUESTED: &str = "a review requests changes.";
+pub const INSTRUCTOR_WROTE: &str = "an instructor has written on this pull request, or on its issue since it was first set to factory:ready.";
+pub const READY_NOT_SHOWN: &str = "GitHub does not show when the issue was first set to factory:ready, so the factory cannot tell what an instructor wrote since.";
+pub const NEEDS_A_PERSON: &str = "1 acceptance criterion needs a person.";
+pub const NEED_A_PERSON: &str = "<n> acceptance criteria need a person.";
 pub const WAIT_MERGEABILITY: &str = "GitHub's mergeability check";
 pub const WAIT_CHECK: &str = "the required check <name>";
 pub const WAIT_FACTORY_PAUSE: &str = "the factory pause";
@@ -1316,6 +1409,7 @@ const WHAT_RULESETS: &str = "the rulesets";
 const WHAT_MERGEABILITY: &str = "GitHub's mergeability";
 const WHAT_THREADS: &str = "the pull request's review threads";
 const WHAT_REVIEWS: &str = "the pull request's reviews";
+const WHAT_NEEDS_PERSON: &str = "the criteria that need a person";
 
 const FIXED_PROTECTED: [&str; 7] = [
     ".github",
@@ -1345,6 +1439,7 @@ pub struct RequiredCheck {
     pub name: String,
     pub state: Option<CheckState>,
     pub bound: bool,
+    pub branch_gone: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1385,6 +1480,7 @@ pub struct MergeFacts {
     pub factory_paused: Option<bool>,
     pub factory_switch_on: Option<bool>,
     pub coordinator_paused: Option<bool>,
+    pub needs_person: Option<u32>,
     pub head_moved: bool,
 }
 
@@ -1416,6 +1512,14 @@ pub struct FileFact {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unreadable;
+
+pub const MERGE_LOST: &str =
+    "Not merged by the factory: the answer to its merge was lost, so it will not send it again.";
+
+pub fn merge_refused(message: &str) -> String {
+    let message = message.trim_end_matches('.');
+    format!("{NOT_MERGED}GitHub refused the merge: {message}.")
+}
 
 pub fn will_merge_once(wait: &str) -> String {
     WILL_MERGE.replace("<wait>", wait)
@@ -1490,6 +1594,9 @@ fn condition_3(facts: &MergeFacts) -> Condition {
     for check in checks {
         match (&check.state, check.bound) {
             (None, _) => return unread(&with_name(WAIT_CHECK, &check.name)),
+            (_, false) if check.branch_gone => {
+                return fail(&with_name(CHECK_BRANCH_GONE, &check.name));
+            }
             (_, false) => return fail(&with_name(CHECK_NOT_BOUND, &check.name)),
             (Some(CheckState::Red), _) => return fail(&with_name(CHECK_FAILED, &check.name)),
             (
@@ -1648,18 +1755,36 @@ fn condition_11(facts: &MergeFacts) -> Condition {
             unread(WAIT_MACHINE_PAUSE)
         };
     };
-    if paused {
-        Condition::Waits(WAIT_FACTORY_PAUSE.to_owned())
-    } else if !switch_on {
-        Condition::Waits(WAIT_SWITCH.to_owned())
-    } else if machine_paused {
-        Condition::Waits(WAIT_MACHINE_PAUSE.to_owned())
-    } else {
-        Condition::Holds
+    pause_wait(paused, switch_on, machine_paused)
+        .map_or(Condition::Holds, |wait| Condition::Waits(wait.to_owned()))
+}
+
+fn condition_12(facts: &MergeFacts) -> Condition {
+    match facts.needs_person {
+        None => unread(WHAT_NEEDS_PERSON),
+        Some(0) => Condition::Holds,
+        Some(1) => fail(NEEDS_A_PERSON),
+        Some(n) => fail(&NEED_A_PERSON.replace("<n>", &n.to_string())),
     }
 }
 
-pub fn conditions(facts: &MergeFacts) -> [Condition; 11] {
+pub fn pause_wait(paused: bool, switch_on: bool, machine_paused: bool) -> Option<&'static str> {
+    if paused {
+        Some(WAIT_FACTORY_PAUSE)
+    } else if !switch_on {
+        Some(WAIT_SWITCH)
+    } else if machine_paused {
+        Some(WAIT_MACHINE_PAUSE)
+    } else {
+        None
+    }
+}
+
+pub fn check_waited(wait: &str) -> Option<&str> {
+    wait.strip_prefix(WAIT_CHECK.strip_suffix("<name>")?)
+}
+
+pub fn conditions(facts: &MergeFacts) -> [Condition; 12] {
     let files = facts
         .diff_facts
         .as_deref()
@@ -1676,6 +1801,7 @@ pub fn conditions(facts: &MergeFacts) -> [Condition; 11] {
         condition_9(facts),
         condition_10(facts),
         condition_11(facts),
+        condition_12(facts),
     ]
 }
 
@@ -1821,10 +1947,7 @@ fn count_of(text: &str) -> Result<Option<u64>, Unreadable> {
     if text == "-" {
         return Ok(None);
     }
-    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(Unreadable);
-    }
-    text.parse().map(Some).map_err(|_| Unreadable)
+    digits(text).map(Some).ok_or(Unreadable)
 }
 
 pub fn diff_facts(raw: &[u8]) -> Result<Vec<FileFact>, Unreadable> {
@@ -3619,6 +3742,7 @@ mod tests {
                 name: name.to_owned(),
                 state,
                 bound,
+                branch_gone: false,
             }
         }
 
@@ -3654,6 +3778,7 @@ mod tests {
                 factory_paused: Some(false),
                 factory_switch_on: Some(true),
                 coordinator_paused: Some(false),
+                needs_person: Some(0),
                 head_moved: false,
             }
         }
@@ -3991,6 +4116,54 @@ mod tests {
             );
         }
 
+        mod criteria_that_need_a_person {
+            use super::*;
+
+            #[test]
+            fn none_meets_condition_12_and_the_change_merges() {
+                let facts = facts_with(|f| f.needs_person = Some(0));
+                only_condition(&facts, 12, Condition::Holds);
+                assert_eq!(decide(&facts), Decision::Merge);
+            }
+
+            #[test]
+            fn one_or_more_fails_condition_12_and_says_how_many() {
+                failing(12, "1 acceptance criterion needs a person.", |f| {
+                    f.needs_person = Some(1)
+                });
+                failing(12, "2 acceptance criteria need a person.", |f| {
+                    f.needs_person = Some(2)
+                });
+                failing(12, "11 acceptance criteria need a person.", |f| {
+                    f.needs_person = Some(11)
+                });
+            }
+
+            #[test]
+            fn a_count_that_cannot_be_read_fails_condition_12() {
+                failing(
+                    12,
+                    "the criteria that need a person could not be read.",
+                    |f| f.needs_person = None,
+                );
+            }
+
+            #[test]
+            fn it_fails_over_a_condition_that_waits() {
+                let facts = facts_with(|f| {
+                    f.factory_paused = Some(true);
+                    f.needs_person = Some(1);
+                });
+                assert_eq!(
+                    decide(&facts),
+                    Decision::Fails {
+                        condition: 12,
+                        words: sentence("1 acceptance criterion needs a person.")
+                    }
+                );
+            }
+        }
+
         #[test]
         fn missing_evidence_fails_its_condition_with_the_could_not_read_sentence() {
             let cases: Vec<(usize, &str, Change)> = vec![
@@ -4028,6 +4201,9 @@ mod tests {
                 }),
                 (11, "the pause on this machine", |f| {
                     f.coordinator_paused = None
+                }),
+                (12, "the criteria that need a person", |f| {
+                    f.needs_person = None
                 }),
             ];
             for (n, what, change) in cases {
@@ -4337,6 +4513,14 @@ mod tests {
         #[test]
         fn every_word_constant_is_pinned() {
             assert_eq!(NOT_MERGED, "Not merged by the factory: ");
+            assert_eq!(
+                INSTRUCTOR_WROTE,
+                "an instructor has written on this pull request, or on its issue since it was first set to factory:ready."
+            );
+            assert_eq!(
+                READY_NOT_SHOWN,
+                "GitHub does not show when the issue was first set to factory:ready, so the factory cannot tell what an instructor wrote since."
+            );
             assert_eq!(
                 WILL_MERGE,
                 "The factory will merge this once <wait> clears."
@@ -5134,14 +5318,16 @@ mod tests {
             Would merge with review: council and autonomy: merge: yes.\n\
             As they stood:\n\
             - 3. Gated in CI: yes. Required checks: lint passed, web pending, e2e failed, \
-            docs not reported. Built on Vims: no. The checks' workflow runs: not read by the \
-            shadow.\n\
-            - 8. The default branch is still the reviewed base: yes. Its rulesets: not read by \
-            the shadow. Who can bypass them: not read by the shadow.\n\
+            docs not reported. Built on Vims: no. The checks' workflow runs: not from this pull \
+            request for docs. It fails: the required check e2e failed.\n\
+            - 8. The default branch is still the reviewed base: yes. Its rulesets require checks \
+            and up-to-date branches: yes. Whether the merging login can bypass them: main never. \
+            It holds.\n\
             - 9. Mergeable: yes.\n\
-            - 10. Review threads: not read by the shadow. Reviews: not read by the shadow.\n\
+            - 10. Unresolved review threads: 0. Reviews that request changes: 0. It holds.\n\
             - 11. The factory pause: off. The project's Factory switch: on. The pause on this \
             machine: off.\n\
+            - 12. Acceptance criteria that need a person: 0. It holds.\n\
             \n\
             The seats:\n\
             \n\
@@ -5157,8 +5343,9 @@ mod tests {
         fn check(name: &str, state: Option<CheckState>) -> RequiredCheck {
             RequiredCheck {
                 name: name.to_owned(),
+                bound: state.is_some(),
+                branch_gone: false,
                 state,
-                bound: false,
             }
         }
 
@@ -5195,14 +5382,18 @@ mod tests {
                 same_repo: Some(true),
                 targets_default: Some(true),
                 base_is_tip: Some(true),
-                rules_require_checks_and_up_to_date: None,
-                rulesets: None,
+                rules_require_checks_and_up_to_date: Some(true),
+                rulesets: Some(vec![Ruleset {
+                    name: "main".to_owned(),
+                    current_user_can_bypass: Some("never".to_owned()),
+                }]),
                 mergeable: Some(Mergeable::Clean),
-                unresolved_threads: None,
-                changes_requested: None,
+                unresolved_threads: Some(0),
+                changes_requested: Some(0),
                 factory_paused: Some(false),
                 factory_switch_on: Some(true),
                 coordinator_paused: Some(false),
+                needs_person: Some(0),
                 head_moved: false,
             }
         }
@@ -5350,8 +5541,7 @@ mod tests {
             let told = text(&other, &[]);
             assert_eq!(
                 line(&told, "- 3."),
-                "- 3. Gated in CI: no. Built on Vims: yes. The checks' workflow runs: not read by \
-                 the shadow."
+                "- 3. Gated in CI: no. Built on Vims: yes. It fails: the run was not gated in CI."
             );
             assert!(line(&told, "- 8.").contains("the reviewed base: no."));
             assert_eq!(line(&told, "- 9."), "- 9. Mergeable: no, it conflicts.");
@@ -5375,6 +5565,118 @@ mod tests {
             let told = text(&unread, &[]);
             assert!(line(&told, "- 3.").contains("Required checks: none is set."));
             assert_eq!(line(&told, "- 9."), "- 9. Mergeable: GitHub has not said.");
+        }
+
+        #[test]
+        fn conditions_3_8_10_and_12_are_each_shown_with_their_result() {
+            type Change = fn(&mut MergeFacts);
+            let one = |state, bound| {
+                Some(vec![RequiredCheck {
+                    name: "lint".to_owned(),
+                    state: Some(state),
+                    bound,
+                    branch_gone: false,
+                }])
+            };
+            let mut bound = facts();
+            bound.checks = one(CheckState::Green, true);
+            assert!(
+                line(&text(&bound, &[]), "- 3.")
+                    .ends_with("The checks' workflow runs: all from this pull request. It holds.")
+            );
+            bound.checks = one(CheckState::Green, false);
+            assert!(line(&text(&bound, &[]), "- 3.").ends_with(
+                "The checks' workflow runs: not from this pull request for lint. It fails: the \
+                 required check lint is not from a workflow run of this pull request."
+            ));
+            for check in bound.checks.iter_mut().flatten() {
+                check.branch_gone = true;
+            }
+            assert!(line(&text(&bound, &[]), "- 3.").ends_with(
+                "The checks' workflow runs: not known, because the pull request's branch was \
+                 deleted. It fails: the pull request's branch was deleted, so GitHub can no \
+                 longer show that the required check lint ran on it."
+            ));
+            let told: [(Change, &str, &str); 12] = [
+                (
+                    |f| f.needs_person = Some(1),
+                    "- 12.",
+                    "that need a person: 1. It fails: 1 acceptance criterion needs a person.",
+                ),
+                (
+                    |f| f.needs_person = Some(3),
+                    "- 12.",
+                    "that need a person: 3. It fails: 3 acceptance criteria need a person.",
+                ),
+                (
+                    |f| f.needs_person = None,
+                    "- 12.",
+                    "that need a person: could not be read. It fails: the criteria that need a \
+                     person could not be read.",
+                ),
+                (
+                    |f| f.checks = None,
+                    "- 3.",
+                    "The checks' workflow runs: could not be read. It fails: the required checks \
+                     could not be read.",
+                ),
+                (
+                    |f| f.checks = Some(vec![]),
+                    "- 3.",
+                    "The checks' workflow runs: none is set. It fails: no required check is set \
+                     for the default branch.",
+                ),
+                (
+                    |f| f.base_is_tip = Some(false),
+                    "- 8.",
+                    "main never. It fails: the default branch moved after the review.",
+                ),
+                (
+                    |f| f.rules_require_checks_and_up_to_date = Some(false),
+                    "- 8.",
+                    "up-to-date branches: no. Whether the merging login can bypass them: main \
+                     never. It fails: the default branch has no ruleset requiring checks and \
+                     up-to-date branches.",
+                ),
+                (
+                    |f| {
+                        f.rulesets.as_mut().unwrap()[0].current_user_can_bypass =
+                            Some("always".to_owned());
+                    },
+                    "- 8.",
+                    "bypass them: main always. It fails: the ruleset main can be bypassed by the \
+                     merging login.",
+                ),
+                (
+                    |f| f.rulesets.as_mut().unwrap()[0].current_user_can_bypass = None,
+                    "- 8.",
+                    "bypass them: main does not say. It fails: the ruleset main does not say \
+                     whether the merging login can bypass it.",
+                ),
+                (
+                    |f| f.rulesets = None,
+                    "- 8.",
+                    "bypass them: could not be read. It fails: the rulesets could not be read.",
+                ),
+                (
+                    |f| f.unresolved_threads = Some(2),
+                    "- 10.",
+                    "- 10. Unresolved review threads: 2. Reviews that request changes: 0. It \
+                     fails: the pull request has an unresolved review thread.",
+                ),
+                (
+                    |f| f.changes_requested = None,
+                    "- 10.",
+                    "Reviews that request changes: could not be read. It fails: the pull \
+                     request's reviews could not be read.",
+                ),
+            ];
+            for (change, start, end) in told {
+                let mut facts = facts();
+                change(&mut facts);
+                let text = text(&facts, &[]);
+                assert!(line(&text, start).ends_with(end), "{end}: {text}");
+            }
         }
 
         #[test]

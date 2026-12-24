@@ -41,6 +41,7 @@ use foundry_proto::settings::{Edit, Machine};
 use serde::Deserialize;
 use tokio::time::Instant;
 
+use super::actions::conflict;
 use super::{ApiError, Body, edit_status, on_store, parse_id, unprocessable};
 use crate::coordinator::{Coordinator, CoordinatorError};
 use crate::store::Store;
@@ -254,10 +255,10 @@ async fn rename(
         .iter()
         .find(|m| m.id != id && m.name.trim().to_lowercase() == wanted)
     {
-        return Err(ApiError::Rejected(
-            StatusCode::CONFLICT,
-            format!("another machine is named {:?}", other.name),
-        ));
+        return Err(conflict(format!(
+            "another machine is named {:?}",
+            other.name
+        )));
     }
     let machine = Machine {
         name: name.to_owned(),

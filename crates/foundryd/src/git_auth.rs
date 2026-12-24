@@ -25,12 +25,13 @@
 //! `DYLD_INSERT_LIBRARIES`. Dropping those would stop no one who can set them, and a machine
 //! behind a TLS-inspecting proxy needs its CA and proxy.
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::secrets::{self, Secrets, SecretsError};
@@ -257,6 +258,22 @@ pub fn github_page(url: &str) -> bool {
 
 pub fn clone_url(repo: &str) -> String {
     format!("{GITHUB_WEB}{repo}.git")
+}
+
+pub const PLAIN_DIFF: [&str; 2] = ["--no-ext-diff", "--no-textconv"];
+
+pub fn isolated(program: impl AsRef<OsStr>, dir: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.env_clear();
+    if let Some(path) = std::env::var_os("PATH") {
+        command.env("PATH", path);
+    }
+    harden(&mut command);
+    command
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .current_dir(dir)
+        .stdin(Stdio::null());
+    command
 }
 
 pub fn harden(command: &mut Command) {
@@ -627,6 +644,47 @@ mod tests {
     fn tokens_in(out: &Output) -> (bool, bool) {
         let text = String::from_utf8_lossy(&out.stdout);
         (text.contains(TOKEN), text.contains(OTHER_TOKEN))
+    }
+
+    #[test]
+    fn an_isolated_diff_takes_no_lock_and_runs_no_command_the_repository_names() {
+        let repo = tempfile::tempdir().unwrap();
+        let ran = repo.path().join("ran");
+        let git = |args: &[&str]| {
+            let mut git = Command::new("git");
+            harden(&mut git);
+            let out = git
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .current_dir(repo.path())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        git(&["init", "-q"]);
+        std::fs::write(repo.path().join(".gitattributes"), "* diff=evil\n").unwrap();
+        std::fs::write(repo.path().join("a"), "one\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "a"]);
+        let evil = format!("touch '{}' && cat", ran.display());
+        git(&["config", "diff.evil.command", &evil]);
+        git(&["config", "diff.evil.textconv", &evil]);
+        std::fs::write(repo.path().join("a"), "two\n").unwrap();
+
+        let mut plain = isolated("git", repo.path());
+        plain.arg("diff").args(PLAIN_DIFF);
+        let locks = plain
+            .get_envs()
+            .find(|(name, _)| *name == "GIT_OPTIONAL_LOCKS")
+            .and_then(|(_, value)| value);
+        assert_eq!(locks, Some(OsStr::new("0")));
+        let out = plain.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stdout).contains("+two"));
+        assert!(!ran.exists(), "the diff ran a command the config names");
+
+        isolated("git", repo.path()).arg("diff").output().unwrap();
+        assert!(ran.exists(), "the config's command runs without PLAIN_DIFF");
     }
 
     #[test]

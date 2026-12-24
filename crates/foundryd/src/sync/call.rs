@@ -41,11 +41,11 @@ use foundry_proto::factory::HostKind;
 use foundry_proto::hex::Hex;
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    ACCOUNTS_SINCE, COUNCIL_SETTLE_SINCE, Call, DIRECTOR_CALLS_SINCE, DIRECTOR_SAVE_SINCE,
-    DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE, FACTORY_CONFIG_SINCE, FACTORY_RESUME_SINCE,
-    FORGET_SINCE, HOSTS_SINCE, ISSUE_SEARCH_SINCE, MACHINE_SETTINGS_SINCE, MIN_PROTOCOL, PROTOCOL,
-    PULL_READ_SINCE, PeerMessage, RESUME_COMMENTS_SINCE, SETTLE_SINCE, STORAGE_SINCE,
-    UPDATES_SINCE,
+    ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, COUNCIL_SETTLE_SINCE, Call, DIRECTOR_CALLS_SINCE,
+    DIRECTOR_SAVE_SINCE, DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE, FACTORY_CONFIG_SINCE,
+    FACTORY_RESUME_SINCE, FORGET_SINCE, HOSTS_SINCE, ISSUE_SEARCH_SINCE, MACHINE_SETTINGS_SINCE,
+    MIN_PROTOCOL, PROTOCOL, PULL_READ_SINCE, PeerMessage, RESUME_COMMENTS_SINCE, SETTLE_SINCE,
+    STORAGE_SINCE, UPDATES_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -121,6 +121,7 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         ["", "api", "machines", _, "accounts", "sign-in"]
         | ["", "api", "machines", _, "accounts", "sign-in", _]
         | ["", "api", "machines", _, "secrets", "clear"] => ACCOUNTS_SINCE,
+        ["", "api", "machines", _, "accounts", "key"] => AGENT_PROVIDERS_SINCE,
         // A project's host setting, which only a build at the hosts' protocol serves.
         ["", "api", "projects", _, "host"] => HOSTS_SINCE,
         ["", "api", "projects", _, "factory-config"]
@@ -1733,6 +1734,23 @@ mod tests {
                 needs(&format!("/api/machines/{id}/accounts"), b""),
                 MIN_PROTOCOL
             );
+        }
+    }
+
+    mod key_accounts {
+        use foundry_proto::messages::AGENT_PROVIDERS_SINCE;
+
+        use super::*;
+
+        #[test]
+        fn a_key_for_a_machine_needs_agent_providers_since_whatever_its_body_says() {
+            let id = uuid::Uuid::new_v4();
+            for body in [&br#"{"provider":"claude"}"#[..], b"", b"not json"] {
+                assert_eq!(
+                    needs(&format!("/api/machines/{id}/accounts/key"), body),
+                    AGENT_PROVIDERS_SINCE
+                );
+            }
         }
     }
 

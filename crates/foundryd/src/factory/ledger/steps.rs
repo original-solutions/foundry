@@ -73,6 +73,41 @@ pub enum CouncilKind {
     Shadow,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MergeHeld {
+    Condition { condition: usize, words: String },
+    Refused { message: String },
+    Lost,
+}
+
+pub const MERGE_CONDITIONS: usize = 12;
+
+impl MergeHeld {
+    fn parse(text: &str) -> Option<MergeHeld> {
+        match text.split_once(' ') {
+            None => (text == "lost").then_some(MergeHeld::Lost),
+            Some(("refused", message)) => Some(MergeHeld::Refused {
+                message: message.to_owned(),
+            }),
+            Some((condition, words)) => Some(MergeHeld::Condition {
+                condition: canonical::<usize>(condition)
+                    .filter(|condition| (1..=MERGE_CONDITIONS).contains(condition))?,
+                words: Some(words).filter(|words| !words.is_empty())?.to_owned(),
+            }),
+        }
+    }
+}
+
+impl fmt::Display for MergeHeld {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            MergeHeld::Condition { condition, words } => write!(f, "{condition} {words}"),
+            MergeHeld::Refused { message } => write!(f, "refused {message}"),
+            MergeHeld::Lost => f.write_str("lost"),
+        }
+    }
+}
+
 impl CouncilKind {
     fn parse(text: &str) -> Option<CouncilKind> {
         match text {
@@ -520,6 +555,27 @@ pub enum Step {
         head: String,
         complete: bool,
         comment: u64,
+    },
+    MergeWaiting {
+        head: String,
+        wait: String,
+    },
+    MergeUnknown {
+        head: String,
+    },
+    MergeHeld {
+        head: String,
+        held: MergeHeld,
+    },
+    MergeSent {
+        head: String,
+    },
+    MergeRecorded {
+        head: String,
+        sha: String,
+    },
+    MergeCommented {
+        head: String,
     },
     RulingUnseen {
         k: u32,
@@ -1571,6 +1627,36 @@ fn parse_gate(text: &str) -> Option<Step> {
                 comment: canonical::<u64>(comment).filter(|comment| *comment > 0)?,
             })
         }
+        ("merge-waiting", Some(rest)) => {
+            let (head, wait) = rest.split_once(' ')?;
+            Some(Step::MergeWaiting {
+                head: commit(head)?,
+                wait: Some(wait).filter(|wait| !wait.is_empty())?.to_owned(),
+            })
+        }
+        ("merge-unknown", Some(head)) => Some(Step::MergeUnknown {
+            head: commit(head)?,
+        }),
+        ("merge-held", Some(rest)) => {
+            let (head, held) = rest.split_once(' ')?;
+            Some(Step::MergeHeld {
+                head: commit(head)?,
+                held: MergeHeld::parse(held)?,
+            })
+        }
+        ("merge-sent", Some(head)) => Some(Step::MergeSent {
+            head: commit(head)?,
+        }),
+        ("merge-recorded", Some(rest)) => {
+            let (head, sha) = rest.split_once(' ')?;
+            Some(Step::MergeRecorded {
+                head: commit(head)?,
+                sha: commit(sha)?,
+            })
+        }
+        ("merge-commented", Some(head)) => Some(Step::MergeCommented {
+            head: commit(head)?,
+        }),
         ("council-saved", Some(rest)) => {
             let part: Vec<&str> = rest.splitn(6, ' ').collect();
             let [pr, kind, review, head, base, json] = part[..] else {
@@ -1646,6 +1732,10 @@ fn parse_round(name: &str, rest: &str) -> Option<Step> {
         "sending" => Some(Step::RoundSending { kind, k }),
         _ => None,
     }
+}
+
+fn commit(text: &str) -> Option<String> {
+    is_commit_id(text).then(|| text.to_owned())
 }
 
 fn session(text: &str) -> Option<SessionId> {
@@ -2135,6 +2225,12 @@ impl fmt::Display for Step {
                 let outcome = if *complete { "complete" } else { "incomplete" };
                 write!(f, "council-shadow {k} {head} {outcome} {comment}")
             }
+            Step::MergeWaiting { head, wait } => write!(f, "merge-waiting {head} {wait}"),
+            Step::MergeUnknown { head } => write!(f, "merge-unknown {head}"),
+            Step::MergeHeld { head, held } => write!(f, "merge-held {head} {held}"),
+            Step::MergeSent { head } => write!(f, "merge-sent {head}"),
+            Step::MergeRecorded { head, sha } => write!(f, "merge-recorded {head} {sha}"),
+            Step::MergeCommented { head } => write!(f, "merge-commented {head}"),
             Step::Unknown(text) => f.write_str(text),
         }
     }
@@ -2222,12 +2318,12 @@ impl RoundKind {
 mod tests {
     mod typed {
         use super::super::{
-            CouncilEnd, CouncilKind, CouncilSeatEnd, CouncilSettle, CouncilSite, QueuedKind,
-            ReadResult, RoundKind, Step,
+            CouncilEnd, CouncilKind, CouncilSeatEnd, CouncilSettle, CouncilSite, MergeHeld,
+            QueuedKind, ReadResult, RoundKind, Step,
         };
         use super::super::{
-            council_forms, director_forms, end_forms, gate_forms, launch_forms, round_forms,
-            send_forms,
+            council_forms, director_forms, end_forms, gate_forms, launch_forms, merge_forms,
+            round_forms, send_forms,
         };
         use crate::factory::council::Win;
         use crate::factory::receipt::NeedsPerson;
@@ -2375,6 +2471,12 @@ mod tests {
                 Step::CouncilShadowChosen { .. } => "CouncilShadowChosen",
                 Step::CouncilShadowStarted { .. } => "CouncilShadowStarted",
                 Step::CouncilShadow { .. } => "CouncilShadow",
+                Step::MergeWaiting { .. } => "MergeWaiting",
+                Step::MergeUnknown { .. } => "MergeUnknown",
+                Step::MergeHeld { .. } => "MergeHeld",
+                Step::MergeSent { .. } => "MergeSent",
+                Step::MergeRecorded { .. } => "MergeRecorded",
+                Step::MergeCommented { .. } => "MergeCommented",
                 Step::Unknown(_) => "Unknown",
             }
         }
@@ -2385,7 +2487,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 125);
+            assert_eq!(distinct.len(), 131);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -2409,8 +2511,11 @@ mod tests {
                 .chain(director_forms::LENIENT)
                 .chain(director_forms::REJECTED)
                 .chain(council_forms::ACCEPTED)
+                .chain(merge_forms::ACCEPTED)
                 .chain(council_forms::LENIENT)
+                .chain(merge_forms::LENIENT)
                 .chain(council_forms::REJECTED)
+                .chain(merge_forms::REJECTED)
             {
                 assert!(names.contains(tag), "{tag}: {text:?}");
             }
@@ -2424,6 +2529,7 @@ mod tests {
                         .chain(send_forms::ACCEPTED)
                         .chain(director_forms::ACCEPTED)
                         .chain(council_forms::ACCEPTED)
+                        .chain(merge_forms::ACCEPTED)
                         .any(|(tag, _)| tag == name),
                     "{name}"
                 );
@@ -2439,7 +2545,37 @@ mod tests {
             steps.extend(launch_examples());
             steps.extend(send_examples());
             steps.extend(council_examples());
+            steps.extend(merge_examples());
             steps
+        }
+
+        fn merge_examples() -> Vec<Step> {
+            let head = "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567".to_owned();
+            let held = |held| Step::MergeHeld {
+                head: head.clone(),
+                held,
+            };
+            vec![
+                Step::MergeWaiting {
+                    head: head.clone(),
+                    wait: "the required check web tests".into(),
+                },
+                Step::MergeUnknown { head: head.clone() },
+                held(MergeHeld::Condition {
+                    condition: 2,
+                    words: "a seat rated the risk medium.".into(),
+                }),
+                held(MergeHeld::Refused {
+                    message: "Head branch was modified.".into(),
+                }),
+                held(MergeHeld::Lost),
+                Step::MergeSent { head: head.clone() },
+                Step::MergeRecorded {
+                    head: head.clone(),
+                    sha: "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567".into(),
+                },
+                Step::MergeCommented { head: head.clone() },
+            ]
         }
 
         fn council_examples() -> Vec<Step> {
@@ -2962,6 +3098,7 @@ mod tests {
                 .chain(send_forms::ACCEPTED)
                 .chain(director_forms::ACCEPTED)
                 .chain(council_forms::ACCEPTED)
+                .chain(merge_forms::ACCEPTED)
             {
                 let step = Step::parse(text);
                 assert_eq!(variant(&step), *name, "{text:?}");
@@ -2980,6 +3117,7 @@ mod tests {
                 .chain(send_forms::LENIENT)
                 .chain(director_forms::LENIENT)
                 .chain(council_forms::LENIENT)
+                .chain(merge_forms::LENIENT)
             {
                 assert_eq!(variant(&Step::parse(text)), *name, "{text:?}");
             }
@@ -2995,6 +3133,7 @@ mod tests {
                 .chain(send_forms::REJECTED)
                 .chain(director_forms::REJECTED)
                 .chain(council_forms::REJECTED)
+                .chain(merge_forms::REJECTED)
             {
                 let step = Step::parse(text);
                 assert_eq!(step, Step::Unknown((*text).to_owned()), "{text:?}");
@@ -3022,7 +3161,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 125);
+            assert_eq!(named.len(), 131);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -3802,7 +3941,7 @@ mod tests {
         }
 
         #[test]
-        fn an_old_ledger_never_parses_as_a_council_step() {
+        fn an_old_ledger_never_parses_as_a_council_or_merge_step() {
             let old = gate_forms::ACCEPTED
                 .iter()
                 .chain(end_forms::ACCEPTED)
@@ -3826,6 +3965,12 @@ mod tests {
                             | Step::CouncilShadowChosen { .. }
                             | Step::CouncilShadowStarted { .. }
                             | Step::CouncilShadow { .. }
+                            | Step::MergeWaiting { .. }
+                            | Step::MergeUnknown { .. }
+                            | Step::MergeHeld { .. }
+                            | Step::MergeSent { .. }
+                            | Step::MergeRecorded { .. }
+                            | Step::MergeCommented { .. }
                             | Step::Unknown(_)
                     ),
                     "{text:?}"
@@ -5771,6 +5916,144 @@ pub(crate) mod council_forms {
         ),
         ("CouncilPosted", r#"council-posted 2"#),
         ("CouncilPosted", r#"council-posted 2 0"#),
+    ];
+
+    #[test]
+    fn every_form_is_tagged_with_one_of_the_names_and_every_name_has_an_accepted_and_a_rejected_form()
+     {
+        for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
+            assert!(NAMES.contains(tag), "{tag}: {text:?}");
+        }
+        for name in NAMES {
+            assert!(ACCEPTED.iter().any(|(tag, _)| tag == name), "{name}");
+            assert!(REJECTED.iter().any(|(tag, _)| tag == name), "{name}");
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod merge_forms {
+    pub(crate) const NAMES: &[&str] = &[
+        "MergeWaiting",
+        "MergeUnknown",
+        "MergeHeld",
+        "MergeSent",
+        "MergeRecorded",
+        "MergeCommented",
+    ];
+
+    pub(crate) const ACCEPTED: &[(&str, &str)] = &[
+        (
+            "MergeWaiting",
+            "merge-waiting 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 the factory pause",
+        ),
+        (
+            "MergeUnknown",
+            "merge-unknown 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
+        ),
+        (
+            "MergeHeld",
+            "merge-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 5 it changes the protected file .dw/config.yml.",
+        ),
+        (
+            "MergeHeld",
+            "merge-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 10 a review thread is unresolved.",
+        ),
+        (
+            "MergeHeld",
+            "merge-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 12 1 acceptance criterion needs a person.",
+        ),
+        (
+            "MergeHeld",
+            "merge-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 refused Pull Request is not mergeable",
+        ),
+        (
+            "MergeHeld",
+            "merge-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 refused ",
+        ),
+        (
+            "MergeHeld",
+            "merge-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 lost",
+        ),
+        (
+            "MergeSent",
+            "merge-sent 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
+        ),
+        (
+            "MergeRecorded",
+            "merge-recorded 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567",
+        ),
+        (
+            "MergeCommented",
+            "merge-commented 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
+        ),
+    ];
+
+    pub(crate) const LENIENT: &[(&str, &str)] = &[];
+
+    pub(crate) const REJECTED: &[(&str, &str)] = &[
+        (
+            "MergeWaiting",
+            "merge-waiting 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
+        ),
+        (
+            "MergeWaiting",
+            "merge-waiting 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 ",
+        ),
+        ("MergeWaiting", "merge-waiting main the factory pause"),
+        ("MergeUnknown", "merge-unknown"),
+        (
+            "MergeUnknown",
+            "merge-unknown 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1",
+        ),
+        (
+            "MergeHeld",
+            "merge-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
+        ),
+        (
+            "MergeHeld",
+            "merge-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0 words",
+        ),
+        (
+            "MergeHeld",
+            "merge-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 13 words",
+        ),
+        (
+            "MergeHeld",
+            "merge-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 05 words",
+        ),
+        (
+            "MergeHeld",
+            "merge-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 5",
+        ),
+        (
+            "MergeHeld",
+            "merge-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 refused",
+        ),
+        (
+            "MergeHeld",
+            "merge-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 lost again",
+        ),
+        ("MergeHeld", "merge-held main lost"),
+        ("MergeSent", "merge-sent"),
+        ("MergeSent", "merge-sent main"),
+        (
+            "MergeRecorded",
+            "merge-recorded 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
+        ),
+        (
+            "MergeRecorded",
+            "merge-recorded 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 main",
+        ),
+        (
+            "MergeRecorded",
+            "merge-recorded main 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567",
+        ),
+        ("MergeCommented", "merge-commented"),
+        (
+            "MergeCommented",
+            "merge-commented 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 9",
+        ),
     ];
 
     #[test]

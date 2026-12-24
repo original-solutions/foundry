@@ -114,6 +114,16 @@ pub(super) fn too_large(limit: usize) -> Response {
     )
 }
 
+pub(super) fn misdirected(named: impl Into<Option<MachineId>>) -> Response {
+    let named = named
+        .into()
+        .map_or_else(|| "no machine".to_owned(), |id| format!("machine {id}"));
+    error(
+        StatusCode::MISDIRECTED_REQUEST,
+        format!("this call names {named}, not this one, and is not carried on"),
+    )
+}
+
 /// The most bytes of the body of a `POST` to `path` that is carried.
 fn body_limit(path: &str) -> usize {
     match path
@@ -256,6 +266,7 @@ fn target(path: &str) -> Option<Target> {
         | ["machines", id, "github", "default"]
         | ["machines", id, "accounts", "sign-in"]
         | ["machines", id, "accounts", "sign-in", _]
+        | ["machines", id, "accounts", "key"]
         | ["machines", id, "github", "sign-in"]
         | ["machines", id, "github", "sign-in", _]
         | ["machines", id, "github", "sign-in", _, "cancel"] => {
@@ -1445,6 +1456,27 @@ mod tests {
                 format!("/api/machines/{id}/accounts"),
                 format!("/api/machines/{id}/accounts/sign-in/{sign_in}/more"),
                 "/api/machines/accounts/sign-in".to_owned(),
+            ] {
+                assert!(!carries(&other), "{other}");
+            }
+        }
+    }
+
+    mod key_accounts {
+        use super::*;
+
+        #[test]
+        fn a_key_is_carried_to_the_machine_it_is_for() {
+            let id = uuid::Uuid::new_v4();
+            let path = format!("/api/machines/{id}/accounts/key");
+            assert!(carries(&path));
+            assert!(matches!(target(&path), Some(Target::Machine(m)) if m.0 == id));
+            assert!(worker(&path).is_none());
+            assert_eq!(body_limit(&path), BODY_LIMIT);
+            for other in [
+                "/api/machines/not-an-id/accounts/key".to_owned(),
+                format!("/api/machines/{id}/accounts/key/more"),
+                format!("/api/machines/{id}/accounts/keys"),
             ] {
                 assert!(!carries(&other), "{other}");
             }

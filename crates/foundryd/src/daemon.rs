@@ -52,7 +52,7 @@ use crate::terminals::{TerminalError, Terminals};
 use crate::update;
 use crate::usage;
 use crate::workspaces::{WorkspaceError, Workspaces};
-use foundry_proto::factory::KeysMode;
+use foundry_proto::factory::{CODEX_OPEN, KeysMode};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 
 mod listen;
@@ -361,6 +361,8 @@ pub(crate) struct Node {
     pub gateway: Arc<gateway::Reader>,
     pub app: Router,
     pub services: Vec<(&'static str, BoxFuture<'static, ()>)>,
+    #[cfg(test)]
+    pub sign_ins: crate::accounts::SignIns,
 }
 
 fn node_config(
@@ -420,6 +422,8 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         gateway: _gateway,
         app,
         services: built,
+        #[cfg(test)]
+            sign_ins: _,
     } = build(config).await?;
 
     let mut stops = stop_signal::watch().map_err(io_error("cannot watch SIGTERM and SIGINT"))?;
@@ -604,6 +608,9 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     sessions
         .login()
         .hold(me, store.clone(), default_claude.clone());
+    let provider_keys = api::accounts::provider_keys(me, &home, store.clone(), secrets.clone());
+    sessions.login().set_keys(provider_keys.clone());
+    sessions.login().set_codex(codex.clone());
 
     let dialer = seams
         .dialer
@@ -636,8 +643,11 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         store.clone(),
         terminals.clone(),
         coordinator.clone(),
-    );
+    )
+    .with_codex(codex.clone());
     let sign_in_reconcile = sign_ins.clone().keep_order();
+    #[cfg(test)]
+    let held_sign_ins = sign_ins.clone();
     #[cfg(test)]
     let gh = seams.gh.unwrap_or_else(|| home.join("no-gh"));
     #[cfg(not(test))]
@@ -817,8 +827,9 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             Arc::new(move |owner: &str| trackers.bot(owner))
         }),
     });
-    let sign_in_routes =
-        api::accounts::sign_in_bare(sign_ins).merge(api::github_sign_in::bare(github_sign_ins));
+    let sign_in_routes = api::accounts::sign_in_bare(sign_ins)
+        .merge(api::accounts::key_bare(provider_keys, CODEX_OPEN.sessions))
+        .merge(api::github_sign_in::bare(github_sign_ins));
     let ui = api::app(
         api,
         api::AppParts {
@@ -1013,6 +1024,8 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         gateway: gateway_reader,
         app,
         services,
+        #[cfg(test)]
+        sign_ins: held_sign_ins,
     })
 }
 
@@ -2320,12 +2333,22 @@ mod tests {
             path
         }
 
+        fn assert_runs_codex_as(node: &Node, command: &[String]) {
+            assert_eq!(node.sessions.codex(), command, "a session");
+            assert_eq!(
+                node.sessions.login().codex(),
+                Some(command),
+                "the login check"
+            );
+            assert_eq!(node.sign_ins.codex(), Some(command), "a sign-in");
+        }
+
         #[tokio::test]
         async fn the_codex_command_is_codex_unless_a_seam_names_another() {
             let dir = tempfile::tempdir_in("/tmp").unwrap();
             std::fs::create_dir(dir.path().join("data")).unwrap();
             let node = built(dir.path()).await;
-            assert_eq!(node.sessions.codex(), ["codex"]);
+            assert_runs_codex_as(&node, &["codex".to_owned()]);
 
             let other = tempfile::tempdir_in("/tmp").unwrap();
             std::fs::create_dir(other.path().join("data")).unwrap();
@@ -2336,7 +2359,7 @@ mod tests {
             };
             let home = other.path();
             let node = built_with(home, home.join("foundry-holder"), None, seams).await;
-            assert_eq!(node.sessions.codex(), named);
+            assert_runs_codex_as(&node, &named);
         }
 
         #[tokio::test]
@@ -2802,6 +2825,74 @@ mod tests {
                     std::env::var_os("HOME"),
                 )
             );
+        }
+
+        mod provider_keys {
+            use foundry_proto::factory::{
+                AccountKind, AccountRecord, AccountStatus, FactoryBody, IdentityKey, Plan, Provider,
+            };
+            use foundry_proto::ids::AccountId;
+
+            use super::*;
+
+            #[tokio::test]
+            async fn a_built_nodes_removal_pass_deletes_the_keys_with_no_live_record() {
+                let dir = tempfile::tempdir().unwrap();
+                make_home(&dir.path().join("data")).unwrap();
+                let node = built(dir.path()).await;
+                let secrets = node.api.secrets.clone().unwrap();
+                let key = |label: &str| {
+                    let id = AccountId::random();
+                    let record = AccountRecord {
+                        kind: AccountKind::Endpoint,
+                        id,
+                        owner: node.me,
+                        provider: Provider::Codex,
+                        identity: IdentityKey::new("key", label),
+                        email: label.into(),
+                        plan: Plan::default(),
+                        directory: dir.path().join("accounts").display().to_string(),
+                        default_login: false,
+                        status: AccountStatus::Ready,
+                        at_limit: None,
+                        removed: false,
+                    };
+                    let mut store = node.store.lock().unwrap();
+                    store
+                        .write_own_factory(node.me, FactoryBody::Account(record.clone()))
+                        .unwrap();
+                    record
+                };
+                let (kept, gone) = (key("kept"), key("gone"));
+                let names =
+                    |id: AccountId| [format!("provider-key:{id}"), format!("provider-url:{id}")];
+                let orphan = AccountId::random();
+                for name in [kept.id, gone.id, orphan].into_iter().flat_map(names) {
+                    secrets.set(&name, "x").unwrap();
+                }
+                secrets.set("gateway", "x").unwrap();
+                {
+                    let mut store = node.store.lock().unwrap();
+                    let mut held = store.settings().unwrap();
+                    held.seq += 1;
+                    held.accounts
+                        .providers
+                        .entry(Provider::Codex)
+                        .or_default()
+                        .removed
+                        .insert(gone.identity.clone());
+                    store.apply_settings(held).unwrap();
+                }
+
+                node.sessions.login().removals().await;
+
+                for name in names(kept.id).iter().map(String::as_str).chain(["gateway"]) {
+                    assert!(secrets.get(name).unwrap().is_some(), "{name}");
+                }
+                for name in [gone.id, orphan].into_iter().flat_map(names) {
+                    assert_eq!(secrets.get(&name).unwrap(), None, "{name}");
+                }
+            }
         }
 
         mod director_work {

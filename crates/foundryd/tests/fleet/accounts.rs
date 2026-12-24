@@ -11,6 +11,7 @@ use foundry_proto::settings::Machine;
 use foundryd::accounts::SignIns;
 use foundryd::api::{self, Api};
 use foundryd::coordinator::Coordinator;
+use foundryd::secrets::{FileSecrets, Secrets as _};
 use foundryd::sessions::{self, Sessions};
 use foundryd::store::Store;
 use foundryd::sync::{Conn, Dialer, Peers};
@@ -61,12 +62,15 @@ struct Served {
     addr: SocketAddr,
     data: TempDir,
     server: JoinHandle<()>,
+    marking: JoinHandle<()>,
+    secrets: Arc<FileSecrets>,
 }
 
 impl Drop for Served {
     fn drop(&mut self) {
         use std::io::Write as _;
         self.server.abort();
+        self.marking.abort();
         let Ok(entries) = std::fs::read_dir(self.data.path().join("terminals").join("held")) else {
             return;
         };
@@ -152,6 +156,17 @@ impl Served {
             terminals.clone(),
             coordinator,
         );
+        let secrets = Arc::new(FileSecrets::new(data.path().join("secrets.json")));
+        let keys = api::accounts::provider_keys(
+            me,
+            &data.path().join("home"),
+            store.clone(),
+            secrets.clone(),
+        );
+        let login = sessions.login();
+        login.hold(me, store.clone(), None);
+        login.set_keys(keys.clone());
+        let marking = tokio::spawn(login.run());
         let api = Api::new(
             store,
             peers.clone(),
@@ -160,14 +175,21 @@ impl Served {
             sessions,
             Vec::new(),
         );
-        let app = api::accounts::sign_in_router(api, sign_ins);
+        let app = api::accounts::sign_in_router(api.clone(), sign_ins)
+            .merge(api::accounts::key_router(api, keys, true));
         let listener = api::bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
         peers.serve_calls(addr, foundryd::api::carries);
-        Self { addr, data, server }
+        Self {
+            addr,
+            data,
+            server,
+            marking,
+            secrets,
+        }
     }
 
     fn accounts(&self) -> PathBuf {
@@ -365,30 +387,19 @@ impl Dialer for Counted {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_sign_in_naming_a_peer_older_than_accounts_is_503_and_never_dialled() {
-    let (me, old) = (MachineId::random(), MachineId::random());
-    let dir = tempfile::tempdir().unwrap();
-    let dials = Arc::new(AtomicUsize::new(0));
-    let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
-    assert!(store.apply_settings(settings_for(&[me, old])).unwrap());
-    let store = Arc::new(Mutex::new(store));
-    let peers = Peers::new(me, store.clone(), Arc::new(Counted(dials.clone())));
-    let coordinator = Arc::new(Coordinator::new(me, store.clone(), peers.clone()));
-    peers.coordinate(coordinator.clone());
-    let served = Served::over(me, store, peers.clone(), coordinator, "a@example.com").await;
+async fn speaks(peers: &Peers, old: MachineId, protocol: u16) -> Conn {
     let (near, far) = Conn::pair();
     let accepting = peers.clone();
     tokio::spawn(async move { accepting.accept(far).await });
     for message in [
         PeerMessage::Hello {
-            protocol: ACCOUNTS_SINCE - 1,
+            protocol,
             machine: old,
             versions: Default::default(),
             factory_versions: Default::default(),
         },
         PeerMessage::Records {
-            protocol: ACCOUNTS_SINCE - 1,
+            protocol,
             records: Vec::new(),
         },
     ] {
@@ -401,6 +412,22 @@ async fn a_sign_in_naming_a_peer_older_than_accounts_is_503_and_never_dialled() 
         peers.online().contains(&old)
     })
     .await;
+    near
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sign_in_naming_a_peer_older_than_accounts_is_503_and_never_dialled() {
+    let (me, old) = (MachineId::random(), MachineId::random());
+    let dir = tempfile::tempdir().unwrap();
+    let dials = Arc::new(AtomicUsize::new(0));
+    let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
+    assert!(store.apply_settings(settings_for(&[me, old])).unwrap());
+    let store = Arc::new(Mutex::new(store));
+    let peers = Peers::new(me, store.clone(), Arc::new(Counted(dials.clone())));
+    let coordinator = Arc::new(Coordinator::new(me, store.clone(), peers.clone()));
+    peers.coordinate(coordinator.clone());
+    let served = Served::over(me, store, peers.clone(), coordinator, "a@example.com").await;
+    let _near = speaks(&peers, old, ACCOUNTS_SINCE - 1).await;
 
     for (path, body) in [
         (
@@ -422,4 +449,339 @@ async fn a_sign_in_naming_a_peer_older_than_accounts_is_503_and_never_dialled() 
     }
     assert_eq!(dials.load(Ordering::SeqCst), 0, "a link was dialled");
     assert!(!served.accounts().exists());
+}
+
+mod provider_keys {
+    use foundry_proto::factory::AccountKind;
+    use foundry_proto::messages::AGENT_PROVIDERS_SINCE;
+    use foundry_proto::settings::{Edit, ReAddId};
+    use uuid::Uuid;
+
+    use super::*;
+
+    const KEY: &str = "sk-ant-api03-FleetMarkerKeyOne0123456789abcdef";
+    const SECOND_KEY: &str = "sk-ant-api03-FleetMarkerKeyTwo0123456789abcdef";
+    const PROXY: &str = "https://fleet-proxy-marker.test/v1";
+
+    fn asks(id: Uuid, key: &str) -> String {
+        serde_json::json!({
+            "provider": "claude",
+            "id": id,
+            "label": "Work key",
+            "key": key,
+        })
+        .to_string()
+    }
+
+    fn path(machine: MachineId) -> String {
+        format!("/api/machines/{machine}/accounts/key")
+    }
+
+    async fn add(from: &Served, machine: MachineId, id: Uuid, key: &str) -> AccountRecord {
+        let (status, text) = from.post(&path(machine), &asks(id, key)).await;
+        assert_eq!(status, 200, "{text}");
+        assert!(!text.contains(key), "{text}");
+        serde_json::from_str(&text).unwrap()
+    }
+
+    fn stored(on: &Served) -> Vec<String> {
+        on.secrets
+            .names()
+            .unwrap()
+            .into_iter()
+            .filter(|name| name.starts_with("provider-"))
+            .collect()
+    }
+
+    fn held_key(on: &Served, record: &AccountRecord) -> Option<String> {
+        on.secrets
+            .get(&format!("provider-key:{}", record.id))
+            .unwrap()
+    }
+
+    async fn remove(daemon: &Daemon, provider: Provider, identity: &IdentityKey) {
+        daemon
+            .coordinator()
+            .edit(Edit::RemoveAccount {
+                provider,
+                identity: identity.clone(),
+                removed: true,
+                re_add: None::<ReAddId>,
+            })
+            .await
+            .unwrap();
+    }
+
+    fn is_marked(daemon: &Daemon, record: &AccountRecord) -> bool {
+        accounts_held(daemon)
+            .iter()
+            .any(|held| held.id == record.id && held.removed)
+    }
+
+    async fn linked(fleet: &Fleet) {
+        let (a, b) = (&fleet.daemons[0], &fleet.daemons[1]);
+        until(WAIT, "the machines link and know each other", || {
+            a.peers.linked().contains(&b.id)
+                && b.peers.linked().contains(&a.id)
+                && a.peers.online().contains(&b.id)
+                && b.peers.online().contains(&a.id)
+        })
+        .await;
+    }
+
+    fn holds_no_key(fleet: &Fleet, logged: &Logged) {
+        for key in [KEY, SECOND_KEY, PROXY] {
+            for (i, daemon) in fleet.daemons.iter().enumerate() {
+                for record in daemon.dump() {
+                    assert!(!record.contains(key), "machine {i}: {record}");
+                }
+            }
+            assert!(!logged.text().contains(key), "the log holds a key");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_key_added_on_both_machines_and_removed_is_gone_from_both() {
+        let logged = Logged::everywhere();
+        let fleet = Fleet::start_coordinated(2);
+        let (a, b) = (&fleet.daemons[0], &fleet.daemons[1]);
+        let on_a = Served::of(a, "a@example.com").await;
+        let on_b = Served::of(b, "b@example.com").await;
+        linked(&fleet).await;
+        let id = Uuid::new_v4();
+
+        let here = add(&on_a, a.id, id, KEY).await;
+        let there = add(&on_a, b.id, id, KEY).await;
+
+        assert_eq!((here.owner, there.owner), (a.id, b.id));
+        assert_eq!(here.identity, there.identity);
+        assert_eq!(there.kind, AccountKind::ApiKey);
+        assert_eq!(held_key(&on_a, &here).as_deref(), Some(KEY));
+        assert_eq!(held_key(&on_b, &there).as_deref(), Some(KEY));
+        assert_eq!((stored(&on_a).len(), stored(&on_b).len()), (1, 1));
+        assert!(order(a).is_empty(), "adding a key changed the order");
+        until(WAIT, "every machine holds both records", || {
+            fleet.daemons.iter().all(|d| accounts_held(d).len() == 2)
+        })
+        .await;
+
+        remove(a, Provider::Claude, &here.identity).await;
+
+        until(WAIT, "both rows are marked and both keys are gone", || {
+            is_marked(a, &here)
+                && is_marked(b, &there)
+                && stored(&on_a).is_empty()
+                && stored(&on_b).is_empty()
+        })
+        .await;
+        holds_no_key(&fleet, &logged);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_machine_offline_at_the_removal_deletes_its_key_when_it_joins_and_a_new_account_stays()
+     {
+        let logged = Logged::everywhere();
+        let fleet = Fleet::start_coordinated(2);
+        let (a, b) = (&fleet.daemons[0], &fleet.daemons[1]);
+        let on_a = Served::of(a, "a@example.com").await;
+        let on_b = Served::of(b, "b@example.com").await;
+        linked(&fleet).await;
+        let id = Uuid::new_v4();
+        let here = add(&on_a, a.id, id, KEY).await;
+        let there = add(&on_a, b.id, id, KEY).await;
+        fleet.cut(1);
+        until(WAIT, "A sees B's link down", || {
+            !a.peers.linked().contains(&b.id)
+        })
+        .await;
+
+        remove(a, Provider::Claude, &here.identity).await;
+        until(WAIT, "A deletes its key", || stored(&on_a).is_empty()).await;
+        assert_eq!(held_key(&on_b, &there).as_deref(), Some(KEY));
+        assert!(!is_marked(b, &there));
+        let again = add(&on_a, a.id, Uuid::new_v4(), SECOND_KEY).await;
+        assert_eq!(again.email, here.email);
+        assert_ne!(again.identity, here.identity);
+
+        fleet.heal(1);
+
+        until(WAIT, "B marks its row and deletes its key", || {
+            is_marked(b, &there) && stored(&on_b).is_empty()
+        })
+        .await;
+        assert_eq!(stored(&on_a), [format!("provider-key:{}", again.id)]);
+        assert_eq!(held_key(&on_a, &again).as_deref(), Some(SECOND_KEY));
+        assert!(!is_marked(a, &again));
+        holds_no_key(&fleet, &logged);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_key_for_a_machine_that_is_cut_off_is_503_and_stored_nowhere() {
+        let logged = Logged::everywhere();
+        let fleet = Fleet::start_coordinated(2);
+        let (a, b) = (&fleet.daemons[0], &fleet.daemons[1]);
+        let on_a = Served::of(a, "a@example.com").await;
+        let on_b = Served::of(b, "b@example.com").await;
+        linked(&fleet).await;
+        fleet.cut(1);
+        until(WAIT, "A sees B's link down", || {
+            !a.peers.linked().contains(&b.id)
+        })
+        .await;
+
+        let (status, text) = on_a.post(&path(b.id), &asks(Uuid::new_v4(), KEY)).await;
+
+        assert_eq!(status, 503, "{text}");
+        assert!(!text.contains(KEY), "{text}");
+        let answer: Value = serde_json::from_str(&text).unwrap();
+        assert!(answer["error"].is_string(), "{text}");
+        assert!(stored(&on_a).is_empty() && stored(&on_b).is_empty());
+        assert!(accounts_held(a).is_empty() && accounts_held(b).is_empty());
+        holds_no_key(&fleet, &logged);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_add_that_fails_on_one_machine_leaves_the_others_key_and_the_settings_as_they_were()
+    {
+        let logged = Logged::everywhere();
+        let fleet = Fleet::start_coordinated(2);
+        let (a, b) = (&fleet.daemons[0], &fleet.daemons[1]);
+        let on_a = Served::of(a, "a@example.com").await;
+        let on_b = Served::of(b, "b@example.com").await;
+        linked(&fleet).await;
+        let id = Uuid::new_v4();
+        let here = add(&on_a, a.id, id, KEY).await;
+        until(WAIT, "both machines hold A's record", || {
+            fleet.daemons.iter().all(|d| accounts_held(d).len() == 1)
+        })
+        .await;
+        fleet.cut(1);
+        until(WAIT, "A sees B's link down", || {
+            !a.peers.linked().contains(&b.id)
+        })
+        .await;
+        let settings = (a.settings(), b.settings());
+
+        let (status, text) = on_a.post(&path(b.id), &asks(id, KEY)).await;
+
+        assert_eq!(status, 503, "{text}");
+        assert!(!text.contains(KEY), "{text}");
+        assert_eq!(held_key(&on_a, &here).as_deref(), Some(KEY));
+        assert_eq!(stored(&on_a).len(), 1);
+        assert!(stored(&on_b).is_empty());
+        for daemon in [a, b] {
+            assert_eq!(accounts_held(daemon), std::slice::from_ref(&here));
+        }
+        assert_eq!((a.settings(), b.settings()), settings);
+
+        fleet.heal(1);
+        linked(&fleet).await;
+        let there = add(&on_a, b.id, id, KEY).await;
+        assert_eq!(there.identity, here.identity);
+        assert_eq!(held_key(&on_b, &there).as_deref(), Some(KEY));
+        assert_eq!(held_key(&on_a, &here).as_deref(), Some(KEY));
+        holds_no_key(&fleet, &logged);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_endpoint_is_disabled_and_removed_as_a_key_is_and_its_url_is_in_no_record_or_answer()
+    {
+        let logged = Logged::everywhere();
+        let fleet = Fleet::start_coordinated(2);
+        let (a, b) = (&fleet.daemons[0], &fleet.daemons[1]);
+        let on_a = Served::of(a, "a@example.com").await;
+        let on_b = Served::of(b, "b@example.com").await;
+        linked(&fleet).await;
+        let body = serde_json::json!({
+            "provider": "codex",
+            "id": Uuid::new_v4(),
+            "label": "Work proxy",
+            "key": KEY,
+            "url": PROXY,
+        })
+        .to_string();
+        let mut added = Vec::new();
+        for machine in [a.id, b.id] {
+            let (status, text) = on_a.post(&path(machine), &body).await;
+            assert_eq!(status, 200, "{text}");
+            assert!(!text.contains(KEY) && !text.contains(PROXY), "{text}");
+            added.push(serde_json::from_str::<AccountRecord>(&text).unwrap());
+        }
+        let (here, there) = (&added[0], &added[1]);
+        assert_eq!(here.kind, AccountKind::Endpoint);
+        for (on, record) in [(&on_a, here), (&on_b, there)] {
+            let url = on.secrets.get(&format!("provider-url:{}", record.id));
+            assert_eq!(url.unwrap().as_deref(), Some(PROXY));
+            assert_eq!(held_key(on, record).as_deref(), Some(KEY));
+        }
+        until(WAIT, "every machine holds both records", || {
+            fleet.daemons.iter().all(|d| accounts_held(d).len() == 2)
+        })
+        .await;
+
+        a.coordinator()
+            .edit(Edit::DisableAccount {
+                provider: Provider::Codex,
+                identity: here.identity.clone(),
+                disabled: true,
+            })
+            .await
+            .unwrap();
+        until(WAIT, "every machine holds the endpoint as disabled", || {
+            fleet.daemons.iter().all(|d| {
+                d.settings()
+                    .accounts
+                    .providers
+                    .get(&Provider::Codex)
+                    .is_some_and(|held| held.disabled.contains(&here.identity))
+            })
+        })
+        .await;
+        assert_eq!((stored(&on_a).len(), stored(&on_b).len()), (2, 2));
+        assert!(!is_marked(a, here) && !is_marked(b, there));
+
+        remove(a, Provider::Codex, &here.identity).await;
+        until(
+            WAIT,
+            "both rows are marked, both keys and URLs gone",
+            || {
+                is_marked(a, here)
+                    && is_marked(b, there)
+                    && stored(&on_a).is_empty()
+                    && stored(&on_b).is_empty()
+            },
+        )
+        .await;
+
+        for machine in [a.id, b.id] {
+            let (status, text) = on_a.post(&path(machine), &body).await;
+            assert_eq!(status, 409, "{text}");
+            assert!(!text.contains(KEY) && !text.contains(PROXY), "{text}");
+        }
+        assert!(stored(&on_a).is_empty() && stored(&on_b).is_empty());
+        holds_no_key(&fleet, &logged);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_key_for_a_peer_older_than_agent_providers_is_503_and_never_sent() {
+        let (me, old) = (MachineId::random(), MachineId::random());
+        let dir = tempfile::tempdir().unwrap();
+        let dials = Arc::new(AtomicUsize::new(0));
+        let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
+        assert!(store.apply_settings(settings_for(&[me, old])).unwrap());
+        let store = Arc::new(Mutex::new(store));
+        let peers = Peers::new(me, store.clone(), Arc::new(Counted(dials.clone())));
+        let coordinator = Arc::new(Coordinator::new(me, store.clone(), peers.clone()));
+        peers.coordinate(coordinator.clone());
+        let served = Served::over(me, store, peers.clone(), coordinator, "a@example.com").await;
+        let _near = speaks(&peers, old, AGENT_PROVIDERS_SINCE - 1).await;
+
+        let (status, text) = served.post(&path(old), &asks(Uuid::new_v4(), KEY)).await;
+
+        assert_eq!(status, 503, "{text}");
+        assert!(!text.contains(KEY), "{text}");
+        assert_eq!(dials.load(Ordering::SeqCst), 0, "a link was dialled");
+        assert!(stored(&served).is_empty());
+        assert!(!served.accounts().exists());
+    }
 }

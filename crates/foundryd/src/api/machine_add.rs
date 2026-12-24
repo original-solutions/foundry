@@ -31,6 +31,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use serde::Deserialize;
 
+use super::actions::conflict;
 use super::machine_names::checked_name;
 use super::{ApiError, Body, on_store, unprocessable};
 use crate::home::DEFAULT_PORT;
@@ -70,10 +71,10 @@ async fn add(
         .iter()
         .find(|m| m.name.trim().to_lowercase() == wanted)
     {
-        return Err(ApiError::Rejected(
-            StatusCode::CONFLICT,
-            format!("a machine named {:?} is already in the fleet", other.name),
-        ));
+        return Err(conflict(format!(
+            "a machine named {:?} is already in the fleet",
+            other.name
+        )));
     }
     let me = adding.keys.me();
     let Some(own) = settings.machines.iter().find(|m| m.id == me) else {
@@ -100,10 +101,10 @@ async fn add(
         .iter()
         .find(|m| addresses.iter().any(|ip| has_address(&m.address, *ip)))
     {
-        return Err(ApiError::Rejected(
-            StatusCode::CONFLICT,
-            format!("{name:?} is already in the fleet as {:?}", other.name),
-        ));
+        return Err(conflict(format!(
+            "{name:?} is already in the fleet as {:?}",
+            other.name
+        )));
     }
     let address = listed_address(&addresses);
     let named = Named { name, address };

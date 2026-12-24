@@ -12,12 +12,12 @@ use super::gating::{
     COUNCIL_LOST, COUNCIL_START_EVERY, CouncilOf, SEAT_SILENT, UNSEEN_PASSES,
     reviewed_by_review_gate,
 };
+use super::merging;
 use super::progress::{Seen, read_progress, run_of_build_name, step_text};
 use super::{RunContext, RunError};
 use crate::factory::config::Review;
-use crate::factory::council::{self, MergeFacts, RequiredCheck, SeatVerdict};
+use crate::factory::council::{self, MergeFacts, SeatVerdict};
 use crate::factory::gate;
-use crate::factory::github::read::{CheckState, Mergeable};
 use crate::factory::github::{CouncilPoster, PullRequest};
 use crate::factory::ledger::LedgerError;
 use crate::factory::ledger::events::{Cause, CauseStep};
@@ -40,6 +40,7 @@ pub struct Shadows {
     kept: BTreeMap<String, Kept>,
     faults: BTreeMap<String, String>,
     unseen: BTreeMap<String, u32>,
+    unread: BTreeMap<String, u32>,
     missing: BTreeMap<String, u32>,
     ended: BTreeMap<String, Archived>,
 }
@@ -336,6 +337,9 @@ impl Driver<'_, '_> {
         shadows
             .unseen
             .retain(|name, _| shown.contains(name.as_str()));
+        shadows
+            .unread
+            .retain(|name, _| shown.contains(name.as_str()));
     }
 
     fn hidden(&self, live: &[Shadow], unfinished: &[RunId]) -> Vec<Shadow> {
@@ -481,6 +485,13 @@ impl Driver<'_, '_> {
         let unseen = reads.shadows.unseen.entry(shadow.name.clone()).or_default();
         *unseen += 1;
         *unseen < UNSEEN_PASSES
+    }
+
+    fn evidence_left(&self, shadow: &Shadow) -> bool {
+        let mut reads = self.ctx.reads();
+        let unread = reads.shadows.unread.entry(shadow.name.clone()).or_default();
+        *unread += 1;
+        *unread < UNSEEN_PASSES
     }
 
     fn fresh(&self, shadow: &Shadow, events: &[RunEvent]) -> Result<Kept, RunError> {
@@ -873,35 +884,31 @@ impl Driver<'_, '_> {
         pull: Option<&PullRequest>,
     ) -> Result<MergeFacts, RunError> {
         let ctx = self.ctx;
-        let in_ci = reviewed_by_review_gate(events)
-            .iter()
-            .any(|asked| asked.k == shadow.k && asked.in_ci);
-        let checks = if in_ci {
-            let found = ctx.tracker()?.actions_checks(
-                ctx.repo(),
-                &shadow.head,
-                &ctx.config.required_checks,
-            )?;
-            Some(
-                found
-                    .into_iter()
-                    .map(|check| RequiredCheck {
-                        name: check.name,
-                        state: match check.state {
-                            CheckState::Passed => Some(council::CheckState::Green),
-                            CheckState::Failed => Some(council::CheckState::Red),
-                            CheckState::Pending => Some(council::CheckState::Pending {
-                                within_checks_minutes: true,
-                            }),
-                            CheckState::Missing => None,
-                        },
-                        bound: false,
-                    })
-                    .collect(),
-            )
-        } else {
-            None
+        let asked = reviewed_by_review_gate(events)
+            .into_iter()
+            .find(|asked| asked.k == shadow.k);
+        let in_ci = asked.as_ref().is_some_and(|asked| asked.in_ci);
+        let tracker = ctx.tracker()?;
+        let default = tracker.default_branch(ctx.repo());
+        let proof = merging::evidence(
+            tracker,
+            ctx.repo(),
+            pr,
+            &shadow.head,
+            default.as_deref().ok(),
+            &ctx.config.required_checks,
+            true,
+        );
+        let review = tracker.review_state(ctx.repo(), pr);
+        let (review, unread) = match review {
+            Ok(review) => (Some(review), None),
+            Err(error) => (None, Some(error)),
         };
+        if let Some(error) = default.err().or(proof.fault).or(unread)
+            && self.evidence_left(shadow)
+        {
+            return Err(RunError::Tracker(error));
+        }
         let base = self.base(seen);
         Ok(MergeFacts {
             clean_pass: None,
@@ -910,7 +917,7 @@ impl Driver<'_, '_> {
             built_on_vims: Some(
                 Target::claimed_host(seen.machine.as_deref()) == Some(HostKind::Vims),
             ),
-            checks,
+            checks: proof.checks.filter(|_| in_ci),
             settled_by_person_or_ruling: None,
             diff_facts: None,
             protected: ctx.config.merge.protected.clone(),
@@ -921,23 +928,15 @@ impl Driver<'_, '_> {
             same_repo: pull.map(|pull| !pull.cross_repository),
             targets_default: pull.map(|pull| pull.base_ref == base),
             base_is_tip: None,
-            rules_require_checks_and_up_to_date: None,
-            rulesets: None,
-            mergeable: pull.map(|pull| match pull.mergeable {
-                Mergeable::Mergeable => council::Mergeable::Clean,
-                Mergeable::Conflicting => council::Mergeable::Conflicting,
-                Mergeable::Unknown => council::Mergeable::Unknown { passes: 0 },
-            }),
-            unresolved_threads: None,
-            changes_requested: None,
+            rules_require_checks_and_up_to_date: proof.rules_require,
+            rulesets: proof.rulesets,
+            mergeable: pull.map(|pull| merging::mergeable(pull.mergeable, 0)),
+            unresolved_threads: review.as_ref().map(|review| review.unresolved_threads()),
+            changes_requested: review.as_ref().map(|review| review.changes_requested()),
             factory_paused: Some(ctx.settings.fleet.paused),
-            factory_switch_on: Some(
-                self.shared
-                    .project_factory
-                    .get(&ctx.project.id)
-                    .is_some_and(|factory| factory.on),
-            ),
+            factory_switch_on: Some(merging::switch_on(self.shared, ctx.project.id)),
             coordinator_paused: Some(placing::paused(self.shared).contains(&self.me)),
+            needs_person: asked.and_then(|asked| asked.needs_person),
             head_moved: false,
         })
     }
@@ -1005,6 +1004,7 @@ impl Driver<'_, '_> {
         let shadows = &mut self.ctx.reads().shadows;
         shadows.kept.remove(&shadow.name);
         shadows.unseen.remove(&shadow.name);
+        shadows.unread.remove(&shadow.name);
         shadows.missing.remove(&shadow.name);
         if let Some(archived) = shadows.ended.get_mut(&shadow.name) {
             *archived = shadow.workspace.is_some();
@@ -1013,7 +1013,7 @@ impl Driver<'_, '_> {
     }
 }
 
-fn verdicts_given(seats: &[CouncilSeatEnd]) -> Option<Vec<SeatVerdict>> {
+pub(super) fn verdicts_given(seats: &[CouncilSeatEnd]) -> Option<Vec<SeatVerdict>> {
     seats
         .iter()
         .map(|seat| {

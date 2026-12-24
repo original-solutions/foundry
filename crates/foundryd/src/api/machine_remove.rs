@@ -20,6 +20,7 @@ use axum::routing::post;
 use foundry_proto::ids::MachineId;
 use foundry_proto::settings::Edit;
 
+use super::actions::conflict;
 use super::{ApiError, edit_status, on_store, parse_id};
 use crate::coordinator::Coordinator;
 use crate::store::Store;
@@ -49,8 +50,7 @@ async fn remove(
 ) -> Result<Response, ApiError> {
     let id = parse_id(&id, "machine", MachineId)?;
     if id == held.me {
-        return Err(ApiError::Rejected(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "remove a machine from another machine's UI".to_owned(),
         ));
     }

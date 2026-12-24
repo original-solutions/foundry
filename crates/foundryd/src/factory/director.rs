@@ -1,5 +1,5 @@
 use super::arbiter::for_github;
-use super::text::sanitize;
+use super::text::{digits, sanitize};
 use std::path::{Component, Path};
 use std::time::Duration;
 
@@ -68,6 +68,18 @@ pub enum Sent<'a> {
     Person { machine: &'a str },
     EditedByPerson { machine: &'a str },
     Nobody,
+}
+
+impl Sent<'_> {
+    pub(crate) fn line(&self, shown: impl Fn(&str) -> String) -> String {
+        match self {
+            Sent::Person { machine } => format!("Sent by a person from {}.", shown(machine)),
+            Sent::EditedByPerson { machine } => {
+                format!("Edited and sent by a person from {}.", shown(machine))
+            }
+            Sent::Nobody => "No person sent this.".to_string(),
+        }
+    }
 }
 
 pub fn first_message() -> String {
@@ -323,11 +335,7 @@ fn citation(line: &str) -> Option<Citation> {
         return Some(Citation::Issue);
     }
     if let Some(number) = line.strip_prefix("learning ") {
-        let number = number.trim();
-        if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
-            return None;
-        }
-        return number.parse().ok().map(Citation::Learning);
+        return digits(number.trim()).map(Citation::Learning);
     }
     let path = line.strip_prefix("read ")?.trim();
     (!path.is_empty()).then(|| Citation::Read(path.to_string()))
@@ -353,16 +361,7 @@ fn named(part: &Component, name: &str) -> bool {
 }
 
 fn sent_line(sent: &Sent) -> String {
-    match sent {
-        Sent::Person { machine } => {
-            format!("Sent by a person from {}.", for_github(machine).trim())
-        }
-        Sent::EditedByPerson { machine } => format!(
-            "Edited and sent by a person from {}.",
-            for_github(machine).trim()
-        ),
-        Sent::Nobody => "No person sent this.".to_string(),
-    }
+    sent.line(|machine| for_github(machine).trim().to_string())
 }
 
 fn for_github_lines(text: &str) -> String {

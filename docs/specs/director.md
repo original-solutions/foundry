@@ -71,7 +71,7 @@ Out:
 - A text answer to a run stuck on review findings (`stuck_answer`). Decide it after the arbiter has run here for two weeks.
 - `needs_info: send`. A later spec, after the trial, with its numbers.
 - Editing an issue's body, title, file list or acceptance criteria.
-- Opening an issue, closing an issue, or merging. Pending amendment: [council.md](council.md) (approved) CN8 lets the factory, not the Director, merge; see its Amends.
+- Opening an issue, closing an issue, or merging. A merge under [council.md](council.md) CN8 is a factory path, not the Director's, and Pause Director does not stop it (D15).
 - Scanning past answers for learnings.
 - Fleet alerts: Factory idle, Foreign claim, Gate could not run, a machine alert.
 - A session that waits for a person in a workspace the person started.
@@ -120,7 +120,7 @@ Designed in `~/Documents/foundry-board.pen`, page **Director**.
 
 ## Risks
 
-- **An invented requirement.** A `needs-info` stop often means the issue is under-specified. D6 sends those to a person, and every text answer is sent by a person. The pull request is still gated and still merged by a person.
+- **An invented requirement.** A `needs-info` stop often means the issue is under-specified. D6 sends those to a person, and every text answer is sent by a person. The pull request is still gated, and a person merges it except under [council.md](council.md) CN8.
 - **A loop.** The director answers, the run stops again. `answers_per_issue` bounds it for both kinds, and `stuck_rounds` for a retry.
 - **A retry for the wrong reason.** A session can end itself for one reason while `main` is red for another. D2 keeps review stops out, a wrong retry costs one run, `draft` puts a person in front of each one, and the trial reports how many retried runs stopped again.
 - **A stale answer.** Half of all stops are cleared within an hour. D9b's read before posting drops a draft he has already overtaken.
