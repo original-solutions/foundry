@@ -42,6 +42,17 @@ describe("the model picker's providers", () => {
     expect(popover.queryByRole("button", { name: "Custom model…" })).toBeNull();
   });
 
+  it("offers no custom model beside the ones a provider reports, picked or not", async () => {
+    render(<Picker models={["gpt-5-codex", "gpt-5-mini"]} keepOpen />);
+    const popover = await open();
+    fireEvent.click(popover.getByRole("button", { name: "Codex" }));
+    expect(popover.queryByRole("textbox", { name: "Custom model" })).toBeNull();
+    fireEvent.click(popover.getByRole("button", { name: "gpt-5-codex" }));
+    expect(popover.getByRole("button", { name: "gpt-5-codex" }).getAttribute("aria-pressed")).toBe("true");
+    expect(popover.queryByRole("textbox", { name: "Custom model" })).toBeNull();
+    expect(popover.queryByRole("button", { name: "Custom model…" })).toBeNull();
+  });
+
   it("finds a reported model by the search", async () => {
     render(<Picker models={["gpt-5-codex", "gpt-5-mini"]} />);
     const popover = await open();
