@@ -133,6 +133,7 @@ fn a_pass_finishes_a_merge_sent_before_the_projects_queue_was_on() {
         let sent = Step::MergeSent { head: SHA.into() };
         let (mut rig, _) = council_passed(autonomy, sent);
         rig.project_settings(|factory| factory.merge_queue = MergeQueue::Press);
+        store_settings(&rig);
         pass_reviewed(&mut rig);
         let said = lines(&pass_reviewed(&mut rig));
         let read = said.iter().filter(|line| line.contains(LOST)).count();
@@ -306,13 +307,17 @@ fn stored(store: &Arc<Mutex<Store>>, change: fn(&mut SharedSettings)) {
     store.apply_settings(next).unwrap();
 }
 
-fn merges_when(during_the_pass: Option<fn(&mut SharedSettings)>) -> (Vec<String>, Vec<String>) {
-    let (mut rig, live) = council_passed("merge", None);
-    rig.project_settings(|factory| factory.on = true);
+fn store_settings(rig: &Rig) {
     let mut first = rig.shared.clone();
     first.seq = 1;
     first.limits.remove(&me());
     rig.store.lock().unwrap().apply_settings(first).unwrap();
+}
+
+fn merges_when(during_the_pass: Option<fn(&mut SharedSettings)>) -> (Vec<String>, Vec<String>) {
+    let (mut rig, live) = council_passed("merge", None);
+    rig.project_settings(|factory| factory.on = true);
+    store_settings(&rig);
     let tracker = AllHolds {
         hub: rig.hub.clone(),
         store: rig.store.clone(),

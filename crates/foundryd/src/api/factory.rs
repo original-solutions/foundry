@@ -10749,15 +10749,41 @@ mod view_tests {
             const THROUGH_THE_QUEUE: &str = "This project merges through its queue.";
 
             fn queued(machine: &Served, mode: MergeQueue) {
-                let mut store = machine.store.lock().unwrap();
+                queued_in(&machine.store, project_id(), mode);
+            }
+
+            fn queued_in(store: &Mutex<Store>, project: ProjectId, mode: MergeQueue) {
+                let mut store = store.lock().unwrap();
                 let mut settings = store.settings().unwrap();
                 settings.seq += 1;
                 settings
                     .project_factory
-                    .get_mut(&project_id())
+                    .get_mut(&project)
                     .unwrap()
                     .merge_queue = mode;
                 assert!(store.apply_settings(settings).unwrap());
+            }
+
+            fn off() -> Option<ProjectFactory> {
+                on().map(|factory| ProjectFactory {
+                    on: false,
+                    ..factory
+                })
+            }
+
+            async fn two_projects_on_one_repo(
+                first: Option<ProjectFactory>,
+                second: Option<ProjectFactory>,
+            ) -> Vec<Served> {
+                let repo = format!("https://github.com/{REPO}");
+                fleet_of(
+                    1,
+                    &[
+                        (other_project(), &repo, first),
+                        (project_id(), &repo, second),
+                    ],
+                )
+                .await
             }
 
             #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -10814,6 +10840,82 @@ mod view_tests {
                 assert_eq!(status, 409, "{answer}");
                 assert_eq!(error_of(&answer), THROUGH_THE_QUEUE);
                 assert_eq!(alone.hub.calls(), []);
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn the_holder_reads_the_queue_of_the_project_it_holds_and_of_no_other_on_the_repo()
+             {
+                let fleet = two_projects_on_one_repo(off(), on()).await;
+                let holder = &fleet[0];
+                held(holder, 3);
+                ready_run(holder, 3, Some(HEAD));
+                pull_at(holder, HEAD);
+
+                queued(holder, MergeQueue::Press);
+                let (status, answer) = holder.post(&merge_path(), None).await;
+                assert_eq!(status, 409, "{answer}");
+                assert_eq!(error_of(&answer), THROUGH_THE_QUEUE);
+                assert_eq!(holder.hub.calls(), []);
+
+                queued(holder, MergeQueue::Off);
+                queued_in(&holder.store, other_project(), MergeQueue::Press);
+                let (status, answer) = holder.post(&merge_path(), None).await;
+                assert_eq!(status, 200, "{answer}");
+                assert!(merged(holder));
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn with_no_lease_here_the_project_whose_factory_is_on_says_whether_there_is_a_queue()
+             {
+                for (first, second, asked, refused) in [
+                    (off(), on(), other_project(), false),
+                    (off(), on(), project_id(), true),
+                    (off(), off(), other_project(), true),
+                    (off(), off(), project_id(), true),
+                ] {
+                    let fleet = two_projects_on_one_repo(first, second).await;
+                    let alone = &fleet[0];
+                    queued_in(&alone.store, asked, MergeQueue::Auto);
+                    let (_, answer) = alone.post(&merge_path(), None).await;
+                    assert_eq!(
+                        error_of(&answer) == THROUGH_THE_QUEUE,
+                        refused,
+                        "{asked}: {answer}"
+                    );
+                    assert_eq!(alone.hub.calls(), []);
+                }
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_queue_turned_on_while_the_merge_is_on_its_way_stops_it_before_github() {
+                let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                let holder = &fleet[0];
+                held(holder, 3);
+                ready_run(holder, 3, Some(HEAD));
+                pull_at(holder, HEAD);
+                let (ready, is_ready) = tokio::sync::oneshot::channel::<()>();
+                let turned_on = tokio::task::spawn_blocking({
+                    let (tracker, asked) = (holder.tracker.clone(), holder.asked.clone());
+                    let store = holder.store.clone();
+                    move || {
+                        let lent = tracker.lock().unwrap();
+                        ready.send(()).unwrap();
+                        let deadline = std::time::Instant::now() + WAIT;
+                        while asked.lock().unwrap().is_empty() {
+                            assert!(std::time::Instant::now() < deadline, "not in time");
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        queued_in(&store, project_id(), MergeQueue::Press);
+                        drop(lent);
+                    }
+                });
+                is_ready.await.unwrap();
+                let (status, answer) = holder.post(&merge_path(), None).await;
+                turned_on.await.unwrap();
+                assert_eq!(status, 409, "{answer}");
+                assert_eq!(error_of(&answer), THROUGH_THE_QUEUE);
+                assert_eq!(holder.hub.calls(), []);
+                assert!(!merged(holder));
             }
         }
 
