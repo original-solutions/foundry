@@ -8,7 +8,7 @@ use super::{RunContext, RunError, own_comments, recorded_code, ruling};
 use crate::factory::arbiter::{self, Ruling, Verdict};
 use crate::factory::decision::{self, Answer, Asked, ChoiceKind};
 use crate::factory::github::read::FeedbackKind;
-use crate::factory::github::{DirectorPoster, IssueComment, NoPoster};
+use crate::factory::github::{DirectorPoster, IssueComment, NoPoster, PullRequest};
 use crate::factory::ledger::events::Event;
 use crate::factory::ledger::steps::Step;
 use crate::factory::lifecycle::State;
@@ -91,6 +91,10 @@ pub(super) fn hold(ctx: &RunContext<'_>, issue: u64) -> Result<Hold, RunError> {
     let Some(mut asked) = open(&events) else {
         return Ok(Hold::Free);
     };
+    let pull = pull(ctx, &asked)?;
+    if pull.as_ref().is_some_and(|pull| pull.merged) {
+        return Ok(Hold::Free);
+    }
     let stuck = stuck_at(ctx, issue, &seen)?;
     let answers = given(ctx, stuck.as_ref(), &asked)?;
     let unanswered = decision::open(&asked.questions, &answers);
@@ -115,7 +119,7 @@ pub(super) fn hold(ctx: &RunContext<'_>, issue: u64) -> Result<Hold, RunError> {
             ),
         }));
     }
-    if asked.decided.iter().any(|ruling| !ruling.stands) && moved(ctx, &asked)? {
+    if pull.is_some_and(|pull| !pull.head_sha.eq_ignore_ascii_case(&asked.head)) {
         asked.decided.retain(|ruling| ruling.stands);
     }
     if let Err(why) = waive(ctx, &run, &asked)? {
@@ -153,11 +157,8 @@ fn given(
     Ok(answers)
 }
 
-fn moved(ctx: &RunContext<'_>, asked: &Asked) -> Result<bool, RunError> {
-    Ok(ctx
-        .tracker()?
-        .pull_request(ctx.repo(), asked.pr)?
-        .is_some_and(|pull| !pull.head_sha.eq_ignore_ascii_case(&asked.head)))
+fn pull(ctx: &RunContext<'_>, asked: &Asked) -> Result<Option<PullRequest>, RunError> {
+    Ok(ctx.tracker()?.pull_request(ctx.repo(), asked.pr)?)
 }
 
 fn waive(ctx: &RunContext<'_>, run: &RunId, asked: &Asked) -> Result<Result<(), String>, RunError> {
@@ -238,7 +239,10 @@ pub(super) fn answered_paragraph(
             let same_pull = continued
                 .as_deref()
                 .is_some_and(|url| url.eq_ignore_ascii_case(&answered.asked.url));
-            return Ok((own || !launched || same_pull).then(|| paragraph(ctx, &answered)));
+            let told = own
+                || same_pull
+                || (!launched && !pull(ctx, &answered.asked)?.is_some_and(|pull| pull.merged));
+            return Ok(told.then(|| paragraph(ctx, &answered)));
         }
         later = events;
     }

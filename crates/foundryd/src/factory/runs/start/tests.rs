@@ -4793,6 +4793,83 @@ mod the_launch {
             );
         }
 
+        fn opens_its_pull_request(rig: &Rig) {
+            rig.write(
+                &run_id(1),
+                Event::PrOpened {
+                    pr: 12,
+                    url: PULL.into(),
+                },
+            );
+        }
+
+        fn merges(rig: &Rig) {
+            rig.sim.set_pull(
+                12,
+                SimPull {
+                    state: "MERGED",
+                    draft: false,
+                    head: "fac/8-1".into(),
+                    base: "main".into(),
+                    cross: false,
+                },
+            );
+        }
+
+        fn edits_the_issue(rig: &Rig) {
+            rig.sim.set_approval(approval_answer(
+                LABELED_AT,
+                "tom",
+                &[("2026-12-31T00:00:00Z", "tom")],
+            ));
+        }
+
+        #[test]
+        fn a_question_on_a_merged_pull_request_holds_no_run_once_the_issue_is_edited() {
+            for answer in [None, Some("fix F1: Drop the retry.")] {
+                let (rig, posted) = directed_rig();
+                opens_its_pull_request(&rig);
+                stop(&rig, &asked(&["F1"], &[("F2", false), ("F3", true)]));
+                if let Some(line) = answer {
+                    rig.sim.comment_as("tom", line);
+                }
+                merges(&rig);
+                match ready(&rig) {
+                    ClaimOutcome::Refused { reason } => {
+                        assert!(reason.contains("#12 has merged"), "{reason}");
+                    }
+                    other => panic!("{other:?}"),
+                }
+                assert_eq!(rig.sim.labels(), ["factory:proposed"]);
+                assert!(rig.ledger.read(&run_id(2)).unwrap().is_empty());
+
+                edits_the_issue(&rig);
+                let run = starts(&rig);
+                assert!(pointers(&rig).is_empty(), "{answer:?}");
+                assert!(posted.lock().unwrap().is_empty(), "{answer:?}");
+                assert_eq!(question::last(&rig.events(&run)), None, "{answer:?}");
+                let text = first_message(rig, &run);
+                for old in ["F1", "F2", "F3"] {
+                    assert!(!text.contains(old), "{answer:?}: {old} in {text}");
+                }
+            }
+        }
+
+        #[test]
+        fn an_answer_no_session_was_given_is_dropped_once_its_pull_request_merged() {
+            let mut rig = Rig::new();
+            opens_its_pull_request(&rig);
+            stop(&rig, &asked(&["F1"], &[]));
+            rig.sim.comment_as("tom", "fix F1: Drop the retry.");
+            let second = starts(&rig);
+            sticks(&rig, &second);
+            merges(&rig);
+            edits_the_issue(&rig);
+            let third = claims(&rig, 3);
+            let text = launches(&mut rig, &third);
+            assert!(!text.contains(INSTRUCTION), "{text}");
+        }
+
         #[test]
         fn only_the_newest_attempts_answer_is_given() {
             let (mut rig, second) = answered_second_attempt("fix F1: Drop the retry.");
