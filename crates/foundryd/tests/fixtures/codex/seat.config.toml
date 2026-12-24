@@ -3,11 +3,15 @@ check_for_update_on_startup = false
 model_provider = "foundry"
 approval_policy = "never"
 web_search = "disabled"
+developer_instructions = "The code is in @WORKTREE@, not in the folder you start in. Give that folder as the workdir of every command, and name files by their full path."
 project_doc_max_bytes = 0
 default_permissions = "foundry-seat"
 
-[projects."@WORKTREE@"]
-trust_level = "untrusted"
+[tui]
+resume_cwd = "current"
+
+[projects."@SESSION@/messages"]
+trust_level = "trusted"
 
 [permissions.foundry-seat.filesystem]
 ":root" = "deny"
