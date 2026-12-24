@@ -1038,6 +1038,7 @@ mod a_repo_whose_owner_has_capitals {
                 workspace,
                 terminal: TerminalId::random(),
                 model: "claude-opus-5-5".into(),
+                ran_model: None,
                 state: SessionState::Idle,
                 name: None,
                 since: None,

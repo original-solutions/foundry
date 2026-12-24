@@ -16,7 +16,7 @@ use tokio::time::Instant;
 
 use super::brief::acts_on;
 use super::claude::{self, TurnEnd};
-use super::state::{Event, Hook, at_rest_after};
+use super::state::{Hook, at_rest_after};
 use super::whole_suite;
 use super::{Backoff, Inner, Live, lock};
 
@@ -144,6 +144,7 @@ pub(super) async fn answered(
         api_error,
         prompted,
         transcript: transcript_of(&payload).map(str::to_owned),
+        ran_model: ran_model_of(&payload).map(str::to_owned),
     };
     let (applied_inner, applied_live) = (inner.clone(), live.clone());
     let applied = tokio::spawn(async move {
@@ -1220,6 +1221,7 @@ struct Said {
     api_error: Option<String>,
     prompted: Option<Prompted>,
     transcript: Option<String>,
+    ran_model: Option<String>,
 }
 
 fn transcript_of(payload: &serde_json::Value) -> Option<&str> {
@@ -1227,6 +1229,16 @@ fn transcript_of(payload: &serde_json::Value) -> Option<&str> {
         .get("transcript_path")
         .and_then(|path| path.as_str())
         .filter(|path| !path.is_empty())
+}
+
+fn ran_model_of(payload: &serde_json::Value) -> Option<&str> {
+    if payload.get("agent_id").is_some_and(|id| !id.is_null()) {
+        return None;
+    }
+    payload
+        .get("model")
+        .and_then(|model| model.as_str())
+        .filter(|model| !model.is_empty())
 }
 
 fn prompted_of(hook: Hook, payload: &serde_json::Value) -> Option<Prompted> {
@@ -1346,6 +1358,7 @@ async fn apply(
     let mut backoff = Backoff::new();
     let mut prepared = false;
     let at = super::now();
+    let ran_model = said.ran_model.as_deref();
     let factory = lock(&inner.factory).marks.contains_key(&live.id);
     let captured = match &said.prompted {
         Some(prompted) if factory && live.body.lock().await.run.is_some() => Some((
@@ -1369,6 +1382,7 @@ async fn apply(
                     &said.text,
                     said.api_error.as_deref(),
                     captured,
+                    ran_model,
                     &mut prepared,
                     at,
                 )
@@ -1379,12 +1393,13 @@ async fn apply(
                     live,
                     &prompted.conversation,
                     prompted.transcript.as_deref(),
+                    ran_model,
                     prompted.notice,
                     at,
                 )
                 .await
         } else {
-            inner.event_at(live, Event::Hook(hook), at).await
+            inner.hooked(live, hook, ran_model, at).await
         };
         let error = match tried {
             Ok(_) => return StatusCode::NO_CONTENT,
@@ -1756,6 +1771,43 @@ mod at_limit {
         );
         assert_eq!(limit_by(id, None).name, id.to_string()[..8]);
         assert_eq!(limit_by(id, Some("")).name, id.to_string()[..8]);
+    }
+}
+
+#[cfg(test)]
+mod ran_model {
+    use super::ran_model_of;
+    use serde_json::json;
+
+    #[test]
+    fn the_main_conversation_s_model_is_taken_as_it_is_written() {
+        for model in ["claude-opus-5-6", "gpt-5.5-codex"] {
+            let payload = json!({ "hook_event_name": "PostToolUse", "model": model });
+            assert_eq!(ran_model_of(&payload), Some(model));
+        }
+        let payload = json!({ "agent_id": null, "model": "claude-opus-5-6" });
+        assert_eq!(ran_model_of(&payload), Some("claude-opus-5-6"));
+    }
+
+    #[test]
+    fn a_subagent_s_model_is_not_the_session_s() {
+        for agent in [json!("a81"), json!(""), json!(7)] {
+            let payload = json!({ "agent_id": agent, "model": "claude-sonnet-5-6" });
+            assert_eq!(ran_model_of(&payload), None, "{payload}");
+        }
+    }
+
+    #[test]
+    fn a_payload_without_a_model_names_none() {
+        for payload in [
+            json!({ "hook_event_name": "UserPromptSubmit" }),
+            json!({ "model": null }),
+            json!({ "model": "" }),
+            json!({ "model": { "id": "claude-opus-5-6" } }),
+            json!(null),
+        ] {
+            assert_eq!(ran_model_of(&payload), None, "{payload}");
+        }
     }
 }
 

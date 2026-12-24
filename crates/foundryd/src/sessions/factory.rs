@@ -12212,6 +12212,49 @@ exec "$agent" "$@""#;
         }
     }
 
+    mod ran_model {
+        use super::*;
+
+        #[tokio::test]
+        async fn a_factory_session_records_the_version_that_ran_and_never_a_subagents() {
+            let f = Fx::new(
+                "
+- hook: {event: SessionStart}
+- hook: {event: PostToolUse, tool_name: Bash}
+- wait_input
+- hook: {event: PostToolUse, tool_name: Bash, model: claude-opus-5-6}
+- wait_input
+- hook: {event: PostToolUse, tool_name: Bash, model: claude-sonnet-5-6, agent_id: a2b86f9ab36581028}
+- hook: {event: Stop, last_assistant_message: done, model: claude-opus-5-6}
+- wait_input
+",
+            )
+            .await;
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+            let body = || {
+                let store = f.store.lock().unwrap();
+                let mine = store.sessions_of(f.me).unwrap();
+                mine.into_iter().find(|r| r.body.id == id).unwrap().body
+            };
+            until("the first tool", || body().state == SessionState::Working).await;
+            let since = body().since;
+            assert_eq!(body().ran_model, None);
+
+            f.type_keys(id, b"\r".to_vec()).await;
+            until("the version", || body().ran_model.is_some()).await;
+            assert_eq!(body().ran_model.as_deref(), Some("claude-opus-5-6"));
+            assert_eq!(body().state, SessionState::Working);
+            assert_eq!(body().since, since);
+
+            f.type_keys(id, b"\r".to_vec()).await;
+            until("the turn to end", || body().state == SessionState::Idle).await;
+            assert_eq!(body().ran_model.as_deref(), Some("claude-opus-5-6"));
+            assert_eq!(body().model, MODEL);
+        }
+    }
+
     mod factory_session_tools {
         use super::*;
 

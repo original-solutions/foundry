@@ -67,7 +67,7 @@ function ModelRows({ model, models, onPick }: { model: string; models?: string[]
   const needle = search.trim().toLowerCase();
   const shown = listed.filter((m) => m.toLowerCase().includes(needle));
   return (
-    <div className="flex w-full shrink-0 flex-col items-start">
+    <div className="flex min-h-0 w-full flex-col items-start [@media(max-height:420px)]:shrink-0">
       <div className="flex w-full shrink-0 items-center gap-2 border-b border-(--set-border) px-3 py-2.5">
         <SearchIcon className="text-(--set-dim)" />
         <input
@@ -78,7 +78,7 @@ function ModelRows({ model, models, onPick }: { model: string; models?: string[]
           className="min-w-0 flex-1 bg-transparent text-[13px] text-(--set-text) outline-none placeholder:text-(--set-dim)"
         />
       </div>
-      <div className="flex w-full shrink-0 flex-col items-start gap-px p-1.5">
+      <div className="flex w-full flex-col items-start gap-px overflow-y-auto p-1.5 [@media(max-height:420px)]:max-h-32">
         <div role="group" aria-label="Models" className="contents">
           {shown.map((m) => (
             <button
@@ -154,11 +154,11 @@ export function ModelPicker({
     <Popover.Root open={open} onOpenChange={(next) => setOpen(next && !disabled)}>
       <Popover.Trigger asChild>{trigger(open)}</Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content data-page-anchored="" data-testid="model-picker-popover" side="bottom" align="start" sideOffset={3} collisionPadding={8} className={`${popover} w-[460px] max-w-[calc(100vw-16px)] max-md:flex-col`}>
+        <Popover.Content data-page-anchored="" data-testid="model-picker-popover" side="bottom" align="start" sideOffset={3} collisionPadding={8} className={`${popover} max-h-(--radix-popover-content-available-height) w-[460px] max-w-[calc(100vw-16px)] overflow-y-auto max-md:flex-col`}>
           <div className="mr-[-0.5px] box-content flex w-[119.5px] shrink-0 flex-col items-start gap-0.5 self-stretch border-r border-(--set-border) p-1.5 max-md:mr-0 max-md:mb-[-0.5px] max-md:h-auto max-md:w-[calc(100%-12px)] max-md:border-r-0 max-md:border-b">
             <ProviderRail {...(providers ?? { current: "claude", offered: false, onPick: () => {} })} />
           </div>
-          <div className="flex min-w-0 flex-1 flex-col items-start max-md:w-full">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col items-start self-stretch max-md:w-full">
             {models?.length === 0 ? <TypedModel model={model} onModel={onModel} onDone={done} /> : <ModelRows key={provider} model={model} models={models} onPick={pick} />}
             {children}
           </div>

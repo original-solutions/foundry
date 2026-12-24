@@ -179,6 +179,12 @@ fn refuse_scheduled_factory(
     }
 }
 
+fn ran(body: &mut Session, model: Option<&str>) {
+    if let Some(model) = model {
+        body.ran_model = Some(model.to_owned());
+    }
+}
+
 fn trail_state(state: SessionState) -> Option<TrailState> {
     match state {
         SessionState::Working => Some(TrailState::Working),
@@ -769,6 +775,7 @@ impl Inner {
                 workspace,
                 terminal: TerminalId(uuid::Uuid::nil()),
                 model: model.to_string(),
+                ran_model: None,
                 state: SessionState::Starting,
                 name: resume.and_then(|resume| resume.name.clone()),
                 since: Some(crate::wall::system_ms()),
@@ -1874,11 +1881,47 @@ impl Inner {
         self.event_locked(live, &mut body, event, at).await
     }
 
+    async fn hooked(
+        &self,
+        live: &Arc<Live>,
+        hook: Hook,
+        ran_model: Option<&str>,
+        at: EpochMs,
+    ) -> Result<SessionState, SessionError> {
+        let mut body = live.body.lock().await;
+        self.hooked_locked(live, &mut body, hook, ran_model, at)
+            .await
+    }
+
+    async fn hooked_locked(
+        &self,
+        live: &Arc<Live>,
+        body: &mut Session,
+        hook: Hook,
+        ran_model: Option<&str>,
+        at: EpochMs,
+    ) -> Result<SessionState, SessionError> {
+        if !self.is_live(live) {
+            return Ok(body.state);
+        }
+        let kept = body.ran_model.clone();
+        ran(body, ran_model);
+        let unwritten = body.ran_model != kept;
+        let answer = self
+            .apply(live, body, Event::Hook(hook), unwritten, at)
+            .await;
+        if answer.is_err() {
+            body.ran_model = kept;
+        }
+        answer
+    }
+
     async fn prompted(
         &self,
         live: &Arc<Live>,
         conversation: &str,
         transcript: Option<&str>,
+        ran_model: Option<&str>,
         notice: bool,
         at: EpochMs,
     ) -> Result<SessionState, SessionError> {
@@ -1894,6 +1937,7 @@ impl Inner {
             })
             .await?;
         self.take_prompt(&mut body, conversation, transcript).await;
+        ran(&mut body, ran_model);
         let unwritten = *body != kept;
         let answer = self.apply(live, &mut body, event, unwritten, at).await;
         if answer.is_err() {
@@ -3269,6 +3313,7 @@ mod adopt_tests {
                 workspace,
                 terminal,
                 model: "test-model".into(),
+                ran_model: None,
                 state: seed.state,
                 name: seed.name.map(str::to_owned),
                 since: None,
@@ -3662,6 +3707,7 @@ mod adopt_tests {
                     workspace: WorkspaceId::random(),
                     terminal,
                     model: "test-model".into(),
+                    ran_model: None,
                     state: SessionState::Working,
                     name: None,
                     since: None,

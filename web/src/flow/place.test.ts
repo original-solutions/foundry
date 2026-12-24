@@ -1254,3 +1254,21 @@ describe("Up next queue", () => {
     expect(topBlocker([])).toBeUndefined();
   });
 });
+
+describe("the model version a session ran, on a card", () => {
+  it("is on a live session's row and on a stuck run's settled one", () => {
+    const gone = session(ME, "s1", "w1", "t1", "failed", { version: 5, since: Date.now() - MIN, ran_model: "claude-opus-5-6" });
+    const records = [
+      workspace(ME, "w1", "fac/12-1"),
+      terminal(ME, "t1", "w1", "exited", { deleted: true, version: 3 }),
+      { ...gone, body: { ...gone.body, conversation: "c-s1", run: RUN } } as AnyRecord,
+      terminal(ME, "t2", "w1"),
+      session(ME, "s2", "w1", "t2", "idle", { version: 9, ran_model: "claude-haiku-4-5-20251001" }),
+    ];
+    const c = card(build({ records, statuses: statuses(status("p1", { held_up: [heldUp({ run: RUN, kind: "stuck", workspaces: ["w1"] })] })) }), RUN);
+    expect(c.terminals.map((t) => (t.kind === "session" ? [t.session, t.model] : []))).toEqual([
+      ["s1", "opus 5.6"],
+      ["s2", "haiku 4.5"],
+    ]);
+  });
+});

@@ -632,6 +632,7 @@ mod forget {
                 workspace,
                 terminal: self.closed_terminal(workspace),
                 model: "old-model".into(),
+                ran_model: None,
                 state: SessionState::Finished,
                 name: Some("kept".into()),
                 since: Some(NOW - HOUR_MS),
