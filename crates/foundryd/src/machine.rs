@@ -646,6 +646,7 @@ mod tests {
                 workspace: WorkspaceId::random(),
                 terminal: TerminalId::random(),
                 model: "claude-opus-5-5".into(),
+                ran_model: None,
                 state,
                 name: None,
                 since: None,

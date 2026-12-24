@@ -3,6 +3,7 @@ import type { AccountRecord } from "./generated/wire";
 import { STUCK_AFTER_SECONDS } from "./generated/limits";
 import { atBuildingStep, gateWorkspace, inReview, issueUrl, parseRun, runParts, runWorkspace } from "./factory";
 import { busy, needsYou, sessionEnded, sessionLabel, sessionGlyph, terminalLabel, terminalGlyph, urgency, type Glyph } from "./labels";
+import { modelName } from "./modelName";
 
 export interface FleetState {
   records: AnyRecord[];
@@ -153,6 +154,7 @@ function newestHostSession(sessions: HostSession[] | undefined, id: string): Hos
 export interface SessionView {
   id: string;
   model: string;
+  ranModel?: string;
   name: string;
   state: SessionState;
   terminal: string;
@@ -174,8 +176,10 @@ export interface EndedSession {
   since?: number;
 }
 
-function endedOf(s: { model: string; state: SessionState; since?: number | null } | undefined): { ended?: EndedSession } {
-  return s ? { ended: { model: s.model, state: s.state, ...(s.since == null ? {} : { since: s.since }) } } : {};
+const ranOf = (s: { ran_model?: string }): { ranModel?: string } => (s.ran_model ? { ranModel: s.ran_model } : {});
+
+function endedOf(s: { model: string; ran_model?: string; state: SessionState; since?: number | null } | undefined): { ended?: EndedSession } {
+  return s ? { ended: { model: modelName(s), state: s.state, ...(s.since == null ? {} : { since: s.since }) } } : {};
 }
 
 export const SETTLED_FOR = 7 * 24 * 60 * 60 * 1000;
@@ -184,6 +188,7 @@ export interface SettledSession {
   id: string;
   terminal: string;
   model: string;
+  ranModel?: string;
   name: string;
   workspace: string;
   workspaceId: string;
@@ -261,7 +266,8 @@ function allSettled(records: AnyRecord[]): SettledRecord[] {
     found.push({
       id: r.body.id,
       terminal: r.body.terminal,
-      model: r.body.model,
+      model: modelName(r.body),
+      ...ranOf(r.body),
       name: r.body.name || workspace,
       workspace,
       workspaceId: r.body.workspace,
@@ -284,7 +290,7 @@ export function settledSessions(records: AnyRecord[], now: number): SettledRecor
   });
 }
 
-const settledView = ({ id, terminal, model, name, workspace, workspaceId, archived, state, since, run, project, replaced }: SettledRecord): SettledSession => ({ id, terminal, model, name, workspace, workspaceId, ...(archived ? { archived } : {}), state, ...(since === undefined ? {} : { since }), ...(run ? { run } : {}), ...(project === undefined ? {} : { project }), ...(replaced ? { replaced } : {}) });
+const settledView = ({ id, terminal, model, ranModel, name, workspace, workspaceId, archived, state, since, run, project, replaced }: SettledRecord): SettledSession => ({ id, terminal, model, ...(ranModel ? { ranModel } : {}), name, workspace, workspaceId, ...(archived ? { archived } : {}), state, ...(since === undefined ? {} : { since }), ...(run ? { run } : {}), ...(project === undefined ? {} : { project }), ...(replaced ? { replaced } : {}) });
 
 export interface WorkspaceView {
   id: string;
@@ -391,7 +397,7 @@ export function fleet(
   const samplesByOwner = new Map<string, HeldSample>();
   const closed = new Set<string>();
   const opened = new Map<string, number>();
-  const liveSessions: { id: string; workspace: string; model: string; state: SessionState; terminal: string; name?: string | null; since?: number | null; conversation?: string; run?: string; version: number }[] = [];
+  const liveSessions: { id: string; workspace: string; model: string; ran_model?: string; state: SessionState; terminal: string; name?: string | null; since?: number | null; conversation?: string; run?: string; version: number }[] = [];
   const liveTerminals: { workspace: string; view: Omit<ShellView, "name"> }[] = [];
   const workspacesByOwner = new Map<string, { id: string; name: string; branch: string | null; base: string; project: string; projectId: string; setup: string | null }[]>();
 
@@ -505,14 +511,15 @@ export function fleet(
     settled: (shown(id) ? (settledBy.get(id) ?? []) : []).sort((a, b) => b.version - a.version).map(settledView),
     workspaces: (shown(id) ? (workspacesByOwner.get(id) ?? []) : []).map((w) => {
       const mine = byOpening(sessionsByWorkspace.get(w.id) ?? [], (s) => s.terminal);
-      const sessionNames = numbered(mine.map((s) => s.model));
+      const sessionNames = numbered(mine.map(modelName));
       const shells = byOpening(shellsOf.get(w.id) ?? [], (t) => t.id);
       const shellNames = numbered(shells.map((t) => shellWord(w, t.id)));
       return {
         ...w,
         sessions: mine.map((s, i) => ({
           id: s.id,
-          model: s.model,
+          model: modelName(s),
+          ...ranOf(s),
           name: sessionNames[i],
           state: s.state,
           terminal: s.terminal,
@@ -714,6 +721,7 @@ export function numbered(names: string[]): string[] {
 export interface Row {
   terminal: string;
   session?: string;
+  ranModel?: string;
   name: string;
   title?: string;
   now?: Step;
@@ -745,7 +753,7 @@ export function rows(workspace: WorkspaceView): Row[] {
   const built: Row[] = [
     ...workspace.sessions.map((s) => {
       const glyph = sessionGlyph[s.state];
-      return { terminal: s.terminal, session: s.id, name: s.name, title: s.title, since: staged(glyph) ? undefined : s.since, now: busy.includes(glyph) ? s.now : undefined, said: rests.includes(glyph) ? s.said : undefined, ...told(sessionLabelIn(s.state, workspace.factory), glyph, "The factory runs this session and archives its workspace when the run moves on."), glyph };
+      return { terminal: s.terminal, session: s.id, ...(s.ranModel ? { ranModel: s.ranModel } : {}), name: s.name, title: s.title, since: staged(glyph) ? undefined : s.since, now: busy.includes(glyph) ? s.now : undefined, said: rests.includes(glyph) ? s.said : undefined, ...told(sessionLabelIn(s.state, workspace.factory), glyph, "The factory runs this session and archives its workspace when the run moves on."), glyph };
     }),
     ...workspace.shells.map((t) => {
       const glyph = terminalGlyph(t.state, t.exitCode);

@@ -1471,3 +1471,30 @@ describe("a factory build session", () => {
     });
   });
 });
+
+describe("the model version a session ran", () => {
+  const NOW = 1_800_000_000_000;
+
+  it("names a workspace's sessions, numbered only when they ran the same version", () => {
+    const records = [
+      sample(ME, 1),
+      workspace(ME, "w1", "a"),
+      ...(["claude-opus-5-6", "claude-opus-4-8", "claude-opus-5-6", undefined, "gpt-5.5-codex"] as const).flatMap((ran_model, i) => [
+        terminal(ME, `t${i}`, "w1", "running", { version: i + 1 }),
+        session(ME, `s${i}`, "w1", `t${i}`, "idle", { ran_model }),
+      ]),
+    ];
+    const [w] = fleet(records, settings())[0].workspaces;
+    expect(rows(w).map((r) => r.name)).toEqual(["opus 5.6 1", "opus 4.8", "opus 5.6 2", "opus", "gpt-5.5-codex"]);
+    expect(w.sessions.map((s) => s.model)).toEqual(["opus 5.6", "opus 4.8", "opus 5.6", "opus", "gpt-5.5-codex"]);
+  });
+
+  it("is on a settled session and on a workspace's ended one", () => {
+    const gone = session(ME, "s1", "w1", "t1", "finished", { ran_model: "claude-opus-5-6", since: NOW - 1000 });
+    const records = [sample(ME, 1), workspace(ME, "w1", "a"), terminal(ME, "t1", "w1", "running", { deleted: true })];
+    const view = (record: AnyRecord) => fleet([...records, record], settings(), {}, undefined, undefined, { now: NOW })[0];
+    expect(view(gone).workspaces[0].ended).toEqual({ model: "opus 5.6", state: "finished", since: NOW - 1000 });
+    const talked = { ...gone, body: { ...gone.body, conversation: "c1" } } as AnyRecord;
+    expect(view(talked).settled).toMatchObject([{ id: "s1", model: "opus 5.6", ranModel: "claude-opus-5-6" }]);
+  });
+});

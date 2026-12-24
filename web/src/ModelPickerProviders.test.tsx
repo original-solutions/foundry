@@ -35,10 +35,21 @@ describe("the model picker's providers", () => {
   it("offers each provider with its own models and stays open on the choice", async () => {
     render(<Picker models={["gpt-5-codex", "gpt-5-mini"]} />);
     const popover = await open();
-    expect(rows(popover)).toEqual(["opus", "sonnet", "haiku", "fable"]);
+    expect(rows(popover)).toEqual(["opus", "sonnet", "haiku", "fable", "claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-haiku-4-5-20251001", "claude-fable-5-2", "claude-fable-5-1"]);
     fireEvent.click(popover.getByRole("button", { name: "Codex" }));
     expect(popover.getByRole("button", { name: "Codex" }).getAttribute("aria-pressed")).toBe("true");
     expect(rows(popover)).toEqual(["gpt-5-codex", "gpt-5-mini"]);
+    expect(popover.queryByRole("button", { name: "Custom model…" })).toBeNull();
+  });
+
+  it("offers no custom model beside the ones a provider reports, picked or not", async () => {
+    render(<Picker models={["gpt-5-codex", "gpt-5-mini"]} keepOpen />);
+    const popover = await open();
+    fireEvent.click(popover.getByRole("button", { name: "Codex" }));
+    expect(popover.queryByRole("textbox", { name: "Custom model" })).toBeNull();
+    fireEvent.click(popover.getByRole("button", { name: "gpt-5-codex" }));
+    expect(popover.getByRole("button", { name: "gpt-5-codex" }).getAttribute("aria-pressed")).toBe("true");
+    expect(popover.queryByRole("textbox", { name: "Custom model" })).toBeNull();
     expect(popover.queryByRole("button", { name: "Custom model…" })).toBeNull();
   });
 

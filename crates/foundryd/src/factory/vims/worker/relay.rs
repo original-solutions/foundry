@@ -188,6 +188,7 @@ impl VimsView {
                                 workspace,
                                 terminal: setup_terminal(&host.run, w.role),
                                 model: w.model.clone().unwrap_or_default(),
+                                ran_model: None,
                                 state: reading.state,
                                 name: None,
                                 since: None,

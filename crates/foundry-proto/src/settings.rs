@@ -838,7 +838,20 @@ impl FromStr for ReAddId {
 
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
-pub const KNOWN_MODELS: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
+pub const KNOWN_MODELS: [&str; 12] = [
+    "opus",
+    "sonnet",
+    "haiku",
+    "fable",
+    "claude-opus-5-6",
+    "claude-opus-5-5",
+    "claude-sonnet-5-6",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+    "claude-haiku-4-5-20251001",
+    "claude-fable-5-2",
+    "claude-fable-5-1",
+];
 
 pub fn is_effort(effort: &str) -> bool {
     EFFORTS.contains(&effort)
@@ -2115,8 +2128,24 @@ pub(crate) mod tests {
         }
 
         #[test]
-        fn the_known_models_are_the_four_aliases() {
-            assert_eq!(KNOWN_MODELS, ["opus", "sonnet", "haiku", "fable"]);
+        fn the_known_models_are_the_four_aliases_then_two_versions_of_each_family() {
+            assert_eq!(
+                KNOWN_MODELS.to_vec(),
+                [
+                    "opus",
+                    "sonnet",
+                    "haiku",
+                    "fable",
+                    "claude-opus-5-6",
+                    "claude-opus-5-5",
+                    "claude-sonnet-5-6",
+                    "claude-sonnet-5-5",
+                    "claude-haiku-5-5",
+                    "claude-haiku-4-5-20251001",
+                    "claude-fable-5-2",
+                    "claude-fable-5-1",
+                ]
+            );
         }
 
         #[test]
