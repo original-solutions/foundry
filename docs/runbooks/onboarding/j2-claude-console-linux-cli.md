@@ -180,10 +180,10 @@ Record: not applicable.
 
 A machine's pause is a switch on its Settings page, so it is set in your own browser at `http://<tailscale address>:7433/`. The issue is filed and watched from the VPS.
 
-1. **Pause the VPS**, as [Pause a machine](../../guide/settings.md#pause-a-machine) says. Open **Settings**, then the VPS under **Machines**. At the top of its page, turn on **Pause this machine**. It saves at once and reads an amber **Paused**.
+1. **Pause the VPS**, as [Pause a machine](../../guide/settings.md#pause-a-machine) says. Open **Settings**, then the VPS under **Machines**. At the top of its page, turn off **Take new work**. It saves at once and reads an amber **Paused**.
 2. **Give the factory work.** File a second small issue on the test repo with the label `factory:ready`, with `gh issue create` as in C5.
 3. **Check it waits.** In the project's **Up next** ([What each project shows](../../guide/factory.md#what-each-project-shows)), the issue reads `every machine that can take it is paused:` and why. `gh issue view <n> --repo <owner>/<repo> --json labels` still shows `factory:ready`. Nothing goes stuck and no attention item calls it a failure.
-4. **Resume.** Turn the switch off. It reads **Taking work**. The issue is claimed and its label moves to `factory:building`.
+4. **Resume.** Turn the switch on. It reads **Taking work**. The issue is claimed and its label moves to `factory:building`.
 
 Passes when: on one machine, a pause makes work wait with "every machine that can take it is paused", not fail (#1875)
 

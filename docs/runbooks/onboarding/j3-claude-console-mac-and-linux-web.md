@@ -153,7 +153,7 @@ Record: the time set, the time it fired, the machine it fired on, and the effort
 
 The Director is on in J3, as [The Director](../../guide/factory.md#the-director) sets it up. It needs no login of its own: its answers post through the connection the project's own comments use, which in J3 is `<login>`, set up in C5. J3 runs with review off, so it asks no ruling and the `director_token_missing` card cannot show in this walk.
 
-1. **Turn the Director on.** Open **Settings**, then **Director**. Under **What it may answer**, set **Run needs info** to **Draft**, and click **Save 1 change** ([Director](../../guide/settings.md#director), [Save your changes](../../guide/settings.md#save-your-changes)). Leave **Pause Director** off, and leave the project's **Director** field in **Settings**, then **Projects**, blank.
+1. **Turn the Director on.** Open **Settings**, then **Director**. Under **What it may answer**, set **Run needs info** to **Draft**, and click **Save 1 change** ([Director](../../guide/settings.md#director), [Save your changes](../../guide/settings.md#save-your-changes)). Leave **Run the Director** on, and leave the project's **Director** field in **Settings**, then **Projects**, blank.
 2. **Make a run stop with questions.** File an issue on the test repo that leaves a choice open that its text does not settle, such as `Add a greeting to the README in the language the maintainers prefer.`, and label it `factory:ready`. The run stops, its issue moves to `factory:needs-info`, and its card in **Need you** reads **Run needs info** ([When a run needs you](../../guide/factory.md#when-a-run-needs-you)).
 3. **Send the draft.** The run's card in **Need you** shows the Director's answer, headed `DIRECTOR · DRAFT ANSWER`, with `not sent` ([When something needs you](../../guide/board.md#when-something-needs-you)). Read it, then click **Send answer**. The line under the buttons reads "Answer sent. The Director comments on the issue and sets factory:ready."
 4. **Check the answer's login.** `gh issue view <n> --repo <owner>/<repo> --comments` shows the answer posted by `<login>`, the login the project's own `**Factory status:**` comments post under, and the issue's label is `factory:ready` again. The issue's card in **Up next** reads `Director answered` until the next run claims it.
@@ -164,11 +164,11 @@ Record: the minutes from the stop to the draft, and the login the answer posted 
 
 ## C8 Pause
 
-1. **Pause the VPS**, as [Pause a machine](../../guide/settings.md#pause-a-machine) says. Open **Settings**, then `<linux>` under **Machines**. At the top of its page, turn on **Pause this machine**. It saves at once and reads an amber **Paused**.
+1. **Pause the VPS**, as [Pause a machine](../../guide/settings.md#pause-a-machine) says. Open **Settings**, then `<linux>` under **Machines**. At the top of its page, turn off **Take new work**. It saves at once and reads an amber **Paused**.
 2. **Check the other machine takes the work.** File a small issue on the test repo and label it `factory:ready`. The run is claimed and goes to `<mac>`. Nothing waits on `<linux>`, and nothing fails.
-3. **Pause the Mac too.** Turn on **Pause this machine** on `<mac>`'s page. Both machines read **Paused**.
+3. **Pause the Mac too.** Turn off **Take new work** on `<mac>`'s page. Both machines read **Paused**.
 4. **Check it waits.** File a second small issue and label it `factory:ready`. In the project's **Up next** ([What each project shows](../../guide/factory.md#what-each-project-shows)), the issue reads `every machine that can take it is paused:` and why. On GitHub it keeps `factory:ready`. Nothing goes stuck and no attention item calls it a failure.
-5. **Resume.** Turn both switches off. Each reads **Taking work**. The waiting issue is claimed and moves to `factory:building`.
+5. **Resume.** Turn both switches on. Each reads **Taking work**. The waiting issue is claimed and moves to `factory:building`.
 
 Passes when: on one machine, a pause makes work wait with "every machine that can take it is paused", not fail (#1875)
 

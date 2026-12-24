@@ -70,15 +70,15 @@ test("a machine paused from its page reads Paused on the machines board with its
   const app = process.env.FOUNDRY_E2E_URL;
 
   await page.goto(`${app}/settings/machines/${W2}`);
-  const pause = page.getByRole("region", { name: "Pause", exact: true });
-  const toggle = pause.getByRole("switch", { name: "Pause this machine", exact: true });
-  await expect(pause.getByText("Taking work", { exact: true })).toBeVisible();
-  await expect(toggle).not.toBeChecked();
+  const work = page.getByRole("region", { name: "New work", exact: true });
+  const toggle = work.getByRole("switch", { name: "Take new work", exact: true });
+  await expect(work.getByText("Taking work", { exact: true })).toBeVisible();
+  await expect(toggle).toBeChecked();
 
   await toggle.click();
   await expect.poll(() => sent).toEqual([{ paused: true }]);
-  await expect(toggle).toBeChecked();
-  await expect(pause.getByText("Paused", { exact: true })).toBeVisible();
+  await expect(toggle).not.toBeChecked();
+  await expect(work.getByText("Paused", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Save", exact: true })).toHaveCount(0);
 
   await page.getByRole("link", { name: "Machines", exact: true }).first().click();
@@ -88,11 +88,11 @@ test("a machine paused from its page reads Paused on the machines board with its
   await expect(page.getByRole("article", { name: "foundry-w3", exact: true }).getByText("Paused", { exact: true })).toHaveCount(0);
 
   await card.getByRole("link", { name: "Settings", exact: true }).click();
-  await expect(toggle).toBeChecked();
+  await expect(toggle).not.toBeChecked();
   await toggle.click();
   await expect.poll(() => sent).toEqual([{ paused: true }, { paused: false }]);
-  await expect(toggle).not.toBeChecked();
-  await expect(pause.getByText("Taking work", { exact: true })).toBeVisible();
+  await expect(toggle).toBeChecked();
+  await expect(work.getByText("Taking work", { exact: true })).toBeVisible();
 
   await page.getByRole("link", { name: "Machines", exact: true }).first().click();
   await expect(card.getByText(LIMITS, { exact: true })).toBeVisible();

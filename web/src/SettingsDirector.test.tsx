@@ -13,7 +13,7 @@ afterEach(() => vi.unstubAllGlobals());
 const defaults: DirectorSettings = { needs_info: "off", stuck_retry: "off", answers_per_issue: 1, paused: false, disputed_finding: "off", compact_at: 150000, days_kept: 7 };
 
 const bar = () => screen.queryByRole("region", { name: "Unsaved changes" });
-const pause = () => screen.getByRole("switch", { name: "Pause Director" }) as HTMLInputElement;
+const running = () => screen.getByRole("switch", { name: "Run the Director" }) as HTMLInputElement;
 const answers = () => screen.getByRole("spinbutton", { name: "Answers per issue" }) as HTMLInputElement;
 const compactAt = () => screen.getByRole("spinbutton", { name: "Compact at" }) as HTMLInputElement;
 const daysKept = () => screen.getByRole("spinbutton", { name: "Days kept" }) as HTMLInputElement;
@@ -99,7 +99,7 @@ describe("director", () => {
 
     it("keeps a saved Rule when Pause is pressed", async () => {
       const calls = await show({ ...defaults, disputed_finding: "rule" }, json(200, { settings: { ...defaults, disputed_finding: "rule", paused: true } }));
-      fireEvent.click(pause());
+      fireEvent.click(running());
       await waitFor(() => expect(posted(calls)).toHaveLength(1));
       expect(posted(calls)[0].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 1, paused: true, disputed_finding: "rule", compact_at: 150000, days_kept: 7, loaded: { ...defaults, disputed_finding: "rule" } });
     });
@@ -112,17 +112,17 @@ describe("director", () => {
       expect(posted(calls)[0].body).toEqual({ needs_info: "draft", stuck_retry: "off", answers_per_issue: 1, paused: false, disputed_finding: "off", compact_at: 150000, days_kept: 7, loaded: defaults });
     });
 
-    it("reads a fleet that never saved as off, off, 1 and not paused", async () => {
+    it("reads a fleet that never saved as off, off, 1 and running", async () => {
       await show(undefined);
       expect(answers().value).toBe("1");
-      expect(pause().checked).toBe(false);
-      expect(screen.getByText("Drafts stay. Nothing is sent, and no ruling is asked.")).toBeDefined();
+      expect(running().checked).toBe(true);
+      expect(screen.getByText("While it is off, drafts stay, nothing is sent, and no ruling is asked.")).toBeDefined();
     });
 
     it("reads the fleet's saved values", async () => {
       await show({ ...defaults, answers_per_issue: 3, paused: true });
       expect(answers().value).toBe("3");
-      expect(pause().checked).toBe(true);
+      expect(running().checked).toBe(false);
     });
   });
 
@@ -181,44 +181,63 @@ describe("director", () => {
     });
   });
 
-  describe("Pause", () => {
-    it("posts the saved values with paused changed as soon as it is pressed, outside the save bar", async () => {
+  describe("Run the Director", () => {
+    it("is on with Running and the green dot beside it when the Director is not paused", async () => {
+      await show(defaults);
+      expect(running().checked).toBe(true);
+      const word = within(row(running())).getByText("Running");
+      expect(word.className).not.toContain("text-(--set-warn)");
+      expect(word.querySelector("[aria-hidden]")?.className).toContain("bg-(--set-ok)");
+      expect(within(row(running())).queryByText("Paused")).toBeNull();
+    });
+
+    it("is off with an amber Paused and no dot beside it when the Director is paused", async () => {
+      await show({ ...defaults, paused: true });
+      expect(running().checked).toBe(false);
+      const word = within(row(running())).getByText("Paused");
+      expect(word.className).toContain("text-(--set-warn)");
+      expect(word.querySelector("[aria-hidden]")).toBeNull();
+      expect(within(row(running())).queryByText("Running")).toBeNull();
+    });
+
+    it("posts the saved values with paused true as soon as it is turned off, outside the save bar", async () => {
       const calls = await show({ ...defaults, answers_per_issue: 2 }, json(200, { settings: { ...defaults, answers_per_issue: 2, paused: true } }));
-      fireEvent.click(pause());
-      expect(pause().checked).toBe(true);
+      fireEvent.click(running());
+      expect(running().checked).toBe(false);
       await waitFor(() => expect(posted(calls)).toHaveLength(1));
       expect(posted(calls)[0]).toEqual({ url: "/api/director/settings", method: "POST", body: { needs_info: "off", stuck_retry: "off", answers_per_issue: 2, paused: true, disputed_finding: "off", compact_at: 150000, days_kept: 7, loaded: { ...defaults, answers_per_issue: 2 } } });
       expect(bar()).toBeNull();
-      await waitFor(() => expect(pause().checked).toBe(true));
+      await waitFor(() => expect(running().checked).toBe(false));
     });
 
-    it("lifts with the saved values, leaving an edit that waits in the save bar where it is", async () => {
+    it("posts paused false when it is turned on, with the saved values, leaving an edit that waits in the save bar where it is", async () => {
       const calls = await show({ ...defaults, paused: true }, json(200, { settings: defaults }));
       fireEvent.click(screen.getByRole("button", { name: "Raise Answers per issue" }));
       expect(bar()?.textContent).toContain("Answers per issue 1 → 2");
-      fireEvent.click(pause());
+      fireEvent.click(running());
+      expect(running().checked).toBe(true);
       await waitFor(() => expect(posted(calls)).toHaveLength(1));
       expect(posted(calls)[0].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 1, paused: false, disputed_finding: "off", compact_at: 150000, days_kept: 7, loaded: { ...defaults, paused: true } });
-      await waitFor(() => expect(pause().checked).toBe(false));
+      await waitFor(() => expect(running().checked).toBe(true));
       expect(answers().value).toBe("2");
       expect(bar()?.textContent).toContain("Answers per issue 1 → 2");
     });
 
     it("goes back and shows the error beside it when the save fails", async () => {
       await show(undefined, json(409, { error: "No coordinator is reachable, so the edit was not sent." }));
-      fireEvent.click(pause());
-      await waitFor(() => expect(pause().checked).toBe(false));
+      fireEvent.click(running());
+      await waitFor(() => expect(running().checked).toBe(true));
       const said = await screen.findByText("No coordinator is reachable, so the edit was not sent.");
-      expect(row(pause()).contains(said)).toBe(true);
+      expect(row(running()).contains(said)).toBe(true);
     });
 
     it("clears the error once a later press saves", async () => {
       await show(undefined, json(409, { error: "No coordinator is reachable, so the edit was not sent." }), json(200, { settings: { ...defaults, paused: true } }));
-      fireEvent.click(pause());
+      fireEvent.click(running());
       await screen.findByText("No coordinator is reachable, so the edit was not sent.");
-      fireEvent.click(pause());
+      fireEvent.click(running());
       await waitFor(() => expect(screen.queryByText("No coordinator is reachable, so the edit was not sent.")).toBeNull());
-      expect(pause().checked).toBe(true);
+      expect(running().checked).toBe(false);
     });
   });
 
@@ -284,7 +303,7 @@ describe("director", () => {
       const first = pending();
       const calls = await showWith(undefined, first.promise, json(200, { settings: { ...defaults, answers_per_issue: 2, paused: true } }));
       fireEvent.click(screen.getByRole("button", { name: "Raise Answers per issue" }));
-      fireEvent.click(pause());
+      fireEvent.click(running());
       await waitFor(() => expect(posted(calls)).toHaveLength(1));
       await act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
       expect(posted(calls)).toHaveLength(1);
@@ -293,7 +312,7 @@ describe("director", () => {
       await waitFor(() => expect(posted(calls)).toHaveLength(2));
       expect(posted(calls)[1].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 2, paused: true, disputed_finding: "off", compact_at: 150000, days_kept: 7, loaded: { ...defaults, paused: true } });
       await waitFor(() => expect(bar()).toBeNull());
-      expect(pause().checked).toBe(true);
+      expect(running().checked).toBe(false);
       expect(answers().value).toBe("2");
     });
 
@@ -304,28 +323,28 @@ describe("director", () => {
       fireEvent.click(screen.getByRole("button", { name: "Raise Answers per issue" }));
       await act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
       await waitFor(() => expect(posted(calls)).toHaveLength(1));
-      fireEvent.click(pause());
-      expect(pause().checked).toBe(true);
+      fireEvent.click(running());
+      expect(running().checked).toBe(false);
       expect(posted(calls)).toHaveLength(1);
 
       await first.answer(json(200, { settings: { ...defaults, answers_per_issue: 3 } }));
       await waitFor(() => expect(posted(calls)).toHaveLength(2));
       expect(posted(calls)[1].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 3, paused: true, disputed_finding: "off", compact_at: 150000, days_kept: 7, loaded: { ...defaults, answers_per_issue: 3 } });
-      await waitFor(() => expect(pause().checked).toBe(true));
+      await waitFor(() => expect(running().checked).toBe(false));
       expect(answers().value).toBe("3");
     });
 
     it("still sends a later press after an earlier save failed", async () => {
       const first = pending();
       const calls = await showWith(undefined, first.promise, json(200, { settings: { ...defaults, answers_per_issue: 2 } }));
-      fireEvent.click(pause());
+      fireEvent.click(running());
       fireEvent.click(screen.getByRole("button", { name: "Raise Answers per issue" }));
       await act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
       await first.answer(json(409, { error: "No coordinator is reachable, so the edit was not sent." }));
       await waitFor(() => expect(posted(calls)).toHaveLength(2));
       expect(posted(calls)[1].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 2, paused: false, disputed_finding: "off", compact_at: 150000, days_kept: 7, loaded: defaults });
       await waitFor(() => expect(bar()).toBeNull());
-      expect(pause().checked).toBe(false);
+      expect(running().checked).toBe(true);
     });
   });
 
@@ -372,12 +391,12 @@ describe("director", () => {
     const field = () => screen.getByRole("textbox", { name: "Learning" }) as HTMLTextAreaElement;
     const many = (n: number): Held[] => Array.from({ length: n }, (_, i) => ({ number: i + 1, text: `rule ${i + 1}` }));
 
-    it("shows a select Project under the Pause switch when the fleet has two projects, and none with one", async () => {
+    it("shows a select Project under the Run the Director switch when the fleet has two projects, and none with one", async () => {
       await open([demo, other], { p1: [], p2: [] });
       const select = screen.getByRole("combobox", { name: "Project" }) as HTMLSelectElement;
       expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual(["demo", "other"]);
       expect(select.value).toBe("p1");
-      expect(pause().compareDocumentPosition(select) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(running().compareDocumentPosition(select) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
 
     it("hides the select with one project and chooses that project", async () => {
@@ -622,15 +641,15 @@ describe("director defaults", () => {
     expect(helpOf("Disputed finding").endsWith("Default: Off")).toBe(true);
   });
 
-  it("ends a stuck run's help with Default: Off and offers no Use default while it is Off, and none for Pause Director", async () => {
+  it("ends a stuck run's help with Default: Off and offers no Use default while it is Off, and none for Run the Director", async () => {
     await show(undefined);
     expect(helpOf(stuckLabel)).toBe("A server error from the model, or a required check that is red on main too. The factory writes the retry itself. Default: Off");
     expect(useDefault(stuckLabel)).toBeNull();
-    expect(within(row(pause())).queryByText(/Default:/)).toBeNull();
-    expect(within(row(pause())).queryByRole("button", { name: /Use default/ })).toBeNull();
+    expect(within(row(running())).queryByText(/Default:/)).toBeNull();
+    expect(within(row(running())).queryByRole("button", { name: /Use default/ })).toBeNull();
   });
 
-  it("offers no Use default while every field is at its default, Pause Director included when paused", async () => {
+  it("offers no Use default while every field is at its default, Run the Director included when paused", async () => {
     await show({ ...defaults, paused: true });
     expect(screen.queryAllByRole("button", { name: /Use default/ })).toHaveLength(0);
   });
@@ -779,11 +798,11 @@ describe("director setting access", () => {
     return calls;
   }
 
-  it("disables Pause Director and says why on its row when the acting coordinator is too old, and a click sends nothing", async () => {
+  it("disables Run the Director and says why on its row when the acting coordinator is too old, and a click sends nothing", async () => {
     const calls = await behind(DIRECTOR_SETTINGS_SINCE - 1);
-    expect(pause().disabled).toBe(true);
-    expect(within(row(pause())).getByText(reason)).toBeDefined();
-    fireEvent.click(pause());
+    expect(running().disabled).toBe(true);
+    expect(within(row(running())).getByText(reason)).toBeDefined();
+    fireEvent.click(running());
     await act(async () => {});
     expect(posted(calls)).toEqual([]);
   });
@@ -806,9 +825,9 @@ describe("director setting access", () => {
     expect(bar()).toBeNull();
   });
 
-  it("leaves Pause Director editable when the acting coordinator speaks the Director's protocol", async () => {
+  it("leaves Run the Director editable when the acting coordinator speaks the Director's protocol", async () => {
     await behind(DIRECTOR_SETTINGS_SINCE);
-    expect(pause().disabled).toBe(false);
+    expect(running().disabled).toBe(false);
     expect(screen.queryByText(reason)).toBeNull();
   });
 });
@@ -843,7 +862,7 @@ describe("learning access", () => {
 
   it("leaves the Director rows editable when only learnings are out of the coordinator's reach", async () => {
     await behind(LEARNINGS_SINCE - 1);
-    expect(pause().disabled).toBe(false);
+    expect(running().disabled).toBe(false);
   });
 
   it("leaves the learnings editable when the acting coordinator speaks the learnings protocol", async () => {
@@ -971,7 +990,7 @@ describe("landing from the jump palette", () => {
   }
 
   const controlFor: Record<string, () => HTMLElement> = {
-    paused: pause,
+    paused: running,
     needs_info: () => kind("Run needs info"),
     stuck_retry: () => kind("Stuck on a fault that is not the run's"),
     disputed_finding: () => kind("Disputed finding"),
