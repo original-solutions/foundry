@@ -102,7 +102,17 @@ While a project's factory is on, a line under its logins says, for each login, w
 
 Click a project's row, or the chevron at its left, to open it. An open row lists the project's factory runs under it. First come the runs that are going, each with its issue, where it runs, its step, its minutes and its pull request. Then come the runs that are stuck or need info, each with its reason. The `↗` at the end of a fleet run's row opens its workspace. A going run on Vims shows its Vims workspace name instead. A fleet run whose workspace has no terminal shows the workspace's name, and a going run whose workspace Foundry cannot find reads `workspace not here yet`. A stuck or needs-info run whose workspace Foundry cannot find reads `workspace not here`, on Vims too. With no runs the open row reads `No runs right now.`, and before the factory has reported on the project it reads `No status yet.` Several rows can be open at once, and every row starts closed.
 
-A project whose repo is on GitHub also has a **Vims** block, shown in its open row under its runs. A Vims field that is changed, refused or changed elsewhere keeps the row open, and its chevron does nothing until that clears. See [Integrations](#integrations). The block holds:
+Under the runs, an open row has **Allowed machines**, with every machine of the fleet listed. Tick the machines that can build the project, such as the one Mac with Xcode for an iOS app. With none ticked it reads `Any machine`, which is the default. With some ticked:
+
+- The project's builds, its feedback rounds and its gates go only to those machines. Reviews, rulings and the Director run on any machine.
+- When none of them can take an issue, the issue keeps its `factory:ready` label and waits. Its card says which machines it waits for and why each cannot take it, such as `waiting for an allowed machine: mini: paused; studio: offline`. Other projects are still claimed.
+- The project does not overflow to Vims, even with **Overflow to Vims** on.
+- A run already going when you change the list keeps its machine.
+- A machine you remove from the fleet stays ticked and reads `(no longer in the fleet)`. When no allowed machine is left, issues wait with `no allowed machine is left in the fleet: choose one in Settings → Projects`. Tick another machine, or untick them all to go back to `Any machine`.
+
+A change waits in the bar like the others, such as `docs-site allowed machines Any machine → studio`. While the acting coordinator runs an older Foundry, a change to the list is refused and stays in the bar. Every other change to the project's factory settings still goes.
+
+A project whose repo is on GitHub also has a **Vims** block, shown in its open row under its allowed machines. A Vims field that is changed, refused or changed elsewhere keeps the row open, and its chevron does nothing until that clears. See [Integrations](#integrations). The block holds:
 
 - **Idle**. When the factory leaves the project idle, an amber line at the top of the block reads `Idle:` and the reason, such as only **Overflow to Vims** being on while **Factory** is off.
 - **Overflow to Vims**. A switch that reads **Off** or **On**. With it and **Factory** on, each claim goes to a fleet machine when one has room, and to Vims when no machine has room and Vims has. A run stays on the host it started on. With **Factory** off, it is kept and claims nothing. Turning it off while runs of the project are on Vims is allowed: each finishes on Vims, and while they do the switch reads `1 run still finishing on Vims`, or the count of them. If Foundry refuses to turn it on, the reason shows under the switch.
