@@ -945,6 +945,22 @@ mod blame {
     }
 
     #[test]
+    fn one_built_on_the_tip_that_lands_as_another_tree_there_is_not_blamed() {
+        let differs = with(testing(1, "tip", lint(CheckState::Failed)), |c| {
+            c.failed = vec!["lint".into()];
+            c.landing = landing("tip", Some(Landed::Tree("other".into())));
+        });
+        let held = hold(
+            1,
+            Hold::LandsAnother {
+                candidate: "t1".into(),
+                landing: "other".into(),
+            },
+        );
+        assert_eq!(actions(&snapshot(vec![differs])), vec![held]);
+    }
+
+    #[test]
     fn a_tip_the_queue_made_passes_until_its_own_run_fails() {
         let mut own_run = after_merge_of(1, vec![parked(2, "c1")]);
         for state in [CheckState::Pending, CheckState::NoRun, CheckState::Missing] {
