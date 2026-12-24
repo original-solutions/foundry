@@ -152,6 +152,8 @@ export type MachineStatus = "online" | "offline" | "unknown";
 
 export type ManualWorkspace = { workspace: WorkspaceId, owner: MachineId, vims_id?: string, name: string, project: ProjectId, branch: string, source: string, vcpu?: number, power: Power, created?: string, setup_failed?: boolean, removal_asked?: boolean, removed?: boolean, };
 
+export type MergeQueue = "off" | "press" | "auto";
+
 export type Minute = number;
 
 export type NeedsInfoMode = "draft" | "off";
@@ -184,7 +186,7 @@ export type Priority = "high" | "normal" | "low";
 
 export type Project = { id: ProjectId, name: string, repo: string, };
 
-export type ProjectFactory = { on: boolean, logins: Array<string>, login?: string, paused: boolean, priority: Priority, arbiter?: string, director?: string, };
+export type ProjectFactory = { on: boolean, logins: Array<string>, login?: string, paused: boolean, priority: Priority, arbiter?: string, director?: string, merge_queue?: MergeQueue, release_manager?: boolean, };
 
 export type ProjectHost = { on: boolean, paused: boolean, login: string, } & ({ "kind": "vims" } & VimsOptions);
 

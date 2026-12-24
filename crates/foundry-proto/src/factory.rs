@@ -2385,7 +2385,27 @@ impl Priority {
     }
 }
 
-#[derive(Clone, Debug, Default, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum MergeQueue {
+    #[default]
+    Off,
+    Press,
+    Auto,
+}
+
+impl MergeQueue {
+    pub fn is_off(&self) -> bool {
+        *self == Self::Off
+    }
+}
+
+fn known_merge_queue<'de, D: Deserializer<'de>>(d: D) -> Result<MergeQueue, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(d)?).unwrap_or_default())
+}
+
+#[derive(Clone, Debug, Eq)]
 #[cfg_attr(
     any(test, feature = "ts"),
     derive(ts_rs::TS),
@@ -2398,7 +2418,15 @@ pub struct ProjectFactory {
     pub priority: Priority,
     pub arbiter: String,
     pub director: String,
+    pub merge_queue: MergeQueue,
+    pub release_manager: bool,
     pub legacy_login: bool,
+}
+
+impl Default for ProjectFactory {
+    fn default() -> Self {
+        ProjectFactoryRead::default().into()
+    }
 }
 
 impl PartialEq for ProjectFactory {
@@ -2410,6 +2438,8 @@ impl PartialEq for ProjectFactory {
             priority,
             arbiter,
             director,
+            merge_queue,
+            release_manager,
             legacy_login: _,
         } = self;
         *on == other.on
@@ -2418,6 +2448,8 @@ impl PartialEq for ProjectFactory {
             && *priority == other.priority
             && *arbiter == other.arbiter
             && *director == other.director
+            && *merge_queue == other.merge_queue
+            && *release_manager == other.release_manager
     }
 }
 
@@ -2427,7 +2459,7 @@ impl ProjectFactory {
     }
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize)]
 #[serde(default)]
 struct ProjectFactoryRead {
     on: bool,
@@ -2437,6 +2469,25 @@ struct ProjectFactoryRead {
     priority: Priority,
     arbiter: String,
     director: String,
+    #[serde(deserialize_with = "known_merge_queue")]
+    merge_queue: MergeQueue,
+    release_manager: bool,
+}
+
+impl Default for ProjectFactoryRead {
+    fn default() -> Self {
+        Self {
+            on: false,
+            login: None,
+            logins: None,
+            paused: false,
+            priority: Priority::default(),
+            arbiter: String::new(),
+            director: String::new(),
+            merge_queue: MergeQueue::default(),
+            release_manager: true,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -2459,25 +2510,38 @@ struct ProjectFactoryWrite<'a> {
     #[serde(skip_serializing_if = "str::is_empty")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<String>"))]
     director: &'a str,
+    #[serde(skip_serializing_if = "MergeQueue::is_off")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<MergeQueue>"))]
+    merge_queue: MergeQueue,
+    #[serde(skip_serializing_if = "Clone::clone")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    release_manager: bool,
 }
 
 impl<'de> Deserialize<'de> for ProjectFactory {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let read = ProjectFactoryRead::deserialize(deserializer)?;
+        Ok(ProjectFactoryRead::deserialize(deserializer)?.into())
+    }
+}
+
+impl From<ProjectFactoryRead> for ProjectFactory {
+    fn from(read: ProjectFactoryRead) -> Self {
         let logins = match (read.logins, read.login) {
             (Some(logins), _) => logins,
             (None, Some(login)) if !login.is_empty() => vec![login],
             (None, _) => Vec::new(),
         };
-        Ok(Self {
+        Self {
             on: read.on,
             logins,
             paused: read.paused,
             priority: read.priority,
             arbiter: read.arbiter,
             director: read.director,
+            merge_queue: read.merge_queue,
+            release_manager: read.release_manager,
             legacy_login: false,
-        })
+        }
     }
 }
 
@@ -2500,6 +2564,8 @@ impl Serialize for ProjectFactory {
             priority: self.priority,
             arbiter: &self.arbiter,
             director: &self.director,
+            merge_queue: self.merge_queue,
+            release_manager: self.release_manager,
         }
         .serialize(serializer)
     }
@@ -4885,6 +4951,8 @@ pub(crate) mod tests {
             priority: Priority::High,
             arbiter: String::new(),
             director: String::new(),
+            merge_queue: MergeQueue::Off,
+            release_manager: true,
             legacy_login: false,
         };
         assert_eq!(setting.with_legacy_login(), setting);
@@ -4900,6 +4968,8 @@ pub(crate) mod tests {
             priority: Priority::Normal,
             arbiter: String::new(),
             director: String::new(),
+            merge_queue: MergeQueue::Off,
+            release_manager: true,
             legacy_login: false,
         };
         let changed = [
