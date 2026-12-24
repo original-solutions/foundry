@@ -1700,6 +1700,19 @@ describe("SettingsProjects setting access", () => {
     expect(posts(calls)).toEqual([]);
   });
 
+  it("disables the allowed machines with the reason beside them, and a tick sends nothing", async () => {
+    const calls = await behind(MIN_PROTOCOL - 1);
+    openRuns("demo");
+    const group = within(block("demo")).getByRole("group", { name: "Allowed machines for demo" });
+    const boxes = within(group).getAllByRole("checkbox") as HTMLInputElement[];
+    expect(boxes.length).toBeGreaterThan(0);
+    expect(boxes.every((box) => box.disabled)).toBe(true);
+    expect(within(group.closest("tr")!).getByText(factoryReason)).toBeDefined();
+    fireEvent.click(boxes[0]!);
+    expect(bar()).toBeNull();
+    expect(posts(calls)).toEqual([]);
+  });
+
   async function shifting(since: number) {
     const calls = mockFetch();
     let lower: () => void = () => {};
