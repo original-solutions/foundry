@@ -18,7 +18,7 @@ const code = files("");
 const needsAnImporter = (path: string): boolean =>
   !path.startsWith("generated/") && path !== "main.tsx" && !/(^|\/)test-/.test(path);
 
-const awaitingTheirPage = ["DirectorProposals.tsx", "SettingsAway.tsx"];
+const awaitingTheirPage = ["SettingsAway.tsx"];
 
 const specifiers = (text: string): string[] =>
   [...text.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|^\s*import\s+)"(\.{1,2}\/[^"]*)"/gm)].map((match) => match[1]);

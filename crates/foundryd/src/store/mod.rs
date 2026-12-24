@@ -390,6 +390,10 @@ impl Store {
         self.db.fleet_revision()
     }
 
+    pub(crate) fn thread_revision(&self) -> Result<(u64, i64), StoreError> {
+        self.db.thread_revision()
+    }
+
     pub fn settings_shared(&self) -> Result<Arc<SharedSettings>, StoreError> {
         let rev = self.db.settings_revision()?;
         if let Some(hit) = self

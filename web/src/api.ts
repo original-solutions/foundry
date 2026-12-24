@@ -55,6 +55,7 @@ import type {
   Chosen,
   Commit,
   DirectorThreadEntry,
+  DirectorThreadList,
   DirectorWorkShown,
   FactoryOverview,
   FileChange,
@@ -319,6 +320,7 @@ export type SessionPick = Omit<SessionStartAsk, "prompt">;
 export async function startSession(workspace: string, pick: SessionPick, prompt?: string): Promise<string> {
   const body = {
     model: pick.model,
+    ...(pick.provider === "codex" ? { provider: pick.provider } : {}),
     ...(pick.effort === undefined ? {} : { effort: pick.effort }),
     ...(pick.account === undefined ? {} : { account: pick.account }),
     ...(pick.try_again ? { try_again: true } : {}),
@@ -565,10 +567,15 @@ export async function setProjectHost(project: string, host: ProjectHostEdit): Pr
   return { kind: "vims", ...(json.host as Omit<ProjectHost, "kind">) };
 }
 
-export async function directorThread(): Promise<DirectorThreadEntry[]> {
-  const { entries } = await get("/api/director/thread");
-  if (!Array.isArray(entries)) throw new Error("the answer was not a thread");
-  return entries as DirectorThreadEntry[];
+export async function directorThread(): Promise<DirectorThreadList> {
+  const list = await get("/api/director/thread");
+  if (!Array.isArray(list.entries)) throw new Error("the answer was not a thread");
+  return list as DirectorThreadList;
+}
+
+export async function sendDirectorMessage(text: string): Promise<void> {
+  const { status, json } = await post("/api/director/messages", { text });
+  if (status !== 200) throw refused(status, json);
 }
 
 async function within<T>(ms: number, signal: AbortSignal | undefined, ask: (signal: AbortSignal) => Promise<T>): Promise<T> {

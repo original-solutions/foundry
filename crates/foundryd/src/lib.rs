@@ -9,6 +9,7 @@ pub mod base64;
 pub mod claude_auth;
 pub mod clock;
 pub mod codex_auth;
+mod codex_models;
 pub mod coordinator;
 pub mod daemon;
 pub mod dashboard;

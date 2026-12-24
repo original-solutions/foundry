@@ -1,5 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { EFFORTS } from "./accounts";
+import { EFFORTS, type SessionProvider } from "./accounts";
 import { ApiError, createWorkspace, sendWorkspaceFile, startSession, startShell, type Capabilities, type MachineHeld, type SessionPick, type Placing, type SharedSettings, type Where } from "./api";
 import { onGithub } from "./integrations";
 import { takesStartChoices } from "./machineAccess";
@@ -20,6 +20,7 @@ export interface CreateInput {
   then?: string[];
   pr?: number;
   effort?: string;
+  provider?: SessionProvider;
   capabilities?: Record<string, Capabilities>;
   here?: string;
 }
@@ -33,7 +34,10 @@ function knownEffort(effort: string | undefined): string | undefined {
   return effort !== undefined && EFFORTS.includes(effort) ? effort : undefined;
 }
 
+const startsCodex = (input: CreateInput) => input.provider === "codex" && (input.where.on === "here" || input.where.on === "machine");
+
 function effortOn(input: CreateInput, chosen: string | undefined): string | undefined {
+  if (startsCodex(input)) return input.effort;
   const effort = knownEffort(input.effort);
   if (input.where.on === "choose") return chosen !== undefined && effortTaken(chosen, input) ? effort : undefined;
   const machine = input.where.on === "here" ? undefined : input.where.on === "vims" ? "vims" : input.where.machine;
@@ -156,7 +160,7 @@ export async function makeWorkspace(
   let started: string;
   try {
     const effort = effortOn(input, "machine" in workspace ? workspace.machine : undefined);
-    started = await sendThenStart(workspace.id, { model: input.model, ...(effort === undefined ? {} : { effort }) }, input.prompt, input.files ?? []);
+    started = await sendThenStart(workspace.id, { model: input.model, ...(startsCodex(input) ? { provider: "codex" as const } : {}), ...(effort === undefined ? {} : { effort }) }, input.prompt, input.files ?? []);
   } catch (error) {
     if (error instanceof FileNotSent) throw new SessionNotStarted(`The workspace was made, but ${error.message}. Its session did not start.${after}`);
     throw new SessionNotStarted(`The workspace was made, but its session did not start: ${reasonOf(error)}.${after}`);

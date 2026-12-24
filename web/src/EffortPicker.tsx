@@ -5,6 +5,7 @@ import { EFFORTS } from "./accounts";
 export function EffortPicker({
   value,
   unset,
+  efforts = EFFORTS,
   onChange,
   onKeyDown,
   onMouseDown,
@@ -17,6 +18,7 @@ export function EffortPicker({
 }: {
   value?: string;
   unset?: string;
+  efforts?: readonly string[];
   onChange: (effort: string) => void;
   onKeyDown?: KeyboardEventHandler<HTMLSelectElement>;
   onMouseDown?: MouseEventHandler<HTMLSelectElement>;
@@ -27,7 +29,7 @@ export function EffortPicker({
   "aria-labelledby"?: string;
   "aria-disabled"?: boolean;
 }) {
-  const unknown = value !== undefined && value !== "" && !EFFORTS.includes(value);
+  const unknown = value !== undefined && value !== "" && !efforts.includes(value);
   const dim = disabled || ariaDisabled ? "opacity-50" : "";
   return (
     <div className={`flex items-center ${dim} ${className ?? ""}`}>
@@ -44,7 +46,7 @@ export function EffortPicker({
         className="h-full w-full min-w-0 appearance-none bg-transparent pr-8 pl-2.5 disabled:cursor-not-allowed"
       >
         {(value === undefined || unset !== undefined) && <option value="">{unset ?? "auto"}</option>}
-        {EFFORTS.map((effort) => (
+        {efforts.map((effort) => (
           <option key={effort} value={effort}>
             {effort}
           </option>
