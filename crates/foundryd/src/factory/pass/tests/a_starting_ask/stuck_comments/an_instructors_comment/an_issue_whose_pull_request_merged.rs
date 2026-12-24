@@ -1,4 +1,7 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use super::*;
+use crate::factory::github::{Gh, OtherKind};
 
 const MERGED: &str = "2031-05-06T08:00:00Z";
 const AFTER: &str = "2031-05-06T08:05:00Z";
@@ -46,6 +49,62 @@ fn waits_for(rig: &mut Rig) -> String {
         .find(|row| row.issue == 7)
         .map(|row| row.reason.clone())
         .unwrap_or_else(|| panic!("issue 7 does not wait: {report:?}"))
+}
+
+struct LostAnswer {
+    hub: Arc<Hub>,
+    lost: AtomicBool,
+}
+
+impl Gh for LostAnswer {
+    fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
+        let answer = self.hub.gh(args)?;
+        let moves = args.iter().any(|arg| arg == "--add-label")
+            && args.iter().any(|arg| arg == "factory:proposed");
+        if moves && !self.lost.swap(true, Ordering::SeqCst) {
+            return Err(TrackerError::Other {
+                kind: OtherKind::Failed,
+                message: "the answer was lost".into(),
+            });
+        }
+        Ok(answer)
+    }
+
+    fn label_writes(&self, repo: &str) -> u64 {
+        self.hub.label_writes(repo)
+    }
+}
+
+fn the_answer_to_the_move_is_lost(rig: &mut Rig) {
+    rig.tracker = Hiding::new(
+        Arc::new(LostAnswer {
+            hub: rig.hub.clone(),
+            lost: AtomicBool::new(false),
+        }),
+        Arc::new(|text: &str| text.to_string()),
+    );
+}
+
+fn note_of(rig: &mut Rig, run: &RunId) -> String {
+    let report = rig.pass();
+    assert_eq!(report.failed, None, "{report:?}");
+    report
+        .runs
+        .iter()
+        .find(|(noted, _)| noted == run)
+        .map(|(_, said)| said.clone())
+        .unwrap_or_else(|| panic!("run {run} has no note: {report:?}"))
+}
+
+fn is_refused_for_the_merge(state: Option<ResumeState>) {
+    let Some(ResumeState::Failed {
+        cause: ResumeFailure::Refused,
+        reason: Some(why),
+    }) = &state
+    else {
+        panic!("{state:?}");
+    };
+    assert!(why.contains("#12") && why.contains("has merged"), "{why}");
 }
 
 mod set_ready {
@@ -327,10 +386,81 @@ mod asked_to_resume_by_a_comment {
         assert_eq!(resume_calls(&rig), []);
         assert_eq!(failures(&rig), Vec::<String>::new());
     }
+
+    #[test]
+    fn stays_unused_until_the_comment_is_on_the_issue() {
+        let mut rig = Rig::new();
+        let run = resumable(&mut rig);
+        rig.hub.merge_at(12, "fac/7-1", SECOND);
+        tom(&rig, "try the other approach", THIRD);
+        rig.hub.fail("what is still owed", 1);
+        clean(&mut rig);
+        assert_eq!(rig.hub.labels(7), ["factory:stuck"]);
+        assert_eq!(said(&rig), Vec::<String>::new());
+        assert_eq!(ask_state(&rig, &run), None);
+        assert_eq!(failures(&rig), Vec::<String>::new());
+
+        again(&mut rig);
+        is_held(&rig, 1);
+        assert_eq!(ask_state(&rig, &run), None);
+        assert_eq!(failures(&rig), Vec::<String>::new());
+    }
+
+    #[test]
+    fn is_told_once_when_the_answer_to_the_move_is_lost() {
+        let mut rig = Rig::new();
+        let run = resumable(&mut rig);
+        tom(&rig, "try the other approach", FIRST);
+        clean(&mut rig);
+        assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting));
+
+        rig.hub.merge_at(12, "fac/7-1", SECOND);
+        the_answer_to_the_move_is_lost(&mut rig);
+        again(&mut rig);
+        assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting));
+        again(&mut rig);
+        again(&mut rig);
+        is_held(&rig, 1);
+        assert_ne!(ask_state(&rig, &run), Some(ResumeState::Starting));
+        assert_eq!(resume_calls(&rig), []);
+        assert_eq!(failures(&rig), Vec::<String>::new());
+    }
 }
 
 mod asked_to_resume_on_the_card {
     use super::*;
+
+    #[test]
+    fn is_refused_with_the_reason_when_the_answer_to_the_move_is_lost() {
+        let mut rig = Rig::new();
+        let run = started(&mut rig, None);
+        rig.hub.merge_at(12, "fac/7-1", MERGED);
+        the_answer_to_the_move_is_lost(&mut rig);
+        clean(&mut rig);
+        assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting));
+        again(&mut rig);
+        is_held(&rig, 1);
+        assert_eq!(resume_calls(&rig), []);
+        assert_eq!(failures(&rig), Vec::<String>::new());
+        is_refused_for_the_merge(ask_state(&rig, &run));
+    }
+
+    #[test]
+    fn says_on_the_run_why_it_waits() {
+        let mut rig = Rig::new();
+        let run = started(&mut rig, None);
+        rig.hub.fail("mergedAt", 1);
+        let said = note_of(&mut rig, &run);
+        assert!(said.contains("could not be read"), "{said}");
+
+        rig.hub.merge_at(12, "fac/7-1", MERGED);
+        rig.hub.fail("what is still owed", 1);
+        rig.clock.advance(SNAPSHOT_EVERY);
+        let said = note_of(&mut rig, &run);
+        assert!(said.contains("could not be put back"), "{said}");
+        assert_eq!(rig.hub.labels(7), ["factory:stuck"]);
+        assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting));
+    }
 
     #[test]
     fn is_held_when_the_merge_comes_between_the_ask_and_the_start() {

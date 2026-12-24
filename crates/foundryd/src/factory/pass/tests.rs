@@ -14561,6 +14561,42 @@ mod director {
                         .collect();
                     assert_eq!(said.len(), 1, "{said:?}");
                 }
+
+                #[test]
+                fn starts_after_an_edit_by_an_instructor_whose_login_the_factory_also_uses() {
+                    let mut rig = Rig::new();
+                    rig.project.logins.push("tom".into());
+                    let sends = sends_after(&mut rig, Some(12));
+                    rig.hub.merge_at(12, "fac/5-1", "2031-05-06T08:00:00Z");
+                    directed(&mut rig, DIRECTOR);
+                    rig.fleet_settings(|factory| factory.max_gates = 1);
+                    rig.clock.advance(SNAPSHOT_EVERY);
+                    directed(&mut rig, DIRECTOR);
+                    assert_eq!(rig.hub.labels(5), vec!["factory:proposed".to_string()]);
+                    let held = record(&rig, &sends.run).unwrap();
+                    assert_eq!(held.state, DirectorState::Refused, "{held:?}");
+                    assert!(
+                        held.reason
+                            .as_deref()
+                            .is_some_and(|why| why.contains("#12")),
+                        "{held:?}"
+                    );
+
+                    rig.hub.edit(5, |issue| {
+                        issue.body = "Only the docs are still owed".into();
+                        issue.labels = vec!["factory:ready".into()];
+                    });
+                    rig.hub.edit_body(5, "tom", "2031-05-06T08:05:00Z");
+                    rig.clock.advance(SNAPSHOT_EVERY);
+                    let report = directed(&mut rig, DIRECTOR);
+                    assert_eq!(report.failed, None, "{report:?}");
+                    assert_eq!(
+                        rig.ledger.next_attempt(REPO, 5).unwrap(),
+                        3,
+                        "{:?} {report:?}",
+                        rig.hub.labels(5)
+                    );
+                }
             }
 
             mod guarding_a_resumed_run {

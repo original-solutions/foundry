@@ -1,5 +1,5 @@
-use std::collections::BTreeSet;
-use std::sync::{Mutex, PoisonError};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use foundry_proto::factory::RunId;
 
@@ -13,7 +13,27 @@ use crate::store::StoreError;
 
 const MARKER: &str = "foundry:merged-hold";
 
-static TELLING: Mutex<()> = Mutex::new(());
+type Issue = (String, u64);
+
+static TELLING: Mutex<BTreeMap<Issue, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+
+fn telling() -> MutexGuard<'static, BTreeMap<Issue, Arc<Mutex<()>>>> {
+    TELLING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn one_at_a_time<T>(repo: &str, issue: u64, tell: impl FnOnce() -> T) -> T {
+    let own = telling()
+        .entry((repo.to_ascii_lowercase(), issue))
+        .or_default()
+        .clone();
+    let said = {
+        let _own = own.lock().unwrap_or_else(PoisonError::into_inner);
+        tell()
+    };
+    drop(own);
+    telling().retain(|_, lock| Arc::strong_count(lock) > 1);
+    said
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Judged {
@@ -33,9 +53,12 @@ pub fn comment(pr: u64) -> String {
     )
 }
 
-fn tells(body: &str, pr: u64) -> bool {
-    let line = marker(pr);
-    body.lines().any(|said| said.trim() == line)
+pub fn told(body: &str) -> Option<u64> {
+    let (before, after) = (format!("<!-- {MARKER} "), " -->");
+    body.lines().find_map(|line| {
+        let pr = line.trim().strip_prefix(&before)?.strip_suffix(after)?;
+        pr.parse().ok()
+    })
 }
 
 pub fn reason(issue: u64, pr: u64) -> String {
@@ -101,14 +124,15 @@ fn tell_and_move(
     identity: &FactoryIdentity,
     pr: u64,
 ) -> Result<(), TrackerError> {
-    let _telling = TELLING.lock().unwrap_or_else(PoisonError::into_inner);
-    let told = own_comments(tracker, repo, issue, identity)?
-        .iter()
-        .any(|own| tells(&own.body, pr));
-    if !told {
-        tracker.post_comment(repo, issue, &comment(pr))?;
-    }
-    Tracker::set_state(tracker, repo, issue, State::Proposed)
+    one_at_a_time(repo, issue, || {
+        let said = own_comments(tracker, repo, issue, identity)?
+            .iter()
+            .any(|own| told(&own.body) == Some(pr));
+        if !said {
+            tracker.post_comment(repo, issue, &comment(pr))?;
+        }
+        Tracker::set_state(tracker, repo, issue, State::Proposed)
+    })
 }
 
 #[cfg(test)]
@@ -241,6 +265,32 @@ mod tests {
             assert_eq!(hub.comments(REPO, 7).len(), 1, "{op:?}");
             assert_eq!(hub.labels(REPO, 7), ["factory:proposed"], "{op:?}");
         }
+    }
+
+    #[test]
+    fn telling_one_issue_keeps_only_that_issue_waiting() {
+        let (entered, inside) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                one_at_a_time("rawphp/one", 7, || {
+                    entered.send(()).unwrap();
+                    released.recv().unwrap();
+                });
+            });
+            inside.recv().unwrap();
+            assert_eq!(one_at_a_time("rawphp/one", 8, || 8), 8);
+            assert_eq!(one_at_a_time("rawphp/two", 7, || 7), 7);
+            let held = telling()
+                .get(&("rawphp/one".to_owned(), 7))
+                .cloned()
+                .unwrap();
+            assert!(held.try_lock().is_err());
+            drop(held);
+            release.send(()).unwrap();
+        });
+        assert_eq!(one_at_a_time("rawphp/one", 7, || 7), 7);
+        assert!(!telling().contains_key(&("rawphp/one".to_owned(), 7)));
     }
 
     #[test]

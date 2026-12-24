@@ -2151,6 +2151,13 @@ struct ResumeBody {
     message: Option<String>,
 }
 
+fn lease_of(leases: &Leases, repo: &str) -> Option<(ProjectId, u64)> {
+    let (project, leased) = leases.of_repo(repo)?;
+    leased
+        .holding()
+        .map(|(_, generation)| (project, generation))
+}
+
 async fn resume_run(
     State(view): State<Arc<View>>,
     headers: HeaderMap,
@@ -2158,15 +2165,7 @@ async fn resume_run(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let run = run_named(&id)?;
-    let held =
-        view.leases
-            .of_repo(run.repo())
-            .and_then(|(project, leased): (ProjectId, Leased)| {
-                leased
-                    .holding()
-                    .map(|(_, generation)| (project, generation))
-            });
-    if let Some((project, generation)) = held {
+    if let Some((project, generation)) = lease_of(&view.leases, run.repo()) {
         view.readable().await?;
         let asked: ResumeBody = if body.is_empty() {
             ResumeBody::default()
@@ -2205,15 +2204,18 @@ async fn resume_here(
     let me = view.peers.me();
     let hider = hide.clone();
     let ledger = Ledger::new(view.store.clone(), me, generation, hide);
-    let (peers, book) = (view.peers.clone(), view.leases.book());
+    let (peers, leases) = (view.peers.clone(), view.leases.clone());
     let (github, bot) = (view.github.clone(), view.bot.clone());
     let of = run.clone();
     let asked = blocking(move || {
+        let book = leases.book();
+        let holds = || lease_of(&leases, of.repo()) == Some((project, generation));
         let asking = Asking {
             ledger: &ledger,
             project,
             book: &book,
             online: &|| peers.online(),
+            holds: &holds,
             asked_by: ResumeAsker::Card { machine: me },
             message,
         };
@@ -9503,6 +9505,11 @@ mod view_tests {
 
         mod an_issue_whose_pull_request_merged {
             use super::*;
+            use std::collections::BTreeSet;
+            use std::sync::atomic::{AtomicU64, Ordering};
+
+            use crate::factory::github::MergedHold;
+            use crate::factory::worker::LeaseLost;
 
             const MERGED: &str = "2026-12-02T00:00:00Z";
             const AFTER: &str = "2026-12-03T00:00:00Z";
@@ -9568,6 +9575,94 @@ mod view_tests {
                 refused(holder, "cut off").await;
                 assert_eq!(holder.hub.labels(REPO, ISSUE), ["factory:stuck"]);
                 assert_eq!(said(holder), Vec::<String>::new());
+                assert_eq!(free_slots(holder, 2), 2, "no run slot is taken");
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn is_left_alone_by_a_second_ask_while_the_first_is_starting() {
+                let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                let holder = &fleet[0];
+                ready(holder);
+                the_issue(holder, &["factory:stuck"], &[]);
+                runs_allowed(holder, 2);
+                let (status, answer) = holder.post(&resume_path(), None).await;
+                assert_eq!(status, 200, "{answer}");
+
+                holder.hub.merge_at(REPO, 12, "fac/8-1", MERGED);
+                let (status, answer) = holder.post(&resume_path(), None).await;
+                assert_eq!(status, 409, "{answer}");
+                let said_no = error_of(&answer);
+                assert!(
+                    said_no.contains("already has a resume starting"),
+                    "{said_no}"
+                );
+                assert_eq!(holder.hub.labels(REPO, ISSUE), ["factory:stuck"]);
+                assert_eq!(said(holder), Vec::<String>::new());
+                assert_eq!(ask_of(holder).unwrap().state, ResumeState::Starting);
+            }
+
+            struct Generation(AtomicU64);
+
+            impl Guard for Generation {
+                fn check(&self) -> Result<u64, LeaseLost> {
+                    Ok(self.0.load(Ordering::SeqCst))
+                }
+            }
+
+            struct TakenOnTheRead {
+                hub: Arc<FakeGitHub>,
+                lease: Arc<Generation>,
+            }
+
+            impl TakenOnTheRead {
+                fn hub(&self) -> &FakeGitHub {
+                    &self.hub
+                }
+            }
+
+            impl Tracker for TakenOnTheRead {
+                crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merge_pull_request);
+
+                fn merged_hold(
+                    &self,
+                    repo: &str,
+                    issue: u64,
+                    prs: &BTreeSet<u64>,
+                    branches: &BTreeSet<String>,
+                    instructors: &[String],
+                ) -> Result<MergedHold, TrackerError> {
+                    let read =
+                        Tracker::merged_hold(self.hub(), repo, issue, prs, branches, instructors);
+                    self.lease.0.store(4, Ordering::SeqCst);
+                    read
+                }
+
+                fn retry_stuck(
+                    &self,
+                    repo: &str,
+                    issue: u64,
+                    approved_at: &str,
+                ) -> Result<Retried, TrackerError> {
+                    Tracker::retry_stuck(self.hub(), repo, issue, approved_at)
+                }
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn is_neither_told_nor_moved_when_the_lease_is_lost_during_the_read() {
+                let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                let holder = &fleet[0];
+                merged(holder, &[]);
+                runs_allowed(holder, 2);
+                let lease = Arc::new(Generation(AtomicU64::new(3)));
+                holder.hold(LeaseState::Held { generation: 3 }, lease.clone());
+                *holder.tracker.lock().unwrap() = Some(Arc::new(TakenOnTheRead {
+                    hub: holder.hub.clone(),
+                    lease,
+                }));
+
+                refused(holder, "lease was lost").await;
+                assert_eq!(holder.hub.labels(REPO, ISSUE), ["factory:stuck"]);
+                assert_eq!(holder.hub.comments(REPO, ISSUE), Vec::<String>::new());
                 assert_eq!(free_slots(holder, 2), 2, "no run slot is taken");
             }
         }

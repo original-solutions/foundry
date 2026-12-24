@@ -51,6 +51,7 @@ pub enum ResumedStep {
     Withdrawn(String),
     Failed(ResumeFailure),
     Waiting,
+    WaitsFor(String),
     Resumed,
 }
 
@@ -101,6 +102,7 @@ pub struct Asking<'a> {
     pub project: ProjectId,
     pub book: &'a Book,
     pub online: &'a dyn Fn() -> BTreeSet<MachineId>,
+    pub holds: &'a dyn Fn() -> bool,
     pub asked_by: ResumeAsker,
     pub message: Option<String>,
 }
@@ -163,16 +165,19 @@ where
         found.director_accepted.as_ref(),
         identity.bots.first().cloned(),
     )?;
+    let asks = asking.ledger.resume_asks();
+    if asks.read(run)?.is_some_and(|held| held.record.starting()) {
+        return Err(already(run));
+    }
     issue_allows(
         &*tracker,
-        asking.ledger,
+        &asking,
         run,
         &identity,
         &found.approved_at,
         &bots,
     )?;
     let online = (asking.online)();
-    let asks = asking.ledger.resume_asks();
     let by_comment = matches!(asking.asked_by, ResumeAsker::Comment { .. })
         || asks
             .read_any(run)?
@@ -277,7 +282,7 @@ fn left_stuck(issue: u64, closed: bool, labels: &[String]) -> Option<String> {
 
 fn issue_allows<T: Commenting + ?Sized>(
     tracker: &T,
-    ledger: &Ledger,
+    asking: &Asking<'_>,
     run: &RunId,
     identity: &FactoryIdentity,
     approved_at: &str,
@@ -293,10 +298,16 @@ fn issue_allows<T: Commenting + ?Sized>(
         return refused(why);
     }
     let instructors = config::instructors(tracker, repo)?.map_err(NotAsked::Refused)?;
-    match merged_hold::judge(ledger, tracker, repo, issue, &instructors)? {
+    match merged_hold::judge(asking.ledger, tracker, repo, issue, &instructors)? {
         Judged::Clear => {}
         Judged::Waits(why) => return Err(NotAsked::NoRoom(why)),
         Judged::Held(pull) => {
+            if !(asking.holds)() {
+                return Err(NotAsked::LeaseLost(format!(
+                    "the lease was lost before issue {issue} was put back to {}, so it was not",
+                    State::Proposed.label()
+                )));
+            }
             merged_hold::put_back(tracker, repo, issue, identity, pull.number)
                 .map_err(NotAsked::NoRoom)?;
             return Err(NotAsked::Held(merged_hold::reason(issue, pull.number)));
@@ -527,7 +538,7 @@ fn held_for_a_merge(
     let judged = merged_hold::judge(ctx.ledger, tracker, repo, issue, &ctx.config.instructors)?;
     let pr = match judged {
         Judged::Clear => return Ok(None),
-        Judged::Waits(_) => return Ok(Some(ResumedStep::Waiting)),
+        Judged::Waits(why) => return Ok(Some(ResumedStep::WaitsFor(why))),
         Judged::Held(pull) => pull.number,
     };
     match ctx.worker()?.already_resumed(ask.session, next) {
@@ -537,10 +548,14 @@ fn held_for_a_merge(
     }
     ctx.held()?;
     let identity = ctx.project.identity();
-    if merged_hold::put_back(tracker, repo, issue, &identity, pr).is_err() {
-        return Ok(Some(ResumedStep::Waiting));
+    if let Err(why) = merged_hold::put_back(tracker, repo, issue, &identity, pr) {
+        return Ok(Some(ResumedStep::WaitsFor(why)));
     }
-    let why = merged_hold::reason(issue, pr);
+    end_held(ctx, ask, pr).map(Some)
+}
+
+fn end_held(ctx: &RunContext<'_>, ask: &ResumeAsk, pr: u64) -> Result<ResumedStep, RunError> {
+    let why = merged_hold::reason(ask.run.issue(), pr);
     let state = match ask.asked_by {
         ResumeAsker::Card { .. } => ResumeState::Failed {
             cause: ResumeFailure::Refused,
@@ -549,7 +564,7 @@ fn held_for_a_merge(
         _ => ResumeState::Deleted,
     };
     finish(ctx, ask, state)?;
-    Ok(Some(ResumedStep::Held(why)))
+    Ok(ResumedStep::Held(why))
 }
 
 pub fn advance(ctx: &RunContext<'_>, held: &StoredResumeAsk) -> Result<ResumedStep, RunError> {
@@ -573,6 +588,10 @@ pub fn advance(ctx: &RunContext<'_>, held: &StoredResumeAsk) -> Result<ResumedSt
     } else {
         let detail = ctx.tracker()?.issue(ctx.repo(), run.issue())?;
         if let Some(why) = left_stuck(run.issue(), detail.closed, &detail.labels) {
+            let own = newest_own(ctx, run.issue())?;
+            if let Some(pr) = own.and_then(|own| merged_hold::told(&own.body)) {
+                return end_held(ctx, ask, pr);
+            }
             finish(ctx, ask, ResumeState::Deleted)?;
             return Ok(ResumedStep::Withdrawn(why));
         }
@@ -1089,6 +1108,7 @@ mod a_repo_whose_owner_has_capitals {
                     project: self.project,
                     book: &Book::default(),
                     online: &|| BTreeSet::from([me]),
+                    holds: &|| true,
                     asked_by: ResumeAsker::Card { machine: me },
                     message: None,
                 },

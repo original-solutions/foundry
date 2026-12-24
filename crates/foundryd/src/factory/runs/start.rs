@@ -382,28 +382,39 @@ fn director_approval(
     let Some(why) = director_check(ctx, detail, &label.record, &label.bots)? else {
         return Ok(Ok(label));
     };
+    refuse_readied(ctx, issue, &label.stopped, &why, labeled_at)?;
+    put_back(ctx, issue, &label.record, &why).map(Err)
+}
+
+fn refuse_readied(
+    ctx: &RunContext<'_>,
+    issue: u64,
+    stopped: &RunId,
+    why: &str,
+    refused_label: Option<&str>,
+) -> Result<(), RunError> {
     ctx.held()?;
     let refused = Happened {
         project: Some(ctx.project.id),
         issue: Some(issue),
-        run: Some(label.stopped.clone()),
+        run: Some(stopped.clone()),
         event: DirectorEventKind::DraftRefused,
-        text: why.clone(),
+        text: why.to_owned(),
         work: None,
     };
     ctx.director
         .move_telling(
-            &label.stopped,
+            stopped,
             DirectorStateName::Readied,
             DirectorMove {
-                reason: Some(why.clone()),
-                refused_label: labeled_at.map(str::to_owned),
+                reason: Some(why.to_owned()),
+                refused_label: refused_label.map(str::to_owned),
                 ..DirectorMove::to(DirectorState::Refused)
             },
             |_| Some(refused.clone()),
         )
         .map_err(director_error)?;
-    put_back(ctx, issue, &label.record, &why).map(Err)
+    Ok(())
 }
 
 fn refused_before(
@@ -594,6 +605,14 @@ fn already_said(
     })
 }
 
+fn retire_readied(ctx: &RunContext<'_>, issue: u64, why: &str) -> Result<(), RunError> {
+    let next = ctx.ledger.next_attempt(ctx.repo(), issue)?;
+    let Some((stopped, _)) = readied_record(ctx, issue, next)? else {
+        return Ok(());
+    };
+    refuse_readied(ctx, issue, &stopped, why, None)
+}
+
 fn held_for_a_merge(
     ctx: &RunContext<'_>,
     tracker: &dyn Commenting,
@@ -606,13 +625,13 @@ fn held_for_a_merge(
         Judged::Waits(reason) => return Ok(Some(ClaimOutcome::Skipped { reason })),
         Judged::Held(pull) => pull.number,
     };
+    let reason = merged_hold::reason(issue, pr);
+    retire_readied(ctx, issue, &reason)?;
     ctx.held()?;
     let identity = ctx.project.identity();
     Ok(Some(
         match merged_hold::put_back(tracker, repo, issue, &identity, pr) {
-            Ok(()) => ClaimOutcome::Refused {
-                reason: merged_hold::reason(issue, pr),
-            },
+            Ok(()) => ClaimOutcome::Refused { reason },
             Err(reason) => ClaimOutcome::Skipped { reason },
         },
     ))

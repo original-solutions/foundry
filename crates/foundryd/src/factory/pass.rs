@@ -1473,7 +1473,10 @@ impl<'a, 'w> Pass<'a, 'w> {
             let ctx = self.ctx(self.config);
             let said = match resumed::advance(&ctx, &held) {
                 Ok(step) => {
-                    moved |= step != resumed::ResumedStep::Waiting;
+                    moved |= !matches!(
+                        step,
+                        resumed::ResumedStep::Waiting | resumed::ResumedStep::WaitsFor(_)
+                    );
                     match &step {
                         resumed::ResumedStep::Resumed => {
                             resumed.extend(resumed::next_of(&held.record.run));
@@ -1481,7 +1484,10 @@ impl<'a, 'w> Pass<'a, 'w> {
                         resumed::ResumedStep::Withdrawn(why) => self.owe(&held.record, why),
                         _ => {}
                     }
-                    format!("resumed: {step:?}")
+                    match step {
+                        resumed::ResumedStep::WaitsFor(why) => format!("the resume waits: {why}"),
+                        step => format!("resumed: {step:?}"),
+                    }
                 }
                 Err(error) => ending(error)?,
             };

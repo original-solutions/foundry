@@ -296,6 +296,7 @@ impl Pass<'_, '_> {
             project: project.id,
             book: world.book,
             online: &|| world.view_online(),
+            holds: &|| world.guard.check().is_ok(),
             asked_by: asked_by.clone(),
             message: message.clone(),
         };
