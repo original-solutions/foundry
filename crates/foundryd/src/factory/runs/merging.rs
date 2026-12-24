@@ -468,6 +468,7 @@ impl Merging<'_> {
             factory_paused: Some(pauses.factory),
             factory_switch_on: Some(pauses.switch_on),
             coordinator_paused: Some(pauses.machine),
+            needs_person: pass.needs_person,
             head_moved: pull.is_some_and(|pull| !pull.head_sha.eq_ignore_ascii_case(&pass.head)),
         }))
     }

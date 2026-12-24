@@ -1760,6 +1760,7 @@ pub(in crate::factory::runs) struct Reviewed {
     pub k: u32,
     pub head: String,
     pub in_ci: bool,
+    pub needs_person: Option<u32>,
 }
 
 pub(in crate::factory::runs) fn reviewed_by_review_gate(events: &[RunEvent]) -> Vec<Reviewed> {
@@ -1772,6 +1773,7 @@ pub(in crate::factory::runs) fn reviewed_by_review_gate(events: &[RunEvent]) -> 
             k: req.k,
             head: req.sha.clone(),
             in_ci: log.is_ci(req.attempt),
+            needs_person: log.needing_a_person(req.attempt, &req.sha),
         })
         .collect()
 }

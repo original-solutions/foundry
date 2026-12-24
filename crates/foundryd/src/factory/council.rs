@@ -1275,6 +1275,11 @@ fn as_they_stood(facts: &MergeFacts, hide: &dyn Fn(&str) -> String) -> String {
             stood(facts.factory_switch_on, "on", "off"),
             stood(facts.coordinator_paused, "on", "off"),
         ),
+        format!(
+            "- 12. Acceptance criteria that need a person: {}. {}",
+            count(facts.needs_person),
+            told(12),
+        ),
     ]
     .join("\n")
 }
@@ -1382,6 +1387,8 @@ pub const UNRESOLVED_THREAD: &str = "the pull request has an unresolved review t
 pub const CHANGES_REQUESTED: &str = "a review requests changes.";
 pub const INSTRUCTOR_WROTE: &str = "an instructor has written on this pull request, or on its issue since it was first set to factory:ready.";
 pub const READY_NOT_SHOWN: &str = "GitHub does not show when the issue was first set to factory:ready, so the factory cannot tell what an instructor wrote since.";
+pub const NEEDS_A_PERSON: &str = "1 acceptance criterion needs a person.";
+pub const NEED_A_PERSON: &str = "<n> acceptance criteria need a person.";
 pub const WAIT_MERGEABILITY: &str = "GitHub's mergeability check";
 pub const WAIT_CHECK: &str = "the required check <name>";
 pub const WAIT_FACTORY_PAUSE: &str = "the factory pause";
@@ -1402,6 +1409,7 @@ const WHAT_RULESETS: &str = "the rulesets";
 const WHAT_MERGEABILITY: &str = "GitHub's mergeability";
 const WHAT_THREADS: &str = "the pull request's review threads";
 const WHAT_REVIEWS: &str = "the pull request's reviews";
+const WHAT_NEEDS_PERSON: &str = "the criteria that need a person";
 
 const FIXED_PROTECTED: [&str; 7] = [
     ".github",
@@ -1472,6 +1480,7 @@ pub struct MergeFacts {
     pub factory_paused: Option<bool>,
     pub factory_switch_on: Option<bool>,
     pub coordinator_paused: Option<bool>,
+    pub needs_person: Option<u32>,
     pub head_moved: bool,
 }
 
@@ -1750,6 +1759,15 @@ fn condition_11(facts: &MergeFacts) -> Condition {
         .map_or(Condition::Holds, |wait| Condition::Waits(wait.to_owned()))
 }
 
+fn condition_12(facts: &MergeFacts) -> Condition {
+    match facts.needs_person {
+        None => unread(WHAT_NEEDS_PERSON),
+        Some(0) => Condition::Holds,
+        Some(1) => fail(NEEDS_A_PERSON),
+        Some(n) => fail(&NEED_A_PERSON.replace("<n>", &n.to_string())),
+    }
+}
+
 pub fn pause_wait(paused: bool, switch_on: bool, machine_paused: bool) -> Option<&'static str> {
     if paused {
         Some(WAIT_FACTORY_PAUSE)
@@ -1766,7 +1784,7 @@ pub fn check_waited(wait: &str) -> Option<&str> {
     wait.strip_prefix(WAIT_CHECK.strip_suffix("<name>")?)
 }
 
-pub fn conditions(facts: &MergeFacts) -> [Condition; 11] {
+pub fn conditions(facts: &MergeFacts) -> [Condition; 12] {
     let files = facts
         .diff_facts
         .as_deref()
@@ -1783,6 +1801,7 @@ pub fn conditions(facts: &MergeFacts) -> [Condition; 11] {
         condition_9(facts),
         condition_10(facts),
         condition_11(facts),
+        condition_12(facts),
     ]
 }
 
