@@ -14,7 +14,7 @@ use foundry_proto::settings::{EFFORTS, Edit, SessionDefaults, is_effort};
 use serde::Deserialize;
 
 use super::{Api, ApiError, Body, carry, edit_status, error, on_store, parse_id, unprocessable};
-use crate::accounts::SignIns;
+use crate::accounts::{NotOrdered, SignInError, SignIns};
 use crate::coordinator::Coordinator;
 use crate::store::Store;
 
@@ -198,23 +198,33 @@ struct Start {
 
 const MOST_LABEL: usize = 64;
 
-fn sign_in_asked(body: &[u8], codex_open: bool) -> Result<(), ApiError> {
+#[derive(Debug, PartialEq, Eq)]
+enum Asked {
+    Claude,
+    Codex { label: String, device_auth: bool },
+}
+
+fn sign_in_asked(body: &[u8], codex_open: bool) -> Result<Asked, ApiError> {
     let start = serde_json::from_slice::<Start>(body).ok();
     match start {
         Some(start) if start.provider == Provider::Codex.as_str() => {
             let label = start.label.as_deref().map(str::trim).unwrap_or_default();
             if label.is_empty() || label.chars().count() > MOST_LABEL {
                 return Err(bad(format!(
-                    "a Codex sign-in needs a label of 1 to {MOST_LABEL} characters"
+                    "Type a name for this account, up to {MOST_LABEL} characters."
                 )));
             }
-            can_run(Provider::Codex, codex_open)
+            can_run(Provider::Codex, codex_open)?;
+            Ok(Asked::Codex {
+                label: label.to_owned(),
+                device_auth: start.device_auth,
+            })
         }
         Some(Start {
             provider,
             label: None,
             device_auth: false,
-        }) if provider == CLAUDE => Ok(()),
+        }) if provider == CLAUDE => Ok(Asked::Claude),
         _ => Err(bad(format!(
             r#"the body must be exactly {{"provider": "{CLAUDE}"}}"#
         ))),
@@ -243,15 +253,33 @@ async fn start(
     if let Some(answer) = refused(sign_ins.me(), &id) {
         return answer;
     }
-    if let Err(refused) = sign_in_asked(&body, CODEX_OPEN.sessions) {
-        return refused.into_response();
-    }
-    match sign_ins.start().await {
+    started(&sign_ins, &body, CODEX_OPEN.sessions).await
+}
+
+async fn started(sign_ins: &SignIns, body: &[u8], codex_open: bool) -> Response {
+    let asked = match sign_in_asked(body, codex_open) {
+        Ok(asked) => asked,
+        Err(refused) => return refused.into_response(),
+    };
+    let started = match asked {
+        Asked::Claude => sign_ins.start().await,
+        Asked::Codex { label, device_auth } => sign_ins.start_codex(&label, device_auth).await,
+    };
+    match started {
         Ok((sign_in, terminal)) => Json(serde_json::json!({
             "sign_in": sign_in,
             "terminal": terminal,
         }))
         .into_response(),
+        Err(cause @ SignInError::Order(NotOrdered::Refused(_))) => {
+            error(StatusCode::BAD_GATEWAY, cause.to_string())
+        }
+        Err(cause @ SignInError::Order(NotOrdered::Older(_))) => {
+            error(StatusCode::SERVICE_UNAVAILABLE, cause.to_string())
+        }
+        Err(cause @ (SignInError::Order(NotOrdered::Passing(_)) | SignInError::Unreached)) => {
+            error(StatusCode::GATEWAY_TIMEOUT, cause.to_string())
+        }
         Err(cause) => {
             tracing::warn!(error = %cause, "a sign-in could not start");
             error(
@@ -1211,11 +1239,11 @@ mod tests {
 mod agent_providers {
     use super::*;
 
-    fn said(refused: Result<(), ApiError>) -> (StatusCode, String) {
+    fn said<T>(refused: Result<T, ApiError>) -> (StatusCode, String) {
         match refused {
             Err(ApiError::Rejected(status, message)) => (status, message),
             Err(_) => panic!("not a refusal with a sentence"),
-            Ok(()) => panic!("it was taken"),
+            Ok(_) => panic!("it was taken"),
         }
     }
 
@@ -1234,7 +1262,7 @@ mod agent_providers {
                     said(sign_in_asked(body.as_bytes(), open)),
                     (
                         StatusCode::BAD_REQUEST,
-                        "a Codex sign-in needs a label of 1 to 64 characters".to_owned()
+                        "Type a name for this account, up to 64 characters.".to_owned()
                     ),
                     "{body}"
                 );
@@ -1255,13 +1283,113 @@ mod agent_providers {
                 "This build cannot run Codex yet.".to_owned()
             )
         );
-        assert!(sign_in_asked(body.as_bytes(), true).is_ok());
+        assert_eq!(
+            sign_in_asked(body.as_bytes(), true).ok(),
+            Some(Asked::Codex {
+                label,
+                device_auth: false
+            })
+        );
     }
 
     #[test]
     fn a_claude_sign_in_is_taken_open_or_not() {
         for open in [false, true] {
-            assert!(sign_in_asked(br#"{"provider":"claude"}"#, open).is_ok());
+            assert_eq!(
+                sign_in_asked(br#"{"provider":"claude"}"#, open).ok(),
+                Some(Asked::Claude)
+            );
+        }
+    }
+
+    mod codex_route {
+        use super::*;
+        use crate::accounts::Outcome;
+        use crate::accounts::codex_sign_in::{Answer, REFUSAL, Rig};
+
+        const WORK: &[u8] = br#"{"provider":"codex","label":"  Work ","device_auth":true}"#;
+
+        async fn answered(rig: &Rig, open: bool) -> (StatusCode, serde_json::Value) {
+            let response = started(&rig.sign_ins, WORK, open).await;
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            (status, serde_json::from_slice(&body).unwrap())
+        }
+
+        fn opened(rig: &Rig) -> Vec<Vec<String>> {
+            let opened = rig.plain.opened.lock().unwrap();
+            opened.iter().map(|one| one.argv.clone()).collect()
+        }
+
+        #[tokio::test]
+        async fn a_shut_route_starts_nothing() {
+            let rig = Rig::new();
+
+            let (status, body) = answered(&rig, false).await;
+
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(
+                body,
+                serde_json::json!({ "error": "This build cannot run Codex yet." })
+            );
+            assert!(opened(&rig).is_empty());
+        }
+
+        #[tokio::test]
+        async fn an_open_route_starts_codex_with_the_trimmed_label_and_its_device_auth() {
+            let rig = Rig::new();
+            rig.finishes();
+            rig.go();
+
+            let (status, body) = answered(&rig, true).await;
+
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert!(body["terminal"].is_string(), "{body}");
+            assert_eq!(opened(&rig)[0][1..], ["login", "--device-auth"]);
+            let sign_in = AccountId(body["sign_in"].as_str().unwrap().parse().unwrap());
+            let outcome = rig.outcome(sign_in).await;
+            assert_eq!(
+                serde_json::to_value(&outcome).unwrap(),
+                serde_json::json!({ "state": "signed_in", "email": "Work", "plan": {} })
+            );
+            assert!(matches!(outcome, Outcome::SignedIn { .. }));
+        }
+
+        #[tokio::test]
+        async fn a_refused_append_answers_with_its_own_sentence() {
+            for (answer, code, said) in [
+                (Answer::Refuses, StatusCode::BAD_GATEWAY, REFUSAL),
+                (
+                    Answer::Older,
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "the hub is older",
+                ),
+            ] {
+                let rig = Rig::new();
+                rig.answers(answer);
+
+                let (status, body) = answered(&rig, true).await;
+
+                assert_eq!((status, body["error"].as_str()), (code, Some(said)));
+                assert!(opened(&rig).is_empty());
+                assert!(rig.records().is_empty());
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn an_unanswered_append_says_the_fleet_was_not_reached() {
+            let rig = Rig::new();
+            rig.answers(Answer::Hangs);
+
+            let (status, body) = answered(&rig, true).await;
+
+            assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+            assert_eq!(
+                body["error"],
+                "Foundry could not reach the rest of the fleet. Try again."
+            );
         }
     }
 }

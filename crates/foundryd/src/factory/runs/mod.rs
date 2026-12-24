@@ -36,6 +36,7 @@ mod calls;
 pub mod directing;
 pub mod feedback;
 pub mod gating;
+pub mod merging;
 pub mod progress;
 pub mod resume;
 pub mod resumed;
@@ -258,6 +259,15 @@ struct Kept {
     not_shown: Option<NotShown>,
     council_start: Option<Duration>,
     council_fault: Option<String>,
+    merge_comment_tries: u32,
+    merge_look: Option<MergeLook>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct MergeLook {
+    pub(super) head: String,
+    pub(super) left: bool,
+    pub(super) at: Option<Duration>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -423,6 +433,30 @@ impl RunReads {
             .get(run)
             .and_then(|kept| kept.council_start)
             .is_some_and(|at| now.saturating_sub(at) < every)
+    }
+
+    pub(super) fn merge_comment_tries(&self, run: &RunId) -> u32 {
+        self.runs
+            .get(run)
+            .map_or(0, |kept| kept.merge_comment_tries)
+    }
+
+    pub(super) fn keep_merge_comment_try(&mut self, run: &RunId) -> u32 {
+        let kept = self.runs.entry(run.clone()).or_default();
+        kept.merge_comment_tries += 1;
+        kept.merge_comment_tries
+    }
+
+    pub(super) fn merge_look(&self, run: &RunId) -> Option<MergeLook> {
+        self.runs.get(run)?.merge_look.clone()
+    }
+
+    pub(super) fn keep_merge_look(&mut self, run: &RunId, look: Option<MergeLook>) {
+        self.runs.entry(run.clone()).or_default().merge_look = look;
+    }
+
+    pub fn merge_left(&self, run: &RunId) -> bool {
+        self.merge_look(run).is_some_and(|look| look.left)
     }
 
     pub(super) fn keep_council_start(&mut self, run: &RunId, now: Duration) {

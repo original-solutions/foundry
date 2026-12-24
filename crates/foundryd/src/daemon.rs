@@ -361,6 +361,8 @@ pub(crate) struct Node {
     pub gateway: Arc<gateway::Reader>,
     pub app: Router,
     pub services: Vec<(&'static str, BoxFuture<'static, ()>)>,
+    #[cfg(test)]
+    pub sign_ins: crate::accounts::SignIns,
 }
 
 fn node_config(
@@ -420,6 +422,8 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         gateway: _gateway,
         app,
         services: built,
+        #[cfg(test)]
+            sign_ins: _,
     } = build(config).await?;
 
     let mut stops = stop_signal::watch().map_err(io_error("cannot watch SIGTERM and SIGINT"))?;
@@ -604,6 +608,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     sessions
         .login()
         .hold(me, store.clone(), default_claude.clone());
+    sessions.login().set_codex(codex.clone());
 
     let dialer = seams
         .dialer
@@ -636,8 +641,11 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         store.clone(),
         terminals.clone(),
         coordinator.clone(),
-    );
+    )
+    .with_codex(codex.clone());
     let sign_in_reconcile = sign_ins.clone().keep_order();
+    #[cfg(test)]
+    let held_sign_ins = sign_ins.clone();
     #[cfg(test)]
     let gh = seams.gh.unwrap_or_else(|| home.join("no-gh"));
     #[cfg(not(test))]
@@ -1014,6 +1022,8 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         gateway: gateway_reader,
         app,
         services,
+        #[cfg(test)]
+        sign_ins: held_sign_ins,
     })
 }
 
@@ -2321,12 +2331,22 @@ mod tests {
             path
         }
 
+        fn assert_runs_codex_as(node: &Node, command: &[String]) {
+            assert_eq!(node.sessions.codex(), command, "a session");
+            assert_eq!(
+                node.sessions.login().codex(),
+                Some(command),
+                "the login check"
+            );
+            assert_eq!(node.sign_ins.codex(), Some(command), "a sign-in");
+        }
+
         #[tokio::test]
         async fn the_codex_command_is_codex_unless_a_seam_names_another() {
             let dir = tempfile::tempdir_in("/tmp").unwrap();
             std::fs::create_dir(dir.path().join("data")).unwrap();
             let node = built(dir.path()).await;
-            assert_eq!(node.sessions.codex(), ["codex"]);
+            assert_runs_codex_as(&node, &["codex".to_owned()]);
 
             let other = tempfile::tempdir_in("/tmp").unwrap();
             std::fs::create_dir(other.path().join("data")).unwrap();
@@ -2337,7 +2357,7 @@ mod tests {
             };
             let home = other.path();
             let node = built_with(home, home.join("foundry-holder"), None, seams).await;
-            assert_eq!(node.sessions.codex(), named);
+            assert_runs_codex_as(&node, &named);
         }
 
         #[tokio::test]

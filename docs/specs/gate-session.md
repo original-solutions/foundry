@@ -4,8 +4,6 @@ Product: Foundry. A change to P2's gate, and to P2b's decision that the review i
 
 Status: approved 2026-12-03, from Tom's gate order. Gemini and Grok reviewed it over five rounds. Claude's seat failed twice and was dropped. Sol was not called. Both seats that answered said the draft was ready to approve, and Tom set it approved. See [docs/specs/README.md](README.md) for build status.
 
-Pending amendment: [council.md](council.md) (approved) changes this spec (the factory merging under CN8); see its Amends.
-
 ## Why
 
 A factory pull request is judged by the session that wrote it, and the full suite often runs twice.
@@ -52,7 +50,7 @@ In, only when `review_gate` is on:
 
 Out:
 
-- Closing the issue. Ready means the pull request is marked ready and the label moves to `factory:pr-open`. A person merges it, on GitHub or from the Flow board, or closes the issue. The factory never merges unasked: no factory path sends the merge call, and the Flow board sends it on a person's confirmed press of `Merge` on the run's card (`flow-board.md`). The route checks the run, not who calls it, so the confirm dialog guards only the board's press.
+- Closing the issue. Ready means the pull request is marked ready and the label moves to `factory:pr-open`. A person merges it, on GitHub or from the Flow board, or closes the issue. The factory never merges unasked, except under `autonomy: merge` ([council.md](council.md), CN8): no other factory path sends the merge call, and the Flow board sends it on a person's confirmed press of `Merge` on the run's card (`flow-board.md`). The route checks the run, not who calls it, so the confirm dialog guards only the board's press.
 - A second review after `pr-open`. `babysit-prs` still reads the posted round.
 - Settles by the factory or by any session. P2b R2 stands.
 - The gate session, or the review session, on a Vims host.
