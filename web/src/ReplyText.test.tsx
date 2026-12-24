@@ -218,6 +218,20 @@ describe("ReplyText", () => {
       expect(all(root, "pre")[0]).toBe("```");
     });
 
+    describe("an unclosed item fence before a paragraph", () => {
+      it.each(["- a\n  ```\n  x\n\nDone\n\n- b\n  ```sh\n  y\n  ```", "- a\n ```\n x\n\nDone\n\n- b\n ```sh\n y\n ```"])("ends an item's unclosed fence before a later paragraph and keeps the next list's fence: %s", (reply) => {
+        const root = shown(reply);
+        expect(all(root, "pre")).toEqual(["```\nx", "```sh\ny\n```"]);
+        expect(all(root, ":scope > div > p")).toEqual(["Done"]);
+        expect(root.querySelectorAll(":scope > div > ul")).toHaveLength(2);
+      });
+
+      it("ends an item's fence with an unindented code line before a later paragraph and keeps the next list's fence", () => {
+        const root = shown("- a\n  ```\nz\n\nDone\n\n- b\n  ```sh\n  y\n  ```");
+        expect(all(root, "pre")).toEqual(["```", "```sh\ny\n```"]);
+      });
+    });
+
     it("ends a nested item's unclosed fence at the outer list's next item, and keeps that item's own fence", () => {
       const root = shown("- a\n  - b\n    ```\n    x\n- c\n  ```\n  y\n  ```\n- d");
       const outer = root.querySelectorAll(":scope > div > ul > li");
@@ -464,7 +478,7 @@ describe("ReplyText", () => {
     expect(root.querySelector("strong strong")?.textContent).toBe("b");
   });
 
-  it.each(["src/**/*.ts and test/**/*.ts", "2**10 and 2**20", "Pass f(**opts) and then g(**kw) here", "Changed crates/**, web/** only", "See crates/**; then web/**.", 'Set paths to "crates/**", "web/**" only', "Paths [crates/**] or {web/**} or docs/**? or “ops/**”", "Paths “src/**” and web/** too", "Ignore src/**. Then web/** too", "Match src/**: then web/** too", "Changed src/**.ts and test/**.ts", "src/**:dest/**", "(see crates/**.) and (web/**.)", "Branches release/**, hotfix-** only", "Changed crates/**, web/src/Reply** only", "Ignore **/node_modules/** here", "Changed src/**Spec.ts and test/**.ts", "Match src/a**/**, web/b** only", "Branches hotfix-**, release-** only", "Ignore **/*.snap and hotfix-** too", 'Branches "hotfix-**", "release-**" only'])("leaves stars in a path, a number or a call as typed: %s", (text) => {
+  it.each(["src/**/*.ts and test/**/*.ts", "2**10 and 2**20", "Pass f(**opts) and then g(**kw) here", "Changed crates/**, web/** only", "See crates/**; then web/**.", 'Set paths to "crates/**", "web/**" only', "Paths [crates/**] or {web/**} or docs/**? or “ops/**”", "Paths “src/**” and web/** too", "Ignore src/**. Then web/** too", "Match src/**: then web/** too", "Changed src/**.ts and test/**.ts", "src/**:dest/**", "(see crates/**.) and (web/**.)", "Branches release/**, hotfix-** only", "Changed crates/**, web/src/Reply** only", "Ignore **/node_modules/** here", "Changed src/**Spec.ts and test/**.ts", "Match src/a**/**, web/b** only", "Branches hotfix-**, release-** only", "Ignore **/*.snap and hotfix-** too", "Ignore **/*.snap and tmp_** too", "Ignore **/x/ and web/** too", 'Branches "hotfix-**", "release-**" only'])("leaves stars in a path, a number or a call as typed: %s", (text) => {
     const root = shown(text);
     expect(root.querySelectorAll("strong")).toHaveLength(0);
     expect(root.textContent).toBe(text);
@@ -489,6 +503,16 @@ describe("ReplyText", () => {
     ['Pick Retry/**"Skip"**', ['"Skip"'], 'Pick Retry/"Skip"'],
     ["Open **/director** now", ["/director"], "Open /director now"],
     ["Look in **crates/foundryd/** first", ["crates/foundryd/"], "Look in crates/foundryd/ first"],
+    ["**/director:** shows the thread", ["/director:"], "/director: shows the thread"],
+    ["- **/director:** shows the thread", ["/director:"], "/director: shows the thread"],
+    ["**/director (new)** is live", ["/director (new)"], "/director (new) is live"],
+    ["Open **/director (new)** now", ["/director (new)"], "Open /director (new) now"],
+    ["Run **/help.** first", ["/help."], "Run /help. first"],
+    ["Copy the file (**.env**) first", [".env"], "Copy the file (.env) first"],
+    ["Copy the env file (**.env.local**) first", [".env.local"], "Copy the env file (.env.local) first"],
+    ["Copy [**.env**] first", [".env"], "Copy [.env] first"],
+    ['Copy "**.env**" first', [".env"], 'Copy ".env" first'],
+    ["Copy “**:wq**” to quit", [":wq"], "Copy “:wq” to quit"],
   ])("bolds a word next to a slash or a suffix, and still leaves a glob or a power as typed: %s", (text, strong, plain) => {
     const root = shown(text);
     expect(all(root, "strong")).toEqual(strong);
