@@ -2293,6 +2293,65 @@ pub(crate) mod testing {
             self.lock().closed = closed;
         }
 
+        fn merges_answer(state: &SimState, args: &[String]) -> String {
+            let approval: Value = serde_json::from_str(&state.approval).unwrap_or_default();
+            let issue = &approval["data"]["repository"]["issue"];
+            let mut repository = serde_json::Map::new();
+            repository.insert(
+                "issue".into(),
+                json!({
+                    "lastEditedAt": issue["lastEditedAt"],
+                    "editor": issue["editor"],
+                    "userContentEdits": issue["userContentEdits"],
+                }),
+            );
+            let merged = |pull: &SimPull| pull.state == "MERGED";
+            for pr in args
+                .join(" ")
+                .split("pullRequest(number: ")
+                .skip(1)
+                .filter_map(|rest| rest.split_once(')')?.0.parse::<u64>().ok())
+            {
+                let pull = state.pulls.get(&pr);
+                repository.insert(
+                    format!("p{pr}"),
+                    json!({
+                        "number": pr,
+                        "state": pull.map_or("OPEN", |pull| pull.state),
+                        "mergedAt": pull.is_some_and(merged).then_some(LABELED_AT),
+                    }),
+                );
+            }
+            for flag in Self::flag_values(args, "-f") {
+                let Some((name, branch)) = flag.split_once('=') else {
+                    continue;
+                };
+                if !name
+                    .strip_prefix('b')
+                    .is_some_and(|rest| rest.parse::<u64>().is_ok())
+                {
+                    continue;
+                }
+                let nodes: Vec<Value> = state
+                    .pulls
+                    .iter()
+                    .filter(|(_, pull)| merged(pull) && pull.head == branch)
+                    .map(|(pr, pull)| {
+                        json!({
+                            "number": pr,
+                            "mergedAt": LABELED_AT,
+                            "isCrossRepository": pull.cross,
+                        })
+                    })
+                    .collect();
+                repository.insert(
+                    name.into(),
+                    json!({"totalCount": nodes.len(), "nodes": nodes}),
+                );
+            }
+            json!({"data": {"repository": repository}}).to_string()
+        }
+
         pub fn set_approval(&self, answer: String) {
             self.lock().approval = answer;
         }
@@ -2581,6 +2640,9 @@ pub(crate) mod testing {
                         "comments": {"nodes": comments},
                     }}}})
                     .to_string())
+                }
+                (Some("api"), Some("graphql")) if joined.contains("mergedAt") => {
+                    Ok(Self::merges_answer(&state, args))
                 }
                 (Some("api"), Some("graphql")) => Ok(state.approval.clone()),
                 (Some("api"), Some("-X")) if word(3).is_some_and(|path| path.contains("/issues/comments/")) => {

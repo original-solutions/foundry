@@ -515,15 +515,20 @@ fn encode_branch(branch: &str) -> Option<String> {
     if !is_branch_path(branch) {
         return None;
     }
+    let parts: Vec<String> = branch.split('/').map(encode_segment).collect();
+    Some(parts.join("/"))
+}
+
+pub(super) fn encode_segment(text: &str) -> String {
     let mut out = String::new();
-    for byte in branch.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/') {
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
             out.push(byte as char);
         } else {
             out.push_str(&format!("%{byte:02X}"));
         }
     }
-    Some(out)
+    out
 }
 
 pub(super) fn is_plain_file_path(path: &str) -> bool {
@@ -2619,18 +2624,26 @@ fn newest_is_last_edit(
 /// Whether the body's edit history can be trusted for every edit at or after `since`: the
 /// entries come newest first, so when it is cut off the oldest one shown must be before `since`.
 fn edits_whole_since(issue: &ApprovalIssue, since: &str) -> bool {
-    let edits = &issue.user_content_edits;
+    body_edits_whole_since(
+        &issue.user_content_edits,
+        issue.last_edited_at.as_deref(),
+        issue.editor.as_ref(),
+        since,
+    )
+}
+
+fn body_edits_whole_since(
+    edits: &EditHistory,
+    last_edited_at: Option<&str>,
+    editor: Option<&Actor>,
+    since: &str,
+) -> bool {
     let reaches_back = !is_cut_off(edits.total_count, edits.nodes.len())
         || edits
             .nodes
             .last()
             .is_some_and(|oldest| oldest.edited_at.as_str() < since);
-    reaches_back
-        && newest_is_last_edit(
-            edits,
-            issue.last_edited_at.as_deref(),
-            issue.editor.as_ref(),
-        )
+    reaches_back && newest_is_last_edit(edits, last_edited_at, editor)
 }
 
 /// [`TextCheck`] with `Unjudged` split by the history that is short, so a refusal can name it.
@@ -3385,6 +3398,184 @@ pub fn text_edited_since<G: Gh + ?Sized>(
     Ok(edited_since(&read_history(gh, repo, issue)?, since))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MergedPull {
+    pub number: u64,
+    pub merged_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MergedHold {
+    Clear,
+    Held(MergedPull),
+    EditsCut(MergedPull),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BodyHistory {
+    #[serde(default)]
+    pub last_edited_at: Option<String>,
+    #[serde(default)]
+    pub editor: Option<Actor>,
+    pub user_content_edits: EditHistory,
+}
+
+pub fn judge_merged_hold(
+    merges: impl IntoIterator<Item = MergedPull>,
+    body: &BodyHistory,
+    instructors: &[String],
+) -> MergedHold {
+    let newest = merges
+        .into_iter()
+        .max_by(|a, b| (&a.merged_at, a.number).cmp(&(&b.merged_at, b.number)));
+    let Some(newest) = newest else {
+        return MergedHold::Clear;
+    };
+    let whole = body_edits_whole_since(
+        &body.user_content_edits,
+        body.last_edited_at.as_deref(),
+        body.editor.as_ref(),
+        &newest.merged_at,
+    );
+    if !whole {
+        return MergedHold::EditsCut(newest);
+    }
+    let lifted = body.user_content_edits.nodes.iter().any(|edit| {
+        edit.edited_at > newest.merged_at && is_human_instructor(edit.editor.as_ref(), instructors)
+    });
+    if lifted {
+        MergedHold::Clear
+    } else {
+        MergedHold::Held(newest)
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct MergesAnswer {
+    data: MergesData,
+}
+
+#[derive(serde::Deserialize)]
+struct MergesData {
+    repository: MergesRepository,
+}
+
+#[derive(serde::Deserialize)]
+struct MergesRepository {
+    issue: BodyHistory,
+    #[serde(flatten)]
+    found: BTreeMap<String, MergesFound>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum MergesFound {
+    #[serde(rename_all = "camelCase")]
+    OnBranch {
+        total_count: u64,
+        nodes: Vec<MergeOnBranch>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Pull {
+        number: u64,
+        state: String,
+        merged_at: Option<String>,
+    },
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MergeOnBranch {
+    number: u64,
+    merged_at: Option<String>,
+    is_cross_repository: bool,
+}
+
+fn merges_query(prs: &BTreeSet<u64>, branches: usize) -> String {
+    let variables: String = (0..branches).map(|n| format!(", $b{n}: String!")).collect();
+    let pulls: String = prs
+        .iter()
+        .map(|pr| format!(" p{pr}: pullRequest(number: {pr}) {{ number state mergedAt }}"))
+        .collect();
+    let on_branches: String = (0..branches)
+        .map(|n| {
+            format!(
+                " b{n}: pullRequests(headRefName: $b{n}, states: [MERGED], first: {HISTORY_PAGE}) {{ totalCount nodes {{ number mergedAt isCrossRepository }} }}"
+            )
+        })
+        .collect();
+    format!(
+        "query($owner: String!, $name: String!, $number: Int!{variables}) {{ repository(owner: $owner, name: $name) {{ issue(number: $number) {{ lastEditedAt editor {{ __typename login }} userContentEdits(first: {HISTORY_PAGE}) {{ totalCount nodes {{ editedAt editor {{ __typename login }} }} }} }}{pulls}{on_branches} }} }}"
+    )
+}
+
+pub fn merged_hold<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    issue: u64,
+    prs: &BTreeSet<u64>,
+    branches: &BTreeSet<String>,
+    instructors: &[String],
+) -> Result<MergedHold, TrackerError> {
+    if prs.is_empty() && branches.is_empty() {
+        return Ok(MergedHold::Clear);
+    }
+    let expected = "a GraphQL response with the issue's edits and every pull request asked for";
+    let mut args = issue_query_args(repo, &merges_query(prs, branches.len()), issue)?;
+    for (n, branch) in branches.iter().enumerate() {
+        args.extend(["-f".to_string(), format!("b{n}={branch}")]);
+    }
+    let answer: MergesAnswer = gh_json(gh, &args, expected)?;
+    let MergesRepository {
+        issue: body,
+        mut found,
+    } = answer.data.repository;
+    let unreadable = || parse_error(&args, expected);
+    let merged = |number: u64, merged_at: Option<String>| {
+        let merged_at = merged_at.ok_or_else(unreadable)?;
+        require_utc_second(&args, "a merge time", &merged_at)?;
+        Ok::<_, TrackerError>(MergedPull { number, merged_at })
+    };
+    let mut merges = Vec::new();
+    for pr in prs {
+        match found.remove(&format!("p{pr}")) {
+            Some(MergesFound::Pull {
+                number,
+                state,
+                merged_at,
+            }) if number == *pr => match state.as_str() {
+                "MERGED" => merges.push(merged(number, merged_at)?),
+                "OPEN" | "CLOSED" => {}
+                _ => return Err(unreadable()),
+            },
+            _ => return Err(unreadable()),
+        }
+    }
+    for n in 0..branches.len() {
+        match found.remove(&format!("b{n}")) {
+            Some(MergesFound::OnBranch { total_count, nodes })
+                if total_count == nodes.len() as u64 =>
+            {
+                for pull in nodes.into_iter().filter(|pull| !pull.is_cross_repository) {
+                    merges.push(merged(pull.number, pull.merged_at)?);
+                }
+            }
+            _ => return Err(unreadable()),
+        }
+    }
+    let times = body
+        .user_content_edits
+        .nodes
+        .iter()
+        .map(|edit| edit.edited_at.as_str())
+        .chain(body.last_edited_at.as_deref());
+    for at in times {
+        require_utc_second(&args, "an edit time", at)?;
+    }
+    Ok(judge_merged_hold(merges, &body, instructors))
+}
+
 /// What the instructors wrote on the issue after `since`.
 pub fn activity_since<G: Gh + ?Sized>(
     gh: &G,
@@ -3913,6 +4104,324 @@ pub(crate) mod case_sensitive {
             finish(args, answer)
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitShape {
+    pub tree: String,
+    pub parents: Vec<String>,
+}
+
+pub(super) const COMMIT_ROW: &str = "{sha, tree: .tree.sha, parents: [.parents[].sha]}";
+const COMMIT_EXPECTED: &str = "JSON of a commit's id, tree and parents";
+
+#[derive(serde::Deserialize)]
+pub(super) struct CommitRow {
+    pub(super) sha: String,
+    pub(super) tree: String,
+    pub(super) parents: Vec<String>,
+}
+
+pub(super) fn commit_row(args: &[String], text: &str) -> Result<CommitRow, TrackerError> {
+    let row: CommitRow = decode(args, COMMIT_EXPECTED, text)?;
+    let whole = [&row.sha, &row.tree]
+        .into_iter()
+        .chain(&row.parents)
+        .all(|id| is_commit_id(id));
+    if whole {
+        Ok(row)
+    } else {
+        Err(parse_error(args, COMMIT_EXPECTED))
+    }
+}
+
+pub(super) fn full_id(id: &str) -> Result<(), TrackerError> {
+    if is_commit_id(id) {
+        Ok(())
+    } else {
+        Err(invalid_argument(id, "a full commit id"))
+    }
+}
+
+pub fn commit_shape<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    sha: &str,
+) -> Result<CommitShape, TrackerError> {
+    full_id(sha)?;
+    let args = vec![
+        "api".to_string(),
+        format!("repos/{repo}/git/commits/{sha}"),
+        "--jq".into(),
+        COMMIT_ROW.into(),
+    ];
+    let row = commit_row(&args, &gh.gh(&args)?)?;
+    if !row.sha.eq_ignore_ascii_case(sha) {
+        return Err(parse_error(&args, "the commit asked for"));
+    }
+    Ok(CommitShape {
+        tree: row.tree,
+        parents: row.parents,
+    })
+}
+
+pub const MAX_COMPARED_FILES: usize = 300;
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct ComparedFile {
+    pub filename: String,
+    #[serde(default)]
+    pub previous_filename: Option<String>,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Comparison {
+    pub files: Vec<ComparedFile>,
+    pub complete: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct RawComparison {
+    merge_base: String,
+    files: Vec<ComparedFile>,
+}
+
+pub fn compare_commits<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    base: &str,
+    head: &str,
+) -> Result<Comparison, TrackerError> {
+    full_id(base)?;
+    full_id(head)?;
+    let args = vec![
+        "api".to_string(),
+        format!("repos/{repo}/compare/{base}...{head}"),
+        "--jq".into(),
+        "{merge_base: .merge_base_commit.sha, files: [.files | .[] | {filename, previous_filename, status}]}".into(),
+    ];
+    let raw: RawComparison = gh_json(gh, &args, "JSON of a comparison's base and files")?;
+    let unreadable = |file: &ComparedFile| {
+        [&file.filename, &file.status]
+            .iter()
+            .any(|word| word.is_empty())
+            || file.previous_filename.as_deref() == Some("")
+            || (file.status == "renamed" && file.previous_filename.is_none())
+    };
+    if raw.files.iter().any(unreadable) {
+        return Err(parse_error(&args, "a path and a status for each file"));
+    }
+    Ok(Comparison {
+        complete: raw.files.len() < MAX_COMPARED_FILES && raw.merge_base.eq_ignore_ascii_case(base),
+        files: raw.files,
+    })
+}
+
+pub(super) fn plain_label(label: &str) -> Result<(), TrackerError> {
+    if label.trim().is_empty() || matches!(label, "." | "..") {
+        return Err(invalid_argument(label, "a label's name"));
+    }
+    Ok(())
+}
+
+pub(super) fn held_pull_label<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    pr: u64,
+    label: &str,
+) -> Result<Option<String>, TrackerError> {
+    plain_label(label)?;
+    let args = vec![
+        "api".to_string(),
+        format!("repos/{repo}/issues/{pr}/labels?per_page=100"),
+        "--paginate".into(),
+        "--jq".into(),
+        "[.[].name]".into(),
+    ];
+    let names: Vec<String> = gh_pages(gh, &args, "JSON arrays of label names")?;
+    Ok(names
+        .into_iter()
+        .find(|name| name.eq_ignore_ascii_case(label)))
+}
+
+pub fn has_pull_label<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    pr: u64,
+    label: &str,
+) -> Result<bool, TrackerError> {
+    Ok(held_pull_label(gh, repo, pr, label)?.is_some())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RefCheckState {
+    NoRun,
+    Missing,
+    Passed,
+    Pending,
+    Interrupted,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefCheck {
+    pub name: String,
+    pub state: RefCheckState,
+    pub conclusion: String,
+    pub run: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct RefRun {
+    pub id: u64,
+    pub workflow_id: u64,
+    pub event: String,
+    pub head_sha: String,
+    pub head_branch: Option<String>,
+    pub same_repo: bool,
+    pub status: String,
+    pub html_url: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct RefJob {
+    pub name: String,
+    pub status: String,
+    pub conclusion: Option<String>,
+}
+
+pub(super) struct RefAsked<'a> {
+    sha: &'a str,
+    event: &'a str,
+    branch: &'a str,
+    encoded: String,
+}
+
+impl<'a> RefAsked<'a> {
+    pub(super) fn new(sha: &'a str, event: &'a str, branch: &'a str) -> Result<Self, TrackerError> {
+        full_id(sha)?;
+        if event.is_empty() || !event.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+            return Err(invalid_argument(event, "a workflow event"));
+        }
+        let encoded = Some(branch)
+            .filter(|branch| is_plain_ref_name(branch))
+            .and_then(encode_branch)
+            .ok_or_else(|| invalid_argument(branch, "a branch name"))?;
+        Ok(Self {
+            sha,
+            event,
+            branch,
+            encoded,
+        })
+    }
+
+    fn made(&self, run: &RefRun) -> bool {
+        run.same_repo
+            && run.event == self.event
+            && run.head_branch.as_deref() == Some(self.branch)
+            && run.head_sha.eq_ignore_ascii_case(self.sha)
+    }
+
+    pub(super) fn judge(
+        &self,
+        runs: Vec<RefRun>,
+        names: &[String],
+        mut jobs_of: impl FnMut(&RefRun) -> Result<Vec<RefJob>, TrackerError>,
+    ) -> Result<Vec<RefCheck>, TrackerError> {
+        let mut newest: BTreeMap<u64, RefRun> = BTreeMap::new();
+        for run in runs.into_iter().filter(|run| self.made(run)) {
+            let known = newest.entry(run.workflow_id).or_insert_with(|| run.clone());
+            if run.id > known.id {
+                *known = run;
+            }
+        }
+        let mut read = Vec::new();
+        for run in newest.into_values() {
+            let jobs = jobs_of(&run)?;
+            read.push((run, jobs));
+        }
+        Ok(names.iter().map(|name| ref_check(name, &read)).collect())
+    }
+}
+
+fn ref_check(name: &str, runs: &[(RefRun, Vec<RefJob>)]) -> RefCheck {
+    let link =
+        |run: &RefRun| Some(run.html_url.clone()).filter(|url| crate::git_auth::github_page(url));
+    let check = |state, conclusion, run: Option<&RefRun>| RefCheck {
+        name: name.to_owned(),
+        state,
+        conclusion,
+        run: run.and_then(link),
+    };
+    let mut worst: Option<RefCheck> = None;
+    for (run, jobs) in runs {
+        for job in jobs.iter().filter(|job| job.name == name) {
+            let (state, conclusion) = ref_outcome(&job.status, job.conclusion.as_deref());
+            if worst.as_ref().is_none_or(|known| state > known.state) {
+                worst = Some(check(state, conclusion, Some(run)));
+            }
+        }
+    }
+    if let Some(decided) = worst.take_if(|known| known.state > RefCheckState::Missing) {
+        return decided;
+    }
+    if let Some((run, _)) = runs.iter().find(|(run, _)| run.status != "completed") {
+        return check(RefCheckState::Pending, run.status.clone(), Some(run));
+    }
+    worst.unwrap_or_else(|| match runs.first() {
+        Some((run, _)) => check(RefCheckState::Missing, String::new(), Some(run)),
+        None => check(RefCheckState::NoRun, String::new(), None),
+    })
+}
+
+fn ref_outcome(status: &str, conclusion: Option<&str>) -> (RefCheckState, String) {
+    let (state, word) = actions_outcome(status, conclusion);
+    let state = match state {
+        CheckState::Failed if matches!(conclusion, Some("cancelled" | "timed_out")) => {
+            RefCheckState::Interrupted
+        }
+        CheckState::Failed => RefCheckState::Failed,
+        CheckState::Pending => RefCheckState::Pending,
+        CheckState::Passed => RefCheckState::Passed,
+        CheckState::Missing => RefCheckState::Missing,
+    };
+    (state, word)
+}
+
+pub fn ref_checks<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    sha: &str,
+    event: &str,
+    branch: &str,
+    names: &[String],
+) -> Result<Vec<RefCheck>, TrackerError> {
+    let asked = RefAsked::new(sha, event, branch)?;
+    let args = vec![
+        "api".to_string(),
+        format!(
+            "repos/{repo}/actions/runs?head_sha={sha}&event={event}&branch={}&per_page=100",
+            asked.encoded
+        ),
+        "--paginate".into(),
+        "--jq".into(),
+        "[.workflow_runs[] | {id, workflow_id, event, head_sha, head_branch, status, html_url, same_repo: (.head_repository.full_name == .repository.full_name)}]".into(),
+    ];
+    let runs: Vec<RefRun> = gh_pages(gh, &args, "JSON arrays of workflow runs")?;
+    asked.judge(runs, names, |run| {
+        let args = vec![
+            "api".to_string(),
+            format!(
+                "repos/{repo}/actions/runs/{}/jobs?filter=latest&per_page=100",
+                run.id
+            ),
+            "--paginate".into(),
+            "--jq".into(),
+            "[.jobs[] | {name, status, conclusion}]".into(),
+        ];
+        gh_pages(gh, &args, "JSON arrays of a run's jobs")
+    })
 }
 
 #[cfg(test)]
@@ -8787,6 +9296,245 @@ mod tests {
         assert!(fake.calls().is_empty());
     }
 
+    mod merged_hold_of_an_issue {
+        use super::*;
+
+        const MERGED: &str = LABELED;
+
+        fn asked() -> (BTreeSet<u64>, BTreeSet<String>) {
+            (
+                BTreeSet::from([12]),
+                BTreeSet::from(["fac/6-1".to_string()]),
+            )
+        }
+
+        fn reply(pull: Value, on_branch: Value, edits: Value) -> Value {
+            let newest = edits["nodes"][0].clone();
+            json!({"data": {"repository": {
+                "issue": {
+                    "lastEditedAt": newest["editedAt"],
+                    "editor": newest["editor"],
+                    "userContentEdits": edits,
+                },
+                "p12": pull,
+                "b0": on_branch,
+            }}})
+        }
+
+        fn pull(state: &str, merged_at: Option<&str>) -> Value {
+            json!({"number": 12, "state": state, "mergedAt": merged_at})
+        }
+
+        fn on_branch(pulls: &[(u64, &str, bool)], total: usize) -> Value {
+            let nodes: Vec<Value> = pulls
+                .iter()
+                .map(|(number, at, fork)| {
+                    json!({"number": number, "mergedAt": at, "isCrossRepository": fork})
+                })
+                .collect();
+            json!({"totalCount": total, "nodes": nodes})
+        }
+
+        fn created() -> Value {
+            edits_json(&newest_first(&[e(CREATED, "tom")]), 1)
+        }
+
+        fn read(answer: Value) -> (Result<MergedHold, TrackerError>, Vec<Vec<String>>) {
+            let fake = FakeTracker::answering([Answer::ok(answer.to_string())]);
+            let (prs, branches) = asked();
+            let found = fake.merged_hold(REPO, 6, &prs, &branches, &names(&["Tom"]));
+            (found, fake.calls())
+        }
+
+        fn found(answer: Value) -> MergedHold {
+            read(answer).0.unwrap()
+        }
+
+        fn held(number: u64, at: &str) -> MergedHold {
+            MergedHold::Held(MergedPull {
+                number,
+                merged_at: at.into(),
+            })
+        }
+
+        #[test]
+        fn asks_for_every_pull_request_branch_and_edit_in_one_call() {
+            let (answer, calls) = read(reply(
+                pull("MERGED", Some(MERGED)),
+                on_branch(&[], 0),
+                created(),
+            ));
+            assert_eq!(answer.unwrap(), held(12, MERGED));
+            assert_eq!(calls.len(), 1);
+            let call = calls[0].join(" ");
+            for part in [
+                "p12: pullRequest(number: 12) { number state mergedAt }",
+                "b0: pullRequests(headRefName: $b0, states: [MERGED], first: 100)",
+                "$b0: String!",
+                "b0=fac/6-1",
+                "issue(number: $number)",
+                "userContentEdits(first: 100)",
+            ] {
+                assert!(call.contains(part), "{part} is not in {call}");
+            }
+        }
+
+        #[test]
+        fn reads_nothing_for_an_issue_whose_runs_name_no_work() {
+            let fake = FakeTracker::new();
+            assert_eq!(
+                fake.merged_hold(
+                    REPO,
+                    6,
+                    &BTreeSet::new(),
+                    &BTreeSet::new(),
+                    &names(&["tom"])
+                )
+                .unwrap(),
+                MergedHold::Clear
+            );
+            assert!(fake.calls().is_empty());
+        }
+
+        #[test]
+        fn is_clear_while_no_pull_request_of_a_run_has_merged() {
+            for state in ["OPEN", "CLOSED"] {
+                assert_eq!(
+                    found(reply(pull(state, None), on_branch(&[], 0), created())),
+                    MergedHold::Clear
+                );
+            }
+        }
+
+        #[test]
+        fn counts_a_merged_pull_request_on_a_branch_but_not_one_from_a_fork() {
+            assert_eq!(
+                found(reply(
+                    pull("CLOSED", None),
+                    on_branch(&[(14, AFTER, false), (15, LATER, true)], 2),
+                    created(),
+                )),
+                held(14, AFTER)
+            );
+        }
+
+        #[test]
+        fn is_lifted_only_by_an_instructors_edit_after_the_newest_merge() {
+            let after_two_merges = |edits: &[Edit]| {
+                found(reply(
+                    pull("MERGED", Some(MERGED)),
+                    on_branch(&[(12, MERGED, false), (14, AFTER, false)], 2),
+                    edits_json(&newest_first(edits), edits.len()),
+                ))
+            };
+            for (at, by, lifted) in [
+                (LATER, "tom", true),
+                (LATER, "eve", false),
+                (AFTER, "tom", false),
+                (LABELED, "tom", false),
+                (BEFORE, "tom", false),
+            ] {
+                let expected = if lifted {
+                    MergedHold::Clear
+                } else {
+                    held(14, AFTER)
+                };
+                assert_eq!(
+                    after_two_merges(&[e(CREATED, "eve"), e(at, by)]),
+                    expected,
+                    "{by} at {at}"
+                );
+            }
+        }
+
+        #[test]
+        fn an_app_that_carries_an_instructors_login_lifts_nothing() {
+            assert_eq!(
+                found(reply(
+                    pull("MERGED", Some(MERGED)),
+                    on_branch(&[], 0),
+                    edits_json(
+                        &newest_first(&[e(CREATED, "tom"), e(AFTER, Who::Bot("tom"))]),
+                        2
+                    ),
+                )),
+                held(12, MERGED)
+            );
+        }
+
+        #[test]
+        fn a_list_of_edits_cut_off_before_the_merge_is_not_judged() {
+            let cut = |oldest: &str| {
+                found(reply(
+                    pull("MERGED", Some(MERGED)),
+                    on_branch(&[], 0),
+                    edits_json(&newest_first(&[e(oldest, "eve"), e(LATER, "eve")]), 150),
+                ))
+            };
+            assert_eq!(
+                cut(AFTER),
+                MergedHold::EditsCut(MergedPull {
+                    number: 12,
+                    merged_at: MERGED.into()
+                })
+            );
+            assert_eq!(cut(BEFORE), held(12, MERGED));
+        }
+
+        #[test]
+        fn an_answer_that_leaves_something_out_is_an_error() {
+            let whole = reply(pull("MERGED", Some(MERGED)), on_branch(&[], 0), created());
+            let without = |path: &str| {
+                let mut answer = whole.clone();
+                answer["data"]["repository"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(path);
+                answer
+            };
+            for (what, answer) in [
+                ("the pull request", without("p12")),
+                ("the branch", without("b0")),
+                ("the issue", without("issue")),
+                (
+                    "the merge time",
+                    reply(pull("MERGED", None), on_branch(&[], 0), created()),
+                ),
+                (
+                    "a known state",
+                    reply(pull("QUEUED", None), on_branch(&[], 0), created()),
+                ),
+                (
+                    "a merge time in UTC",
+                    reply(
+                        pull("MERGED", Some("yesterday")),
+                        on_branch(&[], 0),
+                        created(),
+                    ),
+                ),
+                (
+                    "every pull request on the branch",
+                    reply(
+                        pull("CLOSED", None),
+                        on_branch(&[(14, AFTER, false)], 101),
+                        created(),
+                    ),
+                ),
+                (
+                    "an edit time in UTC",
+                    reply(
+                        pull("CLOSED", None),
+                        on_branch(&[], 0),
+                        edits_json(&newest_first(&[e("yesterday", "tom")]), 1),
+                    ),
+                ),
+            ] {
+                let (found, calls) = read(answer);
+                assert!(is_parse_error_of(found.err(), &calls[0]), "without {what}");
+            }
+        }
+    }
+
     #[test]
     fn approval_sends_one_graphql_call_for_the_issue_and_uses_the_instructors_it_is_given() {
         let answer = json!({"data": {"repository": {"issue": {
@@ -13175,5 +13923,500 @@ mod council {
         ] {
             read(row).unwrap_err();
         }
+    }
+}
+
+#[cfg(test)]
+mod merge_queue {
+    use super::super::Tracker;
+    use super::super::fake::FakeTracker;
+    use super::super::gh::Answer;
+    use super::*;
+
+    const REPO: &str = "rawphp/softfac";
+    const SHA: &str = "ba5eba5eba5eba5eba5eba5eba5eba5eba5eba5e";
+    const HEAD: &str = "4ead4ead4ead4ead4ead4ead4ead4ead4ead4ead";
+    const TREE: &str = "7ee07ee07ee07ee07ee07ee07ee07ee07ee07ee0";
+    const RUN_URL: &str = "https://github.com/rawphp/softfac/actions/runs/";
+
+    fn is_kind<T: std::fmt::Debug>(answer: Result<T, TrackerError>, wanted: OtherKind) -> bool {
+        matches!(answer, Err(TrackerError::Other { kind, .. }) if kind == wanted)
+    }
+
+    #[test]
+    fn a_commit_is_read_as_its_tree_and_its_parents() {
+        let gh = FakeTracker::answering([Answer::ok(format!(
+            r#"{{"sha":"{SHA}","tree":"{TREE}","parents":["{HEAD}"]}}"#
+        ))]);
+        assert_eq!(
+            gh.commit_shape(REPO, SHA),
+            Ok(CommitShape {
+                tree: TREE.into(),
+                parents: vec![HEAD.into()],
+            })
+        );
+        assert_eq!(
+            gh.calls(),
+            [[
+                "api",
+                &format!("repos/rawphp/softfac/git/commits/{SHA}"),
+                "--jq",
+                "{sha, tree: .tree.sha, parents: [.parents[].sha]}",
+            ]]
+        );
+    }
+
+    #[test]
+    fn a_commit_of_another_id_or_without_full_ids_is_no_answer() {
+        for row in [
+            format!(r#"{{"sha":"{HEAD}","tree":"{TREE}","parents":[]}}"#),
+            format!(r#"{{"sha":"{SHA}","tree":"7ee0","parents":[]}}"#),
+            format!(r#"{{"sha":"{SHA}","tree":"{TREE}","parents":["ba5e"]}}"#),
+            format!(r#"{{"sha":"{SHA}","tree":null,"parents":[]}}"#),
+        ] {
+            let gh = FakeTracker::answering([Answer::ok(row.clone())]);
+            assert!(
+                is_kind(gh.commit_shape(REPO, SHA), OtherKind::Parse),
+                "{row}"
+            );
+        }
+    }
+
+    fn compared(merge_base: &str, files: serde_json::Value) -> Answer {
+        Answer::ok(serde_json::json!({"merge_base": merge_base, "files": files}).to_string())
+    }
+
+    fn many(count: usize) -> serde_json::Value {
+        (0..count)
+            .map(|n| serde_json::json!({"filename": format!("f{n}"), "status": "added"}))
+            .collect()
+    }
+
+    #[test]
+    fn a_comparison_lists_each_file_with_its_old_and_new_path_and_status() {
+        let gh = FakeTracker::answering([compared(
+            SHA,
+            serde_json::json!([
+                {"filename": "new.rs", "previous_filename": "old.rs", "status": "renamed"},
+                {"filename": "gone.rs", "previous_filename": null, "status": "removed"},
+            ]),
+        )]);
+        let file = |filename: &str, previous: Option<&str>, status: &str| ComparedFile {
+            filename: filename.into(),
+            previous_filename: previous.map(str::to_owned),
+            status: status.into(),
+        };
+        assert_eq!(
+            gh.compare_commits(REPO, SHA, HEAD),
+            Ok(Comparison {
+                files: vec![
+                    file("new.rs", Some("old.rs"), "renamed"),
+                    file("gone.rs", None, "removed"),
+                ],
+                complete: true,
+            })
+        );
+        assert_eq!(
+            gh.calls(),
+            [[
+                "api",
+                &format!("repos/rawphp/softfac/compare/{SHA}...{HEAD}"),
+                "--jq",
+                "{merge_base: .merge_base_commit.sha, files: [.files | .[] | {filename, previous_filename, status}]}",
+            ]]
+        );
+    }
+
+    #[test]
+    fn a_comparison_at_githubs_limit_or_from_another_base_is_not_whole() {
+        for (merge_base, count, complete) in [
+            (SHA, 0, true),
+            (SHA, 299, true),
+            (SHA, 300, false),
+            (SHA, 301, false),
+            (TREE, 1, false),
+        ] {
+            let gh = FakeTracker::answering([compared(merge_base, many(count))]);
+            let read = gh.compare_commits(REPO, SHA, HEAD).unwrap();
+            assert_eq!((read.files.len(), read.complete), (count, complete));
+        }
+    }
+
+    #[test]
+    fn a_file_without_a_path_a_status_or_its_old_name_is_no_comparison() {
+        for file in [
+            serde_json::json!({"filename": "", "status": "added"}),
+            serde_json::json!({"filename": "a", "status": ""}),
+            serde_json::json!({"filename": "a"}),
+            serde_json::json!({"filename": "a", "status": "renamed"}),
+            serde_json::json!({"filename": "a", "previous_filename": "", "status": "renamed"}),
+        ] {
+            let gh = FakeTracker::answering([compared(SHA, serde_json::json!([file]))]);
+            assert!(
+                is_kind(gh.compare_commits(REPO, SHA, HEAD), OtherKind::Parse),
+                "{file}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_label_on_a_pull_request_is_found_whatever_its_case_and_page() {
+        for (answer, held) in [
+            (r#"["bug"]["Queue:Out"]"#, true),
+            (r#"["bug","queue:outer"]"#, false),
+            ("[]", false),
+        ] {
+            let gh = FakeTracker::answering([Answer::ok(answer)]);
+            assert_eq!(
+                gh.has_pull_label(REPO, 12, "queue:out"),
+                Ok(held),
+                "{answer}"
+            );
+            assert_eq!(
+                gh.calls(),
+                [[
+                    "api",
+                    "repos/rawphp/softfac/issues/12/labels?per_page=100",
+                    "--paginate",
+                    "--jq",
+                    "[.[].name]",
+                ]]
+            );
+        }
+    }
+
+    #[test]
+    fn an_id_that_is_not_full_is_refused_before_any_read() {
+        let gh = FakeTracker::new();
+        for id in ["main", "ba5eba5", ""] {
+            assert!(is_kind(
+                gh.commit_shape(REPO, id),
+                OtherKind::InvalidArgument
+            ));
+            assert!(is_kind(
+                gh.compare_commits(REPO, id, SHA),
+                OtherKind::InvalidArgument
+            ));
+            assert!(is_kind(
+                gh.compare_commits(REPO, SHA, id),
+                OtherKind::InvalidArgument
+            ));
+            assert!(is_kind(
+                gh.ref_checks(REPO, id, "push", "main", &names(&["check"])),
+                OtherKind::InvalidArgument
+            ));
+        }
+        for (event, branch) in [
+            ("", "main"),
+            ("push&x=1", "main"),
+            ("push", ""),
+            ("push", "a..b"),
+        ] {
+            assert!(is_kind(
+                gh.ref_checks(REPO, SHA, event, branch, &names(&["check"])),
+                OtherKind::InvalidArgument
+            ));
+        }
+        assert!(is_kind(
+            gh.has_pull_label(REPO, 12, ""),
+            OtherKind::InvalidArgument
+        ));
+        assert_eq!(gh.calls(), Vec::<Vec<String>>::new());
+    }
+
+    fn names(names: &[&str]) -> Vec<String> {
+        names.iter().map(|&name| name.to_owned()).collect()
+    }
+
+    fn run(id: u64, workflow: u64, status: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id, "workflow_id": workflow, "event": "push", "head_sha": SHA,
+            "head_branch": "main", "same_repo": true, "status": status,
+            "html_url": format!("{RUN_URL}{id}"),
+        })
+    }
+
+    fn with(mut run: serde_json::Value, key: &str, value: serde_json::Value) -> serde_json::Value {
+        run[key] = value;
+        run
+    }
+
+    fn rows(rows: Vec<serde_json::Value>) -> Answer {
+        Answer::ok(serde_json::Value::Array(rows).to_string())
+    }
+
+    fn job(name: &str, status: &str, conclusion: Option<&str>) -> serde_json::Value {
+        serde_json::json!({"name": name, "status": status, "conclusion": conclusion})
+    }
+
+    fn standing(answers: Vec<Answer>) -> (RefCheckState, String, Option<String>) {
+        let gh = FakeTracker::answering(answers);
+        let mut read = gh
+            .ref_checks(REPO, SHA, "push", "main", &names(&["check"]))
+            .unwrap();
+        assert_eq!(read.len(), 1);
+        let check = read.remove(0);
+        assert_eq!(check.name, "check");
+        (
+            check.state,
+            check.conclusion,
+            check
+                .run
+                .map(|url| url.strip_prefix(RUN_URL).unwrap().to_owned()),
+        )
+    }
+
+    #[test]
+    fn the_checks_of_a_ref_are_read_by_its_runs_and_then_their_jobs() {
+        let gh = FakeTracker::answering([
+            rows(vec![run(7, 1, "completed")]),
+            rows(vec![
+                job("check", "completed", Some("success")),
+                job("lint", "completed", Some("failure")),
+            ]),
+        ]);
+        let read = gh
+            .ref_checks(REPO, SHA, "push", "foundry-queue/a+b", &names(&["check"]))
+            .unwrap();
+        assert_eq!(read[0].state, RefCheckState::NoRun);
+        assert_eq!(gh.calls().len(), 1);
+        assert_eq!(
+            gh.calls()[0][1],
+            format!(
+                "repos/rawphp/softfac/actions/runs?head_sha={SHA}&event=push&branch=foundry-queue/a%2Bb&per_page=100"
+            )
+        );
+
+        let gh = FakeTracker::answering([
+            rows(vec![run(7, 1, "completed")]),
+            rows(vec![
+                job("check", "completed", Some("success")),
+                job("lint", "completed", Some("failure")),
+            ]),
+        ]);
+        let link = || Some(format!("{RUN_URL}7"));
+        assert_eq!(
+            gh.ref_checks(REPO, SHA, "push", "main", &names(&["lint", "check"])),
+            Ok(vec![
+                RefCheck {
+                    name: "lint".into(),
+                    state: RefCheckState::Failed,
+                    conclusion: "failure".into(),
+                    run: link(),
+                },
+                RefCheck {
+                    name: "check".into(),
+                    state: RefCheckState::Passed,
+                    conclusion: "success".into(),
+                    run: link(),
+                },
+            ])
+        );
+        assert_eq!(
+            gh.calls(),
+            [
+                vec![
+                    "api".to_owned(),
+                    format!(
+                        "repos/rawphp/softfac/actions/runs?head_sha={SHA}&event=push&branch=main&per_page=100"
+                    ),
+                    "--paginate".into(),
+                    "--jq".into(),
+                    "[.workflow_runs[] | {id, workflow_id, event, head_sha, head_branch, status, html_url, same_repo: (.head_repository.full_name == .repository.full_name)}]".into(),
+                ],
+                vec![
+                    "api".to_owned(),
+                    "repos/rawphp/softfac/actions/runs/7/jobs?filter=latest&per_page=100".into(),
+                    "--paginate".into(),
+                    "--jq".into(),
+                    "[.jobs[] | {name, status, conclusion}]".into(),
+                ],
+            ]
+        );
+    }
+
+    #[test]
+    fn each_word_github_gives_a_job_has_its_own_state() {
+        use RefCheckState::{Failed, Interrupted, Missing, Passed, Pending};
+        for (status, conclusion, state) in [
+            ("completed", Some("success"), Passed),
+            ("completed", Some("failure"), Failed),
+            ("completed", Some("neutral"), Failed),
+            ("completed", Some("action_required"), Failed),
+            ("completed", None, Failed),
+            ("completed", Some("skipped"), Missing),
+            ("completed", Some("cancelled"), Interrupted),
+            ("completed", Some("timed_out"), Interrupted),
+            ("queued", None, Pending),
+            ("in_progress", None, Pending),
+        ] {
+            let read = standing(vec![
+                rows(vec![run(7, 1, "completed")]),
+                rows(vec![job("check", status, conclusion)]),
+            ]);
+            let said = conclusion.unwrap_or(status).to_owned();
+            assert_eq!(
+                read,
+                (state, said, Some("7".into())),
+                "{status} {conclusion:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_check_missing_from_a_completed_run_is_told_from_one_not_there_yet_and_from_no_run() {
+        let other = || rows(vec![job("lint", "completed", Some("success"))]);
+        assert_eq!(
+            standing(vec![rows(vec![run(7, 1, "completed")]), other()]),
+            (RefCheckState::Missing, String::new(), Some("7".into()))
+        );
+        assert_eq!(
+            standing(vec![rows(vec![run(7, 1, "in_progress")]), other()]),
+            (
+                RefCheckState::Pending,
+                "in_progress".into(),
+                Some("7".into())
+            )
+        );
+        assert_eq!(
+            standing(vec![rows(vec![])]),
+            (RefCheckState::NoRun, String::new(), None)
+        );
+        assert_eq!(
+            standing(vec![
+                rows(vec![run(7, 1, "completed"), run(8, 2, "queued")]),
+                other(),
+                rows(vec![]),
+            ]),
+            (RefCheckState::Pending, "queued".into(), Some("8".into()))
+        );
+    }
+
+    #[test]
+    fn a_run_on_another_ref_event_commit_or_repo_never_counts() {
+        for (key, value) in [
+            ("head_branch", serde_json::json!("foundry-queue/2256-1")),
+            ("head_branch", serde_json::json!(null)),
+            ("event", serde_json::json!("pull_request")),
+            ("head_sha", serde_json::json!(HEAD)),
+            ("same_repo", serde_json::json!(false)),
+        ] {
+            assert_eq!(
+                standing(vec![rows(vec![with(
+                    run(9, 1, "completed"),
+                    key,
+                    value.clone()
+                )])]),
+                (RefCheckState::NoRun, String::new(), None),
+                "{key} {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_newest_run_of_a_workflow_decides_wherever_github_lists_it() {
+        for listed in [[7, 9], [9, 7]] {
+            let runs = listed.map(|id| run(id, 1, "completed")).to_vec();
+            let gh = FakeTracker::answering([
+                rows(runs),
+                rows(vec![job("check", "completed", Some("success"))]),
+            ]);
+            let read = gh
+                .ref_checks(REPO, SHA, "push", "main", &names(&["check"]))
+                .unwrap();
+            assert_eq!(read[0].run, Some(format!("{RUN_URL}9")));
+            assert_eq!(gh.calls().len(), 2);
+            assert!(gh.calls()[1][1].contains("/runs/9/jobs"));
+        }
+    }
+
+    #[test]
+    fn a_name_two_workflows_run_is_as_good_as_its_worst_run_but_a_skipped_one_says_nothing() {
+        use RefCheckState::{Failed, Interrupted, Passed, Pending};
+        let jobs =
+            |status: &str, conclusion: Option<&str>| rows(vec![job("check", status, conclusion)]);
+        for (one, two, state) in [
+            (Some("success"), Some("failure"), Failed),
+            (Some("cancelled"), Some("failure"), Failed),
+            (Some("success"), Some("cancelled"), Interrupted),
+            (Some("success"), None, Pending),
+            (Some("cancelled"), None, Interrupted),
+            (Some("skipped"), Some("success"), Passed),
+            (Some("skipped"), None, Pending),
+        ] {
+            let word = |conclusion: Option<&str>| {
+                jobs(
+                    if conclusion.is_some() {
+                        "completed"
+                    } else {
+                        "queued"
+                    },
+                    conclusion,
+                )
+            };
+            for (first, second) in [(one, two), (two, one)] {
+                let read = standing(vec![
+                    rows(vec![run(7, 1, "completed"), run(8, 2, "completed")]),
+                    word(first),
+                    word(second),
+                ]);
+                assert_eq!(read.0, state, "{first:?} {second:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_passed_check_does_not_wait_for_a_run_that_does_not_name_it() {
+        let read = standing(vec![
+            rows(vec![run(7, 1, "completed"), run(8, 2, "in_progress")]),
+            rows(vec![job("check", "completed", Some("success"))]),
+            rows(vec![job("deploy", "in_progress", None)]),
+        ]);
+        assert_eq!(read.0, RefCheckState::Passed);
+    }
+
+    #[test]
+    fn a_skipped_check_waits_for_a_run_that_does_not_name_it_yet() {
+        let skipped = || rows(vec![job("check", "completed", Some("skipped"))]);
+        let unnamed = || rows(vec![job("deploy", "in_progress", None)]);
+        let pending = (
+            RefCheckState::Pending,
+            "in_progress".to_owned(),
+            Some("8".to_owned()),
+        );
+        for (skips, waits, jobs) in [
+            (1, 2, [skipped(), unnamed()]),
+            (2, 1, [unnamed(), skipped()]),
+        ] {
+            let done = run(7, skips, "completed");
+            let going = run(8, waits, "in_progress");
+            for listed in [vec![done.clone(), going.clone()], vec![going, done]] {
+                let [first, second] = jobs.clone();
+                assert_eq!(standing(vec![rows(listed), first, second]), pending);
+            }
+        }
+    }
+
+    #[test]
+    fn a_link_that_does_not_point_at_github_is_not_passed_on() {
+        let read = standing(vec![
+            rows(vec![with(
+                run(7, 1, "completed"),
+                "html_url",
+                serde_json::json!("https://example.com/7"),
+            )]),
+            rows(vec![job("check", "completed", Some("success"))]),
+        ]);
+        assert_eq!(read, (RefCheckState::Passed, "success".into(), None));
+    }
+
+    #[test]
+    fn a_run_whose_jobs_cannot_be_read_is_an_error_and_never_a_state() {
+        let gh = FakeTracker::answering([
+            rows(vec![run(7, 1, "completed")]),
+            Answer::fail(1, "gh: Server Error (HTTP 502)"),
+        ]);
+        gh.ref_checks(REPO, SHA, "push", "main", &names(&["check"]))
+            .unwrap_err();
     }
 }

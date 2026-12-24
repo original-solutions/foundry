@@ -57,7 +57,7 @@ use crate::factory::github::read::{
     is_utc_second,
 };
 use crate::factory::github::{
-    Blocker, Claim, FactoryIdentity, IssueDetail, OtherKind, TrackerError, newest_claim,
+    Blocker, Claim, Commenting, FactoryIdentity, IssueDetail, OtherKind, TrackerError, newest_claim,
 };
 use crate::factory::ledger::events::{
     Cause, CauseStep, Event, ModelOption, OptionValue, Outcome, ResumedFrom, names,
@@ -68,6 +68,7 @@ use crate::factory::lifecycle::base;
 use crate::factory::lifecycle::{
     Action, Event as LifecycleEvent, InvalidTransition, State, transition,
 };
+use crate::factory::merged_hold::{self, Judged};
 use crate::factory::messages::{self, CUT_SHORT_COMMENT, Message, ResumeFrom};
 use crate::factory::pass::{FROM_TEXT, POSTPONED_WAIT, blocked_by, postponed};
 use crate::factory::text;
@@ -148,7 +149,8 @@ pub enum ClaimOutcome {
 /// Claims `issue`, to be built at `target`. See the module's words for the order.
 pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOutcome, RunError> {
     let repo = ctx.repo();
-    let detail = ctx.tracker()?.issue(repo, issue)?;
+    let tracker = ctx.tracker()?;
+    let detail = tracker.issue(repo, issue)?;
     // A closed issue is never claimed, whatever its label says: its unfinished runs are ended.
     if detail.closed {
         return abandon_closed(ctx, issue);
@@ -162,6 +164,9 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
         return Ok(ClaimOutcome::Skipped {
             reason: format!("issue #{issue} is not factory:ready"),
         });
+    }
+    if let Some(held) = held_for_a_merge(ctx, tracker, issue)? {
+        return Ok(held);
     }
     if let Some(refusal) = claim_refusal(ctx, &detail)? {
         return Ok(refusal);
@@ -390,28 +395,39 @@ fn director_approval(
     let Some(why) = director_check(ctx, detail, &label.record, &label.bots)? else {
         return Ok(Ok(label));
     };
+    refuse_readied(ctx, issue, &label.stopped, &why, labeled_at)?;
+    put_back(ctx, issue, &label.record, &why).map(Err)
+}
+
+fn refuse_readied(
+    ctx: &RunContext<'_>,
+    issue: u64,
+    stopped: &RunId,
+    why: &str,
+    refused_label: Option<&str>,
+) -> Result<(), RunError> {
     ctx.held()?;
     let refused = Happened {
         project: Some(ctx.project.id),
         issue: Some(issue),
-        run: Some(label.stopped.clone()),
+        run: Some(stopped.clone()),
         event: DirectorEventKind::DraftRefused,
-        text: why.clone(),
+        text: why.to_owned(),
         work: None,
     };
     ctx.director
         .move_telling(
-            &label.stopped,
+            stopped,
             DirectorStateName::Readied,
             DirectorMove {
-                reason: Some(why.clone()),
-                refused_label: labeled_at.map(str::to_owned),
+                reason: Some(why.to_owned()),
+                refused_label: refused_label.map(str::to_owned),
                 ..DirectorMove::to(DirectorState::Refused)
             },
             |_| Some(refused.clone()),
         )
         .map_err(director_error)?;
-    put_back(ctx, issue, &label.record, &why).map(Err)
+    Ok(())
 }
 
 fn refused_before(
@@ -604,6 +620,38 @@ fn already_said(
         Some(label) => is_utc_second(&created_at) && created_at.as_str() > label.as_str(),
         None => true,
     })
+}
+
+fn retire_readied(ctx: &RunContext<'_>, issue: u64, why: &str) -> Result<(), RunError> {
+    let next = ctx.ledger.next_attempt(ctx.repo(), issue)?;
+    let Some((stopped, _)) = readied_record(ctx, issue, next)? else {
+        return Ok(());
+    };
+    refuse_readied(ctx, issue, &stopped, why, None)
+}
+
+fn held_for_a_merge(
+    ctx: &RunContext<'_>,
+    tracker: &dyn Commenting,
+    issue: u64,
+) -> Result<Option<ClaimOutcome>, RunError> {
+    let repo = ctx.repo();
+    let judged = merged_hold::judge(ctx.ledger, tracker, repo, issue, &ctx.config.instructors)?;
+    let pr = match judged {
+        Judged::Clear => return Ok(None),
+        Judged::Waits(reason) => return Ok(Some(ClaimOutcome::Skipped { reason })),
+        Judged::Held(pull) => pull.number,
+    };
+    let reason = merged_hold::reason(issue, pr);
+    retire_readied(ctx, issue, &reason)?;
+    ctx.held()?;
+    let identity = ctx.project.identity();
+    Ok(Some(
+        match merged_hold::put_back(tracker, repo, issue, &identity, pr) {
+            Ok(()) => ClaimOutcome::Refused { reason },
+            Err(reason) => ClaimOutcome::Skipped { reason },
+        },
+    ))
 }
 
 /// Takes a refused `ready` issue back to `proposed`: the comment first, then the label. There is

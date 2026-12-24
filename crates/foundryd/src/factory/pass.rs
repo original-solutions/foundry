@@ -1351,7 +1351,7 @@ impl<'a, 'w> Pass<'a, 'w> {
 
     fn note(&mut self, run: &RunId, said: impl Into<String>) {
         let said = said.into();
-        if said.starts_with("error: ") || said.starts_with("the resume waits for ") {
+        if said.starts_with("error: ") || said.starts_with("the resume waits") {
             self.notes.insert(run.clone(), said.clone());
         }
         self.report.runs.push((run.clone(), said));
@@ -1493,7 +1493,10 @@ impl<'a, 'w> Pass<'a, 'w> {
             let ctx = self.ctx(self.config);
             let said = match resumed::advance(&ctx, &held) {
                 Ok(step) => {
-                    moved |= step != resumed::ResumedStep::Waiting;
+                    moved |= !matches!(
+                        step,
+                        resumed::ResumedStep::Waiting | resumed::ResumedStep::WaitsFor(_)
+                    );
                     match &step {
                         resumed::ResumedStep::Resumed => {
                             resumed.extend(resumed::next_of(&held.record.run));
@@ -1501,7 +1504,10 @@ impl<'a, 'w> Pass<'a, 'w> {
                         resumed::ResumedStep::Withdrawn(why) => self.owe(&held.record, why),
                         _ => {}
                     }
-                    format!("resumed: {step:?}")
+                    match step {
+                        resumed::ResumedStep::WaitsFor(why) => format!("the resume waits: {why}"),
+                        step => format!("resumed: {step:?}"),
+                    }
                 }
                 Err(error) => ending(error)?,
             };
@@ -3070,6 +3076,12 @@ impl<'a, 'w> Pass<'a, 'w> {
                         Some(ResumeState::Failed { cause, reason }) => {
                             messages::resume_failed(cause.word(), reason.as_deref().unwrap_or(""))
                         }
+                        Some(ResumeState::Starting) => self
+                            .notes
+                            .get(&done.run.run)
+                            .map(|why| world.tracker.hide(why))
+                            .or_else(|| done.reason.clone())
+                            .unwrap_or_default(),
                         _ => done.reason.clone().unwrap_or_default(),
                     };
                     self.results.held_up.push(HeldUp {
@@ -3555,7 +3567,12 @@ pub(crate) mod testing {
         pub(crate) merge_state: BTreeMap<u64, String>,
         pub(crate) undrafted: BTreeSet<u64>,
         pub(crate) rollup: BTreeMap<u64, serde_json::Value>,
+        pub(crate) merged_at: BTreeMap<u64, String>,
+        pub(crate) body_edits: BTreeMap<u64, Vec<(String, String)>>,
+        pub(crate) edits_total: BTreeMap<u64, u64>,
     }
+
+    pub(crate) const MERGED_AT: &str = "2031-05-06T07:20:00Z";
 
     /// GitHub as one login sees one repo, every issue kept, every call recorded.
     pub(crate) struct Hub {
@@ -3638,6 +3655,93 @@ pub(crate) mod testing {
             let id = self.lock().next_comment;
             self.lock().comment_times.insert(id, at.into());
             self.comment_as(issue, author, body);
+        }
+
+        pub(crate) fn merge_at(&self, pr: u64, branch: &str, at: &str) {
+            let mut state = self.lock();
+            state.pulls.insert(pr, branch.into());
+            state.merged.insert(pr);
+            state.merged_at.insert(pr, at.into());
+        }
+
+        pub(crate) fn edit_body(&self, issue: u64, by: &str, at: &str) {
+            self.lock()
+                .body_edits
+                .entry(issue)
+                .or_default()
+                .push((at.into(), by.into()));
+        }
+
+        fn merges_answer(state: &HubState, args: &[String]) -> String {
+            let n = Self::number_arg(args).unwrap_or(0);
+            let when = |pr: &u64| {
+                state
+                    .merged_at
+                    .get(pr)
+                    .cloned()
+                    .unwrap_or_else(|| MERGED_AT.into())
+            };
+            let nodes: Vec<Value> = state
+                .body_edits
+                .get(&n)
+                .into_iter()
+                .flatten()
+                .rev()
+                .map(|(at, by)| {
+                    json!({"editedAt": at, "editor": {"__typename": "User", "login": by}})
+                })
+                .collect();
+            let newest = nodes.first().cloned().unwrap_or_else(|| json!({}));
+            let mut repository = serde_json::Map::new();
+            repository.insert(
+                "issue".into(),
+                json!({
+                    "lastEditedAt": newest["editedAt"],
+                    "editor": newest["editor"],
+                    "userContentEdits": {
+                        "totalCount": state.edits_total.get(&n).copied().unwrap_or(nodes.len() as u64),
+                        "nodes": nodes,
+                    },
+                }),
+            );
+            let asked = args.join(" ");
+            for pr in asked
+                .split("pullRequest(number: ")
+                .skip(1)
+                .filter_map(|rest| rest.split_once(')')?.0.parse::<u64>().ok())
+            {
+                let merged = state.merged.contains(&pr);
+                repository.insert(
+                    format!("p{pr}"),
+                    json!({
+                        "number": pr,
+                        "state": if merged { "MERGED" } else { "OPEN" },
+                        "mergedAt": if merged { json!(when(&pr)) } else { Value::Null },
+                    }),
+                );
+            }
+            for (name, branch) in Self::flag_values(args, "-f")
+                .iter()
+                .filter_map(|flag| flag.split_once('='))
+                .filter(|(name, _)| {
+                    name.strip_prefix('b')
+                        .is_some_and(|rest| rest.parse::<u64>().is_ok())
+                })
+            {
+                let found: Vec<Value> = state
+                    .pulls
+                    .iter()
+                    .filter(|(pr, head)| *head == branch && state.merged.contains(*pr))
+                    .map(|(pr, _)| {
+                        json!({"number": pr, "mergedAt": when(pr), "isCrossRepository": false})
+                    })
+                    .collect();
+                repository.insert(
+                    name.into(),
+                    json!({"totalCount": found.len(), "nodes": found}),
+                );
+            }
+            json!({"data": {"repository": repository}}).to_string()
         }
 
         pub(crate) fn fail(&self, needle: &str, times: usize) {
@@ -3855,6 +3959,9 @@ pub(crate) mod testing {
                         data.insert(format!("i{n}"), found);
                     }
                     Ok(json!({"data": data}).to_string())
+                }
+                (Some("api"), Some("graphql")) if joined.contains("mergedAt") => {
+                    Ok(Self::merges_answer(&state, args))
                 }
                 (Some("api"), Some("graphql")) => {
                     let _ = Self::number_arg(args);

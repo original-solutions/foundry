@@ -72,6 +72,7 @@ pub mod held;
 pub mod lease;
 pub mod ledger;
 pub mod lifecycle;
+pub mod merged_hold;
 pub mod messages;
 pub mod pass;
 pub mod placing;

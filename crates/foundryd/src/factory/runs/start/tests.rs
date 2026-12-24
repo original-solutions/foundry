@@ -1210,6 +1210,43 @@ mod older_runs_of_the_issue {
     }
 }
 
+mod an_issue_whose_pull_request_merged {
+    use super::*;
+    use crate::factory::worker::AlwaysHeld;
+
+    #[test]
+    fn is_told_and_moved_only_while_the_lease_is_held() {
+        let mut rig = Rig::new();
+        rig.write(
+            &run_id(1),
+            Event::PrOpened {
+                pr: 12,
+                url: format!("https://github.com/{REPO}/pull/12"),
+            },
+        );
+        rig.sim.set_pull(
+            12,
+            SimPull {
+                state: "MERGED",
+                draft: false,
+                head: "fac/8-1".into(),
+                base: "main".into(),
+                cross: false,
+            },
+        );
+        rig.guard = Box::new(HeldFor::new(1));
+        let lost = claim_it(&rig);
+        assert!(matches!(lost, Err(RunError::LeaseLost(_))), "{lost:?}");
+        assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
+
+        rig.guard = Box::new(AlwaysHeld(1));
+        let held = claim_it(&rig).unwrap();
+        assert!(matches!(held, ClaimOutcome::Refused { .. }), "{held:?}");
+        assert_eq!(rig.sim.labels(), ["factory:proposed"]);
+        assert!(rig.ledger.read(&run_id(2)).unwrap().is_empty());
+    }
+}
+
 mod a_closed_issue {
     use super::*;
 
