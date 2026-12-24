@@ -3,7 +3,7 @@ import { type AttentionItem, runOfItem } from "../attention/attention";
 import { atBuildingStep, branchIssue, gateWorkspace, issueUrl, readyBlocked, runParts, stepStage, type StepStage, upNext } from "../factory";
 import { buildRecorded, type EndedSession, gateUnsaid, type MachineView, newestHostSessions, relayOwner, relayState, settledIn, type WorkspaceView } from "../fleet";
 import { githubRepo } from "../integrations";
-import type { IssueRef } from "../generated/wire";
+import type { IssueRef, RunQueueState } from "../generated/wire";
 import { type Glyph, sessionGlyph, terminalGlyph, urgency } from "../labels";
 import { runDead } from "../slots";
 
@@ -353,7 +353,21 @@ function placeOf(card: Draft, prs: FlowInput["prs"]): Column | undefined {
   return stage && COLUMN_OF[stage];
 }
 
-function runOrder(projects: Project[]): (a: FlowCard, b: FlowCard) => number {
+const QUEUE_ORDER: Record<RunQueueState, number> = { testing: 0, waiting: 1, person: 2, out: 3, unknown: 4 };
+
+function queueOrder(a: FlowCard, b: FlowCard): number {
+  const at = (card: FlowCard): [number, number] => {
+    const queue = liveOf(card)?.queue;
+    if (queue === undefined) return [5, 0];
+    const placed = queue.state === "testing" || queue.state === "waiting";
+    return [QUEUE_ORDER[queue.state], placed ? (queue.place ?? Number.MAX_SAFE_INTEGER) : 0];
+  };
+  const [aState, aPlace] = at(a);
+  const [bState, bPlace] = at(b);
+  return aState - bState || aPlace - bPlace;
+}
+
+function runOrder(projects: Project[], within: (a: FlowCard, b: FlowCard) => number = () => 0): (a: FlowCard, b: FlowCard) => number {
   const at = (p: string | undefined) => {
     const i = projects.findIndex((x) => x.id === p);
     return i < 0 ? Infinity : i;
@@ -363,6 +377,8 @@ function runOrder(projects: Project[]): (a: FlowCard, b: FlowCard) => number {
     const y = runParts(b.run?.item ?? {});
     const project = at(a.project) - at(b.project);
     if (project !== 0 && !Number.isNaN(project)) return project;
+    const queue = within(a, b);
+    if (queue !== 0) return queue;
     if (x && y && x.issue !== y.issue) return x.issue - y.issue;
     if (x && y && x.attempt !== y.attempt) return x.attempt - y.attempt;
     return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
@@ -378,7 +394,7 @@ function stable<T>(list: T[], compare: (a: T, b: T) => number): T[] {
 
 function ordered(column: Column, cards: FlowCard[], input: FlowInput): FlowCard[] {
   if (column === "next") return cards;
-  const byRun = runOrder(input.projects);
+  const byRun = runOrder(input.projects, column === "merge" ? queueOrder : undefined);
   const leadVersion = (c: FlowCard) => versionOf(input.versions, c.lead?.kind === "session" ? c.lead.session : undefined);
   const kindRank = (c: FlowCard) => (c.kind === "run" ? 0 : c.kind === "manual" ? 1 : 2);
   const groupOrder = (a: FlowCard, b: FlowCard) => kindRank(a) - kindRank(b) || (a.kind === "run" && b.kind === "run" ? byRun(a, b) : a.kind === "manual" && b.kind === "manual" ? leadVersion(a) - leadVersion(b) || 0 : 0);

@@ -66,7 +66,7 @@ crates/foundryd/src/factory/placing.rs 130
 crates/foundryd/src/factory/runs/building.rs 601
 crates/foundryd/src/factory/runs/feedback.rs 733
 crates/foundryd/src/factory/runs/gating.rs 594
-crates/foundryd/src/factory/runs/mod.rs 506
+crates/foundryd/src/factory/runs/mod.rs 504
 crates/foundryd/src/factory/runs/progress.rs 430
 crates/foundryd/src/factory/runs/resume.rs 530
 crates/foundryd/src/factory/runs/start.rs 237
@@ -105,7 +105,7 @@ crates/foundryd/src/secrets.rs 424
 crates/foundryd/src/service.rs 38
 crates/foundryd/src/sessions/brief.rs 53
 crates/foundryd/src/sessions/claude.rs 137
-crates/foundryd/src/sessions/factory.rs 358
+crates/foundryd/src/sessions/factory.rs 357
 crates/foundryd/src/sessions/hooks.rs 29
 crates/foundryd/src/sessions/mod.rs 232
 crates/foundryd/src/sessions/state.rs 62
