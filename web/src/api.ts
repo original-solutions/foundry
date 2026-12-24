@@ -59,6 +59,7 @@ import type {
   DirectorWorkShown,
   FactoryOverview,
   FileChange,
+  Digest,
   FoundIssue,
   FoundState,
   IssueSearch,
@@ -134,6 +135,7 @@ export type {
   DirectorWorkShown,
   FactoryOverview,
   FileChange,
+  Digest,
   FoundIssue,
   FoundState,
   IssueSearch,
@@ -261,6 +263,24 @@ export async function get(path: string): Promise<Record<string, unknown>> {
   }
   if (!response.ok) throw refused(response.status, json);
   return json;
+}
+
+const listed = <T>(value: unknown) => (Array.isArray(value) ? (value as T[]) : []);
+
+export async function digest(since: number): Promise<Digest> {
+  const json = await get(`/api/digest?since=${since}`);
+  return {
+    from: typeof json.from === "number" ? json.from : since,
+    needs_you: listed(json.needs_you),
+    wedged_runs: listed(json.wedged_runs),
+    wedged_slots: listed(json.wedged_slots),
+    ready: listed(json.ready),
+    merged: listed(json.merged),
+    merged_by_factory: listed(json.merged_by_factory),
+    held: listed(json.held),
+    ended: listed(json.ended),
+    scheduled: listed(json.scheduled),
+  };
 }
 
 export async function listMachines(): Promise<MachineList> {

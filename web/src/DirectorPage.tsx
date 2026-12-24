@@ -49,7 +49,7 @@ export function DirectorPage({ machines, connected }: Props) {
             </Link>
           )}
         </div>
-        {thread.data?.paused && <p className={alertLook}>The Director is paused. It still answers here. The hand-off waits until Pause Director is off.</p>}
+        {thread.data?.paused && <p className={alertLook}>The Director is paused. It still answers here. The hand-off waits until Run the Director is on.</p>}
         {thread.isError && (
           <p role="alert" className={alertLook}>
             {couldNot("read the Director's thread", thread.error)}

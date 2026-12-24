@@ -6,7 +6,9 @@ use foundry_proto::messages::{
     DIRECTOR_SETTINGS_SINCE, HOSTS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE,
     MIN_PROTOCOL, SCHEDULES_SINCE, SKILLS_SINCE, STORAGE_SINCE,
 };
-use foundry_proto::settings::{CouncilLens, DirectorSettings, EFFORTS, KNOWN_MODELS, Limits};
+use foundry_proto::settings::{
+    CouncilLens, DirectorSettings, EFFORTS, KNOWN_MODELS, Limits, Schedule,
+};
 use serde_json::{Value, json};
 
 use crate::api::director_thread::MESSAGE_LIMIT;
@@ -16,6 +18,7 @@ use crate::machine::SAMPLE_EVERY;
 use crate::secrets::{LOGIN_MAX, LOGIN_RULE, is_login};
 use crate::sessions::STUCK_AFTER;
 use crate::sessions::claude::ARBITER_MODEL;
+use crate::sync::OFFLINE_AFTER;
 
 const REGENERATE: &str = "FOUNDRY_BLESS=1 cargo nextest run -p foundryd web_limits";
 
@@ -36,6 +39,11 @@ fn build() -> String {
             None,
             json!((SAMPLE_EVERY * 4).as_secs()),
         ),
+        (
+            "PEERS_BACK_SECONDS",
+            None,
+            json!((OFFLINE_AFTER * 2).as_secs()),
+        ),
         ("NO_MAX_SESSIONS", None, json!(Limits::NO_MAX_SESSIONS)),
         ("NO_MIN_FREE_DISK", None, json!(Limits::NO_MIN_FREE_DISK.0)),
         ("LOGIN_PATTERN", None, json!(login)),
@@ -49,6 +57,21 @@ fn build() -> String {
         ("MIN_PROTOCOL", None, json!(MIN_PROTOCOL)),
         ("HOSTS_SINCE", None, json!(HOSTS_SINCE)),
         ("SCHEDULES_SINCE", None, json!(SCHEDULES_SINCE)),
+        (
+            "SCHEDULE_LIMIT_DEFAULT",
+            None,
+            json!(Schedule::DEFAULT_LIMIT_MINUTES),
+        ),
+        (
+            "SCHEDULE_LIMIT_MIN",
+            None,
+            json!(Schedule::LIMIT_MINUTES.start()),
+        ),
+        (
+            "SCHEDULE_LIMIT_MAX",
+            None,
+            json!(Schedule::LIMIT_MINUTES.end()),
+        ),
         ("SKILLS_SINCE", None, json!(SKILLS_SINCE)),
         ("LESSONS_SINCE", None, json!(LESSONS_SINCE)),
         ("ACCOUNTS_SINCE", None, json!(ACCOUNTS_SINCE)),

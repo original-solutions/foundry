@@ -44,6 +44,7 @@ export function SettingsPage({ notify, machines, here, state, onSchedule }: Page
     accounts: state.accounts,
     accountSettings: state.settings.accounts,
     notify: { ...notify.notify, desktop: notify.notify.desktop && notify.desktop === "allowed" },
+    away: state.settings.away,
     theme,
     factoryTodo: todoCount(readFactory(overview, state.factory, state.settings, (id) => id)),
   });

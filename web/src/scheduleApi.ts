@@ -1,6 +1,8 @@
 import { get, post, refused, type Schedule, type When } from "./api";
 import { safeBranch } from "./branch";
-import type { ScheduleAsk, ScheduleChange } from "./generated/rest";
+import { SCHEDULE_LIMIT_DEFAULT, SCHEDULE_LIMIT_MAX, SCHEDULE_LIMIT_MIN } from "./generated/limits";
+import type { ScheduleAsk, ScheduleChange, ScheduleSlot, SlotEnd } from "./generated/rest";
+import type { OnLimit } from "./generated/wire";
 
 export type ListedSchedule = Schedule & { next: number | null };
 
@@ -30,6 +32,28 @@ export async function changeSchedule(id: string, change: ScheduleChange): Promis
 export async function removeSchedule(id: string): Promise<void> {
   const { status, json } = await post(`/api/schedules/${encodeURIComponent(id)}/remove`);
   if (status !== 204) throw refused(status, json);
+}
+
+export async function scheduleRuns(id: string): Promise<ScheduleSlot[]> {
+  const json = await get(`/api/schedules/${encodeURIComponent(id)}/runs`);
+  return Array.isArray(json.slots) ? (json.slots as ScheduleSlot[]) : [];
+}
+
+export interface Limit {
+  minutes: number | undefined;
+  then: OnLimit;
+}
+
+export const limitOf = (s: Pick<Schedule, "limit_minutes" | "on_limit">) => ({ minutes: s.limit_minutes ?? SCHEDULE_LIMIT_DEFAULT, then: s.on_limit ?? "stop" }) satisfies Limit;
+
+export const minutesOf = (typed: string) => (/^\d+$/.test(typed) ? Number(typed) : undefined);
+
+export const limitInRange = ({ minutes }: Limit) => minutes !== undefined && minutes >= SCHEDULE_LIMIT_MIN && minutes <= SCHEDULE_LIMIT_MAX;
+
+export const limitOutOfRange = `Stop after is ${SCHEDULE_LIMIT_MIN} to ${SCHEDULE_LIMIT_MAX} minutes.`;
+
+export function limitChange(from: Limit, to: Limit): Pick<ScheduleChange, "limit_minutes" | "on_limit"> {
+  return { ...(to.minutes === from.minutes ? {} : { limit_minutes: to.minutes }), ...(to.then === from.then ? {} : { on_limit: to.then }) };
 }
 
 export type Day = Extract<When, { every: "week" }>["day"];
@@ -87,6 +111,8 @@ function parts(ms: number, zone: string | undefined) {
   const format = new Intl.DateTimeFormat("en-US", { timeZone: zone, weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   return Object.fromEntries(format.formatToParts(ms).map((p) => [p.type, p.value]));
 }
+
+export const endWords: Record<SlotEnd, string> = { not_started: "not started", place_failed: "placement failed", running: "still running", ended: "ended", archived: "archived" };
 
 export function slotText(ms: number, zone: string): string {
   let p: Record<string, string>;

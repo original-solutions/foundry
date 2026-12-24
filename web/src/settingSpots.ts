@@ -53,7 +53,7 @@ export const directorModeText: Record<DirectorMode, string> = { off: "Off", draf
 
 
 export const directorCopy = {
-  paused: { label: "Pause Director", help: "Drafts stay. Nothing is sent, and no ruling is asked." },
+  paused: { label: "Run the Director", help: "While it is off, drafts stay, nothing is sent, and no ruling is asked." },
   needs_info: { label: "Run needs info", help: "The run asked questions before building." },
   stuck_retry: { label: "Stuck on a fault that is not the run's", help: "A server error from the model, or a required check that is red on main too. The factory writes the retry itself." },
   disputed_finding: { label: "Disputed finding", help: "When a build session disputes a review finding, the Director rules on it with no person: wrong, stands or unsure." },
@@ -70,7 +70,7 @@ export const defaultsCopy = {
 export const effortHelp = (effort: string) => (startEffort(effort) === effort ? defaultsCopy.effort.help : "Not a known effort, so a new session starts at high.");
 
 export const machinePauseCopy = {
-  label: "Pause this machine",
+  label: "Take new work",
   help: (name: string) =>
     `A paused ${name} takes no new factory run, gate, review-gate round, Director session or ruling, and no task Foundry chooses a machine for. A task started on it by name still starts, work already on it carries on, and its limits stay as they are.`,
 };
@@ -169,7 +169,7 @@ export function settingsToFind(input: FindInput): Setting[] {
   const director = input.director ?? directorDefaults;
   const mode = (m: DirectorMode) => directorModeText[m] ?? String(m);
   const directorValue = {
-    paused: director.paused ? "On" : "Off",
+    paused: director.paused ? "Paused" : "Running",
     needs_info: mode(director.needs_info),
     stuck_retry: mode(director.stuck_retry),
     disputed_finding: mode(director.disputed_finding ?? "off"),
@@ -180,7 +180,7 @@ export function settingsToFind(input: FindInput): Setting[] {
   const defaults = sessionDefaults(input.accounts);
   return [
     ...factoryFields(factory).map((f) => setting("/settings/factory", "Factory", f, factory && (f.show ? f.show(factory[f.key]) : String(factory[f.key])), f.also)),
-    ...directorKeys.map((key) => setting("/settings/director", "Director", { key, ...directorCopy[key] }, directorValue[key], directorModeKeys.includes(key) ? "director mode drafts" : "director drafts")),
+    ...directorKeys.map((key) => setting("/settings/director", "Director", { key, ...directorCopy[key] }, directorValue[key], directorModeKeys.includes(key) ? "director mode drafts" : key === "paused" ? "director drafts pause" : "director drafts")),
     ...councilFields(council).map((f) => setting("/settings/council", "Council", f, councilShown(f.part, council[f.key]), "council seat")),
     setting("/settings/accounts", "AI accounts", { key: "model", ...defaultsCopy.model }, defaults.model, "default new session"),
     setting("/settings/accounts", "AI accounts", { key: "effort", label: defaultsCopy.effort.label, help: effortHelp(defaults.effort) }, defaults.effort, "default new session"),

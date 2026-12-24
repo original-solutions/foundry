@@ -1,3 +1,4 @@
+import { createMemoryHistory, createRootRoute, createRouter, RouterContextProvider } from "@tanstack/react-router";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionState } from "./api";
@@ -24,16 +25,18 @@ class FakeNotification {
 const world = (state: SessionState) =>
   fleet([sample(ME, 1), workspace(ME, "w1", "tidy"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", state)], settings());
 
+const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
+
 let visible: DocumentVisibilityState = "visible";
 
 function Harness({ state, onOpen }: { state: SessionState; onOpen: (terminal: string) => void }) {
   const { spoken, news, ...notify } = useAlerts(world(state), true, onOpen);
   return (
-    <>
+    <RouterContextProvider router={router}>
       <SettingsNotifications {...pageProps({ notify })} />
       <Announcer spoken={spoken} />
       <output data-testid="cards">{news ? `${news.n}:${news.alerts.map((a) => a.body).join(",")}` : ""}</output>
-    </>
+    </RouterContextProvider>
   );
 }
 

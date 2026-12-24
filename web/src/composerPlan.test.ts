@@ -389,3 +389,26 @@ describe("composerPlan with a skill command", () => {
     }
   });
 });
+
+describe("unattended work", () => {
+  const typed = { project, base: "", name: "fix the login redirect", model: "opus", prompt: "fix the login redirect", when: whenOf("day", "09:00", "mon"), zone: "UTC" };
+
+  it("sends no limit fields with the defaults, and only what differs from them", () => {
+    expect(scheduleOf({ ...typed, limit: { minutes: 120, then: "stop" } })).toEqual(schedule);
+    expect(scheduleOf({ ...typed, limit: { minutes: 45, then: "notify" } })).toEqual({ ...schedule, limit_minutes: 45, on_limit: "notify" });
+    expect(scheduleOf({ ...typed, limit: { minutes: 45, then: "stop" } })).toEqual({ ...schedule, limit_minutes: 45 });
+    expect(scheduleOf({ ...typed, limit: { minutes: 120, then: "notify" } })).toEqual({ ...schedule, on_limit: "notify" });
+  });
+
+  it("takes 1 and 1440 minutes, and builds nothing outside them", () => {
+    expect(scheduleOf({ ...typed, limit: { minutes: 1, then: "stop" } })?.limit_minutes).toBe(1);
+    expect(scheduleOf({ ...typed, limit: { minutes: 1440, then: "stop" } })?.limit_minutes).toBe(1440);
+    for (const minutes of [0, 1441, undefined]) expect(scheduleOf({ ...typed, limit: { minutes, then: "stop" } }), String(minutes)).toBeUndefined();
+  });
+
+  it("keeps Schedule off for a limit out of range, and says that and not the time is why", () => {
+    const plan = composerPlan(input({ repeating: true, sending: undefined, limitOff: "Stop after is 1 to 1440 minutes." }));
+    expect(plan.ready).toBe(false);
+    expect(plan.startOff).toBe("Stop after is 1 to 1440 minutes.");
+  });
+});

@@ -21,7 +21,7 @@ Source: web/src/Launchpad.tsx, web/src/slashSkills.ts, web/src/FirstPrompt.tsx, 
 - **Stored defaults**: New task and New session start on the model and effort set under Settings → AI accounts.
 - **New shell**: a plain shell in an existing workspace.
 - **Jump palette task**: the palette's last row starts a task from what you typed, and `⌘ Enter` / `Ctrl Enter` in the palette does the same from any option. A number that matches nothing, such as `4242` or `#4242`, gets no such row. With nothing typed, option `New task` opens the dialog empty. With two or more projects the row names the project the dialog opens set to and `Tab` lists the others.
-- **Repeat**: combobox `Repeat` turns `Start` into `Schedule`.
+- **Repeat**: combobox `Repeat` turns `Start` into `Schedule`, and adds the time, the field labelled `Stop after` (minutes, `120` at first) and combobox `Then` (`End it`, `Only tell me`). Driven in [settings-schedules](settings-schedules.md).
 - **Share**: a phone or browser share opens the dialog filled in.
 
 ## How to get to it (user POV)
@@ -75,6 +75,6 @@ Preconditions:
 - The jump palette's option uses curly quotes: `New task “<words>”`.
 - A palette query that is only a number, with or without `#`, and that matches nothing reads `No issue or pull request #<n> is on the Flow board.`, lists no option and `Enter` does nothing. A number that matches a row keeps the New task row: with workspace `fm-newtask-4242`, `4242` lists `fm-newtask-4242 / opus fm-newtask-4242 Ready`, `New shell in fm-newtask-4242` and `New task “4242”`, and `Enter` opens the session's terminal. Clicking `New task “4242”` opens dialog `New task` with `4242`. `#4242` matches nothing there and shows the message. Add a word for a task that starts with a number: `4242 things` still offers `New task “4242 things”`.
 - The dialog never keeps a draft.
-- `Repeat` (Schedule), the machine menu (needs a second machine) and Share (needs a stored share) are not driven here, nor is `Effort` showing `auto` (needs a second machine without start choices, or Vims).
+- `Repeat` (Schedule) is driven in [settings-schedules](settings-schedules.md), not here. The machine menu (needs a second machine) and Share (needs a stored share) are not driven here, nor is `Effort` showing `auto` (needs a second machine without start choices, or Vims).
 - The model and effort steps follow the code and component tests of #1878; they were not driven on a launched build.
 - A plain launch, without `FOUNDRY_E2E_FRESH=1`, shows no fleet alert: `GET /api/attention` answers `{"items":[]}`, since its gateway has a URL and no `gateway-management` key. The fresh app's attention differs (see the README's `Fresh app`).

@@ -2990,6 +2990,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         model: "opus".into(),
                         effort: "high".into(),
                         run: None,
+                        suite_elsewhere: false,
                     },
                     messages::reminder(),
                 )

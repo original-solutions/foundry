@@ -143,10 +143,10 @@ Record: not applicable.
 
 ## C8 Pause
 
-1. **Pause the Mac**, as [Pause a machine](../../guide/settings.md#pause-a-machine) says. Open **Settings**, then this Mac under **Machines**. At the top of its page, turn on **Pause this machine**. It saves at once and reads an amber **Paused**.
+1. **Pause the Mac**, as [Pause a machine](../../guide/settings.md#pause-a-machine) says. Open **Settings**, then this Mac under **Machines**. At the top of its page, turn off **Take new work**. It saves at once and reads an amber **Paused**.
 2. **Give the factory work.** File a second small issue on the test repo and label it `factory:ready`.
 3. **Check it waits.** In the project's **Up next** ([What each project shows](../../guide/factory.md#what-each-project-shows)), the issue reads `every machine that can take it is paused:` and why. On GitHub it keeps `factory:ready`. Nothing goes stuck and no attention item calls it a failure.
-4. **Resume.** Turn the switch off. It reads **Taking work**. The issue is claimed and moves to `factory:building`.
+4. **Resume.** Turn the switch on. It reads **Taking work**. The issue is claimed and moves to `factory:building`.
 
 Passes when: on one machine, a pause makes work wait with "every machine that can take it is paused", not fail (#1875)
 

@@ -148,3 +148,4 @@
 - [146. A Director session with no project is known by its folder, and its gate slot by the coordinator](0146-a-director-session-with-no-project-is-known-by-its-folder.md)
 - [147. The acting coordinator drives the Director's conversation, and a page reads one reply a message](0147-the-acting-coordinator-drives-the-directors-conversation.md)
 - [148. The factory merges a pull request only under the council's merge rule](0148-the-factory-merges-only-under-the-councils-merge-rule.md)
+- [149. A build session whose suite runs elsewhere is refused the whole suite, as guidance and not as a bound](0149-a-build-session-whose-suite-runs-elsewhere-is-refused-the-whole-suite.md)

@@ -17,8 +17,6 @@ The factory builds issues and schedules start sessions while nobody watches. Wor
 
 These parts are decided here and built by other issues. Until each lands, Foundry does not do what the rows above say of it.
 
-- #2011 shows the digest on a page. Today only `GET /api/digest` serves it.
-- #2011 also hands `digest::since` to the webhook poster in `daemon.rs`. Until then the poster sends attention items only, and no digest.
 - #1980 builds the merge the factory makes under `factory.autonomy: merge` and council.md CN8, and the `merge-recorded` step that records it. Until then the factory merges nothing itself, whatever `autonomy` says, and the list of merges the factory made is empty.
 
 ## Consequences

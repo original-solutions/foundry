@@ -56,6 +56,7 @@ use std::time::Duration;
 
 use foundry_proto::factory::{FactorySettings, ProjectFactory, RunEvent, RunId, TurnMode};
 use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
+use foundry_proto::messages::SUITE_ELSEWHERE_SINCE;
 use foundry_proto::settings::{DirectorSettings, Machine};
 
 use super::config::ProjectConfig;
@@ -512,6 +513,14 @@ impl<'a> RunContext<'a> {
 
     pub fn worker(&self) -> Result<&'a dyn Worker, RunError> {
         self.calls.worker()
+    }
+
+    pub(super) fn suite_elsewhere(&self, target: Target) -> bool {
+        self.config.review_gate
+            && self
+                .view
+                .protocol(target)
+                .is_some_and(|speaks| speaks >= SUITE_ELSEWHERE_SINCE)
     }
 
     pub fn host(&self) -> Result<Option<&'a dyn HostWorker>, RunError> {
@@ -4802,6 +4811,7 @@ mod tests {
             model: "m".into(),
             effort: "e".into(),
             run: None,
+            suite_elsewhere: false,
         };
         let results: Vec<(&str, Result<(), RunError>)> = vec![
             ("set_state", ctx.set_state(ISSUE, State::Triage)),

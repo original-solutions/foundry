@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type Schedule } from "./api";
 import { safeBranch } from "./branch";
-import { clockOf, createSchedule, firstLine, listSchedules, pauseSchedule, removeSchedule, scheduleStem, slotText, whenOf, whenText } from "./scheduleApi";
+import { clockOf, createSchedule, firstLine, listSchedules, pauseSchedule, removeSchedule, scheduleRuns, scheduleStem, slotText, whenOf, whenText } from "./scheduleApi";
 import { json, mockFetch } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -140,5 +140,22 @@ describe("schedule fields", () => {
     const stem = scheduleStem("検証".repeat(10));
     expect(stem).toBe("検証".repeat(6) + "検");
     expect(bytes(stem)).toBeLessThanOrEqual(40);
+  });
+});
+
+describe("unattended work", () => {
+  it("reads a schedule's runs from GET /api/schedules/{id}/runs, in the route's order", async () => {
+    const slots = [
+      { slot: 2, end: "not_started", events: [{ writer: "m1", writer_name: "mac", at: 3, event: { event: "fired", name: "nightly" } }], transcript: "kept" },
+      { slot: 1, end: "running", events: [] },
+    ];
+    const calls = mockFetch(json(200, { slots }));
+    expect(await scheduleRuns("s/1")).toEqual(slots);
+    expect(calls).toEqual([{ url: "/api/schedules/s%2F1/runs", method: "GET", body: undefined }]);
+  });
+
+  it("gives back the daemon's reason when the runs cannot be read", async () => {
+    mockFetch(json(500, { error: "the trail is unreadable" }));
+    await expect(scheduleRuns("s1")).rejects.toThrow("the trail is unreadable");
   });
 });

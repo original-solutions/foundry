@@ -23,7 +23,7 @@ export interface FleetViewValue {
 }
 
 export const FleetViewContext = createContext<FleetViewValue | undefined>(undefined);
-const TelemetryContext = createContext<TelemetryStore | undefined>(undefined);
+export const TelemetryContext = createContext<TelemetryStore | undefined>(undefined);
 const EMPTY_SNAPSHOT: TelemetrySnapshot = { samples: {}, latest: {} };
 const NOOP_SUBSCRIBE = () => () => {};
 const EMPTY_GET = () => EMPTY_SNAPSHOT;
@@ -50,6 +50,37 @@ export function useTelemetry(): TelemetrySnapshot | undefined {
   const store = useContext(TelemetryContext);
   const snap = useSyncExternalStore(store ? store.subscribe : NOOP_SUBSCRIBE, store ? store.getSnapshot : EMPTY_GET);
   return store ? snap : undefined;
+}
+
+export interface Heard {
+  machines: string[];
+  late: boolean;
+}
+
+const UNHEARD: Heard = { machines: [], late: false };
+
+export function useHeardSince(moment: number | undefined, wait: number): Heard {
+  const store = useContext(TelemetryContext);
+  const [heard, setHeard] = useState<Heard & { since?: number }>(UNHEARD);
+  useEffect(() => {
+    if (moment === undefined || !store) return;
+    const before = store.getSnapshot().latest;
+    let waited = false;
+    const timer = setTimeout(() => {
+      waited = true;
+    }, wait);
+    const stop = store.subscribe(() => {
+      const { latest } = store.getSnapshot();
+      const machines = Object.keys(latest).filter((id) => latest[id].version > (before[id]?.version ?? 0));
+      const late = waited;
+      setHeard((was) => (was.since === moment && was.late === late && was.machines.length === machines.length ? was : { since: moment, machines, late }));
+    });
+    return () => {
+      clearTimeout(timer);
+      stop();
+    };
+  }, [store, moment, wait]);
+  return moment !== undefined && heard.since === moment ? heard : UNHEARD;
 }
 
 export function FleetViewProvider({ children }: { children: ReactNode }) {

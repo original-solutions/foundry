@@ -12,9 +12,44 @@ export interface Left {
   versions: Record<string, number>;
 }
 
+export interface Absence extends Left {
+  back: number;
+  settled?: { machines: string[]; changed: string[] };
+}
+
+interface Seen {
+  id: string;
+  owner: string;
+  version: number;
+}
+
+const sessionsIn = (records: AnyRecord[]): Seen[] => records.flatMap((r) => (r.kind === "session" && !r.deleted ? [{ id: r.body.id, owner: r.owner, version: r.version }] : []));
+
+function changedIn(left: Omit<Absence, "back">, { id, owner, version }: Seen): boolean {
+  if (left.settled?.machines.includes(owner)) return left.settled.changed.includes(id);
+  const before = left.versions[id];
+  return before === undefined || version > before;
+}
+
+export function settle(open: Absence, records: AnyRecord[], heard: string[]): Absence {
+  const machines = [...new Set([...(open.settled?.machines ?? []), ...heard])];
+  if (machines.length === (open.settled?.machines.length ?? 0)) return open;
+  const changed = sessionsIn(records).filter((s) => changedIn(open, s));
+  return { ...open, settled: { machines, changed: changed.map((s) => s.id) } };
+}
+
+export function awayAgain(open: Absence, from: Left, records: AnyRecord[], back: number): Absence {
+  const versions = { ...open.versions };
+  for (const { id, owner } of sessionsIn(records)) {
+    const left = from.versions[id];
+    if (left !== undefined && open.settled?.machines.includes(owner) && !open.settled.changed.includes(id)) versions[id] = left;
+  }
+  return { at: open.at, versions, back };
+}
+
 export function leaving(records: AnyRecord[], at: number): Left {
   const versions: Record<string, number> = {};
-  for (const r of records) if (r.kind === "session" && !r.deleted) versions[r.body.id] = r.version;
+  for (const s of sessionsIn(records)) versions[s.id] = s.version;
   return { at, versions };
 }
 
@@ -26,17 +61,16 @@ export interface Moved {
   needs: boolean;
 }
 
-export function moved(left: Left, records: AnyRecord[], machines: MachineView[]): Moved[] {
-  const version = new Map(records.flatMap((r) => (r.kind === "session" && !r.deleted ? [[r.body.id, r.version] as const] : [])));
+export function moved(left: Omit<Absence, "back">, records: AnyRecord[], machines: MachineView[]): Moved[] {
+  const seen = new Map(sessionsIn(records).map((s) => [s.id, s]));
   const all = machines.flatMap((m) =>
     m.workspaces.flatMap((w) => {
       return rows(w).flatMap((row) => {
         if (!row.session) return [];
-        const before = left.versions[row.session];
-        const changed = before === undefined || (version.get(row.session) ?? 0) > before;
+        const changed = changedIn(left, seen.get(row.session) ?? { id: row.session, owner: m.id, version: 0 });
         const needs = needsYouIn(row.glyph, w.factory);
         if (!changed && !needs) return [];
-        return [{ row: { ...row, session: row.session }, workspace: w.name, changed, fresh: before === undefined, needs }];
+        return [{ row: { ...row, session: row.session }, workspace: w.name, changed, fresh: changed && left.versions[row.session] === undefined, needs }];
       });
     }),
   );
