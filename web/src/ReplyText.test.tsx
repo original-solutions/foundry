@@ -53,6 +53,47 @@ describe("ReplyText", () => {
     expect(all(root, "ol > li")).toHaveLength(2);
   });
 
+  it("keeps a list with blank lines between its items and before a nested bullet as one list", () => {
+    const root = shown("1. Answer #12\n\n   - run `cargo fmt`\n\n2. Retry #14");
+    const lists = root.querySelectorAll(":scope > div > ol");
+    expect(lists).toHaveLength(1);
+    expect(lists[0].children).toHaveLength(2);
+    expect(all(lists[0], ":scope > li:first-child > ul > li")).toEqual(["run cargo fmt"]);
+    expect(lists[0].children[1].textContent).toBe("Retry #14");
+  });
+
+  it("ends a list at a fence straight after an item, and shows the fence as written", () => {
+    const root = shown("1. Run:\n```\n# note\n**x**\n```\n2. Next");
+    expect(all(root, "pre")).toEqual(["```\n# note\n**x**\n```"]);
+    expect(root.querySelectorAll("strong, h3")).toHaveLength(0);
+    const lists = root.querySelectorAll(":scope > div > ol");
+    expect(lists).toHaveLength(2);
+    expect(lists[1].getAttribute("start")).toBe("2");
+    expect(all(root, "ol > li")).toEqual(["Run:", "Next"]);
+  });
+
+  it("ends a list at a heading straight after an item", () => {
+    const root = shown("1. one\n## Then\n2. two");
+    expect(all(root, "h4")).toEqual(["Then"]);
+    const lists = root.querySelectorAll(":scope > div > ol");
+    expect(lists).toHaveLength(2);
+    expect(lists[1].getAttribute("start")).toBe("2");
+  });
+
+  it("shows bold and code inside a heading, and levels five and six as the smallest heading", () => {
+    const root = shown("## **Waiting** on `main`\n##### Five\n###### Six");
+    expect(root.querySelector("h4 strong")?.textContent).toBe("Waiting");
+    expect(root.querySelector("h4 code")?.textContent).toBe("main");
+    expect(all(root, "h4")).toEqual(["Waiting on main"]);
+    expect(all(root, "h6")).toEqual(["Five", "Six"]);
+  });
+
+  it("keeps a number other than one that ends a line inside the paragraph, and starts a list at one", () => {
+    const root = shown("The last good run was number\n14. It passed.\n\nSteps:\n1. one");
+    expect(all(root, "p")).toEqual(["The last good run was number\n14. It passed.", "Steps:"]);
+    expect(all(root, "ol > li")).toEqual(["one"]);
+  });
+
   it("nests a list indented under an item", () => {
     const root = shown("- outer\n  - inner one\n  - inner two\n- next");
     const outer = root.querySelector(":scope > div > ul");
