@@ -133,23 +133,11 @@ pub(crate) async fn write_files(worktree: &Path, files: &Files) -> Result<(), St
 }
 
 async fn diff(worktree: &Path, base: &str, head: &str) -> Result<Vec<u8>, String> {
-    let mut command = std::process::Command::new("git");
-    command.env_clear();
-    if let Some(path) = std::env::var_os("PATH") {
-        command.env("PATH", path);
-    }
-    crate::git_auth::harden(&mut command);
+    let mut command = crate::git_auth::isolated("git", worktree);
     command
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .args([
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-color",
-            &format!("{base}...{head}"),
-        ])
-        .current_dir(worktree)
-        .stdin(Stdio::null());
+        .arg("diff")
+        .args(crate::git_auth::PLAIN_DIFF)
+        .args(["--no-color", &format!("{base}...{head}")]);
     let mut command = tokio::process::Command::from(command);
     match crate::process::output_within(&mut command, GIT_LIMIT).await {
         None => Err("the patch's git diff did not finish in time".to_owned()),

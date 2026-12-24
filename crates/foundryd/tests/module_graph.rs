@@ -2180,3 +2180,37 @@ mod claude_login_owner {
         assert!(seen("#[cfg(test)]\nmod tests {\n    fn default_location() {}\n}\n").is_empty());
     }
 }
+
+mod shared_rules {
+    use super::*;
+
+    fn files_that_name(name: &str) -> BTreeSet<String> {
+        production_files()
+            .into_keys()
+            .filter(|path| names(path, name))
+            .collect()
+    }
+
+    #[test]
+    fn only_git_auth_isolates_a_git_call_on_a_worktree_a_session_can_write() {
+        for needle in ["GIT_OPTIONAL_LOCKS", "GIT_NO_LAZY_FETCH"] {
+            assert_eq!(
+                files_with_string(needle),
+                set(&["git_auth.rs"]),
+                "{needle}: start the call with git_auth::isolated"
+            );
+        }
+        assert_eq!(
+            files_that_name("env_clear"),
+            set(&["git_auth.rs"]),
+            "a call that drops the daemon's environment is git_auth::isolated"
+        );
+        for needle in ["ext-diff", "textconv"] {
+            assert_eq!(
+                files_with_string(needle),
+                set(&["git_auth.rs"]),
+                "{needle}: pass git_auth::PLAIN_DIFF, so a diff runs no command the repository's config names"
+            );
+        }
+    }
+}
