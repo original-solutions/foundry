@@ -41,7 +41,7 @@ crates/foundryd/src/dashboard.rs 8
 crates/foundryd/src/factory/config.rs 33
 crates/foundryd/src/factory/cutoff.rs 55
 crates/foundryd/src/factory/fleet.rs 40
-crates/foundryd/src/factory/gate.rs 128
+crates/foundryd/src/factory/gate.rs 126
 crates/foundryd/src/factory/github/app.rs 111
 crates/foundryd/src/factory/github/fake.rs 28
 crates/foundryd/src/factory/github/gh.rs 281
@@ -59,7 +59,7 @@ crates/foundryd/src/factory/lifecycle/base.rs 6
 crates/foundryd/src/factory/lifecycle/depends_on.rs 16
 crates/foundryd/src/factory/lifecycle/mod.rs 5
 crates/foundryd/src/factory/lifecycle/state.rs 47
-crates/foundryd/src/factory/messages.rs 299
+crates/foundryd/src/factory/messages.rs 294
 crates/foundryd/src/factory/mod.rs 365
 crates/foundryd/src/factory/pass.rs 556
 crates/foundryd/src/factory/placing.rs 130

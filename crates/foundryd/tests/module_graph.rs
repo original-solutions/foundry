@@ -2180,3 +2180,98 @@ mod claude_login_owner {
         assert!(seen("#[cfg(test)]\nmod tests {\n    fn default_location() {}\n}\n").is_empty());
     }
 }
+
+mod fence_owner {
+    use super::*;
+
+    const OWNER: &str = "factory/text.rs";
+
+    const MEASURES: &[&str] = &["repeat", "repeat_n", "split", "rsplit", "take_while"];
+
+    fn is_mark(text: &str) -> bool {
+        !text.is_empty() && (text.chars().all(|c| c == '`') || text.chars().all(|c| c == '~'))
+    }
+
+    fn marked_tokens(source: &str) -> Vec<String> {
+        let mut code = String::with_capacity(source.len());
+        let mut at = 0;
+        for span in lex(source).into_iter().filter(|s| s.kind != Kind::Word) {
+            code.push_str(&source[at..span.start]);
+            let text = &source[span.start..span.end];
+            let mark = match span.kind {
+                Kind::Str => is_mark(string_content(text)),
+                Kind::Char => is_mark(text.trim_start_matches('b').trim_matches('\'')),
+                Kind::Comment | Kind::Word => false,
+            };
+            code.push_str(if mark { " __mark__ " } else { " " });
+            at = span.end;
+        }
+        code.push_str(&source[at..]);
+        tokens(&strip_test_items(&code))
+    }
+
+    fn builds_a_fence(source: &str) -> usize {
+        let measured = marked_tokens(source)
+            .split(|token| matches!(token.as_str(), ";" | "{" | "}"))
+            .filter(|statement| {
+                statement.iter().any(|token| token == "__mark__")
+                    && statement.iter().any(|t| MEASURES.contains(&t.as_str()))
+            })
+            .count();
+        let spelled = production_strings(source)
+            .iter()
+            .filter(|text| text.contains("~~~") || fixed_backtick_fence(text))
+            .count();
+        measured + spelled
+    }
+
+    fn fixed_backtick_fence(text: &str) -> bool {
+        text.replace("{{", "")
+            .replace("}}", "")
+            .split("```")
+            .skip(1)
+            .step_by(2)
+            .any(|inside| inside.contains('{'))
+    }
+
+    #[test]
+    fn only_the_factory_text_builds_a_fence_or_a_code_span() {
+        let found: BTreeSet<String> = production_files()
+            .into_keys()
+            .filter(|path| builds_a_fence(&fs::read_to_string(src().join(path)).unwrap()) > 0)
+            .collect();
+        assert_eq!(
+            found,
+            set(&[OWNER]),
+            "fence text with unverified_block, data_block, code_block or code_span in {OWNER}, so nothing in it can close its fence"
+        );
+    }
+
+    #[test]
+    fn every_hand_built_fence_is_seen() {
+        for source in [
+            "fn f(text: &str) -> usize { text.split(|c| c != '~').map(str::len).max().unwrap_or(0) }",
+            "fn f() { let fence = \"~\".repeat(SHORTEST_FENCE.max(longest_tilde_run(&text) + 1)); }",
+            "fn f() { let ticks = \"`\".repeat(longest + 1); }",
+            "fn f() { let ticks = \"```\".repeat(2); }",
+            "fn f() { let fence: String = std::iter::repeat_n('~', 4).collect(); }",
+            "fn f() { let run = line.chars().take_while(|c| *c == '`').count(); }",
+            "fn f() { let run = line.bytes().take_while(|c| *c == b'~').count(); }",
+            "fn f() { format!(\"~~~~ unverified\\n{text}\\n~~~~\") }",
+            "fn f() { format!(\"```text\\n{text}\\n```\") }",
+            "fn f() { format!(\"```\\n{}\\n```\", text) }",
+        ] {
+            assert!(builds_a_fence(source) > 0, "{source}");
+        }
+        for source in [
+            "fn f() { format!(\"`{name}`\") }",
+            "fn f(s: &str) -> bool { s.starts_with('~') }",
+            "fn f() { format!(\"```json\\n{{}}\\n```\\n{LIMIT}\") }",
+            "fn f() { data_block(\"data\", text) }",
+            "// \"~\".repeat(4)\nfn f() {}",
+            "#[cfg(test)]\nmod tests {\n    fn f() { \"~\".repeat(4); }\n}\n",
+        ] {
+            assert_eq!(builds_a_fence(source), 0, "{source}");
+        }
+    }
+}

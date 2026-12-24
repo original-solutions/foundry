@@ -15,9 +15,8 @@ use super::sessions::{
     ThreadFile, ThreadKind, ThreadRead, ThreadSession, ThreadSessions, ThreadStart, ThreadState,
 };
 use super::tokens::estimated_tokens;
-use crate::factory::director::fence;
 use crate::factory::ledger::{Hide, WallClock, format_ts, parse_ts};
-use crate::factory::text::sanitize;
+use crate::factory::text::{sanitize, unverified_block};
 use crate::factory::worker::WorkerError;
 use crate::store::{Store, StoreError};
 
@@ -456,7 +455,7 @@ fn given(stamp: Stamp, at: &str, what: &str, facts: &[String], texts: &[&str]) -
         .filter(|text| !text.trim().is_empty())
         .collect();
     for said in &said {
-        text.push_str(&format!("{}\n", fence(said)));
+        text.push_str(&format!("{}\n", unverified_block(said)));
     }
     text.push('\n');
     Given {
@@ -572,8 +571,8 @@ fn prepared(running: &Running, settings: &SharedSettings) -> (ThreadStart, Named
             name: PREVIOUS.into(),
             text: format!(
                 "# The part before this one\n\n## Its summary\n{}\n\n## The learnings proposed so far\n{}\n",
-                fence(&answer.summary),
-                fence(&serde_json::to_string_pretty(&answer.learnings).unwrap_or_default())
+                unverified_block(&answer.summary),
+                unverified_block(&serde_json::to_string_pretty(&answer.learnings).unwrap_or_default())
             ),
         }
     });

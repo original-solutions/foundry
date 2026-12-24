@@ -297,6 +297,40 @@ pub fn sanitize(text: &str, keep_layout: bool) -> String {
         .collect()
 }
 
+fn longest_run(text: &str, mark: char) -> usize {
+    text.split(|c| c != mark).map(str::len).max().unwrap_or(0)
+}
+
+pub fn code_span(text: &str) -> String {
+    let ticks = "`".repeat(longest_run(text, '`') + 1);
+    let pad = if text.starts_with('`') || text.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    format!("{ticks}{pad}{text}{pad}{ticks}")
+}
+
+pub fn code_block(text: &str) -> String {
+    let fence = "`".repeat(3.max(longest_run(text, '`') + 1));
+    format!("{fence}text\n{text}\n{fence}")
+}
+
+pub fn data_block(label: &str, text: &str) -> String {
+    let fence = "~".repeat(4.max(longest_run(text, '~') + 1));
+    format!("{fence} {label}\n{text}\n{fence}")
+}
+
+pub fn unverified_block(text: &str) -> String {
+    data_block("unverified", &layout(text))
+}
+
+pub fn layout(text: &str) -> String {
+    sanitize(&text.replace("\r\n", "\n"), true)
+        .trim_end()
+        .to_string()
+}
+
 /// A command as one short line: sanitised, newlines and tabs turned into spaces, cut at 300
 /// characters.
 pub fn command_line(command: &str) -> String {
@@ -1018,5 +1052,42 @@ mod tests {
             sha256("abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    mod fences {
+        use super::*;
+
+        #[test]
+        fn a_code_block_is_fenced_by_three_backticks_or_one_more_than_the_longest_run_inside() {
+            assert_eq!(code_block("a\nb"), "```text\na\nb\n```");
+            assert_eq!(code_block("a ``` b"), "````text\na ``` b\n````");
+            assert_eq!(code_block("`` ````` `"), "``````text\n`` ````` `\n``````");
+            assert_eq!(code_block("``"), "```text\n``\n```");
+        }
+
+        #[test]
+        fn a_code_span_outnumbers_the_backticks_inside_and_is_padded_from_one_at_an_edge() {
+            assert_eq!(code_span("main"), "`main`");
+            assert_eq!(code_span("a `b` ``c``d"), "```a `b` ``c``d```");
+            assert_eq!(code_span("`tick`"), "`` `tick` ``");
+            assert_eq!(code_span("end`"), "`` end` ``");
+        }
+
+        #[test]
+        fn a_data_block_is_fenced_by_four_tildes_or_one_more_than_the_longest_run_inside() {
+            assert_eq!(data_block("data", "a ~~~ b"), "~~~~ data\na ~~~ b\n~~~~");
+            assert_eq!(
+                data_block("verdict", "~~~~\n~~~~~~ data"),
+                "~~~~~~~ verdict\n~~~~\n~~~~~~ data\n~~~~~~~"
+            );
+        }
+
+        #[test]
+        fn an_unverified_block_is_cleaned_before_its_fence_is_measured() {
+            assert_eq!(
+                unverified_block("one\r\ntwo\u{1b}~~~~\u{200b}~\n\n"),
+                "~~~~~ unverified\none\ntwo ~~~~ ~\n~~~~~"
+            );
+        }
     }
 }

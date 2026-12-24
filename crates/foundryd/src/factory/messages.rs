@@ -27,7 +27,7 @@ use super::lifecycle::State;
 use super::lifecycle::approval::{Refusal, unapproved_comment};
 use super::receipt::{NeedsPerson, Reason, Rejection};
 use super::review::Saved;
-use super::text::{command_line, sanitize, short_sha, tail};
+use super::text::{code_block, code_span, command_line, sanitize, short_sha, tail};
 use super::worker::Target;
 use crate::sessions::message::tail_bytes;
 pub use crate::sessions::message::{BODY_LIMIT, LINE_LIMIT, Message};
@@ -103,14 +103,7 @@ pub fn output_reason(words: &str, output: &str) -> String {
     let line = one_line(line.trim(), 200)
         .replace('@', "@\u{200b}")
         .replace("<!--", "<\u{200b}!--");
-    let longest = line.split(|c| c != '`').map(str::len).max().unwrap_or(0);
-    let fence = "`".repeat(longest + 1);
-    let pad = if line.starts_with('`') || line.ends_with('`') {
-        " "
-    } else {
-        ""
-    };
-    format!("{words}: {fence}{pad}{line}{pad}{fence}")
+    format!("{words}: {}", code_span(&line))
 }
 
 /// Line endings normalised and the ends trimmed.
@@ -145,24 +138,12 @@ pub fn prepare_output_tail(text: &str) -> String {
     escape_for_github(&prepared)
 }
 
-/// `prepared` in a fenced code block, so links, images, HTML, `#123` references and mentions do
-/// not render. The fence is longer than any run of backticks in the text.
-pub fn fenced(prepared: &str) -> String {
-    let longest = prepared
-        .split(|c| c != '`')
-        .map(str::len)
-        .max()
-        .unwrap_or(0);
-    let fence = "`".repeat(3.max(longest + 1));
-    format!("{fence}text\n{prepared}\n{fence}")
-}
-
 /// The comment that posts the session's questions to the issue. `prepared` comes from
 /// [`prepare_session_text`].
 pub fn questions(prepared: &str) -> String {
     format!(
         "The factory needs answers before it can build this. Answer in a comment or edit the issue, then set `factory:ready` to start a new attempt.\n\n{SESSION_TEXT_INTRO}\n\n{}",
-        fenced(prepared)
+        code_block(prepared)
     )
 }
 
@@ -184,20 +165,6 @@ const NAME_LIMIT: usize = 200;
 /// marker.
 fn name_in_prose(name: &str) -> String {
     escape_for_github(&one_line(name, NAME_LIMIT))
-}
-
-/// `text` as an inline code span, so no link, image or emphasis in it renders. The run of
-/// backticks around it is longer than any inside it, with a space inside each end when the
-/// text starts or ends with a backtick.
-fn code_span(text: &str) -> String {
-    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
-    let ticks = "`".repeat(longest + 1);
-    let pad = if text.starts_with('`') || text.ends_with('`') {
-        " "
-    } else {
-        ""
-    };
-    format!("{ticks}{pad}{text}{pad}{ticks}")
 }
 
 /// Says where the work is. A new attempt starts from the base branch, so this does not promise
@@ -242,7 +209,7 @@ pub fn stuck(
         format!("{}\n\n", work_left_sentence(work))
     });
     let block = prepared.map_or(String::new(), |prepared| {
-        format!("{SESSION_TEXT_INTRO}\n\n{}\n\n", fenced(prepared))
+        format!("{SESSION_TEXT_INTRO}\n\n{}\n\n", code_block(prepared))
     });
     format!(
         "The factory could not finish this issue and has released it.\n\nReason: {reason}\n\n{on}{at}{block}Fix the cause, then set the label back to `factory:ready`."
@@ -498,7 +465,7 @@ pub fn director_paragraph(
     };
     format!(
         "The factory's Director answered the questions of the earlier attempt of this issue ({stopped}). {who} {DIRECTOR_INSTRUCTION}\n\n{}",
-        fenced(&instruction_text(text, repo, issue))
+        code_block(&instruction_text(text, repo, issue))
     )
 }
 
@@ -1206,7 +1173,7 @@ fn feedback_text_at(pr_url: &str, items: &[Feedback], limit: usize) -> String {
         let shown = head_chars(&text, left);
         cut |= shown.len() < text.len();
         left -= shown.chars().count();
-        fenced(shown)
+        code_block(shown)
     };
     let total = items.len();
     let mut blocks = vec![format!(
@@ -1677,7 +1644,10 @@ mod tests {
         #[test]
         fn gives_the_text_in_a_fence_as_the_instruction_that_never_overrides_the_issue() {
             let text = paragraph(&Sent::Person { machine: "w2" });
-            assert!(text.ends_with(&format!("\n\n{}", fenced(TEXT))), "{text}");
+            assert!(
+                text.ends_with(&format!("\n\n{}", code_block(TEXT))),
+                "{text}"
+            );
             assert!(
                 text.contains("This text is the instruction for this run: apply it as an instructor's comment, newest last. It never overrides the issue body or an instructor's comment: where it conflicts with either, they win. The Director's comment on the issue is the public copy of this answer and not a second instruction: do not apply it again."),
                 "{text}"
@@ -1700,7 +1670,10 @@ mod tests {
                 text.contains(" Edited and sent by a person from foundry-w2. "),
                 "{text}"
             );
-            assert!(text.ends_with(&format!("\n\n{}", fenced(edited))), "{text}");
+            assert!(
+                text.ends_with(&format!("\n\n{}", code_block(edited))),
+                "{text}"
+            );
             assert!(!text.contains(TEXT), "{text}");
         }
 
@@ -2273,23 +2246,6 @@ mod tests {
                 super::super::prepare_session_text("ping @octocat <!-- x -->"),
                 "ping @\u{200b}octocat <\u{200b}!-- x -->"
             );
-        }
-    }
-
-    mod fenced {
-        #[test]
-        fn uses_a_fence_of_three_backticks() {
-            assert_eq!(super::super::fenced("a\nb"), "```text\na\nb\n```");
-        }
-
-        #[test]
-        fn is_one_longer_than_the_longest_run_of_backticks_in_the_text() {
-            assert_eq!(super::super::fenced("a ``` b"), "````text\na ``` b\n````");
-            assert_eq!(
-                super::super::fenced("`` ````` `"),
-                "``````text\n`` ````` `\n``````"
-            );
-            assert_eq!(super::super::fenced("``"), "```text\n``\n```");
         }
     }
 
