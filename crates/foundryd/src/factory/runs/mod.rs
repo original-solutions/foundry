@@ -948,7 +948,7 @@ pub fn apply_actions(
                         .filter(|_| at.worktree.is_some())
                         .map(|kind| messages::kept_on_host(kind, stop::HOST_KEPT_FOR));
                     // The intent is found: the post may have landed, with text this pass no
-                    // longer holds (the session's), so a newest comment of ours that opens as a
+                    // longer holds (the session's), so a newer comment of ours that opens as a
                     // stuck comment does is taken as it.
                     if asked.is_none() && !at.seen.resume_by_comment {
                         ctx.write_step(&at.run, &Step::ResumeByComment, cause)?;
@@ -983,9 +983,10 @@ pub fn apply_actions(
                         }
                         Some(above) => {
                             let landed = match &asked {
-                                Some(_) => newest_decision_is(ctx, issue, &at.run, above)?,
+                                Some(_) => decision_above(ctx, issue, &at.run, above)?,
                                 None => {
-                                    newest_comment_starts_with(ctx, issue, STUCK_HEADER, above)?
+                                    let own = own_comments(ctx, issue)?;
+                                    github::newest_opening(own, STUCK_HEADER, above).is_some()
                                 }
                             };
                             if !landed {
@@ -1366,8 +1367,8 @@ fn send_once(
 }
 
 /// A comment on pull request `pr`, posted once, as [`post_once`] posts one on the issue: the
-/// intent is recorded first, and a pass that finds it posts only when the newest comment of the
-/// login on the pull request is not already this text.
+/// intent is recorded first, and a pass that finds it posts only when no newer comment of the
+/// factory on the pull request is already this text.
 fn post_once_on_pr(
     ctx: &RunContext<'_>,
     run: &RunId,
@@ -1383,7 +1384,7 @@ fn post_once_on_pr(
             ctx.write_step(run, &step, cause)?;
         }
         Some(above) => {
-            if newest_comment_is(ctx, pr, body, above)? {
+            if posted_above(ctx, pr, body, above)? {
                 return Ok(());
             }
         }
@@ -1411,7 +1412,7 @@ fn post_once(
             ctx.write_step(run, &intent(above), cause)?;
         }
         Some(above) => {
-            if newest_comment_is(ctx, issue, body, above)? {
+            if posted_above(ctx, issue, body, above)? {
                 return Ok(());
             }
         }
@@ -1419,31 +1420,22 @@ fn post_once(
     ctx.post_comment(issue, body)
 }
 
-fn newest_decision_is(
+fn decision_above(
     ctx: &RunContext<'_>,
     issue: u64,
     run: &RunId,
     above: u64,
 ) -> Result<bool, RunError> {
     let marker = decision::marker(run);
-    Ok(newest_own(ctx, issue)?
-        .is_some_and(|own| own.id > above && own.body.lines().last() == Some(marker.as_str())))
+    Ok(own_comments(ctx, issue)?
+        .iter()
+        .any(|own| own.id > above && own.body.lines().last() == Some(marker.as_str())))
 }
 
 /// The first line of every stuck comment, as [`messages::stuck`] opens it.
 const STUCK_HEADER: &str = "The factory could not finish this issue and has released it.";
 
-/// Whether the newest comment of the factory ([`newest_own`]) that carries its marker, newer
-/// than comment `above`, opens with `prefix`.
-fn newest_comment_starts_with(
-    ctx: &RunContext<'_>,
-    issue: u64,
-    prefix: &str,
-    above: u64,
-) -> Result<bool, RunError> {
-    let newest = newest_own(ctx, issue)?;
-    Ok(newest.is_some_and(|own| own.id > above && own.body.starts_with(prefix)))
-}
+const QUESTIONS_HEADER: &str = "The factory needs answers before it can build this.";
 
 pub(crate) fn newest_own(ctx: &RunContext<'_>, issue: u64) -> Result<Option<OwnComment>, RunError> {
     Ok(ctx
@@ -1473,16 +1465,18 @@ fn newest_own_id(ctx: &RunContext<'_>, issue: u64) -> Result<u64, RunError> {
     Ok(newest_own(ctx, issue)?.map_or(0, |own| own.id))
 }
 
-/// Whether the newest comment of the factory ([`newest_own`]) that carries its marker, newer
-/// than comment `above`, is `said` as it is posted.
-fn newest_comment_is(
+/// Whether a comment of the factory ([`own_comments`]) that carries its marker, newer than
+/// comment `above`, is `said` as it is posted.
+fn posted_above(
     ctx: &RunContext<'_>,
     issue: u64,
     said: &str,
     above: u64,
 ) -> Result<bool, RunError> {
     let expected = as_posted(ctx, said);
-    Ok(newest_own(ctx, issue)?.is_some_and(|own| own.id > above && own.body == expected))
+    Ok(own_comments(ctx, issue)?
+        .iter()
+        .any(|own| own.id > above && own.body == expected))
 }
 
 /// Stops the run's session before it goes stuck: ends the factory sessions of its build
@@ -3810,6 +3804,39 @@ mod tests {
             assert!(rig.steps(&run).contains(&"gate-results-posted".to_string()));
         }
 
+        #[test]
+        fn gate_results_under_a_later_comment_of_the_factory_are_not_posted_again() {
+            let rig = Rig::new();
+            let run = run_id(1);
+            building(&rig, &run);
+            rig.step(&run, "gate-results-commenting 0");
+            let payload = ActionPayload {
+                comment: Some("gate passed".into()),
+                ..ActionPayload::default()
+            };
+            for body in ["gate passed", "A comment was dropped."] {
+                rig.tracker.post_comment(REPO, 12, body).unwrap();
+            }
+            let mut at = progress(&rig, &run, State::Building);
+            apply_actions(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                &[Action::PostGateResults { pr: 12 }],
+                &cause(),
+                &payload,
+            )
+            .unwrap();
+            let posted = rig
+                .sim
+                .writes()
+                .into_iter()
+                .filter(|w| w.starts_with("pr comment 12"))
+                .count();
+            assert_eq!(posted, 0);
+            assert!(rig.steps(&run).contains(&"gate-results-posted".to_string()));
+        }
+
         /// A second round's results, intended and not landed, are posted though the first
         /// round's identical comment is the newest on the pull request.
         #[test]
@@ -5524,6 +5551,111 @@ mod tests {
         }
 
         #[test]
+        fn a_stuck_comment_under_a_later_comment_of_the_factory_is_not_posted_again() {
+            let rig = Rig::new();
+            let run = run_id(1);
+            building(&rig, &run);
+            rig.step(&run, "stuck-commenting 0");
+            let said = messages::stuck(&stuck_stop().reason, None, None, None);
+            for body in [said.as_str(), "A comment was dropped."] {
+                rig.tracker.post_comment(REPO, ISSUE, body).unwrap();
+            }
+            let mut at = progress(&rig, &run, State::Building);
+            let _ = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            )
+            .unwrap();
+            let posted = rig
+                .sim
+                .comments()
+                .iter()
+                .filter(|c| c.contains("Reason: the session said stuck"))
+                .count();
+            assert_eq!(posted, 1);
+        }
+
+        mod a_decision_comment {
+            use super::*;
+            use crate::factory::decision::{self, Asked, Choice, ChoiceKind, Question};
+
+            fn asked() -> Asked {
+                let choice = |kind, text: &str| Choice {
+                    kind,
+                    text: text.into(),
+                };
+                Asked {
+                    k: 1,
+                    head: "0123456789abcdef0123456789abcdef01234567".into(),
+                    pr: 12,
+                    url: "https://github.com/o/r/pull/12".into(),
+                    questions: vec![Question {
+                        id: "F1".into(),
+                        text: "Should an empty name be kept?".into(),
+                        choices: vec![
+                            choice(ChoiceKind::Settle, "Keep it empty."),
+                            choice(ChoiceKind::Fix, "Refuse an empty name."),
+                        ],
+                    }],
+                    decided: Vec::new(),
+                }
+            }
+
+            fn posted_after(before: impl Fn(&Rig, &RunId)) -> usize {
+                let rig = Rig::new();
+                let run = run_id(1);
+                building(&rig, &run);
+                let kept = serde_json::to_string(&asked()).unwrap();
+                rig.step(&run, &format!("director-asked {kept}"));
+                rig.step(&run, "stuck-commenting 0");
+                before(&rig, &run);
+                let mut at = progress(&rig, &run, State::Building);
+                let _ = go_stuck(
+                    &rig.ctx(),
+                    ISSUE,
+                    &mut at,
+                    StuckCode::ArbiterUnsure,
+                    stuck_stop(),
+                    None,
+                )
+                .unwrap();
+                let marker = decision::marker(&run);
+                let comments = rig.sim.comments();
+                comments.iter().filter(|c| c.contains(&marker)).count()
+            }
+
+            fn decision_of(rig: &Rig, run: &RunId) {
+                let body = decision::comment(&asked(), &[]);
+                rig.tracker.post_decision(REPO, ISSUE, run, &body).unwrap();
+            }
+
+            #[test]
+            fn that_did_not_land_is_posted() {
+                assert_eq!(posted_after(|_, _| {}), 1);
+            }
+
+            #[test]
+            fn that_landed_is_not_posted_again() {
+                assert_eq!(posted_after(decision_of), 1);
+            }
+
+            #[test]
+            fn under_a_later_comment_of_the_factory_is_not_posted_again() {
+                let posted = posted_after(|rig, run| {
+                    decision_of(rig, run);
+                    rig.tracker
+                        .post_comment(REPO, ISSUE, "A comment was dropped.")
+                        .unwrap();
+                });
+                assert_eq!(posted, 1);
+            }
+        }
+
+        #[test]
         fn a_stuck_comment_intended_and_not_on_the_issue_is_posted() {
             let rig = Rig::new();
             let run = run_id(1);
@@ -5594,6 +5726,47 @@ mod tests {
             )
         }
 
+        #[test]
+        fn a_questions_comment_under_a_later_comment_of_the_factory_is_not_posted_again() {
+            let rig = Rig::new();
+            let run = run_id(1);
+            building(&rig, &run);
+            rig.step(&run, "questions-commenting 0");
+            let questions = messages::questions("which one?");
+            for body in [questions.as_str(), "A comment was dropped."] {
+                rig.tracker.post_comment(REPO, ISSUE, body).unwrap();
+            }
+            ask(&rig, &run).unwrap();
+            let posted = rig
+                .sim
+                .comments()
+                .iter()
+                .filter(|c| c.contains("which one?"))
+                .count();
+            assert_eq!(posted, 1);
+            assert!(rig.names(&run).contains(&"questions_posted".to_string()));
+        }
+
+        #[test]
+        fn another_comment_of_the_factory_is_not_taken_as_the_questions_that_never_landed() {
+            let rig = Rig::new();
+            let run = run_id(1);
+            building(&rig, &run);
+            rig.step(&run, "questions-commenting 0");
+            rig.tracker
+                .post_comment(REPO, ISSUE, "A comment was dropped.")
+                .unwrap();
+            ask(&rig, &run).unwrap();
+            let posted = rig
+                .sim
+                .comments()
+                .iter()
+                .filter(|c| c.contains("which one?"))
+                .count();
+            assert_eq!(posted, 1);
+            assert!(rig.names(&run).contains(&"questions_posted".to_string()));
+        }
+
         /// An earlier stop's identical questions are not this stop's: the intent records the
         /// newest comment's id, and a post that failed is made on the next pass.
         #[test]
@@ -5615,6 +5788,14 @@ mod tests {
                 .count();
             assert_eq!(posted, 2);
             assert!(rig.names(&run).contains(&"questions_posted".to_string()));
+        }
+
+        #[test]
+        fn each_stop_comment_opens_as_the_header_it_is_found_by() {
+            let questions = messages::questions("which one?");
+            assert!(questions.starts_with(QUESTIONS_HEADER), "{questions}");
+            let stuck = messages::stuck("why", None, None, None);
+            assert!(stuck.starts_with(STUCK_HEADER), "{stuck}");
         }
 
         /// Anyone can paste the factory's marker: a lookalike of the stuck or questions comment

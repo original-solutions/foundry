@@ -1,0 +1,10 @@
+{
+  "cwd": "~/codex-contract-2147/src/target/tmp/.tmpMWksRu/foundry/worktrees/w",
+  "hook_event_name": "UserPromptSubmit",
+  "model": "gpt-6.3-astra",
+  "permission_mode": "default",
+  "prompt": "Answer with the word done.",
+  "session_id": "01a29fb0-2f3b-7db1-9549-5ecd70c2c843",
+  "transcript_path": "~/codex-contract-2147/src/target/tmp/.tmpMWksRu/foundry/accounts/key/sessions/2026/12/23/rollout-2026-12-23T07-37-33-01a29fb0-2f3b-7db1-9549-5ecd70c2c843.jsonl",
+  "turn_id": "01a29fb0-2fb8-7023-a786-575bc803c80c"
+}
