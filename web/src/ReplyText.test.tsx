@@ -105,7 +105,9 @@ describe("ReplyText", () => {
     const root = shown(`See \`${path}\`\n\n\`\`\`\n${path}\n\`\`\``);
     expect(root.querySelector("code")?.className).toMatch(/wrap-anywhere/);
     expect(root.querySelector("pre")?.className).toMatch(/wrap-anywhere/);
+    expect(root.querySelector("pre")?.className).toMatch(/whitespace-pre-wrap/);
     expect(root.firstElementChild?.className).toMatch(/wrap-anywhere|break-words/);
+    expect(root.firstElementChild?.className).toMatch(/min-w-0/);
   });
 
   it("closes a fence of four backticks only on a run at least as long", () => {
@@ -122,6 +124,12 @@ describe("ReplyText", () => {
 
   it("leaves runs of stars as typed", () => {
     const text = "***** and ***bold*** and ****";
+    const root = shown(text);
+    expect(root.querySelectorAll("strong")).toHaveLength(0);
+    expect(root.textContent).toBe(text);
+  });
+
+  it.each(["***bold**", "**bold***"])("leaves a bold with a third star on one side as typed: %s", (text) => {
     const root = shown(text);
     expect(root.querySelectorAll("strong")).toHaveLength(0);
     expect(root.textContent).toBe(text);
