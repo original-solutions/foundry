@@ -2836,6 +2836,19 @@ mod session_file_owners {
     }
 
     #[test]
+    fn no_file_steps_to_a_character_boundary_by_hand() {
+        let steps: BTreeSet<String> = production_files()
+            .into_keys()
+            .filter(|path| names(path, "is_char_boundary"))
+            .collect();
+        assert_eq!(
+            steps,
+            BTreeSet::new(),
+            "cut with str::floor_char_boundary or str::ceil_char_boundary, or keep a tail with sessions::message::tail_bytes"
+        );
+    }
+
+    #[test]
     fn each_shape_is_seen_in_code_and_not_in_strings_or_tests() {
         let gone = ["Look", "::", "Gone"];
         assert_eq!(count("fn f() -> Look { Look::Gone }", &gone), 1);

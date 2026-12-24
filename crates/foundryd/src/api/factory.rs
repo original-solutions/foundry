@@ -1417,16 +1417,7 @@ async fn tail(api: &Api, id: TerminalId) -> Result<Response, ApiError> {
 /// sees each URL whole unless its `://` is more than [`TAIL_LIMIT`] bytes before its password.
 /// Hiding can also lengthen the text, as `a@` becomes `***@`.
 fn shown_tail(fetched: &str) -> String {
-    last_bytes(&redact(fetched), TAIL_LIMIT).to_owned()
-}
-
-/// The last `max` bytes of `text` at most, cut on a character boundary.
-fn last_bytes(text: &str, max: usize) -> &str {
-    let mut at = text.len().saturating_sub(max);
-    while !text.is_char_boundary(at) {
-        at += 1;
-    }
-    &text[at..]
+    crate::sessions::message::tail_bytes(&redact(fetched), TAIL_LIMIT).to_owned()
 }
 
 /// What the Factory view's routes act on: this machine's store and peers, the coordinator that
@@ -3767,9 +3758,15 @@ mod tests {
     #[test]
     fn a_tail_is_cut_to_its_last_bytes_on_a_character_boundary() {
         let text = format!("é{}", "x".repeat(10));
-        assert_eq!(last_bytes(&text, 11), "x".repeat(10));
-        assert_eq!(last_bytes(&text, 12), text);
-        assert_eq!(last_bytes("short", TAIL_LIMIT), "short");
+        assert_eq!(
+            crate::sessions::message::tail_bytes(&text, 11),
+            "x".repeat(10)
+        );
+        assert_eq!(crate::sessions::message::tail_bytes(&text, 12), text);
+        assert_eq!(
+            crate::sessions::message::tail_bytes("short", TAIL_LIMIT),
+            "short"
+        );
     }
 
     mod factory_file {

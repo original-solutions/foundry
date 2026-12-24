@@ -846,11 +846,7 @@ fn hidden_tail(stderr: &[u8], env: &[(String, String)]) -> String {
         }
     }
     let text = redact(text.trim_end());
-    let mut start = text.len().saturating_sub(STDERR_KEPT);
-    while !text.is_char_boundary(start) {
-        start += 1;
-    }
-    text[start..].to_owned()
+    crate::sessions::message::tail_bytes(&text, STDERR_KEPT).to_owned()
 }
 
 #[cfg(test)]

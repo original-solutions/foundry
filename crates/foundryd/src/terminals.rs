@@ -1511,11 +1511,7 @@ fn plain_tail(bytes: &[u8], max_bytes: usize) -> String {
             }
         };
     }
-    let mut at = out.len().saturating_sub(max_bytes);
-    while !out.is_char_boundary(at) {
-        at += 1;
-    }
-    out.split_off(at)
+    out.split_off(out.ceil_char_boundary(out.len().saturating_sub(max_bytes)))
 }
 
 #[cfg(test)]

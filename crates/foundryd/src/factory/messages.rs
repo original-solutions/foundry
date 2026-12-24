@@ -41,11 +41,7 @@ pub const OUTPUT_TAIL_LIMIT: usize = 20_000;
 
 /// The first `max` bytes of `text` at most, cut on a character boundary.
 fn head_bytes(text: &str, max: usize) -> &str {
-    let mut at = max.min(text.len());
-    while !text.is_char_boundary(at) {
-        at -= 1;
-    }
-    &text[..at]
+    &text[..text.floor_char_boundary(max)]
 }
 
 /// A name or a path as part of a typed line: anything that could break the line is a space.

@@ -167,10 +167,7 @@ fn opened(data: &Value) -> &Value {
 
 /// The end of `text`, at most [`QUOTED`] bytes, on one line.
 fn quoted(text: &str) -> String {
-    let mut start = text.len().saturating_sub(QUOTED);
-    while !text.is_char_boundary(start) {
-        start += 1;
-    }
+    let start = text.ceil_char_boundary(text.len().saturating_sub(QUOTED));
     let cut = if start > 0 { "…" } else { "" };
     format!("{cut}{}", one_line(&text[start..]))
 }
