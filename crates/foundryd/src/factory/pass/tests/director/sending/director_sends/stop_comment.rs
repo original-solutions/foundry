@@ -459,12 +459,17 @@ fn a_retry_dies_when_a_pull_request_of_one_of_the_issues_runs_has_merged() {
         branch: "fac/5-1".into(),
         run: "acme/app#5/1".into(),
     };
+    let left = Event::PrLeft {
+        pr: 7,
+        url: format!("https://github.com/{REPO}/pull/7"),
+    };
     for (earlier, own) in [
         (vec![], vec![opened(7)]),
         (vec![opened(7)], vec![]),
         (vec![opened(7)], vec![opened(8)]),
         (vec![], vec![bound]),
         (vec![], vec![adopted]),
+        (vec![left], vec![]),
     ] {
         for merged in [true, false] {
             let mut rig = Rig::new();

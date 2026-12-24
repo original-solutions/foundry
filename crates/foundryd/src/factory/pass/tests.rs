@@ -13365,6 +13365,20 @@ mod director {
             sendable_as(rig, gh, me())
         }
 
+        fn questions_stop(text: &str) -> String {
+            format!(
+                "{}\n\n<!-- softfac -->",
+                crate::factory::messages::questions(text)
+            )
+        }
+
+        fn stuck_stop(reason: &str) -> String {
+            format!(
+                "{}\n\n<!-- softfac -->",
+                crate::factory::messages::stuck(reason, None, None, None)
+            )
+        }
+
         fn sendable_as(
             rig: &mut Rig,
             gh: Arc<dyn crate::factory::github::Tracker>,
@@ -13374,16 +13388,9 @@ mod director {
             rig.fleet_settings(|f| f.max_gates = 0);
             let hand = hand(rig, gh);
             rig.hub.issue(5, &["factory:needs-info"]);
-            rig.hub.comment_as(
-                5,
-                LOGIN,
-                "**Factory status:** an older stop\n\n<!-- foundry:questions 5 -->",
-            );
-            rig.hub.comment_as(
-                5,
-                LOGIN,
-                "**Factory status:** questions\n\n<!-- foundry:questions 5 -->",
-            );
+            rig.hub
+                .comment_as(5, LOGIN, &questions_stop("1. An older one?"));
+            rig.hub.comment_as(5, LOGIN, &questions_stop("1. Which?"));
             let run = stopped(
                 rig,
                 5,
@@ -14244,16 +14251,9 @@ mod director {
             });
             let hand = hand(rig, gh);
             rig.hub.issue(5, &["factory:stuck"]);
-            rig.hub.comment_as(
-                5,
-                LOGIN,
-                "**Factory status:** an older stop\n\n<!-- foundry:held 5 -->",
-            );
-            rig.hub.comment_as(
-                5,
-                LOGIN,
-                "**Factory status:** stuck: the gate failed\n\n<!-- foundry:held 5 -->",
-            );
+            rig.hub.comment_as(5, LOGIN, &stuck_stop("An older stop."));
+            rig.hub
+                .comment_as(5, LOGIN, &stuck_stop("The gate failed."));
             let run = stopped(
                 rig,
                 5,
@@ -14484,11 +14484,8 @@ mod director {
                     }),
                 );
                 rig.hub.issue(5, &["factory:stuck"]);
-                rig.hub.comment_as(
-                    5,
-                    LOGIN,
-                    "**Factory status:** stuck: the model's server failed\n\n<!-- foundry:held 5 -->",
-                );
+                rig.hub
+                    .comment_as(5, LOGIN, &stuck_stop("The model's server failed."));
                 let run = stuck_on_a_server_error(rig, 5);
                 Sends {
                     run,
@@ -15070,11 +15067,8 @@ mod director {
 
                 rig.hub
                     .edit(5, |issue| issue.labels = vec!["factory:stuck".into()]);
-                rig.hub.comment_as(
-                    5,
-                    LOGIN,
-                    "**Factory status:** stuck again\n\n<!-- foundry:held 5 -->",
-                );
+                rig.hub
+                    .comment_as(5, LOGIN, &stuck_stop("The model's server failed again."));
                 let second = stuck_on_a_server_error_at(&rig, 5, 2);
                 rig.clock.advance(SNAPSHOT_EVERY);
                 directed(&mut rig, DIRECTOR);

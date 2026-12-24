@@ -23,7 +23,7 @@ use super::{
 };
 use crate::factory::config;
 use crate::factory::director_records::Move;
-use crate::factory::github::{OwnComment, Tracker, TrackerError};
+use crate::factory::github::{OwnComment, Tracker, TrackerError, newest_opening};
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::{
     Cause, CauseStep, Event, ModelOption, OptionValue, ResumedFrom, names,
@@ -798,14 +798,14 @@ pub(crate) fn stuck_comment(
     issue: u64,
     seen: &Seen,
 ) -> Result<Option<OwnComment>, RunError> {
-    let is_stuck = |own: &OwnComment| own.body.starts_with(STUCK_HEADER);
     let Some(above) = seen.stuck_commenting else {
-        return Ok(newest_own(ctx, issue)?.filter(is_stuck));
+        return Ok(newest_opening(newest_own(ctx, issue)?, STUCK_HEADER, 0));
     };
-    Ok(own_comments(ctx, issue)?
-        .into_iter()
-        .filter(|own| own.id > above && is_stuck(own))
-        .max_by_key(|own| own.id))
+    Ok(newest_opening(
+        own_comments(ctx, issue)?,
+        STUCK_HEADER,
+        above,
+    ))
 }
 
 fn floored_ms(ms: u64) -> Result<String, RunError> {

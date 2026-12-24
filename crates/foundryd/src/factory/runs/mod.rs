@@ -1401,6 +1401,8 @@ fn post_once(
 /// The first line of every stuck comment, as [`messages::stuck`] opens it.
 const STUCK_HEADER: &str = "The factory could not finish this issue and has released it.";
 
+const QUESTIONS_HEADER: &str = "The factory needs answers before it can build this.";
+
 /// Whether the newest comment of the factory ([`newest_own`]) that carries its marker, newer
 /// than comment `above`, opens with `prefix`.
 fn newest_comment_starts_with(
@@ -5538,6 +5540,14 @@ mod tests {
                 .count();
             assert_eq!(posted, 2);
             assert!(rig.names(&run).contains(&"questions_posted".to_string()));
+        }
+
+        #[test]
+        fn each_stop_comment_opens_as_the_header_it_is_found_by() {
+            let questions = messages::questions("which one?");
+            assert!(questions.starts_with(QUESTIONS_HEADER), "{questions}");
+            let stuck = messages::stuck("why", None, None, None);
+            assert!(stuck.starts_with(STUCK_HEADER), "{stuck}");
         }
 
         /// Anyone can paste the factory's marker: a lookalike of the stuck or questions comment
