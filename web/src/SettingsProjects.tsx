@@ -10,7 +10,7 @@ import { Issue, RunPlace, RunWorkspace, WorkspaceLink } from "./FactoryRun";
 import { FACTORY_OFF, factoryKey, keepAnswer, prNumber, runParts, stillKept, useProjectFactory, type KeptAnswer } from "./factory";
 import { machineName, type MachineView } from "./fleet";
 import { DIRECTOR_MODEL, FACTORY_DEFAULTS } from "./generated/limits";
-import type { ConfigLimit, ConfigProblem, ConfigProposed, FactoryConfig } from "./generated/rest";
+import type { ConfigLimit, ConfigProblem, ConfigProposed, FactoryConfig, MergeQueueGate } from "./generated/rest";
 import type { FactorySettings, MergeQueue } from "./generated/wire";
 import { button, dangerButton, field, inlineField, Modal, primaryButton } from "./Modal";
 import { integrationOf, onGithub } from "./integrations";
@@ -737,17 +737,11 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
   );
 }
 
-interface QueueGate {
-  open: boolean;
-  waitsFor: string[];
-  refused: string;
-}
-
-async function readQueueGate(project: string): Promise<QueueGate> {
+async function readQueueGate(project: string): Promise<Required<MergeQueueGate>> {
   const json = await get(`/api/projects/${project}/merge-queue`);
   return {
     open: json.open === true,
-    waitsFor: Array.isArray(json.waits_for) ? json.waits_for.filter((name: unknown): name is string => typeof name === "string") : [],
+    waits_for: Array.isArray(json.waits_for) ? json.waits_for.filter((name: unknown): name is string => typeof name === "string") : [],
     refused: typeof json.refused === "string" ? json.refused : "",
   };
 }
@@ -772,7 +766,7 @@ function MergeQueueBlock({
   const id = useId();
   const gate = useQuery({ queryKey: ["merge-queue", project.id], queryFn: () => readQueueGate(project.id), retry: false }).data;
   if (!gate?.open) return null;
-  const onlyOff = gate.waitsFor.length > 0 || gate.refused !== "";
+  const onlyOff = gate.waits_for.length > 0 || gate.refused !== "";
   const modeKey = keyMergeQueue(project.id);
   const managerKey = keyReleaseManager(project.id);
   return (
@@ -787,7 +781,7 @@ function MergeQueueBlock({
             {...marksOf(modeKey)}
             note={
               <>
-                {gate.waitsFor.length > 0 && <p className="mt-1 text-xs text-amber-300">Waits for {gate.waitsFor.join(", ")} to update.</p>}
+                {gate.waits_for.length > 0 && <p className="mt-1 text-xs text-amber-300">Waits for {gate.waits_for.join(", ")} to update.</p>}
                 {gate.refused !== "" && <p className="mt-1 text-xs text-amber-300">{gate.refused}</p>}
                 {mode === "auto" && (
                   <p className="mt-1 text-xs text-neutral-400">
