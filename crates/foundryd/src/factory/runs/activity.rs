@@ -2,10 +2,11 @@ use std::collections::BTreeSet;
 
 use foundry_proto::factory::{RunActivity, RunEvent, RunRuling, RunRulingFinding};
 
-use super::progress::step_text;
+use super::progress::{read_progress, step_text};
 use super::ruling;
+use crate::factory::council;
 use crate::factory::ledger::events::{Event, names};
-use crate::factory::ledger::steps::{Ruled, Step};
+use crate::factory::ledger::steps::{MergeHeld, Ruled, Step};
 use crate::factory::lifecycle::State;
 
 pub fn activity_now(events: &[RunEvent]) -> (Option<RunActivity>, Option<u64>) {
@@ -101,6 +102,37 @@ pub fn activity_now(events: &[RunEvent]) -> (Option<RunActivity>, Option<u64>) {
         since = ms;
     }
     (Some(activity), Some(since))
+}
+
+pub fn merge_note(events: &[RunEvent]) -> Option<String> {
+    let seen = read_progress(events);
+    let pass = seen
+        .pass
+        .filter(|_| seen.state == Some(State::PrOpen) && !seen.finished)?;
+    let same = |head: &str| head.eq_ignore_ascii_case(&pass.sha);
+    events
+        .iter()
+        .rev()
+        .filter_map(step_text)
+        .find_map(|text| match Step::parse(&text) {
+            Step::MergeWaiting { head, wait } if same(&head) => {
+                Some(Some(council::will_merge_once(&wait)))
+            }
+            Step::MergeHeld { head, held } if same(&head) => Some(Some(match held {
+                MergeHeld::Condition { words, .. } => words,
+                MergeHeld::Refused { message } => council::merge_refused(&message),
+                MergeHeld::Lost => council::MERGE_LOST.to_owned(),
+            })),
+            Step::MergeSent { head }
+            | Step::MergeRecorded { head, .. }
+            | Step::MergeCommented { head }
+                if same(&head) =>
+            {
+                Some(None)
+            }
+            _ => None,
+        })
+        .flatten()
 }
 
 pub fn ruling_now(events: &[RunEvent]) -> Option<RunRuling> {
@@ -303,6 +335,12 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::RulingSaved { .. }
         | Step::RulingGateRequested { .. }
         | Step::CouncilFinding { .. }
+        | Step::MergeWaiting { .. }
+        | Step::MergeUnknown { .. }
+        | Step::MergeHeld { .. }
+        | Step::MergeSent { .. }
+        | Step::MergeRecorded { .. }
+        | Step::MergeCommented { .. }
         | Step::CouncilSaved { .. }
         | Step::CouncilShadowAsked { .. }
         | Step::CouncilShadowChosen { .. }

@@ -29,12 +29,12 @@ use foundry_proto::units::Bytes;
 
 const SESSION: &str = "00000000-0000-0000-0000-0000000005e5";
 const WORKSPACE: &str = "00000000-0000-0000-0000-000000000a11";
-const BRANCH: &str = "fac/8-1";
+pub(in crate::factory::runs) const BRANCH: &str = "fac/8-1";
 const URL12: &str = "https://github.com/rawphp/softfac/pull/12";
-const HEAD: &str = SHA;
+pub(in crate::factory::runs) const HEAD: &str = SHA;
 const MOVED: &str = "89abcdef0123456789abcdef0123456789abcdef";
 const GATE_READS: usize = 4;
-const BASE_TIP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub(in crate::factory::runs) const BASE_TIP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const DEFAULT_CONFIG: &str = "factory:\n  base: main\n  gate:\n    - cargo test\n";
 const PASS_TAIL: &str = "$ cargo test\nrunning 3 tests\n";
 const FAIL_OUTPUT: &str = "thread panicked: boom\n";
@@ -49,7 +49,7 @@ fn workspace() -> WorkspaceId {
     WorkspaceId(uuid::Uuid::from_u128(0xa11))
 }
 
-fn machine() -> MachineId {
+pub(in crate::factory::runs) fn machine() -> MachineId {
     MachineId(uuid::Uuid::from_u128(0x2))
 }
 
@@ -303,6 +303,7 @@ impl crate::factory::github::Gh for Hub {
                     "baseRefName": pull.base,
                     "headRefOid": pull.head,
                     "mergeable": pull.mergeable,
+                    "mergeStateStatus": "CLEAN",
                     "createdAt": LABELED_AT,
                     "title": "Make it faster",
                     "body": "Closes #8",
@@ -657,7 +658,7 @@ fn built_claimed_for(
             model: Some("opus".into()),
             model_options: None,
             resumed_from: resumed.map(|branch| ResumedFrom {
-                run: "rawphp__softfac__7__1".into(),
+                run: run_id(run.attempt().saturating_sub(1).max(1)).to_string(),
                 branch: branch.into(),
             }),
             base: base.map(str::to_owned),
@@ -961,7 +962,7 @@ fn second_round(rig: &mut Rig, run: &RunId, hub: &Hub) {
 }
 
 mod ci_checks;
-mod council;
+pub(in crate::factory::runs) mod council;
 mod gate_local;
 mod gate_sessions;
 mod parallel_review_with_ci;

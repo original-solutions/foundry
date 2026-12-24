@@ -367,6 +367,12 @@ impl Inner {
         if let Some((conversation, transcript)) = prompted {
             self.take_prompt(&mut body, conversation, transcript).await;
         }
+        if body.director_thread {
+            let newest = lock(&self.factory).transcripts.get(&body.id).cloned();
+            if newest.is_some() {
+                body.transcript = newest;
+            }
+        }
         let unwritten = *body != kept;
         let state = match self
             .apply(live, &mut body, Event::Hook(hook), unwritten, at)

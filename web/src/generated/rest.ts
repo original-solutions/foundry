@@ -48,6 +48,8 @@ export type DigestSlot = { schedule: ScheduleId, name: string, project?: Project
 
 export type DigestWedgedSlot = { slot: DigestSlot, why: SlotWedged, };
 
+export type DirectorConversation = { machine: MachineId, workspace: WorkspaceId, terminal: TerminalId, session: SessionId, };
+
 export type DirectorCount = { decided: number, unchanged: number, };
 
 export type DirectorCounts = { needs_info: DirectorCount, stuck_retry: DirectorCount, };
@@ -61,6 +63,8 @@ export type DirectorLearningSaved = Record<symbol, never>;
 export type DirectorLearnings = { learnings: Array<DirectorLearning>, };
 
 export type DirectorMessageEntry = { stamp: Stamp, at: string, id: DirectorMessageId, text: string, };
+
+export type DirectorMessageSent = { id: DirectorMessageId, };
 
 export type DirectorProposalSaved = { saved: boolean, };
 
@@ -76,7 +80,7 @@ export type DirectorSummaryEntry = { stamp: Stamp, at: string, text: string, lea
 
 export type DirectorThreadEntry = { "kind": "event" } & DirectorEventEntry | { "kind": "message" } & DirectorMessageEntry | { "kind": "reply" } & DirectorReplyEntry | { "kind": "summary" } & DirectorSummaryEntry;
 
-export type DirectorThreadList = { entries: Array<DirectorThreadEntry>, };
+export type DirectorThreadList = { entries: Array<DirectorThreadEntry>, paused: boolean, conversation?: DirectorConversation, replying?: DirectorMessageId, held?: string, };
 
 export type DirectorWorkShown = { "state": "kept", steps: Array<DirectorStep>, } | { "state": "gone" };
 

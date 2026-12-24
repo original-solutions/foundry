@@ -1,40 +1,63 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use foundry_proto::factory::IdentityKey;
-use foundry_proto::factory::{AccountRecord, AccountStatus, FactoryBody, Plan, Provider, SignIn};
+use foundry_proto::factory::{
+    AccountKind, AccountRecord, AccountStatus, FactoryBody, Plan, Provider, SignIn,
+};
 use foundry_proto::ids::{AccountId, MachineId, TerminalId};
+use foundry_proto::messages::AGENT_PROVIDERS_SINCE;
 use foundry_proto::settings::{Edit, ReAddId, SharedSettings};
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use serde::Serialize;
 
 use crate::claude_auth::{self, LoggedOut};
+use crate::codex_auth::{self, LoginFile};
 use crate::lock::lock;
+use crate::secrets::{PROVIDER_KEY_PREFIX, PROVIDER_URL_PREFIX, Secrets, SecretsError};
 use crate::store::{Store, StoreError};
 use crate::sync::on_store;
 use crate::terminals::{Output, TerminalError, Terminals};
 
-pub(crate) fn removed_claude(settings: &SharedSettings) -> BTreeSet<IdentityKey> {
+pub(crate) const PROVIDERS: [Provider; 2] = [Provider::Claude, Provider::Codex];
+
+pub(crate) fn removed_of(settings: &SharedSettings, provider: Provider) -> BTreeSet<IdentityKey> {
     settings
         .accounts
         .providers
-        .get(&Provider::Claude)
+        .get(&provider)
         .map(|held| held.removed.clone())
         .unwrap_or_default()
 }
 
+pub(crate) fn removed_claude(settings: &SharedSettings) -> BTreeSet<IdentityKey> {
+    removed_of(settings, Provider::Claude)
+}
+
 pub(crate) fn live_here(me: MachineId) -> impl Fn(&AccountRecord) -> bool {
+    live_of(me, Provider::Claude)
+}
+
+pub(crate) fn live_any(me: MachineId) -> impl Fn(&AccountRecord) -> bool {
     move |record| {
-        record.owner == me
-            && record.provider == Provider::Claude
-            && record.kind.is_subscription()
-            && !record.removed
+        PROVIDERS
+            .iter()
+            .any(|provider| live_of(me, *provider)(record))
     }
+}
+
+pub(crate) fn live_of(me: MachineId, provider: Provider) -> impl Fn(&AccountRecord) -> bool {
+    let kept = kept_of(me, provider);
+    move |record| kept(record) && record.kind.is_subscription()
+}
+
+pub(crate) fn kept_of(me: MachineId, provider: Provider) -> impl Fn(&AccountRecord) -> bool {
+    move |record| record.owner == me && record.provider == provider && !record.removed
 }
 
 pub const WHICH_ACCOUNT: &str = "Anthropic signs in the account your browser is signed in to. To add a different account, open the sign-in link in a private window.";
@@ -47,6 +70,13 @@ pub const NOT_SIGNED_IN: &str = "The sign-in ended before Claude Code was logged
 pub const NOT_CHECKED: &str = "The sign-in could not be checked, so no account was added. Start it again; if it fails again, this machine's daemon log says why.";
 
 pub const NOT_KEPT: &str = "The login worked, but the account could not be kept on this machine, so it was not added. Start the sign-in again; if it fails again, this machine's daemon log says why.";
+
+pub const CODEX_NOT_SIGNED_IN: &str = "The sign-in ended before Codex was signed in, so no account was added. Start it again and finish the sign-in in its terminal.";
+
+pub const AGAIN_NOT_SIGNED_IN: &str =
+    "The sign-in ended before Codex was signed in, so nothing changed.";
+
+pub const AGAIN_NOT_CHECKED: &str = "The sign-in could not be checked, so nothing changed. Start it again; if it fails again, this machine's daemon log says why.";
 
 const SIGNING_IN: &str = ".signing-in";
 
@@ -61,6 +91,8 @@ const REATTACH_AFTER: Duration = Duration::from_millis(200);
 const REATTACH_MOST: Duration = Duration::from_secs(5);
 
 const EDIT_MOST: Duration = Duration::from_secs(60);
+
+const APPEND_WITHIN: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug)]
 struct Timing {
@@ -100,6 +132,24 @@ impl Watched for Terminals {
     }
 }
 
+pub(crate) trait Holds: Watched {
+    fn hold<'a>(
+        &'a self,
+        argv: &'a [String],
+        env: &'a [(String, String)],
+    ) -> BoxFuture<'a, Result<TerminalId, TerminalError>>;
+}
+
+impl Holds for Terminals {
+    fn hold<'a>(
+        &'a self,
+        argv: &'a [String],
+        env: &'a [(String, String)],
+    ) -> BoxFuture<'a, Result<TerminalId, TerminalError>> {
+        Box::pin(Terminals::hold(self, argv, env))
+    }
+}
+
 pub trait Orders: Send + Sync {
     fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), NotOrdered>>;
 }
@@ -135,6 +185,12 @@ pub enum SignInError {
     Folder(io::ErrorKind),
     #[error(transparent)]
     Terminal(#[from] TerminalError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Order(#[from] NotOrdered),
+    #[error("Foundry could not reach the rest of the fleet. Try again.")]
+    Unreached,
 }
 
 #[derive(Clone)]
@@ -146,12 +202,14 @@ struct Inner {
     me: MachineId,
     dir: PathBuf,
     claude: Vec<String>,
+    codex: OnceLock<Vec<String>>,
     store: Arc<Mutex<Store>>,
-    terminals: Arc<Terminals>,
+    terminals: Arc<dyn Holds>,
     orders: Arc<dyn Orders>,
     timing: Timing,
     outcomes: Mutex<HashMap<AccountId, Outcome>>,
     finishing: tokio::sync::Mutex<()>,
+    codex_finishing: Mutex<HashMap<IdentityKey, Arc<tokio::sync::Mutex<()>>>>,
     re_adding: Mutex<BTreeSet<IdentityKey>>,
     re_removing: tokio::sync::Mutex<()>,
 }
@@ -167,8 +225,14 @@ impl Drop for ReAdding<'_> {
     }
 }
 
+enum Signing {
+    Claude,
+    Codex(SignIn),
+    Again(AccountRecord, Option<LoginFile>),
+}
+
 enum Held {
-    Here(String),
+    Here(AccountRecord),
     Removed(AccountRecord),
     New { removed: bool },
 }
@@ -190,7 +254,7 @@ impl SignIns {
         home: &Path,
         claude: Vec<String>,
         store: Arc<Mutex<Store>>,
-        terminals: Arc<Terminals>,
+        terminals: Arc<dyn Holds>,
         orders: Arc<dyn Orders>,
         timing: Timing,
     ) -> Self {
@@ -199,16 +263,29 @@ impl SignIns {
                 me,
                 dir: home.join("accounts"),
                 claude,
+                codex: OnceLock::new(),
                 store,
                 terminals,
                 orders,
                 timing,
                 outcomes: Mutex::new(HashMap::new()),
                 finishing: tokio::sync::Mutex::new(()),
+                codex_finishing: Mutex::new(HashMap::new()),
                 re_adding: Mutex::new(BTreeSet::new()),
                 re_removing: tokio::sync::Mutex::new(()),
             }),
         }
+    }
+
+    #[must_use]
+    pub fn with_codex(self, codex: Vec<String>) -> Self {
+        let _ = self.inner.codex.set(codex);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn codex(&self) -> Option<&[String]> {
+        self.inner.codex.get().map(Vec::as_slice)
     }
 
     pub fn me(&self) -> MachineId {
@@ -231,25 +308,79 @@ impl SignIns {
         ];
         argv.extend(self.inner.claude.iter().cloned());
         argv.extend(["auth".to_owned(), "login".to_owned()]);
-        let env = [(
-            claude_auth::CONFIG_DIR_VAR.to_owned(),
-            dir.display().to_string(),
-        )];
-        let terminal = match self.inner.terminals.hold(&argv, &env).await {
+        self.open(id, dir, &argv, claude_auth::CONFIG_DIR_VAR, Signing::Claude)
+            .await
+    }
+
+    pub async fn start_codex(
+        &self,
+        label: &str,
+        device_auth: bool,
+    ) -> Result<(AccountId, TerminalId), SignInError> {
+        let inner = &self.inner;
+        let id = AccountId::random();
+        let sign_in = SignIn {
+            identity: IdentityKey::new("chatgpt", label),
+            email: label.to_owned(),
+            plan: Plan::default(),
+        };
+        let held = inner.standing(Provider::Codex, &sign_in.identity).await?;
+        let (dir, again) = match held {
+            Held::Here(record) => (PathBuf::from(&record.directory), Some(record)),
+            Held::Removed(_) | Held::New { .. } => {
+                let append = inner.ordered(id, appended(Provider::Codex, &sign_in.identity));
+                tokio::time::timeout(APPEND_WITHIN, append)
+                    .await
+                    .map_err(|_| SignInError::Unreached)??;
+                (inner.dir.join(id.to_string()), None)
+            }
+        };
+        let (made, first) = (dir.clone(), again.is_none());
+        let before = tokio::task::spawn_blocking(move || {
+            codex_folder(&made, first).map(|()| codex_auth::login_file(&made))
+        })
+        .await
+        .map_err(|_| SignInError::Folder(io::ErrorKind::Other))?
+        .map_err(|error| SignInError::Folder(error.kind()))?;
+        let signing = match again {
+            Some(record) => Signing::Again(record, before),
+            None => Signing::Codex(sign_in),
+        };
+        let argv = codex_auth::login_argv(inner.codex(), device_auth);
+        self.open(id, dir, &argv, codex_auth::HOME_VAR, signing)
+            .await
+    }
+
+    async fn open(
+        &self,
+        id: AccountId,
+        dir: PathBuf,
+        argv: &[String],
+        home_var: &str,
+        signing: Signing,
+    ) -> Result<(AccountId, TerminalId), SignInError> {
+        let env = [(home_var.to_owned(), dir.display().to_string())];
+        let made_here = !matches!(signing, Signing::Again(..));
+        let terminal = match self.inner.terminals.hold(argv, &env).await {
             Ok(terminal) => terminal,
             Err(error) => {
-                remove(dir).await;
+                if made_here {
+                    remove(dir).await;
+                }
                 return Err(error.into());
             }
         };
         self.inner.say(id, Outcome::Pending);
         let inner = self.inner.clone();
         tokio::spawn(async move {
-            let watched = watch(inner.terminals.as_ref(), terminal, inner.timing.deadline).await;
+            let terminals: &dyn Holds = inner.terminals.as_ref();
+            let watched = watch(terminals, terminal, inner.timing.deadline).await;
             let outcome = match watched {
-                Watch::Ended => inner.finish(id, dir).await,
+                Watch::Ended => inner.finish(id, dir, signing).await,
                 Watch::Late => {
-                    remove(dir).await;
+                    if made_here {
+                        remove(dir).await;
+                    }
                     Outcome::Failed {
                         reason: TOO_LATE.to_owned(),
                     }
@@ -326,7 +457,131 @@ impl Inner {
         lock(&self.outcomes).insert(id, outcome);
     }
 
-    async fn finish(&self, id: AccountId, dir: PathBuf) -> Outcome {
+    fn codex(&self) -> &[String] {
+        self.codex.get_or_init(|| vec!["codex".to_owned()])
+    }
+
+    async fn finish(&self, id: AccountId, dir: PathBuf, signing: Signing) -> Outcome {
+        match signing {
+            Signing::Claude => self.finish_claude(id, dir).await,
+            Signing::Codex(sign_in) => self.finish_codex(id, dir, sign_in).await,
+            Signing::Again(record, before) => self.finish_again(id, dir, record, before).await,
+        }
+    }
+
+    async fn finish_codex(&self, id: AccountId, dir: PathBuf, sign_in: SignIn) -> Outcome {
+        if let Err(logged_out) = codex_auth::signed_in(self.codex(), &dir).await {
+            remove(dir).await;
+            return Outcome::Failed {
+                reason: match logged_out {
+                    LoggedOut::NotLoggedIn => CODEX_NOT_SIGNED_IN,
+                    LoggedOut::Unchecked => NOT_CHECKED,
+                }
+                .to_owned(),
+            };
+        }
+        let one = self.finishing_codex(&sign_in.identity);
+        let _one = one.lock().await;
+        self.signed_in(id, dir, Provider::Codex, sign_in).await
+    }
+
+    fn finishing_codex(&self, identity: &IdentityKey) -> Arc<tokio::sync::Mutex<()>> {
+        let mut labels = lock(&self.codex_finishing);
+        labels.retain(|_, one| Arc::strong_count(one) > 1);
+        Arc::clone(labels.entry(identity.clone()).or_default())
+    }
+
+    async fn finish_again(
+        &self,
+        id: AccountId,
+        dir: PathBuf,
+        record: AccountRecord,
+        before: Option<LoginFile>,
+    ) -> Outcome {
+        let home = dir.clone();
+        let after = tokio::task::spawn_blocking(move || codex_auth::login_file(&home))
+            .await
+            .unwrap_or_default();
+        if before.is_some() && before == after {
+            return Outcome::Failed {
+                reason: AGAIN_NOT_SIGNED_IN.to_owned(),
+            };
+        }
+        match codex_auth::signed_in(self.codex(), &dir).await {
+            Ok(()) => self.signed_in_again(id, record).await,
+            Err(logged_out) => Outcome::Failed {
+                reason: match logged_out {
+                    LoggedOut::NotLoggedIn => AGAIN_NOT_SIGNED_IN,
+                    LoggedOut::Unchecked => AGAIN_NOT_CHECKED,
+                }
+                .to_owned(),
+            },
+        }
+    }
+
+    async fn signed_in_again(&self, id: AccountId, record: AccountRecord) -> Outcome {
+        let (me, account) = (self.me, record.id);
+        let still_here = on_store(&self.store, move |store| works_again(store, me, account)).await;
+        match still_here {
+            Ok(true) => {}
+            Ok(false) => {
+                tracing::warn!(sign_in = %id, "the account was removed while it was signed in again");
+                return Outcome::Failed {
+                    reason: NOT_KEPT.to_owned(),
+                };
+            }
+            Err(error) => {
+                tracing::warn!(sign_in = %id, %error, "the account's status could not be written; the next check writes it");
+            }
+        }
+        Outcome::SignedIn {
+            email: record.email,
+            plan: record.plan,
+        }
+    }
+
+    async fn adopted_here(&self, id: AccountId, dir: PathBuf, record: AccountRecord) -> Outcome {
+        let (from, into) = (dir.clone(), PathBuf::from(&record.directory));
+        let adopted = tokio::task::spawn_blocking(move || {
+            std::fs::remove_file(from.join(SIGNING_IN))?;
+            adopt_codex(&from, &into)
+        })
+        .await
+        .unwrap_or_else(|_| Err(io::Error::other("the move did not finish")));
+        if let Err(error) = adopted {
+            tracing::warn!(sign_in = %id, %error, "the fresh login was not moved into the account's folder");
+            remove(dir).await;
+            return Outcome::Failed {
+                reason: NOT_KEPT.to_owned(),
+            };
+        }
+        self.signed_in_again(id, record).await
+    }
+
+    async fn standing(
+        &self,
+        provider: Provider,
+        identity: &IdentityKey,
+    ) -> Result<Held, StoreError> {
+        let (me, identity) = (self.me, identity.clone());
+        on_store(&self.store, move |store| {
+            let mine = store.accounts()?.into_iter().filter(|record| {
+                record.owner == me && record.provider == provider && record.identity == identity
+            });
+            let mut removed = None;
+            for record in mine {
+                if !record.removed {
+                    return Ok(Held::Here(record));
+                }
+                removed.get_or_insert(record);
+            }
+            let listed = removed_of(&store.settings()?, provider).contains(&identity);
+            Ok(removed.map_or(Held::New { removed: listed }, Held::Removed))
+        })
+        .await
+    }
+
+    async fn finish_claude(&self, id: AccountId, dir: PathBuf) -> Outcome {
         match claude_auth::logged_in(&self.claude, Some(&dir)).await {
             Err(logged_out) => {
                 remove(dir).await;
@@ -345,44 +600,39 @@ impl Inner {
                     reason: NOT_CHECKED.to_owned(),
                 }
             }
-            Ok(Ok(sign_in)) => self.signed_in(id, dir, sign_in).await,
+            Ok(Ok(sign_in)) => self.signed_in(id, dir, Provider::Claude, sign_in).await,
         }
     }
 
-    async fn signed_in(&self, id: AccountId, dir: PathBuf, sign_in: SignIn) -> Outcome {
+    async fn signed_in(
+        &self,
+        id: AccountId,
+        dir: PathBuf,
+        provider: Provider,
+        sign_in: SignIn,
+    ) -> Outcome {
         let mut one = Some(self.finishing.lock().await);
-        let (me, identity) = (self.me, sign_in.identity.clone());
-        let held = on_store(&self.store, move |store| -> Result<Held, StoreError> {
-            let mine = store.accounts()?.into_iter().filter(|record| {
-                record.owner == me
-                    && record.provider == Provider::Claude
-                    && record.identity == identity
-            });
-            let mut removed = None;
-            for record in mine {
-                if !record.removed {
-                    return Ok(Held::Here(record.email));
-                }
-                removed.get_or_insert(record);
-            }
-            let listed = removed_claude(&store.settings()?).contains(&identity);
-            Ok(removed.map_or(Held::New { removed: listed }, Held::Removed))
-        })
-        .await;
+        let me = self.me;
+        let held = self.standing(provider, &sign_in.identity).await;
         let held = match held {
             Ok(held) => held,
             Err(error) => return self.unwritten(id, dir, &error).await,
         };
         let (kept, aside) = match held {
-            Held::Here(email) => {
+            Held::Here(record) if provider == Provider::Codex => {
+                return self.adopted_here(id, dir, record).await;
+            }
+            Held::Here(record) => {
                 remove(dir).await;
-                return Outcome::Duplicate { email };
+                return Outcome::Duplicate {
+                    email: record.email,
+                };
             }
             Held::Removed(kept) => (Some(kept), false),
             Held::New { removed: true } => (
                 Some(AccountRecord {
                     removed: true,
-                    ..self.fresh(id, &dir, &sign_in)
+                    ..self.fresh(id, &dir, provider, &sign_in)
                 }),
                 true,
             ),
@@ -431,9 +681,12 @@ impl Inner {
                 home.clone_from(&into);
                 let directory = into.display().to_string();
                 let from = dir.clone();
-                let adopted = tokio::task::spawn_blocking(move || adopt(&from, &into))
-                    .await
-                    .unwrap_or_else(|_| Err(io::Error::other("the move did not finish")));
+                let adopted = tokio::task::spawn_blocking(move || match provider {
+                    Provider::Codex => adopt_codex(&from, &into),
+                    _ => adopt(&from, &into),
+                })
+                .await
+                .unwrap_or_else(|_| Err(io::Error::other("the move did not finish")));
                 if let Err(error) = adopted {
                     tracing::warn!(sign_in = %id, %error, "the fresh login was not moved into the kept folder");
                     remove(dir).await;
@@ -464,7 +717,7 @@ impl Inner {
                     }
                 };
                 let back = Edit::RemoveAccount {
-                    provider: Provider::Claude,
+                    provider,
                     identity: sign_in.identity.clone(),
                     removed: false,
                     re_add: Some(re_add),
@@ -472,7 +725,7 @@ impl Inner {
                 let mut unanswered = false;
                 let un_removed = tokio::time::timeout(self.timing.settle, async {
                     self.tried(id, back, &mut unanswered).await?;
-                    self.left_removed(&sign_in.identity).await;
+                    self.left_removed(provider, &sign_in.identity).await;
                     Ok::<(), NotOrdered>(())
                 })
                 .await;
@@ -494,7 +747,7 @@ impl Inner {
                     }
                     Err(_) => {
                         tracing::warn!(sign_in = %id, "the account was not taken out of the removed accounts in time");
-                        return self.put_back(id, &sign_in.identity, home).await;
+                        return self.put_back(id, provider, &sign_in.identity, home).await;
                     }
                 }
                 AccountRecord {
@@ -503,14 +756,14 @@ impl Inner {
                     directory,
                     default_login: false,
                     status: match kept.status {
-                        AccountStatus::AtLimit => AccountStatus::AtLimit,
+                        kept @ (AccountStatus::AtLimit | AccountStatus::Failed) => kept,
                         _ => AccountStatus::Ready,
                     },
                     removed: false,
                     ..kept
                 }
             }
-            None => self.fresh(id, &dir, &sign_in),
+            None => self.fresh(id, &dir, provider, &sign_in),
         };
         let written = on_store(&self.store, move |store| {
             store.write_own_factory(me, FactoryBody::Account(record))
@@ -519,7 +772,7 @@ impl Inner {
         if let Err(error) = written {
             if re_adding.is_some() {
                 tracing::warn!(sign_in = %id, %error, "the signed-in account's record could not be written");
-                return self.put_back(id, &sign_in.identity, home).await;
+                return self.put_back(id, provider, &sign_in.identity, home).await;
             }
             return self.unwritten(id, dir, &error).await;
         }
@@ -527,7 +780,7 @@ impl Inner {
             clear(home.join(REMOVING)).await;
         }
         drop(one);
-        let append = self.ordered(id, appended(&sign_in.identity));
+        let append = self.ordered(id, appended(provider, &sign_in.identity));
         match tokio::time::timeout(self.timing.settle, append).await {
             Ok(Ok(())) => sent(home).await,
             Ok(Err(error @ NotOrdered::Older(_))) => {
@@ -547,12 +800,18 @@ impl Inner {
         }
     }
 
-    fn fresh(&self, id: AccountId, dir: &Path, sign_in: &SignIn) -> AccountRecord {
+    fn fresh(
+        &self,
+        id: AccountId,
+        dir: &Path,
+        provider: Provider,
+        sign_in: &SignIn,
+    ) -> AccountRecord {
         AccountRecord {
             kind: foundry_proto::factory::AccountKind::Subscription,
             id,
             owner: self.me,
-            provider: Provider::Claude,
+            provider,
             identity: sign_in.identity.clone(),
             email: sign_in.email.clone(),
             plan: sign_in.plan.clone(),
@@ -564,7 +823,7 @@ impl Inner {
         }
     }
 
-    async fn left_removed(&self, identity: &IdentityKey) {
+    async fn left_removed(&self, provider: Provider, identity: &IdentityKey) {
         let mut changes = self
             .store
             .lock()
@@ -575,7 +834,7 @@ impl Inner {
             let still = on_store(&self.store, move |store| {
                 store
                     .settings()
-                    .map(|settings| removed_claude(&settings).contains(&held))
+                    .map(|settings| removed_of(&settings, provider).contains(&held))
             })
             .await;
             if let Ok(false) = still {
@@ -587,14 +846,20 @@ impl Inner {
         }
     }
 
-    async fn put_back(&self, id: AccountId, identity: &IdentityKey, home: PathBuf) -> Outcome {
+    async fn put_back(
+        &self,
+        id: AccountId,
+        provider: Provider,
+        identity: &IdentityKey,
+        home: PathBuf,
+    ) -> Outcome {
         let marker = home.join(REMOVING);
         let re_add = tokio::task::spawn_blocking(move || re_add_of(&marker))
             .await
             .ok()
             .flatten();
         let again = Edit::RemoveAccount {
-            provider: Provider::Claude,
+            provider,
             identity: identity.clone(),
             removed: true,
             re_add,
@@ -663,12 +928,12 @@ impl Inner {
             Ok(store
                 .accounts()?
                 .into_iter()
-                .filter(live_here(me))
+                .filter(live_any(me))
                 .filter_map(|record| {
                     let home = accounts.join(folder_name(&record));
                     home.join(ADDING)
                         .exists()
-                        .then_some((record.identity, home))
+                        .then_some((record.provider, record.identity, home))
                 })
                 .collect::<Vec<_>>())
         })
@@ -680,12 +945,16 @@ impl Inner {
                 return;
             }
         };
-        for (identity, home) in owing {
-            match self.orders.edit(appended(&identity)).await {
+        for (provider, identity, home) in owing {
+            match self.orders.edit(appended(provider, &identity)).await {
                 Ok(()) => {}
-                Err(error @ (NotOrdered::Passing(_) | NotOrdered::Older(_))) => {
+                Err(error @ NotOrdered::Passing(_)) => {
                     tracing::debug!(%error, "the shared account order was not kept; trying again later");
                     return;
+                }
+                Err(error @ NotOrdered::Older(_)) => {
+                    tracing::debug!(%error, "an account is not in the shared order yet; trying again later");
+                    continue;
                 }
                 Err(error @ NotOrdered::Refused(_)) => {
                     tracing::warn!(%error, "the shared settings refused to add an account to the order; it is not tried again");
@@ -700,22 +969,23 @@ impl Inner {
         let (me, accounts) = (self.me, self.dir.clone());
         let read = on_store(&self.store, move |store| -> Result<_, StoreError> {
             let records = store.accounts()?;
-            let live: BTreeSet<IdentityKey> = records
+            let live: BTreeSet<(Provider, IdentityKey)> = records
                 .iter()
-                .filter(|record| record.provider == Provider::Claude && !record.removed)
-                .map(|record| record.identity.clone())
+                .filter(|record| !record.removed)
+                .map(|record| (record.provider, record.identity.clone()))
                 .collect();
             Ok(records
                 .into_iter()
                 .filter(|record| {
-                    record.owner == me && record.provider == Provider::Claude && record.removed
+                    record.owner == me && PROVIDERS.contains(&record.provider) && record.removed
                 })
                 .filter_map(|record| {
                     let marker = accounts.join(folder_name(&record)).join(REMOVING);
                     marker.exists().then(|| {
                         let re_add = re_add_of(&marker);
                         (
-                            live.contains(&record.identity),
+                            live.contains(&(record.provider, record.identity.clone())),
+                            record.provider,
                             record.identity,
                             re_add,
                             marker,
@@ -732,22 +1002,26 @@ impl Inner {
                 return;
             }
         };
-        for (live, identity, re_add, marker) in owed {
+        for (live, provider, identity, re_add, marker) in owed {
             if lock(&self.re_adding).contains(&identity) {
                 continue;
             }
             if !live {
                 let again = Edit::RemoveAccount {
-                    provider: Provider::Claude,
+                    provider,
                     identity,
                     removed: true,
                     re_add,
                 };
                 match self.orders.edit(again).await {
                     Ok(()) => {}
-                    Err(error @ (NotOrdered::Passing(_) | NotOrdered::Older(_))) => {
+                    Err(error @ NotOrdered::Passing(_)) => {
                         tracing::debug!(%error, "an account was not put back in the removed accounts; trying again later");
                         return;
+                    }
+                    Err(error @ NotOrdered::Older(_)) => {
+                        tracing::debug!(%error, "an account is not back in the removed accounts yet; trying again later");
+                        continue;
                     }
                     Err(error @ NotOrdered::Refused(_)) => {
                         tracing::warn!(%error, "the shared settings refused to put an account back in the removed accounts; it is not tried again");
@@ -767,9 +1041,9 @@ impl Inner {
     }
 }
 
-fn appended(identity: &IdentityKey) -> Edit {
+fn appended(provider: Provider, identity: &IdentityKey) -> Edit {
     Edit::AppendAccount {
-        provider: Provider::Claude,
+        provider,
         identity: identity.clone(),
     }
 }
@@ -834,6 +1108,34 @@ fn adopt(from: &Path, into: &Path) -> io::Result<()> {
     std::fs::remove_dir(from)
 }
 
+fn works_again(store: &mut Store, me: MachineId, id: AccountId) -> Result<bool, StoreError> {
+    let held = store
+        .accounts()?
+        .into_iter()
+        .find(|record| record.id == id && live_of(me, Provider::Codex)(record));
+    let Some(record) = held else {
+        return Ok(false);
+    };
+    if matches!(
+        record.status,
+        AccountStatus::SignedOut | AccountStatus::Unknown
+    ) {
+        let record = AccountRecord {
+            status: AccountStatus::Ready,
+            ..record
+        };
+        store.write_own_factory(me, FactoryBody::Account(record))?;
+    }
+    Ok(true)
+}
+
+fn adopt_codex(from: &Path, into: &Path) -> io::Result<()> {
+    if from != into && into.join(codex_auth::CONFIG_FILE).exists() {
+        std::fs::remove_file(from.join(codex_auth::CONFIG_FILE))?;
+    }
+    adopt(from, into)
+}
+
 pub fn sweep(accounts: &Path, store: &Arc<Mutex<Store>>) {
     let Ok(entries) = std::fs::read_dir(accounts) else {
         return;
@@ -868,10 +1170,283 @@ pub fn sweep(accounts: &Path, store: &Arc<Mutex<Store>>) {
     }
 }
 
+pub(crate) struct Hidden(String);
+
+impl Hidden {
+    pub(crate) fn new(text: String) -> Self {
+        Self(text)
+    }
+
+    pub(crate) fn text(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Hidden {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct NewKey {
+    pub(crate) provider: Provider,
+    pub(crate) identity: IdentityKey,
+    pub(crate) label: String,
+    pub(crate) key: Hidden,
+    pub(crate) url: Option<Hidden>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum KeyError {
+    #[error("{0}")]
+    Behind(String),
+    #[error("{label} is already on {machine}. Remove it to use another key.")]
+    Held { label: String, machine: String },
+    #[error("{0} was removed. Add the key as a new account.")]
+    Removed(String),
+    #[error("the account's folder could not be made: {0}")]
+    Folder(io::ErrorKind),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Secrets(#[from] SecretsError),
+    #[error("the add stopped before it ended")]
+    Stopped,
+}
+
+pub(crate) type Behind =
+    fn(&SharedSettings, MachineId, &BTreeMap<MachineId, u16>, u16) -> Option<String>;
+
+pub struct Keys {
+    me: MachineId,
+    behind: Behind,
+    accounts: PathBuf,
+    store: Arc<Mutex<Store>>,
+    secrets: Arc<dyn Secrets>,
+    changing: Arc<tokio::sync::Mutex<()>>,
+}
+
+pub(crate) fn key_name(id: AccountId) -> String {
+    format!("{PROVIDER_KEY_PREFIX}{id}")
+}
+
+fn url_name(id: AccountId) -> String {
+    format!("{PROVIDER_URL_PREFIX}{id}")
+}
+
+impl Keys {
+    pub(crate) fn new(
+        me: MachineId,
+        home: &Path,
+        store: Arc<Mutex<Store>>,
+        secrets: Arc<dyn Secrets>,
+        behind: Behind,
+    ) -> Self {
+        Self {
+            me,
+            behind,
+            accounts: home.join("accounts"),
+            store,
+            secrets,
+            changing: Arc::default(),
+        }
+    }
+
+    pub(crate) fn me(&self) -> MachineId {
+        self.me
+    }
+
+    pub(crate) async fn add(self: Arc<Self>, new: NewKey) -> Result<AccountRecord, KeyError> {
+        let turn = Arc::clone(&self.changing).lock_owned();
+        let adding = tokio::spawn(async move {
+            let turn = turn.await;
+            tokio::task::spawn_blocking(move || {
+                let _turn = turn;
+                self.add_now(&new)
+            })
+            .await
+        });
+        match adding.await {
+            Ok(Ok(added)) => added,
+            _ => Err(KeyError::Stopped),
+        }
+    }
+
+    fn add_now(&self, new: &NewKey) -> Result<AccountRecord, KeyError> {
+        self.may_add(new)?;
+        let id = AccountId::random();
+        let dir = self.accounts.join(id.to_string());
+        key_folder(&dir, new.provider).map_err(|error| KeyError::Folder(error.kind()))?;
+        let added = self.keep(id, &dir, new);
+        if added.is_err() {
+            self.undo(id, &dir);
+        } else if let Err(error) = std::fs::remove_file(dir.join(SIGNING_IN)) {
+            tracing::warn!(%error, "a key account's folder still says it is being added");
+        }
+        added
+    }
+
+    fn may_add(&self, new: &NewKey) -> Result<(), KeyError> {
+        let store = lock(&self.store);
+        let settings = store.settings()?;
+        let protocols = store.last_links()?;
+        if let Some(behind) = (self.behind)(&settings, self.me, &protocols, AGENT_PROVIDERS_SINCE) {
+            return Err(KeyError::Behind(behind));
+        }
+        let records = store.accounts()?;
+        let held = records
+            .iter()
+            .filter(|record| record.owner == self.me && record.identity == new.identity);
+        let (removed, live): (Vec<_>, Vec<_>) = held.partition(|record| record.removed);
+        let barred = PROVIDERS
+            .into_iter()
+            .any(|provider| removed_of(&settings, provider).contains(&new.identity));
+        if barred || !removed.is_empty() {
+            return Err(KeyError::Removed(new.label.clone()));
+        }
+        match live.first() {
+            Some(record) => Err(KeyError::Held {
+                label: record.email.clone(),
+                machine: settings.machine_name(self.me),
+            }),
+            None => Ok(()),
+        }
+    }
+
+    fn keep(&self, id: AccountId, dir: &Path, new: &NewKey) -> Result<AccountRecord, KeyError> {
+        self.secrets.set(&key_name(id), new.key.text())?;
+        if let Some(url) = &new.url {
+            self.secrets.set(&url_name(id), url.text())?;
+        }
+        let record = AccountRecord {
+            kind: if new.url.is_some() {
+                AccountKind::Endpoint
+            } else {
+                AccountKind::ApiKey
+            },
+            id,
+            owner: self.me,
+            provider: new.provider,
+            identity: new.identity.clone(),
+            email: new.label.clone(),
+            plan: Plan::default(),
+            directory: dir.display().to_string(),
+            default_login: false,
+            status: if new.provider.is_claude() {
+                AccountStatus::Failed
+            } else {
+                AccountStatus::Ready
+            },
+            at_limit: None,
+            removed: false,
+        };
+        lock(&self.store).write_own_factory(self.me, FactoryBody::Account(record.clone()))?;
+        Ok(record)
+    }
+
+    fn undo(&self, id: AccountId, dir: &Path) {
+        for name in [key_name(id), url_name(id)] {
+            self.forget(&name);
+        }
+        if let Err(error) = std::fs::remove_dir_all(dir) {
+            tracing::warn!(folder = %dir.display(), %error, "the folder of a key that was not added was not deleted");
+        }
+    }
+
+    fn forget(&self, name: &str) {
+        if let Err(error) = self.secrets.remove(name) {
+            tracing::warn!(name, %error, "a stored key with no account was not deleted; trying again at the next removal or start");
+        }
+    }
+
+    pub(crate) async fn after(self: Arc<Self>, marking: impl Future<Output = ()>) {
+        let turn = Arc::clone(&self.changing).lock_owned().await;
+        marking.await;
+        let tidied = tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            self.tidy();
+        });
+        if tidied.await.is_err() {
+            tracing::warn!("the stored keys were not checked against the accounts");
+        }
+    }
+
+    fn tidy(&self) {
+        let names = match self.secrets.names() {
+            Ok(names) => names,
+            Err(error) => {
+                tracing::warn!(%error, "the stored keys were not checked against the accounts");
+                return;
+            }
+        };
+        let mut stored = names
+            .iter()
+            .filter_map(|name| {
+                let id = name
+                    .strip_prefix(PROVIDER_KEY_PREFIX)
+                    .or_else(|| name.strip_prefix(PROVIDER_URL_PREFIX))?;
+                Some((name, id))
+            })
+            .peekable();
+        if stored.peek().is_none() {
+            return;
+        }
+        let kept: BTreeSet<String> = match lock(&self.store).accounts_and_unreadable() {
+            Ok((records, unreadable)) => records
+                .into_iter()
+                .filter(|record| record.owner == self.me && !record.removed)
+                .map(|record| record.id.to_string())
+                .chain(unreadable)
+                .collect(),
+            Err(error) => {
+                tracing::warn!(%error, "the stored keys were not checked against the accounts");
+                return;
+            }
+        };
+        for (name, id) in stored {
+            if !kept.contains(id) {
+                self.forget(name);
+            }
+        }
+    }
+}
+
+fn key_folder(dir: &Path, provider: Provider) -> io::Result<()> {
+    marked_folder(dir)?;
+    if provider != Provider::Codex {
+        return Ok(());
+    }
+    std::fs::write(
+        dir.join("config.toml"),
+        "cli_auth_credentials_store = \"file\"\n",
+    )
+    .inspect_err(|_| {
+        let _ = std::fs::remove_dir_all(dir);
+    })
+}
+
 fn marked_folder(dir: &Path) -> io::Result<()> {
     private_folder(dir)?;
     std::fs::write(dir.join(SIGNING_IN), "").inspect_err(|_| {
         let _ = std::fs::remove_dir_all(dir);
+    })
+}
+
+fn codex_folder(dir: &Path, first: bool) -> io::Result<()> {
+    if first {
+        marked_folder(dir)?;
+    } else if !dir.is_dir() {
+        private_folder(dir)?;
+    }
+    let config = dir.join(codex_auth::CONFIG_FILE);
+    if config.exists() {
+        return Ok(());
+    }
+    std::fs::write(config, codex_auth::CONFIG).inspect_err(|_| {
+        if first {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     })
 }
 
@@ -3849,5 +4424,1125 @@ mod agent_providers {
         );
         assert!(!live(&record("codex", "subscription")));
         assert!(!live(&record("of_a_later_build", "subscription")));
+    }
+}
+
+#[cfg(test)]
+#[path = "accounts/key_tests.rs"]
+mod key_accounts;
+
+#[cfg(test)]
+pub(crate) mod codex_sign_in {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use bytes::Bytes;
+    use foundry_proto::factory::{AccountKind, AtLimit};
+    use foundry_proto::ids::SessionId;
+    use futures::stream;
+    use nix::sys::signal::{Signal, killpg};
+    use nix::unistd::Pid;
+
+    use super::*;
+    use crate::test_log::Logged;
+
+    const WAIT: Duration = Duration::from_secs(20);
+
+    const SECRET: &str = "a-token-only-codex-may-read";
+
+    const SAID: &str = "a-status-text-nobody-keeps";
+
+    pub(crate) const REFUSAL: &str = "vps runs an older Foundry, which cannot run Codex. Update it, or remove it from the fleet, then try again.";
+
+    pub(crate) struct Opened {
+        pub(crate) argv: Vec<String>,
+        env: Vec<(String, String)>,
+        home: PathBuf,
+        config: Option<String>,
+        marked: bool,
+        mode: u32,
+    }
+
+    #[derive(Default)]
+    pub(crate) struct Plain {
+        pub(crate) opened: Mutex<Vec<Opened>>,
+        running: Mutex<HashMap<TerminalId, tokio::process::Child>>,
+        groups: Mutex<HashMap<TerminalId, i32>>,
+        refuses: AtomicBool,
+    }
+
+    impl Plain {
+        fn shut(&self, terminal: TerminalId) {
+            let group = lock(&self.groups)[&terminal];
+            killpg(Pid::from_raw(group), Signal::SIGKILL).unwrap();
+        }
+    }
+
+    impl Holds for Plain {
+        fn hold<'a>(
+            &'a self,
+            argv: &'a [String],
+            env: &'a [(String, String)],
+        ) -> BoxFuture<'a, Result<TerminalId, TerminalError>> {
+            Box::pin(async move {
+                let id = TerminalId::random();
+                if self.refuses.load(Ordering::SeqCst) {
+                    return Err(TerminalError::Refused {
+                        id,
+                        reason: "no room".into(),
+                    });
+                }
+                let home = env
+                    .iter()
+                    .find(|(name, _)| name == "CODEX_HOME")
+                    .map(|(_, value)| PathBuf::from(value))
+                    .expect("a Codex terminal has a CODEX_HOME");
+                lock(&self.opened).push(Opened {
+                    argv: argv.to_vec(),
+                    env: env.to_vec(),
+                    config: std::fs::read_to_string(home.join("config.toml")).ok(),
+                    marked: home.join(SIGNING_IN).exists(),
+                    mode: std::fs::metadata(&home).unwrap().permissions().mode() & 0o777,
+                    home,
+                });
+                let child = tokio::process::Command::new(&argv[0])
+                    .args(&argv[1..])
+                    .envs(env.iter().cloned())
+                    .process_group(0)
+                    .kill_on_drop(true)
+                    .spawn()
+                    .unwrap();
+                let group = i32::try_from(child.id().unwrap()).unwrap();
+                lock(&self.groups).insert(id, group);
+                lock(&self.running).insert(id, child);
+                Ok(id)
+            })
+        }
+    }
+
+    impl Watched for Plain {
+        fn attach(&self, terminal: TerminalId) -> BoxFuture<'_, Result<Output, TerminalError>> {
+            Box::pin(async move {
+                let mut child = lock(&self.running)
+                    .remove(&terminal)
+                    .ok_or(TerminalError::Unknown(terminal))?;
+                let output: Output = stream::once(async move {
+                    let _ = child.wait().await;
+                    Ok(Bytes::new())
+                })
+                .boxed();
+                Ok(output)
+            })
+        }
+
+        fn close(&self, terminal: TerminalId) -> BoxFuture<'_, Result<(), TerminalError>> {
+            Box::pin(async move {
+                if let Some(group) = lock(&self.groups).remove(&terminal) {
+                    let _ = killpg(Pid::from_raw(group), Signal::SIGKILL);
+                }
+                Ok(())
+            })
+        }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Answer {
+        Takes,
+        Refuses,
+        Older,
+        Passes,
+        Hangs,
+        HoldsReAdds,
+        LosesReAdds,
+    }
+
+    pub(crate) struct Fleet {
+        store: Arc<Mutex<Store>>,
+        answer: Mutex<Answer>,
+        asked: Mutex<Vec<Edit>>,
+        opened_when_asked: Mutex<Vec<usize>>,
+        plain: Arc<Plain>,
+    }
+
+    impl Fleet {
+        fn takes(&self, edit: &Edit) {
+            let mut store = lock(&self.store);
+            let mut held = store.settings().unwrap();
+            held.seq += 1;
+            match edit.clone() {
+                Edit::AppendAccount { provider, identity } => {
+                    let order = &mut held.accounts.providers.entry(provider).or_default().order;
+                    if !order.contains(&identity) {
+                        order.push(identity);
+                    }
+                }
+                Edit::RemoveAccount {
+                    provider,
+                    identity,
+                    removed,
+                    ..
+                } => {
+                    let entry = held.accounts.providers.entry(provider).or_default();
+                    if removed {
+                        entry.removed.insert(identity);
+                    } else {
+                        entry.removed.remove(&identity);
+                        entry.disabled.remove(&identity);
+                    }
+                }
+                other => panic!("a sign-in sent {other:?}"),
+            }
+            store.apply_settings(held).unwrap();
+        }
+    }
+
+    impl Orders for Fleet {
+        fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), NotOrdered>> {
+            Box::pin(async move {
+                lock(&self.asked).push(edit.clone());
+                let opened = lock(&self.plain.opened).len();
+                lock(&self.opened_when_asked).push(opened);
+                let answer = *lock(&self.answer);
+                let re_adds = matches!(edit, Edit::RemoveAccount { removed: false, .. });
+                match answer {
+                    Answer::HoldsReAdds if re_adds => {
+                        while *lock(&self.answer) == Answer::HoldsReAdds {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                        self.takes(&edit);
+                        Ok(())
+                    }
+                    Answer::LosesReAdds if re_adds => {
+                        self.takes(&edit);
+                        Err(NotOrdered::Passing("the answer was lost".into()))
+                    }
+                    Answer::Takes | Answer::HoldsReAdds | Answer::LosesReAdds => {
+                        self.takes(&edit);
+                        Ok(())
+                    }
+                    Answer::Refuses => Err(NotOrdered::Refused(REFUSAL.into())),
+                    Answer::Older => Err(NotOrdered::Older("the hub is older".into())),
+                    Answer::Passes => Err(NotOrdered::Passing("not linked".into())),
+                    Answer::Hangs => std::future::pending().await,
+                }
+            })
+        }
+    }
+
+    pub(crate) struct Rig {
+        data: tempfile::TempDir,
+        me: MachineId,
+        store: Arc<Mutex<Store>>,
+        pub(crate) plain: Arc<Plain>,
+        fleet: Arc<Fleet>,
+        pub(crate) sign_ins: SignIns,
+    }
+
+    fn quick() -> Timing {
+        Timing {
+            deadline: Duration::from_secs(60),
+            kept: Duration::from_secs(3600),
+            again: Duration::from_millis(50),
+            settle: Duration::from_secs(60),
+            recheck: Duration::from_millis(100),
+        }
+    }
+
+    fn work() -> IdentityKey {
+        IdentityKey::new("chatgpt", "Work")
+    }
+
+    impl Rig {
+        pub(crate) fn new() -> Self {
+            Self::timed(quick())
+        }
+
+        fn timed(timing: Timing) -> Self {
+            let data = tempfile::tempdir().unwrap();
+            let me = MachineId::random();
+            let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+            let mut held = store.settings().unwrap();
+            held.seq += 1;
+            store.apply_settings(held).unwrap();
+            let store = Arc::new(Mutex::new(store));
+            let bin = data.path().join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let codex = bin.join("codex");
+            std::fs::write(
+                &codex,
+                format!(
+                    "#!/bin/sh\n\
+                     here=$(dirname \"$0\")\n\
+                     printf '%s|%s\\n' \"$*\" \"$CODEX_HOME\" >> \"$here/ran\"\n\
+                     case \"$*\" in\n\
+                     'login status')\n\
+                       echo '{SAID}'\n\
+                       if [ -f \"$here/exit\" ]; then exit \"$(cat \"$here/exit\")\"; fi\n\
+                       [ -f \"$CODEX_HOME/auth.json\" ] && exit 0\n\
+                       exit 1 ;;\n\
+                     'login'|'login --device-auth')\n\
+                       while [ ! -f \"$here/go\" ]; do sleep 0.02; done\n\
+                       if [ -f \"$here/finishes\" ]; then\n\
+                         rm -f \"$CODEX_HOME/auth.json\"\n\
+                         printf '{SECRET}' > \"$CODEX_HOME/auth.json\"\n\
+                         chmod 000 \"$CODEX_HOME/auth.json\"\n\
+                       fi\n\
+                       exit 0 ;;\n\
+                     esac\n\
+                     exit 9\n"
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let plain = Arc::new(Plain::default());
+            let fleet = Arc::new(Fleet {
+                store: store.clone(),
+                answer: Mutex::new(Answer::Takes),
+                asked: Mutex::new(Vec::new()),
+                opened_when_asked: Mutex::new(Vec::new()),
+                plain: plain.clone(),
+            });
+            let sign_ins = SignIns::build(
+                me,
+                &data.path().join("home"),
+                vec!["a-claude-nobody-runs-here".to_owned()],
+                store.clone(),
+                plain.clone(),
+                fleet.clone(),
+                timing,
+            )
+            .with_codex(vec![codex.display().to_string()]);
+            Self {
+                data,
+                me,
+                store,
+                plain,
+                fleet,
+                sign_ins,
+            }
+        }
+
+        fn bin(&self, name: &str) -> PathBuf {
+            self.data.path().join("bin").join(name)
+        }
+
+        fn accounts(&self) -> PathBuf {
+            self.data.path().join("home").join("accounts")
+        }
+
+        fn folders(&self) -> Vec<PathBuf> {
+            std::fs::read_dir(self.accounts())
+                .map(|entries| entries.map(|entry| entry.unwrap().path()).collect())
+                .unwrap_or_default()
+        }
+
+        pub(crate) fn answers(&self, answer: Answer) {
+            *lock(&self.fleet.answer) = answer;
+        }
+
+        pub(crate) fn finishes(&self) {
+            std::fs::write(self.bin("finishes"), "").unwrap();
+            self.go();
+        }
+
+        pub(crate) fn go(&self) {
+            std::fs::write(self.bin("go"), "").unwrap();
+        }
+
+        fn exits(&self, code: i32) {
+            std::fs::write(self.bin("exit"), code.to_string()).unwrap();
+        }
+
+        fn ran(&self) -> Vec<(String, PathBuf)> {
+            std::fs::read_to_string(self.bin("ran"))
+                .unwrap_or_default()
+                .lines()
+                .map(|line| {
+                    let (argv, home) = line.split_once('|').unwrap();
+                    (argv.to_owned(), PathBuf::from(home))
+                })
+                .collect()
+        }
+
+        pub(crate) async fn outcome(&self, id: AccountId) -> Outcome {
+            tokio::time::timeout(WAIT, async {
+                loop {
+                    match self.sign_ins.outcome(id) {
+                        Some(Outcome::Pending) => {}
+                        Some(outcome) => return outcome,
+                        None => panic!("the sign-in is not known"),
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the sign-in ends within the wait")
+        }
+
+        async fn signed(&self) -> (AccountId, Outcome) {
+            let (id, _) = self.sign_ins.start_codex("Work", false).await.unwrap();
+            (id, self.outcome(id).await)
+        }
+
+        pub(crate) fn records(&self) -> Vec<AccountRecord> {
+            lock(&self.store).accounts().unwrap()
+        }
+
+        fn version(&self) -> Option<u64> {
+            lock(&self.store).highest_factory_version(self.me).unwrap()
+        }
+
+        fn codex_settings(&self) -> foundry_proto::settings::ProviderAccounts {
+            lock(&self.store)
+                .settings()
+                .unwrap()
+                .accounts
+                .providers
+                .get(&Provider::Codex)
+                .cloned()
+                .unwrap_or_default()
+        }
+
+        fn write(&self, record: &AccountRecord) {
+            lock(&self.store)
+                .write_own_factory(self.me, FactoryBody::Account(record.clone()))
+                .unwrap();
+        }
+
+        fn has(&self, status: AccountStatus, signed_in: bool) -> AccountRecord {
+            let id = AccountId::random();
+            let directory = self.accounts().join(id.to_string());
+            private_folder(&directory).unwrap();
+            std::fs::write(directory.join("config.toml"), "kept = true\n").unwrap();
+            std::fs::create_dir(directory.join("sessions")).unwrap();
+            std::fs::write(directory.join("sessions").join("one.jsonl"), "a talk").unwrap();
+            if signed_in {
+                std::fs::write(directory.join("auth.json"), SECRET).unwrap();
+            }
+            let record = AccountRecord {
+                kind: AccountKind::Subscription,
+                id,
+                owner: self.me,
+                provider: Provider::Codex,
+                identity: work(),
+                email: "Work".into(),
+                plan: Plan::default(),
+                directory: directory.display().to_string(),
+                default_login: false,
+                status,
+                at_limit: (status == AccountStatus::AtLimit).then(|| AtLimit {
+                    session: SessionId::random(),
+                    name: "a session".into(),
+                }),
+                removed: false,
+            };
+            self.write(&record);
+            record
+        }
+
+        fn had(&self, status: AccountStatus) -> AccountRecord {
+            let record = AccountRecord {
+                removed: true,
+                ..self.has(status, true)
+            };
+            self.write(&record);
+            self.fleet.takes(&Edit::RemoveAccount {
+                provider: Provider::Codex,
+                identity: work(),
+                removed: true,
+                re_add: None,
+            });
+            record
+        }
+
+        async fn re_adds(&self) {
+            tokio::time::timeout(WAIT, async {
+                while !lock(&self.fleet.asked)
+                    .iter()
+                    .any(|edit| matches!(edit, Edit::RemoveAccount { removed: false, .. }))
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the re-add is asked for within the wait");
+        }
+    }
+
+    fn contents(dir: &Path) -> Vec<(String, u64)> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if entry.file_type().unwrap().is_dir() {
+                found.extend(
+                    contents(&entry.path())
+                        .into_iter()
+                        .map(|(inner, size)| (format!("{name}/{inner}"), size)),
+                );
+            } else {
+                found.push((name, entry.metadata().unwrap().len()));
+            }
+        }
+        found.sort();
+        found
+    }
+
+    fn signed_in() -> Outcome {
+        Outcome::SignedIn {
+            email: "Work".into(),
+            plan: Plan::default(),
+        }
+    }
+
+    fn failed(reason: &str) -> Outcome {
+        Outcome::Failed {
+            reason: reason.into(),
+        }
+    }
+
+    const NOT_FINISHED: &str = "The sign-in ended before Codex was signed in, so no account was added. Start it again and finish the sign-in in its terminal.";
+
+    const NOTHING_CHANGED: &str =
+        "The sign-in ended before Codex was signed in, so nothing changed.";
+
+    #[tokio::test]
+    async fn a_first_sign_in_keeps_a_private_folder_a_record_and_a_place_in_the_order() {
+        let logged = Logged::everywhere();
+        let rig = Rig::new();
+        rig.finishes();
+
+        let (id, outcome) = rig.signed().await;
+
+        assert_eq!(outcome, signed_in());
+        let folder = rig.accounts().join(id.to_string());
+        {
+            let opened = lock(&rig.plain.opened);
+            assert_eq!(opened.len(), 1);
+            assert_eq!(
+                opened[0].argv,
+                [rig.bin("codex").display().to_string(), "login".to_owned()]
+            );
+            assert_eq!(
+                opened[0].env,
+                [("CODEX_HOME".to_owned(), folder.display().to_string())]
+            );
+            assert_eq!(opened[0].home, folder);
+            assert_eq!(opened[0].mode, 0o700);
+            assert!(opened[0].marked);
+            assert_eq!(
+                opened[0].config.as_deref(),
+                Some("cli_auth_credentials_store = \"file\"\nforced_login_method = \"chatgpt\"\n")
+            );
+        }
+        let records = rig.records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].id, id);
+        assert_eq!(records[0].provider, Provider::Codex);
+        assert_eq!(records[0].kind, AccountKind::Subscription);
+        assert_eq!(records[0].identity.to_string(), "chatgpt/Work");
+        assert_eq!(records[0].email, "Work");
+        assert_eq!(records[0].directory, folder.display().to_string());
+        assert_eq!(records[0].status, AccountStatus::Ready);
+        assert!(!records[0].default_login);
+        assert_eq!(rig.codex_settings().order, [work()]);
+        assert!(!folder.join(SIGNING_IN).exists());
+        assert!(!folder.join(ADDING).exists());
+        assert_eq!(
+            serde_json::to_value(&outcome).unwrap(),
+            serde_json::json!({ "state": "signed_in", "email": "Work", "plan": {} })
+        );
+        let kept = serde_json::to_string(&records).unwrap();
+        for text in [logged.text(), kept] {
+            assert!(!text.contains(SECRET));
+            assert!(!text.contains(SAID));
+        }
+    }
+
+    #[tokio::test]
+    async fn device_auth_is_passed_only_when_it_is_asked_for() {
+        let rig = Rig::new();
+        rig.go();
+
+        let (id, _) = rig.sign_ins.start_codex("Work", true).await.unwrap();
+        rig.outcome(id).await;
+
+        assert_eq!(
+            lock(&rig.plain.opened)[0].argv[1..],
+            ["login", "--device-auth"]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_append_is_answered_before_a_first_sign_in_opens_its_terminal() {
+        let rig = Rig::new();
+        rig.go();
+
+        rig.signed().await;
+
+        let appended = Edit::AppendAccount {
+            provider: Provider::Codex,
+            identity: work(),
+        };
+        assert_eq!(*lock(&rig.fleet.asked), [appended]);
+        assert_eq!(*lock(&rig.fleet.opened_when_asked), [0]);
+    }
+
+    #[tokio::test]
+    async fn a_refused_append_opens_nothing_makes_nothing_and_says_the_refusal() {
+        for (answer, said) in [
+            (Answer::Refuses, REFUSAL),
+            (Answer::Older, "the hub is older"),
+        ] {
+            let rig = Rig::new();
+            rig.answers(answer);
+
+            let error = rig.sign_ins.start_codex("Work", false).await.unwrap_err();
+
+            assert_eq!(error.to_string(), said);
+            assert!(matches!(error, SignInError::Order(_)));
+            assert!(lock(&rig.plain.opened).is_empty());
+            assert!(rig.folders().is_empty());
+            assert!(rig.records().is_empty());
+            assert!(rig.ran().is_empty());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_append_unanswered_for_ten_seconds_opens_nothing_and_makes_nothing() {
+        for answer in [Answer::Hangs, Answer::Passes] {
+            let rig = Rig::new();
+            rig.answers(answer);
+            let began = tokio::time::Instant::now();
+
+            let error = rig.sign_ins.start_codex("Work", false).await.unwrap_err();
+
+            assert_eq!(
+                error.to_string(),
+                "Foundry could not reach the rest of the fleet. Try again."
+            );
+            assert!(matches!(error, SignInError::Unreached));
+            let waited = began.elapsed();
+            assert!(waited >= Duration::from_secs(10), "{waited:?}");
+            assert!(waited < Duration::from_secs(11), "{waited:?}");
+            assert!(lock(&rig.plain.opened).is_empty());
+            assert!(rig.folders().is_empty());
+            assert!(rig.records().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_first_sign_in_that_is_not_finished_leaves_no_folder_and_no_record() {
+        let rig = Rig::new();
+        rig.go();
+
+        assert_eq!(rig.signed().await.1, failed(NOT_FINISHED));
+        assert!(rig.folders().is_empty());
+        assert!(rig.records().is_empty());
+
+        let rig = Rig::new();
+        let (id, terminal) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+        rig.plain.shut(terminal);
+
+        assert_eq!(rig.outcome(id).await, failed(NOT_FINISHED));
+        assert!(rig.folders().is_empty());
+        assert!(rig.records().is_empty());
+
+        let rig = Rig::timed(Timing {
+            deadline: Duration::from_millis(100),
+            ..quick()
+        });
+
+        assert_eq!(rig.signed().await.1, failed(TOO_LATE));
+        assert!(rig.folders().is_empty());
+        assert!(rig.records().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_first_sign_in_that_cannot_be_checked_leaves_no_folder_and_no_record() {
+        let rig = Rig::new();
+        rig.exits(2);
+        rig.finishes();
+
+        assert_eq!(rig.signed().await.1, failed(NOT_CHECKED));
+        assert!(rig.folders().is_empty());
+        assert!(rig.records().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_terminal_that_does_not_open_leaves_a_new_folder_nowhere_and_an_account_untouched() {
+        let rig = Rig::new();
+        rig.plain.refuses.store(true, Ordering::SeqCst);
+
+        let error = rig.sign_ins.start_codex("Work", false).await.unwrap_err();
+
+        assert!(matches!(error, SignInError::Terminal(_)));
+        assert!(rig.folders().is_empty());
+
+        let record = rig.has(AccountStatus::SignedOut, false);
+        let before = contents(Path::new(&record.directory));
+
+        rig.sign_ins.start_codex("Work", false).await.unwrap_err();
+
+        assert_eq!(contents(Path::new(&record.directory)), before);
+        assert_eq!(rig.records(), [record]);
+    }
+
+    #[tokio::test]
+    async fn signing_in_again_makes_a_signed_out_account_ready_in_its_own_folder() {
+        let rig = Rig::new();
+        let record = rig.has(AccountStatus::SignedOut, false);
+        rig.answers(Answer::Refuses);
+        rig.finishes();
+
+        let (_, outcome) = rig.signed().await;
+
+        assert_eq!(outcome, signed_in());
+        let ready = AccountRecord {
+            status: AccountStatus::Ready,
+            ..record.clone()
+        };
+        assert_eq!(rig.records(), [ready]);
+        let folder = PathBuf::from(&record.directory);
+        assert_eq!(rig.folders(), std::slice::from_ref(&folder));
+        assert_eq!(
+            contents(&folder),
+            [
+                ("auth.json".to_owned(), SECRET.len() as u64),
+                ("config.toml".to_owned(), 12),
+                ("sessions/one.jsonl".to_owned(), 6),
+            ]
+        );
+        let opened = lock(&rig.plain.opened);
+        assert_eq!(opened[0].home, folder);
+        assert!(!opened[0].marked);
+        assert!(lock(&rig.fleet.asked).is_empty());
+    }
+
+    #[tokio::test]
+    async fn signing_in_again_without_finishing_changes_nothing() {
+        for status in [
+            AccountStatus::SignedOut,
+            AccountStatus::Ready,
+            AccountStatus::Failed,
+            AccountStatus::AtLimit,
+        ] {
+            for (ends, signed_in) in [
+                ("cancelled", false),
+                ("cancelled", true),
+                ("closed", false),
+                ("closed", true),
+                ("late", false),
+                ("late", true),
+            ] {
+                let rig = Rig::timed(Timing {
+                    deadline: if ends == "late" {
+                        Duration::from_millis(100)
+                    } else {
+                        Duration::from_secs(60)
+                    },
+                    ..quick()
+                });
+                let record = rig.has(status, signed_in);
+                let before = contents(Path::new(&record.directory));
+                let version = rig.version();
+                if ends == "cancelled" {
+                    rig.go();
+                }
+                let (id, terminal) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+                if ends == "closed" {
+                    rig.plain.shut(terminal);
+                }
+
+                let wanted = if ends == "late" {
+                    TOO_LATE
+                } else {
+                    NOTHING_CHANGED
+                };
+                assert_eq!(
+                    rig.outcome(id).await,
+                    failed(wanted),
+                    "{status:?} {ends} {signed_in}"
+                );
+                assert_eq!(rig.records(), std::slice::from_ref(&record), "{ends}");
+                assert_eq!(rig.version(), version, "{status:?} {ends}");
+                assert_eq!(contents(Path::new(&record.directory)), before, "{ends}");
+                assert!(!lock(&rig.plain.opened)[0].marked, "{ends}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn signing_in_again_that_cannot_be_checked_says_so_and_changes_nothing() {
+        let rig = Rig::new();
+        let record = rig.has(AccountStatus::SignedOut, false);
+        rig.exits(2);
+        rig.finishes();
+
+        assert_eq!(rig.signed().await.1, failed(AGAIN_NOT_CHECKED));
+        assert_eq!(rig.records(), [record]);
+    }
+
+    #[tokio::test]
+    async fn signing_in_again_takes_no_account_off_failed_or_at_limit() {
+        for status in [AccountStatus::Failed, AccountStatus::AtLimit] {
+            for held in [false, true] {
+                let rig = Rig::new();
+                let record = rig.has(status, held);
+                rig.finishes();
+
+                assert_eq!(rig.signed().await.1, signed_in(), "{status:?} {held}");
+                assert_eq!(rig.records(), [record]);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_account_removed_while_it_is_signed_in_again_stays_removed() {
+        let rig = Rig::new();
+        let record = rig.has(AccountStatus::SignedOut, false);
+        let (id, _) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+        let removed = AccountRecord {
+            removed: true,
+            ..record
+        };
+        rig.write(&removed);
+        let version = rig.version();
+        rig.finishes();
+
+        assert_eq!(rig.outcome(id).await, failed(NOT_KEPT));
+        assert_eq!(rig.records(), [removed]);
+        assert_eq!(rig.version(), version);
+    }
+
+    #[tokio::test]
+    async fn signing_in_again_makes_what_is_missing_of_the_folder_before_the_terminal() {
+        for gone in ["the folder", "config.toml"] {
+            let rig = Rig::new();
+            let record = rig.has(AccountStatus::SignedOut, false);
+            let folder = PathBuf::from(&record.directory);
+            if gone == "the folder" {
+                std::fs::remove_dir_all(&folder).unwrap();
+            } else {
+                std::fs::remove_file(folder.join(gone)).unwrap();
+            }
+            rig.finishes();
+
+            assert_eq!(rig.signed().await.1, signed_in(), "{gone}");
+
+            let opened = lock(&rig.plain.opened);
+            assert_eq!(opened[0].home, folder, "{gone}");
+            assert_eq!(opened[0].mode, 0o700, "{gone}");
+            assert!(!opened[0].marked, "{gone}");
+            assert_eq!(
+                opened[0].config.as_deref(),
+                Some("cli_auth_credentials_store = \"file\"\nforced_login_method = \"chatgpt\"\n"),
+                "{gone}"
+            );
+            assert_eq!(rig.records()[0].status, AccountStatus::Ready, "{gone}");
+        }
+    }
+
+    #[tokio::test]
+    async fn two_first_sign_ins_with_one_label_keep_one_account_and_neither_is_a_duplicate() {
+        let rig = Rig::new();
+        let (one, _) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+        let (two, _) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+        for id in [one, two] {
+            let folder = rig.accounts().join(id.to_string());
+            std::fs::write(folder.join("config.toml"), id.to_string()).unwrap();
+        }
+        rig.finishes();
+
+        assert_eq!(rig.outcome(one).await, signed_in());
+        assert_eq!(rig.outcome(two).await, signed_in());
+        let records = rig.records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].status, AccountStatus::Ready);
+        let folder = PathBuf::from(&records[0].directory);
+        assert_eq!(rig.folders(), std::slice::from_ref(&folder));
+        assert!(folder.join("auth.json").exists());
+        assert!(!folder.join(SIGNING_IN).exists());
+        assert_eq!(
+            std::fs::read_to_string(folder.join("config.toml")).unwrap(),
+            records[0].id.to_string()
+        );
+    }
+
+    #[tokio::test]
+    async fn two_sign_ins_of_a_removed_label_bring_back_one_account_and_neither_is_a_duplicate() {
+        let rig = Rig::new();
+        let record = rig.had(AccountStatus::Ready);
+        let (one, _) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+        let (two, _) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+        rig.answers(Answer::HoldsReAdds);
+        rig.finishes();
+        rig.re_adds().await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+
+        for id in [one, two] {
+            assert_eq!(rig.sign_ins.outcome(id), Some(Outcome::Pending));
+        }
+        rig.answers(Answer::Takes);
+
+        assert_eq!(rig.outcome(one).await, signed_in());
+        assert_eq!(rig.outcome(two).await, signed_in());
+        let back = AccountRecord {
+            removed: false,
+            ..record.clone()
+        };
+        assert_eq!(rig.records(), [back]);
+        assert_eq!(rig.folders(), [PathBuf::from(&record.directory)]);
+        assert!(rig.codex_settings().removed.is_empty());
+    }
+
+    #[tokio::test]
+    async fn another_label_signs_in_while_a_removed_one_waits_on_the_fleet() {
+        let rig = Rig::new();
+        rig.had(AccountStatus::Ready);
+        rig.answers(Answer::HoldsReAdds);
+        rig.finishes();
+        let (work, _) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+        rig.re_adds().await;
+
+        let (home, _) = rig.sign_ins.start_codex("Home", false).await.unwrap();
+
+        assert_eq!(
+            rig.outcome(home).await,
+            Outcome::SignedIn {
+                email: "Home".into(),
+                plan: Plan::default(),
+            }
+        );
+        assert_eq!(rig.sign_ins.outcome(work), Some(Outcome::Pending));
+        rig.answers(Answer::Takes);
+        assert_eq!(rig.outcome(work).await, signed_in());
+        assert_eq!(rig.records().iter().filter(|r| !r.removed).count(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_label_whose_re_add_goes_unanswered_goes_back_to_codexs_removed_accounts() {
+        let rig = Rig::timed(Timing {
+            settle: Duration::from_millis(500),
+            ..quick()
+        });
+        let record = rig.had(AccountStatus::Ready);
+        rig.answers(Answer::LosesReAdds);
+        rig.finishes();
+
+        assert_eq!(rig.signed().await.1, failed(NOT_KEPT));
+
+        assert_eq!(rig.records(), std::slice::from_ref(&record));
+        assert_eq!(rig.codex_settings().removed, BTreeSet::from([work()]));
+        let settings = lock(&rig.store).settings().unwrap();
+        assert!(!settings.accounts.providers.contains_key(&Provider::Claude));
+        let folder = PathBuf::from(&record.directory);
+        assert!(folder.join("sessions").join("one.jsonl").exists());
+        for marker in [SIGNING_IN, ADDING, REMOVING] {
+            assert!(!folder.join(marker).exists(), "{marker}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_removed_label_comes_back_with_its_folder_its_conversations_and_its_status() {
+        for (held, wanted) in [
+            (AccountStatus::Ready, AccountStatus::Ready),
+            (AccountStatus::SignedOut, AccountStatus::Ready),
+            (AccountStatus::Failed, AccountStatus::Failed),
+            (AccountStatus::AtLimit, AccountStatus::AtLimit),
+        ] {
+            let rig = Rig::new();
+            let record = rig.had(held);
+            rig.finishes();
+
+            assert_eq!(rig.signed().await.1, signed_in());
+
+            let back = AccountRecord {
+                removed: false,
+                status: wanted,
+                ..record.clone()
+            };
+            assert_eq!(rig.records(), [back]);
+            assert!(rig.codex_settings().removed.is_empty());
+            assert_eq!(rig.codex_settings().order, [work()]);
+            let folder = PathBuf::from(&record.directory);
+            assert_eq!(rig.folders(), std::slice::from_ref(&folder));
+            assert!(folder.join("sessions").join("one.jsonl").exists());
+            assert_eq!(
+                std::fs::read_to_string(folder.join("config.toml")).unwrap(),
+                "kept = true\n"
+            );
+            for marker in [SIGNING_IN, ADDING, REMOVING] {
+                assert!(!folder.join(marker).exists(), "{marker}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_removed_label_whose_folder_lost_its_config_comes_back_with_a_fresh_one() {
+        for whole_folder in [false, true] {
+            let rig = Rig::new();
+            let record = rig.had(AccountStatus::Ready);
+            let folder = PathBuf::from(&record.directory);
+            if whole_folder {
+                std::fs::remove_dir_all(&folder).unwrap();
+            } else {
+                std::fs::remove_file(folder.join("config.toml")).unwrap();
+                std::fs::remove_file(folder.join("auth.json")).unwrap();
+            }
+            rig.finishes();
+
+            assert_eq!(rig.signed().await.1, signed_in());
+
+            assert_eq!(rig.folders(), std::slice::from_ref(&folder));
+            assert_eq!(
+                std::fs::read_to_string(folder.join("config.toml")).unwrap(),
+                codex_auth::CONFIG
+            );
+            assert!(folder.join("auth.json").exists());
+            assert_eq!(
+                folder.join("sessions").join("one.jsonl").exists(),
+                !whole_folder
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_removed_label_that_is_not_signed_in_stays_removed_with_its_folder() {
+        let rig = Rig::new();
+        let record = AccountRecord {
+            removed: true,
+            ..rig.has(AccountStatus::Ready, true)
+        };
+        rig.write(&record);
+        let before = contents(Path::new(&record.directory));
+        rig.go();
+
+        assert_eq!(rig.signed().await.1, failed(NOT_FINISHED));
+        assert_eq!(rig.records(), std::slice::from_ref(&record));
+        assert_eq!(rig.folders(), [PathBuf::from(&record.directory)]);
+        assert_eq!(contents(Path::new(&record.directory)), before);
+    }
+
+    #[tokio::test]
+    async fn a_claude_account_with_the_labels_identity_is_not_the_codex_account() {
+        let rig = Rig::new();
+        let claude = AccountRecord {
+            provider: Provider::Claude,
+            ..rig.has(AccountStatus::Ready, false)
+        };
+        rig.write(&claude);
+        rig.finishes();
+
+        let (id, outcome) = rig.signed().await;
+
+        assert_eq!(outcome, signed_in());
+        let records = rig.records();
+        assert_eq!(records.len(), 2);
+        assert!(records.contains(&claude));
+        assert!(records.iter().any(|record| record.id == id));
+    }
+
+    #[tokio::test]
+    async fn no_codex_runs_without_a_home_under_foundrys_accounts() {
+        let rig = Rig::new();
+        rig.finishes();
+        rig.signed().await;
+        rig.signed().await;
+
+        let ran = rig.ran();
+
+        assert_eq!(ran.len(), 4);
+        for (argv, home) in ran {
+            assert!(home.starts_with(rig.accounts()), "{argv}: {home:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_order_keeper_sends_what_a_codex_folder_owes_past_an_older_coordinator() {
+        struct OlderOnce {
+            fleet: Arc<Fleet>,
+            tries: AtomicUsize,
+        }
+        impl Orders for OlderOnce {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), NotOrdered>> {
+                if self.tries.fetch_add(1, Ordering::SeqCst).is_multiple_of(2) {
+                    return Box::pin(async { Err(NotOrdered::Older("older".into())) });
+                }
+                self.fleet.edit(edit)
+            }
+        }
+
+        let mut rig = Rig::new();
+        let first = rig.has(AccountStatus::Ready, true);
+        let second = AccountRecord {
+            identity: IdentityKey::new("chatgpt", "Home"),
+            ..rig.has(AccountStatus::Ready, true)
+        };
+        rig.write(&second);
+        for (record, marker) in [(&first, ADDING), (&second, ADDING)] {
+            std::fs::write(Path::new(&record.directory).join(marker), "").unwrap();
+        }
+        let orders = Arc::new(OlderOnce {
+            fleet: rig.fleet.clone(),
+            tries: AtomicUsize::new(0),
+        });
+        rig.sign_ins = SignIns::build(
+            rig.me,
+            &rig.data.path().join("home"),
+            Vec::new(),
+            rig.store.clone(),
+            rig.plain.clone(),
+            orders,
+            quick(),
+        );
+
+        rig.sign_ins.inner.reconcile().await;
+
+        assert_eq!(rig.codex_settings().order.len(), 1);
+
+        for record in [&first, &second] {
+            let removed = AccountRecord {
+                removed: true,
+                ..record.clone()
+            };
+            rig.write(&removed);
+            std::fs::write(Path::new(&record.directory).join(REMOVING), "").unwrap();
+        }
+
+        rig.sign_ins.inner.re_remove().await;
+
+        assert_eq!(rig.codex_settings().removed.len(), 1);
+    }
+
+    #[test]
+    fn a_codex_subscription_of_this_machine_is_live_for_codex_alone() {
+        let rig = Rig::new();
+        let record = rig.has(AccountStatus::Ready, false);
+        let live = |record: &AccountRecord| live_of(rig.me, Provider::Codex)(record);
+        assert!(live(&record));
+        assert!(live_any(rig.me)(&record));
+        assert!(live_any(rig.me)(&AccountRecord {
+            provider: Provider::Claude,
+            ..record.clone()
+        }));
+        assert!(!live_any(rig.me)(&AccountRecord {
+            removed: true,
+            ..record.clone()
+        }));
+        assert!(!live_here(rig.me)(&record));
+        assert!(!live_of(rig.me, Provider::Claude)(&record));
+        assert!(!live(&AccountRecord {
+            kind: AccountKind::ApiKey,
+            ..record.clone()
+        }));
+        assert!(!live(&AccountRecord {
+            removed: true,
+            ..record.clone()
+        }));
+        assert!(!live(&AccountRecord {
+            owner: MachineId::random(),
+            ..record
+        }));
     }
 }

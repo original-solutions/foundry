@@ -4899,6 +4899,10 @@ async fn a_carried_create_naming_another_machine_is_refused_and_never_carried_on
         serde_json::json!({"project": project, "base": "main", "name": "far", "machine": peer});
     let reply = carried(&daemon, "/api/workspaces", Some(body)).await;
     assert_eq!(reply.status, 421, "{}", reply.body);
+    assert_eq!(
+        reply.json()["error"],
+        format!("this call names machine {peer}, not this one, and is not carried on")
+    );
     assert!(
         daemon
             .records()
@@ -4912,6 +4916,10 @@ async fn a_carried_create_naming_another_machine_is_refused_and_never_carried_on
         reply.status, 421,
         "a carried create names its owner: {}",
         reply.body
+    );
+    assert_eq!(
+        reply.json()["error"],
+        "this call names no machine, not this one, and is not carried on"
     );
     assert!(
         daemon
@@ -6270,6 +6278,39 @@ async fn the_body_of_a_create_left_waiting_has_exactly_a_request_and_its_reasons
         "{}",
         reply.body
     );
+}
+
+mod account_key_route {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_key_route_is_not_served_while_codex_sessions_are_closed_and_keeps_nothing() {
+        let daemon = Daemon::new(TURN).await;
+        let body = r#"{"provider":"claude","id":"0d3c2f0e-6f8a-4c55-9a53-6a6f0a5f3c11","label":"Work key","key":"sk-marker"}"#;
+        let reply = daemon
+            .settings(&daemon.store_path("accounts/key"), body, false)
+            .await;
+        assert_eq!(reply.status, 404, "{}", reply.body);
+        assert!(!daemon.data.path().join("accounts").exists());
+    }
+
+    #[tokio::test]
+    async fn the_generic_secret_route_refuses_a_providers_names_and_keeps_nothing() {
+        let daemon = Daemon::new(TURN).await;
+        for kind in ["provider-key", "provider-url"] {
+            let name = format!("{kind}:0d3c2f0e-6f8a-4c55-9a53-6a6f0a5f3c11");
+            let reply = daemon
+                .settings(
+                    &daemon.store_path("secrets"),
+                    &secret(&name, "https://route-marker.test"),
+                    false,
+                )
+                .await;
+            assert_eq!(reply.status, 400, "{name}: {}", reply.body);
+            assert!(!reply.body.contains("route-marker"), "{}", reply.body);
+            assert_eq!(daemon.held(&name), None, "{name}");
+        }
+    }
 }
 
 mod account_sign_in_routes {

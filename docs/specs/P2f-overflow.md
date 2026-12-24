@@ -4,8 +4,6 @@ Product: Foundry, a dark software factory that also runs manual sessions.
 
 Status: amended 2026-12-14, building. Drafted by Claude on 2026-12-09 from Tom's brief in #1186. Amended on 2026-12-14 from Tom's decisions that day, against `main` at `ca1e77a3a`: Vims is overflow only, so the choice of Vims alone goes; a project shows one Factory switch and no pause; and there is no cap per project. It changes P2 (`docs/specs/P2-factory.md`), P2c (`docs/specs/P2c-vims-host.md`), and P2e (`docs/specs/P2e-vims-pool.md`), and cites pool pressure (`docs/specs/pool-pressure.md`), which it leaves unchanged. Each rule it changes is cited where it changes it. See [docs/specs/README.md](README.md) for build status.
 
-Pending amendment: [council.md](council.md) (approved) CN8 never merges a run built on Vims and stops a merge while the Factory switch reads Off; see its Amends.
-
 ## Why
 
 Today a project builds on one host. Its fleet switch (`factory:<project>`) builds it on Tom's machines. Its Vims switch (`host:<project>`) builds it on Vims. Turning both on leaves the project idle (P2c, "Settings and sync"), and the coordinator refuses the second switch: "cannot turn vims on while the fleet switch (factory:<project>) is on".
@@ -51,10 +49,10 @@ Out:
 | # | Question | Decision |
 |---|---|---|
 | O1 | Switches | The web shows one Factory switch per project, on or off, and no pause. An Overflow to Vims switch beside it. With the Factory off, Overflow to Vims is kept and claims nothing |
-| O2 | Stored form | No new field. The Factory switch reads on while `factory:<project>` is on and not paused. Turning it off writes the project's pause, so its runs carry on, as P2 has a pause. Turning it on writes `on` true and the pause off. `host:<project>.on` is Overflow to Vims |
+| O2 | Stored form | No new field. The Factory switch reads on while `factory:<project>` is on and not paused. Turning it off writes the project's pause, so its runs carry on, as P2 has a pause. Turning it on writes `on` true and the pause off. `host:<project>.on` is Overflow to Vims. While the Factory switch reads Off, the factory sends no merge of its own ([council.md](council.md), CN8, 11). |
 | O3 | Where a claim goes | With Overflow to Vims on, a claim goes to a fleet machine when one has room. Otherwise it goes to Vims when Vims has room under `host:vims.vcpu_limit`. Otherwise it waits. A paused machine has no room, like a full one: overflow is about load, and it does not matter which machines are paused (Tom, 2026-12-20; settings-clarity SC10) |
 | O4 | When the host is chosen | At the claim. The run keeps it for its whole life, every round included: its gate, its resumes, its feedback rounds and its wakes |
-| O5 | The gate | A Vims run's gate keeps P2c V6: a fresh closed-egress workspace with no credential, at the pull request's head. A fleet run's gate stays as P2 has it, with CI as the gate where `ci-gate.md` applies |
+| O5 | The gate | A Vims run's gate keeps P2c V6: a fresh closed-egress workspace with no credential, at the pull request's head. A fleet run's gate stays as P2 has it, with CI as the gate where `ci-gate.md` applies. A run built on Vims is never a CI attempt, so the factory never merges it ([council.md](council.md), CN8, 3). |
 | O6 | A lost Vims create | Settled, and its workspace removed, before the work goes anywhere else. An issue whose last run has a Vims create unsettled or a Vims workspace still to be removed is not claimed again on either host until both are done |
 | O7 | Limits | `max_runs` and `max_gates` stay one fleet-wide limit, which runs and gates on both hosts count against (P2c V9, unchanged). Vims adds machine room, not run slots: it is used only when `max_runs` is above what the machines hold |
 | O8 | Both switches on | The project builds on the machines and overflows to Vims. P2c's rule that a project with both switches on is left idle goes |

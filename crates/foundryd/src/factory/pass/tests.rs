@@ -4117,7 +4117,7 @@ mod a_comment_made_while_the_gate_waits {
     }
 
     impl crate::factory::github::Tracker for Honouring {
-        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
+        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
 
         fn mark_pr_ready(
             &self,
@@ -6999,7 +6999,7 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
     }
 
     impl crate::factory::github::Tracker for Reviewed {
-        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
+        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
 
         fn mark_pr_ready(
             &self,
@@ -7060,6 +7060,23 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
     }
 
     pub(super) fn reviewed_pr_open(rig: &mut Rig, issue: u64) -> RunId {
+        let run = gate_results_posted(rig, issue);
+        rig.ledger
+            .write(
+                &run,
+                &Event::StateChanged {
+                    from: State::Building,
+                    to: State::PrOpen,
+                },
+                &Cause::new(CauseStep::Start, "test"),
+            )
+            .unwrap();
+        rig.hub.issue(issue, &["factory:pr-open"]);
+        rig.hub.edit(issue, |i| i.assignees = vec![LOGIN.into()]);
+        run
+    }
+
+    fn gate_results_posted(rig: &mut Rig, issue: u64) -> RunId {
         let run = RunId::new(REPO, issue, 1).unwrap();
         let write = |event: Event| {
             rig.ledger
@@ -7110,8 +7127,7 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
         ] {
             note(text);
         }
-        moved(State::Building, State::PrOpen);
-        rig.hub.issue(issue, &["factory:pr-open"]);
+        rig.hub.issue(issue, &["factory:building"]);
         rig.hub.edit(issue, |i| i.assignees = vec![LOGIN.into()]);
         rig.hub.lock().pulls.insert(12, format!("fac/{issue}-1"));
         run
@@ -7239,6 +7255,8 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
             .filter(|call| call.get(1).map(String::as_str) == Some("view"))
             .count()
     }
+
+    mod merge_blocked;
 
     #[test]
     fn a_request_to_resolve_conflicts_starts_a_round_through_the_pass_with_only_the_merge_item() {
@@ -17596,7 +17614,7 @@ mod feedback_and_the_fleets_slots {
     }
 
     impl crate::factory::github::Tracker for Watching {
-        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
+        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
 
         fn mark_pr_ready(&self, _: &str, _: u64) -> Result<(), TrackerError> {
             Ok(())
@@ -17621,6 +17639,7 @@ mod feedback_and_the_fleets_slots {
                 base_ref: "main".into(),
                 head_sha: SHA.into(),
                 mergeable: crate::factory::github::Mergeable::Mergeable,
+                merge_state: crate::factory::github::MergeState::Clean,
                 created_at: "2026-10-29T05:50:00Z".into(),
             }))
         }
@@ -29476,3 +29495,5 @@ mod a_starting_ask {
         }
     }
 }
+
+mod a_council_pass_the_factory_may_merge;

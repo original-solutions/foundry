@@ -41,7 +41,7 @@ use foundry_proto::settings::{Day, Edit, Hour, Minute, Schedule, SharedSettings,
 use foundry_proto::units::EpochMs;
 use serde::{Deserialize, Serialize};
 
-use super::actions::{check_effort, check_limit, read_on_limit};
+use super::actions::{check_effort, check_limit, conflict, read_on_limit};
 use super::digest::{blocking, hidden};
 use super::{ApiError, Body, check_prompt, edit_status, on_store, parse_id, unprocessable};
 use crate::coordinator::{Coordinator, fold};
@@ -490,10 +490,6 @@ async fn edit(schedules: &Schedules, edit: Edit) -> Result<(), ApiError> {
         Ok(_) => Ok(()),
         Err(e) => Err(ApiError::Rejected(edit_status(&e), e.to_string())),
     }
-}
-
-fn conflict(message: String) -> ApiError {
-    ApiError::Rejected(StatusCode::CONFLICT, message)
 }
 
 /// A copy of `api::factory`'s `one_word`, which is private there. A word Claude Code takes as an

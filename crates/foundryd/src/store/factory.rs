@@ -529,14 +529,7 @@ impl Store {
         #[cfg(test)]
         let faults = &self.faults;
         let from_str = from.to_string();
-        let touched = if records
-            .iter()
-            .all(|record| matches!(record.record().body, FactoryBody::RunEvent(_)))
-        {
-            Touched::RunEvents
-        } else {
-            Touched::Fleet
-        };
+        let touched = touched_by(records.iter().map(|record| &record.record().body));
         let (stored, outcome) = self.db.write(touched, |tx| {
             let mut stored = Vec::new();
             let mut covered = Covered::default();
@@ -665,10 +658,7 @@ impl Store {
     ) -> Result<(u64, Applied), StoreError> {
         #[cfg(test)]
         self.fault(super::Op::ApplyFactory)?;
-        let touched = match body {
-            FactoryBody::RunEvent(_) => Touched::RunEvents,
-            _ => Touched::Fleet,
-        };
+        let touched = touched_by(std::iter::once(&body));
         self.db
             .write(touched, |tx| write_own_in_tx(tx, owner, body))
     }
@@ -737,7 +727,7 @@ impl Store {
     ) -> Result<(Stamp, Applied), StoreError> {
         #[cfg(test)]
         self.fault(super::Op::ApplyFactory)?;
-        self.db.write(Touched::Fleet, |tx| {
+        self.db.write(Touched::Thread, |tx| {
             write_thread_entry_in_tx(tx, owner, entry)
         })
     }
@@ -752,7 +742,7 @@ impl Store {
         self.fault(super::Op::ApplyFactory)?;
         #[cfg(test)]
         let faults = &self.faults;
-        self.db.write(Touched::Fleet, |tx| {
+        self.db.write(Touched::Thread, |tx| {
             let (version, applied) = write_own_in_tx(tx, owner, body)?;
             if applied == Applied::Stored {
                 #[cfg(test)]
@@ -1907,6 +1897,12 @@ impl Store {
     }
 
     pub fn accounts(&self) -> Result<Vec<AccountRecord>, StoreError> {
+        Ok(self.accounts_and_unreadable()?.0)
+    }
+
+    pub(crate) fn accounts_and_unreadable(
+        &self,
+    ) -> Result<(Vec<AccountRecord>, Vec<String>), StoreError> {
         let mut query = self
             .db
             .read("SELECT id, version, record FROM factory_records WHERE kind = 'account'")?;
@@ -1920,6 +1916,7 @@ impl Store {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut accounts = Vec::new();
+        let mut unreadable = Vec::new();
         for (id, version, json) in rows {
             match decode_row("account", &id, &json) {
                 Ok(FactoryBody::Account(account)) => accounts.push(account),
@@ -1928,11 +1925,12 @@ impl Store {
                     if first_warning(&self.db, "account", &id, version) {
                         tracing::warn!(%id, %error, "an account record this build cannot read is left out");
                     }
+                    unreadable.push(id);
                 }
             }
         }
         accounts.sort_by_key(|account| (account.owner, account.id));
-        Ok(accounts)
+        Ok((accounts, unreadable))
     }
 
     fn manual_workspaces_in(
@@ -2311,6 +2309,19 @@ fn next_own_factory_version(tx: &Transaction<'_>) -> Result<u64, StoreError> {
         )?
         .query_row([], |row| row.get(0))?;
     Ok(from_sql(version))
+}
+
+fn touched_by<'a>(bodies: impl Iterator<Item = &'a FactoryBody>) -> Touched {
+    let mut touched = Touched::RunEvents;
+    for body in bodies {
+        if body.place().is_some() {
+            return Touched::Thread;
+        }
+        if !matches!(body, FactoryBody::RunEvent(_)) {
+            touched = Touched::Fleet;
+        }
+    }
+    touched
 }
 
 fn write_thread_entry_in_tx(

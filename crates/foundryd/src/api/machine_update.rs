@@ -102,10 +102,7 @@ async fn install(
     if id != held.me {
         // A call naming another machine is carried there before this runs, so one that
         // reaches here was carried in, and is never carried on.
-        return Ok(error(
-            StatusCode::MISDIRECTED_REQUEST,
-            format!("this call names machine {id}, not this one, and is not carried on"),
-        ));
+        return Ok(carry::misdirected(id));
     }
     let Ok(Install { tag }) = serde_json::from_slice(&body) else {
         return Ok(error(

@@ -13,7 +13,7 @@ use super::gh::{invalid_argument, one_line, parse_error};
 use super::{Gh, OtherKind, TrackerError};
 use crate::factory::lifecycle::approval::{Approval, Refusal, TextCheck};
 use crate::factory::lifecycle::{State, depends_on};
-use crate::factory::text::is_commit_id;
+use crate::factory::text::{digits, is_commit_id};
 
 // ---------------------------------------------------------------------------------------------
 // Shared: running a read and decoding its answer.
@@ -221,6 +221,33 @@ impl Mergeable {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MergeState {
+    Behind,
+    Blocked,
+    Clean,
+    Dirty,
+    Draft,
+    HasHooks,
+    Unstable,
+    Unknown,
+}
+
+impl MergeState {
+    fn named(name: Option<&str>) -> Self {
+        match name {
+            Some("BEHIND") => Self::Behind,
+            Some("BLOCKED") => Self::Blocked,
+            Some("CLEAN") => Self::Clean,
+            Some("DIRTY") => Self::Dirty,
+            Some("DRAFT") => Self::Draft,
+            Some("HAS_HOOKS") => Self::HasHooks,
+            Some("UNSTABLE") => Self::Unstable,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 /// One pull request, as `gh pr view` reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PullRequest {
@@ -239,6 +266,7 @@ pub struct PullRequest {
     /// The commit the head branch points at, as GitHub reports it.
     pub head_sha: String,
     pub mergeable: Mergeable,
+    pub merge_state: MergeState,
     /// When it was opened, as GitHub writes it: `YYYY-MM-DDTHH:MM:SSZ`.
     pub created_at: String,
 }
@@ -392,6 +420,8 @@ struct RawPullRequest {
     #[serde(rename = "headRefOid")]
     head_ref_oid: String,
     mergeable: String,
+    #[serde(rename = "mergeStateStatus", default)]
+    merge_state_status: serde_json::Value,
     #[serde(rename = "createdAt")]
     created_at: String,
 }
@@ -988,7 +1018,7 @@ pub fn pull_request<G: Gh + ?Sized>(
         "--repo".into(),
         repo.into(),
         "--json".into(),
-        "number,isDraft,state,headRefName,isCrossRepository,baseRefName,headRefOid,mergeable,createdAt"
+        "number,isDraft,state,headRefName,isCrossRepository,baseRefName,headRefOid,mergeable,mergeStateStatus,createdAt"
             .into(),
     ];
     let stdout = match gh.gh(&args) {
@@ -1031,6 +1061,7 @@ pub fn pull_request<G: Gh + ?Sized>(
         base_ref: raw.base_ref_name,
         head_sha: raw.head_ref_oid,
         mergeable: Mergeable::named(&raw.mergeable),
+        merge_state: MergeState::named(raw.merge_state_status.as_str()),
         created_at: raw.created_at,
     }))
 }
@@ -1064,6 +1095,8 @@ pub fn pull_request_text<G: Gh + ?Sized>(
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct PullSummary {
     pub pr: crate::workspaces::PullRequest,
+    #[serde(skip)]
+    pub checks_running: bool,
     pub mergeable: Mergeable,
     pub base: String,
     pub added: u64,
@@ -1119,10 +1152,12 @@ pub fn pull_request_summary<G: Gh + ?Sized>(
     ];
     let expected = "an object with a pull request's state, checks and files";
     let raw: RawSummary = gh_json(gh, &args, expected)?;
+    let checks_running = raw.pull.checks_running();
     let pr =
         crate::workspaces::listed_pull(raw.pull).ok_or_else(|| parse_error(&args, expected))?;
     Ok(PullSummary {
         pr,
+        checks_running,
         mergeable: Mergeable::named(&raw.mergeable),
         base: raw.base_ref_name,
         added: raw.additions,
@@ -1495,6 +1530,545 @@ fn actions_job(repo: &str, url: &str) -> Option<(u64, u64)> {
     Some((run.parse().ok()?, job.parse().ok()?))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChecksRule {
+    pub ruleset: u64,
+    pub contexts: Vec<String>,
+    pub strict: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BranchRules {
+    pub rulesets: Vec<u64>,
+    pub checks: Vec<ChecksRule>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawRule {
+    #[serde(rename = "type")]
+    kind: String,
+    ruleset_id: u64,
+    #[serde(default)]
+    parameters: Option<serde_json::Value>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawChecksRule {
+    required_status_checks: Vec<RawContext>,
+    strict_required_status_checks_policy: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct RawContext {
+    context: String,
+}
+
+pub fn branch_rules<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    branch: &str,
+) -> Result<BranchRules, TrackerError> {
+    let Some(path) = encode_branch(branch) else {
+        return Err(invalid_argument(branch, "a branch name"));
+    };
+    let path = path.replace('/', "%2F");
+    let args = vec![
+        "api".to_string(),
+        format!("repos/{repo}/rules/branches/{path}?per_page=100"),
+        "--paginate".into(),
+    ];
+    let expected = "JSON arrays of a branch's rules";
+    let raw: Vec<RawRule> = gh_pages(gh, &args, expected)?;
+    let mut rules = BranchRules::default();
+    for rule in raw {
+        if !rules.rulesets.contains(&rule.ruleset_id) {
+            rules.rulesets.push(rule.ruleset_id);
+        }
+        if rule.kind != "required_status_checks" {
+            continue;
+        }
+        let checks: RawChecksRule = rule
+            .parameters
+            .and_then(|parameters| serde_json::from_value(parameters).ok())
+            .ok_or_else(|| {
+                parse_error(&args, "the checks a `required_status_checks` rule requires")
+            })?;
+        rules.checks.push(ChecksRule {
+            ruleset: rule.ruleset_id,
+            contexts: checks
+                .required_status_checks
+                .into_iter()
+                .map(|check| check.context)
+                .collect(),
+            strict: checks.strict_required_status_checks_policy,
+        });
+    }
+    Ok(rules)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct RulesetView {
+    pub name: String,
+    #[serde(default)]
+    pub current_user_can_bypass: Option<String>,
+}
+
+pub fn ruleset<G: Gh + ?Sized>(gh: &G, repo: &str, id: u64) -> Result<RulesetView, TrackerError> {
+    let args = vec!["api".to_string(), format!("repos/{repo}/rulesets/{id}")];
+    gh_json(gh, &args, "a ruleset with a name")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullToMerge {
+    pub author: Option<Actor>,
+    pub open: bool,
+    pub draft: bool,
+    pub merged: bool,
+    pub merged_by: Option<Actor>,
+    pub merge_commit_sha: Option<String>,
+    pub head_sha: String,
+    pub head_repo: Option<String>,
+    pub base_ref: String,
+    pub mergeable: Mergeable,
+}
+
+#[derive(serde::Deserialize)]
+struct RestActor {
+    login: String,
+    #[serde(rename = "type", default)]
+    kind: Option<String>,
+}
+
+impl From<RestActor> for Actor {
+    fn from(actor: RestActor) -> Self {
+        Self {
+            typename: actor.kind,
+            login: actor.login,
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct RestRepo {
+    full_name: String,
+}
+
+#[derive(serde::Deserialize)]
+struct RestHead {
+    sha: String,
+    repo: Option<RestRepo>,
+}
+
+#[derive(serde::Deserialize)]
+struct RestBase {
+    #[serde(rename = "ref")]
+    name: String,
+}
+
+#[derive(serde::Deserialize)]
+struct RestPull {
+    user: Option<RestActor>,
+    state: String,
+    draft: bool,
+    merged: bool,
+    merged_by: Option<RestActor>,
+    merge_commit_sha: Option<String>,
+    mergeable: Option<bool>,
+    head: RestHead,
+    base: RestBase,
+}
+
+pub fn pull_to_merge<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    pr: u64,
+) -> Result<PullToMerge, TrackerError> {
+    let args = vec!["api".to_string(), format!("repos/{repo}/pulls/{pr}")];
+    let raw: RestPull = gh_json(gh, &args, "a pull request")?;
+    Ok(PullToMerge {
+        author: raw.user.map(Actor::from),
+        open: raw.state == "open",
+        draft: raw.draft,
+        merged: raw.merged,
+        merged_by: raw.merged_by.map(Actor::from),
+        merge_commit_sha: raw.merge_commit_sha,
+        head_sha: raw.head.sha,
+        head_repo: raw.head.repo.map(|repo| repo.full_name),
+        base_ref: raw.base.name,
+        mergeable: match raw.mergeable {
+            Some(true) => Mergeable::Mergeable,
+            Some(false) => Mergeable::Conflicting,
+            None => Mergeable::Unknown,
+        },
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunPull {
+    pub number: u64,
+    pub base_ref: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkflowRun {
+    pub event: String,
+    pub head_sha: String,
+    pub head_branch: Option<String>,
+    pub head_repo: Option<String>,
+    pub pulls: Vec<RunPull>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawRunPull {
+    number: u64,
+    base: RestBase,
+}
+
+#[derive(serde::Deserialize)]
+struct RawWorkflowRun {
+    event: String,
+    head_sha: String,
+    head_branch: Option<String>,
+    head_repository: Option<RestRepo>,
+    pull_requests: Vec<RawRunPull>,
+}
+
+pub fn workflow_run<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    check_url: &str,
+) -> Result<WorkflowRun, TrackerError> {
+    let Some((run, _)) = actions_job(repo, check_url) else {
+        return Err(invalid_argument(
+            check_url,
+            "the page of a job of this repo's workflow run",
+        ));
+    };
+    let args = vec![
+        "api".to_string(),
+        format!("repos/{repo}/actions/runs/{run}"),
+    ];
+    let raw: RawWorkflowRun = gh_json(gh, &args, "a workflow run")?;
+    Ok(WorkflowRun {
+        event: raw.event,
+        head_sha: raw.head_sha,
+        head_branch: raw.head_branch,
+        head_repo: raw.head_repository.map(|repo| repo.full_name),
+        pulls: raw
+            .pull_requests
+            .into_iter()
+            .map(|pull| RunPull {
+                number: pull.number,
+                base_ref: pull.base.name,
+            })
+            .collect(),
+    })
+}
+
+const PULL_HEAD_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefName timelineItems(first: 1, itemTypes: [BASE_REF_CHANGED_EVENT, AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT]) { nodes { __typename } } headRef { associatedPullRequests(first: 2, states: [OPEN, CLOSED, MERGED]) { nodes { number } } } } } }";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullHead {
+    pub branch: String,
+    pub retargeted: bool,
+    pub shared: bool,
+    pub gone: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct Nodes<N> {
+    nodes: Vec<N>,
+}
+
+#[derive(serde::Deserialize)]
+struct NumberNode {
+    number: u64,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawHeadRef {
+    associated_pull_requests: Nodes<NumberNode>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawPullHead {
+    head_ref_name: String,
+    timeline_items: Nodes<serde_json::Value>,
+    head_ref: Option<RawHeadRef>,
+}
+
+#[derive(serde::Deserialize)]
+struct PullHeadAnswer {
+    data: PullHeadData,
+}
+
+#[derive(serde::Deserialize)]
+struct PullHeadData {
+    repository: PullHeadRepository,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PullHeadRepository {
+    pull_request: Option<RawPullHead>,
+}
+
+pub fn pull_head<G: Gh + ?Sized>(gh: &G, repo: &str, pr: u64) -> Result<PullHead, TrackerError> {
+    let expected = "a GraphQL response with a pull request's head branch";
+    let args = issue_query_args(repo, PULL_HEAD_QUERY, pr)?;
+    let answer: PullHeadAnswer = gh_json(gh, &args, expected)?;
+    let Some(pull) = answer.data.repository.pull_request else {
+        return Err(parse_error(&args, expected));
+    };
+    Ok(PullHead {
+        branch: pull.head_ref_name,
+        retargeted: !pull.timeline_items.nodes.is_empty(),
+        gone: pull.head_ref.is_none(),
+        shared: pull.head_ref.is_some_and(|head| {
+            head.associated_pull_requests
+                .nodes
+                .iter()
+                .any(|other| other.number != pr)
+        }),
+    })
+}
+
+const THREADS_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { isResolved } } } } }";
+
+const LATEST_REVIEWS_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { latestOpinionatedReviews(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { state author { login } } } } } }";
+
+const CHANGES_REQUESTED: &str = "CHANGES_REQUESTED";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LatestReview {
+    pub reviewer: Option<String>,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReviewState {
+    pub threads: Vec<bool>,
+    pub reviews: Vec<LatestReview>,
+}
+
+impl ReviewState {
+    pub fn unresolved_threads(&self) -> u32 {
+        let unresolved = self.threads.iter().filter(|resolved| !**resolved).count();
+        u32::try_from(unresolved).unwrap_or(u32::MAX)
+    }
+
+    pub fn changes_requested(&self) -> u32 {
+        let asking = self
+            .reviews
+            .iter()
+            .filter(|review| review.state == CHANGES_REQUESTED)
+            .count();
+        u32::try_from(asking).unwrap_or(u32::MAX)
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct ForwardAnswer<N> {
+    data: ForwardData<N>,
+}
+
+#[derive(serde::Deserialize)]
+struct ForwardData<N> {
+    repository: ForwardRepository<N>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ForwardRepository<N> {
+    pull_request: Option<ForwardPull<N>>,
+}
+
+#[derive(serde::Deserialize)]
+struct ForwardPull<N> {
+    #[serde(alias = "reviewThreads", alias = "latestOpinionatedReviews")]
+    page: ForwardPage<N>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ForwardPage<N> {
+    page_info: ForwardPageInfo,
+    nodes: Vec<N>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ForwardPageInfo {
+    has_next_page: bool,
+    end_cursor: Option<String>,
+}
+
+fn every_page<N, G>(gh: &G, repo: &str, pr: u64, query: &str) -> Result<Vec<N>, TrackerError>
+where
+    N: DeserializeOwned,
+    G: Gh + ?Sized,
+{
+    let first = issue_query_args(repo, query, pr)?;
+    let expected = "a GraphQL response with a pull request's review state";
+    let mut all = Vec::new();
+    let mut after: Option<String> = None;
+    loop {
+        let mut args = first.clone();
+        if let Some(after) = &after {
+            args.push("-f".into());
+            args.push(format!("after={after}"));
+        }
+        let answer: ForwardAnswer<N> = gh_json(gh, &args, expected)?;
+        let Some(pull) = answer.data.repository.pull_request else {
+            return Err(parse_error(&args, expected));
+        };
+        all.extend(pull.page.nodes);
+        let info = pull.page.page_info;
+        if !info.has_next_page {
+            return Ok(all);
+        }
+        if info.end_cursor.is_none() || info.end_cursor == after {
+            return Err(parse_error(&args, "a cursor to the next page"));
+        }
+        after = info.end_cursor;
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawThread {
+    is_resolved: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct RawReview {
+    state: String,
+    author: Option<RawLogin>,
+}
+
+pub fn review_state<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    pr: u64,
+) -> Result<ReviewState, TrackerError> {
+    let threads: Vec<RawThread> = every_page(gh, repo, pr, THREADS_QUERY)?;
+    let reviews: Vec<RawReview> = every_page(gh, repo, pr, LATEST_REVIEWS_QUERY)?;
+    Ok(ReviewState {
+        threads: threads
+            .into_iter()
+            .map(|thread| thread.is_resolved)
+            .collect(),
+        reviews: reviews
+            .into_iter()
+            .map(|review| LatestReview {
+                reviewer: review.author.map(|author| author.login),
+                state: review.state,
+            })
+            .collect(),
+    })
+}
+
+#[derive(serde::Deserialize)]
+struct Written {
+    #[serde(default)]
+    user: Option<RestUser>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+impl Written {
+    fn bare_approval(&self) -> bool {
+        let body = self.body.as_deref().unwrap_or_default();
+        self.state.as_deref() == Some("APPROVED") && body.trim().is_empty()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstructorWords {
+    Nothing,
+    Written,
+    ReadyNotShown,
+}
+
+pub fn instructor_wrote<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    issue: u64,
+    pr: u64,
+    instructors: &[String],
+) -> Result<InstructorWords, TrackerError> {
+    let rows = |path: String| -> Result<Vec<Written>, TrackerError> {
+        let args = ["api".to_string(), path, "--paginate".to_string()];
+        let mut rows: Vec<Written> = gh_pages(gh, &args, "JSON arrays of what was written")?;
+        for at in rows.iter().filter_map(|row| row.updated_at.as_deref()) {
+            require_utc_second(&args, "updated_at", at)?;
+        }
+        rows.retain(|row| {
+            let login = row.user.as_ref().map(|user| user.login.as_str());
+            is_instructor(login, instructors) && !row.bare_approval()
+        });
+        Ok(rows)
+    };
+    for path in [
+        format!("repos/{repo}/pulls/{pr}/reviews?per_page=100"),
+        format!("repos/{repo}/pulls/{pr}/comments?per_page=100"),
+        format!("repos/{repo}/issues/{pr}/comments?per_page=100"),
+    ] {
+        if !rows(path)?.is_empty() {
+            return Ok(InstructorWords::Written);
+        }
+    }
+    let on_the_issue = rows(format!("repos/{repo}/issues/{issue}/comments?per_page=100"))?;
+    let found = read_history(gh, repo, issue)?;
+    let Some(ready) = first_ready(&found) else {
+        return Ok(InstructorWords::ReadyNotShown);
+    };
+    let commented = on_the_issue
+        .iter()
+        .any(|row| row.updated_at.as_deref().is_none_or(|at| at >= ready));
+    let theirs = |at: &str, who: Option<&Actor>| {
+        at >= ready && (who.is_none() || is_human_instructor(who, instructors))
+    };
+    let edited = found
+        .user_content_edits
+        .nodes
+        .iter()
+        .any(|edit| theirs(&edit.edited_at, edit.editor.as_ref()));
+    let renamed = found.timeline_items.nodes.iter().any(|event| match event {
+        TimelineNode::RenamedTitleEvent(rename) => {
+            theirs(&rename.created_at, rename.actor.as_ref())
+        }
+        _ => false,
+    });
+    Ok(
+        if commented || edited || renamed || !edits_whole_since(&found, ready) {
+            InstructorWords::Written
+        } else {
+            InstructorWords::Nothing
+        },
+    )
+}
+
+fn first_ready(issue: &ApprovalIssue) -> Option<&str> {
+    let timeline = &issue.timeline_items;
+    if is_cut_off(timeline.total_count, timeline.nodes.len()) {
+        return None;
+    }
+    let applied = timeline.nodes.iter().filter_map(|event| match event {
+        TimelineNode::LabeledEvent(change) if change.label.name == State::Ready.label() => {
+            Some(change.created_at.as_str())
+        }
+        _ => None,
+    });
+    applied.min()
+}
+
 fn attempt_of<G: Gh + ?Sized>(gh: &G, path: String) -> Option<(String, u64)> {
     let args = vec![
         "api".to_string(),
@@ -1663,11 +2237,12 @@ pub const HISTORY_PAGE: usize = 100;
 
 /// Any comment containing one of these was written by the factory: the runner's markers, and
 /// Foundry's own (such as its claim comment).
-const MARKER_PREFIXES: [&str; 4] = [
+const MARKER_PREFIXES: [&str; 5] = [
     "<!-- softfac",
     "<!-- foundry:",
     "<!-- foundry-director",
     "<!-- foundry-council",
+    "<!-- foundry-merged",
 ];
 
 /// Whether `body` was written by the factory.
@@ -2597,12 +3172,7 @@ fn database_id(id: Option<&DatabaseId>) -> Option<String> {
             .as_u64()
             .filter(|id| *id < (1 << 53))
             .map(|id| id.to_string()),
-        DatabaseId::Text(text) => {
-            if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            text.parse::<u64>().ok().map(|id| id.to_string())
-        }
+        DatabaseId::Text(text) => digits::<u64>(text).map(|id| id.to_string()),
     }
 }
 
@@ -4102,7 +4672,7 @@ mod tests {
 
     // Pull requests.
 
-    const PR_VIEW: &str = "{\"createdAt\":\"2026-10-29T05:50:00Z\",\"baseRefName\":\"main\",\"headRefName\":\"t3code/2bb65018\",\"headRefOid\":\"4f1c2d3e4a5b60718293a4b5c6d7e8f901234567\",\"isCrossRepository\":false,\"isDraft\":true,\"mergeable\":\"MERGEABLE\",\"number\":2,\"state\":\"OPEN\"}";
+    const PR_VIEW: &str = "{\"createdAt\":\"2026-10-29T05:50:00Z\",\"baseRefName\":\"main\",\"headRefName\":\"t3code/2bb65018\",\"headRefOid\":\"4f1c2d3e4a5b60718293a4b5c6d7e8f901234567\",\"isCrossRepository\":false,\"isDraft\":true,\"mergeStateStatus\":\"BLOCKED\",\"mergeable\":\"MERGEABLE\",\"number\":2,\"state\":\"OPEN\"}";
 
     fn pr_view(state: &str, draft: bool) -> String {
         format!(
@@ -4118,7 +4688,7 @@ mod tests {
             "--repo",
             REPO,
             "--json",
-            "number,isDraft,state,headRefName,isCrossRepository,baseRefName,headRefOid,mergeable,createdAt",
+            "number,isDraft,state,headRefName,isCrossRepository,baseRefName,headRefOid,mergeable,mergeStateStatus,createdAt",
         ])
     }
 
@@ -4139,9 +4709,48 @@ mod tests {
                 base_ref: "main".into(),
                 head_sha: HEAD_SHA.into(),
                 mergeable: Mergeable::Mergeable,
+                merge_state: MergeState::Blocked,
                 created_at: "2026-10-29T05:50:00Z".into(),
             })
         );
+    }
+
+    mod merge_blocked {
+        use super::*;
+
+        #[test]
+        fn pull_request_reads_githubs_merge_state_and_anything_else_as_unknown() {
+            for (raw, merge_state) in [
+                ("\"BEHIND\"", MergeState::Behind),
+                ("\"BLOCKED\"", MergeState::Blocked),
+                ("\"CLEAN\"", MergeState::Clean),
+                ("\"DIRTY\"", MergeState::Dirty),
+                ("\"DRAFT\"", MergeState::Draft),
+                ("\"HAS_HOOKS\"", MergeState::HasHooks),
+                ("\"UNSTABLE\"", MergeState::Unstable),
+                ("\"UNKNOWN\"", MergeState::Unknown),
+                ("\"SOMETHING_NEW\"", MergeState::Unknown),
+                ("\"\"", MergeState::Unknown),
+                ("null", MergeState::Unknown),
+                ("7", MergeState::Unknown),
+            ] {
+                let fake =
+                    FakeTracker::answering([Answer::ok(PR_VIEW.replace("\"BLOCKED\"", raw))]);
+                let pr = pull_request(&fake, REPO, 2).unwrap().unwrap();
+                assert_eq!(fake.calls(), vec![pr_view_call("2")], "{raw}");
+                assert_eq!(pr.merge_state, merge_state, "{raw}");
+            }
+        }
+
+        #[test]
+        fn a_view_without_the_merge_state_reads_as_unknown() {
+            let fake = FakeTracker::answering([Answer::ok(
+                PR_VIEW.replace("\"mergeStateStatus\":\"BLOCKED\",", ""),
+            )]);
+            let pr = pull_request(&fake, REPO, 2).unwrap().unwrap();
+            assert_eq!(pr.merge_state, MergeState::Unknown);
+            assert_eq!(pr.mergeable, Mergeable::Mergeable);
+        }
     }
 
     #[test]
@@ -4625,6 +5234,32 @@ mod tests {
         );
         assert_eq!(pull_request_summary(&fake, REPO, 7).unwrap().files, []);
         assert!(pull_request_summary(&fake, REPO, 7).is_err());
+    }
+
+    #[test]
+    fn pull_request_summary_says_a_check_still_runs_beside_one_that_failed() {
+        use crate::workspaces::Checks;
+        let failed = r#"{"status":"COMPLETED","conclusion":"FAILURE"}"#;
+        let passed = r#"{"status":"COMPLETED","conclusion":"SUCCESS"}"#;
+        let runs = r#"{"status":"IN_PROGRESS","conclusion":""}"#;
+        let waits = r#"{"state":"PENDING"}"#;
+        for (rollup, checks, running) in [
+            (format!("[{failed},{runs}]"), Checks::Failing, true),
+            (format!("[{waits},{failed}]"), Checks::Failing, true),
+            (format!("[{passed},{runs}]"), Checks::Pending, true),
+            (format!("[{failed},{passed}]"), Checks::Failing, false),
+            ("null".to_string(), Checks::None, false),
+        ] {
+            let fake = FakeTracker::answering([Answer::ok(format!(
+                r#"{{"number":7,"state":"OPEN","statusCheckRollup":{rollup},"mergeable":"MERGEABLE","baseRefName":"main","additions":0,"deletions":0,"changedFiles":0,"files":[]}}"#
+            ))]);
+            let got = pull_request_summary(&fake, REPO, 7).unwrap();
+            assert_eq!(
+                (got.pr.checks, got.checks_running),
+                (checks, running),
+                "{rollup}"
+            );
+        }
     }
 
     fn files_call() -> Vec<String> {
@@ -9558,6 +10193,16 @@ mod tests {
         assert_eq!(got, vec![]);
     }
 
+    #[test]
+    fn the_merge_comment_is_the_factorys_own() {
+        let marker = crate::factory::council::merged_marker(
+            &foundry_proto::factory::RunId::new("rawphp/softfac", 8, 1).unwrap(),
+            "0123456789abcdef0123456789abcdef01234567",
+        );
+        assert!(is_factory_comment(&format!("{marker}\nmerged")));
+        assert!(!is_factory_comment("foundry-merged"));
+    }
+
     mod project_connection {
         use super::*;
         use crate::factory::director::{Sent, comment, retry_comment};
@@ -11156,6 +11801,708 @@ mod tests {
         };
         assert_eq!(read.age(at(90)), at(60));
         assert_eq!(read.age(at(10)), at(0), "a clock behind the read is no age");
+    }
+
+    mod merge_reads {
+        use super::*;
+
+        const HEAD: &str = "6dcb09b5b57875f334f61aebed695e2e4193db5e";
+
+        fn rules_call() -> Vec<String> {
+            args(&[
+                "api",
+                "repos/rawphp/softfac/rules/branches/release%2F2.0?per_page=100",
+                "--paginate",
+            ])
+        }
+
+        fn status_checks(id: u64, contexts: &[&str], strict: bool) -> Value {
+            json!({
+                "type": "required_status_checks",
+                "ruleset_source_type": "Repository",
+                "ruleset_source": REPO,
+                "ruleset_id": id,
+                "parameters": {
+                    "strict_required_status_checks_policy": strict,
+                    "do_not_enforce_on_create": false,
+                    "required_status_checks": contexts
+                        .iter()
+                        .map(|context| json!({"context": context, "integration_id": ACTIONS_APP_ID}))
+                        .collect::<Vec<_>>(),
+                },
+            })
+        }
+
+        fn other_rule(id: u64) -> Value {
+            json!({
+                "type": "deletion",
+                "ruleset_source_type": "Organization",
+                "ruleset_source": "rawphp",
+                "ruleset_id": id,
+            })
+        }
+
+        #[test]
+        fn branch_rules_gives_each_status_check_rule_and_every_ruleset_on_every_page() {
+            let fake = FakeTracker::new();
+            fake.on(
+                rules_call(),
+                Answer::ok(format!(
+                    "{}\n{}",
+                    json!([other_rule(9), status_checks(42, &["gate", "web"], true)]),
+                    json!([other_rule(42), status_checks(43, &[], false)]),
+                )),
+            );
+            let got = branch_rules(&fake, REPO, "release/2.0").unwrap();
+            assert_eq!(
+                got,
+                BranchRules {
+                    rulesets: vec![9, 42, 43],
+                    checks: vec![
+                        ChecksRule {
+                            ruleset: 42,
+                            contexts: names(&["gate", "web"]),
+                            strict: true,
+                        },
+                        ChecksRule {
+                            ruleset: 43,
+                            contexts: vec![],
+                            strict: false,
+                        },
+                    ],
+                }
+            );
+            assert_eq!(fake.calls(), vec![rules_call()]);
+        }
+
+        #[test]
+        fn a_branch_with_no_rules_has_none_and_an_unreadable_rule_is_an_error() {
+            let none = FakeTracker::answering([Answer::ok("[]")]);
+            assert_eq!(
+                branch_rules(&none, REPO, "main").unwrap(),
+                BranchRules::default()
+            );
+            for bad in [
+                json!([{"type": "required_status_checks", "ruleset_id": 1}]),
+                json!([{"type": "deletion"}]),
+                json!({"message": "x"}),
+            ] {
+                let fake = FakeTracker::answering([Answer::ok(bad.to_string())]);
+                let error = branch_rules(&fake, REPO, "main").unwrap_err();
+                assert!(is_parse(&error), "{bad}: {error}");
+            }
+            let fake = FakeTracker::answering([]);
+            branch_rules(&fake, REPO, "a//b").unwrap_err();
+            assert_eq!(fake.calls(), Vec::<Vec<String>>::new());
+        }
+
+        #[test]
+        fn a_ruleset_gives_its_name_and_whether_the_login_can_bypass_it() {
+            let recorded = json!({
+                "id": 42,
+                "name": "main is protected",
+                "target": "branch",
+                "source_type": "Repository",
+                "source": REPO,
+                "enforcement": "active",
+                "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+                "rules": [{"type": "deletion"}],
+                "current_user_can_bypass": "never",
+            });
+            let mut silent = recorded.clone();
+            silent
+                .as_object_mut()
+                .unwrap()
+                .remove("current_user_can_bypass");
+            for (reply, bypass) in [(recorded, Some("never")), (silent, None)] {
+                let fake = FakeTracker::answering([Answer::ok(reply.to_string())]);
+                assert_eq!(
+                    ruleset(&fake, REPO, 42).unwrap(),
+                    RulesetView {
+                        name: "main is protected".into(),
+                        current_user_can_bypass: bypass.map(str::to_owned),
+                    }
+                );
+                assert_eq!(
+                    fake.calls(),
+                    vec![args(&["api", "repos/rawphp/softfac/rulesets/42"])]
+                );
+            }
+        }
+
+        fn pull(mergeable: Value) -> Value {
+            json!({
+                "number": 7,
+                "state": "open",
+                "draft": false,
+                "merged": false,
+                "merged_by": null,
+                "merge_commit_sha": "e5bd3914e2e596debea16f433f57875b5b90bcd6",
+                "mergeable": mergeable,
+                "mergeable_state": "clean",
+                "user": {"login": "octo-factory[bot]", "id": 1, "type": "Bot"},
+                "head": {"ref": "fac/7-1", "sha": HEAD, "repo": {"full_name": REPO}},
+                "base": {"ref": "main", "sha": BASE_SHA, "repo": {"full_name": REPO}},
+            })
+        }
+
+        #[test]
+        fn a_pull_to_merge_gives_what_the_merge_rule_asks_of_it() {
+            for (reported, mergeable) in [
+                (json!(true), Mergeable::Mergeable),
+                (json!(false), Mergeable::Conflicting),
+                (Value::Null, Mergeable::Unknown),
+            ] {
+                let fake = FakeTracker::answering([Answer::ok(pull(reported).to_string())]);
+                assert_eq!(
+                    pull_to_merge(&fake, REPO, 7).unwrap(),
+                    PullToMerge {
+                        author: Some(Actor {
+                            typename: Some("Bot".into()),
+                            login: "octo-factory[bot]".into(),
+                        }),
+                        open: true,
+                        draft: false,
+                        merged: false,
+                        merged_by: None,
+                        merge_commit_sha: Some("e5bd3914e2e596debea16f433f57875b5b90bcd6".into()),
+                        head_sha: HEAD.into(),
+                        head_repo: Some(REPO.into()),
+                        base_ref: "main".into(),
+                        mergeable,
+                    }
+                );
+                assert_eq!(
+                    fake.calls(),
+                    vec![args(&["api", "repos/rawphp/softfac/pulls/7"])]
+                );
+            }
+        }
+
+        #[test]
+        fn a_merged_pull_says_who_merged_it_and_a_deleted_fork_and_author_are_none() {
+            let mut merged = pull(Value::Null);
+            merged["state"] = json!("closed");
+            merged["merged"] = json!(true);
+            merged["merged_by"] = json!({"login": "alice", "type": "User"});
+            merged["user"] = Value::Null;
+            merged["head"]["repo"] = Value::Null;
+            let fake = FakeTracker::answering([Answer::ok(merged.to_string())]);
+            let got = pull_to_merge(&fake, REPO, 7).unwrap();
+            assert!(got.merged && !got.open);
+            assert_eq!(
+                got.merged_by,
+                Some(Actor {
+                    typename: Some("User".into()),
+                    login: "alice".into(),
+                })
+            );
+            assert_eq!((got.author, got.head_repo), (None, None));
+        }
+
+        #[test]
+        fn a_checks_workflow_run_gives_its_event_head_and_pull_requests() {
+            const LINK: &str = "https://github.com/rawphp/softfac/actions/runs/77/job/501";
+            let fake = FakeTracker::new();
+            let call = args(&["api", "repos/rawphp/softfac/actions/runs/77"]);
+            fake.on(
+                call.clone(),
+                Answer::ok(
+                    json!({
+                        "id": 77,
+                        "event": "pull_request",
+                        "status": "completed",
+                        "head_sha": HEAD,
+                        "head_branch": "fac/7-1",
+                        "head_repository": {"id": 1, "full_name": REPO},
+                        "pull_requests": [{
+                            "id": 5,
+                            "number": 7,
+                            "head": {"ref": "fac/7-1", "sha": HEAD},
+                            "base": {"ref": "main", "sha": BASE_SHA},
+                        }],
+                    })
+                    .to_string(),
+                ),
+            );
+            assert_eq!(
+                workflow_run(&fake, REPO, LINK).unwrap(),
+                WorkflowRun {
+                    event: "pull_request".into(),
+                    head_sha: HEAD.into(),
+                    head_branch: Some("fac/7-1".into()),
+                    head_repo: Some(REPO.into()),
+                    pulls: vec![RunPull {
+                        number: 7,
+                        base_ref: "main".into(),
+                    }],
+                }
+            );
+            assert_eq!(fake.calls(), vec![call]);
+            for elsewhere in [
+                "https://github.com/rawphp/other/actions/runs/77/job/501",
+                "https://example.com/rawphp/softfac/actions/runs/77/job/501",
+                "https://github.com/rawphp/softfac/runs/77",
+            ] {
+                let none = FakeTracker::answering([]);
+                workflow_run(&none, REPO, elsewhere).unwrap_err();
+                assert_eq!(none.calls(), Vec::<Vec<String>>::new());
+            }
+        }
+
+        fn head_answer(pull: Value) -> FakeTracker {
+            let fake = FakeTracker::new();
+            fake.on(
+                issue_query_args(REPO, PULL_HEAD_QUERY, 7).unwrap(),
+                Answer::ok(json!({"data": {"repository": {"pullRequest": pull}}}).to_string()),
+            );
+            fake
+        }
+
+        #[test]
+        fn a_pull_requests_head_says_whether_it_was_retargeted_or_shares_its_branch() {
+            let head = |moved: Value, pulls: Value| {
+                let fake = head_answer(json!({
+                    "headRefName": "fac/7-1",
+                    "timelineItems": {"nodes": moved},
+                    "headRef": {"associatedPullRequests": {"nodes": pulls}},
+                }));
+                pull_head(&fake, REPO, 7).unwrap()
+            };
+            let moved = json!([{"__typename": "BaseRefChangedEvent"}]);
+            for (moved, pulls, retargeted, shared) in [
+                (json!([]), json!([{"number": 7}]), false, false),
+                (moved, json!([{"number": 7}]), true, false),
+                (
+                    json!([]),
+                    json!([{"number": 7}, {"number": 9}]),
+                    false,
+                    true,
+                ),
+            ] {
+                let expected = PullHead {
+                    branch: "fac/7-1".into(),
+                    retargeted,
+                    shared,
+                    gone: false,
+                };
+                assert_eq!(head(moved, pulls), expected);
+            }
+        }
+
+        #[test]
+        fn a_pull_request_whose_branch_was_deleted_says_so_and_a_missing_one_is_an_error() {
+            let deleted =
+                json!({"headRefName": "fac/7-1", "timelineItems": {"nodes": []}, "headRef": null});
+            let expected = PullHead {
+                branch: "fac/7-1".into(),
+                retargeted: false,
+                shared: false,
+                gone: true,
+            };
+            assert_eq!(pull_head(&head_answer(deleted), REPO, 7).unwrap(), expected);
+            pull_head(&head_answer(Value::Null), REPO, 7).unwrap_err();
+        }
+
+        fn state_call(query: &str, after: Option<&str>) -> Vec<String> {
+            let mut call = issue_query_args(REPO, query, 7).unwrap();
+            if let Some(after) = after {
+                call.push("-f".into());
+                call.push(format!("after={after}"));
+            }
+            call
+        }
+
+        fn state_page(list: &str, nodes: Value, next: Option<&str>) -> Answer {
+            Answer::ok(
+                json!({"data": {"repository": {"pullRequest": {(list): {
+                    "pageInfo": {"hasNextPage": next.is_some(), "endCursor": next},
+                    "nodes": nodes,
+                }}}}})
+                .to_string(),
+            )
+        }
+
+        fn threads(resolved: &[bool], next: Option<&str>) -> Answer {
+            let nodes: Vec<Value> = resolved.iter().map(|r| json!({"isResolved": r})).collect();
+            state_page("reviewThreads", json!(nodes), next)
+        }
+
+        fn reviews(states: &[(&str, &str)], next: Option<&str>) -> Answer {
+            let nodes: Vec<Value> = states
+                .iter()
+                .map(|(login, state)| json!({"state": state, "author": {"login": login}}))
+                .collect();
+            state_page("latestOpinionatedReviews", json!(nodes), next)
+        }
+
+        #[test]
+        fn the_review_state_counts_threads_on_every_page_and_names_each_latest_review() {
+            let fake = FakeTracker::new();
+            fake.on(
+                state_call(THREADS_QUERY, None),
+                threads(&[true, false], Some("c1")),
+            );
+            fake.on(
+                state_call(THREADS_QUERY, Some("c1")),
+                threads(&[false, true], None),
+            );
+            fake.on(
+                state_call(LATEST_REVIEWS_QUERY, None),
+                reviews(&[("alice", "APPROVED")], Some("r1")),
+            );
+            fake.on(
+                state_call(LATEST_REVIEWS_QUERY, Some("r1")),
+                reviews(&[("bob", "CHANGES_REQUESTED")], None),
+            );
+            let got = review_state(&fake, REPO, 7).unwrap();
+            assert_eq!(got.threads, vec![true, false, false, true]);
+            assert_eq!(got.unresolved_threads(), 2);
+            assert_eq!(
+                got.reviews,
+                vec![
+                    LatestReview {
+                        reviewer: Some("alice".into()),
+                        state: "APPROVED".into(),
+                    },
+                    LatestReview {
+                        reviewer: Some("bob".into()),
+                        state: "CHANGES_REQUESTED".into(),
+                    },
+                ]
+            );
+            assert_eq!(got.changes_requested(), 1);
+            assert_eq!(fake.calls().len(), 4);
+        }
+
+        #[test]
+        fn a_review_state_cut_short_is_an_error_never_a_clean_one() {
+            let gone = json!({"data": {"repository": {"pullRequest": null}}}).to_string();
+            let stuck_page = || threads(&[true], Some("c1"));
+            let no_cursor = json!({"data": {"repository": {"pullRequest": {"reviewThreads": {
+                "pageInfo": {"hasNextPage": true, "endCursor": null}, "nodes": [],
+            }}}}})
+            .to_string();
+            for answers in [
+                vec![Answer::ok(gone)],
+                vec![stuck_page(), stuck_page()],
+                vec![Answer::ok(no_cursor)],
+                vec![threads(&[true], Some("c1")), Answer::fail(1, "boom")],
+                vec![threads(&[true], None), Answer::fail(1, "boom")],
+            ] {
+                let fake = FakeTracker::answering(answers);
+                review_state(&fake, REPO, 7).unwrap_err();
+            }
+        }
+    }
+
+    mod an_instructor_wrote {
+        use super::*;
+
+        const READY_AT: &str = "2026-10-04T10:00:00Z";
+        const BEFORE: &str = "2026-10-04T09:00:00Z";
+        const AFTER: &str = "2026-10-04T11:00:00Z";
+        const LISTS: [&str; 4] = [
+            "repos/rawphp/softfac/pulls/7/reviews?per_page=100",
+            "repos/rawphp/softfac/pulls/7/comments?per_page=100",
+            "repos/rawphp/softfac/issues/7/comments?per_page=100",
+            "repos/rawphp/softfac/issues/6/comments?per_page=100",
+        ];
+        const REVIEWS: usize = 0;
+        const INLINE: usize = 1;
+        const ON_THE_PR: usize = 2;
+        const ON_THE_ISSUE: usize = 3;
+
+        fn list_call(path: &str) -> Vec<String> {
+            args(&["api", path, "--paginate"])
+        }
+
+        fn labelled(events: &[Value]) -> String {
+            approval_reply(events, events.len(), None, &[])
+        }
+
+        fn never_edited() -> String {
+            labelled(&[ready_on(READY_AT, "tom")])
+        }
+
+        fn row(login: &str) -> Value {
+            row_at(login, AFTER)
+        }
+
+        fn row_at(login: &str, at: &str) -> Value {
+            json!({"user": {"login": login}, "created_at": at, "updated_at": at, "body": "rename it"})
+        }
+
+        fn review(login: &str, state: &str, body: Value) -> Value {
+            json!({"user": {"login": login}, "state": state, "body": body})
+        }
+
+        fn scripted(lists: [String; 4], history: String) -> FakeTracker {
+            let fake = FakeTracker::new();
+            for (path, rows) in LISTS.iter().zip(lists) {
+                fake.on(list_call(path), Answer::ok(rows));
+            }
+            fake.on(approval_call(), Answer::ok(history));
+            fake
+        }
+
+        fn read(fake: &FakeTracker) -> Result<InstructorWords, TrackerError> {
+            instructor_wrote(fake, REPO, 6, 7, &names(&["tom", "rawphp"]))
+        }
+
+        fn wrote(fake: &FakeTracker) -> bool {
+            match read(fake).unwrap() {
+                InstructorWords::Nothing => false,
+                InstructorWords::Written => true,
+                InstructorWords::ReadyNotShown => panic!("the first factory:ready is not shown"),
+            }
+        }
+
+        fn nothing_in_any_list() -> [String; 4] {
+            [(); 4].map(|()| "[]".to_string())
+        }
+
+        fn wrote_in(list: usize, rows: &[Value]) -> bool {
+            let mut lists = nothing_in_any_list();
+            lists[list] = rest_reply(rows);
+            wrote(&scripted(lists, never_edited()))
+        }
+
+        fn on_the_issue(rows: &[Value], events: &[Value], total: usize) -> InstructorWords {
+            let mut lists = nothing_in_any_list();
+            lists[ON_THE_ISSUE] = rest_reply(rows);
+            let history = approval_reply(events, total, None, &[]);
+            read(&scripted(lists, history)).unwrap()
+        }
+
+        fn wrote_in_the_body(last: Option<Edit>, newest_first: &[Edit], total: usize) -> bool {
+            let ready = [ready_on(READY_AT, "tom")];
+            let history = approval_reply_raw(&ready, 1, last, newest_first, total);
+            wrote(&scripted(nothing_in_any_list(), history))
+        }
+
+        fn edited_by(oldest_first: &[Edit]) -> bool {
+            let last = oldest_first.last().copied();
+            wrote_in_the_body(last, &newest_first(oldest_first), oldest_first.len())
+        }
+
+        #[test]
+        fn a_pull_request_and_an_issue_nobody_wrote_on_are_clean_after_every_list_is_read() {
+            let fake = scripted(nothing_in_any_list(), never_edited());
+            assert_eq!(read(&fake).unwrap(), InstructorWords::Nothing);
+            let mut calls: Vec<Vec<String>> = LISTS.iter().map(|path| list_call(path)).collect();
+            calls.push(approval_call());
+            assert_eq!(fake.calls(), calls);
+        }
+
+        #[test]
+        fn an_instructors_comment_holds_wherever_it_is_and_on_the_pull_request_at_any_time() {
+            for list in [INLINE, ON_THE_PR, ON_THE_ISSUE] {
+                assert!(wrote_in(list, &[row("tom")]), "{list}");
+                assert!(wrote_in(list, &[row("RawPHP")]), "{list}");
+            }
+            for list in [INLINE, ON_THE_PR] {
+                assert!(wrote_in(list, &[row_at("tom", BEFORE)]), "{list}");
+            }
+        }
+
+        #[test]
+        fn a_comment_on_the_issue_holds_from_the_second_it_was_first_set_to_ready() {
+            assert!(!wrote_in(ON_THE_ISSUE, &[row_at("tom", BEFORE)]));
+            assert!(wrote_in(ON_THE_ISSUE, &[row_at("tom", READY_AT)]));
+            let undated = json!({"user": {"login": "tom"}, "body": "rename it"});
+            assert!(wrote_in(ON_THE_ISSUE, &[undated]));
+        }
+
+        #[test]
+        fn setting_the_issue_to_ready_again_hides_nothing_written_since_the_first_time() {
+            let mut events = vec![
+                ready_on(READY_AT, "tom"),
+                ready_off("2026-10-04T10:30:00Z", bot("foundry")),
+                ready_on("2026-10-04T12:00:00Z", "tom"),
+            ];
+            let between = [row_at("tom", AFTER)];
+            for _ in 0..2 {
+                let said = on_the_issue(&between, &events, events.len());
+                assert_eq!(said, InstructorWords::Written);
+                let early = on_the_issue(&[row_at("tom", BEFORE)], &events, events.len());
+                assert_eq!(early, InstructorWords::Nothing);
+                events.reverse();
+            }
+        }
+
+        #[test]
+        fn an_issue_whose_first_ready_github_does_not_show_is_never_a_clean_answer() {
+            let other = label_event("LabeledEvent", READY_AT, "tom", "bug");
+            for events in [
+                vec![],
+                vec![other.clone()],
+                vec![ready_off(READY_AT, "tom")],
+                vec![rename_event(BEFORE, "stranger")],
+            ] {
+                let said = on_the_issue(&[], &events, events.len());
+                assert_eq!(said, InstructorWords::ReadyNotShown, "{events:?}");
+            }
+            let ready = ready_on(READY_AT, "tom");
+            let hidden = on_the_issue(&[], std::slice::from_ref(&ready), 2);
+            assert_eq!(hidden, InstructorWords::ReadyNotShown);
+            let mut events = vec![ready];
+            events.resize(HISTORY_PAGE - 1, other.clone());
+            let whole = on_the_issue(&[], &events, HISTORY_PAGE - 1);
+            assert_eq!(whole, InstructorWords::Nothing);
+            events.push(other);
+            let full = on_the_issue(&[], &events, HISTORY_PAGE);
+            assert_eq!(full, InstructorWords::ReadyNotShown);
+        }
+
+        #[test]
+        fn a_comment_edited_after_it_was_written_holds_by_its_author_whoever_edited_it() {
+            let mut edited = row("tom");
+            edited["updated_at"] = json!(AFTER);
+            edited["body"] = json!("do not merge");
+            for list in [INLINE, ON_THE_PR, ON_THE_ISSUE] {
+                assert!(wrote_in(list, &[edited.clone()]), "{list}");
+            }
+        }
+
+        #[test]
+        fn an_instructors_comment_that_carries_a_factory_marker_holds() {
+            let mut marked = row("tom");
+            marked["body"] = json!(format!("fine\n\n{MARKER}"));
+            for list in [INLINE, ON_THE_PR, ON_THE_ISSUE] {
+                assert!(wrote_in(list, &[marked.clone()]), "{list}");
+            }
+            let marked = review("tom", "COMMENTED", json!(format!("fine\n\n{MARKER}")));
+            assert!(wrote_in(REVIEWS, &[marked]));
+        }
+
+        #[test]
+        fn what_the_app_an_outsider_or_a_deleted_account_wrote_holds_nothing() {
+            let deleted = json!({"user": null, "body": "gone", "state": "COMMENTED"});
+            for list in [REVIEWS, INLINE, ON_THE_PR, ON_THE_ISSUE] {
+                let mut by_others = vec![row("foundry[bot]"), row("tom[bot]"), row("stranger")];
+                by_others.push(deleted.clone());
+                assert!(!wrote_in(list, &by_others), "{list}");
+            }
+            let requested = review("foundry[bot]", "CHANGES_REQUESTED", json!("no"));
+            assert!(!wrote_in(REVIEWS, &[requested]));
+        }
+
+        #[test]
+        fn an_instructors_review_holds_in_every_state_but_an_approval_that_says_nothing() {
+            for bare in [json!(""), json!("  \n"), Value::Null] {
+                assert!(!wrote_in(REVIEWS, &[review("tom", "APPROVED", bare)]));
+            }
+            assert!(wrote_in(
+                REVIEWS,
+                &[review("tom", "APPROVED", json!("LGTM"))]
+            ));
+            for state in ["CHANGES_REQUESTED", "COMMENTED", "DISMISSED", "PENDING"] {
+                for body in [json!(""), json!("rename it")] {
+                    assert!(wrote_in(REVIEWS, &[review("tom", state, body)]), "{state}");
+                }
+            }
+            let stateless = json!({"user": {"login": "tom"}, "body": ""});
+            assert!(wrote_in(REVIEWS, &[stateless]));
+        }
+
+        #[test]
+        fn an_approval_that_says_nothing_holds_with_an_inline_comment_of_an_instructors() {
+            let bare = rest_reply(&[review("tom", "APPROVED", json!(""))]);
+            let inline = |login: &str| rest_reply(&[row(login)]);
+            let empty = || "[]".to_string();
+            let with = |inline: String| {
+                let lists = [bare.clone(), inline, empty(), empty()];
+                wrote(&scripted(lists, never_edited()))
+            };
+            assert!(with(inline("tom")));
+            assert!(!with(inline("stranger")));
+        }
+
+        #[test]
+        fn a_comment_on_a_later_page_holds() {
+            for list in [REVIEWS, INLINE, ON_THE_PR, ON_THE_ISSUE] {
+                let first = rest_reply(&[row("stranger")]);
+                let second = rest_reply(&[review("tom", "COMMENTED", json!("rename it"))]);
+                let mut lists = nothing_in_any_list();
+                lists[list] = format!("{first}{second}");
+                assert!(wrote(&scripted(lists, never_edited())), "{list}");
+            }
+        }
+
+        #[test]
+        fn an_issue_comment_written_before_the_issue_was_ready_and_edited_after_it_holds() {
+            let mut edited = row("tom");
+            edited["created_at"] = json!("2020-01-01T00:00:00Z");
+            edited["updated_at"] = json!(AFTER);
+            assert!(wrote_in(ON_THE_ISSUE, &[edited]));
+        }
+
+        #[test]
+        fn a_body_an_instructor_edited_since_the_issue_was_ready_holds_whoever_wrote_it_or_edited_it_last()
+         {
+            let created = e(CREATED, "stranger");
+            let ours = e(AFTER, "tom");
+            let app = e("2026-10-04T11:30:00Z", bot("foundry"));
+            assert!(edited_by(&[created, ours]));
+            assert!(edited_by(&[created, ours, app]));
+            assert!(edited_by(&[created, e(READY_AT, "tom")]));
+        }
+
+        #[test]
+        fn a_body_edited_before_the_issue_was_ready_or_by_others_since_holds_nothing() {
+            let created = e(CREATED, "tom");
+            assert!(!edited_by(&[created]));
+            assert!(!edited_by(&[created, e(BEFORE, "tom")]));
+            assert!(!edited_by(&[created, e(AFTER, "stranger")]));
+            assert!(!edited_by(&[created, e(AFTER, bot("tom"))]));
+        }
+
+        #[test]
+        fn a_body_whose_edits_since_the_issue_was_ready_cannot_all_be_read_holds() {
+            let stranger = e(AFTER, "stranger");
+            let early = e(BEFORE, "stranger");
+            assert!(wrote_in_the_body(Some(stranger), &[stranger], 2));
+            assert!(!wrote_in_the_body(Some(stranger), &[stranger, early], 3));
+            assert!(wrote_in_the_body(Some(stranger), &[], 0));
+            let stale = e("2026-10-04T11:30:00Z", "stranger");
+            assert!(wrote_in_the_body(Some(stale), &[stranger, early], 2));
+            assert!(edited_by(&[e(CREATED, "tom"), e(AFTER, NOBODY)]));
+        }
+
+        #[test]
+        fn a_title_an_instructor_renamed_since_the_issue_was_ready_holds() {
+            let renamed = |at: &str, who: Who<'static>| {
+                let mut events = [ready_on(READY_AT, "tom"), rename_event(at, who)];
+                events.sort_by_key(|event| event["createdAt"].to_string());
+                wrote(&scripted(nothing_in_any_list(), labelled(&events)))
+            };
+            assert!(renamed(AFTER, "tom".into()));
+            assert!(renamed(READY_AT, "RawPHP".into()));
+            assert!(renamed(AFTER, NOBODY));
+            assert!(!renamed(BEFORE, "tom".into()));
+            assert!(!renamed(AFTER, "stranger".into()));
+            assert!(!renamed(AFTER, bot("tom")));
+        }
+
+        #[test]
+        fn a_list_or_a_history_that_cannot_be_read_is_an_error_and_never_a_clean_answer() {
+            for missing in 0..=LISTS.len() {
+                let fake = FakeTracker::new();
+                for (at, path) in LISTS.iter().enumerate() {
+                    if at != missing {
+                        fake.on(list_call(path), Answer::ok("[]"));
+                    }
+                }
+                if missing != LISTS.len() {
+                    fake.on(approval_call(), Answer::ok(never_edited()));
+                }
+                read(&fake).unwrap_err();
+            }
+            let mut lists = nothing_in_any_list();
+            lists[ON_THE_ISSUE] = rest_reply(&[row_at("tom", "yesterday")]);
+            read(&scripted(lists, never_edited())).unwrap_err();
+        }
     }
 
     mod actions_rerun {
