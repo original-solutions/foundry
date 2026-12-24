@@ -951,7 +951,7 @@ pub fn apply_actions(
                         _ => body,
                     };
                     // The intent is found: the post may have landed, with text this pass no
-                    // longer holds (the session's), so a newest comment of ours that opens as a
+                    // longer holds (the session's), so a newer comment of ours that opens as a
                     // stuck comment does is taken as it.
                     if !at.seen.resume_by_comment {
                         ctx.write_step(&at.run, &Step::ResumeByComment, cause)?;
@@ -967,7 +967,8 @@ pub fn apply_actions(
                             ctx.post_comment(issue, &body)?;
                         }
                         Some(above) => {
-                            if !newest_comment_starts_with(ctx, issue, STUCK_HEADER, above)? {
+                            let own = own_comments(ctx, issue)?;
+                            if github::newest_opening(own, STUCK_HEADER, above).is_none() {
                                 ctx.post_comment(issue, &body)?;
                             }
                         }
@@ -1402,18 +1403,6 @@ fn post_once(
 const STUCK_HEADER: &str = "The factory could not finish this issue and has released it.";
 
 const QUESTIONS_HEADER: &str = "The factory needs answers before it can build this.";
-
-/// Whether the newest comment of the factory ([`newest_own`]) that carries its marker, newer
-/// than comment `above`, opens with `prefix`.
-fn newest_comment_starts_with(
-    ctx: &RunContext<'_>,
-    issue: u64,
-    prefix: &str,
-    above: u64,
-) -> Result<bool, RunError> {
-    let newest = newest_own(ctx, issue)?;
-    Ok(newest.is_some_and(|own| own.id > above && own.body.starts_with(prefix)))
-}
 
 pub(crate) fn newest_own(ctx: &RunContext<'_>, issue: u64) -> Result<Option<OwnComment>, RunError> {
     Ok(ctx
@@ -5458,7 +5447,6 @@ mod tests {
             for body in [said.as_str(), "A comment was dropped."] {
                 rig.tracker.post_comment(REPO, ISSUE, body).unwrap();
             }
-            let before = rig.sim.comments();
             let mut at = progress(&rig, &run, State::Building);
             let _ = go_stuck(
                 &rig.ctx(),
@@ -5469,7 +5457,13 @@ mod tests {
                 None,
             )
             .unwrap();
-            assert_eq!(rig.sim.comments(), before);
+            let posted = rig
+                .sim
+                .comments()
+                .iter()
+                .filter(|c| c.contains("Reason: the session said stuck"))
+                .count();
+            assert_eq!(posted, 1);
         }
 
         #[test]

@@ -14,7 +14,7 @@ use foundry_proto::settings::{DirectorSettings, NeedsInfoMode, SharedSettings, S
 
 use super::gating::UNSEEN_PASSES;
 use super::gating::read_required_checks;
-use super::progress::{Seen, read_progress, run_names};
+use super::progress::{RunNames, Seen, read_progress, run_names};
 use super::{RunProject, StuckCode, StuckStop};
 use crate::factory::director;
 use crate::factory::director_records::{
@@ -1832,29 +1832,18 @@ fn stop_opener(stop: &DirectorStop) -> &'static str {
     }
 }
 
-fn pulls_of(events: &[RunEvent]) -> BTreeSet<u64> {
-    events
-        .iter()
-        .filter_map(|event| Event::from_parts(&event.event, &event.data))
-        .filter_map(|event| match event {
-            Event::PrOpened { pr, .. }
-            | Event::PrLeft { pr, .. }
-            | Event::PrAdopted { pr, .. }
-            | Event::BranchBound { pr, .. } => Some(pr),
-            _ => None,
-        })
-        .collect()
-}
-
-fn branches_of(events: &[RunEvent]) -> BTreeSet<String> {
+fn names_of(events: &[RunEvent]) -> RunNames {
     let mut by_run: BTreeMap<&RunId, Vec<RunEvent>> = BTreeMap::new();
     for event in events {
         by_run.entry(&event.run).or_default().push(event.clone());
     }
-    by_run
-        .values()
-        .flat_map(|events| run_names(events, &read_progress(events)).branches)
-        .collect()
+    let mut names = RunNames::default();
+    for events in by_run.values() {
+        let of_run = run_names(events, &read_progress(events));
+        names.branches.extend(of_run.branches);
+        names.prs.extend(of_run.prs);
+    }
+    names
 }
 
 pub fn stop_above(events: &[RunEvent], stop: &DirectorStop) -> u64 {
@@ -2471,13 +2460,14 @@ impl Desk<'_> {
             });
         }
         if matches!(record.stop, DirectorStop::StuckRetry { .. }) {
-            for pr in pulls_of(&of_issue) {
+            let names = names_of(&of_issue);
+            for pr in names.prs {
                 let pull = self.tracker.pull_request(self.repo, pr).map_err(hidden)?;
                 if pull.is_some_and(|pull| pull.merged) {
                     return Ok(Read::Dead(MERGED));
                 }
             }
-            for branch in branches_of(&of_issue) {
+            for branch in names.branches {
                 if self
                     .tracker
                     .branch_merged(self.repo, &branch)

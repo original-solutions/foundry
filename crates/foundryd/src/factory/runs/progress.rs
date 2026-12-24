@@ -1662,7 +1662,7 @@ pub fn attempts_since_pass(seen: &Seen, attempt: u32) -> u32 {
 
 /// Every branch and pull request any line of a run's ledger names as its work, not only the
 /// newest: a launch (its branch and resumed-from branch), a planned resume, a stuck line, an
-/// interruption, a relaunch, a bound branch, and a pull request opened or left.
+/// interruption, a relaunch, a bound branch, and a pull request opened, left or adopted.
 pub fn run_names(events: &[RunEvent], seen: &Seen) -> RunNames {
     let mut names = RunNames::default();
     // A planned resume is a step, not a line of its own.
@@ -1683,9 +1683,13 @@ pub fn run_names(events: &[RunEvent], seen: &Seen) -> RunNames {
             Event::Stuck { branch, .. }
             | Event::SessionInterrupted { branch, .. }
             | Event::SessionRateLimited { branch, .. } => branch,
-            Event::BranchBound { branch, .. }
-            | Event::RegateRelaunching { branch, .. }
-            | Event::FeedbackRelaunching { branch, .. } => Some(branch),
+            Event::BranchBound { pr, branch } | Event::PrAdopted { pr, branch, .. } => {
+                names.prs.insert(pr);
+                Some(branch)
+            }
+            Event::RegateRelaunching { branch, .. } | Event::FeedbackRelaunching { branch, .. } => {
+                Some(branch)
+            }
             Event::PrOpened { pr, .. } | Event::PrLeft { pr, .. } => {
                 names.prs.insert(pr);
                 None
