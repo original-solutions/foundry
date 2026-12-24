@@ -38,17 +38,10 @@ const EVENT_NAMES: [(Hook, &str); 10] = [
     (Hook::PreSkillShellCommand, "PreSkillShellCommand"),
 ];
 
-const CODEX_EVENT_NAMES: [(Hook, &str); 10] = [
-    (Hook::SessionStart, "SessionStart"),
-    (Hook::UserPromptSubmit, "UserPromptSubmit"),
+const CODEX_ONLY_EVENT_NAMES: [(Hook, &str); 3] = [
     (Hook::PreModelRequest, "PreModelRequest"),
     (Hook::PostModelRequest, "PostModelRequest"),
-    (Hook::PreToolUse, "PreToolUse"),
-    (Hook::PostToolUse, "PostToolUse"),
-    (Hook::CodexPermissionRequest, "PermissionRequest"),
-    (Hook::Stop, "Stop"),
     (Hook::Interrupt, "Interrupt"),
-    (Hook::CodexSessionEnd, "SessionEnd"),
 ];
 
 /// A Claude Code hook event.
@@ -133,7 +126,16 @@ impl Hook {
 
     pub fn from_codex_payload(payload: &serde_json::Value) -> Option<Self> {
         let name = payload.get("hook_event_name")?.as_str()?;
-        Some(named_in(&CODEX_EVENT_NAMES, name))
+        Some(match Self::from_name(name) {
+            Self::PermissionRequest => Self::CodexPermissionRequest,
+            Self::SessionEnd => Self::CodexSessionEnd,
+            shared @ (Self::SessionStart
+            | Self::UserPromptSubmit
+            | Self::PreToolUse
+            | Self::PostToolUse
+            | Self::Stop) => shared,
+            _ => named_in(&CODEX_ONLY_EVENT_NAMES, name),
+        })
     }
 }
 
