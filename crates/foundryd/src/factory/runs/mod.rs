@@ -3724,6 +3724,39 @@ mod tests {
             assert!(rig.steps(&run).contains(&"gate-results-posted".to_string()));
         }
 
+        #[test]
+        fn gate_results_under_a_later_comment_of_the_factory_are_not_posted_again() {
+            let rig = Rig::new();
+            let run = run_id(1);
+            building(&rig, &run);
+            rig.step(&run, "gate-results-commenting 0");
+            let payload = ActionPayload {
+                comment: Some("gate passed".into()),
+                ..ActionPayload::default()
+            };
+            for body in ["gate passed", "A comment was dropped."] {
+                rig.tracker.post_comment(REPO, 12, body).unwrap();
+            }
+            let mut at = progress(&rig, &run, State::Building);
+            apply_actions(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                &[Action::PostGateResults { pr: 12 }],
+                &cause(),
+                &payload,
+            )
+            .unwrap();
+            let posted = rig
+                .sim
+                .writes()
+                .into_iter()
+                .filter(|w| w.starts_with("pr comment 12"))
+                .count();
+            assert_eq!(posted, 0);
+            assert!(rig.steps(&run).contains(&"gate-results-posted".to_string()));
+        }
+
         /// A second round's results, intended and not landed, are posted though the first
         /// round's identical comment is the newest on the pull request.
         #[test]
@@ -5535,6 +5568,27 @@ mod tests {
                 &Cause::new(CauseStep::Start, "t"),
                 &ActionPayload::default(),
             )
+        }
+
+        #[test]
+        fn a_questions_comment_under_a_later_comment_of_the_factory_is_not_posted_again() {
+            let rig = Rig::new();
+            let run = run_id(1);
+            building(&rig, &run);
+            rig.step(&run, "questions-commenting 0");
+            let questions = messages::questions("which one?");
+            for body in [questions.as_str(), "A comment was dropped."] {
+                rig.tracker.post_comment(REPO, ISSUE, body).unwrap();
+            }
+            ask(&rig, &run).unwrap();
+            let posted = rig
+                .sim
+                .comments()
+                .iter()
+                .filter(|c| c.contains("which one?"))
+                .count();
+            assert_eq!(posted, 1);
+            assert!(rig.names(&run).contains(&"questions_posted".to_string()));
         }
 
         /// An earlier stop's identical questions are not this stop's: the intent records the
