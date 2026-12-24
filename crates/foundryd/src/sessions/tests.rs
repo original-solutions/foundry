@@ -2006,20 +2006,21 @@ mod codex_hooks {
     const SCHEDULE: ScheduleId = ScheduleId(uuid::Uuid::from_u128(0xc0de_c5e5));
     const SLOT: EpochMs = EpochMs(1_766_400_000_000);
     const SESSION_START: &str = include_str!("../fixtures/codex/hooks/recorded/session_start.json");
-    const PROMPT: &str = include_str!("../fixtures/codex/hooks/recorded/user_prompt_submit.json");
+    pub(super) const PROMPT: &str =
+        include_str!("../fixtures/codex/hooks/recorded/user_prompt_submit.json");
     const MODEL_REQUEST_ENDED: &str =
         include_str!("../fixtures/codex/hooks/recorded/post_model_request.json");
     const STOP: &str = include_str!("../fixtures/codex/hooks/recorded/stop.json");
     const TOOL_CALL: &str =
         include_str!("../fixtures/codex/hooks/from_documentation/pre_tool_use.json");
-    const PERMISSION: &str =
+    pub(super) const PERMISSION: &str =
         include_str!("../fixtures/codex/hooks/from_documentation/permission_request.json");
-    const INTERRUPT: &str =
+    pub(super) const INTERRUPT: &str =
         include_str!("../fixtures/codex/hooks/from_documentation/interrupt.json");
-    const SESSION_END: &str =
+    pub(super) const SESSION_END: &str =
         include_str!("../fixtures/codex/hooks/from_documentation/session_end.json");
 
-    fn payload(fixture: &str) -> Value {
+    pub(super) fn payload(fixture: &str) -> Value {
         serde_json::from_str(fixture).unwrap()
     }
 
@@ -2090,7 +2091,7 @@ mod codex_hooks {
         (status, body)
     }
 
-    async fn post(f: &Fixture, id: SessionId, payload: &Value) -> SessionState {
+    pub(super) async fn post(f: &Fixture, id: SessionId, payload: &Value) -> SessionState {
         let answered = answer(f, id, payload).await;
         assert_eq!(answered, (StatusCode::NO_CONTENT, Bytes::new()));
         f.state(id).unwrap()
@@ -7724,6 +7725,24 @@ mod codex_sessions {
         }
         for path in left {
             assert!(path.exists(), "{} is gone", path.display());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_started_session_reads_its_hooks_as_codexs_before_any_restart() {
+        use super::codex_hooks::{INTERRUPT, PERMISSION, PROMPT, SESSION_END, payload, post};
+
+        let c = Codex::new().await;
+        let id = c.start().await;
+        seen(&c.f, id).await;
+
+        for (fixture, state) in [
+            (PROMPT, SessionState::Working),
+            (PERMISSION, SessionState::WaitingForYou),
+            (INTERRUPT, SessionState::Idle),
+            (SESSION_END, SessionState::Idle),
+        ] {
+            assert_eq!(post(&c.f, id, &payload(fixture)).await, state, "{fixture}");
         }
     }
 
