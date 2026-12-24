@@ -11,6 +11,7 @@ use foundry_proto::settings::CouncilLens;
 use futures::future::BoxFuture;
 use tokio::time::Instant;
 
+use super::diff_facts::{FACTS_LIMIT, facts, fill, git, run};
 use super::session_job::{self, Look, Running, Unprepared, plain_factory, remove_stale, write_new};
 use crate::factory::council::{
     self, BodyParts, COUNCIL_BODY_PATH, COUNCIL_PATCH_PATH, Ids, Next, NoVerdict, Site, Verdict,
@@ -40,10 +41,7 @@ pub(super) const RESULT_PATH: &str = FactoryFile::CouncilResult.path();
 const RESULT_WRITING: &str = ".factory/council-result.json.part";
 const COUNCILS: &str = "councils";
 const LOOK_EVERY: Duration = Duration::from_secs(10);
-const GIT_LIMIT: Duration = Duration::from_secs(120);
 const TURN_LIMIT: Duration = Duration::from_secs(20 * 60);
-const FACTS_LIMIT: usize = 512 * 1024;
-const NO_GRAFTS: &str = "/dev/null/foundry-council-grafts";
 const NOTES: &str = ".dw/council.md";
 const STOPPED: &str = "the council review was stopped";
 const CAP: &str = "the council review ran past its 50-minute cap";
@@ -291,40 +289,6 @@ where
     }
 }
 
-fn git(dir: &Path) -> std::process::Command {
-    let mut command = crate::git_auth::isolated("git", dir);
-    command.env("GIT_GRAFT_FILE", NO_GRAFTS);
-    command
-}
-
-pub(crate) fn fetch_command(
-    copy: &Path,
-    worktree: &Path,
-    base: &str,
-    head: &str,
-) -> std::process::Command {
-    let mut command = git(copy);
-    crate::git_auth::only_local_remotes(&mut command);
-    command
-        .args(["fetch", "--no-tags", "--quiet"])
-        .arg(worktree)
-        .args([base, head]);
-    command
-}
-
-async fn run(command: std::process::Command, what: &str) -> Result<Vec<u8>, String> {
-    let mut command = tokio::process::Command::from(command);
-    match crate::process::output_within(&mut command, GIT_LIMIT).await {
-        None => Err(format!("{what} did not finish in time")),
-        Some(Err(_)) => Err(format!("{what} could not run")),
-        Some(Ok(out)) if out.status.success() => Ok(out.stdout),
-        Some(Ok(out)) => {
-            tracing::warn!(stderr = %crate::workspaces::stderr_tail(&redact(&String::from_utf8_lossy(&out.stderr))), "{what} failed");
-            Err(format!("{what} failed"))
-        }
-    }
-}
-
 struct Scratch {
     path: PathBuf,
     armed: bool,
@@ -382,33 +346,14 @@ async fn in_copy(
     files: &Files,
     facts_limit: usize,
 ) -> Result<Prepared, String> {
-    let range = format!("{}...{}", files.base, files.head);
-    let mut init = git(copy);
-    init.args(["init", "--quiet", "--template="]);
-    run(init, "the copy's git init").await?;
-    run(
-        fetch_command(copy, worktree, &files.base, &files.head),
-        "the copy's git fetch",
-    )
-    .await?;
-    let mut shallow = git(copy);
-    shallow.args(["rev-parse", "--is-shallow-repository"]);
-    let shallow = run(shallow, "the copy's shallow check").await?;
-    if String::from_utf8_lossy(&shallow).trim() != "false" {
-        return Err("the copy is shallow".to_owned());
-    }
-    let mut merge_base = git(copy);
-    merge_base.args(["merge-base", &files.base, &files.head]);
-    run(merge_base, "the merge base")
-        .await
-        .map_err(|_| "the base and the head have no merge base".to_owned())?;
+    fill(copy, worktree, &files.base, &files.head).await?;
     let mut diff = git(copy);
     diff.arg("diff")
         .args(crate::git_auth::PLAIN_DIFF)
-        .args(["--no-color", &range]);
+        .args(["--no-color", &format!("{}...{}", files.base, files.head)]);
     let patch = run(diff, "the patch's git diff").await?;
     let notes = notes(copy, &files.base).await?;
-    let facts = facts(copy, &range, facts_limit).await;
+    let facts = facts(copy, &files.base, &files.head, facts_limit).await;
     let body = council::council_body(&BodyParts {
         issue_body: &files.issue_body,
         title: &files.title,
@@ -445,28 +390,6 @@ async fn notes(copy: &Path, base: &str) -> Result<Option<String>, String> {
     let bytes = run(read, "the notes' git cat-file").await?;
     let text = String::from_utf8_lossy(&bytes);
     Ok(Some(redact(council::cut_notes(&text))))
-}
-
-async fn facts(copy: &Path, range: &str, limit: usize) -> Result<String, String> {
-    let mut command = git(copy);
-    command.arg("diff").args(crate::git_auth::PLAIN_DIFF).args([
-        "--raw",
-        "--numstat",
-        "-M",
-        "-z",
-        range,
-    ]);
-    let out = run(command, "the diff facts' git diff").await?;
-    if out.len() > limit {
-        return Err(format!("the diff facts are over {} KiB", limit / 1024));
-    }
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut hex = String::with_capacity(out.len() * 2);
-    for byte in &out {
-        hex.push(char::from(DIGITS[usize::from(byte >> 4)]));
-        hex.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
-    }
-    Ok(hex)
 }
 
 async fn held(worktree: &Path, head: &str, run: &str) -> bool {
@@ -2628,7 +2551,12 @@ mod tests {
 
         #[test]
         fn the_fetch_takes_local_remotes_only_with_no_lazy_fetch_no_grafts_and_no_token() {
-            let command = fetch_command(Path::new("/copy"), Path::new("/tree"), "b", "h");
+            let command = crate::api::diff_facts::fetch_command(
+                Path::new("/copy"),
+                Path::new("/tree"),
+                "b",
+                "h",
+            );
 
             assert_eq!(
                 crate::git_auth::allowed_protocols(&command).map(|(_, value)| value),
@@ -2644,7 +2572,10 @@ mod tests {
                 })
                 .collect();
             assert_eq!(envs["GIT_NO_LAZY_FETCH"].as_deref(), Some("1"));
-            assert_eq!(envs["GIT_GRAFT_FILE"].as_deref(), Some(NO_GRAFTS));
+            assert_eq!(
+                envs["GIT_GRAFT_FILE"].as_deref(),
+                Some(crate::api::diff_facts::NO_GRAFTS)
+            );
             for token in ["GITHUB_TOKEN", "GH_TOKEN", "FOUNDRY_GIT_TOKEN"] {
                 assert!(envs.get(token).is_none_or(Option::is_none), "{token}");
             }
