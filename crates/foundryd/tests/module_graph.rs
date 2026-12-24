@@ -2464,3 +2464,26 @@ mod hidden_answer_owner {
         );
     }
 }
+
+mod one_word_owner {
+    use super::*;
+
+    #[test]
+    fn what_claude_code_takes_as_one_word_is_decided_once() {
+        assert_eq!(
+            files_with_string("{what} is one word that does not start with"),
+            set(&["api/factory.rs"]),
+            "check an option's value with api::factory::one_word"
+        );
+        let defined: BTreeSet<String> = production_files()
+            .into_keys()
+            .filter(|path| {
+                let code = code_only(&fs::read_to_string(src().join(path)).unwrap());
+                tokens(&strip_test_items(&code))
+                    .windows(2)
+                    .any(|pair| pair[0] == "fn" && pair[1] == "one_word")
+            })
+            .collect();
+        assert_eq!(defined, set(&["api/factory.rs"]));
+    }
+}

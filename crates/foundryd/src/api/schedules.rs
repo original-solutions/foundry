@@ -42,6 +42,7 @@ use foundry_proto::units::EpochMs;
 use serde::{Deserialize, Serialize};
 
 use super::actions::{check_effort, check_limit, read_on_limit};
+use super::factory::one_word;
 use super::{
     ApiError, Body, blocking, check_prompt, edit_status, hidden, on_store, parse_id, unprocessable,
 };
@@ -495,21 +496,6 @@ async fn edit(schedules: &Schedules, edit: Edit) -> Result<(), ApiError> {
 
 fn conflict(message: String) -> ApiError {
     ApiError::Rejected(StatusCode::CONFLICT, message)
-}
-
-/// A copy of `api::factory`'s `one_word`, which is private there. A word Claude Code takes as an
-/// option's value: not blank, no white space or control character, and not starting with `-`, so
-/// it is never read as an option of its own.
-fn one_word(what: &str, text: &str) -> Result<(), ApiError> {
-    if text.is_empty()
-        || text.starts_with('-')
-        || text.chars().any(|c| c.is_whitespace() || c.is_control())
-    {
-        return Err(unprocessable(format!(
-            "{what} is one word that does not start with \"-\""
-        )));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

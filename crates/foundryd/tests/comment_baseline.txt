@@ -28,7 +28,7 @@ crates/foundryd/src/api/machine_usage.rs 14
 crates/foundryd/src/api/mod.rs 150
 crates/foundryd/src/api/pr.rs 3
 crates/foundryd/src/api/projects.rs 48
-crates/foundryd/src/api/schedules.rs 50
+crates/foundryd/src/api/schedules.rs 47
 crates/foundryd/src/api/terminals.rs 11
 crates/foundryd/src/api/tests.rs 190
 crates/foundryd/src/api/trail.rs 4
