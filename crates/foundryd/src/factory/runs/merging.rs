@@ -1792,16 +1792,6 @@ mod merging {
             assert_eq!(flow.merges(), [format!("{PR} {HEAD} * Make it faster")]);
         }
 
-        fn ruled(flow: &Flow) {
-            flow.wrote(&Step::RulingGateRequested {
-                attempt: 1,
-                k: 2,
-                head: HEAD.into(),
-                target: machine().to_string(),
-                from: 1,
-            });
-        }
-
         #[test]
         fn a_head_with_one_is_held_and_no_merge_is_sent() {
             let flow = ready();
@@ -1881,23 +1871,6 @@ mod merging {
             let events = flow.rig.events(&flow.run);
             let pass = gating::council_pass(&events).unwrap();
             assert_eq!(pass.needs_person, Some(2));
-        }
-
-        #[test]
-        fn a_ruling_carries_the_list_of_the_receipt_it_passes_on() {
-            let flow = ready();
-            listed(&flow, 1, &["It works."]);
-            ruled(&flow);
-            held_for(12, &flow, ONE);
-
-            let flow = ready();
-            flow.rig.step(&flow.run, "gate-receipt-needs-person 1 []");
-            ruled(&flow);
-            held_for(12, &flow, UNREAD);
-
-            let flow = ready();
-            ruled(&flow);
-            merges(&flow);
         }
     }
 

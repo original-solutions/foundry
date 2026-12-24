@@ -2887,3 +2887,151 @@ mod the_gate_log_reads_a_checkout {
         assert!(log.finished.is_empty());
     }
 }
+
+mod criteria_that_need_a_person {
+    use foundry_proto::factory::RunEvent;
+    use serde_json::json;
+
+    use super::super::{Log, step_text};
+    use super::{HEAD, MOVED};
+    use crate::factory::ledger::steps::Step;
+    use crate::factory::ledger::testing::run;
+
+    const TARGET: &str = "00000000-0000-0000-0000-000000000002";
+    const BASE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const UNREAD_FIRST: &str = "gate-receipt-needs-person 1 []";
+
+    fn event_of(text: &str) -> RunEvent {
+        let event = RunEvent {
+            run: run(8),
+            generation: 1,
+            ts: String::new(),
+            ms: 0,
+            event: "step_changed".into(),
+            data: json!({ "step": text }),
+            cause: None,
+        };
+        assert_eq!(step_text(&event).as_deref(), Some(text));
+        event
+    }
+
+    fn known(text: String) -> String {
+        assert!(
+            !matches!(Step::parse(&text), Step::Unknown(_)),
+            "{text:?} is not a step"
+        );
+        text
+    }
+
+    fn requested(attempt: u32, k: u32, head: &str) -> String {
+        known(format!(
+            "gate-session-requested {attempt} {k} {head} {BASE} {TARGET}"
+        ))
+    }
+
+    fn passed(k: u32) -> String {
+        known(format!("gate-receipt-passed {k}"))
+    }
+
+    fn lists_one(k: u32) -> String {
+        known(format!(
+            r#"gate-receipt-needs-person {k} [{{"criterion":"It works.","what":"a person opens the page"}}]"#
+        ))
+    }
+
+    fn retried(k: u32) -> String {
+        known(format!(
+            "gate-session-retried 1 {k} 1 the gate session failed"
+        ))
+    }
+
+    fn ruled(from: u32) -> String {
+        known(format!("ruling-gate-requested 3 3 {HEAD} {TARGET} {from}"))
+    }
+
+    fn unread() -> String {
+        assert!(matches!(Step::parse(UNREAD_FIRST), Step::Unknown(_)));
+        UNREAD_FIRST.into()
+    }
+
+    fn count(attempt: u32, steps: &[String]) -> Option<u32> {
+        let events: Vec<RunEvent> = steps.iter().map(|text| event_of(text)).collect();
+        Log::read(&events).needing_a_person(attempt, HEAD)
+    }
+
+    #[test]
+    fn a_passing_receipt_counts_what_it_lists() {
+        let listed = [requested(1, 1, HEAD), lists_one(1), passed(1)];
+        assert_eq!(count(1, &listed), Some(1));
+        let none = [requested(1, 1, HEAD), passed(1)];
+        assert_eq!(count(1, &none), Some(0));
+    }
+
+    #[test]
+    fn an_earlier_attempts_receipt_is_never_used() {
+        let steps = [
+            requested(1, 1, HEAD),
+            lists_one(1),
+            passed(1),
+            requested(2, 2, HEAD),
+        ];
+        assert_eq!(count(2, &steps), None);
+        assert_eq!(count(1, &steps), Some(1));
+    }
+
+    #[test]
+    fn a_receipt_for_another_head_is_never_used() {
+        let steps = [requested(1, 1, MOVED), passed(1)];
+        assert_eq!(count(1, &steps), None);
+    }
+
+    #[test]
+    fn a_receipt_that_has_not_passed_is_never_used() {
+        let waiting = [requested(1, 1, HEAD), lists_one(1)];
+        assert_eq!(count(1, &waiting), None);
+        let again = [
+            requested(1, 1, HEAD),
+            lists_one(1),
+            passed(1),
+            requested(1, 2, HEAD),
+        ];
+        assert_eq!(count(1, &again), Some(1));
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_is_unread_only_on_the_receipt_it_names() {
+        let steps = [
+            requested(1, 1, HEAD),
+            passed(1),
+            requested(2, 2, HEAD),
+            passed(2),
+            unread(),
+        ];
+        assert_eq!(count(1, &steps), None);
+        assert_eq!(count(2, &steps), Some(0));
+    }
+
+    #[test]
+    fn a_retried_session_is_judged_on_its_new_receipt() {
+        let steps = [requested(1, 1, HEAD), unread(), retried(1), passed(1)];
+        assert_eq!(count(1, &steps), Some(0));
+        let steps = [requested(1, 1, HEAD), lists_one(1), retried(1), passed(1)];
+        assert_eq!(count(1, &steps), Some(0));
+    }
+
+    #[test]
+    fn a_ruling_carries_the_list_of_the_receipt_it_passes_on() {
+        let listed = [requested(1, 1, HEAD), lists_one(1), passed(1), ruled(1)];
+        assert_eq!(count(3, &listed), Some(1));
+        let none = [requested(1, 1, HEAD), passed(1), ruled(1)];
+        assert_eq!(count(3, &none), Some(0));
+        let unread = [requested(1, 1, HEAD), unread(), passed(1), ruled(1)];
+        assert_eq!(count(3, &unread), None);
+    }
+
+    #[test]
+    fn a_ruling_on_a_receipt_that_is_not_there_counts_nothing() {
+        let steps = [requested(1, 1, HEAD), passed(1), ruled(2)];
+        assert_eq!(count(3, &steps), None);
+    }
+}
