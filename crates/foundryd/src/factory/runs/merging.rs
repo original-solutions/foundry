@@ -2242,6 +2242,72 @@ mod merging {
         }
     }
 
+    mod while_the_queue_is_on {
+        use super::*;
+        use foundry_proto::factory::MergeQueue;
+
+        fn queued(shared: &mut SharedSettings, mode: MergeQueue) {
+            shared
+                .project_factory
+                .get_mut(&project_id())
+                .unwrap()
+                .merge_queue = mode;
+        }
+
+        fn does_nothing(flow: &Flow) {
+            let (steps, calls) = (flow.steps(), flow.rig.fake.calls().len());
+            assert_eq!(flow.step(), LATER);
+            assert_eq!(flow.steps(), steps);
+            assert_eq!(flow.rig.fake.calls().len(), calls, "GitHub is not asked");
+        }
+
+        #[test]
+        fn a_clean_pass_is_left_whatever_the_autonomy() {
+            for mode in [MergeQueue::Press, MergeQueue::Auto] {
+                for autonomy in [Autonomy::Merge, Autonomy::Pr] {
+                    let mut flow = ready();
+                    flow.rig.config.autonomy = autonomy;
+                    queued(&mut flow.settings, mode);
+                    does_nothing(&flow);
+                }
+            }
+        }
+
+        #[test]
+        fn a_merge_already_sent_or_recorded_is_left() {
+            let mut sent = ready();
+            sent.sent();
+            queued(&mut sent.settings, MergeQueue::Auto);
+            does_nothing(&sent);
+
+            let mut recorded = ready();
+            recorded.wrote(&Step::MergeRecorded {
+                head: HEAD.into(),
+                sha: SQUASHED_AS.into(),
+            });
+            queued(&mut recorded.settings, MergeQueue::Press);
+            does_nothing(&recorded);
+        }
+
+        #[test]
+        fn a_queue_turned_on_while_the_squash_message_is_read_stops_the_send() {
+            let flow = ready();
+            let settings = || {
+                let mut shared = flow.settings.clone();
+                let read = flow.rig.fake.calls();
+                if read.iter().any(|(op, _)| *op == Op::SquashMessage) {
+                    queued(&mut shared, MergeQueue::Press);
+                }
+                Ok(Arc::new(shared))
+            };
+            let events = flow.rig.events(&flow.run);
+            let next = advance(&flow.rig.ctx(), &flow.run, &events, &settings, machine());
+            assert_eq!(next.unwrap(), LATER);
+            assert!(flow.merge_steps().is_empty(), "{:?}", flow.merge_steps());
+            assert!(flow.merges().is_empty());
+        }
+    }
+
     mod what_an_instructor_wrote {
         use super::*;
 

@@ -7359,6 +7359,152 @@ mod view_tests {
         }
     }
 
+    mod the_merge_queue_setting {
+        use super::*;
+        use foundry_proto::factory::MergeQueue;
+
+        const NOT_YET: &str = "This build has no merge queue yet.";
+
+        fn stored(machine: &Served, factory: ProjectFactory) {
+            let mut store = machine.store.lock().unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            settings.project_factory.insert(project_id(), factory);
+            assert!(store.apply_settings(settings).unwrap());
+        }
+
+        fn opened() -> ProjectFactory {
+            ProjectFactory {
+                merge_queue: MergeQueue::Auto,
+                release_manager: false,
+                ..ProjectFactory::default()
+            }
+        }
+
+        async fn refused(machine: &Served, body: Value) -> Value {
+            let (status, answer) = machine.post(&project_path(), Some(body.clone())).await;
+            assert_eq!(status, 422, "{body}: {answer}");
+            answer
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_edit_of_the_priority_alone_keeps_both() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            stored(alone, opened());
+            let (status, answer) = alone
+                .post(
+                    &project_path(),
+                    Some(json!({ "on": false, "paused": false, "priority": "high" })),
+                )
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["factory"]["merge_queue"], "auto");
+            assert_eq!(answer["factory"]["release_manager"], json!(false));
+            let kept = ProjectFactory {
+                priority: Priority::High,
+                ..opened()
+            };
+            until(|| factory_of(alone).as_ref() == Some(&kept)).await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn press_and_auto_are_refused_and_nothing_is_saved() {
+            let fleet = fleet(2, &format!("https://github.com/{REPO}"), None).await;
+            for machine in fleet.iter() {
+                for mode in ["press", "auto"] {
+                    for on in [false, true] {
+                        let answer = refused(
+                            machine,
+                            json!({
+                                "on": on, "paused": true, "release_manager": false,
+                                "merge_queue": mode
+                            }),
+                        )
+                        .await;
+                        assert_eq!(answer["error"], NOT_YET);
+                        assert_eq!(answer["field"], "merge_queue");
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(factory_of(&fleet[0]), None);
+            assert_eq!(factory_of(&fleet[1]), None);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_mode_no_build_has_is_refused_and_the_stored_one_is_kept() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            stored(alone, opened());
+            refused(
+                alone,
+                json!({ "on": false, "paused": true, "merge_queue": "batched" }),
+            )
+            .await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(factory_of(alone), Some(opened()));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn off_and_the_release_manager_switch_are_taken() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            stored(
+                alone,
+                ProjectFactory {
+                    merge_queue: MergeQueue::Press,
+                    ..ProjectFactory::default()
+                },
+            );
+            for (edit, merge_queue, release_manager) in [
+                (
+                    json!({ "release_manager": false }),
+                    MergeQueue::Press,
+                    false,
+                ),
+                (json!({ "merge_queue": "off" }), MergeQueue::Off, false),
+                (json!({ "release_manager": true }), MergeQueue::Off, true),
+            ] {
+                let mut body = json!({ "on": false, "paused": false });
+                body.as_object_mut()
+                    .unwrap()
+                    .extend(edit.as_object().unwrap().clone());
+                let (status, answer) = alone.post(&project_path(), Some(body)).await;
+                assert_eq!(status, 200, "{edit}: {answer}");
+                let saved = ProjectFactory {
+                    merge_queue,
+                    release_manager,
+                    ..ProjectFactory::default()
+                };
+                until(|| factory_of(alone).as_ref() == Some(&saved)).await;
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn the_queue_is_answered_as_not_open_whatever_is_stored() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            let path = format!("/api/projects/{}/merge-queue", project_id());
+            assert_eq!(alone.get(&path).await, (200, json!({ "open": false })));
+            stored(alone, opened());
+            assert_eq!(alone.get(&path).await, (200, json!({ "open": false })));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn the_queue_of_a_project_not_here_is_not_found() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            for (id, wanted) in [
+                ("00000000-0000-0000-0000-00000000dead", 404),
+                ("not-an-id", 400),
+            ] {
+                let path = format!("/api/projects/{id}/merge-queue");
+                let (status, answer) = fleet[0].get(&path).await;
+                assert_eq!(status, wanted, "{id}: {answer}");
+            }
+        }
+    }
+
     mod the_director_login {
         use super::*;
         use crate::factory::github::fake::Op;
@@ -10531,6 +10677,81 @@ mod view_tests {
                 [(Op::MergePullRequest, format!("{PR} {HEAD}"))]
             );
             assert_eq!(other.hub.calls(), [], "only the holder calls GitHub");
+        }
+
+        mod while_the_queue_is_on {
+            use super::*;
+            use foundry_proto::factory::MergeQueue;
+
+            const THROUGH_THE_QUEUE: &str = "This project merges through its queue.";
+
+            fn queued(machine: &Served, mode: MergeQueue) {
+                let mut store = machine.store.lock().unwrap();
+                let mut settings = store.settings().unwrap();
+                settings.seq += 1;
+                settings
+                    .project_factory
+                    .get_mut(&project_id())
+                    .unwrap()
+                    .merge_queue = mode;
+                assert!(store.apply_settings(settings).unwrap());
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn the_holder_refuses_the_merge_and_sends_nothing_to_github() {
+                for mode in [MergeQueue::Press, MergeQueue::Auto] {
+                    let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                    let holder = &fleet[0];
+                    held(holder, 3);
+                    ready_run(holder, 3, Some(HEAD));
+                    pull_at(holder, HEAD);
+                    queued(holder, mode);
+                    let (status, answer) = holder.post(&merge_path(), None).await;
+                    assert_eq!(status, 409, "{answer}");
+                    assert_eq!(error_of(&answer), THROUGH_THE_QUEUE);
+                    let (status, body) = holder
+                        .send("POST", &merge_path(), None, &[(CARRIED, "1")])
+                        .await;
+                    assert_eq!(status, 409, "{body}");
+                    assert!(body.contains(THROUGH_THE_QUEUE), "{body}");
+                    assert_eq!(holder.hub.calls(), []);
+                    assert!(!merged(holder));
+
+                    queued(holder, MergeQueue::Off);
+                    let (status, answer) = holder.post(&merge_path(), None).await;
+                    assert_eq!(status, 200, "{answer}");
+                }
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_merge_carried_from_a_machine_that_sees_no_queue_is_refused_at_the_holder() {
+                let fleet = fleet(2, &format!("https://github.com/{REPO}"), on()).await;
+                let (holder, other) = (&fleet[0], &fleet[1]);
+                held(holder, 3);
+                holder.write_status(holding(3, 4));
+                ready_run(holder, 3, Some(HEAD));
+                pull_at(holder, HEAD);
+                until(|| other.statuses().len() == 1).await;
+                queued(holder, MergeQueue::Auto);
+                assert!(factory_of(other).unwrap().merge_queue.is_off());
+
+                let (status, answer) = other.post(&merge_path(), None).await;
+                assert_eq!(status, 409, "{answer}");
+                assert_eq!(error_of(&answer), THROUGH_THE_QUEUE);
+                assert_eq!(holder.hub.calls(), []);
+                assert_eq!(other.hub.calls(), []);
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_machine_that_holds_no_lease_refuses_it_too() {
+                let fleet = fleet(1, "https://github.com/RawPHP/SoftFac.git", on()).await;
+                let alone = &fleet[0];
+                queued(alone, MergeQueue::Press);
+                let (status, answer) = alone.post(&merge_path(), None).await;
+                assert_eq!(status, 409, "{answer}");
+                assert_eq!(error_of(&answer), THROUGH_THE_QUEUE);
+                assert_eq!(alone.hub.calls(), []);
+            }
         }
 
         mod reading_the_pull_request {
