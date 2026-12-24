@@ -2,9 +2,12 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use foundry_proto::ids::MachineId;
+
 use super::*;
 use crate::sandbox::CREDENTIALS_REASON;
 use crate::sessions::claude::Login;
+use crate::store::Store;
 
 const FOLDERS: [&str; 7] = [
     ".ssh",
@@ -308,6 +311,52 @@ async fn the_check_puts_its_reason_first_and_passes_once_the_link_is_gone() {
     );
     std::fs::remove_file(link).unwrap();
     assert_eq!(check.run().await, Ok(()));
+}
+
+fn signed_in(home: &Home, account: PathBuf) -> LinkCheck {
+    let store = Store::open(home.path().join("foundry.db")).unwrap();
+    let login = Login::new(Vec::new(), None);
+    login.hold(
+        MachineId::random(),
+        Arc::new(std::sync::Mutex::new(store)),
+        Some(account),
+    );
+    LinkCheck::new(
+        Some(home.path().as_os_str().to_owned()),
+        home.data(),
+        Arc::new(login),
+        Arc::default(),
+    )
+}
+
+#[tokio::test]
+async fn the_check_asks_for_the_account_folders_it_judges_by() {
+    let home = Home::new();
+    let check = signed_in(&home, home.path().join("accounts/one"));
+    home.link(".aws/key", home.file("accounts/one/.credentials.json"));
+    assert_eq!(check.run().await, Ok(()));
+    home.link(".aws/settings", home.file("accounts/one/settings.json"));
+    let why = leads_out(".aws/settings").unwrap_err();
+    assert_eq!(
+        check.run().await,
+        Err(format!("{CREDENTIALS_REASON}: {why}"))
+    );
+}
+
+#[tokio::test]
+async fn account_folders_that_cannot_be_listed_fail_the_check() {
+    let home = Home::new();
+    let check = signed_in(&home, home.path().join("accounts/one"));
+    rusqlite::Connection::open(home.path().join("foundry.db"))
+        .unwrap()
+        .execute_batch("DROP TABLE settings")
+        .unwrap();
+    assert_eq!(
+        check.run().await,
+        Err(format!(
+            "{CREDENTIALS_REASON}: its account folders cannot be read"
+        ))
+    );
 }
 
 #[tokio::test(start_paused = true)]
