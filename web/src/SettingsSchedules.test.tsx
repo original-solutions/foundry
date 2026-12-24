@@ -1382,6 +1382,12 @@ describe("unattended work", () => {
     expect(screen.getByRole("group", { name: "Mon 30 Nov, 09:00" }).querySelector("p")!.textContent).toBe("Mon 30 Nov, 09:00 · still running");
   });
 
+  it("still lists a not-started run's events when it has more than its firing", async () => {
+    await openHistory(json(200, { slots: [{ slot: MON_9AM, end: "not_started", events: [fired, started] }] }));
+    expect(await shown()).toEqual([["Mon 30 Nov, 09:00", "Mon 30 Nov, 09:00 fired", "Mon 30 Nov, 09:01 started with a 10-minute limit, then end"]]);
+    expect(screen.getByRole("group", { name: "Mon 30 Nov, 09:00" }).querySelector("p")!.textContent).toBe("Mon 30 Nov, 09:00 · fired at Mon 30 Nov, 09:00, not started");
+  });
+
   it("says a schedule has no runs yet, for an orphan too, and hides the list again", async () => {
     await openHistory(json(200, { slots: [] }), {}, orphan);
     const button = screen.getByRole("button", { name: "History Summarise the week" });
