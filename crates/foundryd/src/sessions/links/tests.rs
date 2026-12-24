@@ -246,6 +246,13 @@ fn a_folder_that_cannot_be_read_fails_with_that_reason() {
 }
 
 #[test]
+fn a_folder_behind_one_that_cannot_be_entered_fails_with_that_reason() {
+    let home = Home::new();
+    let found = closed_to_the_daemon(&home.path().join(".config"), || home.look());
+    assert_eq!(found, unreadable(".config/gcloud"));
+}
+
+#[test]
 fn a_link_that_cannot_be_followed_fails() {
     let home = Home::new();
     let shut = home.path().join("shut");
