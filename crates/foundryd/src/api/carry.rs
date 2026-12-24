@@ -2213,7 +2213,9 @@ mod tests {
                 let heard = owner_speaking(&net, owner, settings.clone(), protocol);
                 let calling = machine(caller, &settings, &net).await;
                 let deadline = tokio::time::Instant::now() + WAIT;
-                while calling.peers.protocols().get(&owner) != Some(&protocol) {
+                while calling.peers.protocols().get(&owner) != Some(&protocol)
+                    || !calling.peers.online().contains(&owner)
+                {
                     assert!(tokio::time::Instant::now() < deadline, "not linked");
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
