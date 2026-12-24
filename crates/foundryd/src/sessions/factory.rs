@@ -7934,7 +7934,9 @@ exec "$agent" "$@""#;
             let link = linked(&f);
             let project = ProjectId::random();
             refused_for_the_link(&start(project).await.unwrap_err());
-            f.assert_nothing_left(&f.sessions, project);
+            assert_eq!(f.session_records(), 1);
+            assert_eq!(crate::sessions::lock(&f.sessions.inner.live).len(), 1);
+            assert!(f.sessions.factory_sessions(project).is_empty());
 
             std::fs::remove_file(link).unwrap();
             start(project).await.unwrap();
