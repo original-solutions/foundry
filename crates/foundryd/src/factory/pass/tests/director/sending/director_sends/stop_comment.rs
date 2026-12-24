@@ -596,3 +596,28 @@ fn a_run_stopped_by_a_server_error_after_a_review_is_retried_and_the_next_pass_c
         gh.comments(REPO, 5)
     );
 }
+
+#[test]
+fn a_stop_comment_by_another_app_is_no_stop_when_the_projects_own_app_is_known() {
+    for kind in KINDS {
+        let mut rig = Rig::new();
+        rig.project.bot = Some(APP.into());
+        let gh = github(&mut rig, kind.state());
+        say(&gh, "another[bot]", &kind.text());
+        let run = drafted(&rig, kind, 1, vec![kind.commenting(0)]);
+
+        is_dead(&gh, &rig, &run, kind, NO_STOP_COMMENT, &format!("{kind:?}"));
+    }
+}
+
+#[test]
+fn an_answer_is_sent_though_a_pull_request_of_the_issues_run_has_merged() {
+    let mut rig = Rig::new();
+    let gh = github(&mut rig, State::NeedsInfo);
+    gh.put_pull(REPO, FakePull::new(7, "fac/5-1", SHA));
+    gh.merged_by(REPO, 7, a_person(), SHA);
+    say(&gh, LOGIN, &Kind::Questions.text());
+    let run = drafted(&rig, Kind::Questions, 1, vec![opened(7)]);
+
+    is_sent(&gh, &rig, &run, "a questions stop");
+}
