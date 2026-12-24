@@ -1,0 +1,348 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { LiveRun, Project } from "../api";
+import type { MachineView } from "../fleet";
+import type { RunQueue } from "../generated/wire";
+import { button, primaryButton } from "../Modal";
+import { liveRun, ME } from "../test-fixtures";
+import { fakeDaemon, json } from "../test-utils";
+import { FlowCard, MergeActions } from "./FlowCard";
+import { look } from "./look";
+import type { FlowCard as Placed } from "./place";
+
+const PR = "https://github.com/o/r/pull/7";
+const RUN = "o__r__42__1";
+const HEAD = "1".repeat(40);
+const NEXT_HEAD = "2".repeat(40);
+const CHECK = { key: "path:.github/workflows/check.yml", text: "It changes the protected file .github/workflows/check.yml." };
+const DOOR = { key: "door", text: "The review rated the change one-way." };
+const projects: Project[] = [{ id: "p0", name: "alpha", repo: "https://github.com/o/r" }];
+const studio: MachineView = { id: ME, name: "foundry-studio", listed: true, status: "online", sample: null, workspaces: [] };
+
+const testing: RunQueue = { state: "testing", head: HEAD, place: 1 };
+const waiting: RunQueue = { state: "waiting", head: HEAD, place: 4 };
+const person: RunQueue = { state: "person", head: HEAD, holds: [CHECK, DOOR] };
+const out: RunQueue = { state: "out", head: HEAD, why: "lint has not finished" };
+
+function queued(queue: RunQueue | undefined, extra: Partial<LiveRun> = {}): Placed {
+  const item = liveRun({ run: RUN, title: "Fix login", step: "pr-open", pr_url: PR, ...extra, ...(queue && { queue }) });
+  return {
+    key: item.run,
+    kind: "run",
+    column: "merge",
+    project: "p0",
+    issue: 42,
+    issueUrl: "https://github.com/o/r/issues/42",
+    title: item.title,
+    prUrl: PR,
+    run: { item },
+    workspaces: [],
+    terminals: [],
+    items: [],
+    feedbackWaiting: false,
+    dead: false,
+    waitsForGateSlot: false,
+    blocked: false,
+  };
+}
+
+function board(first: Placed, peek = false) {
+  const client = new QueryClient({ defaultOptions: { mutations: { retry: false }, queries: { retry: false } } });
+  const ui = (card: Placed) => (
+    <QueryClientProvider client={client}>
+      <FlowCard card={card} now={1_800_000_000_000} projects={projects} machines={[studio]} typical={undefined} />
+      {peek && (
+        <aside>
+          <MergeActions card={card} projects={projects} peek />
+        </aside>
+      )}
+    </QueryClientProvider>
+  );
+  const { rerender } = render(ui(first));
+  return { arrives: (next: Placed) => rerender(ui(next)) };
+}
+
+const card = () => screen.getByRole("article");
+const drawer = () => screen.getByRole("complementary");
+const line = (scope = card()) => scope.querySelector("[data-queue-line]");
+const press = (name: string, scope = card()) => within(scope).getByRole<HTMLButtonElement>("button", { name });
+const missing = (name: string, scope = card()) => within(scope).queryByRole("button", { name });
+const dialog = () => screen.getByRole("dialog", { name: "Add PR #7 to the queue?" });
+const POST = `/api/factory/runs/${RUN}/queue`;
+
+function unanswered() {
+  let answer: (reply: Response) => void = () => {};
+  const reply = new Promise<Response>((resolve) => (answer = resolve));
+  return { reply, answer: (r: Response) => answer(r) };
+}
+
+beforeEach(() => {
+  fakeDaemon({});
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("a queued card's line", () => {
+  it.each([
+    ["testing", testing, "Testing · 1 in the queue"],
+    ["waiting with a reason", { ...waiting, why: "unblocks 3 issues" }, "4 in the queue · unblocks 3 issues"],
+    ["waiting with no reason", waiting, "4 in the queue"],
+    ["one hold", { ...person, holds: [CHECK] }, `Waits for you: ${CHECK.text}`],
+    ["every hold", person, `Waits for you: ${CHECK.text} ${DOOR.text}`],
+    ["out", out, "Not in the queue: lint has not finished"],
+  ] as [string, RunQueue, string][])("reads %s", (_name, queue, words) => {
+    board(queued(queue));
+    expect(line()?.textContent).toBe(words);
+  });
+
+  it.each([
+    ["testing with no place", { state: "testing", head: HEAD }, "Testing"],
+    ["waiting with no place", { state: "waiting", head: HEAD, why: "unblocks 3 issues" }, "In the queue · unblocks 3 issues"],
+    ["a person's card with no hold", { state: "person", head: HEAD }, "Waits for you"],
+    ["out with no reason", { state: "out", head: HEAD }, "Not in the queue"],
+  ] as [string, RunQueue, string][])("leaves out what the daemon did not say: %s", (_name, queue, words) => {
+    board(queued(queue));
+    expect(line()?.textContent).toBe(words);
+  });
+
+  it("is in warn only on a card that waits for a person", () => {
+    const { arrives } = board(queued(person));
+    expect(line()?.className).toContain("text-(--flow-warn)");
+    for (const queue of [testing, waiting, out]) {
+      arrives(queued(queue));
+      expect(line()?.className).toContain("text-(--flow-muted)");
+    }
+  });
+});
+
+describe("a queued card has no Merge", () => {
+  const today = { merge_note: "Not merged by the factory: a seat rated the risk medium.", merge_blocked: "Checks still running" };
+
+  it.each([
+    ["testing", testing],
+    ["waiting", waiting],
+    ["person", person],
+    ["out", out],
+  ] as [string, RunQueue][])("shows Open PR and neither Merge nor Resolve conflicts while %s, on a conflicting pull request too", (_name, queue) => {
+    const { arrives } = board(queued(queue));
+    for (const extra of [{}, { conflict: true }, today]) {
+      arrives(queued(queue, extra));
+      for (const name of ["Merge", "Resolve conflicts"]) expect(missing(name)).toBeNull();
+      const open = within(card()).getByRole("link", { name: "Open PR" });
+      expect(open.getAttribute("href")).toBe(PR);
+      expect(open.className).toBe(look(false));
+      expect(within(card()).queryByText(today.merge_blocked)).toBeNull();
+      expect(card().querySelector("[data-merge-note]")).toBeNull();
+    }
+  });
+
+  it("closes an open Merge dialog when the queue takes the card, and does not open it again once the queue is off", () => {
+    const { arrives } = board(queued(undefined));
+    fireEvent.click(press("Merge"));
+    expect(screen.getByRole("dialog", { name: "Merge PR #7?" })).toBeDefined();
+    arrives(queued(waiting));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    arrives(queued(undefined));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(press("Merge").disabled).toBe(false);
+  });
+
+  it("offers a card out of the queue no button but Open PR", () => {
+    board(queued(out), true);
+    const actions = [card(), drawer()].map((scope) => scope.querySelector("[data-actions]") as HTMLElement);
+    for (const scope of actions) {
+      expect(within(scope).queryAllByRole("button")).toEqual([]);
+      expect(within(scope).getByRole("link", { name: "Open PR" })).toBeDefined();
+    }
+  });
+});
+
+describe("Add to queue", () => {
+  it("is only on a card that waits for a person", () => {
+    const { arrives } = board(queued(person));
+    expect(press("Add to queue").className).toContain("bg-(--flow-ok)");
+    for (const queue of [testing, waiting, out]) {
+      arrives(queued(queue));
+      expect(missing("Add to queue")).toBeNull();
+    }
+  });
+
+  it("asks first, listing each hold with what Merge's dialog shows, and Cancel sends nothing", async () => {
+    const daemon = fakeDaemon({ "/api/factory/runs/:id/pull": () => json(404, { error: "no pull" }), "POST /api/factory/runs/:id/pull": () => json(404, { error: "no pull" }) });
+    board(queued(person));
+    fireEvent.click(press("Add to queue"));
+    expect(within(dialog()).getByText("Fix login")).toBeDefined();
+    expect(within(within(dialog()).getByRole("list", { name: "What this lets through" })).getAllByRole("listitem").map((li) => li.textContent)).toEqual([CHECK.text, DOOR.text]);
+    expect(dialog().querySelector("[data-merge-check]")).not.toBeNull();
+    expect(press("Cancel", dialog()).className).toBe(button);
+    expect(press("Add to queue", dialog()).className).toBe(primaryButton);
+    fireEvent.click(press("Cancel", dialog()));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(daemon.calls).toEqual([]);
+  });
+
+  it("sends the head and the holds the dialog showed, not the ones that arrived while it was open", async () => {
+    const daemon = fakeDaemon({}, json(200, {}));
+    const { arrives } = board(queued({ ...person, holds: [CHECK] }));
+    fireEvent.click(press("Add to queue"));
+    arrives(queued({ state: "person", head: NEXT_HEAD, holds: [DOOR, CHECK] }));
+    expect(within(dialog()).queryByText(DOOR.text)).toBeNull();
+    expect(within(dialog()).getByText(CHECK.text)).toBeDefined();
+    fireEvent.click(press("Add to queue", dialog()));
+    await waitFor(() => expect(daemon.calls).toHaveLength(1));
+    expect(daemon.calls[0]).toEqual({ url: POST, method: "POST", body: { do: "add", head: HEAD, waives: [CHECK.key] } });
+  });
+
+  it("takes the newer head and holds when it is opened again", async () => {
+    const daemon = fakeDaemon({}, json(200, {}));
+    const { arrives } = board(queued({ ...person, holds: [CHECK] }));
+    fireEvent.click(press("Add to queue"));
+    fireEvent.click(press("Cancel", dialog()));
+    arrives(queued({ state: "person", head: NEXT_HEAD, holds: [DOOR] }));
+    fireEvent.click(press("Add to queue"));
+    fireEvent.click(press("Add to queue", dialog()));
+    await waitFor(() => expect(daemon.calls.map((c) => c.body)).toEqual([{ do: "add", head: NEXT_HEAD, waives: [DOOR.key] }]));
+  });
+
+  it("closes the dialog when the card stops waiting for a person", () => {
+    const { arrives } = board(queued(person));
+    fireEvent.click(press("Add to queue"));
+    arrives(queued(waiting));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    arrives(queued(person));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("reads Adding… while the post is unanswered, then Added until the queue moves the card", async () => {
+    const { reply, answer } = unanswered();
+    fakeDaemon({}, reply);
+    const { arrives } = board(queued(person));
+    fireEvent.click(press("Add to queue"));
+    fireEvent.click(press("Add to queue", dialog()));
+    await waitFor(() => expect(press("Adding…").disabled).toBe(true));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    answer(json(200, {}));
+    await waitFor(() => expect(press("Added").disabled).toBe(true));
+    arrives(queued({ ...person, head: NEXT_HEAD }));
+    expect(press("Add to queue").disabled).toBe(false);
+  });
+
+  it("shows the server's words when it refuses, and can be pressed again", async () => {
+    const words = "the pull request has a newer commit than the one you were shown";
+    const daemon = fakeDaemon({}, json(409, { error: words }), json(200, {}));
+    board(queued(person));
+    fireEvent.click(press("Add to queue"));
+    fireEvent.click(press("Add to queue", dialog()));
+    const alert = await within(card()).findByRole("alert");
+    expect(alert.textContent).toBe(words);
+    expect(alert.className).toContain("text-(--flow-err)");
+    expect(press("Add to queue").disabled).toBe(false);
+    fireEvent.click(press("Add to queue"));
+    expect(within(card()).queryByRole("alert")).toBeNull();
+    fireEvent.click(press("Add to queue", dialog()));
+    await waitFor(() => expect(press("Added").disabled).toBe(true));
+    expect(daemon.calls).toHaveLength(2);
+  });
+});
+
+describe("Merge next", () => {
+  it("is only on a waiting card, and posts at once", async () => {
+    const daemon = fakeDaemon({}, json(200, {}));
+    const { arrives } = board(queued(testing));
+    expect(missing("Merge next")).toBeNull();
+    for (const queue of [person, out]) {
+      arrives(queued(queue));
+      expect(missing("Merge next")).toBeNull();
+    }
+    arrives(queued(waiting));
+    fireEvent.click(press("Merge next"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(press("Marked to merge next").disabled).toBe(true));
+    expect(daemon.calls).toEqual([{ url: POST, method: "POST", body: { do: "next" } }]);
+  });
+
+  it("says a card is already marked, and cannot mark it again", () => {
+    const daemon = fakeDaemon({});
+    board(queued({ ...waiting, next: true }));
+    expect(missing("Merge next")).toBeNull();
+    const marked = press("Marked to merge next");
+    expect(marked.disabled).toBe(true);
+    fireEvent.click(marked);
+    expect(daemon.calls).toEqual([]);
+  });
+
+  it("reads Marking… while the post is unanswered, and shows a refusal in the server's words", async () => {
+    const { reply, answer } = unanswered();
+    fakeDaemon({}, reply);
+    board(queued(waiting));
+    fireEvent.click(press("Merge next"));
+    await waitFor(() => expect(press("Marking…").disabled).toBe(true));
+    answer(json(409, { error: "this pull request is already being tested" }));
+    expect((await within(card()).findByRole("alert")).textContent).toBe("this pull request is already being tested");
+    expect(press("Merge next").disabled).toBe(false);
+  });
+
+  it("can be pressed again once the mark it made is gone", async () => {
+    fakeDaemon({}, json(200, {}));
+    const { arrives } = board(queued(waiting));
+    fireEvent.click(press("Merge next"));
+    await waitFor(() => expect(press("Marked to merge next").disabled).toBe(true));
+    arrives(queued({ ...waiting, next: true, place: 2 }));
+    expect(press("Marked to merge next").disabled).toBe(true);
+    await act(async () => {});
+    arrives(queued(waiting));
+    expect(press("Merge next").disabled).toBe(false);
+  });
+});
+
+describe("Take out of the queue", () => {
+  const NAME = "Take out of the queue";
+
+  it.each([
+    ["testing", testing],
+    ["waiting", waiting],
+  ] as [string, RunQueue][])("is in the peek of a %s card and not on the card, and posts at once", async (_name, queue) => {
+    const daemon = fakeDaemon({}, json(200, {}));
+    board(queued(queue), true);
+    expect(missing(NAME)).toBeNull();
+    expect(within(drawer()).getByRole("link", { name: "Open PR" })).toBeDefined();
+    fireEvent.click(press(NAME, drawer()));
+    await waitFor(() => expect(press("Taken out", drawer()).disabled).toBe(true));
+    expect(daemon.calls).toEqual([{ url: POST, method: "POST", body: { do: "take-out" } }]);
+  });
+
+  it.each([
+    ["person", person],
+    ["out", out],
+  ] as [string, RunQueue][])("is not in the peek of a card in %s", (_name, queue) => {
+    board(queued(queue), true);
+    expect(missing(NAME, drawer())).toBeNull();
+  });
+
+  it("holds Merge next while it is sent, and shows a refusal on the card and in the peek until the card leaves the queue", async () => {
+    const { reply, answer } = unanswered();
+    fakeDaemon({}, reply);
+    const { arrives } = board(queued(waiting), true);
+    fireEvent.click(press(NAME, drawer()));
+    await waitFor(() => expect(press("Taking out…", drawer()).disabled).toBe(true));
+    expect(press("Merge next").disabled).toBe(true);
+    expect(press("Merge next", drawer()).disabled).toBe(true);
+    answer(json(409, { error: "this run is not in the queue" }));
+    for (const scope of [card(), drawer()]) expect((await within(scope).findByRole("alert")).textContent).toBe("this run is not in the queue");
+    expect(press(NAME, drawer()).disabled).toBe(false);
+    arrives(queued(person));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("leaves Merge next open once it is done, and the other way round", async () => {
+    fakeDaemon({}, json(200, {}), json(200, {}));
+    board(queued(waiting), true);
+    fireEvent.click(press("Merge next"));
+    await waitFor(() => expect(press("Marked to merge next").disabled).toBe(true));
+    expect(press(NAME, drawer()).disabled).toBe(false);
+    fireEvent.click(press(NAME, drawer()));
+    await waitFor(() => expect(press("Taken out", drawer()).disabled).toBe(true));
+    expect(press("Marked to merge next").disabled).toBe(true);
+  });
+});
