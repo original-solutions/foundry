@@ -115,6 +115,46 @@ describe("ReplyText", () => {
     expect(all(root, ":scope > div > ul > li")).toEqual(["a````\n```\nx\n```\n````", "b"]);
   });
 
+  describe("an item's fence and the list's margin", () => {
+    it.each(["```", "```sh"])("ends an item's unclosed fence at the next item that has its own fence: %s", (opener) => {
+      const root = shown(`- a\n  ${opener}\n  x\n- b\n  ${opener}\n  y\n  \`\`\``);
+      expect(all(root, ":scope > div > ul > li")).toHaveLength(2);
+      expect(all(root, "pre")).toEqual([`${opener}\nx`, `${opener}\ny\n\`\`\``]);
+      expect(all(root, ":scope > div > ul > li:first-child > pre")).toEqual([`${opener}\nx`]);
+      expect(all(root, ":scope > div > ul > li:last-child > pre")).toEqual([`${opener}\ny\n\`\`\``]);
+    });
+
+    it("ends the next item's fence at its own closer when that item opens it on its own line", () => {
+      const root = shown("- a\n  ```\n  x\n- ```sh\n  y\n  ```\n- c");
+      expect(all(root, "pre")).toEqual(["```\nx", "```sh\ny\n```"]);
+      expect(all(root, ":scope > div > ul > li")).toEqual(["a```\nx", "```sh\ny\n```", "c"]);
+    });
+
+    it("closes a fence on an item's own line at a closer on the margin", () => {
+      const root = shown("- ```sh\nnpm ci\n```\n\nDone");
+      expect(all(root, "pre")).toEqual(["```sh\nnpm ci\n```"]);
+      expect(all(root, ":scope > div > ul > li")).toHaveLength(1);
+      expect(all(root, ":scope > div > p")).toEqual(["Done"]);
+    });
+
+    it("closes an item's indented fence at a closer on the margin and keeps the next item", () => {
+      const root = shown("1. Run:\n   ```\nnpm ci\n```\n2. Next");
+      expect(all(root, "pre")).toEqual(["```\nnpm ci\n```"]);
+      expect(all(root, "ol > li")).toEqual(["Run:```\nnpm ci\n```", "Next"]);
+    });
+
+    it("ends a nested item's unclosed fence at the outer list's next item, and keeps that item's own fence", () => {
+      const root = shown("- a\n  - b\n    ```\n    x\n- c\n  ```\n  y\n  ```\n- d");
+      const outer = root.querySelectorAll(":scope > div > ul > li");
+      expect(outer).toHaveLength(3);
+      expect(all(root, ":scope > div > ul > li > ul > li > pre")).toEqual(["```\nx"]);
+      expect(all(root, ":scope > div > ul > li:nth-child(2) > pre")).toEqual(["```\ny\n```"]);
+      expect(outer[0].firstChild?.textContent).toBe("a");
+      expect(outer[1].firstChild?.textContent).toBe("c");
+      expect(outer[2].textContent).toBe("d");
+    });
+  });
+
   it("shows a fence that opens on an item's own line as a block of that item, and ends the list after its closer", () => {
     const root = shown("Run:\n- ```sh\n npm ci\n ```\n\nDone. **#12** is next.");
     expect(all(root, "ul > li > pre")).toEqual(["```sh\nnpm ci\n```"]);
@@ -349,7 +389,7 @@ describe("ReplyText", () => {
     expect(root.querySelector("strong strong")?.textContent).toBe("b");
   });
 
-  it.each(["src/**/*.ts and test/**/*.ts", "2**10 and 2**20", "Pass f(**opts) and then g(**kw) here", "Changed crates/**, web/** only", "See crates/**; then web/**.", 'Set paths to "crates/**", "web/**" only', "Paths [crates/**] or {web/**} or docs/**? or “ops/**”", "Paths “src/**” and web/** too", "Ignore src/**. Then web/** too", "Match src/**: then web/** too"])("leaves stars in a path, a number or a call as typed: %s", (text) => {
+  it.each(["src/**/*.ts and test/**/*.ts", "2**10 and 2**20", "Pass f(**opts) and then g(**kw) here", "Changed crates/**, web/** only", "See crates/**; then web/**.", 'Set paths to "crates/**", "web/**" only', "Paths [crates/**] or {web/**} or docs/**? or “ops/**”", "Paths “src/**” and web/** too", "Ignore src/**. Then web/** too", "Match src/**: then web/** too", "Changed src/**.ts and test/**.ts", "src/**:dest/**", "(see crates/**.) and (web/**.)"])("leaves stars in a path, a number or a call as typed: %s", (text) => {
     const root = shown(text);
     expect(root.querySelectorAll("strong")).toHaveLength(0);
     expect(root.textContent).toBe(text);
@@ -366,6 +406,8 @@ describe("ReplyText", () => {
     ["Check the **API**/**CLI**s", ["API", "CLI"], "Check the API/CLIs"],
     ["Copy **.env** and **:wq** to quit", [".env", ":wq"], "Copy .env and :wq to quit"],
     ["Copy **.env**/**.env.local** first", [".env", ".env.local"], "Copy .env/.env.local first"],
+    ['Pick **"Retry"**/**"Skip"**', ['"Retry"', '"Skip"'], 'Pick "Retry"/"Skip"'],
+    ['**"a"**/**"b"**', ['"a"', '"b"'], '"a"/"b"'],
   ])("bolds a word next to a slash or a suffix, and still leaves a glob or a power as typed: %s", (text, strong, plain) => {
     const root = shown(text);
     expect(all(root, "strong")).toEqual(strong);
@@ -380,12 +422,22 @@ describe("ReplyText", () => {
     expect(root.textContent).toBe(text);
   });
 
-  it("parses a long reply of items that open fences without mounting it, quickly", () => {
-    const text = "- ```\n".repeat(20000);
-    const started = performance.now();
-    const element = ReplyText({ text });
-    expect(performance.now() - started).toBeLessThan(1000);
-    expect(element.props.children).toHaveLength(1);
+  it.each([
+    ["items that open fences", (count: number) => "- ```\n".repeat(count)],
+    ["items that open fences before one closer on the margin", (count: number) => `${"- ```sh\n".repeat(count)}\`\`\``],
+  ])("parses a long reply of %s without mounting it, in time that grows with its length", (_, reply: (count: number) => string) => {
+    const timed = (count: number) => {
+      const started = performance.now();
+      const element = ReplyText({ text: reply(count) });
+      const spent = performance.now() - started;
+      expect(element.props.children).toHaveLength(1);
+      return spent;
+    };
+    timed(500);
+    const small = timed(5000);
+    const large = timed(20000);
+    expect(large).toBeLessThan(1000);
+    expect(large).toBeLessThan(Math.max(8 * small, 40));
   });
 
   it("shows nothing for an empty reply", () => {
