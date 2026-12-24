@@ -1418,7 +1418,8 @@ fn place_round(
     reserved: &mut Reserved<'_>,
 ) -> Result<Target, Vec<String>> {
     let Some(kind) = Target::claimed_host(seen.machine.as_deref()) else {
-        return placing::place_run(ctx.view, shared, &ctx.project.fleet_login, reserved);
+        let who = placing::For::project(&ctx.project.fleet_login, shared, ctx.project.id);
+        return placing::place_run(ctx.view, shared, who, reserved);
     };
     if !ctx.view.online(Target::Host(kind)) {
         return Err(vec![format!("host {kind} does not answer")]);

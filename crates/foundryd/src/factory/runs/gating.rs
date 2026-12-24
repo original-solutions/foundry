@@ -2564,17 +2564,18 @@ impl Gate<'_, '_> {
         refused: &placing::Refused,
     ) -> Result<GateStep, RunError> {
         let line = self.queue(log, attempt, need, true)?;
+        let why = refused.of_allowed_machines().unwrap_or_else(|| {
+            let head = if refused.paused {
+                placing::MACHINES_PAUSED
+            } else {
+                "no machine can take the gate: "
+            };
+            format!("{head}{}", refused.reasons.join("; "))
+        });
         Ok(GateStep::Waiting {
             reason: format!(
-                "waiting for room, {} of {} in the gate queue; {}{}",
-                line.place,
-                line.of,
-                if refused.paused {
-                    placing::MACHINES_PAUSED
-                } else {
-                    "no machine can take the gate: "
-                },
-                refused.reasons.join("; ")
+                "waiting for room, {} of {} in the gate queue; {why}",
+                line.place, line.of
             ),
         })
     }
@@ -2584,7 +2585,11 @@ impl Gate<'_, '_> {
             .place(
                 self.ctx.view,
                 self.shared,
-                &self.ctx.project.fleet_login,
+                placing::For::project(
+                    &self.ctx.project.fleet_login,
+                    self.shared,
+                    self.ctx.project.id,
+                ),
                 need,
                 self.run,
                 name,
@@ -3014,7 +3019,7 @@ impl Gate<'_, '_> {
         ) {
             Ok(target) => target,
             Err(refused) => {
-                if refused.busy || refused.paused {
+                if refused.waits() {
                     return self.waiting_for_room(log, attempt, placing::Need::Gate, &refused);
                 }
                 let reason = format!(
@@ -3169,7 +3174,7 @@ impl Gate<'_, '_> {
         let k = log.max_k + 1;
         let target = match self.place_on(self.session_need(), &gate::name(self.run, k)) {
             Ok(target) => target,
-            Err(refused) if refused.busy || refused.paused => {
+            Err(refused) if refused.waits() => {
                 return self
                     .waiting_for_room(log, attempt, self.session_need(), &refused)
                     .map(Some);

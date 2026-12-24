@@ -1403,6 +1403,7 @@ fn run_project<H: Host + ?Sized>(
             .project_host
             .get(&watched.project)
             .filter(|host| host.on && watched.host.is_none())
+            .filter(|_| placing::allowed_machines(settings, watched.project).is_none())
             .map(ProjectHost::kind),
     }
 }

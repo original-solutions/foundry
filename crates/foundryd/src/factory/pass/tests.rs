@@ -7750,6 +7750,9 @@ mod the_book {
 
     fn names(book: &Book, ticket: Ticket, shared: &SharedSettings) -> Vec<(String, String)> {
         book.stronger_waiting(ticket, shared)
+            .into_iter()
+            .map(|kept| (kept.login, kept.name))
+            .collect()
     }
 
     #[test]
@@ -22276,7 +22279,7 @@ mod gate_queue {
             ticket,
             pass: 1,
         }
-        .place(view, &settings(1), LOGIN, need, run, "fac/gate")
+        .place(view, &settings(1), LOGIN.into(), need, run, "fac/gate")
     }
 
     fn place_shadow(
@@ -22303,8 +22306,8 @@ mod gate_queue {
         .place(
             view,
             &settings(1),
-            LOGIN,
-            Need::Council,
+            LOGIN.into(),
+            Need::Shadow,
             run,
             &crate::factory::gate::shadow_name(run, k),
         )
@@ -23264,7 +23267,7 @@ mod gate_queue_across_projects {
             &placed,
             &reviewing_fleet(),
             &x.shared,
-            LOGIN,
+            LOGIN.into(),
             crate::factory::placing::Need::GateSession,
             &run,
             name,
@@ -26572,7 +26575,7 @@ mod overflow {
             rig.book
                 .stronger_waiting(rival, &rig.shared)
                 .iter()
-                .any(|(login, _)| login == LOGIN)
+                .any(|kept| kept.login == LOGIN)
         );
     }
 
@@ -27051,6 +27054,23 @@ mod allowed_machines {
         let run = super::following_a_building_run::building_with_report(&mut rig);
         let workspace = WorkspaceId(uuid::Uuid::from_u128(0x55));
         let session = SessionId(uuid::Uuid::from_u128(0x56));
+        rig.ledger
+            .write(
+                &run,
+                &Event::SessionLaunched {
+                    thread_id: session.to_string(),
+                    worktree: Some(workspace.to_string()),
+                    branch: Some("fac/5-1".into()),
+                    model_instance: None,
+                    model: None,
+                    model_options: None,
+                    resumed_from: None,
+                    base: Some("main".into()),
+                    title: Some("Issue 5".into()),
+                },
+                &Cause::new(CauseStep::Start, "test"),
+            )
+            .unwrap();
         rig.view = StoreView::builder()
             .online(me())
             .online(builder_machine())
@@ -27102,7 +27122,7 @@ mod allowed_machines {
         let placed = room.place(
             &both_free(),
             settings,
-            LOGIN.into(),
+            placing::For::project(LOGIN, settings, project),
             Need::Gate,
             &run,
             "fac/gate",
@@ -27230,6 +27250,7 @@ mod why_a_ready_issue_waits_on_both_hosts {
             paused: false,
             gates: 2,
             all_gates,
+            allowed: placing::Allowed::Any,
         };
         assert_eq!(
             and_vims_reason(&no_machine_reason(&refused(false, false)), Some(ROOM)),
@@ -27270,6 +27291,7 @@ mod why_a_ready_issue_waits_on_both_hosts {
                 paused: true,
                 gates: 0,
                 all_gates: false,
+                allowed: placing::Allowed::Any,
             };
             assert_eq!(
                 no_machine_reason(&refused),

@@ -388,7 +388,7 @@ impl Room for DraftRoom<'_> {
             &room,
             view,
             shared,
-            login,
+            placing::For::any(login),
             placing::Need::Director,
             run,
             name,
@@ -1145,10 +1145,10 @@ fn vims_settings_out(world: &World<'_>, kind: HostKind) -> Option<String> {
     }
 }
 
-/// Why no machine can take a claim: `waiting behind <names>` or `waiting behind <n> gate(s)` when
-/// every machine was kept for a stronger project or a waiting gate, else the refusals as they are.
 fn no_machine_reason(refused: &placing::Refused) -> String {
-    if refused.all_gates {
+    if let Some(reason) = refused.of_allowed_machines() {
+        reason
+    } else if refused.all_gates {
         format!("waiting behind {} gate(s)", refused.gates)
     } else if refused.all_kept {
         format!("waiting behind {}", refused.kept_for.join(", "))
@@ -1969,22 +1969,24 @@ impl<'a, 'w> Pass<'a, 'w> {
                         let target = Target::Host(kind);
                         return Ok(format!("resume: {:?}", resume::placed(&ctx, run, target)?));
                     }
+                    let who = placing::For::project(
+                        &world.project.fleet_login,
+                        world.shared,
+                        world.project.id,
+                    );
                     let placed = match &placing {
                         resume::Placing::MovedClaim { avoid } => placing::place_claim(
                             world.view,
                             world.shared,
-                            &world.project.fleet_login,
+                            who,
                             reserved,
                             &[],
                             avoid,
                         )
                         .map_err(|refused| refused.reasons),
-                        resume::Placing::Resume { .. } => placing::place_run(
-                            world.view,
-                            world.shared,
-                            &world.project.fleet_login,
-                            reserved,
-                        ),
+                        resume::Placing::Resume { .. } => {
+                            placing::place_run(world.view, world.shared, who, reserved)
+                        }
                     };
                     return match placed {
                         // Its machine is reserved now, whatever the ledger shows of it later.
@@ -2402,7 +2404,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             // run it is about to claim, and again before each claim of the pass.
             // A claim that takes no new slot reuses that of its own cut-short triage run, so it
             // takes nothing a waiting project could use and is not held back.
-            let stronger = if taken {
+            let kept = if taken {
                 book.stronger_waiting(ticket, world.shared)
             } else {
                 Vec::new()
@@ -2416,19 +2418,12 @@ impl<'a, 'w> Pass<'a, 'w> {
                     book.give_run(ticket);
                 }
             };
-            let kept: Vec<placing::Kept> = stronger
-                .iter()
-                .map(|(login, name)| placing::Kept {
-                    login: login.clone(),
-                    name: name.clone(),
-                })
-                .collect();
             // A machine of the fleet is picked and held under the book's lock: another project's
             // pass may have placed a run on it since this one began.
             let placed = placing::place_claim(
                 world.view,
                 world.shared,
-                &world.project.fleet_login,
+                placing::For::project(&world.project.fleet_login, world.shared, world.project.id),
                 reserved,
                 &kept,
                 &[],

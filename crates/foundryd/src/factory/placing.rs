@@ -25,7 +25,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{FactorySettings, MachineHeld, RunId};
-use foundry_proto::ids::MachineId;
+use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
     ARBITER_SINCE, COUNCIL_REVIEW_SINCE, CREATE_LOGIN_SINCE, DIRECTOR_CALLS_SINCE, DIRECTOR_SINCE,
     DIRECTOR_THREAD_SINCE, GATE_SESSION_SINCE, REVIEW_SESSION_SINCE, SANDBOX_SINCE,
@@ -78,6 +78,7 @@ pub trait Shares: Sync {
     fn choose(
         &self,
         view: &dyn FleetView,
+        settings: &SharedSettings,
         hold: bool,
         pick: &mut dyn FnMut(&Count<'_>, &ForGates) -> Option<MachineId>,
     );
@@ -106,6 +107,57 @@ pub struct InLine {
     pub of: usize,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct For<'a> {
+    login: &'a str,
+    allowed: Option<BTreeSet<MachineId>>,
+}
+
+impl<'a> For<'a> {
+    pub fn any(login: &'a str) -> Self {
+        For {
+            login,
+            allowed: None,
+        }
+    }
+
+    pub fn project(login: &'a str, settings: &SharedSettings, project: ProjectId) -> Self {
+        let allowed = allowed_machines(settings, project).map(|allowed| {
+            settings
+                .machines
+                .iter()
+                .map(|machine| machine.id)
+                .filter(|machine| allowed.contains(machine))
+                .collect()
+        });
+        For { login, allowed }
+    }
+
+    fn allowed(&self, need: Need) -> Option<&BTreeSet<MachineId>> {
+        self.allowed
+            .as_ref()
+            .filter(|_| need.keeps_to_allowed_machines())
+    }
+}
+
+#[cfg(test)]
+impl<'a> From<&'a str> for For<'a> {
+    fn from(login: &'a str) -> Self {
+        For::any(login)
+    }
+}
+
+pub fn allowed_machines(
+    settings: &SharedSettings,
+    project: ProjectId,
+) -> Option<&BTreeSet<MachineId>> {
+    settings
+        .project_factory
+        .get(&project)
+        .map(|factory| &factory.machines)
+        .filter(|machines| !machines.is_empty())
+}
+
 pub trait GateRoom: Sync {
     fn wait(&self, wait: GateWait<'_>) -> InLine;
 
@@ -113,7 +165,7 @@ pub trait GateRoom: Sync {
         &self,
         view: &dyn FleetView,
         settings: &SharedSettings,
-        login: &str,
+        who: For<'_>,
         need: Need,
         run: &RunId,
         name: &str,
@@ -135,12 +187,12 @@ impl GateRoom for Alone {
         &self,
         view: &dyn FleetView,
         settings: &SharedSettings,
-        login: &str,
+        who: For<'_>,
         need: Need,
         _: &RunId,
         _: &str,
     ) -> Result<MachineId, Refused> {
-        place_check(view, settings, login, need, &|_| 0, &ForGates::default())
+        place_check(view, settings, who, need, &|_| 0, &ForGates::default())
     }
 }
 
@@ -192,6 +244,7 @@ impl<'a> Reserved<'a> {
     fn choose<E>(
         &mut self,
         view: &dyn FleetView,
+        settings: &SharedSettings,
         pick: impl FnOnce(&Count<'_>, &ForGates) -> Result<MachineId, E>,
     ) -> Result<MachineId, E> {
         let Some(sharing) = self.sharing else {
@@ -203,7 +256,7 @@ impl<'a> Reserved<'a> {
         let mut answer = None;
         sharing
             .by
-            .choose(view, sharing.holds, &mut |counts, for_gates| {
+            .choose(view, settings, sharing.holds, &mut |counts, for_gates| {
                 let picked = pick.take()?(counts, for_gates);
                 let machine = picked.as_ref().ok().copied();
                 answer = Some(picked);
@@ -257,34 +310,44 @@ pub struct Slots {
     pub gates_free: u32,
 }
 
-/// The machine a run's session goes to, among the machines that qualify (see the module), the
-/// narrowest first (see [`place_claim`]), or one reason per machine passed over, in the order
-/// of the view's samples, such as `vps: no token for rawphp` or `mac: sessions 4 at limit 4`.
-/// Each machine named by `settings`, or by its id when they do not name it. The machine picked
-/// is counted one session fuller in `reserved` for the rest of the pass; a refusal reserves
-/// nothing. The answer is always a [`Target::Machine`].
-pub fn place_run(
+pub fn place_run<'a>(
     view: &dyn FleetView,
     settings: &SharedSettings,
-    login: &str,
+    who: impl Into<For<'a>>,
     reserved: &mut Reserved<'_>,
 ) -> Result<Target, Vec<String>> {
-    place_claim(view, settings, login, reserved, &[], &[]).map_err(|refused| refused.reasons)
+    place_claim(view, settings, who, reserved, &[], &[]).map_err(|refused| refused.reasons)
 }
 
-/// A machine kept for a stronger waiting project: the login it acts as and the project's name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Kept {
     pub login: String,
     pub name: String,
+    pub machines: BTreeSet<MachineId>,
+}
+
+impl Kept {
+    fn wants(&self, machine: MachineId) -> bool {
+        self.machines.is_empty() || self.machines.contains(&machine)
+    }
 }
 
 pub const MACHINES_PAUSED: &str = "every machine that can take it is paused: ";
 
+pub const NO_ALLOWED_MACHINE_LEFT: &str =
+    "no allowed machine is left in the fleet: choose one in Settings → Projects";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Allowed {
+    #[default]
+    Any,
+    Waiting,
+    NoneLeft,
+}
+
 /// Why no machine can take a claim.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Refused {
-    /// One reason per machine passed over, in the order of the view's samples.
     pub reasons: Vec<String>,
     /// The distinct names of the projects some machine was kept for, in the order of the
     /// samples.
@@ -295,29 +358,40 @@ pub struct Refused {
     pub paused: bool,
     pub gates: usize,
     pub all_gates: bool,
+    pub allowed: Allowed,
 }
 
-/// As [`place_run`], for a claim, told which machines are kept. A machine that qualifies (it
-/// holds the claiming login's token and the skill) but whose [`MachineHeld`] lists the login of
-/// a project in `kept` is passed over with `<machine>: kept for <name>` (every name that
-/// applies, joined by `, `), before any limit is looked at, so it is a candidate no more. A
-/// machine with no token or no skill keeps that reason. Of the rest it picks the narrowest
-/// machine that passes every limit: the one that lists the fewest distinct logins of projects
-/// whose factory is on, then the order of [`placement::place`]. A refusal is a [`Refused`],
-/// and reserves nothing.
-pub fn place_claim(
+impl Refused {
+    pub fn waits(&self) -> bool {
+        self.busy || self.paused || self.allowed != Allowed::Any
+    }
+
+    pub fn of_allowed_machines(&self) -> Option<String> {
+        match self.allowed {
+            Allowed::Any => None,
+            Allowed::Waiting => Some(format!(
+                "waiting for an allowed machine: {}",
+                self.reasons.join("; ")
+            )),
+            Allowed::NoneLeft => Some(NO_ALLOWED_MACHINE_LEFT.to_owned()),
+        }
+    }
+}
+
+pub fn place_claim<'a>(
     view: &dyn FleetView,
     settings: &SharedSettings,
-    login: &str,
+    who: impl Into<For<'a>>,
     reserved: &mut Reserved<'_>,
     kept: &[Kept],
     avoid: &[MachineId],
 ) -> Result<Target, Refused> {
-    let machine = reserved.choose(view, |on, for_gates| {
+    let who = who.into();
+    let machine = reserved.choose(view, settings, |on, for_gates| {
         pick(
             view,
             settings,
-            login,
+            &who,
             on,
             &settings.limits,
             kept,
@@ -329,10 +403,10 @@ pub fn place_claim(
     Ok(Target::Machine(machine))
 }
 
-pub fn place_gate(
+pub fn place_gate<'a>(
     view: &dyn FleetView,
     settings: &SharedSettings,
-    login: &str,
+    who: impl Into<For<'a>>,
     review_gate: bool,
 ) -> Result<Target, Refused> {
     let need = if review_gate {
@@ -340,7 +414,7 @@ pub fn place_gate(
     } else {
         Need::Gate
     };
-    place_check(view, settings, login, need, &|_| 0, &ForGates::default()).map(Target::Machine)
+    place_check(view, settings, who, need, &|_| 0, &ForGates::default()).map(Target::Machine)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -351,7 +425,17 @@ pub enum Need {
     Arbiter,
     Director,
     Council,
+    Shadow,
     Thread { slot: bool },
+}
+
+impl Need {
+    fn keeps_to_allowed_machines(self) -> bool {
+        match self {
+            Need::Run | Need::Gate | Need::GateSession | Need::Council => true,
+            Need::Shadow | Need::Arbiter | Need::Director | Need::Thread { .. } => false,
+        }
+    }
 }
 
 pub fn paused(settings: &SharedSettings) -> BTreeSet<MachineId> {
@@ -363,12 +447,14 @@ pub fn paused(settings: &SharedSettings) -> BTreeSet<MachineId> {
     settings.paused.iter().copied().chain(no_sessions).collect()
 }
 
-pub fn could_take(
+pub fn could_take<'a>(
     view: &dyn FleetView,
     paused: &BTreeSet<MachineId>,
-    login: &str,
+    who: impl Into<For<'a>>,
     need: Need,
 ) -> Vec<MachineId> {
+    let who = who.into();
+    let allowed = who.allowed(need);
     newest(view.samples())
         .iter()
         .map(|sample| sample.owner)
@@ -376,26 +462,27 @@ pub fn could_take(
             let target = Target::Machine(*machine);
             view.online(target)
                 && !paused.contains(machine)
-                && not_held(view.held(target), view.protocol(target), login, need).is_none()
+                && allowed.is_none_or(|allowed| allowed.contains(machine))
+                && not_held(view.held(target), view.protocol(target), who.login, need).is_none()
         })
         .collect()
 }
 
-pub fn place_check(
+pub fn place_check<'a>(
     view: &dyn FleetView,
     settings: &SharedSettings,
-    login: &str,
+    who: impl Into<For<'a>>,
     need: Need,
     on: &Count<'_>,
     kept: &ForGates,
 ) -> Result<MachineId, Refused> {
-    place_avoiding(view, settings, login, need, on, kept, &[])
+    place_avoiding(view, settings, &who.into(), need, on, kept, &[])
 }
 
 fn place_avoiding(
     view: &dyn FleetView,
     settings: &SharedSettings,
-    login: &str,
+    who: &For<'_>,
     need: Need,
     on: &Count<'_>,
     kept: &ForGates,
@@ -412,6 +499,7 @@ fn place_avoiding(
                     | Need::Arbiter
                     | Need::Director
                     | Need::Council
+                    | Need::Shadow
                     | Need::Thread { .. }
             ) || limits.max_sessions > 0
             {
@@ -420,7 +508,7 @@ fn place_avoiding(
             (*machine, limits)
         })
         .collect();
-    pick(view, settings, login, on, &limits, &[], avoid, kept, need)
+    pick(view, settings, who, on, &limits, &[], avoid, kept, need)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -438,6 +526,7 @@ pub fn place_thread(
     kept: &ForGates,
 ) -> Result<MachineId, ThreadRefused> {
     let need = Need::Thread { slot };
+    let who = For::any("");
     let none = ForGates::default();
     let kept = if slot { kept } else { &none };
     if !slot {
@@ -447,12 +536,12 @@ pub fn place_thread(
             .map(|sample| sample.owner)
             .filter(|machine| *machine != coordinator)
             .collect();
-        if let Ok(machine) = place_avoiding(view, settings, "", need, on, kept, &others) {
+        if let Ok(machine) = place_avoiding(view, settings, &who, need, on, kept, &others) {
             return Ok(machine);
         }
     }
-    place_check(view, settings, "", need, on, kept).map_err(|refused| {
-        let able = could_take(view, &BTreeSet::new(), "", need);
+    place_check(view, settings, who.clone(), need, on, kept).map_err(|refused| {
+        let able = could_take(view, &BTreeSet::new(), who, need);
         let paused = paused(settings);
         ThreadRefused {
             reasons: refused.reasons,
@@ -479,7 +568,7 @@ fn saturated(count: usize) -> u32 {
 fn pick(
     view: &dyn FleetView,
     settings: &SharedSettings,
-    login: &str,
+    who: &For<'_>,
     on: &Count<'_>,
     limits: &BTreeMap<MachineId, Limits>,
     kept: &[Kept],
@@ -487,7 +576,18 @@ fn pick(
     for_gates: &ForGates,
     need: Need,
 ) -> Result<MachineId, Refused> {
-    let samples = newest(view.samples());
+    let allowed = who.allowed(need);
+    if allowed.is_some_and(BTreeSet::is_empty) {
+        return Err(Refused {
+            reasons: vec![NO_ALLOWED_MACHINE_LEFT.to_owned()],
+            allowed: Allowed::NoneLeft,
+            ..Refused::default()
+        });
+    }
+    let mut samples = newest(view.samples());
+    if let Some(allowed) = allowed {
+        samples.retain(|sample| allowed.contains(&sample.owner));
+    }
     let mut refused: BTreeMap<MachineId, String> = BTreeMap::new();
     // The machines refused as kept, with the project names each is kept for.
     let mut kept_on: BTreeMap<MachineId, Vec<String>> = BTreeMap::new();
@@ -512,12 +612,12 @@ fn pick(
         // be out of date.
         let online = view.online(target);
         let why = if online {
-            not_held(view.held(target), view.protocol(target), login, need)
+            not_held(view.held(target), view.protocol(target), who.login, need)
         } else {
             None
         };
         let names = if online && why.is_none() {
-            kept_for(view.held(target), kept)
+            kept_for(machine, view.held(target), kept)
         } else {
             Vec::new()
         };
@@ -606,9 +706,24 @@ fn pick(
             }
         }
     }
+    let unsampled = allowed
+        .into_iter()
+        .flatten()
+        .filter(|machine| samples.iter().all(|sample| sample.owner != **machine))
+        .map(|machine| {
+            let why = if !view.online(Target::Machine(*machine)) {
+                "offline"
+            } else if settings.paused.contains(machine) {
+                "paused"
+            } else {
+                "has not said how busy it is"
+            };
+            format!("{}: {why}", settings.machine_name(*machine))
+        });
     let reasons: Vec<String> = samples
         .iter()
         .filter_map(|s| refused.remove(&s.owner))
+        .chain(unsampled)
         .collect();
     Err(Refused {
         all_kept: !reasons.is_empty() && kept_on.len() == reasons.len(),
@@ -622,6 +737,10 @@ fn pick(
         kept_for: kept_names,
         busy,
         paused,
+        allowed: match allowed {
+            Some(_) => Allowed::Waiting,
+            None => Allowed::Any,
+        },
     })
 }
 
@@ -674,14 +793,13 @@ fn narrowest(
     passing.iter().copied().find(|m| width(*m) == least)
 }
 
-/// The distinct names of the projects in `kept` whose login `held` lists.
-fn kept_for(held: Option<&MachineHeld>, kept: &[Kept]) -> Vec<String> {
+fn kept_for(machine: MachineId, held: Option<&MachineHeld>, kept: &[Kept]) -> Vec<String> {
     let Some(held) = held else {
         return Vec::new();
     };
     let mut names: Vec<String> = Vec::new();
     for keep in kept {
-        if held.logins.contains(&keep.login) && !names.contains(&keep.name) {
+        if keep.wants(machine) && held.logins.contains(&keep.login) && !names.contains(&keep.name) {
             names.push(keep.name.clone());
         }
     }
@@ -729,7 +847,7 @@ fn not_held(
         ),
         Need::Arbiter => why.extend(below(speaks, ARBITER_SINCE, "ARBITER_SINCE")),
         Need::Director => why.extend(below(speaks, DIRECTOR_SINCE, "DIRECTOR_SINCE")),
-        Need::Council => why.extend(
+        Need::Council | Need::Shadow => why.extend(
             below(speaks, GATE_SESSION_SINCE, "GATE_SESSION_SINCE")
                 .or_else(|| below(speaks, CREATE_LOGIN_SINCE, "CREATE_LOGIN_SINCE"))
                 .or_else(|| below(speaks, COUNCIL_REVIEW_SINCE, "COUNCIL_REVIEW_SINCE")),
@@ -738,11 +856,14 @@ fn not_held(
     }
     if matches!(
         need,
-        Need::Run | Need::Gate | Need::GateSession | Need::Council
+        Need::Run | Need::Gate | Need::GateSession | Need::Council | Need::Shadow
     ) {
         why.extend(claude_code_reason(held));
     }
-    if matches!(need, Need::Run | Need::GateSession | Need::Council) {
+    if matches!(
+        need,
+        Need::Run | Need::GateSession | Need::Council | Need::Shadow
+    ) {
         why.extend(sandbox_reason(held));
     }
     (!why.is_empty()).then(|| why.join(", "))
@@ -1097,6 +1218,7 @@ mod tests {
         fn choose(
             &self,
             _: &dyn FleetView,
+            _: &SharedSettings,
             hold: bool,
             pick: &mut dyn FnMut(&Count<'_>, &ForGates) -> Option<MachineId>,
         ) {
@@ -1669,6 +1791,7 @@ mod tests {
         Kept {
             login: login.to_owned(),
             name: name.to_owned(),
+            machines: BTreeSet::new(),
         }
     }
 
@@ -3459,6 +3582,181 @@ mod tests {
         }
     }
 
+    mod allowed_machines {
+        use super::*;
+        use foundry_proto::factory::ProjectFactory;
+        use foundry_proto::messages::PROTOCOL;
+
+        const EVERY_NEED: [(Need, bool); 8] = [
+            (Need::Run, true),
+            (Need::Gate, true),
+            (Need::GateSession, true),
+            (Need::Council, true),
+            (Need::Shadow, false),
+            (Need::Arbiter, false),
+            (Need::Director, false),
+            (Need::Thread { slot: false }, false),
+        ];
+
+        fn project() -> ProjectId {
+            ProjectId(uuid::Uuid::from_u128(0x70))
+        }
+
+        fn limited(mut settings: SharedSettings, machines: &[MachineId]) -> SharedSettings {
+            settings.project_factory.insert(
+                project(),
+                ProjectFactory {
+                    machines: machines.iter().copied().collect(),
+                    ..Default::default()
+                },
+            );
+            settings
+        }
+
+        fn view(machines: &[(MachineId, u32)]) -> StoreView {
+            let mut view = StoreView::builder();
+            for (machine, sessions) in machines {
+                view = view
+                    .sample(sample(*machine, *sessions, 0.1))
+                    .held(
+                        *machine,
+                        MachineHeld {
+                            review: true,
+                            ..holds(&[LOGIN], true)
+                        },
+                    )
+                    .online(*machine)
+                    .speaks(*machine, PROTOCOL);
+            }
+            view.build()
+        }
+
+        fn claim(view: &StoreView, settings: &SharedSettings) -> Result<Target, Refused> {
+            let who = For::project(LOGIN, settings, project());
+            place_claim(view, settings, who, &mut Reserved::default(), &[], &[])
+        }
+
+        #[test]
+        fn a_run_a_gate_and_a_gate_session_keep_to_the_list_and_the_judging_sessions_do_not() {
+            let (mac, vps, settings) = two();
+            let settings = limited(settings, &[mac]);
+            let view = view(&[(mac, 3), (vps, 0)]);
+            for (need, keeps) in EVERY_NEED {
+                let who = || For::project(LOGIN, &settings, project());
+                let placed =
+                    place_check(&view, &settings, who(), need, &|_| 0, &ForGates::default());
+                assert_eq!(placed, Ok(if keeps { mac } else { vps }), "{need:?}");
+                let could = could_take(&view, &BTreeSet::new(), who(), need);
+                let all = if keeps { vec![mac] } else { vec![mac, vps] };
+                assert_eq!(could, all, "{need:?}");
+            }
+        }
+
+        #[test]
+        fn a_project_with_no_list_is_placed_on_any_machine() {
+            let (mac, vps, settings) = two();
+            let settings = limited(settings, &[]);
+            assert_eq!(allowed_machines(&settings, project()), None);
+            assert_eq!(For::project(LOGIN, &settings, project()), For::any(LOGIN));
+            assert_eq!(
+                claim(&view(&[(mac, 3), (vps, 0)]), &settings),
+                Ok(Target::Machine(vps))
+            );
+        }
+
+        #[test]
+        fn a_refusal_names_the_allowed_machines_alone_and_waits() {
+            let (mac, vps, settings) = two();
+            let settings = limited(settings, &[mac]);
+            let refused = claim(&view(&[(mac, 4), (vps, 0)]), &settings).unwrap_err();
+            assert_eq!(refused.reasons, ["mac: sessions 4 at limit 4"]);
+            assert_eq!(refused.allowed, Allowed::Waiting);
+            assert!(refused.waits());
+            assert_eq!(
+                refused.of_allowed_machines().as_deref(),
+                Some("waiting for an allowed machine: mac: sessions 4 at limit 4")
+            );
+        }
+
+        #[test]
+        fn an_allowed_machine_that_never_said_how_busy_it_is_is_named_with_why() {
+            let (mac, vps, settings) = two();
+            let settings = limited(settings, &[mac]);
+            let reasons = |view: StoreView, settings: &SharedSettings| {
+                claim(&view, settings).unwrap_err().reasons
+            };
+            let silent = || StoreView::builder().sample(sample(vps, 0, 0.1)).online(vps);
+            assert_eq!(reasons(silent().build(), &settings), ["mac: offline"]);
+            assert_eq!(
+                reasons(silent().online(mac).build(), &settings),
+                ["mac: has not said how busy it is"]
+            );
+            let mut stopped = settings.clone();
+            stopped.paused.insert(mac);
+            assert_eq!(
+                reasons(silent().online(mac).build(), &stopped),
+                ["mac: paused"]
+            );
+        }
+
+        #[test]
+        fn an_allowed_machine_that_lacks_what_a_build_needs_makes_the_claim_wait() {
+            let (mac, vps, settings) = two();
+            let settings = limited(settings, &[mac]);
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .sample(sample(vps, 0, 0.1))
+                .held(mac, holds(&[LOGIN], false))
+                .held(vps, holds(&[LOGIN], true))
+                .online(mac)
+                .online(vps)
+                .build();
+            let refused = claim(&view, &settings).unwrap_err();
+            assert!(!refused.busy && !refused.paused, "{refused:?}");
+            assert!(refused.waits());
+            assert_eq!(
+                refused.reasons,
+                ["mac: no factory-build skill; see docs/install.md"]
+            );
+        }
+
+        #[test]
+        fn a_list_whose_machines_all_left_the_fleet_allows_none() {
+            let (mac, vps, mut settings) = two();
+            settings.machines.retain(|machine| machine.id != mac);
+            let settings = limited(settings, &[mac]);
+            let view = view(&[(mac, 0), (vps, 0)]);
+            let refused = claim(&view, &settings).unwrap_err();
+            assert_eq!(refused.allowed, Allowed::NoneLeft);
+            assert!(refused.waits());
+            assert_eq!(
+                refused.of_allowed_machines().as_deref(),
+                Some(NO_ALLOWED_MACHINE_LEFT)
+            );
+            let who = For::project(LOGIN, &settings, project());
+            let gate = place_gate(&view, &settings, who, false).unwrap_err();
+            assert_eq!(gate.allowed, Allowed::NoneLeft);
+        }
+
+        #[test]
+        fn a_stronger_project_keeps_only_the_machines_it_allows() {
+            let (mac, vps, settings) = two();
+            let view = view(&[(mac, 0), (vps, 1)]);
+            let stronger = |machines: &[MachineId]| {
+                [Kept {
+                    machines: machines.iter().copied().collect(),
+                    ..kept(LOGIN, "ios")
+                }]
+            };
+            let claim = |kept: &[Kept]| {
+                place_claim(&view, &settings, LOGIN, &mut Reserved::default(), kept, &[])
+            };
+            assert_eq!(claim(&stronger(&[mac])), Ok(Target::Machine(vps)));
+            assert_eq!(claim(&stronger(&[vps])), Ok(Target::Machine(mac)));
+            assert!(claim(&stronger(&[])).unwrap_err().all_kept);
+        }
+    }
+
     mod director_thread {
         use super::*;
         use crate::factory::worker::{HostSource, HostedView};
@@ -3973,7 +4271,7 @@ mod tests {
             let refused = pick(
                 &view,
                 &settings,
-                LOGIN,
+                &LOGIN.into(),
                 &|_| 0,
                 &settings.limits,
                 &[],
