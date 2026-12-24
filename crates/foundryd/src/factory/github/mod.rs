@@ -19,6 +19,7 @@ pub mod gh;
 pub mod read;
 pub mod write;
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -37,8 +38,9 @@ pub use read::{
     Activity, Actor, Blocker, BodyEdit, BranchRules, ChangedFile, ChangedFiles, CheckState,
     CheckStatus, ChecksRule, Comment, DropReason, Dropped, FactoryIdentity, Feedback, FeedbackKind,
     InlineComment, InstructorWords, IssueDetail, IssueLabels, IssueSnapshot, IssueSummary,
-    LatestReview, Listing, MergeState, Mergeable, OpenPullRequest, PullFile, PullHead, PullRequest,
-    PullSummary, PullToMerge, ReviewState, RulesetView, RunPull, SnapshotIssue, WorkflowRun,
+    LatestReview, Listing, MergeState, Mergeable, MergedHold, MergedPull, OpenPullRequest,
+    PullFile, PullHead, PullRequest, PullSummary, PullToMerge, ReviewState, RulesetView, RunPull,
+    SnapshotIssue, WorkflowRun,
 };
 pub use write::{
     Claim, CommentBody, GhCouncil, GhDirector, IssueComment, MARKER, OwnComment, Retried,
@@ -296,7 +298,7 @@ const NO_DIRECTOR: &str = "this tracker names no director to post as";
 
 macro_rules! forward_tracker {
     ($to:ident => ALL) => {
-        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
+        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
     };
     ($to:ident => $($method:ident),+ $(,)?) => {
         $($crate::factory::github::forward_tracker!(@ $to $method);)+
@@ -344,6 +346,11 @@ macro_rules! forward_tracker {
     (@ $to:ident text_edited_since) => {
         fn text_edited_since(&self, repo: &str, issue: u64, since: &str) -> ::std::result::Result<bool, $crate::factory::github::TrackerError> {
             $crate::factory::github::Tracker::text_edited_since(self.$to(), repo, issue, since)
+        }
+    };
+    (@ $to:ident merged_hold) => {
+        fn merged_hold(&self, repo: &str, issue: u64, prs: &::std::collections::BTreeSet<u64>, branches: &::std::collections::BTreeSet<String>, instructors: &[String]) -> ::std::result::Result<$crate::factory::github::MergedHold, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::merged_hold(self.$to(), repo, issue, prs, branches, instructors)
         }
     };
     (@ $to:ident open_blockers) => {
@@ -687,6 +694,15 @@ pub trait Tracker: Send + Sync {
     /// after `since`.
     fn text_edited_since(&self, repo: &str, issue: u64, since: &str) -> Result<bool, TrackerError>;
 
+    fn merged_hold(
+        &self,
+        repo: &str,
+        issue: u64,
+        prs: &BTreeSet<u64>,
+        branches: &BTreeSet<String>,
+        instructors: &[String],
+    ) -> Result<MergedHold, TrackerError>;
+
     /// The open issues GitHub's dependency links say block `issue`.
     fn open_blockers(&self, repo: &str, issue: u64) -> Result<Vec<Blocker>, TrackerError>;
 
@@ -959,6 +975,17 @@ impl<T: Gh> Tracker for T {
 
     fn text_edited_since(&self, repo: &str, issue: u64, since: &str) -> Result<bool, TrackerError> {
         read::text_edited_since(self, repo, issue, since)
+    }
+
+    fn merged_hold(
+        &self,
+        repo: &str,
+        issue: u64,
+        prs: &BTreeSet<u64>,
+        branches: &BTreeSet<String>,
+        instructors: &[String],
+    ) -> Result<MergedHold, TrackerError> {
+        read::merged_hold(self, repo, issue, prs, branches, instructors)
     }
 
     fn open_blockers(&self, repo: &str, issue: u64) -> Result<Vec<Blocker>, TrackerError> {

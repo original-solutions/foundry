@@ -1352,7 +1352,8 @@ mod an_instructors_comment {
 
         impl crate::factory::github::Gh for Edited {
             fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
-                if args.iter().any(|arg| arg.contains("userContentEdits")) {
+                let asks = |field: &str| args.iter().any(|arg| arg.contains(field));
+                if asks("userContentEdits") && !asks("mergedAt") {
                     return Ok(self.approval.clone());
                 }
                 self.hub.gh(args)

@@ -56,7 +56,7 @@ use crate::factory::github::read::{
     is_utc_second,
 };
 use crate::factory::github::{
-    Blocker, Claim, FactoryIdentity, IssueDetail, OtherKind, TrackerError, newest_claim,
+    Blocker, Claim, Commenting, FactoryIdentity, IssueDetail, OtherKind, TrackerError, newest_claim,
 };
 use crate::factory::ledger::events::{
     Cause, CauseStep, Event, ModelOption, OptionValue, Outcome, ResumedFrom, names,
@@ -67,6 +67,7 @@ use crate::factory::lifecycle::base;
 use crate::factory::lifecycle::{
     Action, Event as LifecycleEvent, InvalidTransition, State, transition,
 };
+use crate::factory::merged_hold::{self, Judged};
 use crate::factory::messages::{self, CUT_SHORT_COMMENT, Message, ResumeFrom};
 use crate::factory::pass::{FROM_TEXT, POSTPONED_WAIT, blocked_by, postponed};
 use crate::factory::text;
@@ -147,7 +148,8 @@ pub enum ClaimOutcome {
 /// Claims `issue`, to be built at `target`. See the module's words for the order.
 pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOutcome, RunError> {
     let repo = ctx.repo();
-    let detail = ctx.tracker()?.issue(repo, issue)?;
+    let tracker = ctx.tracker()?;
+    let detail = tracker.issue(repo, issue)?;
     // A closed issue is never claimed, whatever its label says: its unfinished runs are ended.
     if detail.closed {
         return abandon_closed(ctx, issue);
@@ -161,6 +163,9 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
         return Ok(ClaimOutcome::Skipped {
             reason: format!("issue #{issue} is not factory:ready"),
         });
+    }
+    if let Some(held) = held_for_a_merge(ctx, tracker, issue)? {
+        return Ok(held);
     }
     if let Some(refusal) = claim_refusal(ctx, &detail)? {
         return Ok(refusal);
@@ -587,6 +592,30 @@ fn already_said(
         Some(label) => is_utc_second(&created_at) && created_at.as_str() > label.as_str(),
         None => true,
     })
+}
+
+fn held_for_a_merge(
+    ctx: &RunContext<'_>,
+    tracker: &dyn Commenting,
+    issue: u64,
+) -> Result<Option<ClaimOutcome>, RunError> {
+    let repo = ctx.repo();
+    let judged = merged_hold::judge(ctx.ledger, tracker, repo, issue, &ctx.config.instructors)?;
+    let pr = match judged {
+        Judged::Clear => return Ok(None),
+        Judged::Waits(reason) => return Ok(Some(ClaimOutcome::Skipped { reason })),
+        Judged::Held(pull) => pull.number,
+    };
+    ctx.held()?;
+    let identity = ctx.project.identity();
+    Ok(Some(
+        match merged_hold::put_back(tracker, repo, issue, &identity, pr) {
+            Ok(()) => ClaimOutcome::Refused {
+                reason: merged_hold::reason(issue, pr),
+            },
+            Err(reason) => ClaimOutcome::Skipped { reason },
+        },
+    ))
 }
 
 /// Takes a refused `ready` issue back to `proposed`: the comment first, then the label. There is

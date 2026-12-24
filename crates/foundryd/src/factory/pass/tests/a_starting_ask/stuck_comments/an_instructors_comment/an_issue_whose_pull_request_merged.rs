@@ -182,8 +182,10 @@ mod set_ready {
 
         rig.hub.edit_body(7, "tom", LAST);
         relabel(&rig, "factory:ready");
-        again(&mut rig);
-        assert_eq!(runs(&rig), 3);
+        rig.hub.edit(7, |issue| issue.assignees.clear());
+        rig.clock.advance(SNAPSHOT_EVERY);
+        let report = rig.pass();
+        assert_eq!(runs(&rig), 3, "{report:?}");
     }
 
     #[test]

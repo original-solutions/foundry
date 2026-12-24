@@ -4117,7 +4117,7 @@ mod a_comment_made_while_the_gate_waits {
     }
 
     impl crate::factory::github::Tracker for Honouring {
-        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
+        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
 
         fn mark_pr_ready(
             &self,
@@ -6999,7 +6999,7 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
     }
 
     impl crate::factory::github::Tracker for Reviewed {
-        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
+        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
 
         fn mark_pr_ready(
             &self,
@@ -14392,7 +14392,7 @@ mod director {
         mod director_thread;
 
         mod director_sends {
-            use super::super::retry::{stuck_on_a_server_error, stuck_on_a_server_error_at};
+            use super::super::retry::{stuck_on_a_server_error_after, stuck_on_a_server_error_at};
             use super::*;
             use crate::factory::runs::directing::{ANSWERED, PAUSED, SERVER_FAILED};
 
@@ -14471,6 +14471,10 @@ mod director {
             }
 
             fn sends(rig: &mut Rig) -> Sends {
+                sends_after(rig, None)
+            }
+
+            fn sends_after(rig: &mut Rig, opened: Option<u64>) -> Sends {
                 rig.shared.director.stuck_retry = StuckRetryMode::Send;
                 rig.fleet_settings(|f| f.max_gates = 0);
                 let check = Arc::new(Mutex::new(Check::Passed));
@@ -14489,7 +14493,7 @@ mod director {
                     LOGIN,
                     "**Factory status:** stuck: the model's server failed\n\n<!-- foundry:held 5 -->",
                 );
-                let run = stuck_on_a_server_error(rig, 5);
+                let run = stuck_on_a_server_error_after(rig, 5, 1, opened);
                 Sends {
                     run,
                     hand,
@@ -14536,7 +14540,7 @@ mod director {
                 #[test]
                 fn is_retried_by_the_director_and_held_at_the_claim() {
                     let mut rig = Rig::new();
-                    let sends = sends(&mut rig);
+                    sends_after(&mut rig, Some(12));
                     rig.hub.merge_at(12, "fac/5-1", "2031-05-06T08:00:00Z");
                     directed(&mut rig, DIRECTOR);
                     assert_eq!(rig.hub.labels(5), vec!["factory:ready".to_string()]);
@@ -16191,6 +16195,15 @@ mod director {
         }
 
         pub(super) fn stuck_on_a_server_error_at(rig: &Rig, issue: u64, attempt: u32) -> RunId {
+            stuck_on_a_server_error_after(rig, issue, attempt, None)
+        }
+
+        pub(super) fn stuck_on_a_server_error_after(
+            rig: &Rig,
+            issue: u64,
+            attempt: u32,
+            opened: Option<u64>,
+        ) -> RunId {
             let run = RunId::new(REPO, issue, attempt).unwrap();
             let cause = Cause::new(CauseStep::Start, "test");
             let decision = StuckStop {
@@ -16220,6 +16233,13 @@ mod director {
                         from: State::Triage,
                         to: State::Building,
                     },
+                ]
+                .into_iter()
+                .chain(opened.map(|pr| Event::PrOpened {
+                    pr,
+                    url: format!("https://github.com/{REPO}/pull/{pr}"),
+                }))
+                .chain([
                     Event::StepChanged {
                         step: format!("stuck-stop {}", serde_json::to_string(&decision).unwrap()),
                     },
@@ -16240,8 +16260,7 @@ mod director {
                         pr_url: None,
                         pr_end: None,
                     },
-                ]
-                .into_iter()
+                ])
                 .map(|event| (event, cause.clone())),
             );
             for (event, cause) in events {
@@ -17643,7 +17662,7 @@ mod feedback_and_the_fleets_slots {
     }
 
     impl crate::factory::github::Tracker for Watching {
-        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
+        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
 
         fn mark_pr_ready(&self, _: &str, _: u64) -> Result<(), TrackerError> {
             Ok(())

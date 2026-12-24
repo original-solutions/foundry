@@ -168,7 +168,7 @@ use crate::factory::council;
 use crate::factory::file_read::{Git, ReadError, file_read};
 use crate::factory::fleet::{Carrier, NOT_ROUTED, NotSent, Reach, TAIL_LIMIT};
 use crate::factory::github::write::create_label_if_missing;
-use crate::factory::github::{PullSummary, Tracker, TrackerError};
+use crate::factory::github::{FactoryIdentity, Hiding, PullSummary, Tracker, TrackerError};
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::steps::CouncilKind;
 use crate::factory::lifecycle::State as LifecycleState;
@@ -2203,6 +2203,7 @@ async fn resume_here(
     let hide: crate::factory::ledger::Hide =
         Arc::new(move |text: &str| secrets::hide_known(text, &*secrets));
     let me = view.peers.me();
+    let hider = hide.clone();
     let ledger = Ledger::new(view.store.clone(), me, generation, hide);
     let (peers, book) = (view.peers.clone(), view.leases.book());
     let (github, bot) = (view.github.clone(), view.bot.clone());
@@ -2217,9 +2218,12 @@ async fn resume_here(
             message,
         };
         resumed::ask(asking, &of, |settings| {
-            let tracker = github?(of.repo(), &logins_of(settings, project))?;
+            let logins = logins_of(settings, project);
+            let tracker = github?(of.repo(), &logins)?;
             let owner = of.repo().split_once('/').map(|(owner, _)| owner)?;
-            Some((tracker, bot.and_then(|bot| bot(owner))))
+            let bots = bot.and_then(|bot| bot(owner)).into_iter().collect();
+            let identity = FactoryIdentity { logins, bots };
+            Some((Box::new(Hiding::new(tracker, hider)), identity))
         })
     })
     .await?;
@@ -2232,9 +2236,10 @@ async fn resume_here(
     let (status, said) = match refused {
         NotAsked::NoRun => return Err(ApiError::NotFound(format!("no run {run} here"))),
         NotAsked::Store(error) => return Err(error.into()),
-        NotAsked::Refused(said) | NotAsked::LeaseLost(said) | NotAsked::NoRoom(said) => {
-            (StatusCode::CONFLICT, said)
-        }
+        NotAsked::Refused(said)
+        | NotAsked::LeaseLost(said)
+        | NotAsked::NoRoom(said)
+        | NotAsked::Held(said) => (StatusCode::CONFLICT, said),
         NotAsked::NoTracker => (
             StatusCode::CONFLICT,
             format!(
@@ -9581,7 +9586,7 @@ mod view_tests {
         }
 
         impl Tracker for Refusing {
-            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merge_pull_request);
+            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merge_pull_request);
 
             fn issue_labels(
                 &self,
@@ -10357,7 +10362,7 @@ mod view_tests {
         }
 
         impl Tracker for Refusing {
-            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request);
+            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request);
 
             fn retry_stuck(
                 &self,
@@ -11666,7 +11671,7 @@ mod view_tests {
         }
 
         impl Tracker for Refusing {
-            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request);
+            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request);
 
             fn retry_stuck(
                 &self,
