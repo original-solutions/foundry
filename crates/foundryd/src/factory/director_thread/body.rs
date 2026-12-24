@@ -10,8 +10,7 @@ use foundry_proto::ids::ProjectId;
 use foundry_proto::settings::{CompactAt, Stamp};
 
 use super::tokens::estimated_tokens;
-use crate::factory::director::fence;
-use crate::factory::text::sanitize;
+use crate::factory::text::{sanitize, unverified_block};
 
 pub const KEEP: usize = 20;
 const SUMMARIES: usize = 3;
@@ -202,7 +201,7 @@ fn entry(heading: &str, text: &str) -> String {
     if text.is_empty() {
         return format!("### {heading}\n\n");
     }
-    format!("### {heading}\n{}\n\n", fence(text))
+    format!("### {heading}\n{}\n\n", unverified_block(text))
 }
 
 impl Project<'_> {

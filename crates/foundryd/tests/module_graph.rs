@@ -1482,13 +1482,23 @@ fn production_strings(source: &str) -> Vec<String> {
 }
 
 fn files_with_string(needle: &str) -> BTreeSet<String> {
+    strings_per_file(|text| text.contains(needle))
+        .into_keys()
+        .collect()
+}
+
+fn strings_per_file(wanted: impl Fn(&str) -> bool) -> BTreeMap<String, usize> {
     production_files()
         .into_keys()
-        .filter(|path| {
-            production_strings(&fs::read_to_string(src().join(path)).unwrap())
+        .map(|path| {
+            let source = fs::read_to_string(src().join(&path)).unwrap();
+            let found = production_strings(&source)
                 .iter()
-                .any(|text| text.contains(needle))
+                .filter(|text| wanted(text))
+                .count();
+            (path, found)
         })
+        .filter(|(_, found)| *found > 0)
         .collect()
 }
 
@@ -2178,6 +2188,359 @@ mod claude_login_owner {
         );
         assert!(seen("fn f() { crate::claude_auth::logged_in(&[], None); }").is_empty());
         assert!(seen("#[cfg(test)]\nmod tests {\n    fn default_location() {}\n}\n").is_empty());
+    }
+}
+
+mod fence_owner {
+    use super::*;
+
+    const OWNER: &str = "factory/text.rs";
+
+    const MEASURES: &[&str] = &["repeat", "repeat_n", "split", "rsplit", "take_while"];
+
+    fn is_mark(text: &str) -> bool {
+        !text.is_empty() && (text.chars().all(|c| c == '`') || text.chars().all(|c| c == '~'))
+    }
+
+    fn marked_tokens(source: &str) -> Vec<String> {
+        let mut code = String::with_capacity(source.len());
+        let mut at = 0;
+        for span in lex(source).into_iter().filter(|s| s.kind != Kind::Word) {
+            code.push_str(&source[at..span.start]);
+            let text = &source[span.start..span.end];
+            let mark = match span.kind {
+                Kind::Str => is_mark(string_content(text)),
+                Kind::Char => is_mark(text.trim_start_matches('b').trim_matches('\'')),
+                Kind::Comment | Kind::Word => false,
+            };
+            code.push_str(if mark { " __mark__ " } else { " " });
+            at = span.end;
+        }
+        code.push_str(&source[at..]);
+        tokens(&strip_test_items(&code))
+    }
+
+    fn builds_a_fence(source: &str) -> usize {
+        let measured = marked_tokens(source)
+            .split(|token| matches!(token.as_str(), ";" | "{" | "}"))
+            .filter(|statement| {
+                statement.iter().any(|token| token == "__mark__")
+                    && statement.iter().any(|t| MEASURES.contains(&t.as_str()))
+            })
+            .count();
+        let spelled = production_strings(source)
+            .iter()
+            .filter(|text| text.contains("~~~") || fixed_backtick_fence(text))
+            .count();
+        measured + spelled
+    }
+
+    fn fixed_backtick_fence(text: &str) -> bool {
+        text.replace("{{", "")
+            .replace("}}", "")
+            .split("```")
+            .skip(1)
+            .step_by(2)
+            .any(|inside| inside.contains('{'))
+    }
+
+    #[test]
+    fn only_the_factory_text_builds_a_fence_or_a_code_span() {
+        let found: BTreeSet<String> = production_files()
+            .into_keys()
+            .filter(|path| builds_a_fence(&fs::read_to_string(src().join(path)).unwrap()) > 0)
+            .collect();
+        assert_eq!(
+            found,
+            set(&[OWNER]),
+            "fence text with unverified_block, data_block, code_block or code_span in {OWNER}, so nothing in it can close its fence"
+        );
+    }
+
+    #[test]
+    fn every_hand_built_fence_is_seen() {
+        for source in [
+            "fn f(text: &str) -> usize { text.split(|c| c != '~').map(str::len).max().unwrap_or(0) }",
+            "fn f() { let fence = \"~\".repeat(SHORTEST_FENCE.max(longest_tilde_run(&text) + 1)); }",
+            "fn f() { let ticks = \"`\".repeat(longest + 1); }",
+            "fn f() { let ticks = \"```\".repeat(2); }",
+            "fn f() { let fence: String = std::iter::repeat_n('~', 4).collect(); }",
+            "fn f() { let run = line.chars().take_while(|c| *c == '`').count(); }",
+            "fn f() { let run = line.bytes().take_while(|c| *c == b'~').count(); }",
+            "fn f() { format!(\"~~~~ unverified\\n{text}\\n~~~~\") }",
+            "fn f() { format!(\"```text\\n{text}\\n```\") }",
+            "fn f() { format!(\"```\\n{}\\n```\", text) }",
+        ] {
+            assert!(builds_a_fence(source) > 0, "{source}");
+        }
+        for source in [
+            "fn f() { format!(\"`{name}`\") }",
+            "fn f(s: &str) -> bool { s.starts_with('~') }",
+            "fn f() { format!(\"```json\\n{{}}\\n```\\n{LIMIT}\") }",
+            "fn f() { data_block(\"data\", text) }",
+            "// \"~\".repeat(4)\nfn f() {}",
+            "#[cfg(test)]\nmod tests {\n    fn f() { \"~\".repeat(4); }\n}\n",
+        ] {
+            assert_eq!(builds_a_fence(source), 0, "{source}");
+        }
+    }
+}
+
+mod session_wrote_owner {
+    use super::*;
+
+    const OWNER: &str = "factory/receipt.rs";
+
+    const CALLERS: &[(&str, &str)] = &[
+        ("factory/runs/directing.rs", "the director session"),
+        ("factory/runs/gating.rs", "the gate and review sessions"),
+        ("factory/runs/ruling.rs", "the arbiter session"),
+    ];
+
+    const RULE: &str = "read_only_session_wrote";
+
+    const OTHER_STATUSES: &[(&str, &str)] = &[(
+        "factory/ledger/steps.rs",
+        "the words of a run's step, not a worktree's paths",
+    )];
+
+    const SEPARATE_CHECKS: &[(&str, usize, &str)] = &[(
+        "api/council_review.rs",
+        1,
+        "the council compares each turn with its own snapshot, not with the start commit",
+    )];
+
+    fn leaves_paths_out(text: &str) -> bool {
+        text.split(|c: char| c.is_whitespace() || matches!(c, '\'' | '"'))
+            .any(|word| word.starts_with(":!") || word.starts_with(":^"))
+            || text
+                .split(":(")
+                .skip(1)
+                .filter_map(|rest| rest.split_once(')'))
+                .any(|(magic, _)| magic.split(',').any(|word| word == "exclude"))
+    }
+
+    fn judges_a_worktree_itself(source: &str) -> bool {
+        let tokens = tokens(&strip_test_items(&code_only(source)));
+        let at = |k: usize| tokens.get(k).map_or("", String::as_str);
+        (0..tokens.len()).any(|k| {
+            let listed = at(k) == "status"
+                && at(k + 1) == "."
+                && matches!(
+                    at(k + 2),
+                    "iter" | "into_iter" | "is_empty" | "len" | "first" | "contains"
+                );
+            let read = at(k) == "read" && at(k + 1) == ".";
+            let set = at(k + 3) == "=" && at(k + 4) != "=";
+            let paths = read && at(k + 2) == "status" && at(k + 3) != ")" && !set;
+            let head = read
+                && at(k + 2) == "head"
+                && at(k + 3) == "."
+                && at(k + 4) == "eq_ignore_ascii_case";
+            listed || paths || head
+        })
+    }
+
+    #[test]
+    fn only_the_receipt_decides_whether_a_read_only_session_wrote() {
+        let found: BTreeSet<String> = production_files()
+            .into_keys()
+            .filter(|path| names(path, RULE))
+            .collect();
+        let listed: BTreeSet<String> = CALLERS
+            .iter()
+            .map(|(path, _)| path.to_string())
+            .chain([OWNER.to_owned()])
+            .collect();
+        assert_eq!(found, listed);
+        let judges: BTreeSet<String> = production_files()
+            .into_keys()
+            .filter(|path| path != OWNER)
+            .filter(|path| judges_a_worktree_itself(&fs::read_to_string(src().join(path)).unwrap()))
+            .collect();
+        let exempt: BTreeSet<String> = OTHER_STATUSES.iter().map(|(p, _)| p.to_string()).collect();
+        assert_eq!(
+            judges, exempt,
+            "ask receipt::{RULE} whether a read-only session wrote"
+        );
+    }
+
+    #[test]
+    fn only_the_council_leaves_paths_out_of_its_own_git_status() {
+        let listed: BTreeMap<String, usize> = SEPARATE_CHECKS
+            .iter()
+            .map(|(path, n, _)| (path.to_string(), *n))
+            .collect();
+        assert_eq!(
+            strings_per_file(leaves_paths_out),
+            listed,
+            "ask receipt::{RULE} whether a read-only session wrote, rather than leave .factory out of a git status by hand"
+        );
+    }
+
+    #[test]
+    fn each_way_to_leave_paths_out_is_seen() {
+        for text in [
+            ":(exclude).factory",
+            ":(top,exclude).factory",
+            ":!.factory",
+            ":^.factory",
+            "git status --porcelain -- . ':(exclude).factory'",
+            "git status --porcelain -- . ':!.factory'",
+        ] {
+            assert!(leaves_paths_out(text), "{text}");
+        }
+        for text in [".factory", ":(top).factory", "exclude: (a)", "[^a-z:!]"] {
+            assert!(!leaves_paths_out(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_status_judged_by_hand_is_seen() {
+        for source in [
+            "fn f() { let s: Vec<StatusPath> = read\n.status\n.iter()\n.map(path).collect(); }",
+            "fn f() { committed || !read.status.is_empty() }",
+            "fn f() { for path in read.status.into_iter() {} }",
+            "fn f() { for path in &read.status {} }",
+            "fn f() { let paths = &read.status; }",
+            "fn f() { !read.head.eq_ignore_ascii_case(&req.sha) }",
+        ] {
+            assert!(judges_a_worktree_itself(source), "{source}");
+        }
+        for source in [
+            "fn f() { receipt::read_only_session_wrote(at, head, &read.status) }",
+            "#[cfg(test)]\nmod tests {\n    fn f() { read.status.iter(); }\n}\n",
+        ] {
+            assert!(!judges_a_worktree_itself(source), "{source}");
+        }
+    }
+}
+
+mod hidden_answer_owner {
+    use super::*;
+
+    const OWNER: &str = "api/hidden.rs";
+
+    const HIDES_ONE_TEXT: &[(&str, usize, &str)] = &[(
+        "api/factory.rs",
+        5,
+        "View::hide, and the ledgers' Hide closures, which hide what is stored and not an answer",
+    )];
+
+    const REFUSAL: &str = "hidden, is not shown";
+
+    fn takes_a_hider(source: &str) -> bool {
+        let tokens = tokens(&strip_test_items(&code_only(source)));
+        tokens.iter().enumerate().any(|(k, token)| {
+            let before = k.checked_sub(1).map_or("", |b| tokens[b].as_str());
+            let path = k.checked_sub(2).map_or("", |b| tokens[b].as_str());
+            let called = tokens.get(k + 1).is_some_and(|next| next == "(");
+            match token.as_str() {
+                "from_secrets" => true,
+                "hider" => called && (before == "." || before == "::" && path != "hidden"),
+                _ => false,
+            }
+        })
+    }
+
+    fn hides_one_text(source: &str) -> usize {
+        let tokens = tokens(&strip_test_items(&code_only(source)));
+        (0..tokens.len())
+            .filter(|k| tokens[*k] == "hide_known")
+            .filter(|k| *k < 2 || tokens[k - 1] != "::" || tokens[k - 2] != "hidden")
+            .count()
+    }
+
+    #[test]
+    fn an_api_answer_is_hidden_or_refused_only_through_the_hidden_module() {
+        let api: Vec<String> = production_files()
+            .into_keys()
+            .filter(|path| path.starts_with("api/"))
+            .collect();
+        assert!(api.len() > 1, "no api files were scanned");
+        let one_text: BTreeMap<String, usize> = api
+            .iter()
+            .filter(|path| *path != OWNER)
+            .map(|path| {
+                let source = fs::read_to_string(src().join(path)).unwrap();
+                (path.clone(), hides_one_text(&source))
+            })
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        let listed: BTreeMap<String, usize> = HIDES_ONE_TEXT
+            .iter()
+            .map(|(path, n, _)| (path.to_string(), *n))
+            .collect();
+        assert_eq!(
+            one_text, listed,
+            "secrets::hide_known answers its own words when the store cannot be read, so an answer is hidden through {OWNER}"
+        );
+        let found: BTreeSet<String> = api
+            .into_iter()
+            .filter(|path| takes_a_hider(&fs::read_to_string(src().join(path)).unwrap()))
+            .collect();
+        assert_eq!(
+            found,
+            set(&[OWNER]),
+            "hide an answer with hidden::answer, hidden::shown or hidden::hide_known"
+        );
+        assert_eq!(
+            files_with_string(REFUSAL),
+            set(&[OWNER]),
+            "refuse an answer whose secrets cannot be hidden with hidden::not_shown"
+        );
+    }
+
+    #[test]
+    fn each_way_to_a_hider_is_seen() {
+        for source in [
+            "fn f() { match Hider::from_secrets(&*secrets) { Ok(h) => h, Err(_) => return } }",
+            "fn f() { secrets::Hider::from_secrets(secrets).map_err(|error| error) }",
+            "fn f() { let hider = served\n.secrets\n.hider()\n.unwrap(); }",
+            "fn f() { Secrets::hider(&*secrets); }",
+        ] {
+            assert!(takes_a_hider(source), "{source}");
+        }
+        for source in [
+            "fn f() { let hider = hidden::hider(secrets)?; }",
+            "fn hide_steps(steps: Vec<DirectorStep>, hider: &Hider) {}",
+            "#[cfg(test)]\nmod tests {\n    fn f() { secrets.hider().unwrap(); }\n}\n",
+        ] {
+            assert!(!takes_a_hider(source), "{source}");
+        }
+        for source in [
+            "fn f() { hide_strings(&mut v, &|t| secrets::hide_known(t, &*secrets)); }",
+            "use crate::secrets::{Secrets, hide_known};",
+        ] {
+            assert_eq!(hides_one_text(source), 1, "{source}");
+        }
+        assert_eq!(
+            hides_one_text("fn f() { hidden::hide_known(&mut value, &**secrets) }"),
+            0
+        );
+    }
+}
+
+mod one_word_owner {
+    use super::*;
+
+    #[test]
+    fn what_claude_code_takes_as_one_word_is_decided_once() {
+        assert_eq!(
+            strings_per_file(|text| text.contains("is one word that does not start with")),
+            BTreeMap::from([("api/factory.rs".to_owned(), 1)]),
+            "check an option's value with api::factory::one_word, and word its refusal with one_word_rule"
+        );
+        let defined: BTreeSet<String> = production_files()
+            .into_keys()
+            .filter(|path| {
+                let code = code_only(&fs::read_to_string(src().join(path)).unwrap());
+                tokens(&strip_test_items(&code))
+                    .windows(2)
+                    .any(|pair| pair[0] == "fn" && pair[1] == "one_word")
+            })
+            .collect();
+        assert_eq!(defined, set(&["api/factory.rs"]));
     }
 }
 

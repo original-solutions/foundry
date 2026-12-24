@@ -1884,17 +1884,9 @@ fn failure(code: &str) -> Failure {
     }
 }
 
-fn wrote(read: &RulingRead, head: &str) -> bool {
-    let committed = !read.head.is_empty() && !read.head.eq_ignore_ascii_case(head);
-    let status: Vec<receipt::StatusPath> = read
-        .status
-        .iter()
-        .map(|path| receipt::StatusPath {
-            path: path.clone(),
-            gitignored: false,
-        })
-        .collect();
-    receipt::gate_session_wrote(committed, &status)
+fn wrote(read: &RulingRead, started_at: &str) -> bool {
+    let head = (!read.head.is_empty()).then_some(read.head.as_str());
+    receipt::read_only_session_wrote(started_at, head, &read.status)
 }
 
 #[cfg(test)]

@@ -23,7 +23,7 @@ use serde_json::Value;
 use uuid::Uuid;
 use uuid::fmt::Hyphenated;
 
-use super::{ApiError, answered, not_carried, on_store, parse_id, untaken};
+use super::{ApiError, answered, hidden, not_carried, on_store, parse_id, untaken};
 use crate::attention::{Acting, acting_for};
 use crate::coordinator::Coordinator;
 use crate::factory::director_thread::conversation::{running, waiting};
@@ -555,17 +555,9 @@ fn shown(
     let Some(steps) = steps else {
         return Ok(DirectorWorkShown::Gone);
     };
-    let hider = Hider::from_secrets(secrets).map_err(|error| {
-        tracing::warn!(%error, "work not shown: the secret store could not be read");
-        ApiError::Rejected(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "the secret store could not be read, so the work, which must have the known secrets \
-             hidden, is not shown"
-                .to_owned(),
-        )
-    })?;
+    let hider = hidden::hider(secrets).map_err(|hidden::Unreadable| hidden::not_shown("work"))?;
     Ok(DirectorWorkShown::Kept {
-        steps: hidden(steps, &hider),
+        steps: hide_steps(steps, &hider),
     })
 }
 
@@ -580,7 +572,7 @@ fn work_of(entry: FactoryBody) -> Option<DirectorWork> {
     }
 }
 
-fn hidden(steps: Vec<DirectorStep>, hider: &Hider) -> Vec<DirectorStep> {
+fn hide_steps(steps: Vec<DirectorStep>, hider: &Hider) -> Vec<DirectorStep> {
     steps
         .into_iter()
         .map(|step| match step {

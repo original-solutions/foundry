@@ -9,7 +9,7 @@ use foundry_proto::settings::{CouncilLens, CouncilSeat, CouncilSettings, Edit, i
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use super::factory::{codex_sent, known_efforts, one_word};
+use super::factory::{codex_sent, known_efforts, one_word, one_word_rule};
 use super::{ApiError, Body, edit_status, on_store, unprocessable, unprocessable_field};
 use crate::coordinator::Coordinator;
 use crate::store::Store;
@@ -61,9 +61,7 @@ fn read_seat(
     }
     let model_field = format!("{name}_model");
     let model_refused = |message: String| unprocessable_field(message, &model_field);
-    let model = word(seat, "model").map_err(|()| {
-        model_refused("a model is one word that does not start with \"-\"".to_owned())
-    })?;
+    let model = word(seat, "model").map_err(|()| model_refused(one_word_rule("a model")))?;
     if let Some(model) = &model {
         one_word("a model", model).map_err(|e| match e {
             ApiError::Rejected(_, message) => model_refused(message),

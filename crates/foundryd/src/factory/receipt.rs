@@ -45,12 +45,6 @@ pub struct NeedsPerson {
     pub what: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StatusPath {
-    pub path: String,
-    pub gitignored: bool,
-}
-
 const HEADING: &str = "## Acceptance criteria";
 const CHECKBOXES: [&str; 2] = ["- [ ]", "- [x]"];
 const SKIP_TOKENS: [&str; 4] = ["#[ignore", "it.skip", "test.skip", "describe.skip"];
@@ -388,11 +382,9 @@ fn skips(text: &str) -> bool {
     })
 }
 
-pub fn gate_session_wrote(committed: bool, status: &[StatusPath]) -> bool {
-    committed
-        || status
-            .iter()
-            .any(|entry| !entry.gitignored && !under_factory(&entry.path))
+pub fn read_only_session_wrote(started_at: &str, head: Option<&str>, status: &[String]) -> bool {
+    head.is_some_and(|head| !head.eq_ignore_ascii_case(started_at))
+        || status.iter().any(|path| !under_factory(path))
 }
 
 fn under_factory(path: &str) -> bool {
@@ -1128,76 +1120,67 @@ mod tests {
     mod session_wrote {
         use super::*;
 
-        fn status(entries: &[(&str, bool)]) -> Vec<StatusPath> {
-            entries
-                .iter()
-                .map(|(path, gitignored)| StatusPath {
-                    path: path.to_string(),
-                    gitignored: *gitignored,
-                })
-                .collect()
+        const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+        fn wrote(paths: &[&str]) -> bool {
+            let status: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
+            read_only_session_wrote(SHA, Some(SHA), &status)
         }
 
         #[test]
         fn a_clean_worktree_with_no_commit_did_not_write() {
-            assert!(!gate_session_wrote(false, &[]));
+            assert!(!wrote(&[]));
+            assert!(!read_only_session_wrote(
+                SHA,
+                Some(&SHA.to_uppercase()),
+                &[]
+            ));
         }
 
         #[test]
         fn a_commit_in_the_worktree_wrote() {
-            assert!(gate_session_wrote(true, &[]));
-            assert!(gate_session_wrote(
-                true,
-                &status(&[(".factory/ac-receipt.txt", false)])
+            let moved = "f".repeat(40);
+            assert!(read_only_session_wrote(SHA, Some(&moved), &[]));
+            assert!(read_only_session_wrote(
+                SHA,
+                Some(&moved),
+                &[".factory/ac-receipt.txt".to_owned()]
+            ));
+            assert!(read_only_session_wrote(SHA, Some(""), &[]));
+        }
+
+        #[test]
+        fn a_head_no_worker_named_is_no_commit_and_its_paths_still_count() {
+            assert!(!read_only_session_wrote(SHA, None, &[]));
+            assert!(read_only_session_wrote(
+                SHA,
+                None,
+                &["README.md".to_owned()]
             ));
         }
 
         #[test]
-        fn a_path_outside_factory_that_is_not_gitignored_wrote() {
-            assert!(gate_session_wrote(
-                false,
-                &status(&[("crates/a/src/lib.rs", false)])
-            ));
-            assert!(gate_session_wrote(
-                false,
-                &status(&[(".factory-other/x", false)])
-            ));
-            assert!(gate_session_wrote(false, &status(&[(".factoryx", false)])));
+        fn a_path_outside_factory_wrote() {
+            assert!(wrote(&["crates/a/src/lib.rs"]));
+            assert!(wrote(&[".factory-other/x"]));
+            assert!(wrote(&[".factoryx"]));
+            assert!(wrote(&[".factory/ac-receipt.txt", "README.md"]));
         }
 
         #[test]
         fn a_receipt_in_a_factory_folder_below_the_top_of_the_worktree_wrote() {
-            assert!(gate_session_wrote(
-                false,
-                &status(&[("packages/capabilities-cli/.factory/ac-receipt.txt", false)])
-            ));
+            assert!(wrote(&[
+                "packages/capabilities-cli/.factory/ac-receipt.txt"
+            ]));
         }
 
         #[test]
         fn a_path_under_factory_does_not_count() {
-            assert!(!gate_session_wrote(
-                false,
-                &status(&[
-                    (".factory/ac-receipt.txt", false),
-                    (".factory/", false),
-                    (".factory", false)
-                ])
-            ));
-        }
-
-        #[test]
-        fn a_gitignored_path_does_not_count() {
-            assert!(!gate_session_wrote(
-                false,
-                &status(&[
-                    ("target/debug/foundryd", true),
-                    ("web/node_modules/x", true)
-                ])
-            ));
-            assert!(gate_session_wrote(
-                false,
-                &status(&[("target/debug/foundryd", true), ("README.md", false)])
-            ));
+            assert!(!wrote(&[
+                ".factory/ac-receipt.txt",
+                ".factory/",
+                ".factory"
+            ]));
         }
     }
 
