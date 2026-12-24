@@ -908,3 +908,234 @@ fn clear_draft(ctx: &RunContext<'_>, run: &RunId) {
         tracing::warn!(run = %run, "factory: the retry's director record was not ended: {error}");
     }
 }
+
+#[cfg(test)]
+mod a_repo_whose_owner_has_capitals {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    use foundry_proto::factory::Provider;
+    use foundry_proto::ids::TerminalId;
+    use foundry_proto::record::AnyRecord;
+    use foundry_proto::settings::{Machine, Project};
+    use foundry_proto::state::SessionState;
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::factory::github::fake::TextChecked;
+    use crate::factory::github::read::case_sensitive::CaseSensitive;
+    use crate::factory::github::{FakeTracker, IssueLabels, Retried, forward_tracker};
+    use crate::factory::github_repo;
+    use crate::factory::ledger::events::Outcome;
+    use crate::factory::ledger::testing::{T0, ledger, open_store, ticking};
+
+    const REPO_URL: &str = "https://github.com/Trilogy-Care/tc-supplier-portal-v2";
+    const SPELLED: &str = "Trilogy-Care/tc-supplier-portal-v2";
+    const ISSUE: u64 = 2796;
+    const CONFIG: &str = "factory:\n  instructors: [softfac-owner]\n  base: main\n  provision: [cargo fetch]\n  gate:\n    - cargo test\n  limits: { minutes: 90, gate_retries: 2 }\n  autonomy: pr\n";
+
+    struct GitHub {
+        issues: CaseSensitive,
+        rest: TextChecked,
+    }
+
+    impl GitHub {
+        fn new(issues: CaseSensitive) -> Self {
+            Self {
+                issues,
+                rest: TextChecked::new(FakeTracker::new(), Some(CONFIG), TextCheck::Unchanged),
+            }
+        }
+
+        fn rest(&self) -> &TextChecked {
+            &self.rest
+        }
+    }
+
+    impl Tracker for GitHub {
+        forward_tracker!(rest => label_writes, snapshot, list_issues, issue, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
+
+        fn issue_labels(
+            &self,
+            repo: &str,
+            numbers: &[u64],
+        ) -> Result<BTreeMap<u64, IssueLabels>, TrackerError> {
+            Tracker::issue_labels(&self.issues, repo, numbers)
+        }
+
+        fn retry_stuck(
+            &self,
+            repo: &str,
+            issue: u64,
+            approved_at: &str,
+        ) -> Result<Retried, TrackerError> {
+            Tracker::retry_stuck(self.rest(), repo, issue, approved_at)
+        }
+    }
+
+    struct Stuck {
+        _dir: TempDir,
+        store: Arc<Mutex<Store>>,
+        me: MachineId,
+        project: ProjectId,
+        run: RunId,
+    }
+
+    impl Stuck {
+        fn ledger(&self) -> Ledger {
+            ledger(&self.store, self.me, 3, ticking(T0, 1))
+        }
+
+        fn ask(&self, github: &GitHub) -> Result<(), NotAsked> {
+            let me = self.me;
+            ask(
+                Asking {
+                    ledger: &self.ledger(),
+                    project: self.project,
+                    book: &Book::default(),
+                    online: &|| BTreeSet::from([me]),
+                    asked_by: ResumeAsker::Card { machine: me },
+                    message: None,
+                },
+                &self.run,
+                |_| Some((github, None)),
+            )
+        }
+
+        fn asked(&self) -> Option<ResumeState> {
+            let held = self.store.lock().unwrap().resume_ask(&self.run).unwrap();
+            held.map(|held| held.record.state)
+        }
+    }
+
+    fn stuck_run() -> Stuck {
+        let (dir, store) = open_store();
+        let (me, project) = (MachineId::random(), ProjectId::random());
+        let (session, workspace) = (SessionId::random(), WorkspaceId::random());
+        let run = RunId::new(&github_repo(REPO_URL).unwrap(), ISSUE, 1).unwrap();
+        {
+            let mut store = store.lock().unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            settings.machines.push(Machine {
+                id: me,
+                name: "machine-0".into(),
+                address: "100.64.0.1".into(),
+                key: Default::default(),
+            });
+            settings.projects.push(Project {
+                id: project,
+                name: "supplier-portal".into(),
+                repo: REPO_URL.into(),
+            });
+            assert!(store.apply_settings(settings).unwrap());
+            let version = store.own_next_version().unwrap();
+            let body = Session {
+                provider: Provider::Claude,
+                id: session,
+                workspace,
+                terminal: TerminalId::random(),
+                model: "claude-opus-5-5".into(),
+                state: SessionState::Idle,
+                name: None,
+                since: None,
+                folder: None,
+                conversation: Some("conversation-1".into()),
+                transcript: None,
+                resumed_from: None,
+                account: None,
+                run: Some(run.clone()),
+                origin: None,
+                director_thread: false,
+            };
+            let record = AnyRecord::Session(Record {
+                owner: me,
+                version,
+                deleted: false,
+                body,
+            });
+            store.apply(&record, me).unwrap();
+        }
+        let stuck = Stuck {
+            _dir: dir,
+            store,
+            me,
+            project,
+            run,
+        };
+        let moved = |from, to| Event::StateChanged { from, to };
+        let ledger = stuck.ledger();
+        for event in [
+            Event::Claimed {
+                machine: me.to_string(),
+                github_user: "softfac-bot".into(),
+            },
+            Event::StepChanged {
+                step: "approved 2026-12-01T00:00:00Z".into(),
+            },
+            Event::SessionLaunched {
+                thread_id: session.0.to_string(),
+                worktree: Some(workspace.0.to_string()),
+                branch: Some("fac/2796-1".into()),
+                model_instance: None,
+                model: None,
+                model_options: None,
+                resumed_from: None,
+                base: None,
+                title: None,
+            },
+            moved(State::Ready, State::Triage),
+            moved(State::Triage, State::Building),
+            moved(State::Building, State::Stuck),
+            Event::Stuck {
+                reason: "the gate failed".into(),
+                branch: None,
+                commits_ahead: None,
+            },
+            Event::Finished {
+                outcome: Outcome::Stuck,
+                total_ms: 0,
+                gate_attempts: 0,
+                review_cycles: None,
+                pr_url: None,
+                pr_end: None,
+            },
+        ] {
+            let cause = Cause::new(CauseStep::Pass, "resumed");
+            ledger.write(&stuck.run, &event, &cause).unwrap();
+        }
+        stuck
+    }
+
+    #[test]
+    fn its_stuck_run_is_resumed() {
+        let stuck = stuck_run();
+        assert_eq!(stuck.run.repo(), "trilogy-care/tc-supplier-portal-v2");
+        let github =
+            GitHub::new(CaseSensitive::new(SPELLED).with(ISSUE, "OPEN", &["factory:stuck"]));
+        let asked = stuck.ask(&github);
+        assert!(asked.is_ok(), "{asked:?}");
+        assert_eq!(stuck.asked(), Some(ResumeState::Starting));
+    }
+
+    #[test]
+    fn a_run_whose_issue_github_does_not_have_is_still_refused() {
+        let stuck = stuck_run();
+        let github = GitHub::new(CaseSensitive::new(SPELLED).with(7, "OPEN", &["factory:stuck"]));
+        let refused = stuck.ask(&github).unwrap_err();
+        assert!(
+            matches!(&refused, NotAsked::Refused(why) if why == "issue 2796 is not on GitHub"),
+            "{refused:?}"
+        );
+        assert_eq!(stuck.asked(), None);
+    }
+
+    #[test]
+    fn a_repo_whose_name_cannot_be_read_is_a_failed_read_not_a_missing_issue() {
+        let stuck = stuck_run();
+        let github = GitHub::new(CaseSensitive::new("Trilogy-Care/another"));
+        let failed = stuck.ask(&github).unwrap_err();
+        assert!(matches!(failed, NotAsked::Tracker(_)), "{failed:?}");
+        assert_eq!(stuck.asked(), None);
+    }
+}

@@ -3757,6 +3757,101 @@ where
 }
 
 #[cfg(test)]
+pub(crate) mod case_sensitive {
+    use std::collections::BTreeMap;
+    use std::sync::{Mutex, PoisonError};
+
+    use serde_json::{Value, json};
+
+    use crate::factory::github::gh::finish;
+    use crate::factory::github::{Answer, Gh, TrackerError};
+
+    pub(crate) struct CaseSensitive {
+        repo: &'static str,
+        issues: BTreeMap<u64, (&'static str, Vec<&'static str>)>,
+        calls: Mutex<Vec<Vec<String>>>,
+    }
+
+    impl CaseSensitive {
+        pub(crate) fn new(repo: &'static str) -> Self {
+            Self {
+                repo,
+                issues: BTreeMap::new(),
+                calls: Mutex::default(),
+            }
+        }
+
+        pub(crate) fn with(
+            mut self,
+            issue: u64,
+            state: &'static str,
+            labels: &[&'static str],
+        ) -> Self {
+            self.issues.insert(issue, (state, labels.to_vec()));
+            self
+        }
+
+        pub(crate) fn calls(&self) -> Vec<Vec<String>> {
+            self.calls
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        }
+
+        fn name_answer(&self, owner: &str, name: &str) -> Answer {
+            if self.repo.eq_ignore_ascii_case(&format!("{owner}/{name}")) {
+                let found = json!({"data": {"repository": {"nameWithOwner": self.repo}}});
+                return Answer::ok(found.to_string());
+            }
+            Answer::fail(
+                1,
+                format!("gh: Could not resolve to a Repository with the name '{owner}/{name}'."),
+            )
+        }
+
+        fn issue_at(&self, url: &str) -> Value {
+            let spelled = format!("https://github.com/{}/issues/", self.repo);
+            url.strip_prefix(&spelled)
+                .and_then(|number| number.parse().ok())
+                .and_then(|number: u64| Some((number, self.issues.get(&number)?)))
+                .map_or(Value::Null, |(number, (state, labels))| {
+                    let nodes: Vec<Value> = labels.iter().map(|l| json!({"name": l})).collect();
+                    json!({"number": number, "state": state, "labels": {"nodes": nodes}})
+                })
+        }
+    }
+
+    impl Gh for CaseSensitive {
+        fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
+            self.calls
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(args.to_vec());
+            let given: BTreeMap<&str, &str> = args
+                .iter()
+                .skip(3)
+                .step_by(2)
+                .filter_map(|variable| variable.split_once('='))
+                .collect();
+            let query = given.get("query").copied().unwrap_or_default();
+            let answer = if query.contains("nameWithOwner") {
+                self.name_answer(given["owner"], given["name"])
+            } else if query.contains("resource(url:") {
+                let data: serde_json::Map<String, Value> = given
+                    .iter()
+                    .filter_map(|(key, url)| Some((key.strip_prefix('u')?, url)))
+                    .map(|(number, url)| (format!("i{number}"), self.issue_at(url)))
+                    .collect();
+                Answer::ok(json!({"data": data}).to_string())
+            } else {
+                Answer::NotStarted(format!("not a call this fake answers: {args:?}"))
+            };
+            finish(args, answer)
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
 
@@ -4667,6 +4762,104 @@ mod tests {
             let error = issue_labels(&fake, repo, &[5]).unwrap_err();
             assert!(is_refused(&error), "{repo}: {error}");
             assert!(fake.calls().is_empty(), "{repo}");
+        }
+    }
+
+    mod the_repos_own_name {
+        use super::*;
+        use crate::factory::github::read::case_sensitive::CaseSensitive;
+
+        const SPELLED: &str = "Trilogy-Care/tc-supplier-portal-v2";
+        const LOWER: &str = "trilogy-care/tc-supplier-portal-v2";
+
+        fn github() -> CaseSensitive {
+            CaseSensitive::new(SPELLED)
+                .with(2796, "OPEN", &["factory:stuck", "type:fix"])
+                .with(2797, "CLOSED", &[])
+        }
+
+        fn names_read(calls: &[Vec<String>]) -> usize {
+            calls
+                .iter()
+                .filter(|call| call.iter().any(|arg| arg.contains("nameWithOwner")))
+                .count()
+        }
+
+        #[test]
+        fn an_issue_is_found_whatever_the_case_of_the_repo_given() {
+            for repo in [LOWER, SPELLED, "TRILOGY-CARE/TC-Supplier-Portal-V2"] {
+                let read = issue_labels(&github(), repo, &[2796, 2797]).unwrap();
+                assert_eq!(
+                    read.into_values().collect::<Vec<_>>(),
+                    vec![
+                        IssueLabels {
+                            number: 2796,
+                            labels: vec!["factory:stuck".into(), "type:fix".into()],
+                            closed: false,
+                        },
+                        IssueLabels {
+                            number: 2797,
+                            labels: Vec::new(),
+                            closed: true,
+                        },
+                    ],
+                    "{repo}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_number_github_has_no_issue_for_is_left_out() {
+            let read = issue_labels(&github(), LOWER, &[2796, 9999]).unwrap();
+            assert_eq!(read.into_keys().collect::<Vec<_>>(), vec![2796]);
+        }
+
+        #[test]
+        fn it_is_read_once_however_many_hundreds_of_numbers() {
+            let github = github();
+            let numbers: Vec<u64> = (2601..=2850).collect();
+            let read = issue_labels(&github, LOWER, &numbers).unwrap();
+            assert_eq!(read.into_keys().collect::<Vec<_>>(), vec![2796, 2797]);
+            let calls = github.calls();
+            assert_eq!(calls.len(), 4, "{calls:?}");
+            assert_eq!(names_read(&calls), 1, "{calls:?}");
+            assert_eq!(names_read(&calls[..1]), 1, "{calls:?}");
+        }
+
+        #[test]
+        fn it_is_not_read_for_no_number() {
+            let github = github();
+            assert!(issue_labels(&github, LOWER, &[]).unwrap().is_empty());
+            assert!(github.calls().is_empty());
+        }
+
+        #[test]
+        fn a_repo_github_does_not_name_fails_the_read_before_any_issue_is_looked_up() {
+            let github = CaseSensitive::new("Trilogy-Care/another");
+            let error = issue_labels(&github, LOWER, &[2796]).unwrap_err();
+            assert!(is_failed(&error), "{error}");
+            assert_eq!(github.calls().len(), 1, "{:?}", github.calls());
+        }
+
+        #[test]
+        fn an_answer_without_a_plain_owner_and_name_fails_the_read() {
+            for wrong in [
+                json!([]),
+                json!({"data": null}),
+                json!({"data": {}}),
+                json!({"data": {"repository": null}}),
+                json!({"data": {"repository": {}}}),
+                json!({"data": {"repository": {"nameWithOwner": null}}}),
+                json!({"data": {"repository": {"nameWithOwner": ""}}}),
+                json!({"data": {"repository": {"nameWithOwner": "Trilogy-Care"}}}),
+                json!({"data": {"repository": {"nameWithOwner": "Trilogy-Care/"}}}),
+                json!({"data": {"repository": {"nameWithOwner": "Trilogy-Care/../x"}}}),
+            ] {
+                let fake = FakeTracker::answering([Answer::ok(wrong.to_string())]);
+                let error = issue_labels(&fake, LOWER, &[2796]).unwrap_err();
+                assert!(is_parse(&error), "{wrong}: {error}");
+                assert_eq!(fake.calls().len(), 1, "{wrong}: {:?}", fake.calls());
+            }
         }
     }
 
