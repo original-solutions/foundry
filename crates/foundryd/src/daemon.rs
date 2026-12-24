@@ -2807,6 +2807,74 @@ mod tests {
             );
         }
 
+        mod provider_keys {
+            use foundry_proto::factory::{
+                AccountKind, AccountRecord, AccountStatus, FactoryBody, IdentityKey, Plan, Provider,
+            };
+            use foundry_proto::ids::AccountId;
+
+            use super::*;
+
+            #[tokio::test]
+            async fn a_built_nodes_removal_pass_deletes_the_keys_with_no_live_record() {
+                let dir = tempfile::tempdir().unwrap();
+                make_home(&dir.path().join("data")).unwrap();
+                let node = built(dir.path()).await;
+                let secrets = node.api.secrets.clone().unwrap();
+                let key = |label: &str| {
+                    let id = AccountId::random();
+                    let record = AccountRecord {
+                        kind: AccountKind::Endpoint,
+                        id,
+                        owner: node.me,
+                        provider: Provider::Codex,
+                        identity: IdentityKey::new("key", label),
+                        email: label.into(),
+                        plan: Plan::default(),
+                        directory: dir.path().join("accounts").display().to_string(),
+                        default_login: false,
+                        status: AccountStatus::Ready,
+                        at_limit: None,
+                        removed: false,
+                    };
+                    let mut store = node.store.lock().unwrap();
+                    store
+                        .write_own_factory(node.me, FactoryBody::Account(record.clone()))
+                        .unwrap();
+                    record
+                };
+                let (kept, gone) = (key("kept"), key("gone"));
+                let names =
+                    |id: AccountId| [format!("provider-key:{id}"), format!("provider-url:{id}")];
+                let orphan = AccountId::random();
+                for name in [kept.id, gone.id, orphan].into_iter().flat_map(names) {
+                    secrets.set(&name, "x").unwrap();
+                }
+                secrets.set("gateway", "x").unwrap();
+                {
+                    let mut store = node.store.lock().unwrap();
+                    let mut held = store.settings().unwrap();
+                    held.seq += 1;
+                    held.accounts
+                        .providers
+                        .entry(Provider::Codex)
+                        .or_default()
+                        .removed
+                        .insert(gone.identity.clone());
+                    store.apply_settings(held).unwrap();
+                }
+
+                node.sessions.login().removals().await;
+
+                for name in names(kept.id).iter().map(String::as_str).chain(["gateway"]) {
+                    assert!(secrets.get(name).unwrap().is_some(), "{name}");
+                }
+                for name in [gone.id, orphan].into_iter().flat_map(names) {
+                    assert_eq!(secrets.get(&name).unwrap(), None, "{name}");
+                }
+            }
+        }
+
         mod director_work {
             use foundry_proto::director_thread::{DirectorEvent, DirectorEventKind, DirectorWork};
             use foundry_proto::factory::FactoryBody;

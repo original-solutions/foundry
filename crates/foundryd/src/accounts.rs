@@ -996,12 +996,7 @@ impl Keys {
     fn may_add(&self, new: &NewKey) -> Result<(), KeyError> {
         let store = lock(&self.store);
         let settings = store.settings()?;
-        let mut protocols = BTreeMap::new();
-        for machine in settings.machines.iter().filter(|m| m.id != self.me) {
-            if let Some(speaks) = store.factory_catch_up(machine.id)?.spoke {
-                protocols.insert(machine.id, speaks);
-            }
-        }
+        let protocols = store.last_links()?;
         if let Some(behind) = (self.behind)(&settings, self.me, &protocols, AGENT_PROVIDERS_SINCE) {
             return Err(KeyError::Behind(behind));
         }
@@ -1103,11 +1098,12 @@ impl Keys {
         if stored.peek().is_none() {
             return;
         }
-        let live: BTreeSet<String> = match lock(&self.store).accounts() {
-            Ok(records) => records
+        let kept: BTreeSet<String> = match lock(&self.store).accounts_and_unreadable() {
+            Ok((records, unreadable)) => records
                 .into_iter()
                 .filter(|record| record.owner == self.me && !record.removed)
                 .map(|record| record.id.to_string())
+                .chain(unreadable)
                 .collect(),
             Err(error) => {
                 tracing::warn!(%error, "the stored keys were not checked against the accounts");
@@ -1115,7 +1111,7 @@ impl Keys {
             }
         };
         for (name, id) in stored {
-            if !live.contains(id) {
+            if !kept.contains(id) {
                 self.forget(name);
             }
         }

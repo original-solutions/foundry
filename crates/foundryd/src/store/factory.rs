@@ -1897,6 +1897,12 @@ impl Store {
     }
 
     pub fn accounts(&self) -> Result<Vec<AccountRecord>, StoreError> {
+        Ok(self.accounts_and_unreadable()?.0)
+    }
+
+    pub(crate) fn accounts_and_unreadable(
+        &self,
+    ) -> Result<(Vec<AccountRecord>, Vec<String>), StoreError> {
         let mut query = self
             .db
             .read("SELECT id, version, record FROM factory_records WHERE kind = 'account'")?;
@@ -1910,6 +1916,7 @@ impl Store {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut accounts = Vec::new();
+        let mut unreadable = Vec::new();
         for (id, version, json) in rows {
             match decode_row("account", &id, &json) {
                 Ok(FactoryBody::Account(account)) => accounts.push(account),
@@ -1918,11 +1925,12 @@ impl Store {
                     if first_warning(&self.db, "account", &id, version) {
                         tracing::warn!(%id, %error, "an account record this build cannot read is left out");
                     }
+                    unreadable.push(id);
                 }
             }
         }
         accounts.sort_by_key(|account| (account.owner, account.id));
-        Ok(accounts)
+        Ok((accounts, unreadable))
     }
 
     fn manual_workspaces_in(

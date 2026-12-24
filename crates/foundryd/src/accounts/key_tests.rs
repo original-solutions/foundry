@@ -155,6 +155,17 @@ impl Fixture {
         assert_eq!(self.folders(), Vec::<PathBuf>::new());
     }
 
+    fn write_row(&self, id: AccountId, record: &str) {
+        let conn = rusqlite::Connection::open(self.data.path().join("foundry.db")).unwrap();
+        let changed = conn
+            .execute(
+                "UPDATE factory_records SET record = ?1 WHERE kind = 'account' AND id = ?2",
+                rusqlite::params![record, id.to_string()],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+    }
+
     async fn tidied(&self) {
         self.keys.clone().after(async {}).await;
     }
@@ -482,6 +493,44 @@ async fn names_that_cannot_be_read_delete_nothing() {
     on.secrets.unnamed.store(1, Ordering::SeqCst);
     on.tidied().await;
     assert_eq!(on.names().len(), 1);
+}
+
+#[tokio::test]
+async fn a_record_this_build_cannot_read_keeps_its_key_and_url_until_it_reads_as_removed() {
+    let on = Fixture::new();
+    let kept = on.keys.clone().add(endpoint("a")).await.unwrap();
+    let orphan = AccountId::random();
+    on.secrets.held.set(&key_name(orphan), "x").unwrap();
+    on.write_row(kept.id, r#"{"from":"a later build"}"#);
+    assert_eq!(on.records(), vec![]);
+
+    on.tidied().await;
+    assert_eq!(on.names(), vec![key_name(kept.id), url_name(kept.id)]);
+
+    on.mark_removed(&kept);
+    on.tidied().await;
+    assert_eq!(on.names(), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_adds_of_one_identity_at_the_same_time_store_one_key() {
+    let on = Fixture::new();
+    let (open, gate) = std::sync::mpsc::channel();
+    *lock(&on.secrets.gate) = Some(gate);
+    let first = tokio::spawn(on.keys.clone().add(claude("a")));
+    while on.names().is_empty() {
+        tokio::task::yield_now().await;
+    }
+    let mut second = tokio::spawn(on.keys.clone().add(claude("a")));
+    let early = tokio::time::timeout(Duration::from_millis(200), &mut second).await;
+    assert!(early.is_err(), "the second add ran during the first");
+    open.send(()).unwrap();
+    let added = first.await.unwrap().unwrap();
+    let refused = second.await.unwrap().unwrap_err();
+    assert!(matches!(refused, KeyError::Held { .. }), "{refused}");
+    assert_eq!(on.names(), vec![key_name(added.id)]);
+    assert_eq!(on.folders().len(), 1);
+    assert_eq!(on.records(), vec![added]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
