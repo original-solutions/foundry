@@ -15,6 +15,7 @@ use crate::factory::text::{sanitize, unverified_block};
 pub const KEEP: usize = 20;
 const SUMMARIES: usize = 3;
 const FIRST_OPEN: usize = 5;
+const UNCHECKED: &str = "its issues could not be checked";
 const FULL_LIST: &str =
     "The full list, with every open line, is in `projects.md`, beside this file.";
 
@@ -25,6 +26,7 @@ pub struct Project<'a> {
     pub drafts: &'a [RunId],
     pub rulings: &'a [RunId],
     pub waiting: &'a [RunId],
+    pub unchecked: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -232,19 +234,26 @@ fn project_lines(projects: &[Project], quiet: bool, lines: Lines) -> String {
     }
     let mut out = String::new();
     let mut others = 0;
+    let mut others_unchecked = 0;
     let mut cut = false;
     for project in projects {
         let name = line(project.name);
         let open = project.open();
         if open.is_empty() {
-            if quiet {
-                out.push_str(&format!("- {name}: nothing open\n"));
-            } else {
-                others += 1;
+            match (quiet, project.unchecked) {
+                (true, true) => out.push_str(&format!("- {name}: {UNCHECKED}\n")),
+                (true, false) => out.push_str(&format!("- {name}: nothing open\n")),
+                (false, true) => others_unchecked += 1,
+                (false, false) => others += 1,
             }
             continue;
         }
-        out.push_str(&format!("- {name}\n"));
+        let judged = !project.drafts.is_empty() || !project.waiting.is_empty();
+        out.push_str(&match (project.unchecked, judged) {
+            (true, true) => format!("- {name}: {UNCHECKED}, so some of these may be finished\n"),
+            (true, false) => format!("- {name}: {UNCHECKED}\n"),
+            (false, _) => format!("- {name}\n"),
+        });
         let kept = match lines {
             Lines::Every | Lines::One => open.len(),
             Lines::FirstOpen => open.len().min(FIRST_OPEN),
@@ -264,6 +273,12 @@ fn project_lines(projects: &[Project], quiet: bool, lines: Lines) -> String {
     }
     if others > 0 {
         out.push_str(&format!("- and {others} other projects\n"));
+        cut = true;
+    }
+    if others_unchecked > 0 {
+        out.push_str(&format!(
+            "- and {others_unchecked} other projects, whose issues could not be checked\n"
+        ));
         cut = true;
     }
     if cut {
@@ -483,6 +498,7 @@ mod tests {
                 drafts,
                 rulings,
                 waiting,
+                unchecked: false,
             }
         }
 
@@ -1114,6 +1130,92 @@ mod tests {
                 for issue in id * 10..id * 10 + 10 {
                     at(&files.projects, &format!(": acme/app#{issue}, attempt 2\n"));
                 }
+            }
+        }
+
+        mod issues_not_checked {
+            use super::*;
+            use crate::factory::director_thread::body::{FULL_LIST, Lines, project_lines};
+
+            fn unchecked<'a>(id: u128, name: &'a str, drafts: &'a [RunId]) -> Project<'a> {
+                Project {
+                    unchecked: true,
+                    ..project(id, name, drafts, &[], &[])
+                }
+            }
+
+            #[test]
+            fn a_project_with_no_line_says_so_in_place_of_nothing_open() {
+                let asked = message(9, ASKED);
+                let projects = [
+                    unchecked(1, "unread", &[]),
+                    project(2, "quiet", &[], &[], &[]),
+                ];
+                let files = files(&turn(&asked, &[], &projects, &[]));
+                for file in [&files.body, &files.projects] {
+                    at(
+                        file,
+                        "- unread: its issues could not be checked\n- quiet: nothing open\n",
+                    );
+                }
+            }
+
+            #[test]
+            fn it_is_still_said_when_the_quiet_projects_are_folded_and_the_lines_counted() {
+                let asked = message(9, ASKED);
+                let open: Vec<_> = (1..=3_000).map(run).collect();
+                let projects = [
+                    unchecked(1, "busy", &open),
+                    unchecked(2, "unread", &[]),
+                    unchecked(3, "unread too", &[]),
+                    project(4, "quiet", &[], &[], &[]),
+                ];
+                let files = files(&turn(&asked, &[], &projects, &[]));
+                is_under_half(&files);
+                in_order(
+                    &files.body,
+                    &[
+                        "- busy: its issues could not be checked, so some of these may be finished\n",
+                        "- and 1 other projects\n",
+                        "- and 2 other projects, whose issues could not be checked\n",
+                        "Some lines are not shown.",
+                    ],
+                );
+                assert!(!files.body.contains("nothing open"));
+                at(
+                    &files.projects,
+                    "- unread too: its issues could not be checked\n",
+                );
+            }
+
+            #[test]
+            fn only_a_draft_or_a_waiting_run_is_said_to_be_perhaps_finished() {
+                let (one, two) = ([run(1)], [run(2)]);
+                let unread = |drafts, rulings, waiting| Project {
+                    unchecked: true,
+                    ..project(1, "unread", drafts, rulings, waiting)
+                };
+                let head = |project: Project| {
+                    let lines = project_lines(&[project], true, Lines::Every);
+                    lines.lines().next().unwrap().to_owned()
+                };
+                let said = "- unread: its issues could not be checked";
+                let doubted = format!("{said}, so some of these may be finished");
+                assert_eq!(head(unread(&[], &one, &[])), said);
+                assert_eq!(head(unread(&two, &one, &[])), doubted);
+                assert_eq!(head(unread(&[], &one, &two)), doubted);
+            }
+
+            #[test]
+            fn only_unread_projects_folded_still_point_at_the_full_list() {
+                let projects = [unchecked(1, "unread", &[])];
+                let lines = project_lines(&projects, false, Lines::Every);
+                assert_eq!(
+                    lines,
+                    format!(
+                        "- and 1 other projects, whose issues could not be checked\n\nSome lines are not shown. {FULL_LIST}\n"
+                    )
+                );
             }
         }
 

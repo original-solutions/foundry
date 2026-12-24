@@ -6040,6 +6040,7 @@ mod tests {
             merge_note: None,
             merge_blocked: None,
             gate_attempt: None,
+            queue: None,
         });
         status
     }
@@ -6753,6 +6754,7 @@ mod tests {
             merge_note: None,
             merge_blocked: None,
             gate_attempt: None,
+            queue: None,
         });
         let record = FactoryRecord {
             owner: served.me,

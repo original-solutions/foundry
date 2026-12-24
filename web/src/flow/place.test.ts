@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AnyRecord, FactoryStatus, FactoryWaiting, HeldUp, HostSession, LiveRun, ManualWorkspace, ProjectFactory, SessionState, Shipping } from "../api";
 import type { AttentionItem } from "../attention/attention";
+import type { RunQueue } from "../generated/wire";
 import { fleet, withFactory } from "../fleet";
 import { runDead } from "../slots";
 import { ME, OTHER, factoryStatus, heldUp, liveRun, session, settings, terminal, waitingIssue, workspace } from "../test-fixtures";
@@ -1277,5 +1278,60 @@ describe("the model version a session ran, on a card", () => {
       ["s1", "opus 5.6"],
       ["s2", "haiku 4.5"],
     ]);
+  });
+});
+
+describe("Ready for merge with the merge queue on", () => {
+  const queued = (issue: number, state: RunQueue["state"], extra: Partial<RunQueue> = {}, repo = "r") =>
+    liveRun({ run: `o__${repo}__${issue}__1`, step: "pr-open", queue: { state, head: "a".repeat(40), ...extra } });
+  const plain = (issue: number, repo = "r") => liveRun({ run: `o__${repo}__${issue}__1`, step: "pr-open" });
+  const issues = (board: FlowBoard) => keys(board, "merge").map((key) => key.split("__").slice(1, 3).join(""));
+
+  it("sorts testing by place, then waiting by place, then the ones that wait for a person, then the ones not in the queue", () => {
+    const board = build({
+      statuses: runs(
+        queued(1, "out", { why: "lint has not finished" }),
+        queued(2, "person", { holds: [{ key: "path:a", text: "It changes a." }] }),
+        queued(3, "waiting", { place: 4 }),
+        queued(4, "waiting", { place: 3 }),
+        queued(5, "testing", { place: 2 }),
+        queued(6, "testing", { place: 1 }),
+      ),
+    });
+    expect(issues(board)).toEqual(["r6", "r5", "r4", "r3", "r2", "r1"]);
+  });
+
+  it("puts a card being tested before one that waits whatever their places say, and one with no place after its state's others", () => {
+    const board = build({ statuses: runs(queued(1, "waiting", { place: 1 }), queued(2, "testing"), queued(3, "testing", { place: 9 }), queued(4, "waiting")) });
+    expect(issues(board)).toEqual(["r3", "r2", "r1", "r4"]);
+  });
+
+  it("keeps issue order between two cards in the same state with no place, whatever place a person's card names", () => {
+    const board = build({ statuses: runs(queued(20, "person", { place: 1 }), queued(3, "person", { place: 2 }), queued(11, "out", { place: 1 }), queued(9, "out", { place: 2 })) });
+    expect(issues(board)).toEqual(["r3", "r20", "r9", "r11"]);
+  });
+
+  it("sorts a state from a newer Foundry after the ones not in the queue and before a run with no queue", () => {
+    const board = build({ statuses: runs(plain(1), queued(4, "unknown", { place: 1 }), queued(3, "unknown", { place: 2 }), queued(9, "out")) });
+    expect(issues(board)).toEqual(["r9", "r3", "r4", "r1"]);
+  });
+
+  it("keeps today's order for a project with no queue and for cards with no run", () => {
+    const board = build({
+      records: [...manualWith("idle", { ws: "m2", version: 8 }), ...manualWith("idle", { ws: "m1", version: 3 })],
+      prs: { m1: shipping("open"), m2: shipping("open") },
+      statuses: statuses(status("p2", { runs: [plain(20, "s"), plain(3, "s")] }), status("p1", { runs: [queued(1, "waiting", { place: 2 }), queued(9, "testing", { place: 1 })] })),
+    });
+    expect(keys(board, "merge")).toEqual(["o__r__9__1", "o__r__1__1", "o__s__3__1", "o__s__20__1", "m1", "m2"]);
+  });
+
+  it("keeps projects in their own order, a queue in the second never lifting a card over the first's", () => {
+    const board = build({ statuses: statuses(status("p2", { runs: [queued(1, "testing", { place: 1 }, "s")] }), status("p1", { runs: [plain(8), plain(7)] })) });
+    expect(keys(board, "merge")).toEqual(["o__r__7__1", "o__r__8__1", "o__s__1__1"]);
+  });
+
+  it("leaves the other columns alone", () => {
+    const gating = (issue: number, place: number) => ({ ...queued(issue, "testing", { place }), step: "building", gating: true });
+    expect(keys(build({ statuses: runs(gating(8, 1), gating(7, 2)) }), "gate")).toEqual(["o__r__7__1", "o__r__8__1"]);
   });
 });

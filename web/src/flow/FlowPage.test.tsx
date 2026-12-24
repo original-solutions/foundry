@@ -3573,3 +3573,55 @@ describe("flow filter", () => {
     });
   });
 });
+
+describe("the merge queue at the head of Ready for merge", () => {
+  const phone = () => vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  const RED = "main is red: lint";
+  const stopped = "Stopped: lint did not run on a foundry-queue/ branch.";
+  const two = settings({ projects: [{ id: "p1", name: "demo", repo: "/tmp/demo.git" }, { id: "p2", name: "other", repo: "/tmp/other.git" }] });
+  const withQueue = (project: string, queue: FactoryStatus["queue"], runs: LiveRun[] = []): FactoryStatus => ({ ...status(project, { runs }), queue });
+  const merge = () => screen.getByRole("region", { name: "Ready for merge" });
+  const said = (root: Element) => [...root.querySelectorAll("[data-queue-head] > div")].map((row) => row.textContent);
+
+  afterEach(() => setFlowFilter({}));
+
+  it("shows the line above the cards, in that column only", async () => {
+    await showFlow(fleet({ factory: { p1: withQueue("p1", { line: RED }, [holding(6, ME, { title: "six", step: "pr-open" })]) } }));
+    expect(said(document.body)).toEqual([RED]);
+    const line = within(merge()).getByText(RED);
+    expect(line.compareDocumentPosition(within(merge()).getByRole("article")) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  });
+
+  it("shows nothing while the queue is off", async () => {
+    await showFlow(fleet({ factory: busy }));
+    expect(document.querySelector("[data-queue-head]")).toBeNull();
+  });
+
+  it("names each line's project with two on the board, and drops the name when the filter leaves one", async () => {
+    await showFlow(fleet({ settings: two, factory: { p1: withQueue("p1", { line: RED }, [holding(1)]), p2: withQueue("p2", { line: stopped, try_again: true }) } }));
+    expect(said(merge())).toEqual([`demo: ${RED}`, `other: ${stopped}Try again`]);
+    act(() => setFlowFilter({ project: "p2" }));
+    expect(said(merge())).toEqual([`${stopped}Try again`]);
+  });
+
+  it("tries again from the column", async () => {
+    let tried = 0;
+    await showFlow(fleet({ factory: { p1: withQueue("p1", { line: stopped, try_again: true }, [holding(1)]) } }), undefined, {}, {
+      "POST /api/projects/p1/merge-queue/try-again": () => {
+        tried += 1;
+        return json(200, {});
+      },
+    });
+    fireEvent.click(within(merge()).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(tried).toBe(1));
+  });
+
+  it("keeps the column on a phone with no card in it, and its stage a count that opens it", async () => {
+    phone();
+    await showFlow(fleet({ factory: { p1: withQueue("p1", { line: stopped, try_again: true }, [holding(1)]) } }));
+    expect(said(merge())).toEqual([`${stopped}Try again`]);
+    const stage = within(screen.getByRole("navigation", { name: "Stages" })).getByRole<HTMLButtonElement>("button", { name: "Merge, 0" });
+    expect(stage.disabled).toBe(false);
+    expect(stage.children[0].textContent).toBe("0");
+  });
+});
