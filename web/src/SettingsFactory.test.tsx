@@ -768,7 +768,7 @@ describe("SettingsFactory", () => {
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
       await waitFor(() => expect(bar()).toBeNull());
       expect(calls.filter((c) => c.method === "POST")).toEqual([
-        { url: "/api/factory/settings", method: "POST", body: { ...saved, model: "claude-opus-5-5" } },
+        { url: "/api/factory/settings", method: "POST", body: { ...saved, model: "claude-opus-5-5", pool: "ignore" } },
       ]);
     });
 

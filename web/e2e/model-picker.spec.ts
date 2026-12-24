@@ -45,8 +45,10 @@ async function scrollsTo(page: Page, popover: Locator, name: string) {
 }
 
 async function reachesEveryRow(page: Page, popover: Locator) {
-  await expect(popover.getByRole("group", { name: "Models" }).getByRole("button")).toHaveCount(12);
+  const models = popover.getByRole("group", { name: "Models" }).getByRole("button");
+  await expect(models).toHaveCount(12);
   await insideViewport(page, popover);
+  await expect(models.nth(2)).toBeInViewport({ ratio: 1 });
   await expect(popover.getByRole("textbox", { name: "Search models" })).toBeInViewport({ ratio: 1 });
   await scrollsTo(page, popover, LAST);
   await scrollsTo(page, popover, "Custom model…");
@@ -55,6 +57,7 @@ async function reachesEveryRow(page: Page, popover: Locator) {
 for (const [what, viewport] of [
   ["a 375 × 667 phone", { width: 375, height: 667 }],
   ["a short desktop window", { width: 1280, height: 500 }],
+  ["a phone on its side", { width: 667, height: 375 }],
 ] as const) {
   test.describe(`the model picker on ${what}`, () => {
     test.use({ viewport });
