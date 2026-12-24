@@ -564,7 +564,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         &home,
         sessions::Config {
             claude: claude.clone(),
-            codex,
+            codex: codex.clone(),
             claude_json,
             hook_port: port,
             gateway_url: gateway_url.clone(),
@@ -864,6 +864,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 gateway_reader.clone(),
                 sandbox,
                 claude,
+                codex,
                 home.clone(),
             )),
         ),
@@ -2609,6 +2610,62 @@ mod tests {
             }
             watch.abort();
             assert_eq!(held.expect("a record").sandbox, Some(false));
+        }
+
+        mod the_codex_command_reaches_the_held_loop {
+            use super::*;
+            use crate::codex_models::{CODEX_READ_HOME, tests as codex};
+
+            #[tokio::test]
+            async fn a_built_nodes_held_record_has_the_version_each_command_it_was_given_prints() {
+                let dir = tempfile::tempdir().unwrap();
+                let data = dir.path().join("data");
+                make_home(&data).unwrap();
+                let models = codex::printing(dir.path(), codex::PRINTED);
+                let stand_in = codex::stand_in(dir.path(), "echo 'codex-cli 0.179.0'", &models);
+                let node = build(NodeConfig {
+                    seams: Seams {
+                        claude: Some(vec!["echo".into(), "2.1.300 (Claude Code)".into()]),
+                        codex: Some(vec![stand_in.display().to_string()]),
+                        ..Seams::default()
+                    },
+                    ..config(dir.path())
+                })
+                .await
+                .unwrap();
+                let (_, watch) = node
+                    .services
+                    .into_iter()
+                    .find(|(name, _)| *name == "the logins and skill this machine holds")
+                    .unwrap();
+                let watch = tokio::spawn(watch);
+                let mut held = None;
+                for _ in 0..600 {
+                    held = node.store.lock().unwrap().held(node.me).unwrap();
+                    if held
+                        .as_ref()
+                        .is_some_and(|held| held.claude.is_some() && !held.agents.is_empty())
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                watch.abort();
+
+                let held = held.expect("a record");
+                assert_eq!(held.claude.unwrap().version.as_deref(), Some("2.1.300"));
+                assert_eq!(held.agents.len(), 1, "{:?}", held.agents);
+                assert_eq!(held.agents[0].version.as_deref(), Some("0.179.0"));
+                assert_eq!(held.agents[0].models, codex::listed());
+                let home = data.join(CODEX_READ_HOME);
+                assert_eq!(
+                    codex::calls(dir.path()),
+                    [
+                        format!("--version|{}", home.display()),
+                        format!("debug models|{}", home.display()),
+                    ]
+                );
+            }
         }
 
         #[test]
