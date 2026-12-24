@@ -2422,6 +2422,35 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_base_that_moved_after_the_branch_was_cut_adds_none_of_its_own_files() {
+            let mut repo = repo();
+            let tree = repo.path.clone();
+            let cut = repo.base.clone();
+            let before = after_a_council(&repo).await;
+            git(&tree, &["checkout", "-q", "-b", "moved", &cut]);
+            std::fs::create_dir_all(tree.join(".dw")).unwrap();
+            std::fs::write(tree.join(".dw/x"), "theirs\n").unwrap();
+            git(&tree, &["add", ".dw/x"]);
+            git(&tree, &["commit", "-q", "-m", "the base moves"]);
+            repo.base = git(&tree, &["rev-parse", "HEAD"]);
+            git(&tree, &["checkout", "-q", "--detach", &repo.head]);
+
+            let council = after_a_council(&repo).await;
+            let review_gate = after_review_gate(&repo).await;
+
+            let names: Vec<&str> = council
+                .as_deref()
+                .unwrap()
+                .iter()
+                .map(|file| file.new_path.as_str())
+                .collect();
+            assert!(!names.is_empty());
+            assert!(!names.contains(&".dw/x"), "{names:?}");
+            assert_eq!(council, before);
+            assert_eq!(review_gate, council);
+        }
+
+        #[tokio::test]
         async fn a_branch_that_changes_nothing_is_an_empty_list_after_either_review() {
             let mut repo = repo();
             git(
