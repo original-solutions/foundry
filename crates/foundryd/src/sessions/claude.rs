@@ -24,7 +24,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::accounts::{
-    GITHUB_SIGN_INS, PROVIDERS, live_any, live_here, live_of, removed_claude, removed_of,
+    GITHUB_SIGN_INS, Keys, PROVIDERS, kept_of, key_name, live_any, live_here, live_of,
+    removed_claude, removed_of,
 };
 use crate::claude_auth::{LoggedOut, logged_in};
 use crate::codex_auth;
@@ -534,18 +535,21 @@ pub fn factory_context_args() -> Vec<String> {
         .into()
 }
 
-pub(super) fn without_agents(argv: Vec<String>) -> Vec<String> {
-    [
-        "/usr/bin/env",
-        "-u",
-        "SSH_AUTH_SOCK",
-        "-u",
-        "GPG_AGENT_INFO",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .chain(argv)
-    .collect()
+pub(super) const AGENTS: [&str; 2] = ["SSH_AUTH_SOCK", "GPG_AGENT_INFO"];
+
+pub(super) const KEY_VAR: &str = "ANTHROPIC_API_KEY";
+
+pub(super) const KEY_RIVALS: [&str; 2] = ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"];
+
+pub(super) fn without(names: &[&str], argv: Vec<String>) -> Vec<String> {
+    if names.is_empty() {
+        return argv;
+    }
+    std::iter::once("/usr/bin/env")
+        .chain(names.iter().flat_map(|name| ["-u", name]))
+        .map(str::to_owned)
+        .chain(argv)
+        .collect()
 }
 
 pub fn local_factory_args(effort: &str) -> Vec<String> {
@@ -1294,14 +1298,10 @@ pub const LOGIN_EVERY: Duration = Duration::from_secs(5 * 60);
 
 type Answer = Result<Result<SignIn, AuthStatusError>, LoggedOut>;
 
-fn has_folder_here(me: MachineId) -> impl Fn(&AccountRecord) -> bool {
-    move |record| record.owner == me && record.provider == Provider::Claude && !record.removed
-}
-
 fn startable(me: MachineId) -> impl Fn(&AccountRecord) -> bool {
-    let has_folder = has_folder_here(me);
+    let kept = kept_of(me, Provider::Claude);
     move |record| {
-        has_folder(record)
+        kept(record)
             && match record.kind {
                 AccountKind::Subscription | AccountKind::ApiKey | AccountKind::Endpoint => true,
                 AccountKind::Unknown => false,
@@ -1707,7 +1707,7 @@ impl Held {
                     let removed = removed_of(&settings, provider);
                     accounts
                         .iter()
-                        .filter(|record| live_of(me, provider)(record))
+                        .filter(|record| kept_of(me, provider)(record))
                         .filter(|record| removed.contains(&record.identity))
                         .cloned()
                         .collect::<Vec<_>>()
@@ -1755,6 +1755,7 @@ pub struct Login {
     began: AtomicU64,
     last: Mutex<(u64, Option<LoggedOut>)>,
     held: OnceLock<Held>,
+    keys: OnceLock<Arc<Keys>>,
 }
 
 impl Login {
@@ -1768,7 +1769,12 @@ impl Login {
             began: AtomicU64::new(0),
             last: Mutex::new((0, None)),
             held: OnceLock::new(),
+            keys: OnceLock::new(),
         }
+    }
+
+    pub fn set_keys(&self, keys: Arc<Keys>) {
+        let _ = self.keys.set(keys);
     }
 
     pub fn set_secrets(&self, secrets: Arc<dyn Secrets>) {
@@ -1821,7 +1827,7 @@ impl Login {
         let (records, _) = held.read().await?;
         Ok(records
             .into_iter()
-            .filter(has_folder_here(held.me))
+            .filter(kept_of(held.me, Provider::Claude))
             .map(|record| PathBuf::from(record.directory))
             .chain(held.default_dir.clone())
             .collect())
@@ -1997,6 +2003,41 @@ impl Login {
         Ok((!at_default).then_some(dir))
     }
 
+    pub(super) async fn key_of(
+        &self,
+        account: &SessionAccount,
+    ) -> Result<Option<String>, SessionError> {
+        if !account.identity.is_key() {
+            return Ok(None);
+        }
+        let (Some(held), Some(secrets)) = (self.held.get(), self.secrets.get()) else {
+            return Err(Refusal::Removed.refused(account.identity.email(), "this machine"));
+        };
+        let me = held.me;
+        let (records, settings) = held.read().await?;
+        let record = records
+            .iter()
+            .filter(|record| kept_of(me, Provider::Claude)(record))
+            .find(|record| record.identity == account.identity);
+        let label = record.map_or(account.identity.email(), |record| record.email.as_str());
+        let stored = match record {
+            Some(record) => {
+                let (secrets, name) = (secrets.clone(), key_name(record.id));
+                super::blocking(move || secrets.get(&name))
+                    .await?
+                    .map_err(|error| {
+                        SessionError::Refused(format!(
+                            "the account's key could not be read: {error}"
+                        ))
+                    })?
+            }
+            None => None,
+        };
+        stored
+            .map(Some)
+            .ok_or_else(|| Refusal::Removed.refused(label, &machine_name(&settings, me)))
+    }
+
     pub(crate) async fn round(&self) {
         if self.own_login().await {
             let answer = self.ask().await;
@@ -2033,8 +2074,12 @@ impl Login {
     }
 
     pub(crate) async fn removals(&self) {
-        if let Some(held) = self.held.get() {
-            held.removals().await;
+        let Some(held) = self.held.get() else {
+            return;
+        };
+        match self.keys.get() {
+            Some(keys) => keys.clone().after(held.removals()).await,
+            None => held.removals().await,
         }
     }
 
@@ -3630,6 +3675,14 @@ mod tests {
             rest.as_object_mut().unwrap().remove("sandbox");
             assert_eq!(rest, factory_settings_json(curl, None));
             assert!(settings["hooks"]["PermissionRequest"].is_array());
+        }
+
+        #[test]
+        fn a_sandboxed_kinds_commands_may_still_read_proc() {
+            let settings = machinery().settings();
+            assert!(!list(&settings, "filesystem", "denyRead").is_empty());
+            assert!(may_read(&settings, Path::new("/proc/self/environ")));
+            assert!(may_read(&settings, Path::new("/proc/cpuinfo")));
         }
 
         #[test]
@@ -5993,6 +6046,145 @@ mod account_checks {
                 .count(),
             1
         );
+    }
+
+    mod key_accounts {
+        use foundry_proto::factory::AccountKind;
+
+        use super::*;
+
+        fn codex(rig: &Rig, id: &str) -> AccountRecord {
+            let record = AccountRecord {
+                kind: AccountKind::ApiKey,
+                provider: Provider::Codex,
+                identity: IdentityKey::new("key", id),
+                ..rig.account("Codex key", AccountStatus::Ready)
+            };
+            rig.write(&record);
+            record
+        }
+
+        fn claude(rig: &Rig, id: &str) -> AccountRecord {
+            let record = AccountRecord {
+                kind: AccountKind::ApiKey,
+                identity: IdentityKey::new("key", id),
+                ..rig.account("Claude key", AccountStatus::Failed)
+            };
+            rig.write(&record);
+            record
+        }
+
+        fn remove(rig: &Rig, provider: Provider, identity: &IdentityKey) {
+            let mut store = rig.store.lock().unwrap();
+            let mut held = store.settings().unwrap();
+            held.seq += 1;
+            held.accounts
+                .providers
+                .entry(provider)
+                .or_default()
+                .removed
+                .insert(identity.clone());
+            store.apply_settings(held).unwrap();
+        }
+
+        #[tokio::test]
+        async fn the_removed_set_of_each_provider_marks_only_that_providers_rows() {
+            let rig = Rig::new(Some("http://gateway"));
+            let (ours, theirs) = (claude(&rig, "one"), codex(&rig, "one"));
+
+            remove(&rig, Provider::Codex, &theirs.identity);
+            rig.login.removals().await;
+
+            assert!(rig.record(theirs.id).removed);
+            assert!(!rig.record(ours.id).removed);
+
+            remove(&rig, Provider::Claude, &ours.identity);
+            rig.login.removals().await;
+
+            assert!(rig.record(ours.id).removed);
+        }
+
+        #[test]
+        fn an_identity_is_barred_by_its_own_providers_settings() {
+            let rig = Rig::new(None);
+            let record = codex(&rig, "one");
+            remove(&rig, Provider::Codex, &record.identity);
+            let settings = rig.store.lock().unwrap().settings().unwrap();
+
+            assert!(matches!(
+                barred(&settings, Provider::Codex, &record.identity),
+                Some(Refusal::Removed)
+            ));
+            assert!(barred(&settings, Provider::Claude, &record.identity).is_none());
+        }
+
+        #[tokio::test]
+        async fn an_endpoint_is_barred_when_disabled_and_marked_when_removed_as_a_key_is() {
+            let rig = Rig::new(Some("http://gateway"));
+            let key = codex(&rig, "one");
+            let endpoint = AccountRecord {
+                kind: AccountKind::Endpoint,
+                ..codex(&rig, "two")
+            };
+            rig.write(&endpoint);
+            for record in [&key, &endpoint] {
+                let mut store = rig.store.lock().unwrap();
+                let mut held = store.settings().unwrap();
+                held.seq += 1;
+                held.accounts
+                    .providers
+                    .entry(Provider::Codex)
+                    .or_default()
+                    .disabled
+                    .insert(record.identity.clone());
+                store.apply_settings(held).unwrap();
+            }
+            rig.login.removals().await;
+            let settings = rig.store.lock().unwrap().settings().unwrap();
+            for record in [&key, &endpoint] {
+                assert!(matches!(
+                    barred(&settings, Provider::Codex, &record.identity),
+                    Some(Refusal::Disabled)
+                ));
+                assert!(!rig.record(record.id).removed);
+            }
+
+            remove(&rig, Provider::Codex, &endpoint.identity);
+            rig.login.removals().await;
+
+            let settings = rig.store.lock().unwrap().settings().unwrap();
+            assert!(matches!(
+                barred(&settings, Provider::Codex, &endpoint.identity),
+                Some(Refusal::Removed)
+            ));
+            assert!(rig.record(endpoint.id).removed);
+            assert!(!rig.record(key.id).removed);
+        }
+
+        #[test]
+        fn a_key_sessions_command_sees_its_key_and_no_rival_the_daemon_holds() {
+            let show = "echo \"[$ANTHROPIC_API_KEY][${ANTHROPIC_AUTH_TOKEN-unset}]\
+                        [${ANTHROPIC_BASE_URL-unset}]\"";
+            let ran = |names: &[&str]| {
+                let argv = without(names, ["sh", "-c", show].map(str::to_owned).to_vec());
+                let out = std::process::Command::new(&argv[0])
+                    .args(&argv[1..])
+                    .env("ANTHROPIC_AUTH_TOKEN", "daemon-token")
+                    .env("ANTHROPIC_BASE_URL", "http://daemon")
+                    .env(KEY_VAR, "account-key")
+                    .output()
+                    .unwrap();
+                String::from_utf8(out.stdout).unwrap().trim().to_owned()
+            };
+            assert_eq!(ran(&KEY_RIVALS), "[account-key][unset][unset]");
+            assert_eq!(ran(&[]), "[account-key][daemon-token][http://daemon]");
+        }
+
+        #[test]
+        fn a_command_that_drops_nothing_is_unchanged() {
+            let argv = vec!["claude".to_owned(), "--model".to_owned()];
+            assert_eq!(without(&[], argv.clone()), argv);
+        }
     }
 
     #[tokio::test]

@@ -100,6 +100,9 @@ pub trait Secrets: Send + Sync {
     /// the value to set, or `None` to leave the store as it is. No other change to the store,
     /// from this process or another, lands between the read and the write.
     fn update(&self, name: &str, edit: Edit<'_>) -> Result<(), SecretsError>;
+    fn remove(&self, _name: &str) -> Result<Option<String>, SecretsError> {
+        Err(SecretsError::CannotRemove)
+    }
     /// The names of the secrets held, sorted, and never a value. The default, for a store that
     /// cannot list its names, gives [`SecretsError::CannotList`]; a store that can list but
     /// fails to read gives its read error. Neither is ever taken for an empty store: the held
@@ -166,6 +169,8 @@ pub enum SecretsError {
     NotMoved,
     #[error("this secret store cannot list its names")]
     CannotList,
+    #[error("this secret store cannot remove a secret")]
+    CannotRemove,
     // The owner is a login, never a value; what is held is never quoted.
     #[error(
         "the GitHub App held as {GITHUB_APP_PREFIX}{owner} is not an App ID line followed by its \
@@ -219,6 +224,10 @@ fn storable(name: &str) -> bool {
 
 /// The prefix of the secret a GitHub token is held under: `github:<login>`.
 pub const GITHUB_PREFIX: &str = "github:";
+
+pub(crate) const PROVIDER_KEY_PREFIX: &str = "provider-key:";
+
+pub(crate) const PROVIDER_URL_PREFIX: &str = "provider-url:";
 
 /// The prefix of the secret a GitHub App is held under: `github-app:<owner>`, where the owner is
 /// the account (a login) the App is installed on. It holds the App ID on its first line and the
@@ -795,6 +804,7 @@ fn is_hidden_name(name: &str) -> bool {
         || host_token(name).is_some()
         || name.starts_with(GITHUB_PREFIX)
         || name.starts_with(GITHUB_APP_PREFIX)
+        || name.starts_with(PROVIDER_KEY_PREFIX)
 }
 
 /// The forms of `value`, held as the secret `name`, that [`hide_known`] hides: the value
@@ -952,6 +962,12 @@ impl<S: Secrets> Secrets for Kept<S> {
         Ok(())
     }
 
+    fn remove(&self, name: &str) -> Result<Option<String>, SecretsError> {
+        let old = self.inner.remove(name)?;
+        self.replaced(name, old.clone(), None);
+        Ok(old)
+    }
+
     fn names(&self) -> Result<Vec<String>, SecretsError> {
         self.inner.names()
     }
@@ -1023,6 +1039,10 @@ impl<S: Secrets + ?Sized> Secrets for Arc<S> {
 
     fn update(&self, name: &str, edit: Edit<'_>) -> Result<(), SecretsError> {
         (**self).update(name, edit)
+    }
+
+    fn remove(&self, name: &str) -> Result<Option<String>, SecretsError> {
+        (**self).remove(name)
     }
 
     fn names(&self) -> Result<Vec<String>, SecretsError> {
@@ -1217,7 +1237,7 @@ pub enum StoreError {
 }
 
 /// Refuses a `value` that is blank, holds a line break or holds a control character.
-fn check_value(value: &str) -> Result<(), StoreError> {
+pub(crate) fn check_value(value: &str) -> Result<(), StoreError> {
     if value.trim().is_empty() {
         Err(StoreError::Blank)
     } else if value.contains(['\n', '\r']) {
@@ -1304,7 +1324,7 @@ pub fn clear_value(secrets: &dyn Secrets, name: &str) -> Result<(), StoreError> 
     secrets.set(name, "").map_err(StoreError::Store)
 }
 
-fn is_web_url(value: &str) -> bool {
+pub(crate) fn is_web_url(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
     let Some(rest) = lower
         .strip_prefix("http://")
@@ -1663,6 +1683,16 @@ impl Secrets for FileSecrets {
         self.write(&secrets)
     }
 
+    fn remove(&self, name: &str) -> Result<Option<String>, SecretsError> {
+        let _locked = self.lock()?;
+        let mut secrets = self.read()?;
+        let Some(old) = secrets.remove(name) else {
+            return Ok(None);
+        };
+        self.write(&secrets)?;
+        Ok(Some(old))
+    }
+
     fn names(&self) -> Result<Vec<String>, SecretsError> {
         Ok(self
             .read_cached()?
@@ -1813,6 +1843,10 @@ impl Secrets for MemorySecrets {
             secrets.insert(name.to_owned(), value);
         }
         Ok(())
+    }
+
+    fn remove(&self, name: &str) -> Result<Option<String>, SecretsError> {
+        Ok(self.lock().remove(name))
     }
 
     fn names(&self) -> Result<Vec<String>, SecretsError> {
@@ -4715,3 +4749,7 @@ mod login_underscore_tests;
 #[cfg(test)]
 #[path = "secrets/notify_webhook_tests.rs"]
 mod notify_webhook;
+
+#[cfg(test)]
+#[path = "secrets/provider_keys_tests.rs"]
+mod provider_keys;

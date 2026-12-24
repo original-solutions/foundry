@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -6,8 +6,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use foundry_proto::factory::IdentityKey;
-use foundry_proto::factory::{AccountRecord, AccountStatus, FactoryBody, Plan, Provider, SignIn};
+use foundry_proto::factory::{
+    AccountKind, AccountRecord, AccountStatus, FactoryBody, Plan, Provider, SignIn,
+};
 use foundry_proto::ids::{AccountId, MachineId, TerminalId};
+use foundry_proto::messages::AGENT_PROVIDERS_SINCE;
 use foundry_proto::settings::{Edit, ReAddId, SharedSettings};
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
@@ -16,6 +19,7 @@ use serde::Serialize;
 use crate::claude_auth::{self, LoggedOut};
 use crate::codex_auth::{self, LoginFile};
 use crate::lock::lock;
+use crate::secrets::{PROVIDER_KEY_PREFIX, PROVIDER_URL_PREFIX, Secrets, SecretsError};
 use crate::store::{Store, StoreError};
 use crate::sync::on_store;
 use crate::terminals::{Output, TerminalError, Terminals};
@@ -48,12 +52,12 @@ pub(crate) fn live_any(me: MachineId) -> impl Fn(&AccountRecord) -> bool {
 }
 
 pub(crate) fn live_of(me: MachineId, provider: Provider) -> impl Fn(&AccountRecord) -> bool {
-    move |record| {
-        record.owner == me
-            && record.provider == provider
-            && record.kind.is_subscription()
-            && !record.removed
-    }
+    let kept = kept_of(me, provider);
+    move |record| kept(record) && record.kind.is_subscription()
+}
+
+pub(crate) fn kept_of(me: MachineId, provider: Provider) -> impl Fn(&AccountRecord) -> bool {
+    move |record| record.owner == me && record.provider == provider && !record.removed
 }
 
 pub const WHICH_ACCOUNT: &str = "Anthropic signs in the account your browser is signed in to. To add a different account, open the sign-in link in a private window.";
@@ -1164,6 +1168,262 @@ pub fn sweep(accounts: &Path, store: &Arc<Mutex<Store>>) {
             tracing::warn!(folder = %path.display(), %error, "an unnamed account folder was not swept");
         }
     }
+}
+
+pub(crate) struct Hidden(String);
+
+impl Hidden {
+    pub(crate) fn new(text: String) -> Self {
+        Self(text)
+    }
+
+    pub(crate) fn text(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Hidden {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct NewKey {
+    pub(crate) provider: Provider,
+    pub(crate) identity: IdentityKey,
+    pub(crate) label: String,
+    pub(crate) key: Hidden,
+    pub(crate) url: Option<Hidden>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum KeyError {
+    #[error("{0}")]
+    Behind(String),
+    #[error("{label} is already on {machine}. Remove it to use another key.")]
+    Held { label: String, machine: String },
+    #[error("{0} was removed. Add the key as a new account.")]
+    Removed(String),
+    #[error("the account's folder could not be made: {0}")]
+    Folder(io::ErrorKind),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Secrets(#[from] SecretsError),
+    #[error("the add stopped before it ended")]
+    Stopped,
+}
+
+pub(crate) type Behind =
+    fn(&SharedSettings, MachineId, &BTreeMap<MachineId, u16>, u16) -> Option<String>;
+
+pub struct Keys {
+    me: MachineId,
+    behind: Behind,
+    accounts: PathBuf,
+    store: Arc<Mutex<Store>>,
+    secrets: Arc<dyn Secrets>,
+    changing: Arc<tokio::sync::Mutex<()>>,
+}
+
+pub(crate) fn key_name(id: AccountId) -> String {
+    format!("{PROVIDER_KEY_PREFIX}{id}")
+}
+
+fn url_name(id: AccountId) -> String {
+    format!("{PROVIDER_URL_PREFIX}{id}")
+}
+
+impl Keys {
+    pub(crate) fn new(
+        me: MachineId,
+        home: &Path,
+        store: Arc<Mutex<Store>>,
+        secrets: Arc<dyn Secrets>,
+        behind: Behind,
+    ) -> Self {
+        Self {
+            me,
+            behind,
+            accounts: home.join("accounts"),
+            store,
+            secrets,
+            changing: Arc::default(),
+        }
+    }
+
+    pub(crate) fn me(&self) -> MachineId {
+        self.me
+    }
+
+    pub(crate) async fn add(self: Arc<Self>, new: NewKey) -> Result<AccountRecord, KeyError> {
+        let turn = Arc::clone(&self.changing).lock_owned();
+        let adding = tokio::spawn(async move {
+            let turn = turn.await;
+            tokio::task::spawn_blocking(move || {
+                let _turn = turn;
+                self.add_now(&new)
+            })
+            .await
+        });
+        match adding.await {
+            Ok(Ok(added)) => added,
+            _ => Err(KeyError::Stopped),
+        }
+    }
+
+    fn add_now(&self, new: &NewKey) -> Result<AccountRecord, KeyError> {
+        self.may_add(new)?;
+        let id = AccountId::random();
+        let dir = self.accounts.join(id.to_string());
+        key_folder(&dir, new.provider).map_err(|error| KeyError::Folder(error.kind()))?;
+        let added = self.keep(id, &dir, new);
+        if added.is_err() {
+            self.undo(id, &dir);
+        } else if let Err(error) = std::fs::remove_file(dir.join(SIGNING_IN)) {
+            tracing::warn!(%error, "a key account's folder still says it is being added");
+        }
+        added
+    }
+
+    fn may_add(&self, new: &NewKey) -> Result<(), KeyError> {
+        let store = lock(&self.store);
+        let settings = store.settings()?;
+        let protocols = store.last_links()?;
+        if let Some(behind) = (self.behind)(&settings, self.me, &protocols, AGENT_PROVIDERS_SINCE) {
+            return Err(KeyError::Behind(behind));
+        }
+        let records = store.accounts()?;
+        let held = records
+            .iter()
+            .filter(|record| record.owner == self.me && record.identity == new.identity);
+        let (removed, live): (Vec<_>, Vec<_>) = held.partition(|record| record.removed);
+        let barred = PROVIDERS
+            .into_iter()
+            .any(|provider| removed_of(&settings, provider).contains(&new.identity));
+        if barred || !removed.is_empty() {
+            return Err(KeyError::Removed(new.label.clone()));
+        }
+        match live.first() {
+            Some(record) => Err(KeyError::Held {
+                label: record.email.clone(),
+                machine: settings.machine_name(self.me),
+            }),
+            None => Ok(()),
+        }
+    }
+
+    fn keep(&self, id: AccountId, dir: &Path, new: &NewKey) -> Result<AccountRecord, KeyError> {
+        self.secrets.set(&key_name(id), new.key.text())?;
+        if let Some(url) = &new.url {
+            self.secrets.set(&url_name(id), url.text())?;
+        }
+        let record = AccountRecord {
+            kind: if new.url.is_some() {
+                AccountKind::Endpoint
+            } else {
+                AccountKind::ApiKey
+            },
+            id,
+            owner: self.me,
+            provider: new.provider,
+            identity: new.identity.clone(),
+            email: new.label.clone(),
+            plan: Plan::default(),
+            directory: dir.display().to_string(),
+            default_login: false,
+            status: if new.provider.is_claude() {
+                AccountStatus::Failed
+            } else {
+                AccountStatus::Ready
+            },
+            at_limit: None,
+            removed: false,
+        };
+        lock(&self.store).write_own_factory(self.me, FactoryBody::Account(record.clone()))?;
+        Ok(record)
+    }
+
+    fn undo(&self, id: AccountId, dir: &Path) {
+        for name in [key_name(id), url_name(id)] {
+            self.forget(&name);
+        }
+        if let Err(error) = std::fs::remove_dir_all(dir) {
+            tracing::warn!(folder = %dir.display(), %error, "the folder of a key that was not added was not deleted");
+        }
+    }
+
+    fn forget(&self, name: &str) {
+        if let Err(error) = self.secrets.remove(name) {
+            tracing::warn!(name, %error, "a stored key with no account was not deleted; trying again at the next removal or start");
+        }
+    }
+
+    pub(crate) async fn after(self: Arc<Self>, marking: impl Future<Output = ()>) {
+        let turn = Arc::clone(&self.changing).lock_owned().await;
+        marking.await;
+        let tidied = tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            self.tidy();
+        });
+        if tidied.await.is_err() {
+            tracing::warn!("the stored keys were not checked against the accounts");
+        }
+    }
+
+    fn tidy(&self) {
+        let names = match self.secrets.names() {
+            Ok(names) => names,
+            Err(error) => {
+                tracing::warn!(%error, "the stored keys were not checked against the accounts");
+                return;
+            }
+        };
+        let mut stored = names
+            .iter()
+            .filter_map(|name| {
+                let id = name
+                    .strip_prefix(PROVIDER_KEY_PREFIX)
+                    .or_else(|| name.strip_prefix(PROVIDER_URL_PREFIX))?;
+                Some((name, id))
+            })
+            .peekable();
+        if stored.peek().is_none() {
+            return;
+        }
+        let kept: BTreeSet<String> = match lock(&self.store).accounts_and_unreadable() {
+            Ok((records, unreadable)) => records
+                .into_iter()
+                .filter(|record| record.owner == self.me && !record.removed)
+                .map(|record| record.id.to_string())
+                .chain(unreadable)
+                .collect(),
+            Err(error) => {
+                tracing::warn!(%error, "the stored keys were not checked against the accounts");
+                return;
+            }
+        };
+        for (name, id) in stored {
+            if !kept.contains(id) {
+                self.forget(name);
+            }
+        }
+    }
+}
+
+fn key_folder(dir: &Path, provider: Provider) -> io::Result<()> {
+    marked_folder(dir)?;
+    if provider != Provider::Codex {
+        return Ok(());
+    }
+    std::fs::write(
+        dir.join("config.toml"),
+        "cli_auth_credentials_store = \"file\"\n",
+    )
+    .inspect_err(|_| {
+        let _ = std::fs::remove_dir_all(dir);
+    })
 }
 
 fn marked_folder(dir: &Path) -> io::Result<()> {
@@ -4166,6 +4426,10 @@ mod agent_providers {
         assert!(!live(&record("of_a_later_build", "subscription")));
     }
 }
+
+#[cfg(test)]
+#[path = "accounts/key_tests.rs"]
+mod key_accounts;
 
 #[cfg(test)]
 pub(crate) mod codex_sign_in {
