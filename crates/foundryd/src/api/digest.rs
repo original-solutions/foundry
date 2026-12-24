@@ -6,14 +6,14 @@ use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
 use foundry_proto::units::EpochMs;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
 
-use super::factory::{Unreadable, believed_statuses, hide_strings};
-use super::{ApiError, on_store};
+use super::factory::believed_statuses;
+use super::{ApiError, blocking, hidden, on_store};
 use crate::attention::Attention;
 use crate::digest::since;
-use crate::secrets::{Hider, Secrets};
+use crate::secrets::Secrets;
 use crate::store::{SharedStore, Store};
 use crate::sync::Peers;
 
@@ -64,45 +64,7 @@ async fn digest(
     .await?;
     let store = SharedStore::from(served.store);
     let digest = blocking(move || since(&store, &items, &status, EpochMs(from))).await??;
-    hidden(served.secrets, &digest).await
-}
-
-pub(super) async fn hidden(
-    secrets: Arc<dyn Secrets>,
-    shown: &impl Serialize,
-) -> Result<Json<Value>, ApiError> {
-    let mut value = serde_json::to_value(shown).map_err(not_finished)?;
-    blocking(move || match Hider::from_secrets(&*secrets) {
-        Ok(hider) => hide_strings(&mut value, &|text| hider.hide(text)).map(|()| Json(value)),
-        Err(error) => {
-            tracing::warn!(%error, "text hidden: the secret store could not be read");
-            Err(Unreadable)
-        }
-    })
-    .await?
-    .map_err(|Unreadable| {
-        ApiError::Rejected(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "the secret store could not be read, so the answer, which must have the known \
-             secrets hidden, is not shown"
-                .to_owned(),
-        )
-    })
-}
-
-pub(super) async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> T + Send + 'static,
-) -> Result<T, ApiError> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(not_finished)
-}
-
-fn not_finished(error: impl std::fmt::Display) -> ApiError {
-    ApiError::Rejected(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        format!("the work did not finish: {error}"),
-    )
+    hidden::answer(served.secrets, &digest).await
 }
 
 #[cfg(test)]

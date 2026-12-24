@@ -18,12 +18,12 @@ use foundry_proto::settings::SharedSettings;
 use serde::Serialize;
 
 use crate::lock::lock;
-use crate::secrets::{Hider, redact};
+use crate::secrets::redact;
 use crate::store::factory::relay_read;
 use crate::store::{Store, StoreError};
 use crate::sync::{at_one_revision, store_revision};
 
-use super::{Api, ApiError, factory, on_store, shown};
+use super::{Api, ApiError, factory, hidden, on_store, shown};
 
 pub(super) struct CachedState {
     revision: Option<(u64, i64)>,
@@ -395,21 +395,15 @@ async fn hidden_text(api: &Api, message: &UiMessage) -> Option<String> {
     let secrets = api.secrets.clone();
     let hidden = tokio::task::spawn_blocking(move || {
         let hidden = match &secrets {
-            Some(secrets) => match Hider::from_secrets(&**secrets) {
-                Ok(hider) => factory::hide_strings(&mut value, &|text| hider.hide(text)),
-                Err(error) => {
-                    tracing::warn!(%error, "text hidden: the secret store could not be read");
-                    Err(factory::Unreadable)
-                }
-            },
-            None => factory::hide_strings(&mut value, &|text| redact(text)),
+            Some(secrets) => hidden::hide_known(&mut value, &**secrets),
+            None => hidden::hide_strings(&mut value, &|text| redact(text)),
         };
         hidden.map(|()| value.to_string())
     })
     .await;
     match hidden {
         Ok(Ok(text)) => Some(text),
-        Ok(Err(factory::Unreadable)) => None,
+        Ok(Err(hidden::Unreadable)) => None,
         Err(error) => {
             tracing::warn!("api: an event cannot be sent: {error}");
             None

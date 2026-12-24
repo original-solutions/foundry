@@ -203,7 +203,7 @@ The routes live in `crates/foundryd/src/api/schedules.rs`. They are built as `sc
 - `POST /api/schedules` takes `{project, base, name, model, prompt, when, zone}` and answers `201 {id, next}`. Its checks:
   - An unknown project is `422`, like a workspace create (`api/mod.rs:495`).
   - The prompt must not be blank (the route checks this itself) and must pass `check_prompt`: no NUL, at most 20,000 characters.
-  - The model must pass a copy of `one_word` (`api/factory.rs:349-359`), kept in `schedules.rs` because the original is private.
+  - The model must pass `one_word` in `api/factory.rs`, which `schedules.rs` calls.
   - A blank trimmed name is `422`, because `safe_branch("")` returns `workspace`. The name is stored as `safe_branch(name.trim())`, which must be 1 to 40 bytes. That leaves room for the 12-byte suffix under the 100-byte branch limit (`workspaces/mod.rs:135`).
   - A name equal under `fold` to another schedule's in the same project is `409`. `breaks` checks this again, so two machines racing still get one schedule.
   - An unknown zone, or an hour or minute out of range, is `422`, naming the field.

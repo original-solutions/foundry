@@ -26,7 +26,7 @@ use crate::factory::config::ProjectConfig;
 use crate::factory::github::CheckStatus;
 use crate::factory::messages::Ended;
 use crate::factory::runs::progress::{build_name, names_a_factory_workspace};
-use crate::factory::text::{command_line, short_sha};
+use crate::factory::text::{code_span, command_line, short_sha};
 use crate::factory::worker::{CreateWorkspace, WorkerError};
 use crate::workspaces::{Checkout, FactoryTag, Setup};
 
@@ -294,19 +294,6 @@ pub fn command_code(command: &str) -> String {
 /// any run in the command, and `|` is escaped so it does not end the cell.
 fn table_code(command: &str) -> String {
     code_span(&command_line(command).replace('|', "\\|"))
-}
-
-/// `line` in a code span whose backticks outnumber the longest run of them in it.
-fn code_span(line: &str) -> String {
-    let longest = line.split(|c| c != '`').map(str::len).max().unwrap_or(0);
-    let ticks = "`".repeat(longest + 1);
-    // A span may not start or end with a backtick of its own, so a space goes in between.
-    let pad = if line.starts_with('`') || line.ends_with('`') {
-        " "
-    } else {
-        ""
-    };
-    format!("{ticks}{pad}{line}{pad}{ticks}")
 }
 
 /// A duration in seconds with one decimal, rounded half up: 12 345 ms is `12.3`.

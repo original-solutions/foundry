@@ -13,7 +13,7 @@ use foundry_proto::ids::ProjectId;
 use foundry_proto::settings::SharedSettings;
 use serde::{Deserialize, Serialize};
 
-use super::{ApiError, answered, not_carried, on_store, parse_id, unprocessable};
+use super::{ApiError, answered, blocking, not_carried, on_store, parse_id, unprocessable};
 use crate::attention::{Acting, acting_for};
 use crate::clock::Clock;
 use crate::coordinator::Coordinator;
@@ -391,14 +391,6 @@ fn groups(
         }
     }
     (groups, skipped)
-}
-
-async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> T + Send + 'static,
-) -> Result<T, ApiError> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|e| ApiError::Rejected(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
 fn args(parts: &[&str]) -> Vec<String> {

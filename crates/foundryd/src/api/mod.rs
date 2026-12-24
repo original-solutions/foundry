@@ -178,6 +178,7 @@ pub mod factory;
 pub(crate) mod files;
 pub mod github_sign_in;
 mod guard;
+mod hidden;
 mod jobs;
 pub mod lessons;
 mod machine;
@@ -489,6 +490,21 @@ async fn on_store<T: Send + 'static>(
     work: impl FnOnce(&mut Store) -> Result<T, StoreError> + Send + 'static,
 ) -> Result<T, StoreError> {
     SharedStore::from(Arc::clone(store)).run(work).await
+}
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(not_finished)
+}
+
+fn not_finished(error: impl std::fmt::Display) -> ApiError {
+    ApiError::Rejected(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        format!("the work did not finish: {error}"),
+    )
 }
 
 /// A secret store for the API's tests that can be made unreadable, now or after some reads.

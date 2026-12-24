@@ -338,6 +338,22 @@ enum IssueState {
     Closed,
 }
 
+#[derive(serde::Deserialize)]
+struct RawNamedAnswer {
+    data: RawNamedData,
+}
+
+#[derive(serde::Deserialize)]
+struct RawNamedData {
+    repository: RawNamed,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawNamed {
+    name_with_owner: String,
+}
+
 /// The answer to [`issue_labels`]'s query: each alias with the issue it found, or null.
 #[derive(serde::Deserialize)]
 struct RawLabelledAnswer {
@@ -831,10 +847,12 @@ const LABELLED_FRAGMENT: &str =
 /// size and GitHub's limits however many numbers are asked for.
 const LABELLED_PER_CALL: usize = 100;
 
-/// The labels and open or closed state of each issue numbered, read 100 to a GraphQL call
-/// (one call up to 100 numbers, none for no number); any failed call fails the read. A number
-/// GitHub has no issue for is not in the answer: each is looked up by its URL, which GitHub
-/// answers with null, where `issue(number:)` would fail the whole call.
+const NAME_WITH_OWNER_QUERY: &str = "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { nameWithOwner } }";
+
+/// The labels and open or closed state of each issue numbered, read 100 to a GraphQL call;
+/// any failed call fails the read. A number GitHub has no issue for is not in the answer: each
+/// is looked up by its URL, which GitHub answers with null, where `issue(number:)` would fail
+/// the whole call.
 pub fn issue_labels<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
@@ -851,17 +869,44 @@ pub fn issue_labels<G: Gh + ?Sized>(
     }
     // Each URL names the repo, so one not written as a plain `owner/name` would send every
     // lookup elsewhere and let every run go: refuse it before any call.
-    let plain = repo
-        .split_once('/')
-        .is_some_and(|(owner, name)| is_plain_segment(owner) && is_plain_segment(name));
-    if !plain {
+    let Some((owner, name)) = plain_owner_and_name(repo) else {
         return Err(invalid_argument(repo, "a repo written as owner/name"));
-    }
+    };
+    let spelled = name_with_owner(gh, owner, name)?;
     let mut found = BTreeMap::new();
     for chunk in numbers.chunks(LABELLED_PER_CALL) {
-        found.extend(issue_labels_of(gh, repo, chunk)?);
+        found.extend(issue_labels_of(gh, &spelled, chunk)?);
     }
     Ok(found)
+}
+
+fn plain_owner_and_name(repo: &str) -> Option<(&str, &str)> {
+    repo.split_once('/')
+        .filter(|(owner, name)| is_plain_segment(owner) && is_plain_segment(name))
+}
+
+fn name_with_owner<G: Gh + ?Sized>(
+    gh: &G,
+    owner: &str,
+    name: &str,
+) -> Result<String, TrackerError> {
+    let args = [
+        "api".to_string(),
+        "graphql".into(),
+        "-f".into(),
+        format!("query={NAME_WITH_OWNER_QUERY}"),
+        "-f".into(),
+        format!("owner={owner}"),
+        "-f".into(),
+        format!("name={name}"),
+    ];
+    let expected = "a GraphQL response with the repo's name and owner";
+    let answer: RawNamedAnswer = gh_json(gh, &args, expected)?;
+    let spelled = answer.data.repository.name_with_owner;
+    if plain_owner_and_name(&spelled).is_none() {
+        return Err(parse_error(&args, expected));
+    }
+    Ok(spelled)
 }
 
 /// One call of [`issue_labels`]: `numbers`, at most [`LABELLED_PER_CALL`] of them. Each URL is
@@ -3757,6 +3802,101 @@ where
 }
 
 #[cfg(test)]
+pub(crate) mod case_sensitive {
+    use std::collections::BTreeMap;
+    use std::sync::{Mutex, PoisonError};
+
+    use serde_json::{Value, json};
+
+    use crate::factory::github::gh::finish;
+    use crate::factory::github::{Answer, Gh, TrackerError};
+
+    pub(crate) struct CaseSensitive {
+        repo: &'static str,
+        issues: BTreeMap<u64, (&'static str, Vec<&'static str>)>,
+        calls: Mutex<Vec<Vec<String>>>,
+    }
+
+    impl CaseSensitive {
+        pub(crate) fn new(repo: &'static str) -> Self {
+            Self {
+                repo,
+                issues: BTreeMap::new(),
+                calls: Mutex::default(),
+            }
+        }
+
+        pub(crate) fn with(
+            mut self,
+            issue: u64,
+            state: &'static str,
+            labels: &[&'static str],
+        ) -> Self {
+            self.issues.insert(issue, (state, labels.to_vec()));
+            self
+        }
+
+        pub(crate) fn calls(&self) -> Vec<Vec<String>> {
+            self.calls
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        }
+
+        fn name_answer(&self, owner: &str, name: &str) -> Answer {
+            if self.repo.eq_ignore_ascii_case(&format!("{owner}/{name}")) {
+                let found = json!({"data": {"repository": {"nameWithOwner": self.repo}}});
+                return Answer::ok(found.to_string());
+            }
+            Answer::fail(
+                1,
+                format!("gh: Could not resolve to a Repository with the name '{owner}/{name}'."),
+            )
+        }
+
+        fn issue_at(&self, url: &str) -> Value {
+            let spelled = format!("https://github.com/{}/issues/", self.repo);
+            url.strip_prefix(&spelled)
+                .and_then(|number| number.parse().ok())
+                .and_then(|number: u64| Some((number, self.issues.get(&number)?)))
+                .map_or(Value::Null, |(number, (state, labels))| {
+                    let nodes: Vec<Value> = labels.iter().map(|l| json!({"name": l})).collect();
+                    json!({"number": number, "state": state, "labels": {"nodes": nodes}})
+                })
+        }
+    }
+
+    impl Gh for CaseSensitive {
+        fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
+            self.calls
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(args.to_vec());
+            let given: BTreeMap<&str, &str> = args
+                .iter()
+                .skip(3)
+                .step_by(2)
+                .filter_map(|variable| variable.split_once('='))
+                .collect();
+            let query = given.get("query").copied().unwrap_or_default();
+            let answer = if query.contains("nameWithOwner") {
+                self.name_answer(given["owner"], given["name"])
+            } else if query.contains("resource(url:") {
+                let data: serde_json::Map<String, Value> = given
+                    .iter()
+                    .filter_map(|(key, url)| Some((key.strip_prefix('u')?, url)))
+                    .map(|(number, url)| (format!("i{number}"), self.issue_at(url)))
+                    .collect();
+                Answer::ok(json!({"data": data}).to_string())
+            } else {
+                Answer::NotStarted(format!("not a call this fake answers: {args:?}"))
+            };
+            finish(args, answer)
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
 
@@ -4465,6 +4605,24 @@ mod tests {
 
     // Several issues' labels in one read.
 
+    fn repo_name_call() -> Vec<String> {
+        let (owner, name) = REPO.split_once('/').unwrap();
+        args(&[
+            "api",
+            "graphql",
+            "-f",
+            "query=query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { nameWithOwner } }",
+            "-f",
+            &format!("owner={owner}"),
+            "-f",
+            &format!("name={name}"),
+        ])
+    }
+
+    fn repo_named() -> Answer {
+        Answer::ok(json!({"data": {"repository": {"nameWithOwner": REPO}}}).to_string())
+    }
+
     /// The one call that reads the labels of `numbers`, as `issue_labels` makes it: each URL is
     /// a variable, so the query text holds nothing read from outside.
     fn issue_labels_call(numbers: &[u64]) -> Vec<String> {
@@ -4511,6 +4669,7 @@ mod tests {
     #[test]
     fn issue_labels_reads_the_labels_and_state_of_each_number_in_one_call() {
         let fake = FakeTracker::new();
+        fake.on(repo_name_call(), repo_named());
         fake.on(
             issue_labels_call(&[5, 7]),
             Answer::ok(
@@ -4523,7 +4682,7 @@ mod tests {
         );
         // Asked out of order and twice: each number is read once, in one call.
         let read = issue_labels(&fake, REPO, &[7, 5, 7]).unwrap();
-        assert_eq!(fake.calls().len(), 1, "{:?}", fake.calls());
+        assert_eq!(fake.calls().len(), 2, "{:?}", fake.calls());
         assert_eq!(
             read.into_iter().collect::<Vec<_>>(),
             vec![
@@ -4552,6 +4711,7 @@ mod tests {
     #[test]
     fn issue_labels_leaves_out_a_number_github_does_not_return() {
         let fake = FakeTracker::new();
+        fake.on(repo_name_call(), repo_named());
         fake.on(
             issue_labels_call(&[5, 8, 9]),
             Answer::ok(
@@ -4573,6 +4733,7 @@ mod tests {
     #[test]
     fn issue_labels_leaves_out_an_issue_github_answers_with_another_number() {
         let fake = FakeTracker::new();
+        fake.on(repo_name_call(), repo_named());
         fake.on(
             issue_labels_call(&[5, 6]),
             Answer::ok(
@@ -4599,6 +4760,7 @@ mod tests {
     #[test]
     fn issue_labels_reads_more_than_100_numbers_100_to_a_call() {
         let fake = FakeTracker::new();
+        fake.on(repo_name_call(), repo_named());
         let first: Vec<u64> = (1..=100).collect();
         fake.on(issue_labels_call(&first), Answer::ok(all_stuck(&first)));
         fake.on(
@@ -4607,7 +4769,7 @@ mod tests {
         );
         let asked: Vec<u64> = (1..=101).rev().collect();
         let read = issue_labels(&fake, REPO, &asked).unwrap();
-        assert_eq!(fake.calls().len(), 2, "{:?}", fake.calls());
+        assert_eq!(fake.calls().len(), 3, "{:?}", fake.calls());
         assert_eq!(
             read.keys().copied().collect::<Vec<_>>(),
             (1..=101).collect::<Vec<_>>()
@@ -4620,16 +4782,20 @@ mod tests {
     #[test]
     fn issue_labels_fails_when_any_of_its_calls_fails() {
         let first: Vec<u64> = (1..=100).collect();
-        let fake = FakeTracker::answering([Answer::ok(all_stuck(&first)), Answer::fail(1, "boom")]);
+        let fake = FakeTracker::answering([
+            repo_named(),
+            Answer::ok(all_stuck(&first)),
+            Answer::fail(1, "boom"),
+        ]);
         let asked: Vec<u64> = (1..=101).collect();
         let error = issue_labels(&fake, REPO, &asked).unwrap_err();
         assert!(is_failed(&error), "{error}");
-        assert_eq!(fake.calls().len(), 2, "{:?}", fake.calls());
+        assert_eq!(fake.calls().len(), 3, "{:?}", fake.calls());
     }
 
     #[test]
     fn issue_labels_errors_are_typed() {
-        let failing = FakeTracker::answering([Answer::fail(1, "boom")]);
+        let failing = FakeTracker::answering([repo_named(), Answer::fail(1, "boom")]);
         let failed = issue_labels(&failing, REPO, &[5]).unwrap_err();
         assert!(is_failed(&failed), "{failed}");
         assert!(failed.to_string().contains("status 1"), "{failed}");
@@ -4646,7 +4812,7 @@ mod tests {
             // An issue in a state GitHub does not have.
             json!({"data": {"i5": labelled(5, "GONE", &[])}}).to_string(),
         ] {
-            let fake = FakeTracker::answering([Answer::ok(wrong.clone())]);
+            let fake = FakeTracker::answering([repo_named(), Answer::ok(wrong.clone())]);
             let error = issue_labels(&fake, REPO, &[5]).unwrap_err();
             assert!(is_parse(&error), "{wrong}: {error}");
         }
@@ -4667,6 +4833,104 @@ mod tests {
             let error = issue_labels(&fake, repo, &[5]).unwrap_err();
             assert!(is_refused(&error), "{repo}: {error}");
             assert!(fake.calls().is_empty(), "{repo}");
+        }
+    }
+
+    mod the_repos_own_name {
+        use super::*;
+        use crate::factory::github::read::case_sensitive::CaseSensitive;
+
+        const SPELLED: &str = "Trilogy-Care/tc-supplier-portal-v2";
+        const LOWER: &str = "trilogy-care/tc-supplier-portal-v2";
+
+        fn github() -> CaseSensitive {
+            CaseSensitive::new(SPELLED)
+                .with(2796, "OPEN", &["factory:stuck", "type:fix"])
+                .with(2797, "CLOSED", &[])
+        }
+
+        fn names_read(calls: &[Vec<String>]) -> usize {
+            calls
+                .iter()
+                .filter(|call| call.iter().any(|arg| arg.contains("nameWithOwner")))
+                .count()
+        }
+
+        #[test]
+        fn an_issue_is_found_whatever_the_case_of_the_repo_given() {
+            for repo in [LOWER, SPELLED, "TRILOGY-CARE/TC-Supplier-Portal-V2"] {
+                let read = issue_labels(&github(), repo, &[2796, 2797]).unwrap();
+                assert_eq!(
+                    read.into_values().collect::<Vec<_>>(),
+                    vec![
+                        IssueLabels {
+                            number: 2796,
+                            labels: vec!["factory:stuck".into(), "type:fix".into()],
+                            closed: false,
+                        },
+                        IssueLabels {
+                            number: 2797,
+                            labels: Vec::new(),
+                            closed: true,
+                        },
+                    ],
+                    "{repo}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_number_github_has_no_issue_for_is_left_out() {
+            let read = issue_labels(&github(), LOWER, &[2796, 9999]).unwrap();
+            assert_eq!(read.into_keys().collect::<Vec<_>>(), vec![2796]);
+        }
+
+        #[test]
+        fn it_is_read_once_however_many_hundreds_of_numbers() {
+            let github = github();
+            let numbers: Vec<u64> = (2601..=2850).collect();
+            let read = issue_labels(&github, LOWER, &numbers).unwrap();
+            assert_eq!(read.into_keys().collect::<Vec<_>>(), vec![2796, 2797]);
+            let calls = github.calls();
+            assert_eq!(calls.len(), 4, "{calls:?}");
+            assert_eq!(names_read(&calls), 1, "{calls:?}");
+            assert_eq!(names_read(&calls[..1]), 1, "{calls:?}");
+        }
+
+        #[test]
+        fn it_is_not_read_for_no_number() {
+            let github = github();
+            assert!(issue_labels(&github, LOWER, &[]).unwrap().is_empty());
+            assert!(github.calls().is_empty());
+        }
+
+        #[test]
+        fn a_repo_github_does_not_name_fails_the_read_before_any_issue_is_looked_up() {
+            let github = CaseSensitive::new("Trilogy-Care/another");
+            let error = issue_labels(&github, LOWER, &[2796]).unwrap_err();
+            assert!(is_failed(&error), "{error}");
+            assert_eq!(github.calls().len(), 1, "{:?}", github.calls());
+        }
+
+        #[test]
+        fn an_answer_without_a_plain_owner_and_name_fails_the_read() {
+            for wrong in [
+                json!([]),
+                json!({"data": null}),
+                json!({"data": {}}),
+                json!({"data": {"repository": null}}),
+                json!({"data": {"repository": {}}}),
+                json!({"data": {"repository": {"nameWithOwner": null}}}),
+                json!({"data": {"repository": {"nameWithOwner": ""}}}),
+                json!({"data": {"repository": {"nameWithOwner": "Trilogy-Care"}}}),
+                json!({"data": {"repository": {"nameWithOwner": "Trilogy-Care/"}}}),
+                json!({"data": {"repository": {"nameWithOwner": "Trilogy-Care/../x"}}}),
+            ] {
+                let fake = FakeTracker::answering([Answer::ok(wrong.to_string())]);
+                let error = issue_labels(&fake, LOWER, &[2796]).unwrap_err();
+                assert!(is_parse(&error), "{wrong}: {error}");
+                assert_eq!(fake.calls().len(), 1, "{wrong}: {:?}", fake.calls());
+            }
         }
     }
 
