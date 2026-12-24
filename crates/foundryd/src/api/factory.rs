@@ -6230,6 +6230,7 @@ mod view_tests {
                     repo: repo.into(),
                     lease,
                     state: Arc::new(Mutex::new(Some(state))),
+                    issues: crate::factory::pass::IssuesRead::default(),
                 },
             );
         }

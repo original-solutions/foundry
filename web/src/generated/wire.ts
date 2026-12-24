@@ -222,7 +222,7 @@ export type RunParts = { owner: string, repo: string, issue: number, attempt: nu
 
 export type RunQueue = { state: RunQueueState, head: string, place?: number, why?: string, next?: boolean, holds?: Array<QueueHold>, };
 
-export type RunQueueState = "testing" | "waiting" | "person" | "out";
+export type RunQueueState = "testing" | "waiting" | "person" | "out" | "unknown";
 
 export type RunRuling = { k: number, ids: Array<string>, machine: string, workspace: string, login?: string, findings?: Array<RunRulingFinding>, comment?: string, could_not_rule?: boolean, };
 

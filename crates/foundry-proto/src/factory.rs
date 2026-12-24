@@ -1428,53 +1428,6 @@ pub struct VimsLaunch {
     pub body: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
-pub enum RunQueueState {
-    Testing,
-    Waiting,
-    Person,
-    Out,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
-pub struct QueueHold {
-    pub key: String,
-    pub text: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
-pub struct RunQueue {
-    pub state: RunQueueState,
-    pub head: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
-    pub place: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
-    pub why: Option<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
-    pub next: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<QueueHold>>"))]
-    pub holds: Vec<QueueHold>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
-pub struct QueueLine {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
-    pub line: Option<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
-    pub try_again: bool,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 pub struct FactoryStatus {
@@ -1760,6 +1713,55 @@ pub struct LiveRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub queue: Option<RunQueue>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum RunQueueState {
+    Testing,
+    Waiting,
+    Person,
+    Out,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct QueueHold {
+    pub key: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct RunQueue {
+    pub state: RunQueueState,
+    pub head: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub place: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub why: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub next: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<QueueHold>>"))]
+    pub holds: Vec<QueueHold>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct QueueLine {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub line: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub try_again: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -7022,6 +7024,147 @@ pub(crate) mod tests {
         }
     }
 
+    mod merge_queue {
+        use super::*;
+
+        const STATUS_BEFORE: &str = r#"{"project":"d61d4e76-6be5-4d1b-b609-1f62d2a1faad","pass":41,"holds":true,"generation":3,"not_holding":null,"idle":null,"owner_ignored":false,"ready":[],"feedback_waiting":[],"runs":[],"held_up":[],"gate_infra":[],"finished":[],"foreign":[],"credential":null}"#;
+
+        fn run() -> serde_json::Value {
+            serde_json::json!({
+                "run": "original-solutions__foundry__129__1", "title": "t", "step": "pr-open",
+                "machine": "2adbf5e7-c151-48fb-a4c4-476578179f16", "gate_retries_used": 0,
+                "minutes_used": 1, "workspaces": [], "sessions": [], "holds_slot": false,
+                "holds_gate": false, "relaunching": false,
+            })
+        }
+
+        fn queue(state: RunQueueState) -> RunQueue {
+            RunQueue {
+                state,
+                head: "abc".into(),
+                place: None,
+                why: None,
+                next: false,
+                holds: Vec::new(),
+            }
+        }
+
+        fn assert_run_reads_and_writes(json: serde_json::Value, expected: RunQueue) {
+            let mut with = run();
+            with["queue"] = json;
+            let read: LiveRun = serde_json::from_value(with.clone()).unwrap();
+            assert_eq!(read.queue, Some(expected));
+            assert_eq!(serde_json::to_value(&read).unwrap(), with);
+        }
+
+        #[test]
+        fn a_run_reads_and_writes_each_queue_state_of_the_contract() {
+            use serde_json::json;
+            assert_run_reads_and_writes(
+                json!({"state": "testing", "head": "abc", "place": 1}),
+                RunQueue {
+                    place: Some(1),
+                    ..queue(RunQueueState::Testing)
+                },
+            );
+            assert_run_reads_and_writes(
+                json!({"state": "waiting", "head": "abc", "place": 4, "why": "unblocks 3 issues", "next": true}),
+                RunQueue {
+                    place: Some(4),
+                    why: Some("unblocks 3 issues".into()),
+                    next: true,
+                    ..queue(RunQueueState::Waiting)
+                },
+            );
+            assert_run_reads_and_writes(
+                json!({"state": "out", "head": "abc", "why": "lint has not finished"}),
+                RunQueue {
+                    why: Some("lint has not finished".into()),
+                    ..queue(RunQueueState::Out)
+                },
+            );
+            assert_run_reads_and_writes(
+                json!({"state": "person", "head": "abc", "holds": [{"key": "path:a.yml", "text": "It changes the protected file a.yml."}]}),
+                RunQueue {
+                    holds: vec![QueueHold {
+                        key: "path:a.yml".into(),
+                        text: "It changes the protected file a.yml.".into(),
+                    }],
+                    ..queue(RunQueueState::Person)
+                },
+            );
+        }
+
+        #[test]
+        fn a_status_with_a_queue_state_from_a_later_build_reads_it_as_unknown_and_keeps_its_other_runs()
+         {
+            use serde_json::json;
+            let mut later = run();
+            later["queue"] = json!({"state": "paused", "head": "abc", "place": 2, "why": "a reason", "until": "soon"});
+            let mut waiting = run();
+            waiting["run"] = "original-solutions__foundry__130__1".into();
+            waiting["queue"] = json!({"state": "waiting", "head": "def", "place": 1});
+            let mut plain = run();
+            plain["run"] = "original-solutions__foundry__131__1".into();
+            let mut status: serde_json::Value = serde_json::from_str(STATUS_BEFORE).unwrap();
+            status["runs"] = json!([waiting.clone(), later, plain.clone()]);
+
+            let read: FactoryStatus = serde_json::from_value(status).unwrap();
+
+            assert_eq!(serde_json::to_value(&read.runs[0]).unwrap(), waiting);
+            assert_eq!(serde_json::to_value(&read.runs[2]).unwrap(), plain);
+            assert_eq!(read.runs.len(), 3);
+            assert_eq!(
+                read.runs[1].queue,
+                Some(RunQueue {
+                    place: Some(2),
+                    why: Some("a reason".into()),
+                    ..queue(RunQueueState::Unknown)
+                })
+            );
+            assert_round_trip(&read);
+        }
+
+        #[test]
+        fn a_run_and_a_status_from_before_the_queue_read_none_and_write_no_key() {
+            let read: LiveRun = serde_json::from_value(run()).unwrap();
+            assert_eq!(read.queue, None);
+            assert_eq!(serde_json::to_value(&read).unwrap(), run());
+            let status: FactoryStatus = serde_json::from_str(STATUS_BEFORE).unwrap();
+            assert_eq!(status.queue, None);
+            assert_eq!(serde_json::to_string(&status).unwrap(), STATUS_BEFORE);
+        }
+
+        #[test]
+        fn a_status_reads_and_writes_its_queue_line_and_skips_what_is_empty() {
+            for (line, try_again, text) in [
+                (
+                    Some("main is red: lint"),
+                    false,
+                    r#"{"line":"main is red: lint"}"#,
+                ),
+                (
+                    Some("Stopped"),
+                    true,
+                    r#"{"line":"Stopped","try_again":true}"#,
+                ),
+                (None, false, "{}"),
+            ] {
+                let mut status: FactoryStatus = serde_json::from_str(STATUS_BEFORE).unwrap();
+                status.queue = Some(QueueLine {
+                    line: line.map(Into::into),
+                    try_again,
+                });
+                assert_round_trip(&status);
+                let json = serde_json::to_value(&status).unwrap();
+                assert_eq!(
+                    json["queue"],
+                    serde_json::from_str::<serde_json::Value>(text).unwrap()
+                );
+            }
+        }
+    }
+
     mod agent_providers {
         use super::*;
 
@@ -7985,76 +8128,6 @@ pub(crate) mod tests {
             let queue: QueueRecord = serde_json::from_str(bare).unwrap();
             assert_eq!(queue, QueueRecord::new(queue.project, 4));
             assert_eq!(serde_json::to_string(&queue).unwrap(), bare);
-        }
-    }
-
-    mod queue_on_the_wire {
-        use super::*;
-
-        fn queue(json: &str) -> RunQueue {
-            let queue: RunQueue = serde_json::from_str(json).unwrap();
-            assert_eq!(serde_json::to_string(&queue).unwrap(), json);
-            queue
-        }
-
-        #[test]
-        fn a_runs_place_is_written_as_the_contract_says() {
-            let testing = queue(r#"{"state":"testing","head":"abc","place":1}"#);
-            assert_eq!(testing.state, RunQueueState::Testing);
-            assert_eq!(testing.place, Some(1));
-            assert!(!testing.next);
-            let waiting = queue(
-                r#"{"state":"waiting","head":"abc","place":4,"why":"unblocks 3 issues","next":true}"#,
-            );
-            assert_eq!(waiting.state, RunQueueState::Waiting);
-            assert_eq!(waiting.why.as_deref(), Some("unblocks 3 issues"));
-            assert!(waiting.next);
-            let out = queue(r#"{"state":"out","head":"abc","why":"lint has not finished"}"#);
-            assert_eq!(out.state, RunQueueState::Out);
-            let person = queue(
-                r#"{"state":"person","head":"abc","holds":[{"key":"path:.github/workflows/check.yml","text":"It changes the protected file .github/workflows/check.yml."}]}"#,
-            );
-            assert_eq!(person.state, RunQueueState::Person);
-            assert_eq!(person.holds[0].key, "path:.github/workflows/check.yml");
-        }
-
-        #[test]
-        fn a_projects_line_is_written_as_the_contract_says() {
-            let json = r#"{"line":"main is red: lint"}"#;
-            let line: QueueLine = serde_json::from_str(json).unwrap();
-            assert_eq!(line.line.as_deref(), Some("main is red: lint"));
-            assert!(!line.try_again);
-            assert_eq!(serde_json::to_string(&line).unwrap(), json);
-            let stopped = QueueLine {
-                line: Some("The queue stopped.".into()),
-                try_again: true,
-            };
-            assert_eq!(serde_json::to_value(&stopped).unwrap()["try_again"], true);
-            assert_round_trip(&stopped);
-        }
-
-        #[test]
-        fn a_live_run_and_a_status_carry_the_queue_only_when_there_is_one() {
-            let mut status = status();
-            let bare = serde_json::to_value(&status).unwrap();
-            assert!(bare.get("queue").is_none(), "{bare}");
-            assert!(bare["runs"][0].get("queue").is_none(), "{bare}");
-            status.queue = Some(QueueLine {
-                line: Some("main is red: lint".into()),
-                try_again: false,
-            });
-            status.runs[0].queue = Some(RunQueue {
-                state: RunQueueState::Waiting,
-                head: "a".repeat(40),
-                place: Some(4),
-                why: None,
-                next: true,
-                holds: Vec::new(),
-            });
-            let json = serde_json::to_value(&status).unwrap();
-            assert_eq!(json["queue"]["line"], "main is red: lint");
-            assert_eq!(json["runs"][0]["queue"]["place"], 4);
-            assert_round_trip(&status);
         }
     }
 
