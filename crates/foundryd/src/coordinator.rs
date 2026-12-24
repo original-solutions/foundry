@@ -10902,9 +10902,25 @@ mod tests {
             assert_eq!(*portal_of(&out), unqueued());
         }
 
+        fn other_edit(factory: ProjectFactory) -> Edit {
+            Edit::SetProjectFactory {
+                project: project(8, "other").id,
+                factory,
+            }
+        }
+
+        fn assert_same_either_way(one: &SharedSettings, other: &SharedSettings) -> SharedSettings {
+            let out = merge(one, other);
+            assert_eq!(merge(other, one), out);
+            out
+        }
+
+        fn portal_item(settings: &SharedSettings) -> &Overwritten {
+            &settings.overwritten[&SettingKey::ProjectFactory(portal().id)]
+        }
+
         #[test]
-        fn an_older_peers_copy_that_carries_an_unseen_change_is_refused_whatever_queue_setting_is_held()
-         {
+        fn an_older_peers_copy_with_an_unseen_change_is_taken_and_keeps_whatever_queue_is_held() {
             for held in [
                 queued(MergeQueue::Press, true),
                 queued(MergeQueue::Off, false),
@@ -10913,34 +10929,174 @@ mod tests {
                 let stale = holding(held.clone());
                 let at_a = numbered(&stale, &edit_of(paused(auto())), id(A));
                 let (at_c, refused) = taken_from_older(&stale, as_older(&at_a));
-                assert_eq!(
-                    refused,
-                    BTreeSet::from([SettingKey::ProjectFactory(portal().id)])
-                );
-                assert_eq!(*portal_of(&at_c), held);
-                assert_eq!(portal_stamp(&at_c), portal_stamp(&stale));
-                for out in [merge(&at_c, &at_a), merge(&at_a, &at_c)] {
-                    assert_eq!(*portal_of(&out), paused(auto()));
+                assert_eq!(refused, BTreeSet::new());
+                assert_eq!(*portal_of(&at_c), paused(held));
+                assert_eq!(portal_stamp(&at_c), portal_stamp(&at_a));
+                assert_eq!(at_c.queue_stamps, stale.queue_stamps);
+                assert_eq!(at_c.queue_seen, stale.queue_seen);
+                assert!(at_c.overwritten.is_empty(), "{:?}", at_c.overwritten);
+                let out = assert_same_either_way(&at_c, &at_a);
+                assert_eq!(*portal_of(&out), paused(auto()));
+                assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
+            }
+        }
+
+        #[test]
+        fn a_save_that_leaves_the_queue_alone_never_wins_over_one_an_older_peer_hid() {
+            for held in [unqueued(), queued(MergeQueue::Press, true)] {
+                let stale = holding(held.clone());
+                for set in [auto(), queued(MergeQueue::Off, false)] {
+                    let at_a = numbered(&stale, &edit_of(set.clone()), id(A));
+                    let at_c = from_older(&stale, as_older(&at_a));
+                    let at_c = numbered(&at_c, &edit_of(paused(held.clone())), id(C));
+                    let out = assert_same_either_way(&at_c, &at_a);
+                    assert_eq!(*portal_of(&out), paused(set));
+                    assert_eq!(portal_stamp(&out), portal_stamp(&at_c));
+                    assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
                 }
             }
         }
 
         #[test]
-        fn an_edit_made_after_an_older_peers_copy_does_not_lose_the_queue_setting_it_could_not_say()
+        fn a_queue_saved_over_one_an_older_peer_hid_holds_and_shows_the_hidden_one_as_overwritten()
         {
+            let stale = holding(queued(MergeQueue::Press, true));
+            let hidden = queued(MergeQueue::Press, false);
+            let at_a = numbered(&stale, &edit_of(hidden), id(A));
+            let speaks = BTreeMap::from([(id(A), BEFORE), (id(B), BEFORE)]);
+            let (at_c, refused) = with_copy_among(&stale, BEFORE, as_older(&at_a), &speaks);
+            assert_eq!(refused, BTreeSet::new());
+            let saved = paused(queued(MergeQueue::Auto, true));
+            let at_c = numbered(&at_c, &edit_of(saved.clone()), id(C));
+            let out = assert_same_either_way(&at_c, &at_a);
+            assert_eq!(*portal_of(&out), saved);
+            let item = portal_item(&out);
+            assert_eq!(item.kept, Some(SettingValue::ProjectFactory(saved)));
+            assert_eq!(
+                item.lost,
+                Some(SettingValue::ProjectFactory(paused(queued(
+                    MergeQueue::Press,
+                    false
+                ))))
+            );
+            assert_eq!(item.lost_stamp, portal_stamp(&at_a));
+            assert_eq!(assert_same_either_way(&out, &at_a), out);
+            assert_eq!(assert_same_either_way(&out, &at_c), out);
+        }
+
+        #[test]
+        fn a_hidden_queue_change_that_is_the_later_one_holds_and_shows_the_other_as_overwritten() {
             let stale = holding(unqueued());
+            let at_c = numbered(&stale, &edit_of(queued(MergeQueue::Press, true)), id(C));
+            let at_b = numbered(&stale, &edit_of(paused(unqueued())), id(B));
+            let at_b = numbered(&at_b, &other_edit(unqueued()), id(B));
+            let at_a = numbered(&at_b, &edit_of(paused(auto())), id(A));
+            let at_b = numbered(&as_older(&at_a), &edit_of(unqueued()), id(B));
+            let at_c = from_older(&at_c, at_b.clone());
+            let out = assert_same_either_way(&at_c, &at_a);
+            assert_eq!(*portal_of(&out), auto());
+            assert_eq!(portal_stamp(&out), portal_stamp(&at_b));
+            let item = portal_item(&out);
+            assert_eq!(item.kept, Some(SettingValue::ProjectFactory(auto())));
+            assert_eq!(
+                item.lost,
+                Some(SettingValue::ProjectFactory(queued(
+                    MergeQueue::Press,
+                    true
+                )))
+            );
+        }
+
+        #[test]
+        fn two_queues_under_the_same_save_hold_the_later_one_and_show_the_other_as_overwritten() {
+            let stale = holding(unqueued());
+            let at_a = numbered(&stale, &edit_of(auto()), id(A));
+            let at_c = from_older(&stale, as_older(&at_a));
+            let press = queued(MergeQueue::Press, true);
+            let at_c = numbered(&at_c, &edit_of(press.clone()), id(C));
+            let at_a = from_older(&at_a, as_older(&at_c));
+            assert_eq!(portal_stamp(&at_a), portal_stamp(&at_c));
+            assert_eq!(*portal_of(&at_a), auto());
+            let out = assert_same_either_way(&at_a, &at_c);
+            assert_eq!(*portal_of(&out), press);
+            assert_eq!(
+                portal_item(&out).lost,
+                Some(SettingValue::ProjectFactory(auto()))
+            );
+        }
+
+        #[test]
+        fn a_pause_of_another_project_through_an_older_peer_is_taken_while_a_queue_change_is_hidden()
+         {
+            let stale = numbered(&holding(unqueued()), &other_edit(auto()), id(A));
+            let at_a = numbered(&stale, &edit_of(paused(auto())), id(A));
+            let at_b = numbered(&as_older(&at_a), &other_edit(paused(unqueued())), id(B));
+            let (at_c, refused) = taken_from_older(&stale, at_b);
+            assert_eq!(refused, BTreeSet::new());
+            assert_eq!(
+                at_c.project_factory[&project(8, "other").id],
+                paused(auto())
+            );
+            assert_eq!(*portal_of(&at_c), paused(unqueued()));
+        }
+
+        #[test]
+        fn a_new_machine_whose_only_peer_is_older_takes_settings_a_removed_machine_changed() {
+            let gone = id(9);
+            let at_b = numbered(&base(), &edit_of(unqueued()), gone);
+            let at_b = numbered(&at_b, &other_edit(paused(unqueued())), id(B));
+            let (new, refused) = with_copy_among(
+                &SharedSettings::default(),
+                BEFORE,
+                as_older(&at_b),
+                &BTreeMap::from([(id(B), BEFORE)]),
+            );
+            assert_eq!(refused, BTreeSet::new());
+            assert_eq!(new.project_factory, at_b.project_factory);
+        }
+
+        #[test]
+        fn a_queue_set_back_to_what_a_new_project_has_is_not_undone_by_an_earlier_copy() {
+            let at_a = holding(auto());
+            let at_c = numbered(&at_a, &edit_of(unqueued()), id(C));
+            let out = assert_same_either_way(&at_a, &at_c);
+            assert_eq!(*portal_of(&out), unqueued());
+            assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
+        }
+
+        #[test]
+        fn a_machine_that_held_the_settings_on_an_older_build_gets_each_queue_from_its_peers() {
             for set in [auto(), queued(MergeQueue::Off, false)] {
-                let at_a = numbered(&stale, &edit_of(set.clone()), id(A));
-                let at_c = from_older(&stale, as_older(&at_a));
-                let edited = paused(portal_of(&at_c).clone());
-                let at_c = numbered(&at_c, &edit_of(edited.clone()), id(C));
-                for out in [merge(&at_c, &at_a), merge(&at_a, &at_c)] {
-                    assert_eq!(*portal_of(&out), edited);
-                    let item = &out.overwritten[&SettingKey::ProjectFactory(portal().id)];
-                    assert_eq!(item.lost, Some(SettingValue::ProjectFactory(set.clone())));
-                    assert_eq!(item.lost_stamp, portal_stamp(&at_a));
-                }
+                let at_a = holding(set.clone());
+                let updated = numbered(&as_older(&at_a), &edit_of(paused(unqueued())), id(B));
+                assert!(updated.queue_stamps.is_empty());
+                let out = assert_same_either_way(&updated, &at_a);
+                assert_eq!(*portal_of(&out), paused(set));
+                assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
             }
+        }
+
+        #[test]
+        fn a_copy_passed_on_after_an_older_peer_hid_a_queue_does_not_replace_the_real_one() {
+            let stale = holding(unqueued());
+            let at_a = numbered(&stale, &edit_of(auto()), id(A));
+            let at_c = from_older(&stale, as_older(&at_a));
+            let relayed = merge(&stale, &at_c);
+            assert_eq!(*portal_of(&relayed), unqueued());
+            let out = assert_same_either_way(&relayed, &at_a);
+            assert_eq!(*portal_of(&out), auto());
+        }
+
+        #[test]
+        fn an_exchange_with_an_older_peer_settles() {
+            let stale = holding(unqueued());
+            let at_a = numbered(&stale, &edit_of(auto()), id(A));
+            let at_c = numbered(&stale, &edit_of(queued(MergeQueue::Press, true)), id(C));
+            let at_c = from_older(&at_c, as_older(&at_a));
+            let at_b = merge(&as_older(&at_a), &as_older(&at_c));
+            let settled = from_older(&at_c, at_b.clone());
+            assert_eq!(merge(&at_b, &as_older(&settled)), as_older(&settled));
+            assert_eq!(from_older(&settled, as_older(&settled)), settled);
         }
 
         #[test]
@@ -10953,7 +11109,7 @@ mod tests {
                 let stale = holding(unqueued());
                 let at_a = numbered(&stale, &edit_of(set.clone()), id(A));
                 let at_c = from_older(&stale, as_older(&at_a));
-                assert_eq!(*portal_of(&at_c), unqueued());
+                assert_eq!(*portal_of(&at_c), paused(unqueued()));
                 for out in [merge(&at_c, &at_a), merge(&at_a, &at_c)] {
                     assert_eq!(*portal_of(&out), set);
                     assert_eq!(portal_stamp(&out), portal_stamp(&at_a));
