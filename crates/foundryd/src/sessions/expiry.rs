@@ -4,7 +4,7 @@ use std::time::Duration;
 use foundry_proto::ids::{MachineId, SessionId};
 use foundry_proto::record::{AnyRecord, Record, Session};
 
-use super::{Inner, Sessions, is_busy, lock};
+use super::{Inner, Sessions, codex, is_busy, lock};
 use crate::store::{Store, StoreError};
 
 pub(crate) const SETTLED_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -61,6 +61,7 @@ fn expire(
             Err(error) => return (deleted, Some(error)),
         }
         let id = body.id;
+        let gone = body.clone();
         let written = store.write_own(|version| {
             AnyRecord::Session(Record {
                 owner: me,
@@ -72,6 +73,7 @@ fn expire(
         if let Err(error) = written {
             return (deleted, Some(error));
         }
+        codex::remove_profile(&gone);
         deleted.push(id);
     }
     (deleted, None)

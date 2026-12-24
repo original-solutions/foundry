@@ -62,6 +62,7 @@ pub struct Hiding {
     hider: Hider,
     poster: Option<Posting>,
     arbiter: Option<ArbiterPosting>,
+    ruling: Option<RulingPosting>,
     director: Option<DirectorPosting>,
     council: Option<CouncilPosting>,
 }
@@ -144,6 +145,8 @@ pub trait CouncilPoster: Send + Sync + std::fmt::Debug {
     fn marked(&self, repo: &str, pr: u64, marker: &str) -> Result<Option<u64>, TrackerError>;
 }
 
+pub type RulingPosting = Arc<dyn Fn(Poster) -> Arc<dyn DirectorPoster> + Send + Sync>;
+
 pub type CouncilPosting = Arc<dyn Fn(Poster) -> Arc<dyn CouncilPoster> + Send + Sync>;
 
 type DirectorEver = Arc<dyn Fn() -> Result<(), NoPoster> + Send + Sync>;
@@ -200,6 +203,7 @@ impl Hiding {
             hider,
             poster: None,
             arbiter: None,
+            ruling: None,
             director: None,
             council: None,
         }
@@ -212,6 +216,11 @@ impl Hiding {
 
     pub fn with_arbiter_poster(mut self, arbiter: ArbiterPosting) -> Self {
         self.arbiter = Some(arbiter);
+        self
+    }
+
+    pub fn with_ruling_poster(mut self, ruling: RulingPosting) -> Self {
+        self.ruling = Some(ruling);
         self
     }
 
@@ -272,6 +281,13 @@ impl Commenting for Hiding {
         }
     }
 
+    fn ruling_poster(&self) -> Result<Arc<dyn DirectorPoster>, NoPoster> {
+        match &self.ruling {
+            Some(ruling) => self.arbiter_poster().map(|poster| ruling(poster)),
+            None => Err(NoPoster::Never(NO_RULING_POSTER.into())),
+        }
+    }
+
     fn director_could_post(&self) -> Result<(), NoPoster> {
         match &self.director {
             Some(director) => director.could_post(),
@@ -293,6 +309,8 @@ impl Commenting for Hiding {
         }
     }
 }
+
+const NO_RULING_POSTER: &str = "this tracker names no one to post the Director's rulings";
 
 const NO_COUNCIL_POSTER: &str = "this tracker names no one to post a council review";
 
@@ -1462,6 +1480,10 @@ pub trait Commenting: Tracker {
         ))
     }
 
+    fn ruling_poster(&self) -> Result<Arc<dyn DirectorPoster>, NoPoster> {
+        Err(NoPoster::Never(NO_RULING_POSTER.into()))
+    }
+
     fn director_could_post(&self) -> Result<(), NoPoster> {
         Err(NoPoster::Never(NO_DIRECTOR.into()))
     }
@@ -1477,6 +1499,16 @@ pub trait Commenting: Tracker {
     /// Posts a comment on the issue, hidden, ending with [`MARKER`].
     fn post_comment(&self, repo: &str, issue: u64, body: &str) -> Result<(), TrackerError> {
         write::post_comment(self, repo, issue, body)
+    }
+
+    fn post_decision(
+        &self,
+        repo: &str,
+        issue: u64,
+        run: &RunId,
+        body: &str,
+    ) -> Result<(), TrackerError> {
+        write::post_decision(self, repo, issue, run, body)
     }
 
     /// Posts a comment on pull request `pr`, hidden, ending with [`MARKER`].

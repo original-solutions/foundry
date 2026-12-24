@@ -59,6 +59,7 @@ pub mod receipt;
 
 mod credential;
 pub mod cutoff;
+pub mod decision;
 pub mod director;
 pub mod director_records;
 pub mod director_thread;
@@ -1731,6 +1732,7 @@ impl Host for Daemon {
                 github::Hiding::new(Arc::new(gh), self.hide())
                     .with_poster(poster)
                     .with_arbiter_poster(arbiter)
+                    .with_ruling_poster(self.trackers.ruling_posting())
                     .with_director_poster(director)
                     .with_council_poster(self.trackers.council_posting()),
             ),
@@ -8173,6 +8175,33 @@ mod tests {
                     assert_eq!(poster.login(), "softfac-bot");
                     let shown = format!("{poster:?}");
                     assert!(!shown.contains("ghp_loginTokenValue0123456789"), "{shown}");
+                })
+                .await
+                .unwrap();
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn the_daemons_tracker_posts_a_kept_ruling_as_the_director_login() {
+                let dir = tempfile::tempdir().unwrap();
+                let host = holding_three_logins(dir.path());
+                host.secrets
+                    .set("github:foundry-director", "ghp_directorTokenValue01234567")
+                    .unwrap();
+                tokio::task::spawn_blocking(move || {
+                    let (tracker, _) = host
+                        .tracker(&director_watched("foundry-director"))
+                        .expect("a tracker for the held login");
+                    let poster = tracker.ruling_poster().unwrap();
+                    assert_eq!(poster.login(), "foundry-director");
+                    let shown = format!("{poster:?}");
+                    assert!(!shown.contains("ghp_directorTokenValue01234567"), "{shown}");
+                    let (tracker, _) = host
+                        .tracker(&director_watched(""))
+                        .expect("a tracker for the held login");
+                    assert!(matches!(
+                        tracker.ruling_poster(),
+                        Err(github::NoPoster::Never(_))
+                    ));
                 })
                 .await
                 .unwrap();

@@ -772,6 +772,12 @@ pub enum Step {
         run: RunId,
     },
     ResumeByComment,
+    DirectorAsked {
+        asked: String,
+    },
+    DirectorAnswered {
+        answered: String,
+    },
     StuckCommenting {
         above: Option<u64>,
     },
@@ -1041,6 +1047,12 @@ fn parse_gate(text: &str) -> Option<Step> {
         }),
         ("approved", Some(rest)) => Some(Step::Approved {
             at: rest.to_owned(),
+        }),
+        ("director-asked", Some(rest)) => Some(Step::DirectorAsked {
+            asked: rest.to_owned(),
+        }),
+        ("director-answered", Some(rest)) => Some(Step::DirectorAnswered {
+            answered: rest.to_owned(),
         }),
         ("stuck-commenting", Some(rest)) => Some(Step::StuckCommenting {
             above: Some(lenient(rest)?),
@@ -2113,6 +2125,8 @@ impl fmt::Display for Step {
             Step::ApprovalRechecked => f.write_str("approval-rechecked"),
             Step::DirectorAccepted { run } => write!(f, "director-accepted {run}"),
             Step::ResumeByComment => f.write_str("resume-by-comment"),
+            Step::DirectorAsked { asked } => write!(f, "director-asked {asked}"),
+            Step::DirectorAnswered { answered } => write!(f, "director-answered {answered}"),
             Step::StuckCommenting { above } => {
                 f.write_str("stuck-commenting")?;
                 match above {
@@ -2443,6 +2457,8 @@ mod tests {
                 Step::ApprovalWithdrawn => "ApprovalWithdrawn",
                 Step::ApprovalRechecked => "ApprovalRechecked",
                 Step::ResumeByComment => "ResumeByComment",
+                Step::DirectorAsked { .. } => "DirectorAsked",
+                Step::DirectorAnswered { .. } => "DirectorAnswered",
                 Step::StuckCommenting { .. } => "StuckCommenting",
                 Step::StuckStop { .. } => "StuckStop",
                 Step::StuckDetail { .. } => "StuckDetail",
@@ -2495,7 +2511,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 133);
+            assert_eq!(distinct.len(), 135);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -2765,6 +2781,12 @@ mod tests {
                 Step::ApprovalWithdrawn,
                 Step::ApprovalRechecked,
                 Step::ResumeByComment,
+                Step::DirectorAsked {
+                    asked: r#"{"k":1,"questions":[]}"#.into(),
+                },
+                Step::DirectorAnswered {
+                    answered: r#"{"answers":[{"id":"F1","text":"a  b"}]}"#.into(),
+                },
                 Step::StuckCommenting { above: None },
                 Step::StuckCommenting {
                     above: Some(7_340_045_757),
@@ -3171,7 +3193,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 133);
+            assert_eq!(named.len(), 135);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -5661,7 +5683,7 @@ pub(crate) mod launch_forms {
 
 #[cfg(test)]
 pub(crate) mod director_forms {
-    pub(crate) const NAMES: &[&str] = &["DirectorAccepted"];
+    pub(crate) const NAMES: &[&str] = &["DirectorAccepted", "DirectorAsked", "DirectorAnswered"];
 
     pub(crate) const ACCEPTED: &[(&str, &str)] = &[
         (
@@ -5669,11 +5691,15 @@ pub(crate) mod director_forms {
             "director-accepted rawphp__softfac__8__1",
         ),
         ("DirectorAccepted", "director-accepted o__r-2__1720__12"),
+        ("DirectorAsked", r#"director-asked {"k":1,"questions":[]}"#),
+        ("DirectorAnswered", r#"director-answered {"answers":[]}"#),
     ];
 
     pub(crate) const LENIENT: &[(&str, &str)] = &[];
 
     pub(crate) const REJECTED: &[(&str, &str)] = &[
+        ("DirectorAsked", "director-asked"),
+        ("DirectorAnswered", "director-answered"),
         ("DirectorAccepted", "director-accepted"),
         ("DirectorAccepted", "director-accepted "),
         ("DirectorAccepted", "director-accepted x"),

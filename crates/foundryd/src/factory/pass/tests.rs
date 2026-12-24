@@ -15150,16 +15150,27 @@ mod the_held_up_runs_of_the_status {
         reason: &str,
     ) -> RunId {
         let run = rig.run_in(issue, attempt, State::Building);
+        finish_held_up(rig, &run, to, reason, &[]);
+        run
+    }
+
+    fn finish_held_up(rig: &Rig, run: &RunId, to: State, reason: &str, told: &[&str]) {
         let cause = Cause::new(CauseStep::Start, "test");
-        rig.ledger
-            .write(
-                &run,
-                &Event::StepChanged {
-                    step: format!("workspace-created {}", workspace_of(issue, attempt)),
-                },
-                &cause,
-            )
-            .unwrap();
+        let created = format!(
+            "workspace-created {}",
+            workspace_of(run.issue(), run.attempt())
+        );
+        for step in [created.as_str()].iter().chain(told) {
+            rig.ledger
+                .write(
+                    run,
+                    &Event::StepChanged {
+                        step: (*step).into(),
+                    },
+                    &cause,
+                )
+                .unwrap();
+        }
         let (said, outcome) = if to == State::Stuck {
             let said = Event::Stuck {
                 reason: reason.into(),
@@ -15188,9 +15199,53 @@ mod the_held_up_runs_of_the_status {
                 pr_end: None,
             },
         ] {
-            rig.ledger.write(&run, &event, &cause).unwrap();
+            rig.ledger.write(run, &event, &cause).unwrap();
         }
-        run
+    }
+
+    mod the_directors_question {
+        use super::*;
+
+        const ASKED: &str = r#"director-asked {"k":1,"head":"cb6b77800000000000000000000000000000000a","pr":12,"url":"https://github.com/o/r/pull/12","questions":[{"id":"F2","text":"Keep it?","choices":[{"kind":"settle","text":"Keep it."},{"kind":"fix","text":"Drop it."}]}],"decided":[{"id":"F1","stands":true,"reason":"no test"}]}"#;
+
+        #[test]
+        fn is_on_the_held_up_run_that_stopped_on_it() {
+            let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:stuck"]);
+            let run = rig.run_in(5, 1, State::Building);
+            finish_held_up(&rig, &run, State::Stuck, "unsure", &[ASKED]);
+            rig.pass();
+            let held = rig.status().held_up;
+            assert_eq!(held.len(), 1, "{held:?}");
+            let decision = held[0].decision.as_ref().unwrap();
+            assert_eq!(decision.pr_url, "https://github.com/o/r/pull/12");
+            assert_eq!(decision.questions[0].question, "Keep it?");
+            assert_eq!(decision.questions[0].choices.len(), 2);
+            assert_eq!(decision.decided[0].ruling, "stands");
+        }
+
+        #[test]
+        fn is_on_the_live_run_its_answer_started() {
+            let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:building"]);
+            let run = rig.run_in(5, 2, State::Building);
+            let asked = ASKED.trim_start_matches("director-asked ");
+            let step = format!(
+                r#"director-answered {{"run":"o__r__5__1","asked":{asked},"answers":[{{"id":"F2","kind":"fix","text":"Drop it.","by":"tom"}}]}}"#
+            );
+            rig.ledger
+                .write(
+                    &run,
+                    &Event::StepChanged { step },
+                    &Cause::new(CauseStep::Start, "test"),
+                )
+                .unwrap();
+            rig.pass();
+            let status = rig.status();
+            let live = status.runs.iter().find(|live| live.run == run).unwrap();
+            let answer = live.decision.as_ref().unwrap().questions[0].answer.as_ref();
+            assert_eq!(answer.unwrap().text, "Drop it.");
+        }
     }
 
     #[test]
@@ -15216,6 +15271,7 @@ mod the_held_up_runs_of_the_status {
                 held_since: said_at(&rig, &run, "stuck"),
                 title: Some("Issue 5".into()),
                 resume: None,
+                decision: None,
             }]
         );
     }
@@ -15243,6 +15299,7 @@ mod the_held_up_runs_of_the_status {
                 held_since: said_at(&rig, &run, "questions_posted"),
                 title: Some("Issue 5".into()),
                 resume: None,
+                decision: None,
             }]
         );
     }
@@ -15273,6 +15330,7 @@ mod the_held_up_runs_of_the_status {
                 held_since: None,
                 title: Some("Issue 5".into()),
                 resume: None,
+                decision: None,
             }]
         );
     }
@@ -16057,6 +16115,7 @@ mod the_held_up_runs_of_the_status {
                 held_since: said_at(&rig, &run, "stuck"),
                 title: Some("Issue 300".into()),
                 resume: None,
+                decision: None,
             }]
         );
     }

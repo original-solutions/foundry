@@ -104,7 +104,7 @@ export type HeldResumeState = "starting" | "failed" | "unknown";
 
 export type HeldRetry = { reason: string, checks?: Array<string>, commit?: string, };
 
-export type HeldUp = { run: RunId, kind: HeldUpKind, reason: string, workspaces: Array<WorkspaceId>, pr_url: string | null, sessions: Array<SessionId>, retryable: boolean, approved_at: string | null, machine: string | null, held_since?: number, title?: string, code?: string, draft?: HeldDraft, resume?: HeldResume, };
+export type HeldUp = { run: RunId, kind: HeldUpKind, reason: string, workspaces: Array<WorkspaceId>, pr_url: string | null, sessions: Array<SessionId>, retryable: boolean, approved_at: string | null, machine: string | null, held_since?: number, title?: string, code?: string, draft?: HeldDraft, resume?: HeldResume, decision?: RunDecision, };
 
 export type HeldUpKind = "stuck" | "needs_info";
 
@@ -138,7 +138,7 @@ export type LessonId = string;
 
 export type Limits = { max_sessions: number, max_load_per_core: number, min_free_disk: Bytes, };
 
-export type LiveRun = { run: RunId, title: string, step: string, machine: MachineId, gate_retries_used: number, minutes_used: number, workspaces: Array<WorkspaceId>, sessions: Array<SessionId>, holds_slot: boolean, holds_gate: boolean, relaunching: boolean, host?: RunOnHost, gating?: boolean, pr_url?: string, claimed_at?: number, built_at?: number, gate_at?: number, activity?: RunActivity, activity_since?: number, ruling?: RunRuling, note?: string, limits_minutes?: number, stop_requested?: boolean, gate_machine?: MachineId, conflict?: boolean, merge_note?: string, merge_blocked?: string, gate_attempt?: number, queue?: RunQueue, };
+export type LiveRun = { run: RunId, title: string, step: string, machine: MachineId, gate_retries_used: number, minutes_used: number, workspaces: Array<WorkspaceId>, sessions: Array<SessionId>, holds_slot: boolean, holds_gate: boolean, relaunching: boolean, host?: RunOnHost, gating?: boolean, pr_url?: string, claimed_at?: number, built_at?: number, gate_at?: number, activity?: RunActivity, activity_since?: number, ruling?: RunRuling, decision?: RunDecision, note?: string, limits_minutes?: number, stop_requested?: boolean, gate_machine?: MachineId, conflict?: boolean, merge_note?: string, merge_blocked?: string, gate_attempt?: number, queue?: RunQueue, };
 
 export type Machine = { id: MachineId, name: string, address: string, key: Hex, };
 
@@ -210,6 +210,12 @@ export type RulingEnd = "before_post" | "posting" | "finished" | "unknown";
 
 export type RunActivity = "setting_up" | "building" | "gate_running" | "gate_slot" | "gate_session" | "checks" | "reviewing" | "sending_back" | "ruling" | "finishing" | "backing_off" | "archiving" | "waiting_on_machine" | "waiting_for_turn" | "waiting_for_director_token" | "unknown";
 
+export type RunAnswer = { kind: string, text: string, by: string, };
+
+export type RunChoice = { kind: string, text: string, };
+
+export type RunDecision = { pr_url: string, questions: Array<RunQuestion>, decided?: Array<RunRulingFinding>, };
+
 export type RunId = string;
 
 export type RunOnHost = { kind: HostKind, workspace: string, unreachable: boolean, waits_on?: string, power?: Power, workspaces?: Array<OnHost>, };
@@ -217,6 +223,8 @@ export type RunOnHost = { kind: HostKind, workspace: string, unreachable: boolea
 export type RunOutcome = "pr-open" | "stuck" | "needs-info";
 
 export type RunParts = { owner: string, repo: string, issue: number, attempt: number, };
+
+export type RunQuestion = { id: string, question: string, choices: Array<RunChoice>, answer?: RunAnswer, };
 
 export type RunQueue = { state: RunQueueState, head: string, place?: number, why?: string, next?: boolean, holds?: Array<QueueHold>, };
 

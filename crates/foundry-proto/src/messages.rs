@@ -102,7 +102,8 @@ pub const AGENT_PROVIDERS_SINCE: u16 = 53;
 pub const COUNCIL_MERGE_SINCE: u16 = 54;
 pub const SUITE_ELSEWHERE_SINCE: u16 = 55;
 pub const RULING_UNSEEN_SINCE: u16 = 56;
-pub const ALLOWED_MACHINES_SINCE: u16 = 57;
+pub const DIRECTOR_QUESTION_SINCE: u16 = 57;
+pub const ALLOWED_MACHINES_SINCE: u16 = 58;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -2008,12 +2009,23 @@ mod ruling_unseen_tests {
 }
 
 #[cfg(test)]
+mod director_question_tests {
+    use super::*;
+
+    #[test]
+    fn a_directors_question_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(DIRECTOR_QUESTION_SINCE, RULING_UNSEEN_SINCE + 1);
+        const { assert!(PROTOCOL >= DIRECTOR_QUESTION_SINCE) };
+    }
+}
+
+#[cfg(test)]
 mod allowed_machines_tests {
     use super::*;
 
     #[test]
     fn the_allowed_machines_of_a_project_are_the_newest_thing_this_build_speaks() {
-        assert_eq!(ALLOWED_MACHINES_SINCE, RULING_UNSEEN_SINCE + 1);
+        assert_eq!(ALLOWED_MACHINES_SINCE, DIRECTOR_QUESTION_SINCE + 1);
         const { assert!(PROTOCOL >= ALLOWED_MACHINES_SINCE) };
     }
 }

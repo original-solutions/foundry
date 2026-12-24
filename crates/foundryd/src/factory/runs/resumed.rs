@@ -22,10 +22,9 @@ use super::{
     RunContext, RunError, STUCK_HEADER, TEXT_STOP_CODES, newest_own, own_comments, recorded_code,
 };
 use crate::factory::config;
+use crate::factory::decision;
 use crate::factory::director_records::Move;
-use crate::factory::github::{
-    Commenting, FactoryIdentity, OwnComment, TrackerError, newest_opening,
-};
+use crate::factory::github::{Commenting, FactoryIdentity, OwnComment, TrackerError};
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::{
     Cause, CauseStep, Event, ModelOption, OptionValue, ResumedFrom, names,
@@ -761,8 +760,12 @@ fn first_resumed_from(events: &[RunEvent]) -> Option<ResumedFrom> {
     }
 }
 
-fn resumes(events: &[RunEvent], run: &RunId) -> bool {
+pub(super) fn resumes(events: &[RunEvent], run: &RunId) -> bool {
     first_resumed_from(events).is_some_and(|from| from.run == run.to_string())
+}
+
+pub(super) fn resumed_by_person(events: &[RunEvent], run: &RunId) -> bool {
+    has(events, names::COMMENT_FLOOR) && resumes(events, run)
 }
 
 fn missing(
@@ -910,14 +913,17 @@ pub(crate) fn stuck_comment(
     issue: u64,
     seen: &Seen,
 ) -> Result<Option<OwnComment>, RunError> {
-    let Some(above) = seen.stuck_commenting else {
-        return Ok(newest_opening(newest_own(ctx, issue)?, STUCK_HEADER, 0));
+    let is_stuck = |own: &OwnComment| {
+        own.body.starts_with(STUCK_HEADER)
+            || own.body.lines().last().is_some_and(decision::is_marker)
     };
-    Ok(newest_opening(
-        own_comments(ctx, issue)?,
-        STUCK_HEADER,
-        above,
-    ))
+    let Some(above) = seen.stuck_commenting else {
+        return Ok(newest_own(ctx, issue)?.filter(is_stuck));
+    };
+    Ok(own_comments(ctx, issue)?
+        .into_iter()
+        .filter(|own| own.id > above && is_stuck(own))
+        .max_by_key(|own| own.id))
 }
 
 fn floored_ms(ms: u64) -> Result<String, RunError> {
