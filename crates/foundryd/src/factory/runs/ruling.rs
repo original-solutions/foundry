@@ -4,7 +4,9 @@ use std::time::Duration;
 use foundry_proto::director_thread::{DirectorEventKind, DirectorWork, RulingEnd};
 use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::ids::SessionId;
-use foundry_proto::messages::{CREATE_LOGIN_SINCE, RULING_RESEND_SINCE, RULING_STOP_SINCE};
+use foundry_proto::messages::{
+    CREATE_LOGIN_SINCE, RULING_RESEND_SINCE, RULING_STOP_SINCE, RULING_UNSEEN_SINCE,
+};
 use foundry_proto::settings::{DisputedFindingMode, SharedSettings};
 
 use super::super::ledger::steps::{QueuedKind, Ruled, Ruling as StepRuling, Step};
@@ -16,7 +18,7 @@ use super::{RunContext, RunError, Stop, go_stuck, progress_from, recorded_reason
 use crate::factory::arbiter::{self, Failure, Posted, Verdict};
 use crate::factory::director_thread::Happened;
 use crate::factory::gate;
-use crate::factory::github::{NoPoster, Poster};
+use crate::factory::github::{NoPoster, Poster, newest_opening};
 use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
 use crate::factory::lifecycle::State;
 use crate::factory::messages::{self, prepare_session_text};
@@ -135,6 +137,7 @@ struct Whole {
 #[derive(Clone, Debug)]
 struct Review {
     ids: Vec<String>,
+    head: String,
 }
 
 #[derive(Default)]
@@ -314,8 +317,8 @@ impl Log {
                     log.queued = None;
                     log.waiting = None;
                 }
-                Step::ReviewSaved { ids, .. } => {
-                    log.review = Some(Review { ids });
+                Step::ReviewSaved { ids, head, .. } => {
+                    log.review = Some(Review { ids, head });
                 }
                 Step::GateSending { attempt, ordinal } => log.sending = Some((attempt, ordinal)),
                 Step::GateFailing { attempt, kind } if kind == "review" => {
@@ -1174,6 +1177,15 @@ impl Arbiter<'_, '_> {
             .to_lowercase())
     }
 
+    fn unseen_commits(&self, log: &Log, target: Target, head: &str) -> Option<bool> {
+        let speaks = self.ctx.view.protocol(target)?;
+        if speaks < RULING_UNSEEN_SINCE {
+            return None;
+        }
+        let review = log.review.as_ref()?;
+        Some(!review.head.eq_ignore_ascii_case(head))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn start(
         &self,
@@ -1204,6 +1216,7 @@ impl Arbiter<'_, '_> {
             base,
             head: head.to_owned(),
             run: gate::worker_run(self.run, k),
+            unseen_commits: self.unseen_commits(log, target, head),
         };
         match self.ctx.worker()?.start_arbiter(workspace, start) {
             Ok(()) => {
@@ -1266,12 +1279,8 @@ impl Arbiter<'_, '_> {
         let body = messages::director_token_waiting_comment(&machine);
         match intended {
             Some(above) => {
-                if !super::newest_comment_starts_with(
-                    self.ctx,
-                    self.run.issue(),
-                    messages::DIRECTOR_TOKEN_WAITING,
-                    above,
-                )? {
+                let own = super::own_comments(self.ctx, self.run.issue())?;
+                if newest_opening(own, messages::DIRECTOR_TOKEN_WAITING, above).is_none() {
                     self.ctx.post_comment(self.run.issue(), &body)?;
                 }
             }

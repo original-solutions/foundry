@@ -2,12 +2,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use foundry_proto::factory::{
     DirectorCitation, DirectorDecided, DirectorDecision, DirectorDraft, DirectorLearning,
-    DirectorRecord, DirectorState, DirectorStateName, DirectorStop, FactoryBody, RunId,
+    DirectorRecord, DirectorState, DirectorStateName, DirectorStop, FactoryBody, RunEvent, RunId,
 };
 use foundry_proto::ids::MachineId;
 use foundry_proto::settings::Stamp;
 
 use crate::factory::director_thread::{DirectorThread, Happened};
+use crate::factory::ledger::read::issue_events;
 use crate::factory::ledger::{Hide, WallClock};
 use crate::factory::text::sha256;
 use crate::store::factory::StoredDirector;
@@ -149,6 +150,10 @@ impl DirectorRecords {
 
     pub fn of_issue(&self, repo: &str, issue: u64) -> Result<Vec<StoredDirector>, StoreError> {
         self.lock().director_records_of_issue(repo, issue)
+    }
+
+    pub fn issue_events(&self, repo: &str, issue: u64) -> Result<Vec<RunEvent>, StoreError> {
+        issue_events(&self.lock(), repo, issue)
     }
 
     pub fn of_project(&self, repo: &str) -> Result<Vec<StoredDirector>, StoreError> {

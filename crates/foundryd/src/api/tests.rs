@@ -918,6 +918,7 @@ fn holds(login: &str) -> foundry_proto::factory::MachineHeld {
         agents: Vec::new(),
         writes_lessons: false,
         sandbox: Some(true),
+        sandbox_reason: None,
         vims: None,
         logins: vec![login.into()],
         skill: true,

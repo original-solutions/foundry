@@ -1,4 +1,4 @@
-import { type Mutation, useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
 import { type MouseEvent, type ReactNode, useRef, useState } from "react";
 import { mergeRun, type Project, resolveConflictsRun } from "../api";
 import type { IssueRef } from "../generated/wire";
@@ -13,10 +13,11 @@ import { button, Modal, primaryButton } from "../Modal";
 import { GithubMark, LucideFactory, LucideGitMerge, LucideGitPullRequestArrow, LucideLoader } from "./icons";
 import { BUTTON, look } from "./look";
 import { AlertHead, DirectorBlock, NeedActions } from "./NeedYou";
-import { useForgetRefused } from "./forgetRefused";
+import { forgetNow, settled, useForgetRefused } from "./forgetRefused";
 import { toggleProject, useFlowFilter } from "./filter";
 import { pastUsual } from "./lanes";
 import { MergeCheck, UnlocksLine } from "./MergeBrief";
+import { QueueActions } from "./QueueActions";
 import type { Reach } from "./reach";
 import { longerThanClamp, RunMessage } from "./RunMessage";
 import { OfflineLine, Stranded } from "./OfflineLine";
@@ -218,8 +219,6 @@ export function Head({ card, projects, machines, peek = false }: { card: Placed;
   );
 }
 
-const settled = (m: Mutation<unknown, Error, unknown>) => m.state.status === "error" || m.state.status === "success";
-
 function MergeNote({ note }: { note: string | undefined }) {
   if (!note) return null;
   return (
@@ -247,8 +246,7 @@ function ResolveConflicts({ run, url, note }: { run: string; url: string; note: 
           type="button"
           disabled={asked || resolving}
           onClick={() => {
-            const cache = client.getMutationCache();
-            for (const m of cache.findAll({ mutationKey, predicate: (m) => m.state.status === "error" })) cache.remove(m);
+            forgetNow(client, mutationKey);
             resolve.reset();
             resolve.mutate(run);
           }}
@@ -275,7 +273,7 @@ export const mergeable = (card: Placed): boolean => {
   return card.kind === "run" && card.column === "merge" && live !== undefined && inReview(live) && prNumber(live.pr_url ?? card.prUrl) !== undefined;
 };
 
-export function MergeActions({ card, projects }: { card: Placed; projects: Project[] }) {
+export function MergeActions({ card, projects, peek = false }: { card: Placed; projects: Project[]; peek?: boolean }) {
   const [asking, setAsking] = useState(false);
   const client = useQueryClient();
   const live = liveOf(card);
@@ -288,10 +286,11 @@ export function MergeActions({ card, projects }: { card: Placed; projects: Proje
   const pending = last?.status === "pending";
   const failed = last?.status === "error" ? last.error : null;
   const blocked = merged || pending ? undefined : live?.merge_blocked;
-  if (asking && blocked) setAsking(false);
+  if (asking && (blocked || live?.queue)) setAsking(false);
   const url = live?.pr_url ?? card.prUrl;
   const pr = prNumber(url);
   if (!mergeable(card) || !live || !url) return null;
+  if (live.queue) return <QueueActions run={live.run} queue={live.queue} url={url} pr={pr} title={titleOf(card)} peek={peek} check={<MergeCheck card={card} projects={projects} />} />;
   if (live.conflict === true) return <ResolveConflicts run={live.run} url={url} note={live.merge_note} />;
   const title = titleOf(card);
   const confirm = () => {
@@ -309,8 +308,7 @@ export function MergeActions({ card, projects }: { card: Placed; projects: Proje
             type="button"
             disabled={merged || pending}
             onClick={() => {
-              const cache = client.getMutationCache();
-              for (const m of cache.findAll({ mutationKey, predicate: (m) => m.state.status === "error" })) cache.remove(m);
+              forgetNow(client, mutationKey);
               merge.reset();
               setAsking(true);
             }}
