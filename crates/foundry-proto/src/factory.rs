@@ -5005,6 +5005,97 @@ pub(crate) mod tests {
         }
     }
 
+    mod the_merge_queue_setting {
+        use super::*;
+
+        fn opened() -> ProjectFactory {
+            ProjectFactory {
+                on: true,
+                logins: vec!["softfac-bot".into()],
+                merge_queue: MergeQueue::Auto,
+                release_manager: false,
+                ..ProjectFactory::default()
+            }
+        }
+
+        fn read(fields: serde_json::Value) -> ProjectFactory {
+            serde_json::from_value(fields).unwrap()
+        }
+
+        #[test]
+        fn a_project_starts_with_its_queue_off_and_its_release_manager_on() {
+            let setting = ProjectFactory::default();
+            assert_eq!(setting.merge_queue, MergeQueue::Off);
+            assert!(setting.release_manager);
+        }
+
+        #[test]
+        fn a_project_setting_carries_both_and_reads_them_back() {
+            for (mode, word) in [(MergeQueue::Press, "press"), (MergeQueue::Auto, "auto")] {
+                let setting = ProjectFactory {
+                    merge_queue: mode,
+                    ..opened()
+                };
+                let json = serde_json::to_value(&setting).unwrap();
+                assert_eq!(json["merge_queue"], word);
+                assert_eq!(json["release_manager"], false);
+                let back = read(json);
+                assert_eq!(back.merge_queue, mode);
+                assert!(!back.release_manager);
+                assert_round_trip(&setting);
+            }
+        }
+
+        #[test]
+        fn a_default_is_left_out_of_what_is_written() {
+            let json = serde_json::to_value(ProjectFactory::default()).unwrap();
+            assert!(json.get("merge_queue").is_none(), "{json}");
+            assert!(json.get("release_manager").is_none(), "{json}");
+        }
+
+        #[test]
+        fn a_copy_written_before_the_fields_reads_as_the_defaults() {
+            let setting = read(serde_json::json!({
+                "on": true, "logins": ["softfac-bot"], "paused": false, "priority": "normal"
+            }));
+            assert_eq!(setting.merge_queue, MergeQueue::Off);
+            assert!(setting.release_manager);
+        }
+
+        #[test]
+        fn a_queue_mode_this_build_does_not_know_reads_as_off_and_keeps_the_rest() {
+            for later in [
+                serde_json::json!("batched"),
+                serde_json::json!({ "batched": 3 }),
+                serde_json::json!(null),
+            ] {
+                let setting = read(serde_json::json!({
+                    "on": true, "logins": ["softfac-bot"], "merge_queue": later,
+                    "release_manager": false
+                }));
+                assert_eq!(setting.merge_queue, MergeQueue::Off);
+                assert!(!setting.release_manager);
+                assert_eq!(setting.logins, ["softfac-bot"]);
+            }
+        }
+
+        #[test]
+        fn a_project_setting_differing_only_in_one_of_them_is_unequal() {
+            let other_mode = ProjectFactory {
+                merge_queue: MergeQueue::Press,
+                ..opened()
+            };
+            let other_switch = ProjectFactory {
+                release_manager: true,
+                ..opened()
+            };
+            for other in [other_mode, other_switch] {
+                assert_ne!(other, opened());
+                assert_ne!(other.with_legacy_login(), opened());
+            }
+        }
+    }
+
     mod the_director_login {
         use super::*;
 
