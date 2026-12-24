@@ -2999,6 +2999,45 @@ mod criteria_that_need_a_person {
     }
 
     #[test]
+    fn the_newest_of_two_passing_receipts_in_one_attempt_is_counted() {
+        let newest_lists = [
+            requested(1, 1, HEAD),
+            passed(1),
+            requested(1, 2, HEAD),
+            lists_one(2),
+            passed(2),
+        ];
+        assert_eq!(count(1, &newest_lists), Some(1));
+        let oldest_lists = [
+            requested(1, 1, HEAD),
+            lists_one(1),
+            passed(1),
+            requested(1, 2, HEAD),
+            passed(2),
+        ];
+        assert_eq!(count(1, &oldest_lists), Some(0));
+    }
+
+    #[test]
+    fn a_list_that_names_no_session_is_unread_on_the_newest_receipt() {
+        for text in [
+            "gate-receipt-needs-person",
+            "gate-receipt-needs-person x []",
+        ] {
+            assert!(matches!(Step::parse(text), Step::Unknown(_)));
+            let steps = [
+                requested(1, 1, HEAD),
+                passed(1),
+                requested(2, 2, HEAD),
+                text.to_owned(),
+                passed(2),
+            ];
+            assert_eq!(count(2, &steps), None, "{text:?}");
+            assert_eq!(count(1, &steps), Some(0), "{text:?}");
+        }
+    }
+
+    #[test]
     fn a_list_that_cannot_be_read_is_unread_only_on_the_receipt_it_names() {
         let steps = [
             requested(1, 1, HEAD),
