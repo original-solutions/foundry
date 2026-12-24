@@ -2134,20 +2134,27 @@ mod rig {
             "home/open/file",
             "home/a[b",
             "elsewhere/kept",
+            "dotfiles/secret",
+            "dotfiles/other",
         ] {
             write(&base.join(file), SECRET);
         }
-        for (to, link) in [("home/secret", "home/link"), ("elsewhere", "home/linked")] {
+        for (to, link) in [
+            ("home/secret", "home/link"),
+            ("elsewhere", "home/linked"),
+            ("dotfiles/secret", "home/leads"),
+        ] {
             std::os::unix::fs::symlink(base.join(to), base.join(link)).unwrap();
         }
         let at = |name: &str| Value::from(base.join(name).to_str().unwrap()).to_string();
         let profile = format!(
             "\":root\" = \"read\"\n{} = \"deny\"\n{} = \"deny\"\n{} = \"deny\"\n{} = \"deny\"\n\
-             {} = \"write\"\n\"192.0.2.1\" = \"deny\"\n",
+             {} = \"deny\"\n{} = \"write\"\n\"192.0.2.1\" = \"deny\"\n",
             at("home/linked/absent"),
             at("shut"),
             at("shut/file"),
             at("home/secret"),
+            at("home/leads"),
             at("shut/work"),
         );
         let opened = opened_around_the_denied(&profile);
@@ -2155,10 +2162,10 @@ mod rig {
         assert!(has("\":minimal\" = \"read\"".to_string()));
         assert!(!opened.contains(":root"));
         assert!(has("\"192.0.2.1\" = \"deny\"".to_string()));
-        for open in ["home/open", "elsewhere/kept"] {
+        for open in ["home/open", "elsewhere/kept", "dotfiles/other"] {
             assert!(has(format!("{} = \"read\"", at(open))), "{open}");
         }
-        for held in ["shut/file", "home/secret"] {
+        for held in ["shut/file", "home/secret", "home/leads"] {
             assert!(has(format!("{} = \"deny\"", at(held))), "{held}");
         }
         assert!(has(format!("{} = \"write\"", at("shut/work"))));
@@ -2169,6 +2176,8 @@ mod rig {
             "home/linked",
             "home/a[b",
             "elsewhere",
+            "dotfiles",
+            "dotfiles/secret",
         ] {
             assert!(!opened.contains(&format!("{} = ", at(name))), "{name}");
         }
