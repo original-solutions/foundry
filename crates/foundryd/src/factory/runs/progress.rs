@@ -1662,7 +1662,7 @@ pub fn attempts_since_pass(seen: &Seen, attempt: u32) -> u32 {
 
 /// Every branch and pull request any line of a run's ledger names as its work, not only the
 /// newest: a launch (its branch and resumed-from branch), a planned resume, a stuck line, an
-/// interruption, a relaunch, a bound branch, and a pull request opened or left.
+/// interruption, a relaunch, a bound branch, and a pull request opened, left or adopted.
 pub fn run_names(events: &[RunEvent], seen: &Seen) -> RunNames {
     let mut names = RunNames::default();
     // A planned resume is a step, not a line of its own.
@@ -1683,9 +1683,13 @@ pub fn run_names(events: &[RunEvent], seen: &Seen) -> RunNames {
             Event::Stuck { branch, .. }
             | Event::SessionInterrupted { branch, .. }
             | Event::SessionRateLimited { branch, .. } => branch,
-            Event::BranchBound { branch, .. }
-            | Event::RegateRelaunching { branch, .. }
-            | Event::FeedbackRelaunching { branch, .. } => Some(branch),
+            Event::BranchBound { pr, branch } | Event::PrAdopted { pr, branch, .. } => {
+                names.prs.insert(pr);
+                Some(branch)
+            }
+            Event::RegateRelaunching { branch, .. } | Event::FeedbackRelaunching { branch, .. } => {
+                Some(branch)
+            }
             Event::PrOpened { pr, .. } | Event::PrLeft { pr, .. } => {
                 names.prs.insert(pr);
                 None
@@ -6137,6 +6141,24 @@ mod tests {
                 ["earlier", "fac/10-1", "fac/10-1-r1", "feat/x", "old/branch"]
             );
             assert_eq!(names.prs.into_iter().collect::<Vec<_>>(), [9, 12]);
+        }
+
+        #[test]
+        fn names_a_pull_request_only_a_bound_or_an_adopted_line_names() {
+            let read = read_lines(&[
+                line(1, "branch_bound", json!({"pr": 12, "branch": "feat/x"})),
+                line(
+                    2,
+                    "pr_adopted",
+                    json!({"pr": 9, "branch": "feat/y", "run": "acme/app#10/1"}),
+                ),
+            ]);
+            let names = run_names(&read, &read_progress(&read));
+            assert_eq!(names.prs.into_iter().collect::<Vec<_>>(), [9, 12]);
+            assert_eq!(
+                names.branches.into_iter().collect::<Vec<_>>(),
+                ["feat/x", "feat/y"]
+            );
         }
     }
 

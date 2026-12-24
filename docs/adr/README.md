@@ -150,4 +150,5 @@
 - [148. The factory merges a pull request only under the council's merge rule](0148-the-factory-merges-only-under-the-councils-merge-rule.md)
 - [149. A build session whose suite runs elsewhere is refused the whole suite, as guidance and not as a bound](0149-a-build-session-whose-suite-runs-elsewhere-is-refused-the-whole-suite.md)
 - [150. A fence, a hidden answer and a read-only session's write check each have one owner](0150-a-safety-rule-on-text-has-one-owner.md)
-- [151. A project names the machines that may build it, and what is placed decides whether the list applies](0151-a-project-names-the-machines-that-may-build-it.md)
+- [151. A link out of a credential folder holds a machine from factory builds](0151-a-link-out-of-a-credential-folder-holds-a-machine.md)
+- [152. A project names the machines that may build it, and what is placed decides whether the list applies](0152-a-project-names-the-machines-that-may-build-it.md)

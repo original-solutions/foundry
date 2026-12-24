@@ -7,6 +7,8 @@ use crate::process::ran;
 pub const SANDBOX_REASON: &str =
     "the sandbox cannot start on this machine: it needs bwrap, socat and user namespaces";
 
+pub const CREDENTIALS_REASON: &str = "a build may be able to read a credential on this machine";
+
 #[derive(Clone, Debug)]
 pub struct SandboxCheck {
     pub bwrap: PathBuf,

@@ -18,7 +18,7 @@ use super::{RunContext, RunError, Stop, go_stuck, progress_from, recorded_reason
 use crate::factory::arbiter::{self, Failure, Posted, Verdict};
 use crate::factory::director_thread::Happened;
 use crate::factory::gate;
-use crate::factory::github::{NoPoster, Poster};
+use crate::factory::github::{NoPoster, Poster, newest_opening};
 use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
 use crate::factory::lifecycle::State;
 use crate::factory::messages::{self, prepare_session_text};
@@ -1279,12 +1279,8 @@ impl Arbiter<'_, '_> {
         let body = messages::director_token_waiting_comment(&machine);
         match intended {
             Some(above) => {
-                if !super::newest_comment_starts_with(
-                    self.ctx,
-                    self.run.issue(),
-                    messages::DIRECTOR_TOKEN_WAITING,
-                    above,
-                )? {
+                let own = super::own_comments(self.ctx, self.run.issue())?;
+                if newest_opening(own, messages::DIRECTOR_TOKEN_WAITING, above).is_none() {
                     self.ctx.post_comment(self.run.issue(), &body)?;
                 }
             }
