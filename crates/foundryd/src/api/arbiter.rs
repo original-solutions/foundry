@@ -9,10 +9,9 @@ use foundry_proto::factory::RunId;
 use foundry_proto::ids::{SessionId, WorkspaceId};
 use futures::future::BoxFuture;
 
-pub(super) use super::session_job::names_head;
 use super::session_job::{
-    self, Kind, LiveHost, Running, first_lines, holds_result, plain_factory, remove_stale,
-    write_new, write_result,
+    self, Kind, LiveHost, Running, first_lines, holds_result, names_head, plain_factory,
+    remove_stale, write_new, write_result,
 };
 pub(crate) use super::session_job::{Look, Unprepared};
 use crate::factory::arbiter::{self as ruling, Finding, Request, Ruling, Verdict};

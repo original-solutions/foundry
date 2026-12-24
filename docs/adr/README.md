@@ -152,3 +152,4 @@
 - [150. A fence, a hidden answer and a read-only session's write check each have one owner](0150-a-safety-rule-on-text-has-one-owner.md)
 - [151. A link out of a credential folder holds a machine from factory builds](0151-a-link-out-of-a-credential-folder-holds-a-machine.md)
 - [152. A merged pull request holds its issue until an instructor edits the body](0152-a-merged-pull-request-holds-its-issue-until-an-instructor-edits-the-body.md)
+- [154. A job's result file, a file a session can replace and a private folder each have one owner](0154-a-job-result-a-session-file-and-a-private-folder-each-have-one-owner.md)

@@ -2769,6 +2769,35 @@ mod session_file_owners {
     }
 
     #[test]
+    fn no_job_reads_its_run_line_or_puts_its_result_in_place_by_hand() {
+        assert_eq!(
+            strings_per_file(|text| text == "run ")
+                .into_keys()
+                .filter(|path| path.starts_with("api/"))
+                .collect::<BTreeSet<_>>(),
+            set(&["api/arbiter.rs", "api/session_job.rs"]),
+            "read a result with session_job::json_result; the arbiter also takes a result with no run line"
+        );
+        let jobs: Vec<String> = production_files()
+            .into_keys()
+            .filter(|path| path != "api/session_job.rs" && names(path, "RESULT_WRITING"))
+            .collect();
+        assert!(jobs.len() >= 3, "{jobs:?}");
+        for path in jobs {
+            for name in ["read_to_string", "rename"] {
+                assert!(
+                    !names(&path, name),
+                    "{path}: {name}: use session_job::holds_result or session_job::put_result"
+                );
+            }
+            assert!(
+                !files_with(&["fs", "::", "read"]).contains_key(&path),
+                "{path}: fs::read: use session_job::holds_result"
+            );
+        }
+    }
+
+    #[test]
     fn only_the_session_job_says_how_a_look_at_a_session_ends() {
         let in_api = |shape: &[&str]| -> BTreeMap<String, usize> {
             files_with(shape)
