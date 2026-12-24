@@ -1210,6 +1210,43 @@ mod older_runs_of_the_issue {
     }
 }
 
+mod an_issue_whose_pull_request_merged {
+    use super::*;
+    use crate::factory::worker::AlwaysHeld;
+
+    #[test]
+    fn is_told_and_moved_only_while_the_lease_is_held() {
+        let mut rig = Rig::new();
+        rig.write(
+            &run_id(1),
+            Event::PrOpened {
+                pr: 12,
+                url: format!("https://github.com/{REPO}/pull/12"),
+            },
+        );
+        rig.sim.set_pull(
+            12,
+            SimPull {
+                state: "MERGED",
+                draft: false,
+                head: "fac/8-1".into(),
+                base: "main".into(),
+                cross: false,
+            },
+        );
+        rig.guard = Box::new(HeldFor::new(1));
+        let lost = claim_it(&rig);
+        assert!(matches!(lost, Err(RunError::LeaseLost(_))), "{lost:?}");
+        assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
+
+        rig.guard = Box::new(AlwaysHeld(1));
+        let held = claim_it(&rig).unwrap();
+        assert!(matches!(held, ClaimOutcome::Refused { .. }), "{held:?}");
+        assert_eq!(rig.sim.labels(), ["factory:proposed"]);
+        assert!(rig.ledger.read(&run_id(2)).unwrap().is_empty());
+    }
+}
+
 mod a_closed_issue {
     use super::*;
 
@@ -3397,6 +3434,46 @@ mod the_launch {
             rig.worker.on_start_session(Ok(session()));
             assert!(matches!(pass(&rig, &run), StartStep::Started { .. }));
             assert_eq!(start_sessions(&rig).len(), 4);
+        }
+
+        mod credential_link_wait {
+            use std::sync::atomic::Ordering;
+
+            use super::*;
+            use crate::sandbox::CREDENTIALS_REASON;
+
+            #[test]
+            fn a_launch_refused_for_a_link_for_fifteen_minutes_is_stuck_with_that_reason() {
+                let refusal = format!(
+                    "{CREDENTIALS_REASON}: the link ~/.aws/credentials leads out to a place the sandbox does not close"
+                );
+                let mut rig = Rig::new();
+                rig.worker.on_create(Ok(ws_id()));
+                let run = claim_run(&rig);
+                pass(&rig, &run);
+                show_workspace(&mut rig);
+                let cell = clocked(&mut rig);
+                let refuse = |rig: &Rig| {
+                    rig.worker
+                        .on_start_session(Err(WorkerError::Held(refusal.clone())));
+                };
+                refuse(&rig);
+                assert!(advance(&rig.ctx(), &run).is_err());
+                cell.fetch_add(SANDBOX_LAST_WAIT, Ordering::SeqCst);
+                refuse(&rig);
+                assert_eq!(
+                    pass(&rig, &run),
+                    StartStep::Stuck {
+                        reason: CREDENTIALS_REASON.into()
+                    }
+                );
+                let events = rig.events(&run);
+                let stuck = events.iter().find(|e| e.event == "stuck").unwrap();
+                assert_eq!(stuck.data["reason"], refusal);
+                let comment = stuck_comment(&rig);
+                assert!(comment.contains(CREDENTIALS_REASON), "{comment}");
+                assert!(!comment.contains(".aws"), "{comment}");
+            }
         }
 
         mod sandbox_wait {

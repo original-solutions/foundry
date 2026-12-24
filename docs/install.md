@@ -137,14 +137,14 @@ A machine on a `foundryd` from before this check, a Mac included, takes no facto
 
 A machine below `SANDBOX_SINCE`, the build that checks each tool call of a factory session, also takes no council, arbiter or Director session. Its reason says it is below `SANDBOX_SINCE`. Update foundryd on it.
 
-To check a machine by hand, run what the daemon runs, as the user that runs the service. Both commands must exit 0:
+To check the sandbox by hand, run what the daemon runs, as the user that runs the service. Both commands must exit 0:
 
 ```sh
 bwrap --unshare-user --unshare-pid --dev-bind / / --proc /proc unshare -Ur true
 socat -V
 ```
 
-A Mac needs nothing more and is not checked.
+A Mac needs none of these and is not checked for them.
 
 #### Ubuntu
 
@@ -198,6 +198,20 @@ Load them in this order, then run the check above again:
 sudo apparmor_parser -r /etc/apparmor.d/foundry_bwrap
 sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
 ```
+
+### Links in credential folders
+
+On Linux and on a Mac, a factory build cannot read the folders that hold your credentials. A link inside one of them can still lead to a file it can read: when `~/.aws/credentials` is a link to `~/dotfiles/aws/credentials`, the sandbox closes `~/.aws` and not `~/dotfiles`. The daemon looks for such links in `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.azure`, `~/.kube`, `~/.config/gh` and `~/.config/gcloud` (without its `virtenv`). It reads the names and the links there and opens no file.
+
+A machine with a link that leads out to a place a build may read takes no factory build, no gate session and no council review. An issue waiting for a machine shows the reason with the link's name: `a build may be able to read a credential on this machine: the link ~/.aws/credentials leads out to a place the sandbox does not close`. A credential folder the daemon cannot read holds the machine in the same way. Manual sessions and tasks still run.
+
+To make the machine able again, do one of these. The daemon looks every minute, so it needs no restart.
+
+- Put the file itself in the folder, in place of the link.
+- Make the whole folder the link: `~/.aws` as a link to `~/dotfiles/aws`. On Linux the sandbox then closes the folder it leads to. The look passes this on a Mac too, but nobody has checked there that the sandbox closes it, so on a Mac use the first way.
+- For a folder that cannot be read, give it back to the user that runs the service.
+
+The look does not find everything. A hard link to a credential, a second mount of its folder, and a link made while a build runs all leave the file readable to that build. Keep such files off a machine that takes factory runs.
 
 ## Add a machine
 
@@ -404,6 +418,8 @@ foundryd factory check
 ```
 
 It checks `.dw/config.yml`, or the file named after `check`. Each problem prints as `<file>: <field>: <message>`, such as `.dw/config.yml: factory.limits.stuck_rounds: must be an integer of at least 0`, or as `<file>: <message>` for a problem with the whole file, such as `.dw/config.yml: not valid YAML: …`. `<file>` is the file checked, and the check exits 1. A file it cannot read prints `<path>: cannot be read` and exits 1. A key the factory reads and ignores, `factory.owner` or `factory.arbiter`, prints a note and leaves the exit code alone. The check exits 0 when the file loads.
+
+The check also reads the workflows in `.github/workflows/` of the repo the file is in. Each one whose push trigger matches a `foundry-queue-build/` branch prints a note such as `note: .github/workflows/ci.yml: runs on a push to a foundry-queue-build/ branch; leave those branches out before you turn the merge queue on`. The merge queue builds each candidate on a short-lived `foundry-queue-build/` branch, then puts it on a `foundry-queue/` branch for its checks and deletes the build branch. A workflow that runs on every push runs on the build branch too, on a commit nothing checks, and spends runners while the candidate waits. A bare `on: push`, `branches: ['**']`, and a `branches-ignore` that leaves the branch in each give the note. Narrow such a workflow's push trigger, for example to `branches: [main, 'foundry-queue/**']`, before you turn the queue on. The note leaves the exit code alone, and a file with no repo around it gives none.
 
 It cannot check rules that compare the file with the fleet's settings, such as a project's logins against its `instructors`. It reads no network and no secret.
 

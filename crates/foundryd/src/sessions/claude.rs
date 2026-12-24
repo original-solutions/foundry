@@ -1016,6 +1016,26 @@ const HOME_CREDENTIALS: [&str; 23] = [
     ".claude.json",
 ];
 
+pub(super) const NOT_SEARCHED: [&str; 17] = [
+    ".netrc",
+    ".docker/config.json",
+    ".git-credentials",
+    ".npmrc",
+    ".cargo/credentials",
+    ".cargo/credentials.toml",
+    ".pypirc",
+    ".gem/credentials",
+    ".bash_history",
+    ".zsh_history",
+    ".zsh_sessions",
+    ".sh_history",
+    ".local/share/fish/fish_history",
+    ".claude/.credentials.json",
+    ".claude/projects",
+    ".claude.json",
+    ".config/gcloud/virtenv",
+];
+
 const MAC_CREDENTIALS: [&str; 10] = [
     "Library/Keychains",
     "Library/Cookies",
@@ -1030,6 +1050,12 @@ const MAC_CREDENTIALS: [&str; 10] = [
 ];
 
 const ACCOUNT_CREDENTIALS: [&str; 3] = [".credentials.json", ".claude.json", "projects"];
+
+pub(super) fn searched_credentials() -> impl Iterator<Item = &'static str> {
+    HOME_CREDENTIALS
+        .into_iter()
+        .filter(|path| !NOT_SEARCHED.contains(path))
+}
 
 pub(super) fn credential_paths(home: &Path, accounts: &[PathBuf]) -> Vec<PathBuf> {
     let mac = if cfg!(target_os = "macos") {
@@ -4157,6 +4183,47 @@ mod tests {
             crate::sessions::factory::remove_folder(&folder).unwrap();
             assert!(std::fs::symlink_metadata(&short).is_err());
             assert!(!folder.exists());
+        }
+
+        mod credential_links {
+            use super::*;
+
+            #[test]
+            fn the_folders_that_hold_only_credentials_are_searched() {
+                let mut searched: Vec<&str> = searched_credentials().collect();
+                searched.sort_unstable();
+                assert_eq!(
+                    searched,
+                    [
+                        ".aws",
+                        ".azure",
+                        ".config/gcloud",
+                        ".config/gh",
+                        ".gnupg",
+                        ".kube",
+                        ".ssh",
+                    ]
+                );
+            }
+
+            #[test]
+            fn every_other_home_place_is_named_as_left_out() {
+                for left_out in NOT_SEARCHED {
+                    let inside_one = searched_credentials()
+                        .any(|folder| Path::new(left_out).starts_with(folder));
+                    assert!(
+                        HOME_CREDENTIALS.contains(&left_out) || inside_one,
+                        "{left_out} is not a credential place"
+                    );
+                }
+                for path in HOME_CREDENTIALS {
+                    assert_ne!(
+                        searched_credentials().any(|folder| folder == path),
+                        NOT_SEARCHED.contains(&path),
+                        "{path}"
+                    );
+                }
+            }
         }
 
         #[test]

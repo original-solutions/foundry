@@ -44,18 +44,21 @@
 # The test runs use nextest's test groups in .config/nextest.toml.
 name: check
 
+# A push to foundry-queue/ is a merge queue candidate (docs/specs/merge-queue.md, "Candidates"). No
+# push to foundry-queue-build/, where the queue builds one, starts a run.
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, 'foundry-queue/**']
 
 permissions:
   contents: read
 
-# A new push to a pull request cancels its older run. Each push to main has a group of its own, so
-# every commit on main is checked to the end.
+# A new push to a pull request cancels its older run. Each push has a group of its ref and commit,
+# so every commit on main and every queue candidate is checked to the end, and main and a candidate
+# at the same commit do not cancel each other.
 concurrency:
-  group: check-${{ github.event.pull_request.number || github.sha }}
+  group: check-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.sha) }}
   cancel-in-progress: true
 
 env:

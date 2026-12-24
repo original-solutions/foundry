@@ -14,7 +14,7 @@ use foundry_proto::settings::{DirectorSettings, NeedsInfoMode, SharedSettings, S
 
 use super::gating::UNSEEN_PASSES;
 use super::gating::read_required_checks;
-use super::progress::Seen;
+use super::progress::{RunNames, Seen, read_progress, run_names};
 use super::{RunProject, StuckCode, StuckStop};
 use crate::factory::director;
 use crate::factory::director_records::{
@@ -25,7 +25,8 @@ use crate::factory::gate;
 use crate::factory::github::read::is_factory_comment;
 use crate::factory::github::{
     CheckState, CheckStatus, Commenting, DirectorPoster, FactoryIdentity, Hider, Hiding,
-    IssueComment, IssueSnapshot, NoPoster, PullRequest, Tracker, TrackerError,
+    IssueComment, IssueSnapshot, NoPoster, PullRequest, Tracker, TrackerError, marked,
+    newest_opening, own_among,
 };
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::{Event, names};
@@ -74,6 +75,9 @@ pub const COMMENTED: &str = "Someone commented on the issue after the factory's 
 pub const TEXT_CHANGED: &str = "The issue's title or body changed after the draft was made.";
 pub const APPROVAL_GONE: &str = "The issue's approval no longer holds.";
 pub const NO_STOP_COMMENT: &str = "The factory's stop comment is not on the issue.";
+pub const STOP_APP_UNKNOWN: &str = "A GitHub App posted the stop comment, and this machine could not read whether it is the project's own App.";
+pub const NEWER_RUN: &str = "A newer run of the issue has started.";
+pub const MERGED: &str = "A pull request of one of the issue's runs has merged.";
 pub const NO_RECORD: &str = "This stop has no director draft.";
 pub const WAS_LEFT: &str = "The draft was left.";
 pub const BEING_SENT: &str = "The answer is being sent.";
@@ -124,7 +128,6 @@ fn never_retried(seen: &Seen, code: &StuckCode) -> bool {
         || seen.approved_at.is_none()
         || Target::claimed_host(seen.machine.as_deref()) == Some(HostKind::Vims)
         || seen.stop_requested
-        || seen.sent_back_kind.as_deref() == Some(REVIEW_KIND)
         || NEVER_RETRIED.contains(code)
 }
 
@@ -154,7 +157,8 @@ pub fn classify<T: Tracker + ?Sized>(
             default_commit: None,
         }));
     }
-    if checks.required.is_empty() {
+    let reviewed = seen.sent_back_kind.as_deref() == Some(REVIEW_KIND);
+    if reviewed || checks.required.is_empty() {
         return Ok(None);
     }
     let Some(head) = open_head(tracker, repo, run, seen)? else {
@@ -1821,6 +1825,27 @@ pub fn stop_label(stop: &DirectorStop) -> State {
     }
 }
 
+fn stop_opener(stop: &DirectorStop) -> &'static str {
+    match stop {
+        DirectorStop::NeedsInfo { .. } => super::QUESTIONS_HEADER,
+        DirectorStop::StuckRetry { .. } => super::STUCK_HEADER,
+    }
+}
+
+fn names_of(events: &[RunEvent]) -> RunNames {
+    let mut by_run: BTreeMap<&RunId, Vec<RunEvent>> = BTreeMap::new();
+    for event in events {
+        by_run.entry(&event.run).or_default().push(event.clone());
+    }
+    let mut names = RunNames::default();
+    for events in by_run.values() {
+        let of_run = run_names(events, &read_progress(events));
+        names.branches.extend(of_run.branches);
+        names.prs.extend(of_run.prs);
+    }
+    names
+}
+
 pub fn stop_above(events: &[RunEvent], stop: &DirectorStop) -> u64 {
     let mut above = None;
     for event in events
@@ -2420,26 +2445,65 @@ impl Desk<'_> {
         if detail.closed || detail.state != Some(stop_label(&record.stop)) {
             return Ok(Read::Dead(LABEL_GONE));
         }
+        let of_issue = self
+            .records
+            .issue_events(self.repo, issue)
+            .map_err(|error| self.tracker.hide(&error.to_string()))?;
+        if of_issue
+            .iter()
+            .any(|event| event.run.attempt() > run.attempt())
+        {
+            return Ok(if readied {
+                Read::Landed
+            } else {
+                Read::Dead(NEWER_RUN)
+            });
+        }
+        if matches!(record.stop, DirectorStop::StuckRetry { .. }) {
+            let names = names_of(&of_issue);
+            for pr in names.prs {
+                let pull = self.tracker.pull_request(self.repo, pr).map_err(hidden)?;
+                if pull.is_some_and(|pull| pull.merged) {
+                    return Ok(Read::Dead(MERGED));
+                }
+            }
+            for branch in names.branches {
+                if self
+                    .tracker
+                    .branch_merged(self.repo, &branch)
+                    .map_err(hidden)?
+                {
+                    return Ok(Read::Dead(MERGED));
+                }
+            }
+        }
         let above = stop_above(events, &record.stop);
+        let opener = stop_opener(&record.stop);
         let comments = self
             .tracker
             .issue_comments(self.repo, issue)
             .map_err(hidden)?;
-        let Some(stop) = comments
-            .iter()
-            .filter(|comment| comment.id > above && is_factory_comment(&comment.body))
-            .map(|comment| comment.id)
-            .min()
-        else {
+        let known = authors_of(self.authors.clone(), record);
+        let Some(stop) = newest_opening(own_among(&comments, &known), opener, above) else {
+            let by_apps = comments
+                .iter()
+                .filter(|comment| comment.author.as_deref().is_some_and(is_app_login))
+                .filter_map(marked);
+            if known.bots.is_empty() && newest_opening(by_apps, opener, above).is_some() {
+                return Err(STOP_APP_UNKNOWN.into());
+            }
             return Ok(Read::Dead(NO_STOP_COMMENT));
         };
-        let known = authors_of(self.authors.clone(), record);
-        let own_comment = |comment: &IssueComment| {
-            own.is_some_and(|login| posted_for(comment, record, &known, login))
+        let passes = |comment: &IssueComment| {
+            if director::read_comment(&comment.body, issue, run.attempt()) {
+                own.is_some_and(|login| posted_for(comment, record, &known, login))
+            } else {
+                known.is_own_comment(comment.author.as_deref()) && is_factory_comment(&comment.body)
+            }
         };
         if comments
             .iter()
-            .any(|comment| comment.id > stop && !own_comment(comment))
+            .any(|comment| comment.id > stop.id && !passes(comment))
         {
             return Ok(Read::Dead(COMMENTED));
         }
@@ -3542,13 +3606,6 @@ mod tests {
                     },
                 ),
                 (
-                    "review send-back",
-                    Seen {
-                        sent_back_kind: Some("review".into()),
-                        ..server()
-                    },
-                ),
-                (
                     "review send-back with red checks",
                     Seen {
                         sent_back_kind: Some("review".into()),
@@ -3572,6 +3629,101 @@ mod tests {
                 red(&hub, TIP, &["test"]);
                 assert_eq!(classified(&hub, &seen, &["test"]).unwrap(), None, "{case}");
                 assert!(hub.calls().is_empty(), "{case}: {:?}", hub.calls());
+            }
+        }
+
+        mod server_error_after_a_review {
+            use super::*;
+            use crate::factory::runs::directing::NEVER_RETRIED;
+
+            fn after_a_review(code: StuckCode, api_error: Option<&str>) -> Seen {
+                Seen {
+                    sent_back_kind: Some("review".into()),
+                    ..stopped(code, api_error)
+                }
+            }
+
+            fn reads(seen: &Seen) -> (Option<DirectorDraft>, usize) {
+                let hub = hub();
+                red(&hub, HEAD, &["test"]);
+                red(&hub, TIP, &["test"]);
+                let draft = classified(&hub, seen, &["test"]).unwrap();
+                (draft, hub.calls().len())
+            }
+
+            #[test]
+            fn a_server_error_after_a_review_is_drafted_a_retry() {
+                let seen = after_a_review(StuckCode::SessionApiError, Some("server_error"));
+                assert_eq!(reads(&seen), (Some(retry(SERVER_FAILED, &[], None)), 0));
+
+                let rig = Rig::new();
+                rig.retry(&seen);
+                let held = rig.record().unwrap().record;
+                assert_eq!(held.state, DirectorState::Drafted);
+                assert_eq!(held.draft, Some(retry(SERVER_FAILED, &[], None)));
+            }
+
+            #[test]
+            fn every_other_stop_after_a_review_is_not_drafted() {
+                let mut cases: Vec<Seen> = NEVER_RETRIED
+                    .into_iter()
+                    .chain([
+                        StuckCode::SessionStuck,
+                        StuckCode::SessionGone,
+                        StuckCode::GateRetriesUsedUp,
+                    ])
+                    .flat_map(|code| {
+                        [None, Some("server_error")]
+                            .map(|error| after_a_review(code.clone(), error))
+                    })
+                    .collect();
+                cases.extend(
+                    [None, Some("rate_limit"), Some("overloaded")]
+                        .map(|error| after_a_review(StuckCode::SessionApiError, error)),
+                );
+                let server = || after_a_review(StuckCode::SessionApiError, Some("server_error"));
+                cases.extend([
+                    Seen {
+                        approved_at: None,
+                        ..server()
+                    },
+                    Seen {
+                        machine: Some("vims".into()),
+                        ..server()
+                    },
+                    Seen {
+                        stop_requested: true,
+                        ..server()
+                    },
+                ]);
+                for seen in cases {
+                    let case = format!("{:?} {:?}", seen.stuck_stop, seen.machine);
+                    assert_eq!(reads(&seen), (None, 0), "{case}");
+                }
+            }
+
+            #[test]
+            fn each_code_that_is_never_retried_is_named_and_not_drafted_with_or_without_a_review() {
+                for code in [
+                    StuckCode::StopRequested,
+                    StuckCode::ReviewNoProgress,
+                    StuckCode::ReviewNoChange,
+                    StuckCode::ArbiterUnsure,
+                    StuckCode::ArbiterCouldNotRule,
+                    StuckCode::ArbiterRuledAgain,
+                    StuckCode::GateNoChange,
+                    StuckCode::GateCouldNotRun,
+                ] {
+                    assert!(NEVER_RETRIED.contains(&code), "{code:?}");
+                    for kind in [None, Some("review"), Some("gate")] {
+                        let seen = Seen {
+                            sent_back_kind: kind.map(str::to_owned),
+                            ..stopped(code.clone(), Some("server_error"))
+                        };
+                        assert_eq!(reads(&seen), (None, 0), "{code:?} {kind:?}");
+                    }
+                }
+                assert_eq!(NEVER_RETRIED.len(), 8);
             }
         }
 
@@ -3743,7 +3895,7 @@ mod tests {
             let rig = Rig::new();
             rig.retry(&Seen {
                 sent_back_kind: Some("review".into()),
-                ..stopped(StuckCode::SessionApiError, Some("server_error"))
+                ..stopped(StuckCode::SessionStuck, None)
             });
             assert_eq!(
                 rig.record().unwrap().record.state,

@@ -10,11 +10,11 @@ use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode, header::AUTHORIZATION};
 use axum::response::{IntoResponse as _, Response};
-use foundry_proto::factory::AtLimit;
+use foundry_proto::factory::{AtLimit, Provider};
 use foundry_proto::ids::SessionId;
 use tokio::time::Instant;
 
-use super::brief::acts_on;
+use super::brief::{Brief, acts_on};
 use super::claude::{self, TurnEnd};
 use super::state::{Hook, at_rest_after};
 use super::whole_suite;
@@ -130,22 +130,6 @@ pub(super) async fn answered(
     let answer_by = started + SEAT_ANSWER_WITHIN;
     let decided = decided(&inner, &live, hook, &payload, answer_by).await;
     note(&inner, &live, &payload);
-    let text = text_of(hook, &payload);
-    let ending = Ending::of(hook, &payload);
-    let api_error = ending
-        .as_ref()
-        .and_then(Ending::api_error)
-        .map(str::to_owned);
-    let ended = ending.as_ref().and_then(Ending::turn);
-    let at_rest = at_rest_after(hook, &payload);
-    let prompted = prompted_of(hook, &payload);
-    let said = Said {
-        text,
-        api_error,
-        prompted,
-        transcript: transcript_of(&payload).map(str::to_owned),
-        ran_model: ran_model_of(&payload).map(str::to_owned),
-    };
     let (applied_inner, applied_live) = (inner.clone(), live.clone());
     let applied = tokio::spawn(async move {
         let (inner, live) = (applied_inner, applied_live);
@@ -153,6 +137,23 @@ pub(super) async fn answered(
         if let Some(before) = before {
             let _ = before.await;
         }
+        let hook = match live.provider {
+            Provider::Codex => Hook::from_codex_payload(&payload).unwrap_or(Hook::Other),
+            Provider::Claude | Provider::Unknown => hook,
+        };
+        let ending = Ending::of(hook, &payload);
+        let ended = ending.as_ref().and_then(Ending::turn);
+        let at_rest = at_rest_after(hook, &payload);
+        let said = Said {
+            text: text_of(hook, &payload),
+            api_error: ending
+                .as_ref()
+                .and_then(Ending::api_error)
+                .map(str::to_owned),
+            prompted: prompted_of(hook, &payload),
+            transcript: transcript_of(&payload).map(str::to_owned),
+            ran_model: ran_model_of(&payload).map(str::to_owned),
+        };
         let status = apply(&inner, &live, hook, &said, at_rest, give_up_at).await;
         let status = match ended {
             Some(end) if status == StatusCode::NO_CONTENT => {
@@ -1198,7 +1199,9 @@ fn text_of(hook: Hook, payload: &serde_json::Value) -> String {
     let key = match hook {
         Hook::Stop | Hook::StopAwaitingBackground | Hook::StopFailure => "last_assistant_message",
         Hook::Notification => "message",
-        Hook::PermissionRequest | Hook::PreToolUse => return asked(payload),
+        Hook::PermissionRequest | Hook::CodexPermissionRequest | Hook::PreToolUse => {
+            return asked(payload);
+        }
         _ => return String::new(),
     };
     payload
@@ -1268,11 +1271,16 @@ enum Ending {
 impl Ending {
     fn of(hook: Hook, payload: &serde_json::Value) -> Option<Self> {
         let text = |key: &str| payload.get(key).and_then(|value| value.as_str());
-        match Hook::from_name(text("hook_event_name")?) {
+        let agent_at_work = hook == Hook::StopAwaitingBackground;
+        let ended = match agent_at_work {
+            true => Hook::from_name(text("hook_event_name")?),
+            false => hook,
+        };
+        match ended {
             Hook::Stop => Some(Self::Completed),
             Hook::StopFailure => Some(Self::Failed {
                 error: text("error").unwrap_or("unknown").to_owned(),
-                agent_at_work: hook == Hook::StopAwaitingBackground,
+                agent_at_work,
             }),
             _ => None,
         }
@@ -1339,7 +1347,30 @@ fn asked(payload: &serde_json::Value) -> String {
 fn note(inner: &Inner, live: &Live, payload: &serde_json::Value) {
     let memory = inner.live_secrets();
     let secrets: Vec<&str> = memory.iter().map(String::as_str).collect();
-    lock(&live.brief).note(payload, &secrets, crate::wall::system_ms());
+    note_for(
+        &mut lock(&live.brief),
+        live.provider,
+        payload,
+        &secrets,
+        crate::wall::system_ms(),
+    );
+}
+
+fn note_for(
+    brief: &mut Brief,
+    provider: Provider,
+    payload: &serde_json::Value,
+    secrets: &[&str],
+    at: u64,
+) {
+    let silent_stop = provider == Provider::Codex
+        && Hook::from_codex_payload(payload) == Some(Hook::Stop)
+        && payload["last_assistant_message"].is_null();
+    let kept = silent_stop.then(|| brief.said.take());
+    brief.note(payload, secrets, at);
+    if let Some(said) = kept {
+        brief.said = said;
+    }
 }
 
 /// Applies `hook` until the store takes it, for [`KEEP_TRYING_FOR`]. A factory session's hook is
@@ -3556,5 +3587,92 @@ mod tool_check {
         }
         let own = fetched(&t, "beta", &[]).await.unwrap_err();
         assert!(!own.contains("again"), "{own}");
+    }
+}
+
+#[cfg(test)]
+mod codex_payloads {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    fn read(fixture: &str) -> (Hook, Value) {
+        let payload = serde_json::from_str(fixture).unwrap();
+        (Hook::from_codex_payload(&payload).unwrap(), payload)
+    }
+
+    #[test]
+    fn a_stop_ends_the_turn_and_no_failure_does() {
+        let (stop, payload) = read(include_str!("../fixtures/codex/hooks/recorded/stop.json"));
+        assert_eq!(Ending::of(stop, &payload), Some(Ending::Completed));
+        let (ended, mut payload) = read(include_str!(
+            "../fixtures/codex/hooks/recorded/post_model_request.json"
+        ));
+        payload["status"] = json!("failed");
+        payload["error"] = json!("rate_limit");
+        assert_eq!(Ending::of(ended, &payload), None);
+        let payload = json!({"hook_event_name": "StopFailure", "error": "rate_limit"});
+        let hook = Hook::from_codex_payload(&payload).unwrap();
+        assert_eq!(Ending::of(hook, &payload), None);
+    }
+
+    #[test]
+    fn a_stop_says_its_last_message_and_a_permission_request_what_it_asks() {
+        let (stop, mut payload) = read(include_str!("../fixtures/codex/hooks/recorded/stop.json"));
+        payload["last_assistant_message"] = json!("Done.");
+        assert_eq!(text_of(stop, &payload), "Done.");
+        let (asks, payload) = read(include_str!(
+            "../fixtures/codex/hooks/from_documentation/permission_request.json"
+        ));
+        assert_eq!(text_of(asks, &payload), "Tool: Bash\nCommand: cargo check");
+    }
+
+    #[test]
+    fn a_stop_without_a_message_leaves_what_a_codex_session_said_and_clears_what_claude_said() {
+        let (_, mut stop) = read(include_str!("../fixtures/codex/hooks/recorded/stop.json"));
+        let mut brief = Brief::default();
+        let mut take = |provider, payload: &Value| {
+            note_for(&mut brief, provider, payload, &["sk-gateway"], 0);
+            (brief.said.clone(), brief.trail.len())
+        };
+        let kept = Some("Done with •••.".to_owned());
+
+        stop["last_assistant_message"] = json!("Done with sk-gateway.");
+        let (said, steps) = take(Provider::Codex, &stop);
+        assert_eq!((&said, steps), (&kept, 1));
+        stop["last_assistant_message"] = Value::Null;
+        assert_eq!(take(Provider::Codex, &stop), (kept.clone(), 2));
+        stop.as_object_mut()
+            .unwrap()
+            .remove("last_assistant_message");
+        assert_eq!(take(Provider::Codex, &stop), (kept, 3));
+        stop["last_assistant_message"] = json!("Next.");
+        assert_eq!(take(Provider::Codex, &stop), (Some("Next.".to_owned()), 4));
+        let clear = json!({"hook_event_name": "SessionStart", "source": "clear", "last_assistant_message": null});
+        assert_eq!(take(Provider::Codex, &clear), (None, 4));
+
+        take(Provider::Claude, &stop);
+        stop["last_assistant_message"] = Value::Null;
+        assert_eq!(take(Provider::Claude, &stop), (None, 6));
+    }
+
+    #[test]
+    fn only_a_prompt_names_the_conversation() {
+        let (prompt, payload) = read(include_str!(
+            "../fixtures/codex/hooks/recorded/user_prompt_submit.json"
+        ));
+        let prompted = prompted_of(prompt, &payload).unwrap();
+        assert_eq!(
+            Some(prompted.conversation.as_str()),
+            payload["session_id"].as_str()
+        );
+        assert_eq!(
+            prompted.transcript.as_deref(),
+            payload["transcript_path"].as_str()
+        );
+        let (request, payload) = read(include_str!(
+            "../fixtures/codex/hooks/recorded/pre_model_request.json"
+        ));
+        assert!(prompted_of(request, &payload).is_none());
     }
 }
