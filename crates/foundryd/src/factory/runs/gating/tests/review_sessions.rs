@@ -5631,7 +5631,16 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     use foundry_proto::messages::RULING_UNSEEN_SINCE;
 
                     fn told(flow: &mut Flow, turn: u64, speaks: u16) -> Option<bool> {
-                        says(flow, STOP);
+                        told_after(flow, STOP, turn, speaks)
+                    }
+
+                    fn told_after(
+                        flow: &mut Flow,
+                        stop: &str,
+                        turn: u64,
+                        speaks: u16,
+                    ) -> Option<bool> {
+                        says(flow, stop);
                         fleet_speaking(
                             flow,
                             Some(turn),
@@ -5669,7 +5678,11 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         let mut flow = arbitrated();
                         sent_back(&mut flow);
                         assert_eq!(found_round(&mut flow, 2, (1, 0)), sent_back_at(2));
-                        assert_eq!(told(&mut flow, 3, RULING_UNSEEN_SINCE), Some(false));
+                        let stop = STOP.replacen("F1", "F2", 1);
+                        assert_eq!(
+                            told_after(&mut flow, &stop, 3, RULING_UNSEEN_SINCE),
+                            Some(false)
+                        );
                     }
 
                     #[test]
