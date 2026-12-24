@@ -381,8 +381,7 @@ fn opened_around_the_denied(profile: &str) -> String {
     let mut denied = BTreeSet::new();
     let a_denied_file = |(path, denied): &&(PathBuf, bool)| *denied && path.is_absolute();
     for (path, _) in entries.iter().filter(a_denied_file) {
-        denied.insert(with_links_followed(path));
-        denied.insert(path.clone());
+        denied.extend(with_links_followed(path));
     }
     let mut around = Vec::new();
     open_around(Path::new("/"), &denied, &mut around);
@@ -405,12 +404,27 @@ fn opened_around_the_denied(profile: &str) -> String {
     lines.join("\n") + "\n"
 }
 
-fn with_links_followed(path: &Path) -> PathBuf {
-    let there = path.ancestors().find_map(|above| {
-        let real = above.canonicalize().ok()?;
-        Some(real.join(path.strip_prefix(above).unwrap()))
-    });
-    there.unwrap()
+fn with_links_followed(path: &Path) -> Vec<PathBuf> {
+    let mut names = vec![path.to_path_buf()];
+    let mut at = 0;
+    while let Some(name) = names.get(at).cloned() {
+        at += 1;
+        let above: Vec<_> = name.ancestors().collect();
+        let link = above
+            .into_iter()
+            .rev()
+            .find_map(|above| Some((above, std::fs::read_link(above).ok()?)));
+        let Some((link, target)) = link else {
+            continue;
+        };
+        let target = link.parent().unwrap().join(target);
+        let next = without_dots(&target.join(name.strip_prefix(link).unwrap()));
+        if !names.contains(&next) {
+            assert!(names.len() < 40, "{path:?} leads through too many links");
+            names.push(next);
+        }
+    }
+    names
 }
 
 fn open_around(folder: &Path, denied: &BTreeSet<PathBuf>, into: &mut Vec<String>) {
@@ -2136,6 +2150,7 @@ mod rig {
             "elsewhere/kept",
             "dotfiles/secret",
             "dotfiles/other",
+            "vault/other",
         ] {
             write(&base.join(file), SECRET);
         }
@@ -2143,18 +2158,21 @@ mod rig {
             ("home/secret", "home/link"),
             ("elsewhere", "home/linked"),
             ("dotfiles/secret", "home/leads"),
+            ("dotfiles/hop", "home/later"),
         ] {
             std::os::unix::fs::symlink(base.join(to), base.join(link)).unwrap();
         }
+        std::os::unix::fs::symlink("../vault/absent", base.join("dotfiles/hop")).unwrap();
         let at = |name: &str| Value::from(base.join(name).to_str().unwrap()).to_string();
         let profile = format!(
             "\":root\" = \"read\"\n{} = \"deny\"\n{} = \"deny\"\n{} = \"deny\"\n{} = \"deny\"\n\
-             {} = \"deny\"\n{} = \"write\"\n\"192.0.2.1\" = \"deny\"\n",
+             {} = \"deny\"\n{} = \"deny\"\n{} = \"write\"\n\"192.0.2.1\" = \"deny\"\n",
             at("home/linked/absent"),
             at("shut"),
             at("shut/file"),
             at("home/secret"),
             at("home/leads"),
+            at("home/later"),
             at("shut/work"),
         );
         let opened = opened_around_the_denied(&profile);
@@ -2162,10 +2180,15 @@ mod rig {
         assert!(has("\":minimal\" = \"read\"".to_string()));
         assert!(!opened.contains(":root"));
         assert!(has("\"192.0.2.1\" = \"deny\"".to_string()));
-        for open in ["home/open", "elsewhere/kept", "dotfiles/other"] {
+        for open in [
+            "home/open",
+            "elsewhere/kept",
+            "dotfiles/other",
+            "vault/other",
+        ] {
             assert!(has(format!("{} = \"read\"", at(open))), "{open}");
         }
-        for held in ["shut/file", "home/secret", "home/leads"] {
+        for held in ["shut/file", "home/secret", "home/leads", "home/later"] {
             assert!(has(format!("{} = \"deny\"", at(held))), "{held}");
         }
         assert!(has(format!("{} = \"write\"", at("shut/work"))));
@@ -2178,6 +2201,8 @@ mod rig {
             "elsewhere",
             "dotfiles",
             "dotfiles/secret",
+            "dotfiles/hop",
+            "vault",
         ] {
             assert!(!opened.contains(&format!("{} = ", at(name))), "{name}");
         }
