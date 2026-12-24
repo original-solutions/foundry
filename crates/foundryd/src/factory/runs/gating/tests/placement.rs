@@ -716,4 +716,111 @@ mod a_busy_fleet_makes_the_gate_wait {
             assert!(!has_step(&rig, &run, "gate-could-not-run "));
         }
     }
+    mod allowed_machines {
+        use super::*;
+        use foundry_proto::factory::ProjectFactory;
+        use foundry_proto::settings::SharedSettings;
+
+        const NONE_LEFT: &str =
+            "no allowed machine is left in the fleet: choose one in Settings → Projects";
+
+        fn mini() -> MachineId {
+            MachineId(uuid::Uuid::from_u128(0x4d))
+        }
+
+        fn only_on(machines: &[MachineId]) -> SharedSettings {
+            let mut settings = shared();
+            settings.machines.push(Machine {
+                id: mini(),
+                name: "mini".into(),
+                address: String::new(),
+                key: Hex::default(),
+            });
+            settings
+                .limits
+                .insert(mini(), settings.limits[&machine()].clone());
+            settings.project_factory.insert(
+                project_id(),
+                ProjectFactory {
+                    machines: machines.iter().copied().collect(),
+                    ..ProjectFactory::default()
+                },
+            );
+            settings
+        }
+
+        fn both_free() -> StoreView {
+            fleet(gate_machine(), 0, 0.1, ROOM, true)
+                .sample(sample(mini(), 3))
+                .held(mini(), gate_machine())
+                .speaks(mini(), SANDBOX_SINCE)
+                .online(mini())
+                .build()
+        }
+
+        fn step_with(rig: &Rig, run: &RunId, settings: &SharedSettings) -> GateStep {
+            advance(
+                &rig.ctx(),
+                run,
+                settings,
+                &mut open_slots(),
+                &crate::factory::placing::Alone,
+            )
+            .unwrap()
+        }
+
+        fn created_at(rig: &Rig) -> Vec<Target> {
+            calls(rig)
+                .into_iter()
+                .filter_map(|call| match call {
+                    Call::Create { target, .. } => Some(target),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        #[test]
+        fn a_gate_session_is_made_on_the_allowed_machine_though_another_is_freer() {
+            let (mut rig, run, _hub) = on();
+            rig.view = both_free();
+            rig.worker.on_create(Ok(gate_ws(1)));
+            rig.worker.on_start_session(Ok(gsession(1)));
+            step_with(&rig, &run, &only_on(&[mini()]));
+            assert_eq!(created_at(&rig), vec![Target::Machine(mini())]);
+        }
+
+        #[test]
+        fn a_local_gate_is_made_on_the_allowed_machine_though_another_is_freer() {
+            let (mut rig, run, _hub) = built();
+            rig.view = both_free();
+            rig.worker.on_create(Ok(gate_ws(1)));
+            step_with(&rig, &run, &only_on(&[mini()]));
+            assert_eq!(created_at(&rig), vec![Target::Machine(mini())]);
+        }
+
+        #[test]
+        fn a_gate_waits_naming_its_offline_allowed_machine_and_counts_no_failure() {
+            for (mut rig, run, _hub) in [on(), built()] {
+                rig.view = fleet(gate_machine(), 0, 0.1, ROOM, true).build();
+                for _ in 0..4 {
+                    waits(
+                        step_with(&rig, &run, &only_on(&[mini()])),
+                        "waiting for an allowed machine: mini: offline",
+                    );
+                }
+                nothing_was_counted_or_placed(&rig, &run);
+            }
+        }
+
+        #[test]
+        fn a_gate_waits_when_no_allowed_machine_is_left_in_the_fleet() {
+            for (mut rig, run, _hub) in [on(), built()] {
+                rig.view = both_free();
+                let mut settings = only_on(&[mini()]);
+                settings.machines.retain(|m| m.id != mini());
+                waits(step_with(&rig, &run, &settings), NONE_LEFT);
+                nothing_was_counted_or_placed(&rig, &run);
+            }
+        }
+    }
 }

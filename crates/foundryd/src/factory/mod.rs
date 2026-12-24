@@ -4225,6 +4225,31 @@ mod tests {
             assert_eq!(run_project(&*fake_host(), two, &off).overflow, None);
         }
 
+        mod allowed_machines {
+            use super::*;
+
+            #[test]
+            fn a_project_that_names_its_machines_does_not_overflow() {
+                let mut settings = project_two_on_both_switches(false);
+                let two = |settings: &SharedSettings| {
+                    let (watched, _) = watched_and_left_out(settings);
+                    let two = watched
+                        .iter()
+                        .find(|w| w.project == project(2))
+                        .expect("project 2 is watched");
+                    run_project(&*fake_host(), two, settings).overflow
+                };
+                assert_eq!(two(&settings), Some(foundry_proto::factory::HostKind::Vims));
+                settings
+                    .project_factory
+                    .get_mut(&project(2))
+                    .unwrap()
+                    .machines
+                    .insert(MachineId::random());
+                assert_eq!(two(&settings), None);
+            }
+        }
+
         #[test]
         fn a_pass_that_has_not_begun_overflows_from_the_one_settings_read_its_world_shares() {
             let (_dir, store) = open_store();
