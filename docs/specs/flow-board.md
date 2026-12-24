@@ -252,6 +252,8 @@ A card has 12 px padding, radius 8, a `flow-card` fill and a `flow-border` strok
      | 10 | `a review requests changes.` |
      | 10 | `an instructor has written on this pull request, or on its issue since it was first set to factory:ready.` |
      | 10 | `GitHub does not show when the issue was first set to factory:ready, so the factory cannot tell what an instructor wrote since.` |
+     | 12 | `1 acceptance criterion needs a person.` |
+     | 12 | `<n> acceptance criteria need a person.` |
      | Any, when its evidence cannot be read | `<what> could not be read.` |
      | The merge GitHub refused (CN9) | `GitHub refused the merge: <message>.` |
      | The merge whose answer was lost (CN9) | `the answer to its merge was lost, so it will not send it again.` |
@@ -268,6 +270,7 @@ A card has 12 px padding, radius 8, a `flow-card` fill and a `flow-border` strok
      | 9 | `GitHub's mergeability` |
      | 10 | `the pull request's review threads`, `the pull request's reviews` |
      | 11 | `the factory pause`, `the project's Factory switch`, `the pause on this machine` |
+     | 12 | `the criteria that need a person` |
 
      | CN8 | `<wait>` |
      |-----|----------|

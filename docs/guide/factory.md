@@ -137,6 +137,7 @@ The factory merges a run at **Ready for merge** only when all of these hold:
 9. GitHub says the pull request can be merged, with no conflict.
 10. It has no unresolved review thread, no review asks for changes, and no instructor has written on the pull request, or on its issue since it was first set to `factory:ready`.
 11. The factory is not paused (**Claim new issues** in Settings → Factory), the project's **Factory** switch is on, and the coordinating machine is not paused.
+12. The gate results for this commit list no acceptance criterion under **Needs a person before merge**. When they do, the card says how many, and a person who merges the pull request is confirming them. A new commit is judged on its own gate results.
 
 **Pause Director** does not stop a merge. Evidence the factory cannot read counts as a condition that fails, with two exceptions: when it cannot read what the instructors wrote, or the message for the squash commit, it merges nothing, the card gives no reason, and it tries again on a later pass.
 
@@ -180,7 +181,6 @@ The merge is a squash of the commit the council reviewed. The factory then comme
 ### Risks
 
 - A build session holds `GH_TOKEN`, so it could merge its own pull request, and the Flow board's merge route checks the run, not who calls it. The factory's checks cover only the merges the coordinator sends. Give the build session's login no bypass on the ruleset either.
-- The factory does not look at the **Needs a person before merge** list in the gate results comment. A pull request with acceptance criteria nobody has checked can still merge.
 - After each merge, every other open pull request is behind its base. Each must be updated, which makes a new commit that is gated and reviewed again.
 
 ## Which GitHub credential a project uses
