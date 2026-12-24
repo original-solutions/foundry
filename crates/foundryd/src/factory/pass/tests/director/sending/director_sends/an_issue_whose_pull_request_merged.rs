@@ -69,9 +69,8 @@ fn starts_after_an_edit_by_an_instructor_whose_login_the_factory_also_uses() {
 #[test]
 fn before_the_directors_answer_is_sent_is_held_at_the_claim() {
     let mut rig = Rig::new();
-    let (run, _hand) = sendable(&mut rig);
-    let cause = Cause::new(CauseStep::Start, "test");
-    rig.ledger.write(&run, &opened(12)[0], &cause).unwrap();
+    let gh = rig.hub.clone();
+    let (run, _hand) = sendable_after(&mut rig, gh, me(), opened(12));
     rig.hub.merge_at(12, "fac/5-1", "2031-05-06T08:00:00Z");
     assert_eq!(send(&rig, &run), Ok(()));
     assert_eq!(record(&rig, &run).unwrap().state, readied());

@@ -12105,6 +12105,18 @@ mod director {
             gh: Arc<dyn crate::factory::github::Tracker>,
             owner: MachineId,
         ) -> (RunId, Hand) {
+            sendable_after(rig, gh, owner, Vec::new())
+        }
+
+        fn sendable_after(
+            rig: &mut Rig,
+            gh: Arc<dyn crate::factory::github::Tracker>,
+            owner: MachineId,
+            mut before: Vec<Event>,
+        ) -> (RunId, Hand) {
+            before.push(Event::StepChanged {
+                step: "questions-commenting 100".into(),
+            });
             rig.shared.director.needs_info = NeedsInfoMode::Draft;
             rig.fleet_settings(|f| f.max_gates = 0);
             let hand = hand(rig, gh);
@@ -12117,9 +12129,7 @@ mod director {
                 5,
                 1,
                 Stop {
-                    before: vec![Event::StepChanged {
-                        step: "questions-commenting 100".into(),
-                    }],
+                    before,
                     ..Stop::default()
                 },
             );
