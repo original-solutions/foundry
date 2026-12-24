@@ -135,6 +135,23 @@ describe("New Session before Codex opens", () => {
     expect((await within(dialog).findByRole("alert")).textContent).toContain("Could not start a session in acme-web");
     expect(within(dialog).queryByRole("button", { name: "Try again" })).toBeNull();
   });
+
+  it("still takes another account while a start is pending", async () => {
+    codexOpen.sessions = false;
+    fakeDaemon({}, new Promise<Response>(() => {}));
+    const dialog = await dialogOf({ accounts: [login, account("claude", "org/b", "sam@acme.dev")] });
+    fireEvent.click(startButton(dialog));
+    await waitFor(() => expect(startButton(dialog).disabled).toBe(true));
+    fireEvent.click((await accountMenu(dialog)).getByRole("menuitemradio", { name: /sam@acme\.dev/ }));
+    expect(accountTrigger(dialog).textContent).toBe("Accountsam@acme.dev");
+    await waitFor(() => expect(startButton(dialog).disabled).toBe(false));
+  });
+
+  it("shows the default model name as stored, an empty one included", async () => {
+    codexOpen.sessions = false;
+    const dialog = await dialogOf({ settings: { defaults: { provider: "claude", model: "", effort: "high" } } });
+    expect(triggerOf(dialog).textContent).toBe("Claude ·  · high");
+  });
 });
 
 describe("where New Session offers Codex", () => {

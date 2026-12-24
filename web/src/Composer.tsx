@@ -388,7 +388,7 @@ export function Composer({
                 onModel={(picked) => change(codex ? { codexModel: picked } : { model: picked })}
                 trigger={(open) => (
                   <button type="button" aria-label={`Model ${shownModel}`} className={`${inlineField} flex items-center gap-1`}>
-                    {shownModel || "Model name"}
+                    {codex ? shownModel || "Model name" : shownModel}
                     {open ? <ChevronUpIcon className="text-(--set-muted)" /> : <ChevronIcon className="text-(--set-muted)" />}
                   </button>
                 )}

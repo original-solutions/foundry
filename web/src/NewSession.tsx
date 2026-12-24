@@ -81,7 +81,7 @@ function ModelAndEffort({
           type="button"
           className={`flex h-[34px] w-fit shrink-0 items-center gap-2 rounded-md bg-(--set-raised) px-2.5 outline-1 outline-offset-[-0.5px] outline-solid ${open ? "outline-(--set-accent)" : "outline-(--set-border)"}`}
         >
-          <span className="text-[13px] font-medium whitespace-nowrap text-(--set-text)">{[providerLabel(providers.current), model.trim(), effort ?? "auto"].filter((part) => part !== "").join(" · ")}</span>
+          <span className="text-[13px] font-medium whitespace-nowrap text-(--set-text)">{providers.current === "codex" ? [providerLabel("codex"), model.trim(), effort ?? "auto"].filter((part) => part !== "").join(" · ") : `${providerLabel("claude")} · ${model} · ${effort ?? "auto"}`}</span>
           {open ? <ChevronUpIcon className="text-(--set-muted)" /> : <ChevronIcon className="text-(--set-muted)" />}
         </button>
       )}
@@ -314,7 +314,7 @@ export function NewSession({
     start.reset();
   };
   const pickAccount = (identity: IdentityKey) => {
-    if (start.isPending) return;
+    if (CODEX_OPEN.sessions && start.isPending) return;
     setAccount(identity);
     start.reset();
   };

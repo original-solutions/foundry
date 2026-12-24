@@ -1,6 +1,7 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Composer, useCreateWorkspace } from "./Composer";
+import { ComposerDraftsContext, createComposerDrafts } from "./composerDraft";
 import { emptyState } from "./fleet";
 import { AGENT_PROVIDERS_SINCE, EFFORTS } from "./generated/limits";
 import type { AgentHeld } from "./generated/wire";
@@ -102,6 +103,17 @@ describe("the Composer before Codex opens", () => {
     expect(popover.getByTestId("provider").textContent).toBe("Claude");
     expect(document.body.textContent).not.toContain("Codex");
     expect(efforts()).toEqual(EFFORTS);
+  });
+
+  it("shows the default model name as stored, an empty one included", async () => {
+    codexOpen.sessions = false;
+    daemon();
+    await renderApp(
+      <ComposerDraftsContext.Provider value={createComposerDrafts("")}>
+        <Box />
+      </ComposerDraftsContext.Provider>,
+    );
+    expect((await screen.findByRole("button", { name: /^Model/ })).textContent).toBe("");
   });
 });
 
