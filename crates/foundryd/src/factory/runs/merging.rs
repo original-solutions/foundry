@@ -2306,6 +2306,77 @@ mod merging {
             does_nothing(&recorded);
         }
 
+        fn finishes(flow: &Flow) -> Next {
+            next_step(
+                &flow.rig.ctx(),
+                &flow.run,
+                &flow.rig.events(&flow.run),
+                &|| Ok(Arc::new(flow.settings.clone())),
+                machine(),
+            )
+            .unwrap()
+        }
+
+        fn each_with_the_queue_on(check: fn(Flow)) {
+            for mode in [MergeQueue::Press, MergeQueue::Auto] {
+                for autonomy in [Autonomy::Merge, Autonomy::Pr] {
+                    let mut flow = ready();
+                    flow.rig.config.autonomy = autonomy;
+                    queued(&mut flow.settings, mode);
+                    check(flow);
+                }
+            }
+        }
+
+        #[test]
+        fn a_merge_sent_before_the_queue_was_on_is_still_recorded_and_commented_once() {
+            each_with_the_queue_on(|flow| {
+                flow.sent();
+                flow.rig.fake.merged_by(REPO, PR, factory(), SQUASHED_AS);
+                assert_eq!(finishes(&flow), Next::Held(None));
+                assert_eq!(
+                    flow.merge_steps(),
+                    [
+                        format!("merge-sent {HEAD}"),
+                        format!("merge-recorded {HEAD} {SQUASHED_AS}")
+                    ]
+                );
+                assert_eq!(finishes(&flow), LATER);
+                assert_eq!(finishes(&flow), LATER);
+                assert_eq!(flow.undo_comments().len(), 1);
+                assert!(flow.merges().is_empty());
+            });
+        }
+
+        #[test]
+        fn a_merge_github_lost_before_the_queue_was_on_is_held_and_never_sent_again() {
+            each_with_the_queue_on(|flow| {
+                flow.sent();
+                assert_eq!(finishes(&flow), Next::Held(None));
+                assert_eq!(flow.note().as_deref(), Some(MERGE_LOST));
+                assert_eq!(finishes(&flow), LATER);
+                assert_eq!(flow.count("merge-held "), 1);
+                assert!(flow.merges().is_empty());
+            });
+        }
+
+        #[test]
+        fn a_clean_pass_with_no_merge_sent_is_left_for_the_queue() {
+            each_with_the_queue_on(|flow| {
+                let (steps, calls) = (flow.steps(), flow.rig.fake.calls().len());
+                assert_eq!(finishes(&flow), LATER);
+                assert_eq!(flow.steps(), steps);
+                assert_eq!(flow.rig.fake.calls().len(), calls, "GitHub is not asked");
+            });
+        }
+
+        #[test]
+        fn a_project_whose_queue_is_off_takes_the_merge_step_of_today() {
+            let flow = ready();
+            assert_eq!(finishes(&flow), LATER);
+            assert_eq!(flow.merges().len(), 1);
+        }
+
         #[test]
         fn a_queue_turned_on_while_the_squash_message_is_read_stops_the_send() {
             let flow = ready();

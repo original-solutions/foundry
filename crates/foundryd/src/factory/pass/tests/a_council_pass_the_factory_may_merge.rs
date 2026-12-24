@@ -11,6 +11,7 @@ use crate::factory::github::{
 use crate::factory::ledger::steps::{
     CouncilEnd, CouncilKind, CouncilSeatEnd, MergeHeld, ReadResult, Step,
 };
+use foundry_proto::factory::MergeQueue;
 use foundry_proto::settings::CouncilLens;
 
 const LOST: &str = "could not be read after its merge was sent";
@@ -124,6 +125,19 @@ fn a_pass_takes_the_merge_step_before_the_feedback_of_a_run_the_factory_may_merg
         !not_merging.iter().any(|line| line.contains(LOST)),
         "{not_merging:?}"
     );
+}
+
+#[test]
+fn a_pass_finishes_a_merge_sent_before_the_projects_queue_was_on() {
+    for autonomy in ["merge", "pr"] {
+        let sent = Step::MergeSent { head: SHA.into() };
+        let (mut rig, _) = council_passed(autonomy, sent);
+        rig.project_settings(|factory| factory.merge_queue = MergeQueue::Press);
+        pass_reviewed(&mut rig);
+        let said = lines(&pass_reviewed(&mut rig));
+        let read = said.iter().filter(|line| line.contains(LOST)).count();
+        assert_eq!(read, 1, "{autonomy}: {said:?}");
+    }
 }
 
 struct AllHolds {
