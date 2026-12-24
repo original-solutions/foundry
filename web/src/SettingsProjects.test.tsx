@@ -2334,6 +2334,148 @@ describe("SettingsProjects: the repo field's example", () => {
   });
 });
 
+describe("SettingsProjects: the merge queue", () => {
+  const route = "GET /api/projects/:id/merge-queue";
+  const waits = "Still waits for a person: a protected path, a criterion that needs a person, an instructor's words, and a finding settled by a ruling.";
+  const queue = () => within(block("foundry")).queryByTestId("merge-queue-block");
+  const mode = () => within(queue()!).getByLabelText("Merge queue for foundry") as HTMLSelectElement;
+  const orders = () => within(queue()!).getByRole("switch", { name: "Release Manager orders the queue for foundry" }) as HTMLInputElement;
+  const choices = () => Array.from(mode().options).map((o) => [o.textContent, o.disabled]);
+  const choose = (value: string) => fireEvent.change(mode(), { target: { value } });
+  const save = () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ }));
+  const stored = (over: Partial<ProjectFactory>) => ({ ...both, p2: { ...both.p2, ...over } });
+
+  async function open(answer: unknown, { factory = both, routes = {} }: { factory?: Record<string, ProjectFactory>; routes?: Routes } = {}) {
+    const daemon = fakeDaemon({ [route]: () => json(200, answer), ...routes });
+    await show({ factory });
+    openRuns("foundry");
+    await waitFor(() => expect(queue()).not.toBeNull());
+    return daemon;
+  }
+
+  it("shows the three modes and the Release Manager switch once the route answers open, as the setting holds them", async () => {
+    await open({ open: true });
+    expect(within(queue()!).getByRole("heading", { name: "Merge queue" })).toBeDefined();
+    expect(within(queue()!).getByText("Release Manager orders the queue")).toBeDefined();
+    expect(choices()).toEqual([
+      ["Off", false],
+      ["When I press", false],
+      ["Automatic", false],
+    ]);
+    expect(mode().value).toBe("off");
+    expect(orders().checked).toBe(true);
+    expect(queue()!.textContent).not.toContain("Waits for");
+    expect(queue()!.textContent).not.toContain("Still waits for a person");
+  });
+
+  it("shows a stored mode and a Release Manager turned off", async () => {
+    await open({ open: true }, { factory: stored({ merge_queue: "press", release_manager: false }) });
+    expect(mode().value).toBe("press");
+    expect(orders().checked).toBe(false);
+    expect(bar()).toBeNull();
+  });
+
+  it.each([
+    ["says it is shut", () => json(200, { open: false })],
+    ["says it is shut and names machines", () => json(200, { open: false, waits_for: ["machine-1"] })],
+    ["is one this build does not have", () => json(404, { error: "not found" })],
+    ["is not a boolean", () => json(200, { open: "true" })],
+  ])("shows nothing of the queue when the route's answer %s", async (_, reply) => {
+    const daemon = fakeDaemon({ [route]: reply });
+    await show({ factory: stored({ merge_queue: "auto" }) });
+    openRuns("foundry");
+    await waitFor(() => expect(daemon.reads.map((c) => c.url)).toContain("/api/projects/p2/merge-queue"));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(queue()).toBeNull();
+    expect(screen.queryByText("Merge queue")).toBeNull();
+    expect(screen.queryByText("Release Manager orders the queue")).toBeNull();
+  });
+
+  it("names the machines the queue waits for, and leaves only Off to choose", async () => {
+    await open({ open: true, waits_for: ["machine-1", "machine-2"] }, { factory: stored({ merge_queue: "press" }) });
+    expect(within(queue()!).getByText("Waits for machine-1, machine-2 to update.")).toBeDefined();
+    expect(choices()).toEqual([
+      ["Off", false],
+      ["When I press", true],
+      ["Automatic", true],
+    ]);
+    expect(mode().value).toBe("press");
+    choose("off");
+    expect(within(bar()!).getByLabelText("foundry merge queue").textContent).toContain("When I press → Off");
+  });
+
+  it("shows why the queue is refused, and leaves only Off to choose", async () => {
+    await open({ open: true, refused: "The base branch is protected against the App." });
+    expect(within(queue()!).getByText("The base branch is protected against the App.")).toBeDefined();
+    expect(choices()).toEqual([
+      ["Off", false],
+      ["When I press", true],
+      ["Automatic", true],
+    ]);
+    expect(queue()!.textContent).not.toContain("Waits for");
+  });
+
+  it("says what still waits for a person when Automatic is chosen, and only then", async () => {
+    await open({ open: true });
+    choose("press");
+    expect(within(queue()!).queryByText(waits)).toBeNull();
+    choose("auto");
+    expect(within(queue()!).getByText(waits)).toBeDefined();
+    choose("off");
+    expect(within(queue()!).queryByText(waits)).toBeNull();
+    expect(bar()).toBeNull();
+  });
+
+  it("sends each of the two only when it was edited, and shows what was saved", async () => {
+    const saved = (over: Partial<ProjectFactory>) => () => json(200, { factory: { ...both.p2, ...over } });
+    const daemon = await open({ open: true }, { routes: { "POST /api/projects/p2/factory": saved({ merge_queue: "auto" }) } });
+    choose("auto");
+    expect(within(bar()!).getByLabelText("foundry merge queue").textContent).toContain("Off → Automatic");
+    save();
+    await waitFor(() => expect(bar()).toBeNull());
+    expect(posts(daemon.reads).at(-1)!.body).toEqual({ on: true, paused: false, logins: ["ops"], merge_queue: "auto" });
+    expect(mode().value).toBe("auto");
+
+    daemon.answer("POST /api/projects/p2/factory", saved({ merge_queue: "auto", release_manager: false }));
+    fireEvent.click(orders());
+    expect(within(bar()!).getByLabelText("foundry Release Manager orders the queue").textContent).toContain("on → off");
+    save();
+    await waitFor(() => expect(bar()).toBeNull());
+    expect(posts(daemon.reads).at(-1)!.body).toEqual({ on: true, paused: false, logins: ["ops"], release_manager: false });
+    expect(mode().value).toBe("auto");
+    expect(orders().checked).toBe(false);
+  });
+
+  it("puts a refused mode's words in the block and keeps the row open on them", async () => {
+    await open({ open: true }, { routes: { "POST /api/projects/p2/factory": () => json(422, { error: "This build has no merge queue yet.", field: "merge_queue" }) } });
+    choose("press");
+    save();
+    expect(await within(queue()!).findByText("This build has no merge queue yet.")).toBeDefined();
+    expect(mode().value).toBe("press");
+    openRuns("foundry");
+    expect(within(queue()!).getByText("This build has no merge queue yet.")).toBeDefined();
+  });
+
+  it("is locked with the reason while the acting coordinator is too old for a factory setting", async () => {
+    const PEER = "machine-2";
+    const view = (id: string, acting = false): MachineView => ({ id, name: id, listed: true, status: "online", acting, sample: null, workspaces: [] });
+    fakeDaemon({ [route]: () => json(200, { open: true }) });
+    const state = { ...emptyState, synced: true, settings: settings({ projects }), protocol: 33, protocols: { [PEER]: MIN_PROTOCOL - 1 } };
+    await renderApp(
+      <FactoryContext.Provider value={both}>
+        <SettingsProjects {...pageProps({ state, machines: [view("machine-1"), view(PEER, true)], here: "machine-1" })} />
+      </FactoryContext.Provider>,
+    );
+    openRuns("foundry");
+    await waitFor(() => expect(queue()).not.toBeNull());
+    expect(mode().disabled).toBe(true);
+    expect(orders().disabled).toBe(true);
+    expect(within(queue()!).getAllByText(`A factory setting can be edited once the acting coordinator speaks protocol ${MIN_PROTOCOL}`).length).toBeGreaterThan(0);
+  });
+});
+
 describe("SettingsProjects: factory config", () => {
   const loaded: FactoryConfig = { text: "factory:\n  base: main\n", head: "abc123", branch: "main", errors: [] };
   const path = "/api/projects/p2/factory-config";

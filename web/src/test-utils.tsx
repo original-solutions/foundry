@@ -74,6 +74,7 @@ const daemonDefaults: Routes = {
   "/api/machines/:id/storage": () => json(200, { measured: null, workspaces: [], unclaimed: [], outside: [] } satisfies StorageAnswer),
   "/api/machines/:id/cleanups": () => json(200, { rows: [], freed: 0 } satisfies CleanupsAnswer),
   "GET /api/projects/:id/factory-config": () => json(200, { text: "", head: "", branch: "main", errors: [] } satisfies FactoryConfig),
+  "GET /api/projects/:id/merge-queue": () => json(200, { open: false }),
   "/api/factory/runs/:id/findings": () => json(200, { findings: [] } satisfies RunFindings),
   "/api/factory/runs/:id/pull": () =>
     json(200, { gated: true, mergeable: "mergeable", pr: { number: 7, title: "", url: "https://github.com/o/r/pull/7", state: "open", draft: false, checks: "passing", review: "none" }, base: "main", added: 0, removed: 0, changed: 0, files: [] } satisfies ReadyPull),
