@@ -5626,6 +5626,150 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     }
                 }
 
+                mod what_the_last_review_saw {
+                    use super::*;
+                    use foundry_proto::messages::RULING_UNSEEN_SINCE;
+
+                    fn told(flow: &mut Flow, turn: u64, speaks: u16) -> Option<bool> {
+                        says(flow, STOP);
+                        fleet_speaking(
+                            flow,
+                            Some(turn),
+                            SessionState::Idle,
+                            &[],
+                            None,
+                            0.0,
+                            None,
+                            speaks,
+                        );
+                        flow.rig.worker.on_create(Ok(arb_ws(1)));
+                        assert_eq!(pass(flow), GateStep::Running);
+                        let starts = flow.arbiter.arbiter_starts();
+                        assert_eq!(starts.len(), 1, "{starts:?}");
+                        starts[0].unseen_commits
+                    }
+
+                    #[test]
+                    fn a_head_pushed_after_the_saved_round_has_commits_it_did_not_see() {
+                        let mut flow = arbitrated();
+                        sent_back(&mut flow);
+                        pushed(&flow.hub, 7);
+                        assert_eq!(told(&mut flow, 2, RULING_UNSEEN_SINCE), Some(true));
+                    }
+
+                    #[test]
+                    fn the_head_the_saved_round_ran_on_has_none() {
+                        let mut flow = arbitrated();
+                        sent_back(&mut flow);
+                        assert_eq!(told(&mut flow, 2, RULING_UNSEEN_SINCE), Some(false));
+                    }
+
+                    #[test]
+                    fn the_newest_saved_round_is_the_one_compared() {
+                        let mut flow = arbitrated();
+                        sent_back(&mut flow);
+                        assert_eq!(found_round(&mut flow, 2, (1, 0)), sent_back_at(2));
+                        assert_eq!(told(&mut flow, 3, RULING_UNSEEN_SINCE), Some(false));
+                    }
+
+                    #[test]
+                    fn a_worker_below_the_constant_is_sent_a_start_without_it() {
+                        let mut flow = arbitrated();
+                        sent_back(&mut flow);
+                        pushed(&flow.hub, 7);
+                        assert_eq!(told(&mut flow, 2, RULING_UNSEEN_SINCE - 1), None);
+                    }
+                }
+
+                mod a_ruling_that_owes_nothing_or_a_review {
+                    use super::*;
+
+                    const CRITERION: &str = "ruling F1 wrong: the retry the issue asks for is in src/a.rs. The part left, the same retry in the other reader, is out of this issue's scope";
+                    const FOLLOW_UP: &str = "ruling F1 wrong: nothing in this issue's scope is missing. The only open part is a follow-up: file an issue to rename the old field";
+                    const FIXED: &str = "ruling F1 stands: the pushed head adds the guard the finding asks for, and the last review did not see it";
+
+                    fn reviewed(flow: &mut Flow, turn: u64, head: &str, settled: u64) -> GateStep {
+                        flow.turn = turn;
+                        flow.head = head.to_owned();
+                        flow.gate = gate_number(flow);
+                        view_at(
+                            &mut flow.rig,
+                            &flow.run,
+                            SessionState::Idle,
+                            None,
+                            None,
+                            turn,
+                        );
+                        flow.accepted();
+                        let requested = format!("gate-session-requested 2 {} {head} ", flow.gate);
+                        assert!(
+                            has_step(&flow.rig, &flow.run, &requested),
+                            "{:?}",
+                            flow.rig.steps(&flow.run)
+                        );
+                        begin(flow);
+                        let state =
+                            format!("review-gate-state: round 1 head {HEAD} settled {settled}\n");
+                        let text = tail(head, 0, "done", 2, (0, 0), &state);
+                        let mut step = flow.finishes_exact(ReviewState::Done, Some(text));
+                        for _ in 0..8 {
+                            if matches!(step, GateStep::Passed { .. }) {
+                                break;
+                            }
+                            flow.show(SessionState::Finished);
+                            step = flow.go();
+                        }
+                        step
+                    }
+
+                    fn gated_and_reviewed(flow: &Flow, step: &GateStep, head: &str) {
+                        let steps = flow.rig.steps(&flow.run);
+                        assert_eq!(*step, GateStep::Passed { pr: 12 }, "{steps:?}");
+                        assert!(
+                            has_step(&flow.rig, &flow.run, &format!("gate-passed {head} ")),
+                            "{steps:?}"
+                        );
+                        assert!(!has_step(&flow.rig, &flow.run, "gate-no-change"));
+                        assert!(!flow.rig.finished(&flow.run));
+                    }
+
+                    #[track_caller]
+                    fn a_wrong_ruling_goes_on(reason: &str) {
+                        let mut flow = arbitrated();
+                        let head = asked_on_a_pushed_head(&mut flow);
+                        let sends_before = sends(&flow.rig).len();
+                        assert_eq!(ruled_on(&flow, &head, reason), GateStep::NotReady);
+                        assert_eq!(sends(&flow.rig).len(), sends_before);
+                        let events = flow.rig.events(&flow.run);
+                        assert_eq!(ruling::arbiter_settled(&events, 1), 1);
+                        let step = reviewed(&mut flow, 2, &head, 1);
+                        gated_and_reviewed(&flow, &step, &head);
+                    }
+
+                    #[test]
+                    fn issue_2220_a_part_out_of_scope_is_waived_and_the_unseen_head_is_reviewed() {
+                        a_wrong_ruling_goes_on(CRITERION);
+                    }
+
+                    #[test]
+                    fn issue_2008_a_part_that_is_a_follow_up_is_waived_and_the_unseen_head_is_reviewed()
+                     {
+                        a_wrong_ruling_goes_on(FOLLOW_UP);
+                    }
+
+                    #[test]
+                    fn a_whole_fix_that_stands_is_reviewed_with_no_new_commit() {
+                        let mut flow = arbitrated();
+                        let head = asked_on_a_pushed_head(&mut flow);
+                        assert_eq!(ruled_on(&flow, &head, FIXED), sent_back_at(1));
+                        let events = flow.rig.events(&flow.run);
+                        assert_eq!(ruling::arbiter_settled(&events, 1), 0);
+                        reported_again(&mut flow.rig, &flow.run, &flow.hub, 3);
+                        let step = reviewed(&mut flow, 3, &head, 0);
+                        gated_and_reviewed(&flow, &step, &head);
+                    }
+                }
+
                 mod ruled_again {
                     use super::super::super::super::review_session_gaps::steps_like;
                     use super::*;

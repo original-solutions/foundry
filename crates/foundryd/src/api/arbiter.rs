@@ -866,6 +866,7 @@ mod tests {
                 base: self.repo.base.clone(),
                 head: self.repo.head.clone(),
                 run: "9-1-a1".into(),
+                unseen_commits: None,
             }
         }
 
@@ -1025,6 +1026,30 @@ mod tests {
             assert!(patch.contains("+fn b() {}"), "{patch}");
             assert!(patch.contains("-fn a() {}"), "{patch}");
             assert!(!patch.contains(TOKEN));
+        }
+
+        #[tokio::test]
+        async fn the_body_says_what_the_start_says_the_last_review_saw() {
+            for (unseen_commits, said) in [
+                (
+                    Some(true),
+                    "\nThe head has commits the last saved review round did not see.\n",
+                ),
+                (Some(false), "\nThe last saved review round saw this head: "),
+                (
+                    None,
+                    "\nFoundry does not know whether the last saved review round saw this head.",
+                ),
+            ] {
+                let rig = rig(Script::EndsWith(wrong_both()));
+                rig.run(RulingStart {
+                    unseen_commits,
+                    ..rig.start()
+                })
+                .await;
+                let body = rig.file(BODY_PATH);
+                assert!(body.contains(said), "{unseen_commits:?}: {body}");
+            }
         }
 
         #[tokio::test]

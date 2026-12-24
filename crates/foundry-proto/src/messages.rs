@@ -1992,3 +1992,14 @@ mod suite_elsewhere_tests {
         const { assert!(PROTOCOL >= SUITE_ELSEWHERE_SINCE) };
     }
 }
+
+#[cfg(test)]
+mod ruling_unseen_tests {
+    use super::*;
+
+    #[test]
+    fn a_ruling_start_that_says_what_the_review_saw_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(RULING_UNSEEN_SINCE, SUITE_ELSEWHERE_SINCE + 1);
+        const { assert!(PROTOCOL >= RULING_UNSEEN_SINCE) };
+    }
+}
