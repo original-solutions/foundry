@@ -1,4 +1,4 @@
-# 147. A build session whose suite runs elsewhere is refused the whole suite, as guidance and not as a bound
+# 148. A build session whose suite runs elsewhere is refused the whole suite, as guidance and not as a bound
 
 Status: accepted, 2026-12-23
 

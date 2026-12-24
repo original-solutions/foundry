@@ -70,8 +70,6 @@ const compactWithin = (text: string, from: string, saved: string) => {
   return within(text, lowered ? COMPACT_MIN : -Infinity, COMPACT_MAX);
 };
 
-const Note: FC<{ text: string }> = ({ text }) => <p className="mt-1 text-xs text-(--set-muted)">{text}</p>;
-
 const failed = (e: unknown, fallback: string) => (e instanceof Error ? e.message : fallback);
 
 type Send = (build: (held: DirectorSettings) => DirectorSettings) => Promise<DirectorSettings>;
@@ -326,14 +324,12 @@ function Form({ saved, send, access, counted, between }: { saved: DirectorSettin
             <Stepper id={`${id}-compact`} name={directorCopy.compact_at.label} value={values.compact_at} saved={now.compact_at} step={COMPACT_STEP} onChange={(value) => set("compact_at", compactWithin(value, values.compact_at, now.compact_at))} />
             {compactAt.reset}
           </Locked>
-          <Note text={directorCopy.compact_at.note} />
         </Row>
         <Row label={directorCopy.days_kept.label} help={daysKept.help} htmlFor={`${id}-days`} land="days_kept" {...mark("days_kept")}>
           <Locked access={access}>
             <Stepper id={`${id}-days`} name={directorCopy.days_kept.label} value={values.days_kept} saved={now.days_kept} step={1} onChange={(value) => set("days_kept", within(value, DAYS_MIN, DAYS_MAX))} />
             {daysKept.reset}
           </Locked>
-          <Note text={directorCopy.days_kept.note} />
         </Row>
       </Section>
       <ReviewBar changes={changes} onSave={save} onDiscard={discard} stale={stale} onLook={draft.look} />
