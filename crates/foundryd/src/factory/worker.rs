@@ -21,6 +21,7 @@ use foundry_proto::state::{SessionState, TerminalState};
 use serde::{Deserialize, Serialize};
 
 use crate::factory::messages::Message;
+use crate::factory::release_manager::{Candidate, Placed};
 use crate::factory::runs::progress::names_a_factory_workspace;
 use crate::sessions::factory::{FactoryStart, GateStart, SendRefused};
 use crate::sessions::turns::TurnText;
@@ -86,6 +87,7 @@ impl WorkerError {
 }
 
 pub const NO_COUNCIL: &str = "this worker runs no council seats";
+pub const NO_RELEASE_MANAGER: &str = "this worker runs no release manager session";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Resumed {
@@ -141,6 +143,7 @@ pub enum FactoryFile {
     ArbiterResult,
     DirectorResult,
     CouncilResult,
+    ReleaseManagerResult,
 }
 
 impl FactoryFile {
@@ -151,6 +154,7 @@ impl FactoryFile {
             Self::ArbiterResult => ".factory/arbiter-result.txt",
             Self::DirectorResult => crate::factory::director::RESULT_PATH,
             Self::CouncilResult => ".factory/council-result.json",
+            Self::ReleaseManagerResult => crate::factory::release_manager::RESULT_PATH,
         }
     }
 }
@@ -607,6 +611,61 @@ impl From<DirectorState> for DirectorRead {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseManagerStart {
+    pub project: ProjectId,
+    pub effort: String,
+    pub head: String,
+    pub waiting: Vec<Candidate>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub testing: Vec<Candidate>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ReleaseManagerResult {
+    Order {
+        order: Vec<Placed>,
+    },
+    NoAnswer {
+        why: String,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ReleaseManagerState {
+    Running,
+    Lost,
+    Done {
+        result: ReleaseManagerResult,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseManagerRead {
+    #[serde(flatten)]
+    pub state: ReleaseManagerState,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub head: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub status: Vec<String>,
+}
+
+impl From<ReleaseManagerState> for ReleaseManagerRead {
+    fn from(state: ReleaseManagerState) -> Self {
+        Self {
+            state,
+            head: String::new(),
+            status: Vec::new(),
+        }
+    }
+}
+
 pub use foundry_proto::factory::Target;
 
 /// The machine of the fleet a call is for. A worker that runs only on the fleet refuses a host
@@ -746,6 +805,26 @@ pub trait Worker: Send + Sync {
         run: &str,
         commit: &str,
     ) -> Result<DirectorRead, WorkerError>;
+
+    fn start_release_manager(
+        &self,
+        _workspace: WorkspaceId,
+        _start: ReleaseManagerStart,
+    ) -> Result<(), WorkerError> {
+        Err(WorkerError::Failed(NO_RELEASE_MANAGER.to_owned()))
+    }
+
+    fn release_manager_state(
+        &self,
+        _workspace: WorkspaceId,
+        _commit: &str,
+    ) -> Result<ReleaseManagerRead, WorkerError> {
+        Err(WorkerError::Failed(NO_RELEASE_MANAGER.to_owned()))
+    }
+
+    fn stop_release_manager(&self, _workspace: WorkspaceId) -> Result<(), WorkerError> {
+        Err(WorkerError::Failed(NO_RELEASE_MANAGER.to_owned()))
+    }
 
     /// Sends `message` to `session`, only if it has had no more than `only_if_prompts` prompts
     /// when one is given. Answers the count of prompts before the send. A call that could not
@@ -1447,6 +1526,28 @@ impl Worker for Routed<'_> {
             .director_state(workspace, run, commit)
     }
 
+    fn start_release_manager(
+        &self,
+        workspace: WorkspaceId,
+        start: ReleaseManagerStart,
+    ) -> Result<(), WorkerError> {
+        self.of_workspace(workspace)
+            .start_release_manager(workspace, start)
+    }
+
+    fn release_manager_state(
+        &self,
+        workspace: WorkspaceId,
+        commit: &str,
+    ) -> Result<ReleaseManagerRead, WorkerError> {
+        self.of_workspace(workspace)
+            .release_manager_state(workspace, commit)
+    }
+
+    fn stop_release_manager(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
+        self.of_workspace(workspace).stop_release_manager(workspace)
+    }
+
     fn send(
         &self,
         session: SessionId,
@@ -1735,6 +1836,17 @@ pub enum Call {
         run: String,
         commit: String,
     },
+    StartReleaseManager {
+        workspace: WorkspaceId,
+        head: String,
+    },
+    ReleaseManagerState {
+        workspace: WorkspaceId,
+        commit: String,
+    },
+    StopReleaseManager {
+        workspace: WorkspaceId,
+    },
     /// [`Worker::send`].
     Send {
         session: SessionId,
@@ -1822,6 +1934,9 @@ struct FakeState {
     council_state: VecDeque<Result<CouncilReviewRead, WorkerError>>,
     start_council: VecDeque<Result<(), WorkerError>>,
     council_starts: Vec<CouncilReviewStart>,
+    start_release_manager: VecDeque<Result<(), WorkerError>>,
+    release_manager_starts: Vec<ReleaseManagerStart>,
+    release_manager_state: VecDeque<Result<ReleaseManagerRead, WorkerError>>,
     archive: VecDeque<Result<(), WorkerError>>,
     advance: VecDeque<Result<(), WorkerError>>,
     rest: VecDeque<Result<(), WorkerError>>,
@@ -1987,6 +2102,23 @@ impl FakeWorker {
 
     pub fn council_starts(&self) -> Vec<CouncilReviewStart> {
         self.lock().council_starts.clone()
+    }
+
+    pub fn on_start_release_manager(&self, answer: Result<(), WorkerError>) -> &Self {
+        self.lock().start_release_manager.push_back(answer);
+        self
+    }
+
+    pub fn release_manager_starts(&self) -> Vec<ReleaseManagerStart> {
+        self.lock().release_manager_starts.clone()
+    }
+
+    pub fn on_release_manager_state(
+        &self,
+        answer: Result<ReleaseManagerRead, WorkerError>,
+    ) -> &Self {
+        self.lock().release_manager_state.push_back(answer);
+        self
     }
 
     pub fn on_council_state(&self, answer: Result<CouncilReviewRead, WorkerError>) -> &Self {
@@ -2328,6 +2460,43 @@ impl Worker for FakeWorker {
             commit: commit.to_owned(),
         });
         Ok(DirectorRead::from(DirectorState::Running))
+    }
+
+    fn start_release_manager(
+        &self,
+        workspace: WorkspaceId,
+        start: ReleaseManagerStart,
+    ) -> Result<(), WorkerError> {
+        let mut state = self.lock();
+        state.calls.push(Call::StartReleaseManager {
+            workspace,
+            head: start.head.clone(),
+        });
+        state.release_manager_starts.push(start);
+        state.start_release_manager.pop_front().unwrap_or(Ok(()))
+    }
+
+    fn release_manager_state(
+        &self,
+        workspace: WorkspaceId,
+        commit: &str,
+    ) -> Result<ReleaseManagerRead, WorkerError> {
+        let mut state = self.lock();
+        state.calls.push(Call::ReleaseManagerState {
+            workspace,
+            commit: commit.to_owned(),
+        });
+        state
+            .release_manager_state
+            .pop_front()
+            .unwrap_or(Ok(ReleaseManagerRead::from(ReleaseManagerState::Running)))
+    }
+
+    fn stop_release_manager(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
+        self.lock()
+            .calls
+            .push(Call::StopReleaseManager { workspace });
+        Ok(())
     }
 
     fn send(
@@ -5253,6 +5422,91 @@ mod tests {
         }
     }
 
+    mod release_manager {
+        use super::*;
+
+        fn candidate() -> Candidate {
+            Candidate {
+                number: 7,
+                title: "feat: a".into(),
+                waited_minutes: 3,
+                ..Candidate::default()
+            }
+        }
+
+        #[test]
+        fn a_start_and_every_read_survive_the_wire() {
+            let start = ReleaseManagerStart {
+                project: ProjectId(uuid::Uuid::from_u128(1)),
+                effort: "high".into(),
+                head: "abc".into(),
+                waiting: vec![candidate()],
+                testing: Vec::new(),
+            };
+            let sent = serde_json::to_value(&start).unwrap();
+            assert_eq!(sent.get("testing"), None);
+            assert_eq!(
+                serde_json::from_value::<ReleaseManagerStart>(sent).unwrap(),
+                start
+            );
+            for state in [
+                ReleaseManagerState::Running,
+                ReleaseManagerState::Lost,
+                ReleaseManagerState::Done {
+                    result: ReleaseManagerResult::Order {
+                        order: vec![Placed {
+                            number: 7,
+                            why: "small".into(),
+                        }],
+                    },
+                },
+                ReleaseManagerState::Done {
+                    result: ReleaseManagerResult::NoAnswer {
+                        why: "it ran past its time limit".into(),
+                    },
+                },
+            ] {
+                let read = ReleaseManagerRead {
+                    state,
+                    head: "abc".into(),
+                    status: vec![" M a.rs".into()],
+                };
+                let sent = serde_json::to_string(&read).unwrap();
+                assert_eq!(
+                    serde_json::from_str::<ReleaseManagerRead>(&sent).unwrap(),
+                    read
+                );
+            }
+        }
+
+        #[test]
+        fn a_state_or_a_result_from_a_later_build_still_parses() {
+            let read = |sent| {
+                serde_json::from_value::<ReleaseManagerRead>(sent)
+                    .unwrap()
+                    .state
+            };
+            assert_eq!(
+                read(serde_json::json!({"state": "resting", "new": 1})),
+                ReleaseManagerState::Unknown
+            );
+            assert_eq!(
+                read(serde_json::json!({"state": "done", "result": {"kind": "vote", "for": 2}})),
+                ReleaseManagerState::Done {
+                    result: ReleaseManagerResult::Unknown
+                }
+            );
+        }
+
+        #[test]
+        fn the_result_file_is_where_the_release_manager_module_names_it() {
+            assert_eq!(
+                FactoryFile::ReleaseManagerResult.path(),
+                crate::factory::release_manager::RESULT_PATH
+            );
+        }
+    }
+
     mod factory_file {
         use super::*;
 
@@ -5992,6 +6246,33 @@ mod tests {
             routed.stop_council(other).unwrap();
             assert_eq!(fleet.calls().len(), 3);
             refused(routed.start_council(WorkspaceId(id(10)), start()));
+            assert_eq!(fleet.calls().len(), 3);
+        }
+
+        #[test]
+        fn a_routed_release_manager_call_goes_to_the_owning_host_which_refuses_it_else_to_the_fleet()
+         {
+            let (fleet, host) = (FakeWorker::new(), the_host());
+            let routed = Routed {
+                fleet: &fleet,
+                host: Some(&host),
+            };
+            let start = || ReleaseManagerStart {
+                project: ProjectId(id(4)),
+                effort: "high".to_owned(),
+                head: "b".repeat(40),
+                waiting: Vec::new(),
+                testing: Vec::new(),
+            };
+            let (other, vim) = (WorkspaceId(id(20)), WorkspaceId(id(10)));
+            routed.start_release_manager(other, start()).unwrap();
+            routed.release_manager_state(other, "bb").unwrap();
+            routed.stop_release_manager(other).unwrap();
+            assert_eq!(fleet.calls().len(), 3);
+            let no = || Err(WorkerError::Failed(NO_RELEASE_MANAGER.to_owned()));
+            assert_eq!(routed.start_release_manager(vim, start()), no());
+            assert_eq!(routed.release_manager_state(vim, "bb").map(|_| ()), no());
+            assert_eq!(routed.stop_release_manager(vim), no());
             assert_eq!(fleet.calls().len(), 3);
         }
     }

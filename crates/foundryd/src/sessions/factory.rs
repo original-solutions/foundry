@@ -149,10 +149,11 @@ pub(super) enum MarkKind {
     Ruling,
     HandOff,
     Conversation,
+    ReleaseManager,
 }
 
 impl MarkKind {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Build,
         Self::Gate,
         Self::Review,
@@ -160,6 +161,7 @@ impl MarkKind {
         Self::Ruling,
         Self::HandOff,
         Self::Conversation,
+        Self::ReleaseManager,
     ];
 
     fn word(self) -> &'static str {
@@ -171,6 +173,7 @@ impl MarkKind {
             Self::Ruling => "ruling",
             Self::HandOff => "hand-off",
             Self::Conversation => "conversation",
+            Self::ReleaseManager => "release-manager",
         }
     }
 }
@@ -222,7 +225,10 @@ impl Mark {
             Some(
                 MarkKind::Draft | MarkKind::Ruling | MarkKind::HandOff | MarkKind::Conversation,
             ) => true,
-            Some(MarkKind::Build | MarkKind::Gate | MarkKind::Review) | None => false,
+            Some(
+                MarkKind::Build | MarkKind::Gate | MarkKind::Review | MarkKind::ReleaseManager,
+            )
+            | None => false,
         }
     }
 }
@@ -1344,6 +1350,17 @@ impl Sessions {
     }
 
     pub async fn start_director_session(
+        &self,
+        workspace: WorkspaceId,
+        worktree: &Path,
+        start: ArbiterStart,
+        first: Message,
+    ) -> Result<SessionId, SessionError> {
+        self.start_reader(workspace, worktree, start, first, MarkKind::Draft)
+            .await
+    }
+
+    pub async fn start_release_manager_session(
         &self,
         workspace: WorkspaceId,
         worktree: &Path,
@@ -7797,7 +7814,8 @@ exec "$agent" "$@""#;
         }
 
         #[tokio::test]
-        async fn a_review_a_council_seat_an_arbiter_and_a_director_start_without_it() {
+        async fn a_review_a_council_seat_an_arbiter_a_director_and_a_release_manager_start_without_it()
+         {
             let f = Fx::new("- wait_input\n").await;
             let sessions = sandboxed(&f, "exit 1");
             let project = ProjectId::random();
@@ -7839,6 +7857,15 @@ exec "$agent" "$@""#;
                 .unwrap();
             sessions
                 .start_director_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    arbiter(),
+                    f.line(),
+                )
+                .await
+                .unwrap();
+            sessions
+                .start_release_manager_session(
                     WorkspaceId::random(),
                     f.worktree.path(),
                     arbiter(),
@@ -8181,6 +8208,44 @@ exec "$agent" "$@""#;
         }
 
         #[tokio::test]
+        async fn a_release_manager_starts_on_opus_read_only_with_no_settings_and_no_github_token() {
+            let f = Fx::new(ARBITER_SCRIPT).await;
+            let project = ProjectId::random();
+
+            let id = f
+                .sessions
+                .start_release_manager_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    arbiter(project),
+                    Fx::message("Order what waits."),
+                )
+                .await
+                .unwrap();
+
+            let seen = f.shown(id, |t| value(t, "PROMPT=").is_some()).await;
+            let args = args(&seen);
+            for (name, given) in [
+                ("--model", "opus"),
+                ("--tools", "Read,Grep,Glob"),
+                ("--setting-sources", ""),
+                ("--effort", EFFORT),
+            ] {
+                assert_eq!(flag(&args, name).as_deref(), Some(given), "{args:?}");
+            }
+            for absent in ["--add-dir", "--plugin-dir", "--append-system-prompt"] {
+                assert!(!args.iter().any(|a| a == absent), "{args:?}");
+            }
+            assert_eq!(value(&seen, "GH_TOKEN=").as_deref(), Some(""), "{seen}");
+            assert_eq!(value(&seen, "GITHUB_TOKEN=").as_deref(), Some(""), "{seen}");
+            assert!(!seen.contains(TOKEN), "{seen}");
+            let typed: String = serde_json::from_str(&value(&seen, "PROMPT=").unwrap()).unwrap();
+            assert_eq!(typed, "Order what waits.");
+            assert_eq!(f.sessions.is_factory(id), Some(project));
+            assert!(f.sessions.is_gate_session(id));
+        }
+
+        #[tokio::test]
         async fn an_arbiter_on_a_machine_with_no_gateway_uses_its_own_login_and_holds_no_github_token()
          {
             let mut f = Fx::new(ARBITER_SCRIPT).await;
@@ -8390,6 +8455,7 @@ exec "$agent" "$@""#;
                 (MarkKind::Ruling, "ruling"),
                 (MarkKind::HandOff, "hand-off"),
                 (MarkKind::Conversation, "conversation"),
+                (MarkKind::ReleaseManager, "release-manager"),
             ];
             for (kind, word) in kinds {
                 for (owner, named) in [
@@ -8441,6 +8507,19 @@ exec "$agent" "$@""#;
                 .await
                 .unwrap();
             let (draft, ruling) = (draft(&f, project).await, ruling(&f, project).await);
+            let release = f
+                .sessions
+                .start_release_manager_session(
+                    ws(),
+                    tree,
+                    ArbiterStart {
+                        project,
+                        effort: EFFORT.into(),
+                    },
+                    f.line(),
+                )
+                .await
+                .unwrap();
 
             for (id, kind, word) in [
                 (build, MarkKind::Build, "build"),
@@ -8448,6 +8527,7 @@ exec "$agent" "$@""#;
                 (review, MarkKind::Review, "review"),
                 (draft, MarkKind::Draft, "draft"),
                 (ruling, MarkKind::Ruling, "ruling"),
+                (release, MarkKind::ReleaseManager, "release-manager"),
             ] {
                 let mark = Mark {
                     owner: MarkOwner::Project(project),

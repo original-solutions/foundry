@@ -195,6 +195,7 @@ mod machine_usage;
 mod placements;
 mod pr;
 pub mod projects;
+mod release_manager;
 mod review_round;
 pub mod schedules;
 pub mod search;
@@ -255,6 +256,7 @@ pub struct Api {
     rounds: review_round::Rounds,
     arbiters: arbiter::Rulings,
     directors: director::Directors,
+    release_managers: release_manager::ReleaseManagers,
     councils: council_review::Councils,
     thread_turns: Arc<tokio::sync::Mutex<()>>,
     state_cache: Arc<Mutex<Option<Arc<events::CachedState>>>>,
@@ -283,6 +285,10 @@ impl Api {
         let director_host: session_job::LiveHost<director::Director> =
             session_job::LiveHost::new(workspaces.clone(), sessions.clone());
         let directors = director::Directors::new(Arc::new(director_host));
+        let release_manager_host: session_job::LiveHost<release_manager::ReleaseManager> =
+            session_job::LiveHost::new(workspaces.clone(), sessions.clone());
+        let release_managers =
+            release_manager::ReleaseManagers::new(Arc::new(release_manager_host));
         let councils = council_review::Councils::new(Arc::new(council_review::LiveCouncil::new(
             workspaces.clone(),
             sessions.clone(),
@@ -303,6 +309,7 @@ impl Api {
             rounds,
             arbiters,
             directors,
+            release_managers,
             councils,
             thread_turns: Arc::default(),
             state_cache: Arc::default(),

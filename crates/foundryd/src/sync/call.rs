@@ -859,6 +859,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn each_release_manager_call_needs_release_manager_since() {
+        use foundry_proto::messages::RELEASE_MANAGER_SINCE;
+        let id = uuid::Uuid::new_v4();
+        for path in [
+            format!("/api/workspaces/{id}/factory/release-manager"),
+            format!("/api/workspaces/{id}/factory/release-manager/state"),
+            format!("/api/workspaces/{id}/factory/release-manager/stop"),
+        ] {
+            assert_eq!(needs(&path, b"{}"), RELEASE_MANAGER_SINCE, "{path}");
+        }
+        let other = format!("/api/workspaces/{id}/factory/council/stop");
+        assert_ne!(needs(&other, b"{}"), RELEASE_MANAGER_SINCE);
+    }
+
     mod director_thread {
         use foundry_proto::messages::{DIRECTOR_CALLS_SINCE, DIRECTOR_THREAD_SINCE};
 

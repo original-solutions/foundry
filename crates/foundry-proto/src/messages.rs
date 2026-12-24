@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = SUITE_ELSEWHERE_SINCE;
+pub const PROTOCOL: u16 = RELEASE_MANAGER_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -101,6 +101,7 @@ pub const PULL_READ_SINCE: u16 = 52;
 pub const AGENT_PROVIDERS_SINCE: u16 = 53;
 pub const COUNCIL_MERGE_SINCE: u16 = 54;
 pub const SUITE_ELSEWHERE_SINCE: u16 = 55;
+pub const RELEASE_MANAGER_SINCE: u16 = 56;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -1990,5 +1991,17 @@ mod suite_elsewhere_tests {
     fn a_suite_that_runs_elsewhere_is_the_newest_thing_this_build_speaks() {
         assert_eq!(SUITE_ELSEWHERE_SINCE, COUNCIL_MERGE_SINCE + 1);
         const { assert!(PROTOCOL >= SUITE_ELSEWHERE_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod release_manager_tests {
+    use super::*;
+
+    #[test]
+    fn a_release_manager_session_needs_the_protocol_after_a_suite_elsewhere_and_this_build_speaks_it()
+     {
+        assert_eq!(RELEASE_MANAGER_SINCE, SUITE_ELSEWHERE_SINCE + 1);
+        const { assert!(PROTOCOL >= RELEASE_MANAGER_SINCE) };
     }
 }
