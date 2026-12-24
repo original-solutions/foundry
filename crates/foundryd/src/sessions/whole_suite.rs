@@ -614,6 +614,7 @@ mod tests {
             a_binary_and_every_member: "cargo test --workspace --bin x",
             an_example_and_every_member: "cargo test --workspace --example x",
             a_bench_and_every_member: "cargo test --workspace --bench x",
+            a_test_target_and_all: "cargo test --all --test x",
             a_nextest_profile: "cargo nextest run --workspace --profile ci",
             a_short_nextest_profile: "cargo nextest run --workspace -P ci",
             a_cargo_profile: "cargo nextest run --workspace --cargo-profile x",
@@ -633,6 +634,49 @@ mod tests {
             after_a_string_that_ends_in_a_backslash:
                 "echo 'x\\'; cargo test --workspace; echo 'y'",
             after_an_escaped_string: "echo $'it\\'s'; cargo test --workspace",
+        }
+
+        #[test]
+        fn the_value_of_an_option_is_not_a_test_name() {
+            for option in [
+                "--archive-file",
+                "--archive-format",
+                "--artifact-dir",
+                "--binaries-metadata",
+                "--build-jobs",
+                "--cargo-metadata",
+                "--config",
+                "--config-file",
+                "--debugger",
+                "--extract-to",
+                "--failure-output",
+                "--final-status-level",
+                "--flaky-result",
+                "--jobs",
+                "--lockfile-path",
+                "--max-fail",
+                "--message-format",
+                "--message-format-version",
+                "--no-tests",
+                "--platform-filter",
+                "--run-ignored",
+                "--show-progress",
+                "--status-level",
+                "--stress-count",
+                "--stress-duration",
+                "--success-output",
+                "--target",
+                "--target-dir-remap",
+                "--tool-config-file",
+                "--tracer",
+                "--user-config-file",
+                "--workspace-remap",
+                "-F",
+                "-Z",
+            ] {
+                let command = format!("cargo nextest run --workspace {option} x");
+                assert!(runs_it(&command), "{command}");
+            }
         }
     }
 
