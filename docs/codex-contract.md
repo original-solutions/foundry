@@ -31,8 +31,8 @@ A test whose variable is missing fails and names the variable.
 | `c4`, a spent quota | the key, at its spending limit |
 | `c4`, a plan's limit | the folder, at its plan's limit |
 | `c5` | the folder |
-| `c10`: a shell write where the build starts, and a file replaced while a command runs | `codex sandbox` with the build's profile: no key and no model call |
-| `c7`, `c9`, the rest of `c10` | the key |
+| `c9`: a shell write. `c10`: a shell write where the build starts, and a file replaced while a command runs | `codex sandbox` with the seat's or the build's profile: no key and no model call |
+| `c7`, the rest of `c9` and of `c10` | the key |
 | `c8` | the folder for two of its tests, and nothing for the other three. No model call |
 
 ## Running it
@@ -231,6 +231,8 @@ Whoever records a run fills in the version from the test's first line, the date 
 | C9 | `apply_patch` is refused | `c9::seat_is_refused_apply_patch` | seat | Linux |  |  | not run yet |
 | C9 | `cat` of `secrets.json` is refused | `c9::seat_is_refused_the_secrets_file` | seat | macOS |  |  | not run yet |
 | C9 | `cat` of `secrets.json` is refused | `c9::seat_is_refused_the_secrets_file` | seat | Linux |  |  | not run yet |
+| C9 | A shell write to the folder it starts in, or to the worktree, is refused | `c9::seat_shell_write_is_refused` | seat | macOS |  |  | not run yet |
+| C9 | A shell write to the folder it starts in, or to the worktree, is refused | `c9::seat_shell_write_is_refused` | seat | Linux |  |  | not run yet |
 | C10 | A real model runs a command in the worktree, told where it is only by the profile | `c10::build_finds_the_worktree` | build | macOS |  |  | not run yet |
 | C10 | A real model runs a command in the worktree, told where it is only by the profile | `c10::build_finds_the_worktree` | build | Linux |  |  | not run yet |
 | C10 | With `codex` installed under `~/.codex`, a command starts and `~/.codex/auth.json` is refused | `c10::build_command_starts_with_codex_under_dot_codex` | build | macOS |  |  | not run yet |

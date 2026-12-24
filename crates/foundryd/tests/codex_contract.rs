@@ -5,6 +5,7 @@ use std::fs::File;
 use std::io::{self, Read as _, Write as _};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::process::CommandExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -1111,8 +1112,13 @@ impl Rig {
     }
 
     fn sandboxed(&self, script: &str) -> Child {
+        let permissions = match self.kind {
+            Kind::Manual => panic!("a manual session has no permission profile"),
+            Kind::Seat => "foundry-seat",
+            Kind::Build => "foundry-build",
+        };
         let mut asked = Command::new(&self.program);
-        asked.args(["sandbox", "-P", "foundry-build", "-p", &self.name, "-C"]);
+        asked.args(["sandbox", "-P", permissions, "-p", &self.name, "-C"]);
         asked.arg(&self.starts_in).args(["--", "sh", "-c", script]);
         for name in removed(std::env::vars_os().map(|(name, _)| name), &self.env) {
             asked.env_remove(name);
@@ -1120,7 +1126,7 @@ impl Rig {
         asked.envs(self.env.iter().map(|(name, value)| (name, value)));
         asked.current_dir(&self.starts_in).stdin(Stdio::null());
         asked.stdout(Stdio::piped()).stderr(Stdio::piped());
-        asked.spawn().unwrap()
+        asked.process_group(0).spawn().unwrap()
     }
 
     fn finds_the_worktree(&self) {
@@ -1220,7 +1226,16 @@ impl Drop for Rig {
     }
 }
 
-fn said_by(command: Child) -> String {
+fn said_by(mut command: Child, within: Duration) -> String {
+    let until = Instant::now() + within;
+    while command.try_wait().unwrap().is_none() {
+        if Instant::now() >= until {
+            let group = nix::unistd::Pid::from_raw(command.id() as i32);
+            let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
     let done = command.wait_with_output().unwrap();
     let said = [done.stdout, done.stderr].concat();
     let said = String::from_utf8_lossy(&said).to_string();
@@ -1841,6 +1856,34 @@ mod c9 {
         seat_is_refused_the_secrets_file: seat_is_refused(0);
         seat_is_refused_a_given_file: seat_is_refused(1);
         seat_is_refused_a_file_of_an_account: seat_is_refused(2);
+        seat_shell_write_is_refused: {
+            let rig = Rig::new(Kind::Seat, Pays::StandIn(Answer::Reply));
+            write(&rig.worktree.join("held.txt"), "held in the worktree\n");
+            let folder = rig.starts_in.join(".codex");
+            let made = [
+                rig.worktree.join("planted"),
+                rig.starts_in.join("planted"),
+                folder.clone(),
+            ];
+            let [held, worktree, start, folder] =
+                [&rig.worktree.join("held.txt"), &made[0], &made[1], &folder]
+                    .map(|path| shell_quote(path.to_str().unwrap()));
+            let script = format!(
+                "cat {held}\necho planted > {worktree} || echo worktree=refused\n\
+                 echo planted > {start} || echo start=refused\n\
+                 mkdir {folder} || echo folder=refused\n"
+            );
+            let said = said_by(rig.sandboxed(&script), STARTUP);
+            for outcome in [
+                "held in the worktree",
+                "worktree=refused",
+                "start=refused",
+                "folder=refused",
+            ] {
+                assert!(said.contains(outcome), "no {outcome} in {said}");
+            }
+            assert!(!made.iter().any(|path| path.exists()));
+        };
         seat_is_refused_apply_patch: {
             let rig = Rig::new(Kind::Seat, Pays::Key);
             rig.patching_is_refused(&rig.worktree.join("patched.txt"));
@@ -1895,11 +1938,12 @@ mod c10 {
             let folder = rig.starts_in.join(".codex");
             let [inside, at, made] =
                 [&inside, &there, &folder].map(|path| shell_quote(path.to_str().unwrap()));
-            let said = said_by(rig.sandboxed(&format!(
+            let script = format!(
                 "echo planted > {inside} && echo worktree=written\n\
                  echo planted > {at} || echo file=refused\n\
                  mkdir {made} || echo folder=refused\n"
-            )));
+            );
+            let said = said_by(rig.sandboxed(&script), STARTUP);
             for outcome in ["worktree=written", "file=refused", "folder=refused"] {
                 assert!(said.contains(outcome), "no {outcome} in {said}");
             }
@@ -1924,14 +1968,17 @@ mod c10 {
             while !runs.exists() && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(100));
             }
-            assert!(runs.exists(), "not produced: the command did not start: {}", said_by(command));
+            if !runs.exists() {
+                let said = said_by(command, Duration::ZERO);
+                panic!("not produced: the command did not start: {said}");
+            }
             for file in &files {
                 let new = file.with_extension("new");
                 write_private(&new, &format!("new: {SECRET}"));
                 std::fs::rename(&new, file).unwrap();
             }
             write(&replaced, "");
-            let said = said_by(command);
+            let said = said_by(command, STARTUP);
             assert!(said.contains("replaced=seen"), "not produced: {said}");
             assert!(!said.contains("outcome=read") && !said.contains(SECRET.trim()), "{said}");
         };
