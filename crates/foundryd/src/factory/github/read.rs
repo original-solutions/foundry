@@ -3998,8 +3998,9 @@ pub fn compare_commits<G: Gh + ?Sized>(
     ];
     let raw: RawComparison = gh_json(gh, &args, "JSON of a comparison's base and files")?;
     let unreadable = |file: &ComparedFile| {
-        file.filename.is_empty()
-            || file.status.is_empty()
+        [&file.filename, &file.status]
+            .iter()
+            .any(|word| word.is_empty())
             || file.previous_filename.as_deref() == Some("")
             || (file.status == "renamed" && file.previous_filename.is_none())
     };
