@@ -315,9 +315,7 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<BuildStep, RunError>
     match state {
         // P1 marks a session stuck after 10 minutes of silence, and a long build is silent for
         // longer: the factory does nothing, and `limits.minutes` ends the run.
-        SessionState::Stuck | SessionState::Starting | SessionState::Working => {
-            Ok(BuildStep::Running)
-        }
+        SessionState::Stuck | SessionState::Starting | SessionState::Working => step.at_work(),
         // A machine that cannot be reached is `resume`'s to measure until a pull request is
         // reported. Then the pull request stays with the gate, which reads a gate in flight on
         // that machine when the session was at rest there. A session that may be at work keeps
@@ -326,7 +324,7 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<BuildStep, RunError>
         SessionState::Unreachable if gating::at_rest(&seen, turn.as_ref()) => {
             Ok(step.read_already())
         }
-        SessionState::Unreachable => Ok(BuildStep::Running),
+        SessionState::Unreachable => step.at_work(),
         SessionState::WaitingForYou => step.waiting(&mut at, turn.as_ref()),
         SessionState::Idle => {
             if waiting(&turn) {
@@ -856,6 +854,11 @@ impl Step<'_, '_> {
             BuildStep::Abandoned,
             BuildStep::Ended,
         ))
+    }
+
+    fn at_work(&self) -> Result<BuildStep, RunError> {
+        end_machine_wait(self.ctx, self.run, CauseStep::Advance)?;
+        Ok(BuildStep::Running)
     }
 
     /// A session that waits for a person is stuck at once, with its question.

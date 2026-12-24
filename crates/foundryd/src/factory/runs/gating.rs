@@ -2899,6 +2899,9 @@ impl Gate<'_, '_> {
                     (seen, log)
                 };
                 if busy(state, &seen, shown) || turn.is_none() || !seen.pr_reported {
+                    if busy(state, &seen, shown) {
+                        super::building::end_machine_wait(self.ctx, self.run, CauseStep::Gate)?;
+                    }
                     return Ok(GateStep::NotReady);
                 }
                 if let Some(step) = self.after_ruling(&seen, &log, slots)? {

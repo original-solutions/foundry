@@ -1987,16 +1987,22 @@ impl<'a, 'w> Pass<'a, 'w> {
                 None | Some(State::Triage | State::Building | State::Stuck)
             )
         {
-            let waited = holds_slot(&k.info) && building::waits_for_a_machine(&k.events);
-            match resume::advance(&ctx, run)? {
-                ResumeStep::Skipped { .. } | ResumeStep::Moved { .. } => {
-                    if waited && building::waits_for_a_machine(&ctx.ledger.read(run)?) {
-                        if !self.take_run() {
-                            return Ok(NO_SLOT_TO_RESUME.into());
-                        }
-                        building::end_machine_wait(&ctx, run, CauseStep::Advance)?;
-                    }
+            let waiting = building::waits_for_a_machine(&k.events);
+            let waited = holds_slot(&k.info) && waiting;
+            let resumed = resume::advance(&ctx, run)?;
+            let goes_on = match &resumed {
+                ResumeStep::NeedsMachine(_) => false,
+                ResumeStep::Skipped { .. } | ResumeStep::Moved { .. } => waited,
+                _ => waiting,
+            };
+            if goes_on && building::waits_for_a_machine(&ctx.ledger.read(run)?) {
+                if waited && !self.take_run() {
+                    return Ok(NO_SLOT_TO_RESUME.into());
                 }
+                building::end_machine_wait(&ctx, run, CauseStep::Advance)?;
+            }
+            match resumed {
+                ResumeStep::Skipped { .. } | ResumeStep::Moved { .. } => {}
                 ResumeStep::NeedsMachine(placing) => {
                     if let (Some(kind), resume::Placing::Resume { .. }) = (k.host(), &placing) {
                         if !world.view.online(Target::Host(kind)) {

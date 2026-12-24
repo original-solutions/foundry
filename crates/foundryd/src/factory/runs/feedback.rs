@@ -1788,8 +1788,7 @@ fn launch_round(
     let n = round.n;
     // A round decided with its label not moved yet takes a slot with the move, so it needs
     // one free as a round that is not decided yet does: with none, nothing is written and the
-    // issue stays `pr-open`. It takes the slot once it has a machine. One that has moved holds
-    // its slot already.
+    // issue stays `pr-open`. It takes the slot once it has a machine.
     let moving = seen.state == Some(State::PrOpen);
     if moving && slots.runs_free == 0 {
         return Ok(FeedbackStep::Waiting {
