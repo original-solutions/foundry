@@ -681,6 +681,7 @@ fn review_state_read(answer: &Answer) -> Result<ReviewRead, WorkerError> {
         why: read.why.map(shown),
         diff_facts: read.diff_facts,
         diff_facts_failed: shown(read.diff_facts_failed),
+        posted: read.posted,
     })
 }
 
@@ -2066,6 +2067,13 @@ mod tests {
 
         mod review_facts {
             use super::*;
+
+            #[test]
+            fn a_round_that_has_posted_is_read_as_posted_and_silence_is_not() {
+                let read = |body: &str| review_state_read(&answer(200, body)).unwrap();
+                assert!(read(r#"{"state":"running","posted":true}"#).posted);
+                assert!(!read(r#"{"state":"running"}"#).posted);
+            }
 
             #[test]
             fn the_facts_are_read_whole() {

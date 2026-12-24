@@ -1291,10 +1291,15 @@ impl Gate<'_, '_> {
         };
         let workspace = workspace_id(created)?;
         let Ok(
-            posted @ ReviewRead {
-                state: ReviewState::Done | ReviewState::Running,
+            posted @ (ReviewRead {
+                state: ReviewState::Done,
                 ..
-            },
+            }
+            | ReviewRead {
+                state: ReviewState::Running,
+                posted: true,
+                ..
+            }),
         ) = self.ctx.worker()?.review_state(workspace, &req.sha)
         else {
             return Ok(());

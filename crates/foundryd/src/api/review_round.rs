@@ -20,6 +20,7 @@ use crate::sessions::factory::{GateStart, SendRefused};
 use crate::sessions::{
     Granted, RoundKeys, SessionError, Sessions, off_the_runtime, refusal_sentence,
 };
+use crate::workspaces::review_result::ReviewExit;
 use crate::workspaces::{
     REVIEW_LIMIT, REVIEW_OUT, REVIEW_REQUEST, REVIEW_RESULT, REVIEW_STATE, REVIEW_TOKEN_VAR,
     ReviewSetup, WorkspaceError, Workspaces,
@@ -345,6 +346,7 @@ enum Phase {
     Preparing,
     Reviewing,
     Posting,
+    Posted,
     Done,
     Lost,
     TimedOut,
@@ -353,7 +355,9 @@ enum Phase {
 impl Phase {
     fn state(self) -> ReviewState {
         match self {
-            Phase::Preparing | Phase::Reviewing | Phase::Posting => ReviewState::Running,
+            Phase::Preparing | Phase::Reviewing | Phase::Posting | Phase::Posted => {
+                ReviewState::Running
+            }
             Phase::Done => ReviewState::Done,
             Phase::Lost => ReviewState::Lost,
             Phase::TimedOut => ReviewState::TimedOut,
@@ -379,6 +383,7 @@ impl Progress {
             why: self.why.clone(),
             diff_facts,
             diff_facts_failed: failed.unwrap_or_default(),
+            posted: self.phase == Phase::Posted,
         }
     }
 }
@@ -515,6 +520,12 @@ fn has_verdict(result: Option<&Plain>) -> bool {
         .is_some_and(|file| file.last.is_some())
 }
 
+fn wrote_its_result(post: Option<i32>) -> bool {
+    post.and_then(|code| u8::try_from(code).ok())
+        .and_then(|code| ReviewExit::try_from(code).ok())
+        .is_some_and(|exit| !matches!(exit, ReviewExit::NotStarted | ReviewExit::WriteFailed))
+}
+
 fn unprepared(workspace: WorkspaceId, unprepared: Unprepared, failed: &str) -> String {
     match unprepared {
         Unprepared::NotReady(said) => {
@@ -575,6 +586,7 @@ async fn run(job: Job) {
         return job.ends(Phase::Done, &exited("prepare", prepared));
     }
     if result.is_some() {
+        job.set(Phase::Posted);
         return job.reviewed(&folder, &worktree).await;
     }
     let pinned = Pinned::read(&worktree).await;
@@ -652,7 +664,10 @@ async fn run(job: Job) {
         return job.ends(Phase::Lost, why);
     }
     job.set(Phase::Posting);
-    child(&program, "post", &worktree, tree, &env).await;
+    let post = child(&program, "post", &worktree, tree, &env).await;
+    if wrote_its_result(post) {
+        job.set(Phase::Posted);
+    }
     job.reviewed(&folder, &worktree).await;
 }
 
@@ -2181,6 +2196,68 @@ pub(super) mod tests {
                 assert_eq!(paths(&ended(&rig, &head).await), ["b.rs"], "{exit}");
                 assert_eq!(rig.log().len(), 1);
             }
+        }
+
+        async fn read_as_posted_before_done(rig: &Rig, head: &str) -> bool {
+            let mut posted = false;
+            loop {
+                let read = rig.rounds.read(rig.workspace, head);
+                match read.state {
+                    ReviewState::Running => posted |= read.posted,
+                    ReviewState::Done => return posted,
+                    other => panic!("the round ended {other:?}"),
+                }
+                tokio::task::yield_now().await;
+            }
+        }
+
+        fn post_exits(rig: &Rig, code: i32) {
+            let script = std::fs::read_to_string(&rig.host.program).unwrap();
+            let steps = script.strip_suffix("exit 0\n").unwrap();
+            std::fs::write(&rig.host.program, format!("{steps}exit {code}\n")).unwrap();
+        }
+
+        #[tokio::test]
+        async fn a_verdict_the_session_writes_while_review_runs_is_not_read_as_posted() {
+            let rig = Rig::new(0);
+            let (base, head) = committed(&rig);
+            begin(&rig, &base, &head);
+            rig.until_reviewing().await;
+            rig.write(REVIEW_RESULT, &verdict("done", &head));
+            assert_eq!(
+                rig.rounds.read(rig.workspace, &head),
+                ReviewRead::from(ReviewState::Running)
+            );
+            rig.release();
+            ended(&rig, &head).await;
+        }
+
+        #[tokio::test]
+        async fn a_round_is_read_as_posted_while_its_facts_are_read_only_when_post_wrote_the_result()
+         {
+            for (code, posted) in [(0, true), (10, true), (15, true), (2, false), (9, false)] {
+                let rig = Rig::new(0);
+                post_exits(&rig, code);
+                let (base, head) = committed(&rig);
+                begin(&rig, &base, &head);
+                rig.until_reviewing().await;
+                rig.write(REVIEW_RESULT, &verdict("done", &head));
+                rig.release();
+                assert_eq!(
+                    read_as_posted_before_done(&rig, &head).await,
+                    posted,
+                    "post exited {code}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_round_that_prepare_found_posted_is_read_as_posted_while_its_facts_are_read() {
+            let rig = Rig::new(0);
+            let (base, head) = committed(&rig);
+            rig.write(REVIEW_RESULT, &verdict("done", &head));
+            begin(&rig, &base, &head);
+            assert!(read_as_posted_before_done(&rig, &head).await);
         }
 
         #[tokio::test]
