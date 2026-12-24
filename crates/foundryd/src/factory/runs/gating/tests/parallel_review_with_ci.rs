@@ -792,6 +792,44 @@ mod review_facts {
         assert!(facts < at("review-saved 2 "), "{steps:#?}");
         assert!(at("review-saved 2 ") < at("review-dropped 2"), "{steps:#?}");
     }
+
+    fn dropped_while_running(text: Option<String>) -> Vec<String> {
+        let flow = started_while_ci_pending();
+        flow.rig.worker.on_review_state(Ok(ReviewState::Running));
+        flow.rig.worker.on_factory_file(Ok(FileRead {
+            head: HEAD.into(),
+            text,
+            ..FileRead::default()
+        }));
+
+        red(&flow.hub);
+        assert_eq!(flow.go(), GateStep::SentBack { attempt: 1 });
+        flow.rig.steps(&flow.run)
+    }
+
+    #[test]
+    fn a_review_dropped_after_its_post_but_before_its_facts_is_saved_with_the_reason() {
+        let steps = dropped_while_running(Some(result(10, "open", 1, (1, 0))));
+        let at = |prefix: &str| steps.iter().position(|step| step.starts_with(prefix));
+        let facts = at(&format!(
+            r#"review-facts 2 {HEAD} {{"diff_facts_failed":"the worker sent no diff facts"}}"#
+        ));
+        assert!(facts.is_some(), "{steps:#?}");
+        assert!(facts < at("review-saved 2 "), "{steps:#?}");
+        assert!(at("review-saved 2 ") < at("review-dropped 2"), "{steps:#?}");
+    }
+
+    #[test]
+    fn a_review_dropped_before_it_posted_on_this_commit_saves_nothing() {
+        let other = result(10, "open", 1, (1, 0)).replace(HEAD, &"9".repeat(40));
+        for text in [None, Some(other)] {
+            let steps = dropped_while_running(text);
+            let has = |prefix: &str| steps.iter().any(|step| step.starts_with(prefix));
+            assert!(has("review-dropped 2"), "{steps:#?}");
+            assert!(!has("review-saved 2 "), "{steps:#?}");
+            assert!(!has("review-facts 2 "), "{steps:#?}");
+        }
+    }
 }
 
 #[test]
