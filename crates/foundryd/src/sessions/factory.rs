@@ -7773,6 +7773,7 @@ exec "$agent" "$@""#;
                 conversation: "conv-a".into(),
                 transcript: None,
                 account: None,
+                provider: foundry_proto::factory::Provider::Claude,
             };
             let error = sessions
                 .start_factory_resumed(
@@ -7956,6 +7957,7 @@ exec "$agent" "$@""#;
                 conversation: "conv-a".into(),
                 transcript: None,
                 account: None,
+                provider: foundry_proto::factory::Provider::Claude,
             };
             let error = f
                 .sessions
@@ -10771,6 +10773,7 @@ exec "$agent" "$@""#;
                 conversation: "conv-a".into(),
                 transcript: None,
                 account: None,
+                provider: foundry_proto::factory::Provider::Claude,
             }
         }
 
@@ -10802,6 +10805,33 @@ exec "$agent" "$@""#;
 
             let result = start.await.unwrap();
             assert!(matches!(result, Err(SessionError::Ended)), "{result:?}");
+            f.assert_nothing_left(&f.sessions, project);
+        }
+
+        #[tokio::test]
+        async fn a_codex_session_is_not_resumed_as_a_build_session() {
+            let f = Fx::new("- wait_input\n").await;
+            let project = ProjectId::random();
+            let resume = Resume {
+                provider: foundry_proto::factory::Provider::Codex,
+                ..resume_of(WorkspaceId::random(), SessionId::random())
+            };
+
+            let refused = f
+                .sessions
+                .start_factory_resumed(
+                    f.worktree.path(),
+                    &resume,
+                    f.start_for(project),
+                    f.line(),
+                    None,
+                )
+                .await;
+
+            assert!(
+                matches!(refused, Err(SessionError::Refused(_))),
+                "{refused:?}"
+            );
             f.assert_nothing_left(&f.sessions, project);
         }
 
@@ -12254,6 +12284,7 @@ exec "$agent" "$@""#;
                 conversation: "conv-a".into(),
                 transcript: None,
                 account: None,
+                provider: foundry_proto::factory::Provider::Claude,
             };
 
             let (id, _) = sessions
