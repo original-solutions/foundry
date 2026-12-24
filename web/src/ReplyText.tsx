@@ -186,16 +186,14 @@ const punctuation = (char: string | undefined) => char !== undefined && PUNCTUAT
 const wordOrSlash = (char: string | undefined) => char !== undefined && (char === "/" || WORD.test(char));
 
 function opensBold(before: string | undefined, after: string | undefined): boolean {
-  if (space(after) || wordOrSlash(before)) return false;
-  return !punctuation(after) || space(before) || punctuation(before);
+  return !space(after) && (!punctuation(after) || space(before) || punctuation(before));
 }
 
 function closesBold(before: string | undefined, after: string | undefined): boolean {
-  if (space(before) || wordOrSlash(after)) return false;
-  return !punctuation(before) || space(after) || punctuation(after);
+  return !space(before) && (!punctuation(before) || space(after) || punctuation(after));
 }
 
-type Token = { kind: "text"; text: string } | { kind: "code"; text: string } | { kind: "bold"; opens: boolean; closes: boolean; pair: number };
+type Token = { kind: "text"; text: string } | { kind: "code"; text: string } | { kind: "bold"; opens: boolean; closes: boolean; wordBefore: boolean; wordAfter: boolean; pair: number };
 
 function tokens(text: string): Token[] {
   const found: Token[] = [];
@@ -224,9 +222,11 @@ function tokens(text: string): Token[] {
       while (text[end] === "*") end += 1;
       const before = text[at - 1];
       const after = text[end];
-      if (end - at === 2 && (opensBold(before, after) || closesBold(before, after))) {
+      const opens = opensBold(before, after);
+      const closes = closesBold(before, after);
+      if (end - at === 2 && !(before === "/" && after === "/") && (opens || closes)) {
         flush();
-        found.push({ kind: "bold", opens: opensBold(before, after), closes: closesBold(before, after), pair: -1 });
+        found.push({ kind: "bold", opens, closes, wordBefore: wordOrSlash(before), wordAfter: wordOrSlash(after), pair: -1 });
       } else {
         plain += text.slice(at, end);
       }
@@ -245,11 +245,11 @@ function pairBold(found: Token[]) {
   found.forEach((token, index) => {
     if (token.kind !== "bold") return;
     const opener = open.at(-1);
-    if (token.closes && opener !== undefined) {
+    const match = opener === undefined ? undefined : found[opener];
+    if (token.closes && opener !== undefined && match?.kind === "bold" && (!match.wordBefore || !token.wordAfter)) {
       open.pop();
       token.pair = opener;
-      const match = found[opener];
-      if (match.kind === "bold") match.pair = index;
+      match.pair = index;
       return;
     }
     if (token.opens) open.push(index);
