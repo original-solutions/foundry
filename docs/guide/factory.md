@@ -175,7 +175,7 @@ The merge is a squash of the commit the council reviewed. The factory then comme
 
 ### Before you turn it on
 
-- Every machine runs a build that has the council merge. Nothing checks this for you, so check each machine's version on the **Machines** page.
+- Every machine runs a build that has the council merge with condition 12 above. The first builds with the council merge do not have it: one of those, when it coordinates, merges a commit whose gate results list a criterion under **Needs a person before merge**. Nothing checks this for you, so check each machine's version on the **Machines** page.
 - The repository has a ruleset on the default branch that requires status checks, with branches up to date before merging, and every active ruleset on that branch, not only this one, gives no bypass to the factory's login or its App. One ruleset it can bypass holds every pull request. The factory reads rulesets only, because classic branch protection cannot be read without admin rights. A branch with classic protection alone never merges. Foundry's own `main` has no such ruleset today.
 
 ### Risks

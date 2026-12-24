@@ -231,7 +231,7 @@ No issue in this spec's Cut sets `review: council` or `autonomy: merge` for Foun
 
 ## Wire, settings and config
 
-- Four protocol constants: `COUNCIL_SETTINGS_SINCE` (issue A), which Settings → Council needs to save; `COUNCIL_REVIEW_SINCE` (issue H), once the council review and shadow both work; `COUNCIL_MERGE_SINCE` (issue J), once the merge works; `COUNCIL_SETTLE_SINCE`, for the `council_settle` record and the route that writes it (CN5). A coordinator below a constant does not offer what it gates. Only the coordinator merges, so `COUNCIL_MERGE_SINCE` gates no call; it names the build that Bringing it in step 4 needs. Every new wire field is `#[serde(default)]` and skipped when empty.
+- Four protocol constants: `COUNCIL_SETTINGS_SINCE` (issue A), which Settings → Council needs to save; `COUNCIL_REVIEW_SINCE` (issue H), once the council review and shadow both work; `COUNCIL_MERGE_SINCE` (issue J), once the merge works; `COUNCIL_SETTLE_SINCE`, for the `council_settle` record and the route that writes it (CN5). A coordinator below a constant does not offer what it gates. Only the coordinator merges, so `COUNCIL_MERGE_SINCE` gates no call; it names a build Bringing it in step 4 needs, but not the whole of it: condition 12 came later and raised no protocol. Every new wire field is `#[serde(default)]` and skipped when empty.
 - `Need::Council` and a council seat start beside `FactoryArgs::Arbiter`, with the arbiter's read-only flags and CN2's read rules. A gate session for a council review is placed as `Need::Council` and does not need `MachineHeld.review`.
 - Fleet settings: the council family, three seats, each an optional model and effort.
 - Project config under `factory:`: `review`, `autonomy` (`pr` or `merge`), `merge.max_lines`, `merge.protected`.
@@ -245,9 +245,9 @@ A council review runs on the machine that holds the run's gate workspace; a shad
 1. Every machine runs a build at `COUNCIL_REVIEW_SINCE`. Until then, a config with `review` also keeps `review_gate: true`, so an older coordinator still reviews instead of marking pull requests ready unreviewed.
 2. `review: shadow` on Foundry, beside `review_gate: true`.
 3. After the first exit criterion, Tom chooses `review: council`, keeps `shadow`, or drops the council.
-4. Every machine runs a build at `COUNCIL_MERGE_SINCE`. After the second exit criterion, Tom chooses whether to set `autonomy: merge`. Before that, the repository needs a ruleset on the default branch that requires status checks with branches up to date, with no bypass for the factory login or App. Foundry's `main` has none today. Classic branch protection is not readable without admin rights, so CN8 reads rulesets only.
+4. Every machine that can coordinate runs a build that has CN8's condition 12 (#2132). `COUNCIL_MERGE_SINCE` alone does not show it: a build from before condition 12 reports the same protocol, reads a `merge-held` line for condition 12 as an unknown step, and merges a commit with a criterion that needs a person. After the second exit criterion, Tom chooses whether to set `autonomy: merge`. Before that, the repository needs a ruleset on the default branch that requires status checks with branches up to date, with no bypass for the factory login or App. Foundry's `main` has none today. Classic branch protection is not readable without admin rights, so CN8 reads rulesets only.
 
-Nothing warns when a fleet machine is below `COUNCIL_REVIEW_SINCE` or `COUNCIL_MERGE_SINCE`: `foundryd factory check` reads one local file and no network, so it cannot see a machine's protocol. Checking every machine's build is a person's step.
+Nothing warns when a fleet machine is below `COUNCIL_REVIEW_SINCE` or `COUNCIL_MERGE_SINCE`: `foundryd factory check` reads one local file and no network, so it cannot see a machine's protocol. Nor does anything warn when a machine at `COUNCIL_MERGE_SINCE` lacks condition 12. Checking every machine's build is a person's step.
 
 ## Risks
 
