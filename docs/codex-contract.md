@@ -428,6 +428,10 @@ not run yet
 | An answer cut off partway | build | Linux | not run yet |
 | A server error, as an event in the answer | build | macOS | not run yet |
 | A server error, as an event in the answer | build | Linux | not run yet |
+| The same server error with another message, with a request id in it | build | macOS | not run yet |
+| The same server error with another message, with a request id in it | build | Linux | not run yet |
+| A refused prompt, as an event in the answer | build | macOS | not run yet |
+| A refused prompt, as an event in the answer | build | Linux | not run yet |
 | A spent quota | manual | macOS | not run yet |
 | A spent quota | manual | Linux | not run yet |
 | A spent quota | build | macOS | not run yet |
@@ -435,7 +439,7 @@ not run yet
 | A plan's limit | manual | macOS | not run yet |
 | A plan's limit | manual | Linux | not run yet |
 
-No test makes the two failures "An answer cut off partway" and "A server error, as an event in the answer" yet. They belong to the spec's row "C4, one attempt".
+No test makes the failures from "An answer cut off partway" to "A refused prompt, as an event in the answer" yet. They belong to the spec's row "C4, one attempt". With their texts, say which part of the server error's is Codex's own, the same with both messages and not in the refused prompt's: Foundry looks only for that part, since a vendor can word its message in any way.
 
 The bodies the stand-in server sends for a 401, a 402, a 429, a 5xx and a too-long conversation are written in the test. They follow OpenAI's documented error shape, so the text around them is Codex's and the message inside is the test's. The 5xx is a 500. Its text is Codex's own: it shows neither the status nor the test's message. The text of a 429 shows the status and drops the test's message. The Linux texts are from the runs below, "The C4 runs of 2026-12-23, in a trusted folder". The 402's was not copied from the log: the run's notes (#2244) say that it has the 401's shape with `402 Payment Required`, and "Payment is required." is the message the test sends (`UNPAID` in `codex_contract.rs`).
 
@@ -498,7 +502,7 @@ A retry is a new `PreModelRequest` with the same `request_id` and the next `atte
 
 Why the last row is 7 and not 2 is not known. The log has no times, so the gap between two attempts is not known either.
 
-Not run: both settings at 0, which "A failed turn" in the spec depends on (its row "C4, one attempt"); an answer cut off partway; a server error sent as an event in the answer; a failed call of a sub-agent, or of a `kind` other than `sampling`; a seat; a spent quota; a plan's limit; macOS. Whether the idle screen stops sending output to the terminal was not checked.
+Not run: both settings at 0, which "A failed turn" in the spec depends on (its row "C4, one attempt"); an answer cut off partway; a server error or a refused prompt sent as an event in the answer; a failed call of a sub-agent, or of a `kind` other than `sampling`; a seat; a spent quota; a plan's limit; macOS. Whether the idle screen stops sending output to the terminal was not checked.
 
 ### The probes of 2026-12-23 behind AP14 and SP4's Linux row
 
