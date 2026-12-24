@@ -4117,7 +4117,7 @@ mod a_comment_made_while_the_gate_waits {
     }
 
     impl crate::factory::github::Tracker for Honouring {
-        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
+        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, ref_checks);
 
         fn mark_pr_ready(
             &self,
@@ -5720,7 +5720,7 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
     }
 
     impl crate::factory::github::Tracker for Reviewed {
-        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
+        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, ref_checks);
 
         fn mark_pr_ready(
             &self,
@@ -14466,6 +14466,7 @@ mod director {
                             guard: at.guard,
                         }),
                         state: Arc::new(Mutex::new(Some(LeaseState::Held { generation: 1 }))),
+                        issues: IssuesRead::default(),
                     },
                 );
                 let reach = Reaching {
@@ -16348,7 +16349,7 @@ mod feedback_and_the_fleets_slots {
     }
 
     impl crate::factory::github::Tracker for Watching {
-        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
+        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, ref_checks);
 
         fn mark_pr_ready(&self, _: &str, _: u64) -> Result<(), TrackerError> {
             Ok(())
@@ -18848,6 +18849,87 @@ mod the_snapshot {
         let report = rig.pass();
         assert_eq!(report.failed, None, "{report:?}");
         assert_eq!(rig.claimed_issues(), vec![6]);
+    }
+
+    mod told_to_the_director {
+        use super::*;
+
+        fn told(rig: &Rig) -> Option<Vec<u64>> {
+            let told = rig.memo.issues.lock().unwrap().clone()?;
+            Some(told.issues.iter().map(|issue| issue.number).collect())
+        }
+
+        fn read_once() -> Rig {
+            let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:stuck"]);
+            assert_eq!(told(&rig), None);
+            rig.pass();
+            assert_eq!(told(&rig), Some(vec![5]));
+            rig
+        }
+
+        #[test]
+        fn a_pass_that_uses_the_kept_snapshot_leaves_it_told_and_a_new_read_replaces_it() {
+            let mut rig = read_once();
+            rig.hub.issue(6, &["factory:needs-info"]);
+            rig.pass();
+            assert_eq!(searches(&rig), 1);
+            assert_eq!(told(&rig), Some(vec![5]));
+            rig.clock.advance(SNAPSHOT_EVERY);
+            rig.pass();
+            assert_eq!(told(&rig), Some(vec![5, 6]));
+        }
+
+        #[test]
+        fn a_pass_that_does_not_reach_a_good_read_tells_none_until_one_does() {
+            type Step = fn(&mut Rig);
+            let ends: [(&str, Step, Step); 3] = [
+                (
+                    "the search failed",
+                    |rig| {
+                        rig.clock.advance(SNAPSHOT_EVERY);
+                        rig.hub.fail("search(type: ISSUE", 1);
+                    },
+                    |_| {},
+                ),
+                (
+                    "the config could not be read",
+                    |rig| rig.hub.fail("git/ref/heads/main", 1),
+                    |_| {},
+                ),
+                (
+                    "there is no token",
+                    |rig| rig.lease = LeaseState::NoToken,
+                    |rig| rig.lease = LeaseState::Held { generation: 1 },
+                ),
+            ];
+            for (why, end, mend) in ends {
+                let mut rig = read_once();
+                end(&mut rig);
+                rig.pass();
+                assert_eq!(told(&rig), None, "{why}");
+                mend(&mut rig);
+                rig.pass();
+                assert_eq!(told(&rig), Some(vec![5]), "{why}");
+            }
+        }
+
+        #[test]
+        fn a_pass_that_could_not_begin_tells_none() {
+            let mut rig = read_once();
+            rig.with_world(|world, memo| fail(world, memo, "no settings".into()));
+            assert_eq!(told(&rig), None);
+        }
+
+        #[test]
+        fn a_pass_that_ends_early_after_a_good_read_still_tells_it() {
+            let mut rig = Rig::new();
+            rig.hub.ready(5);
+            rig.guard_for(1);
+            let report = rig.pass();
+            assert!(report.lease_lost, "{report:?}");
+            assert_eq!(told(&rig), Some(vec![5]));
+        }
     }
 
     struct Jumps {

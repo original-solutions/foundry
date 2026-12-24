@@ -5109,6 +5109,7 @@ mod arrived_as_sent {
             unreadable: vec![],
             gate_infra_detail: vec![],
             director_token_missing: vec![],
+            queue: None,
         })
     }
 

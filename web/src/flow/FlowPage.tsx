@@ -21,6 +21,8 @@ import { HoldsButton, HoldsList, HoldsView } from "./HoldsView";
 import { clearFlowFilter, filterBoard, filterOn, type FlowFilter, matches, setFlowFilter, useFlowFilter } from "./filter";
 import { LucideChevronDown } from "./icons";
 import { factoryWatched } from "../factoryReadout";
+import { QueueLines } from "./QueueLines";
+import { queueLines } from "./queueLine";
 import { followed, idOf, lookAt, useChanges } from "./changes";
 import { FlowColumn } from "./FlowColumn";
 import { FlowPeek } from "./FlowPeek";
@@ -180,6 +182,7 @@ export function FlowPage({
   const reachOf = useMemo(() => reachIn(machines, contact), [machines, contact]);
   const now = useNow(30_000);
   const ahead = useMemo(() => aheadOf(all, factory, now, (card) => reachOf(card) !== undefined), [all, factory, now, reachOf]);
+  const lines = queueLines(factory, settings.projects, lift ? {} : filter);
   const header = headers(board, now, overview.data?.settings.max_gates);
   const navigate = useNavigate();
   const showCard = useShowCard();
@@ -461,7 +464,7 @@ export function FlowPage({
         more={look.shown === undefined ? undefined : moreText(id, cards.slice(look.shown))}
         open={opened.has(id)}
         onOpen={() => setOpened((was) => new Set(was).add(id))}
-        notice={<Notice text={(id === "next" && overview.isError && "Could not read the factory") || (id === "need" && attentionError !== null && "Could not read what needs you") || undefined} />}
+        notice={id === "merge" ? <QueueLines lines={lines} /> : <Notice text={(id === "next" && overview.isError && "Could not read the factory") || (id === "need" && attentionError !== null && "Could not read what needs you") || undefined} />}
       >
         {id === "next"
           ? (cards.length > 0 ? [<UpNext key="queue" cards={board.columns.next} projects={settings.projects} machines={machines} phone={phone} open={opened.has(id)} onOpen={() => setOpened((was) => new Set(was).add(id))} selected={selected?.key} starts={ahead.starts} onPick={pick} />] : [])
@@ -554,6 +557,7 @@ export function FlowPage({
             drawn={drawn}
             opens={{ whole: !stale && statusesIn && (attention !== undefined || attentionError !== null), reading: all.reading === true, remembering, full: slotsOpen, room: changes.length > 0 }}
             notices={{ need: attentionError !== null, next: overview.isError }}
+            kept={{ merge: lines.length > 0 }}
             counts={{ need: header.need.count, next: header.next.count, building: header.building.count, gate: header.gate.count, merge: header.merge.count }}
             blockedList={<HoldsList {...holds} />}
           />
