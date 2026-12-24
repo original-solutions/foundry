@@ -2,7 +2,7 @@
 
 Product: Foundry. Changes to auto-retry, the Director's rulings and its unsure path, the claim step, placement and the Linux sandbox, so that fewer factory runs end `stuck` and a person can get past the ones that do.
 
-Status: draft, 2026-12-24, awaiting Tom's approval. Merging this file's pull request approves it. It does not make the settings changes A1 to A5, which Tom turns on himself, and it files no issue. Drafted by Claude from Tom's brief in chat, against `main` at `30daa3d9d`. The council (claude, gemini, grok, codex, glmu) reviewed the plan over four rounds the same day, and all five seats accepted it. They read it as a plan with notes, not as this file. B8 has changed since, on a check against the code. No seat has voted on what aligns it with the merge queue: see "Beside the merge queue". See [docs/specs/README.md](README.md) for build status.
+Status: approved by Tom on 2026-12-24. Drafted by Claude from Tom's brief in chat, against `main` at `30daa3d9d`. The council (claude, gemini, grok, codex, glmu) reviewed the plan over four rounds the same day, and all five seats accepted it. They read it as a plan with notes, not as this file. B8 has changed since, on a check against the code. No seat has voted on what aligns it with the merge queue: see "Beside the merge queue". See [docs/specs/README.md](README.md) for build status.
 
 This is not [stuck-rounds.md](stuck-rounds.md). That spec limits how often one issue may be claimed again after it sticks. This one removes causes of sticking. Neither changes the other: a run that B1 retries and that sticks again counts there as one more stuck ending.
 
@@ -50,7 +50,7 @@ Out, each with what would bring it back:
 
 ## Settings steps
 
-These need no Foundry code. Tom makes each one. The approval of this spec does not.
+These need no Foundry code.
 
 | # | Step |
 |---|---|
@@ -168,7 +168,7 @@ The merge queue spec is #2227. The council has not voted on this section.
 - **B2 improves nothing the main measure sees.** An answered question is a person touching the issue. That is why questions have their own measure.
 - **Allowed machines hides work.** An issue that waits is not stuck. The unclaimed count is there for it.
 - **B6 stops a second build somebody wanted.** One had only comments and no body edit. It would now need one edit, and the comment says so.
-- **The review bucket may have a cause nobody has read.** Of 37 runs that asked for a ruling since 21 December, 21 did not reach `factory:pr-open`, and most have not been read. They are read before B3 is filed.
+- **B3 and B2 reach only part of the review bucket.** The runs that asked for a ruling since 21 December and did not reach `factory:pr-open` were read on 24 December, 20 of them. In 10 the ruling could not be made, for a fault in the machine or in posting it. 4 were `unsure` (B2a) and 2 were `gate-no-change` after a `stands` (B3). The other 4 stopped for reasons of their own.
 
 ## Testing
 
@@ -194,12 +194,12 @@ The merge queue spec is #2227. The council has not voted on this section.
 
 ## Cut
 
-Each is one issue. None is filed, and each is checked against `main` when it is.
+Each is one issue, filed on 2026-12-24 as `factory:proposed`. Nothing builds until Tom sets `factory:ready`.
 
 | Order | Issue | Waits for |
 |---|---|---|
-| 1 | B1 | Nothing |
-| 2 | B3 | Reading the 21 ruled runs |
-| 3 | B2a | Nothing |
-| 4, side by side where they share no file | B7, B6, B2b, B8 | B2b waits for B2a |
+| 1 | B1 (#2230) | Nothing |
+| 2 | B3 (#2231) | Nothing |
+| 3 | B2a (#2232) | Nothing |
+| 4, side by side where they share no file | B7 (#2233), B6 (#2234), B2b (#2235), B8 (#2236) | B2b waits for B2a |
 | Held | B5, then B4 | The A1 trial and Tom's choice for B5, and the trial for B4 |
