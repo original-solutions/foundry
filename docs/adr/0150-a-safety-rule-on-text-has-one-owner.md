@@ -1,4 +1,4 @@
-# 149. A fence, a hidden answer and a read-only session's write check each have one owner
+# 150. A fence, a hidden answer and a read-only session's write check each have one owner
 
 Status: accepted, 2026-12-24
 
@@ -14,10 +14,11 @@ A change to one copy would leave the others as they were, and no test would say 
 
 ## Decision
 
-- `factory/text.rs` builds every fence, and every code span whose marks are counted against the text inside. A plain pair of single backticks around a name or a commit is still written in place. It gives no protection from a backtick in that name, and the guard does not look for it. `data_block` takes text as it is given. `unverified_block` cleans it first, then measures it, because cleaning can split a run.
+- `factory/text.rs` builds every fence, and every code span whose marks are counted against the text inside. A plain pair of single backticks around a name or a commit is still written in place. It gives no protection from a backtick in that name, and the guard does not look for it. `data_block` takes text as it is given. `unverified_block` cleans it first, then measures the text it will write.
 - `api/hidden.rs` hides an answer or refuses it. The one refusal outside it is `View::hidden_text` in `api/factory.rs`, which stops a write before anything is done and says so. All the strings of an answer are hidden in one read of the store. They are joined by a private-use character between two line breaks: a line break keeps a URL's password inside its own string, and a character that is in no secret keeps a secret from matching across two strings. A string that already holds that character is hidden on its own, since a joined text would split back at the wrong place. An answer is never half hidden.
 - `factory/receipt.rs` decides whether a read-only session wrote. A gate or review read always carries the head. An arbiter's or Director's read from an older worker may not, and then only the paths count. `git status` leaves out gitignored paths, so the check is not told about them.
-- The API's one-word rule for an option of Claude Code has one definition, in `api/factory.rs`.
+- A council seat is the one read-only session `receipt.rs` does not judge. The council review in `api/council_review.rs` runs on the machine that holds the worktree. It takes a snapshot of the head and `git status` before any seat opens, and compares the worktree with that snapshot after each turn, not with a start commit, so it can name the turn that wrote. Both checks leave out `.factory`, each in its own code: a change to which paths a read-only session may touch is made in both.
+- The API's one-word rule for an option of Claude Code, and the sentence that refuses a value, have one definition each, in `api/factory.rs`.
 - `crates/foundryd/tests/module_graph.rs` fails when a copy of one of these rules, as they were spelled before, comes back.
 
 ## Consequences
@@ -30,5 +31,6 @@ A change to one copy would leave the others as they were, and no test would say 
 - `crates/foundryd/src/factory/text.rs`: `data_block`, `unverified_block`, `code_block`, `code_span`
 - `crates/foundryd/src/api/hidden.rs`: `answer`, `shown`, `hide_known`, `hide_strings`, `not_shown`
 - `crates/foundryd/src/factory/receipt.rs`: `read_only_session_wrote`
-- `crates/foundryd/src/api/factory.rs`: `one_word`
+- `crates/foundryd/src/api/council_review.rs`: `snapshot`, `unchanged`
+- `crates/foundryd/src/api/factory.rs`: `one_word`, `one_word_rule`
 - `crates/foundryd/tests/module_graph.rs`: `fence_owner`, `session_wrote_owner`, `hidden_answer_owner`, `one_word_owner`

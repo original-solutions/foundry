@@ -546,11 +546,13 @@ pub(super) fn one_word(what: &str, text: &str) -> Result<(), ApiError> {
         || text.starts_with('-')
         || text.chars().any(|c| c.is_whitespace() || c.is_control())
     {
-        return Err(unprocessable(format!(
-            "{what} is one word that does not start with \"-\""
-        )));
+        return Err(unprocessable(one_word_rule(what)));
     }
     Ok(())
+}
+
+pub(super) fn one_word_rule(what: &str) -> String {
+    format!("{what} is one word that does not start with \"-\"")
 }
 
 #[derive(Deserialize)]
@@ -2688,7 +2690,7 @@ fn fleet_field_takes(key: &str) -> Option<String> {
             "the number of gates at once is a whole number from 0 to {}",
             u32::MAX
         )),
-        "model" => Some("a model is one word that does not start with \"-\"".to_owned()),
+        "model" => Some(one_word_rule("a model")),
         "effort" => Some(known_efforts()),
         "pool" => Some(format!(
             "the pool setting is {}",
@@ -2729,10 +2731,7 @@ pub(super) fn codex_sent(
         return Ok(Some(codex));
     }
     if one_word("model", &codex.model).is_err() {
-        return Err(unprocessable_field(
-            "a model is one word that does not start with \"-\"".to_owned(),
-            field,
-        ));
+        return Err(unprocessable_field(one_word_rule("a model"), field));
     }
     if !is_effort(&codex.effort) {
         return Err(unprocessable_field(known_efforts(), field));

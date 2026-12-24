@@ -1482,13 +1482,23 @@ fn production_strings(source: &str) -> Vec<String> {
 }
 
 fn files_with_string(needle: &str) -> BTreeSet<String> {
+    strings_per_file(|text| text.contains(needle))
+        .into_keys()
+        .collect()
+}
+
+fn strings_per_file(wanted: impl Fn(&str) -> bool) -> BTreeMap<String, usize> {
     production_files()
         .into_keys()
-        .filter(|path| {
-            production_strings(&fs::read_to_string(src().join(path)).unwrap())
+        .map(|path| {
+            let source = fs::read_to_string(src().join(&path)).unwrap();
+            let found = production_strings(&source)
                 .iter()
-                .any(|text| text.contains(needle))
+                .filter(|text| wanted(text))
+                .count();
+            (path, found)
         })
+        .filter(|(_, found)| *found > 0)
         .collect()
 }
 
@@ -2294,6 +2304,22 @@ mod session_wrote_owner {
         "the words of a run's step, not a worktree's paths",
     )];
 
+    const SEPARATE_CHECKS: &[(&str, usize, &str)] = &[(
+        "api/council_review.rs",
+        1,
+        "the council compares each turn with its own snapshot, not with the start commit",
+    )];
+
+    fn leaves_paths_out(text: &str) -> bool {
+        text.contains(":!")
+            || text.contains(":^")
+            || text
+                .split(":(")
+                .skip(1)
+                .filter_map(|rest| rest.split_once(')'))
+                .any(|(magic, _)| magic.split(',').any(|word| word == "exclude"))
+    }
+
     fn judges_a_worktree_itself(source: &str) -> bool {
         let tokens = tokens(&strip_test_items(&code_only(source)));
         let at = |k: usize| tokens.get(k).map_or("", String::as_str);
@@ -2337,6 +2363,35 @@ mod session_wrote_owner {
             judges, exempt,
             "ask receipt::{RULE} whether a read-only session wrote"
         );
+    }
+
+    #[test]
+    fn only_the_council_leaves_paths_out_of_its_own_git_status() {
+        let listed: BTreeMap<String, usize> = SEPARATE_CHECKS
+            .iter()
+            .map(|(path, n, _)| (path.to_string(), *n))
+            .collect();
+        assert_eq!(
+            strings_per_file(leaves_paths_out),
+            listed,
+            "ask receipt::{RULE} whether a read-only session wrote, rather than leave .factory out of a git status by hand"
+        );
+    }
+
+    #[test]
+    fn each_way_to_leave_paths_out_is_seen() {
+        for text in [
+            ":(exclude).factory",
+            ":(top,exclude).factory",
+            ":!.factory",
+            ":^.factory",
+            "git status --porcelain -- . ':(exclude).factory'",
+        ] {
+            assert!(leaves_paths_out(text), "{text}");
+        }
+        for text in [".factory", ":(top).factory", "exclude: (a)"] {
+            assert!(!leaves_paths_out(text), "{text}");
+        }
     }
 
     #[test]
@@ -2471,9 +2526,9 @@ mod one_word_owner {
     #[test]
     fn what_claude_code_takes_as_one_word_is_decided_once() {
         assert_eq!(
-            files_with_string("{what} is one word that does not start with"),
-            set(&["api/factory.rs"]),
-            "check an option's value with api::factory::one_word"
+            strings_per_file(|text| text.contains("is one word that does not start with")),
+            BTreeMap::from([("api/factory.rs".to_owned(), 1)]),
+            "check an option's value with api::factory::one_word, and word its refusal with one_word_rule"
         );
         let defined: BTreeSet<String> = production_files()
             .into_keys()
