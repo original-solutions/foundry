@@ -3,12 +3,13 @@ import { Link } from "@tanstack/react-router";
 import { AlertDialog, DropdownMenu } from "radix-ui";
 import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode, type SyntheticEvent } from "react";
 import { CheckIcon, ChevronIcon, GripIcon, InfoIcon, PlusIcon } from "./accountIcons";
-import { AddClaudeAccount, outlined, type AddAccountOpen } from "./AddAccount";
+import { AddAccount, AddClaudeAccount, outlined, type AddAccountOpen, type AddProvider } from "./AddAccount";
 import { EffortPicker } from "./EffortPicker";
 import {
   dots,
   fullOrder,
   groupAccounts,
+  isKey,
   moved,
   providerLabel,
   saveDefaults,
@@ -25,7 +26,8 @@ import {
   type SignIn,
 } from "./accounts";
 import type { AnyRecord } from "./api";
-import type { AccountSettings, IdentityKey, SessionDefaults } from "./generated/wire";
+import { CODEX_OPEN } from "./generated/limits";
+import type { AccountKind, AccountRecord, AccountSettings, IdentityKey, SessionDefaults } from "./generated/wire";
 import { useLanding } from "./landing";
 import { lostFocus } from "./Modal";
 import { ModelPicker } from "./ModelPicker";
@@ -182,7 +184,12 @@ function RowButton({ children, danger, pending, onClick, ...rest }: { children: 
   );
 }
 
-function RemoveButton({ email, onConfirm, pending }: { email: string; onConfirm: () => void; pending: boolean }) {
+const removeWords = (kind: AccountKind) =>
+  isKey(kind)
+    ? "Foundry deletes this key on every machine that has it. An offline machine deletes it when it next joins. To stop the key now, revoke it with its vendor."
+    : "Foundry stops using it on every machine. Its directories stay, with their sign-in and transcripts, and running sessions are untouched.";
+
+function RemoveButton({ email, kind, onConfirm, pending }: { email: string; kind: AccountKind; onConfirm: () => void; pending: boolean }) {
   return (
     <AlertDialog.Root>
       <AlertDialog.Trigger asChild>
@@ -194,9 +201,7 @@ function RemoveButton({ email, onConfirm, pending }: { email: string; onConfirm:
         <AlertDialog.Overlay className="fixed inset-0 z-50 bg-(--set-scrim)" />
         <AlertDialog.Content className={`fixed top-1/2 left-1/2 z-50 flex w-[min(400px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col gap-2 rounded-lg bg-(--set-card) p-5 font-flow leading-[normal] shadow-xl ${outlined}`}>
           <AlertDialog.Title className="text-[14px] font-semibold text-(--set-text)">{`Remove ${email}?`}</AlertDialog.Title>
-          <AlertDialog.Description className="text-[12px] leading-[17px] text-(--set-muted)">
-            Foundry stops using it on every machine. Its directories stay, with their sign-in and transcripts, and running sessions are untouched.
-          </AlertDialog.Description>
+          <AlertDialog.Description className="text-[12px] leading-[17px] text-(--set-muted)">{removeWords(kind)}</AlertDialog.Description>
           <div className="mt-2 flex justify-end gap-2">
             <AlertDialog.Cancel asChild>
               <RowButton>Cancel</RowButton>
@@ -233,9 +238,15 @@ function Chip({ signin }: { signin: SignIn }) {
   );
 }
 
-function StatusLine({ identity, records, onSignIn }: { identity: Identity; records: AnyRecord[]; onSignIn: (machine: string) => void }) {
-  const atLimit = identity.signins.find((s) => s.record.status === "at_limit");
+function signInLines(identity: Identity, provider: AddProvider): { signin: SignIn; text: string }[] {
+  if (isKey(identity.kind)) return [];
   const signedOut = identity.signins.find((s) => s.record.status === "signed_out");
+  const failed = provider === "codex" ? identity.signins.find((s) => s.record.status === "failed") : undefined;
+  return [...(signedOut ? [{ signin: signedOut, text: `Signed out on ${signedOut.name}.` }] : []), ...(failed ? [{ signin: failed, text: `Failed on ${failed.name}.` }] : [])];
+}
+
+function StatusLine({ identity, provider, records, onSignIn }: { identity: Identity; provider: AddProvider; records: AnyRecord[]; onSignIn: (machine: string) => void }) {
+  const atLimit = identity.signins.find((s) => s.record.status === "at_limit");
   const link = "text-[11px] font-medium whitespace-nowrap";
   const terminal = atLimit && terminalOf(records, atLimit);
   return (
@@ -250,20 +261,28 @@ function StatusLine({ identity, records, onSignIn }: { identity: Identity; recor
           )}
         </div>
       )}
-      {signedOut && (
-        <div data-testid="status-line" className="flex items-center gap-1 text-(--set-err) max-md:flex-wrap">
-          <span className="text-[11px] whitespace-nowrap max-md:whitespace-normal">{`Signed out on ${signedOut.name}.`}</span>
-          <button type="button" onClick={() => onSignIn(signedOut.machine)} className={link}>
+      {signInLines(identity, provider).map(({ signin, text }) => (
+        <div key={signin.record.id} data-testid="status-line" className="flex items-center gap-1 text-(--set-err) max-md:flex-wrap">
+          <span className="text-[11px] whitespace-nowrap max-md:whitespace-normal">{text}</span>
+          <button type="button" onClick={() => onSignIn(signin.machine)} className={link}>
             Sign in again
           </button>
         </div>
-      )}
+      ))}
     </>
   );
 }
 
-function hasLine(identity: Identity): boolean {
-  return identity.signins.some((s) => s.record.status === "at_limit" || s.record.status === "signed_out");
+function hasLine(identity: Identity, provider: AddProvider): boolean {
+  return identity.signins.some((s) => s.record.status === "at_limit") || signInLines(identity, provider).length > 0;
+}
+
+function another(identity: Identity, provider: AddProvider, machines: string[]): { words: string; open: AddAccountOpen } | undefined {
+  const held = identity.signins.map((s) => s.machine);
+  if (machines.every((m) => held.includes(m))) return undefined;
+  const open = { provider, held, email: identity.email };
+  if (identity.kind === "api_key" || identity.kind === "endpoint") return { words: "Add to another machine", open: { ...open, method: identity.kind, id: identity.identity.replace(/^key\//, "") } };
+  return identity.signins.every((s) => s.record.status === "ready") ? { words: "Sign in on another machine", open } : undefined;
 }
 
 interface Reorder {
@@ -274,10 +293,9 @@ interface Reorder {
   step: (identity: IdentityKey, by: -1 | 1) => void;
 }
 
-function AccountRow({ identity, position, machines, records, reorder, act, pending, reason, onAdd }: { identity: Identity; position: number; machines: string[]; records: AnyRecord[]; reorder: Reorder; act: (action: AccountAction) => void; pending: boolean; reason?: string; onAdd: (open: AddAccountOpen) => void }) {
-  const line = hasLine(identity);
-  const signedIn = new Set(identity.signins.map((s) => s.machine));
-  const another = identity.signins.every((s) => s.record.status === "ready") && machines.some((m) => !signedIn.has(m));
+function AccountRow({ identity, provider, position, machines, records, reorder, act, pending, reason, onAdd }: { identity: Identity; provider: AddProvider; position: number; machines: string[]; records: AnyRecord[]; reorder: Reorder; act: (action: AccountAction) => void; pending: boolean; reason?: string; onAdd: (open: AddAccountOpen) => void }) {
+  const line = hasLine(identity, provider);
+  const more = another(identity, provider, machines);
   return (
     <li
       onDragOver={(e: DragEvent) => {
@@ -327,20 +345,20 @@ function AccountRow({ identity, position, machines, records, reorder, act, pendi
           {identity.signins.map((s) => (
             <Chip key={s.record.id} signin={s} />
           ))}
-          {another && (
-            <button type="button" onClick={() => onAdd({ held: [...signedIn], email: identity.email })} className="text-[11px] font-medium whitespace-nowrap text-(--set-accent-text)">
-              Sign in on another machine
+          {more && (
+            <button type="button" onClick={() => onAdd(more.open)} className="text-[11px] font-medium whitespace-nowrap text-(--set-accent-text)">
+              {more.words}
             </button>
           )}
         </div>
-        <StatusLine identity={identity} records={records} onSignIn={(machine) => onAdd({ selected: machine, email: identity.email })} />
+        <StatusLine identity={identity} provider={provider} records={records} onSignIn={(machine) => onAdd({ provider, selected: machine, email: identity.email })} />
         <LockedReason reason={reason} className="max-md:w-full" />
       </div>
       <div className="flex items-center gap-2 max-md:w-full max-md:pl-[52px]">
         <RowButton pending={pending} data-landing={identity.identity} onClick={() => act("disable")}>
           Disable
         </RowButton>
-        <RemoveButton email={identity.email} pending={pending} onConfirm={() => act("remove")} />
+        <RemoveButton email={identity.email} kind={identity.kind} pending={pending} onConfirm={() => act("remove")} />
       </div>
     </li>
   );
@@ -361,7 +379,7 @@ function DisabledRow({ identity, act, pending, reason }: { identity: Identity; a
         <RowButton pending={pending} data-landing={identity.identity} onClick={() => act("enable")}>
           Enable
         </RowButton>
-        <RemoveButton email={identity.email} pending={pending} onConfirm={() => act("remove")} />
+        <RemoveButton email={identity.email} kind={identity.kind} pending={pending} onConfirm={() => act("remove")} />
       </div>
       <LockedReason reason={reason} className="w-full pl-[52px]" />
     </li>
@@ -377,7 +395,7 @@ function Refusal({ message, className }: { message: string; className: string })
 }
 
 interface Edit {
-  where: "defaults" | "accounts";
+  where: "defaults" | AddProvider;
   next: AccountSettings;
   send: () => Promise<void>;
 }
@@ -424,37 +442,31 @@ function useEdits(seq: number, saved: AccountSettings | undefined) {
 
 const table = `flex w-full flex-col items-start overflow-hidden rounded-lg bg-(--set-card) ${outlined}`;
 
-export function SettingsAccounts(props: PageProps) {
-  const { state, machines } = props;
-  const nameOf = (id: string) => machines.find((m) => m.id === id)?.name ?? id;
-  const { shown, refusal, apply, pending } = useEdits(state.settings.seq, state.settings.accounts);
-  const access = settingAccess("account", actingCoordinator(machines, props.here), state.protocols, state.protocol);
-  const reason = access.editable ? undefined : access.reason;
-  const held = pending || !access.editable;
-  const { enabled, disabled } = groupAccounts(state.accounts, shown, nameOf);
-  const defaults = sessionDefaults(shown);
-  const fleet = machines.map((m) => m.id);
+interface SectionProps {
+  provider: AddProvider;
+  accounts: AccountRecord[] | undefined;
+  nameOf: (machine: string) => string;
+  records: AnyRecord[];
+  shown: AccountSettings | undefined;
+  fleet: string[];
+  editable: boolean;
+  held: boolean;
+  reason?: string;
+  refusal: Refused | undefined;
+  apply: (edit: Edit) => void;
+  onAct: (identity: IdentityKey) => void;
+  onAdd: (open: AddAccountOpen) => void;
+  children?: ReactNode;
+}
+
+function ProviderSection({ provider, accounts, nameOf, records, shown, fleet, editable, held, reason, refusal, apply, onAct, onAdd, children }: SectionProps) {
+  const { enabled, disabled } = groupAccounts(accounts, shown, nameOf, provider);
   const [dragging, setDragging] = useState<IdentityKey>();
-  const [adding, setAdding] = useState<AddAccountOpen>();
-  const landing = useRef<{ identity: IdentityKey; sent: boolean }>(undefined);
-  const root = useRef<HTMLDivElement>(null);
-  const add = useRef<HTMLButtonElement>(null);
-  useLanding(root, "accounts", spotOn("accounts"));
-  useEffect(() => {
-    const at = landing.current;
-    if (at === undefined) return;
-    if (lostFocus()) {
-      const target = Array.from(root.current?.querySelectorAll<HTMLElement>("[data-landing]") ?? []).find((el) => el.dataset.landing === at.identity) ?? add.current;
-      target?.focus();
-    }
-    if (pending) at.sent = true;
-    else if (at.sent) landing.current = undefined;
-  }, [pending, shown]);
   const keys = [...enabled, ...disabled].map((i) => i.identity);
   const reorderTo = (from: IdentityKey, to: IdentityKey) => {
-    if (!access.editable) return;
-    const order = moved(fullOrder(shown, keys), from, to);
-    if (order) apply({ where: "accounts", next: withOrder(shown, order), send: () => saveOrder(order) });
+    if (!editable) return;
+    const order = moved(fullOrder(shown, keys, provider), from, to);
+    if (order) apply({ where: provider, next: withOrder(shown, order, provider), send: () => saveOrder(order, provider) });
   };
   const reorder: Reorder = {
     dragging: dragging !== undefined,
@@ -473,13 +485,92 @@ export function SettingsAccounts(props: PageProps) {
     },
   };
   const act = (identity: IdentityKey) => (action: AccountAction) => {
-    landing.current = { identity, sent: false };
-    apply({ where: "accounts", next: withAction(shown, action, identity), send: () => sendAction(action, identity) });
+    onAct(identity);
+    apply({ where: provider, next: withAction(shown, action, identity, provider), send: () => sendAction(action, identity, provider) });
   };
+  const label = providerLabel(provider);
+  return (
+    <section className="flex w-full flex-col items-start">
+      <SectionHead title={label} sub="Preferred where signed in, top to bottom">
+        {children}
+      </SectionHead>
+      <div className="flex w-full flex-col items-start pt-3">
+        {refusal?.where === provider && <Refusal message={refusal.message} className="pb-3" />}
+        {enabled.length > 0 && (
+          <ul aria-label={`${label} accounts`} className={table}>
+            {enabled.map((identity, at) => (
+              <AccountRow key={identity.identity} identity={identity} provider={provider} position={at + 1} machines={fleet} records={records} reorder={reorder} act={act(identity.identity)} pending={held} reason={reason} onAdd={onAdd} />
+            ))}
+          </ul>
+        )}
+        {disabled.length > 0 && (
+          <>
+            <div className="flex pt-5 pb-2">
+              <p className="font-flow-mono text-[10px] tracking-[1px] whitespace-nowrap text-(--set-dim) uppercase">Disabled</p>
+            </div>
+            <ul aria-label={provider === "claude" ? "Disabled accounts" : `Disabled ${label} accounts`} className={table}>
+              {disabled.map((identity) => (
+                <DisabledRow key={identity.identity} identity={identity} act={act(identity.identity)} pending={held} reason={reason} />
+              ))}
+            </ul>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
+export function SettingsAccounts(props: PageProps) {
+  const { state, machines } = props;
+  const nameOf = (id: string) => machines.find((m) => m.id === id)?.name ?? id;
+  const { shown, refusal, apply, pending } = useEdits(state.settings.seq, state.settings.accounts);
+  const access = settingAccess("account", actingCoordinator(machines, props.here), state.protocols, state.protocol);
+  const reason = access.editable ? undefined : access.reason;
+  const held = pending || !access.editable;
+  const defaults = sessionDefaults(shown);
+  const fleet = machines.map((m) => m.id);
+  const [adding, setAdding] = useState<AddAccountOpen>();
+  const landing = useRef<{ identity: IdentityKey; sent: boolean }>(undefined);
+  const root = useRef<HTMLDivElement>(null);
+  const add = useRef<HTMLButtonElement>(null);
+  useLanding(root, "accounts", spotOn("accounts"));
+  useEffect(() => {
+    const at = landing.current;
+    if (at === undefined) return;
+    if (lostFocus()) {
+      const target = Array.from(root.current?.querySelectorAll<HTMLElement>("[data-landing]") ?? []).find((el) => el.dataset.landing === at.identity) ?? add.current;
+      target?.focus();
+    }
+    if (pending) at.sent = true;
+    else if (at.sent) landing.current = undefined;
+  }, [pending, shown]);
   const choose = (change: Partial<SessionDefaults>) => {
     const next = { ...defaults, ...change };
     apply({ where: "defaults", next: withDefaults(shown, next), send: () => saveDefaults(next) });
   };
+  const land = (identity: IdentityKey) => {
+    landing.current = { identity, sent: false };
+  };
+  const shared = {
+    accounts: state.accounts,
+    nameOf,
+    records: state.records,
+    shown,
+    fleet,
+    editable: access.editable,
+    held,
+    reason,
+    refusal,
+    apply,
+    onAdd: setAdding,
+  };
+  const addButton = (words: string) => (
+    <button ref={add} type="button" onClick={() => setAdding({})} className={pageAction}>
+      <PlusIcon />
+      <span>{words}</span>
+    </button>
+  );
+  const Add = CODEX_OPEN.sessions ? AddAccount : AddClaudeAccount;
   return (
     <div ref={root} data-testid="settings-main" className="flex min-h-full flex-row items-start gap-8 px-10 py-7 max-md:px-4 max-md:py-5 font-flow leading-[normal]" style={mainStyle}>
       <div className="flex min-w-0 flex-1 flex-col items-start gap-6">
@@ -488,6 +579,7 @@ export function SettingsAccounts(props: PageProps) {
             <h2 className="text-[22px] font-semibold whitespace-nowrap text-(--set-text)">AI accounts</h2>
             <p className="w-full text-[13px] leading-[18px] text-(--set-muted)">Which model new sessions start with, and which accounts they run on.</p>
           </div>
+          {CODEX_OPEN.sessions && addButton("Add account")}
         </div>
         <section className="flex w-full flex-col items-start">
           <SectionHead title="Manual sessions and schedules start with" />
@@ -509,43 +601,17 @@ export function SettingsAccounts(props: PageProps) {
           </div>
           {refusal?.where === "defaults" && <Refusal message={refusal.message} className="pt-2.5" />}
         </section>
-        <section className="flex w-full flex-col items-start">
-          <SectionHead title="Claude" sub="Preferred where signed in, top to bottom">
-            <div className="flex items-center gap-4 max-md:flex-wrap">
-              <p className="w-[420px] text-right text-[11px] leading-[15px] text-(--set-dim) max-md:w-full max-md:text-left">
-                Each account is its own Claude Code home. Your CLAUDE.md, MCP servers and commands in ~/.claude do not follow into it.
-              </p>
-              <button ref={add} type="button" onClick={() => setAdding({})} className={pageAction}>
-                <PlusIcon />
-                <span>Add Claude account</span>
-              </button>
-            </div>
-          </SectionHead>
-          <div className="flex w-full flex-col items-start pt-3">
-            {refusal?.where === "accounts" && <Refusal message={refusal.message} className="pb-3" />}
-            {enabled.length > 0 && (
-              <ul aria-label="Claude accounts" className={table}>
-                {enabled.map((identity, at) => (
-                  <AccountRow key={identity.identity} identity={identity} position={at + 1} machines={fleet} records={state.records} reorder={reorder} act={act(identity.identity)} pending={held} reason={reason} onAdd={setAdding} />
-                ))}
-              </ul>
-            )}
-            {disabled.length > 0 && (
-              <>
-                <div className="flex pt-5 pb-2">
-                  <p className="font-flow-mono text-[10px] tracking-[1px] whitespace-nowrap text-(--set-dim) uppercase">Disabled</p>
-                </div>
-                <ul aria-label="Disabled accounts" className={table}>
-                  {disabled.map((identity) => (
-                    <DisabledRow key={identity.identity} identity={identity} act={act(identity.identity)} pending={held} reason={reason} />
-                  ))}
-                </ul>
-              </>
-            )}
+        <ProviderSection provider="claude" {...shared} onAct={land}>
+          <div className="flex items-center gap-4 max-md:flex-wrap">
+            <p className="w-[420px] text-right text-[11px] leading-[15px] text-(--set-dim) max-md:w-full max-md:text-left">
+              Each account is its own Claude Code home. Your CLAUDE.md, MCP servers and commands in ~/.claude do not follow into it.
+            </p>
+            {!CODEX_OPEN.sessions && addButton("Add Claude account")}
           </div>
-        </section>
+        </ProviderSection>
+        {CODEX_OPEN.sessions && <ProviderSection provider="codex" {...shared} onAct={land} />}
       </div>
-      <AddClaudeAccount open={adding} onClose={() => setAdding(undefined)} machines={machines} here={props.here} />
+      <Add open={adding} onClose={() => setAdding(undefined)} machines={machines} here={props.here} />
     </div>
   );
 }

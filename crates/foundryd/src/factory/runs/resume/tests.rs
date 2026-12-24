@@ -1014,6 +1014,8 @@ mod interrupted_a_thread_that_is_gone {
         assert!(matches!(resumed(rig, run), ResumeStep::Started { .. }));
     }
 
+    const REVIEW_LINE: &str = "The factory's gate session checks the acceptance criteria. The suite and the factory review run outside your session. Do not run `factory.gate`. Do not run the persona panel. Never settle a finding, and never edit `.review.md` or `.dw/config.yml`. Merge the base branch only when your branch conflicts with it, when a required check failed because of a change on it, or when you need code that landed there, not each time it moves. Check for a conflict once, just before you report. After a merge, compile and run only the tests that cover the files the merge conflicted in and the files you changed. This replaces any rule in the skill to merge whenever the base moves.";
+
     #[test]
     fn a_resume_carries_the_review_line_only_with_review_gate_on() {
         for on in [true, false] {
@@ -1025,11 +1027,7 @@ mod interrupted_a_thread_that_is_gone {
             let sent = first_message(&rig);
             assert_eq!(sent, messages::reviewed(resumed_message(&run, BRANCH), on));
             let body = sent.body.unwrap_or_default();
-            assert_eq!(
-                body.contains("The suite and the factory review run outside your session."),
-                on,
-                "{body}"
-            );
+            assert_eq!(body.matches(REVIEW_LINE).count(), usize::from(on), "{body}");
         }
     }
 

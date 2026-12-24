@@ -365,6 +365,7 @@ impl FakeTracker {
             "isCrossRepository": false,
             "headRefOid": sha,
             "mergeable": "MERGEABLE",
+            "mergeStateStatus": "CLEAN",
             "createdAt": pull.created_at,
             "author": Self::actor(&self.login),
         })

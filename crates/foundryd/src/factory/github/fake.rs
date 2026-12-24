@@ -17,9 +17,10 @@ use super::gh::{Answer, command_text, finish, label_write_of};
 use super::read::{
     Activity, Actor, ApprovalIssue, Blocker, ChangedFile, ChangedFiles, CheckState, CheckStatus,
     EditEntry, EditHistory, FactoryIdentity, Feedback, IssueDetail, IssueLabels, IssueSnapshot,
-    IssueSummary, LabelChange, LabelName, Listing, Mergeable, OpenPullRequest, PullFile,
-    PullRequest, PullSummary, SnapshotIssue, Timeline, TimelineNode, edited_since, factory_state,
-    is_instructor, judge_approval, judge_claimed_approval, text_changes_since, timeline_reaches,
+    IssueSummary, LabelChange, LabelName, Listing, MergeState, Mergeable, OpenPullRequest,
+    PullFile, PullRequest, PullSummary, SnapshotIssue, Timeline, TimelineNode, edited_since,
+    factory_state, is_instructor, judge_approval, judge_claimed_approval, text_changes_since,
+    timeline_reaches,
 };
 use super::write::{IssueComment, OwnComment, Retried};
 use super::{
@@ -427,6 +428,9 @@ pub struct FakePull {
     pub closes: Vec<u64>,
     pub files: Vec<ChangedFile>,
     pub feedback: Vec<Feedback>,
+    pub checks: Checks,
+    pub checks_running: bool,
+    pub review: Review,
 }
 
 impl FakePull {
@@ -442,6 +446,7 @@ impl FakePull {
                 base_ref: "main".into(),
                 head_sha: head_sha.into(),
                 mergeable: Mergeable::Mergeable,
+                merge_state: MergeState::Clean,
                 created_at: "2026-01-01T00:00:00Z".into(),
             },
             title: String::new(),
@@ -449,6 +454,9 @@ impl FakePull {
             closes: Vec::new(),
             files: Vec::new(),
             feedback: Vec::new(),
+            checks: Checks::None,
+            checks_running: false,
+            review: Review::None,
         }
     }
 }
@@ -1498,10 +1506,11 @@ impl Tracker for FakeGitHub {
                     url: crate::factory::pull_url(repo, number),
                     state,
                     draft: fake.pull.is_draft,
-                    checks: Checks::None,
-                    review: Review::None,
+                    checks: fake.checks,
+                    review: fake.review,
                     head: fake.pull.head_sha.clone(),
                 },
+                checks_running: fake.checks_running || fake.checks == Checks::Pending,
                 mergeable: fake.pull.mergeable,
                 base: fake.pull.base_ref.clone(),
                 added: 0,

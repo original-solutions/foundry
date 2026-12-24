@@ -5372,6 +5372,7 @@ mod tests {
                 base_ref: "main".into(),
                 head_sha: SHA.into(),
                 mergeable: crate::factory::github::Mergeable::Mergeable,
+                merge_state: crate::factory::github::MergeState::Clean,
                 created_at: "2026-12-01T00:00:00Z".into(),
             };
             end_own_merge(&rig.ctx(), &run, &seen, CauseStep::Advance, &pull).unwrap();

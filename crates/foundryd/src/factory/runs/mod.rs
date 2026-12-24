@@ -223,6 +223,8 @@ pub struct RunContext<'a> {
 /// `updatedAt` does not show cannot last a whole build.
 pub const RUN_READS_BACKSTOP: Duration = Duration::from_secs(30 * 60);
 
+const PULL_REQUEST_UNREAD: &str = "Reading the pull request…";
+
 /// What the run steps keep from one pass to the next, by run, so that a read about the run's
 /// issue repeats only when the issue's `updatedAt` in the snapshot moves or its timer comes
 /// due. The project's pass memo holds it, and forgets each run that is no longer unfinished.
@@ -252,12 +254,24 @@ struct Kept {
     text_stop: Option<KeptRead<TextAnswer>>,
     /// An `activity_since` read of a building run that found nothing new.
     activity: Option<KeptRead<()>>,
-    /// When a `pr-open` run's pull request was last read and found open, on the clock.
-    pull_request: Option<Duration>,
-    conflicting: bool,
+    /// A `pr-open` run's pull request as it was last read and found open.
+    pull_request: Option<KeptPull>,
     not_shown: Option<NotShown>,
     council_start: Option<Duration>,
     council_fault: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct KeptPull {
+    at: Duration,
+    merge: MergeAnswer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct MergeAnswer {
+    pub(super) conflicting: bool,
+    pub(super) blocked: Option<&'static str>,
+    pub(super) again_after: Duration,
 }
 
 /// What one read about an issue found, kept with the issue's `updatedAt` in the snapshot it was
@@ -382,26 +396,27 @@ impl RunReads {
             Some(KeptRead::new((), updated_at, now));
     }
 
-    /// Whether `run`'s pull request was last read and found open less than `every` before
-    /// `now`.
-    pub(super) fn pull_request_holds(&self, run: &RunId, now: Duration, every: Duration) -> bool {
-        self.runs
-            .get(run)
-            .and_then(|kept| kept.pull_request)
-            .is_some_and(|at| now.saturating_sub(at) < every)
+    pub(super) fn pull_request_holds(&self, run: &RunId, now: Duration) -> bool {
+        self.kept_pull(run)
+            .is_some_and(|kept| now.saturating_sub(kept.at) < kept.merge.again_after)
     }
 
-    pub(super) fn keep_pull_request(&mut self, run: &RunId, now: Duration, conflicting: bool) {
-        let kept = self.runs.entry(run.clone()).or_default();
-        kept.pull_request = Some(now);
-        kept.conflicting = conflicting;
+    pub(super) fn keep_pull_request(&mut self, run: &RunId, now: Duration, merge: MergeAnswer) {
+        self.runs.entry(run.clone()).or_default().pull_request = Some(KeptPull { at: now, merge });
     }
 
     pub(super) fn forget_pull_request(&mut self, run: &RunId) {
         if let Some(kept) = self.runs.get_mut(run) {
             kept.pull_request = None;
-            kept.conflicting = false;
         }
+    }
+
+    fn kept_pull(&self, run: &RunId) -> Option<KeptPull> {
+        self.runs.get(run)?.pull_request
+    }
+
+    pub(super) fn merge_answer(&self, run: &RunId) -> Option<MergeAnswer> {
+        self.kept_pull(run).map(|kept| kept.merge)
     }
 
     pub(super) fn council_start_holds(&self, run: &RunId, now: Duration, every: Duration) -> bool {
@@ -426,7 +441,14 @@ impl RunReads {
     }
 
     pub(crate) fn conflicting(&self, run: &RunId) -> bool {
-        self.runs.get(run).is_some_and(|kept| kept.conflicting)
+        self.merge_answer(run)
+            .is_some_and(|merge| merge.conflicting)
+    }
+
+    pub(crate) fn merge_blocked(&self, run: &RunId) -> Option<String> {
+        self.merge_answer(run)
+            .map_or(Some(PULL_REQUEST_UNREAD), |merge| merge.blocked)
+            .map(str::to_owned)
     }
 }
 
@@ -2505,6 +2527,7 @@ pub(crate) mod testing {
                             "baseRefName": pull.base,
                             "headRefOid": SHA,
                             "mergeable": "MERGEABLE",
+                            "mergeStateStatus": "CLEAN",
                             "createdAt": LABELED_AT,
                         })
                         .to_string()),
@@ -6458,6 +6481,7 @@ mod tests {
                 base_ref: "main".into(),
                 head_sha: SHA.into(),
                 mergeable: crate::factory::github::Mergeable::Mergeable,
+                merge_state: crate::factory::github::MergeState::Clean,
                 created_at: LABELED_AT.into(),
             }
         }
