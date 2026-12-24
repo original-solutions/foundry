@@ -400,6 +400,21 @@ impl Trackers {
         )
     }
 
+    pub(crate) fn ruling_posting(&self) -> github::RulingPosting {
+        let trackers = self.clone();
+        Arc::new(move |poster| trackers.ruling_poster(poster))
+    }
+
+    fn ruling_poster(&self, poster: github::Poster) -> Arc<dyn github::DirectorPoster> {
+        let (gh, hider) = self.posting_as(&poster.login, &poster.token);
+        Arc::new(github::GhDirector::new(
+            &poster.login,
+            poster.token,
+            hider,
+            gh,
+        ))
+    }
+
     pub(crate) fn council_posting(&self) -> github::CouncilPosting {
         let trackers = self.clone();
         Arc::new(move |poster| trackers.council_poster(poster))

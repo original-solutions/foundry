@@ -4,6 +4,7 @@ use super::*;
 use crate::factory::github::Comment;
 use crate::factory::resume_asks::{New, ResumeAskError, SECRETS_UNREADABLE, used_by};
 use crate::factory::review::POSTED_MARKER;
+use crate::factory::runs::question;
 use crate::factory::runs::resumed::{Asking, NotAsked, StuckAt};
 
 const MARKER: &str = "foundry:resume-failed";
@@ -339,7 +340,7 @@ impl Pass<'_, '_> {
         let world = self.world;
         let events = self.ledger.read(run)?;
         let seen = read_progress(&events);
-        if seen.state != Some(State::Stuck) || !seen.finished {
+        if seen.state != Some(State::Stuck) || !seen.finished || question::waits(&events, &seen) {
             return Ok(None);
         }
         let Some((workspace, session)) = launched(&events).1 else {

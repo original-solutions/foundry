@@ -7515,20 +7515,24 @@ mod director {
     }
 
     fn resumed_to_the_end(director_accepted: Option<&str>) -> (Rig, RunId, RunId) {
+        let accepted =
+            director_accepted.map(|reason| (format!("director-accepted {}", run_id(1)), reason));
+        resumed_with(accepted.as_slice())
+    }
+
+    fn resumed_with(steps: &[(String, &str)]) -> (Rig, RunId, RunId) {
         let mut rig = Rig::on_fake();
         rig.settings.machines = vec![named_machine(m1(), "foundry-w2")];
         let stopped = run_id(1);
         let run = run_id(2);
         answered(&rig, &stopped, 2);
         building(&rig, &run);
-        if let Some(reason) = director_accepted {
+        for (step, reason) in steps {
             rig.ledger
                 .write(
                     &run,
-                    &Event::StepChanged {
-                        step: format!("director-accepted {stopped}"),
-                    },
-                    &Cause::new(CauseStep::Start, reason),
+                    &Event::StepChanged { step: step.clone() },
+                    &Cause::new(CauseStep::Start, *reason),
                 )
                 .unwrap();
         }
@@ -7578,6 +7582,41 @@ mod director {
                 BODY_PATH,
             )
         );
+    }
+
+    #[test]
+    fn an_in_attempt_resume_carries_the_answer_to_the_director_s_question_again() {
+        use crate::factory::decision::{Answer, Asked, ChoiceKind};
+        use crate::factory::runs::question::Answered;
+
+        let answered = Answered {
+            run: run_id(1),
+            asked: Asked {
+                k: 1,
+                head: SHA.into(),
+                pr: 12,
+                url: "https://github.com/original-solutions/foundry/pull/12".into(),
+                questions: vec![],
+                decided: vec![],
+            },
+            answers: vec![Answer {
+                id: "F1".into(),
+                kind: ChoiceKind::Fix,
+                text: "Drop the retry.".into(),
+                by: "tom".into(),
+            }],
+        };
+        let json = serde_json::to_string(&answered).unwrap();
+        let (rig, _, _) = resumed_with(&[
+            (
+                format!("director-accepted {}", run_id(1)),
+                "director-accepted",
+            ),
+            (format!("director-answered {json}"), "director-answered"),
+        ]);
+        let text = first_message(&rig).body.unwrap();
+        assert!(text.contains("F1: Drop the retry."), "{text}");
+        assert!(text.contains(ANSWER), "{text}");
     }
 
     #[test]
