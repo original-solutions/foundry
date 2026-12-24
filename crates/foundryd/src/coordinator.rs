@@ -10927,6 +10927,118 @@ mod tests {
             let (out, _) = with_copy_among(&at_c, QUEUE_RECORD_SINCE, at_a, &speaks);
             assert_eq!(queue_of(at(&out)), (MergeQueue::Auto, false));
         }
+
+        fn once_updated(held: &SharedSettings, copy: SharedSettings) -> SharedSettings {
+            let speaks = BTreeMap::from([(id(A), QUEUE_RECORD_SINCE), (id(B), QUEUE_RECORD_SINCE)]);
+            let (out, refused) = with_copy_among(held, QUEUE_RECORD_SINCE, copy, &speaks);
+            assert!(refused.is_empty(), "{refused:?}");
+            out
+        }
+
+        #[test]
+        fn a_copy_an_updated_machine_stored_before_the_queue_keeps_the_queue_both_ways() {
+            let only = |merge_queue, release_manager| ProjectFactory {
+                merge_queue,
+                release_manager,
+                ..unqueued()
+            };
+            for set in [
+                queued(MergeQueue::Press),
+                only(MergeQueue::Auto, true),
+                only(MergeQueue::Off, false),
+            ] {
+                let ours = numbered(&base(), &edit_of(set.clone()), id(A));
+                let stored = as_older(&ours);
+                for out in [
+                    once_updated(&ours, stored.clone()),
+                    once_updated(&stored, ours.clone()),
+                ] {
+                    assert_eq!(at(&out), &set);
+                    assert_eq!(stamp_of(&out), stamp_of(&ours));
+                    assert_eq!(out.overwritten, BTreeMap::new());
+                }
+            }
+        }
+
+        #[test]
+        fn a_save_a_machine_numbered_before_it_was_updated_keeps_the_queue_both_ways() {
+            let held = in_queue();
+            let stored = numbered(&as_older(&held), &edit_of(paused(unqueued())), id(B));
+            let (ours, _) = from_older(&held, stored.clone());
+            for out in [
+                once_updated(&ours, stored.clone()),
+                once_updated(&stored, ours.clone()),
+            ] {
+                assert_eq!(at(&out), &paused(queued(MergeQueue::Press)));
+                assert_eq!(stamp_of(&out), stamp_of(&stored));
+                assert_eq!(out.overwritten, BTreeMap::new());
+            }
+        }
+
+        #[test]
+        fn a_copy_stored_before_the_director_and_the_queue_loses_only_the_director_and_says_so() {
+            let ours = in_queue();
+            let mut stored = as_older(&ours);
+            for factory in stored.project_factory.values_mut() {
+                factory.director.clear();
+            }
+            let key = SettingKey::ProjectFactory(portal().id);
+            for out in [
+                once_updated(&ours, stored.clone()),
+                once_updated(&stored, ours.clone()),
+            ] {
+                assert_eq!(queue_of(at(&out)), (MergeQueue::Press, false));
+                let item = &out.overwritten[&key];
+                assert_eq!(
+                    item.kept,
+                    Some(SettingValue::ProjectFactory(at(&out).clone()))
+                );
+                assert_eq!(
+                    item.lost,
+                    Some(SettingValue::ProjectFactory(queued(MergeQueue::Press)))
+                );
+            }
+        }
+
+        #[test]
+        fn an_overwritten_factory_an_updated_machine_stored_keeps_each_sides_queue_both_ways() {
+            let mut ours = in_queue();
+            let by = id(A);
+            let key = SettingKey::ProjectFactory(portal().id);
+            ours.stamps
+                .insert(StampKey::Overwritten(key.clone()), Stamp { seq: 2, by });
+            ours.overwritten.insert(
+                key,
+                Overwritten {
+                    kept: Some(SettingValue::ProjectFactory(queued(MergeQueue::Press))),
+                    lost: Some(SettingValue::ProjectFactory(paused(queued(
+                        MergeQueue::Auto,
+                    )))),
+                    lost_stamp: Stamp { seq: 1, by },
+                },
+            );
+            let stored = as_older(&ours);
+            for out in [
+                once_updated(&ours, stored.clone()),
+                once_updated(&stored, ours.clone()),
+            ] {
+                assert_eq!(out.overwritten, ours.overwritten);
+                assert_eq!(at(&out), at(&ours));
+            }
+        }
+
+        #[test]
+        fn a_later_save_from_an_updated_machine_that_turns_the_queue_off_turns_it_off() {
+            let ours = in_queue();
+            let later = numbered(&ours, &edit_of(unqueued()), id(B));
+            for out in [
+                once_updated(&ours, later.clone()),
+                once_updated(&later, ours.clone()),
+            ] {
+                assert_eq!(queue_of(at(&out)), (MergeQueue::Off, true));
+                assert_eq!(out.overwritten, BTreeMap::new());
+            }
+        }
     }
 
     mod agent_providers {
