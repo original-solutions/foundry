@@ -1380,9 +1380,8 @@ pub const MERGEABLE_UNKNOWN: &str =
     "GitHub did not say the pull request is mergeable after three reads.";
 pub const UNRESOLVED_THREAD: &str = "the pull request has an unresolved review thread.";
 pub const CHANGES_REQUESTED: &str = "a review requests changes.";
-pub const INSTRUCTOR_WROTE: &str =
-    "an instructor has written on this pull request, or on its issue since the build began.";
-pub const BUILD_START_UNKNOWN: &str = "the factory has no record of the issue's first attempt, so it cannot tell when the build began.";
+pub const INSTRUCTOR_WROTE: &str = "an instructor has written on this pull request, or on its issue since it was first set to factory:ready.";
+pub const READY_NOT_SHOWN: &str = "GitHub does not show when the issue was first set to factory:ready, so the factory cannot tell what an instructor wrote since.";
 pub const WAIT_MERGEABILITY: &str = "GitHub's mergeability check";
 pub const WAIT_CHECK: &str = "the required check <name>";
 pub const WAIT_FACTORY_PAUSE: &str = "the factory pause";
@@ -4448,11 +4447,11 @@ mod tests {
             assert_eq!(NOT_MERGED, "Not merged by the factory: ");
             assert_eq!(
                 INSTRUCTOR_WROTE,
-                "an instructor has written on this pull request, or on its issue since the build began."
+                "an instructor has written on this pull request, or on its issue since it was first set to factory:ready."
             );
             assert_eq!(
-                BUILD_START_UNKNOWN,
-                "the factory has no record of the issue's first attempt, so it cannot tell when the build began."
+                READY_NOT_SHOWN,
+                "GitHub does not show when the issue was first set to factory:ready, so the factory cannot tell what an instructor wrote since."
             );
             assert_eq!(
                 WILL_MERGE,

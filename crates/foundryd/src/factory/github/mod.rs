@@ -36,9 +36,9 @@ pub use gh::{
 pub use read::{
     Activity, Actor, Blocker, BodyEdit, BranchRules, ChangedFile, ChangedFiles, CheckState,
     CheckStatus, ChecksRule, Comment, DropReason, Dropped, FactoryIdentity, Feedback, FeedbackKind,
-    InlineComment, IssueDetail, IssueLabels, IssueSnapshot, IssueSummary, LatestReview, Listing,
-    MergeState, Mergeable, OpenPullRequest, PullFile, PullHead, PullRequest, PullSummary,
-    PullToMerge, ReviewState, RulesetView, RunPull, SnapshotIssue, WorkflowRun,
+    InlineComment, InstructorWords, IssueDetail, IssueLabels, IssueSnapshot, IssueSummary,
+    LatestReview, Listing, MergeState, Mergeable, OpenPullRequest, PullFile, PullHead, PullRequest,
+    PullSummary, PullToMerge, ReviewState, RulesetView, RunPull, SnapshotIssue, WorkflowRun,
 };
 pub use write::{
     Claim, CommentBody, GhCouncil, GhDirector, IssueComment, MARKER, OwnComment, Retried,
@@ -437,8 +437,8 @@ macro_rules! forward_tracker {
         }
     };
     (@ $to:ident instructor_wrote) => {
-        fn instructor_wrote(&self, repo: &str, issue: u64, pr: u64, since: &str, instructors: &[String]) -> ::std::result::Result<bool, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::instructor_wrote(self.$to(), repo, issue, pr, since, instructors)
+        fn instructor_wrote(&self, repo: &str, issue: u64, pr: u64, instructors: &[String]) -> ::std::result::Result<$crate::factory::github::InstructorWords, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::instructor_wrote(self.$to(), repo, issue, pr, instructors)
         }
     };
     (@ $to:ident squash_message) => {
@@ -771,9 +771,8 @@ pub trait Tracker: Send + Sync {
         repo: &str,
         issue: u64,
         pr: u64,
-        since: &str,
         instructors: &[String],
-    ) -> Result<bool, TrackerError>;
+    ) -> Result<InstructorWords, TrackerError>;
 
     fn squash_message(&self, repo: &str, pr: u64) -> Result<String, TrackerError>;
 
@@ -1075,10 +1074,9 @@ impl<T: Gh> Tracker for T {
         repo: &str,
         issue: u64,
         pr: u64,
-        since: &str,
         instructors: &[String],
-    ) -> Result<bool, TrackerError> {
-        read::instructor_wrote(self, repo, issue, pr, since, instructors)
+    ) -> Result<InstructorWords, TrackerError> {
+        read::instructor_wrote(self, repo, issue, pr, instructors)
     }
 
     fn squash_message(&self, repo: &str, pr: u64) -> Result<String, TrackerError> {

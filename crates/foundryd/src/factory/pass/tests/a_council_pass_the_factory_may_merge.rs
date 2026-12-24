@@ -5,7 +5,9 @@ use super::*;
 use crate::factory::council::Comment;
 use crate::factory::council::{Risk, Win};
 use crate::factory::github::write::SquashMerge;
-use crate::factory::github::{Actor, Commenting, Tracker, TrackerError, forward_tracker, read};
+use crate::factory::github::{
+    Actor, Commenting, InstructorWords, Tracker, TrackerError, forward_tracker, read,
+};
 use crate::factory::ledger::steps::{
     CouncilEnd, CouncilKind, CouncilSeatEnd, MergeHeld, ReadResult, Step,
 };
@@ -161,10 +163,9 @@ impl Tracker for AllHolds {
         _: &str,
         _: u64,
         _: u64,
-        _: &str,
         _: &[String],
-    ) -> Result<bool, TrackerError> {
-        Ok(false)
+    ) -> Result<InstructorWords, TrackerError> {
+        Ok(InstructorWords::Nothing)
     }
 
     fn typed_comments(&self, _: &str, _: u64) -> Result<Vec<Comment>, TrackerError> {

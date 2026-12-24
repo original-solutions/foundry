@@ -135,19 +135,19 @@ The factory merges a run at **Ready for merge** only when all of these hold:
 7. The pull request is the factory's own, open and not a draft, from a branch of the same repository into the default branch.
 8. The default branch has not moved since the suite and the council ran, and its ruleset is as [Before you turn it on](#before-you-turn-it-on) says.
 9. GitHub says the pull request can be merged, with no conflict.
-10. It has no unresolved review thread, no review asks for changes, and no instructor has written on the pull request, or on its issue since the build began.
+10. It has no unresolved review thread, no review asks for changes, and no instructor has written on the pull request, or on its issue since it was first set to `factory:ready`.
 11. The factory is not paused (**Claim new issues** in Settings → Factory), the project's **Factory** switch is on, and the coordinating machine is not paused.
 
 **Pause Director** does not stop a merge. Evidence the factory cannot read counts as a condition that fails, with two exceptions: when it cannot read what the instructors wrote, or the message for the squash commit, it merges nothing, the card gives no reason, and it tries again on a later pass.
 
-The factory merges only a pull request no instructor has written on, for an issue no instructor has written on since its build began. Whether a build session was given the words does not matter: once an instructor has written, a person merges. The card says "Not merged by the factory: an instructor has written on this pull request, or on its issue since the build began." What counts:
+The factory merges only a pull request no instructor has written on, for an issue no instructor has written on since it was first set to `factory:ready`. Whether a build session was given the words does not matter: once an instructor has written, a person merges. The card says "Not merged by the factory: an instructor has written on this pull request, or on its issue since it was first set to factory:ready." What counts:
 
 - On the pull request, at any time: an instructor's review in any state, a dismissed one too, an inline comment, or a comment in the conversation. One review does not count: an approval with no text and no inline comment of an instructor's.
-- On the issue, since the build began: an instructor's comment written or edited since then, and any edit of the issue body or rename of its title by an instructor, whoever wrote the issue or edited it last. The build began when the issue's first attempt started, less one minute, whatever the later attempts did. So a comment an instructor writes between two attempts holds the merge, even one that only answers the factory's question or asks for a retry. A history of the body's edits or of the renames that the factory cannot read in full for that time holds the merge too.
+- On the issue, since it was first set to `factory:ready`: an instructor's comment written or edited since then, and any edit of the issue body or rename of its title by an instructor, whoever wrote the issue or edited it last. Setting the label again later does not move that moment. So a comment an instructor writes before a build starts or between two attempts holds the merge, even one that only answers the factory's question or asks for a retry. Write what the build needs before you set `factory:ready`. A history of the body's edits that the factory cannot read in full for that time holds the merge too.
 
 A comment or a review counts by its author alone, whoever edited it later and whatever it says. Deleting it before the factory reads it takes it back. Once the card shows the sentence above, only a new commit is looked at again.
 
-When the factory's records do not hold the issue's first attempt, it reads nothing from GitHub and never merges that commit. The card says "Not merged by the factory: the factory has no record of the issue's first attempt, so it cannot tell when the build began."
+The factory takes that moment from GitHub's record of the issue's labels. When GitHub shows no `factory:ready` event there, or the issue has had 100 or more label changes and renames, the factory never merges that commit. The card says "Not merged by the factory: GitHub does not show when the issue was first set to factory:ready, so the factory cannot tell what an instructor wrote since."
 
 The factory posts as its GitHub App, which is no instructor. A project whose factory, sessions or reviews post with an instructor's own login never merges by itself, so give the factory [its App](#which-github-credential-a-project-uses), and a login that is no instructor, first.
 

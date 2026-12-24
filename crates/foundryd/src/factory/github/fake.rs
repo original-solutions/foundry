@@ -7,7 +7,7 @@
 //! call nothing answers fails as a `gh` that could not start. Every call is recorded, in order,
 //! and a label write it answers well is counted for its repo, as the `gh` seam counts it.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -16,11 +16,12 @@ use foundry_proto::factory::{RunId, TurnMode};
 use super::gh::{Answer, command_text, finish, label_write_of};
 use super::read::{
     Activity, Actor, ApprovalIssue, Blocker, BranchRules, ChangedFile, ChangedFiles, CheckState,
-    CheckStatus, EditEntry, EditHistory, FactoryIdentity, Feedback, IssueDetail, IssueLabels,
-    IssueSnapshot, IssueSummary, LabelChange, LabelName, Listing, MergeState, Mergeable,
-    OpenPullRequest, PullFile, PullHead, PullRequest, PullSummary, PullToMerge, ReviewState,
-    RulesetView, SnapshotIssue, Timeline, TimelineNode, WorkflowRun, edited_since, factory_state,
-    is_instructor, judge_approval, judge_claimed_approval, text_changes_since, timeline_reaches,
+    CheckStatus, EditEntry, EditHistory, FactoryIdentity, Feedback, InstructorWords, IssueDetail,
+    IssueLabels, IssueSnapshot, IssueSummary, LabelChange, LabelName, Listing, MergeState,
+    Mergeable, OpenPullRequest, PullFile, PullHead, PullRequest, PullSummary, PullToMerge,
+    ReviewState, RulesetView, SnapshotIssue, Timeline, TimelineNode, WorkflowRun, edited_since,
+    factory_state, is_instructor, judge_approval, judge_claimed_approval, text_changes_since,
+    timeline_reaches,
 };
 use super::write::{IssueComment, OwnComment, Retried, SquashMerge};
 use super::{
@@ -496,7 +497,7 @@ struct Repo {
     workflow_runs: BTreeMap<String, WorkflowRun>,
     pull_heads: BTreeMap<u64, PullHead>,
     review_states: BTreeMap<u64, ReviewState>,
-    written_on: BTreeSet<u64>,
+    written_on: BTreeMap<u64, InstructorWords>,
     authors: BTreeMap<u64, Actor>,
     merges: BTreeMap<u64, (Actor, String)>,
     refusals: BTreeMap<u64, String>,
@@ -992,13 +993,9 @@ impl FakeGitHub {
         });
     }
 
-    pub fn set_instructor_wrote(&self, repo: &str, pr: u64, wrote: bool) {
+    pub fn set_instructor_wrote(&self, repo: &str, pr: u64, words: InstructorWords) {
         self.edit(repo, |at| {
-            if wrote {
-                at.written_on.insert(pr);
-            } else {
-                at.written_on.remove(&pr);
-            }
+            at.written_on.insert(pr, words);
         });
     }
 
@@ -1755,12 +1752,15 @@ impl Tracker for FakeGitHub {
         repo: &str,
         issue: u64,
         pr: u64,
-        since: &str,
         instructors: &[String],
-    ) -> Result<bool, TrackerError> {
-        let line = format!("{issue} {pr} {since} {}", joined(instructors));
+    ) -> Result<InstructorWords, TrackerError> {
+        let line = format!("{issue} {pr} {}", joined(instructors));
         self.read(Op::InstructorWrote, line, repo, |at| {
-            Ok(at.written_on.contains(&pr))
+            Ok(at
+                .written_on
+                .get(&pr)
+                .copied()
+                .unwrap_or(InstructorWords::Nothing))
         })
     }
 

@@ -1978,6 +1978,8 @@ struct Written {
     state: Option<String>,
     #[serde(default)]
     body: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
 }
 
 impl Written {
@@ -1987,37 +1989,51 @@ impl Written {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstructorWords {
+    Nothing,
+    Written,
+    ReadyNotShown,
+}
+
 pub fn instructor_wrote<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     issue: u64,
     pr: u64,
-    since: &str,
     instructors: &[String],
-) -> Result<bool, TrackerError> {
-    require_utc_second(&graphql_args(), "`since`", since)?;
-    let lists = [
+) -> Result<InstructorWords, TrackerError> {
+    let rows = |path: String| -> Result<Vec<Written>, TrackerError> {
+        let args = ["api".to_string(), path, "--paginate".to_string()];
+        let mut rows: Vec<Written> = gh_pages(gh, &args, "JSON arrays of what was written")?;
+        for at in rows.iter().filter_map(|row| row.updated_at.as_deref()) {
+            require_utc_second(&args, "updated_at", at)?;
+        }
+        rows.retain(|row| {
+            let login = row.user.as_ref().map(|user| user.login.as_str());
+            is_instructor(login, instructors) && !row.bare_approval()
+        });
+        Ok(rows)
+    };
+    for path in [
         format!("repos/{repo}/pulls/{pr}/reviews?per_page=100"),
         format!("repos/{repo}/pulls/{pr}/comments?per_page=100"),
         format!("repos/{repo}/issues/{pr}/comments?per_page=100"),
-        format!("repos/{repo}/issues/{issue}/comments?since={since}&per_page=100"),
-    ];
-    for path in lists {
-        let args = ["api".to_string(), path, "--paginate".to_string()];
-        let rows: Vec<Written> = gh_pages(gh, &args, "JSON arrays of what was written")?;
-        let theirs = |row: &Written| {
-            is_instructor(
-                row.user.as_ref().map(|user| user.login.as_str()),
-                instructors,
-            )
-        };
-        if rows.iter().any(|row| theirs(row) && !row.bare_approval()) {
-            return Ok(true);
+    ] {
+        if !rows(path)?.is_empty() {
+            return Ok(InstructorWords::Written);
         }
     }
+    let on_the_issue = rows(format!("repos/{repo}/issues/{issue}/comments?per_page=100"))?;
     let found = read_history(gh, repo, issue)?;
+    let Some(ready) = first_ready(&found) else {
+        return Ok(InstructorWords::ReadyNotShown);
+    };
+    let commented = on_the_issue
+        .iter()
+        .any(|row| row.updated_at.as_deref().is_none_or(|at| at >= ready));
     let theirs = |at: &str, who: Option<&Actor>| {
-        at >= since && (who.is_none() || is_human_instructor(who, instructors))
+        at >= ready && (who.is_none() || is_human_instructor(who, instructors))
     };
     let edited = found
         .user_content_edits
@@ -2030,7 +2046,27 @@ pub fn instructor_wrote<G: Gh + ?Sized>(
         }
         _ => false,
     });
-    Ok(edited || renamed || !edits_whole_since(&found, since) || !timeline_reaches(&found, since))
+    Ok(
+        if commented || edited || renamed || !edits_whole_since(&found, ready) {
+            InstructorWords::Written
+        } else {
+            InstructorWords::Nothing
+        },
+    )
+}
+
+fn first_ready(issue: &ApprovalIssue) -> Option<&str> {
+    let timeline = &issue.timeline_items;
+    if is_cut_off(timeline.total_count, timeline.nodes.len()) {
+        return None;
+    }
+    let applied = timeline.nodes.iter().filter_map(|event| match event {
+        TimelineNode::LabeledEvent(change) if change.label.name == State::Ready.label() => {
+            Some(change.created_at.as_str())
+        }
+        _ => None,
+    });
+    applied.min()
 }
 
 fn attempt_of<G: Gh + ?Sized>(gh: &G, path: String) -> Option<(String, u64)> {
@@ -12168,14 +12204,14 @@ mod tests {
     mod an_instructor_wrote {
         use super::*;
 
-        const FLOOR: &str = "2026-10-04T10:00:00Z";
+        const READY_AT: &str = "2026-10-04T10:00:00Z";
         const BEFORE: &str = "2026-10-04T09:00:00Z";
         const AFTER: &str = "2026-10-04T11:00:00Z";
         const LISTS: [&str; 4] = [
             "repos/rawphp/softfac/pulls/7/reviews?per_page=100",
             "repos/rawphp/softfac/pulls/7/comments?per_page=100",
             "repos/rawphp/softfac/issues/7/comments?per_page=100",
-            "repos/rawphp/softfac/issues/6/comments?since=2026-10-04T10:00:00Z&per_page=100",
+            "repos/rawphp/softfac/issues/6/comments?per_page=100",
         ];
         const REVIEWS: usize = 0;
         const INLINE: usize = 1;
@@ -12186,12 +12222,20 @@ mod tests {
             args(&["api", path, "--paginate"])
         }
 
+        fn labelled(events: &[Value]) -> String {
+            approval_reply(events, events.len(), None, &[])
+        }
+
         fn never_edited() -> String {
-            approval_reply(&[], 0, None, &[])
+            labelled(&[ready_on(READY_AT, "tom")])
         }
 
         fn row(login: &str) -> Value {
-            json!({"user": {"login": login}, "created_at": BEFORE, "updated_at": BEFORE, "body": "rename it"})
+            row_at(login, AFTER)
+        }
+
+        fn row_at(login: &str, at: &str) -> Value {
+            json!({"user": {"login": login}, "created_at": at, "updated_at": at, "body": "rename it"})
         }
 
         fn review(login: &str, state: &str, body: Value) -> Value {
@@ -12207,19 +12251,39 @@ mod tests {
             fake
         }
 
-        fn read(fake: &FakeTracker) -> Result<bool, TrackerError> {
-            instructor_wrote(fake, REPO, 6, 7, FLOOR, &names(&["tom", "rawphp"]))
+        fn read(fake: &FakeTracker) -> Result<InstructorWords, TrackerError> {
+            instructor_wrote(fake, REPO, 6, 7, &names(&["tom", "rawphp"]))
+        }
+
+        fn wrote(fake: &FakeTracker) -> bool {
+            match read(fake).unwrap() {
+                InstructorWords::Nothing => false,
+                InstructorWords::Written => true,
+                InstructorWords::ReadyNotShown => panic!("the first factory:ready is not shown"),
+            }
+        }
+
+        fn nothing_in_any_list() -> [String; 4] {
+            [(); 4].map(|()| "[]".to_string())
         }
 
         fn wrote_in(list: usize, rows: &[Value]) -> bool {
-            let mut lists = [(); 4].map(|()| "[]".to_string());
+            let mut lists = nothing_in_any_list();
             lists[list] = rest_reply(rows);
-            read(&scripted(lists, never_edited())).unwrap()
+            wrote(&scripted(lists, never_edited()))
+        }
+
+        fn on_the_issue(rows: &[Value], events: &[Value], total: usize) -> InstructorWords {
+            let mut lists = nothing_in_any_list();
+            lists[ON_THE_ISSUE] = rest_reply(rows);
+            let history = approval_reply(events, total, None, &[]);
+            read(&scripted(lists, history)).unwrap()
         }
 
         fn wrote_in_the_body(last: Option<Edit>, newest_first: &[Edit], total: usize) -> bool {
-            let history = approval_reply_raw(&[], 0, last, newest_first, total);
-            read(&scripted([(); 4].map(|()| "[]".to_string()), history)).unwrap()
+            let ready = [ready_on(READY_AT, "tom")];
+            let history = approval_reply_raw(&ready, 1, last, newest_first, total);
+            wrote(&scripted(nothing_in_any_list(), history))
         }
 
         fn edited_by(oldest_first: &[Edit]) -> bool {
@@ -12229,19 +12293,71 @@ mod tests {
 
         #[test]
         fn a_pull_request_and_an_issue_nobody_wrote_on_are_clean_after_every_list_is_read() {
-            let fake = scripted([(); 4].map(|()| "[]".to_string()), never_edited());
-            assert!(!read(&fake).unwrap());
+            let fake = scripted(nothing_in_any_list(), never_edited());
+            assert_eq!(read(&fake).unwrap(), InstructorWords::Nothing);
             let mut calls: Vec<Vec<String>> = LISTS.iter().map(|path| list_call(path)).collect();
             calls.push(approval_call());
             assert_eq!(fake.calls(), calls);
         }
 
         #[test]
-        fn an_instructors_comment_holds_wherever_it_is_and_whenever_it_was_written() {
+        fn an_instructors_comment_holds_wherever_it_is_and_on_the_pull_request_at_any_time() {
             for list in [INLINE, ON_THE_PR, ON_THE_ISSUE] {
                 assert!(wrote_in(list, &[row("tom")]), "{list}");
                 assert!(wrote_in(list, &[row("RawPHP")]), "{list}");
             }
+            for list in [INLINE, ON_THE_PR] {
+                assert!(wrote_in(list, &[row_at("tom", BEFORE)]), "{list}");
+            }
+        }
+
+        #[test]
+        fn a_comment_on_the_issue_holds_from_the_second_it_was_first_set_to_ready() {
+            assert!(!wrote_in(ON_THE_ISSUE, &[row_at("tom", BEFORE)]));
+            assert!(wrote_in(ON_THE_ISSUE, &[row_at("tom", READY_AT)]));
+            let undated = json!({"user": {"login": "tom"}, "body": "rename it"});
+            assert!(wrote_in(ON_THE_ISSUE, &[undated]));
+        }
+
+        #[test]
+        fn setting_the_issue_to_ready_again_hides_nothing_written_since_the_first_time() {
+            let mut events = vec![
+                ready_on(READY_AT, "tom"),
+                ready_off("2026-10-04T10:30:00Z", bot("foundry")),
+                ready_on("2026-10-04T12:00:00Z", "tom"),
+            ];
+            let between = [row_at("tom", AFTER)];
+            for _ in 0..2 {
+                let said = on_the_issue(&between, &events, events.len());
+                assert_eq!(said, InstructorWords::Written);
+                let early = on_the_issue(&[row_at("tom", BEFORE)], &events, events.len());
+                assert_eq!(early, InstructorWords::Nothing);
+                events.reverse();
+            }
+        }
+
+        #[test]
+        fn an_issue_whose_first_ready_github_does_not_show_is_never_a_clean_answer() {
+            let other = label_event("LabeledEvent", READY_AT, "tom", "bug");
+            for events in [
+                vec![],
+                vec![other.clone()],
+                vec![ready_off(READY_AT, "tom")],
+                vec![rename_event(BEFORE, "stranger")],
+            ] {
+                let said = on_the_issue(&[], &events, events.len());
+                assert_eq!(said, InstructorWords::ReadyNotShown, "{events:?}");
+            }
+            let ready = ready_on(READY_AT, "tom");
+            let hidden = on_the_issue(&[], std::slice::from_ref(&ready), 2);
+            assert_eq!(hidden, InstructorWords::ReadyNotShown);
+            let mut events = vec![ready];
+            events.resize(HISTORY_PAGE - 1, other.clone());
+            let whole = on_the_issue(&[], &events, HISTORY_PAGE - 1);
+            assert_eq!(whole, InstructorWords::Nothing);
+            events.push(other);
+            let full = on_the_issue(&[], &events, HISTORY_PAGE);
+            assert_eq!(full, InstructorWords::ReadyNotShown);
         }
 
         #[test]
@@ -12302,7 +12418,7 @@ mod tests {
             let empty = || "[]".to_string();
             let with = |inline: String| {
                 let lists = [bare.clone(), inline, empty(), empty()];
-                read(&scripted(lists, never_edited())).unwrap()
+                wrote(&scripted(lists, never_edited()))
             };
             assert!(with(inline("tom")));
             assert!(!with(inline("stranger")));
@@ -12313,14 +12429,14 @@ mod tests {
             for list in [REVIEWS, INLINE, ON_THE_PR, ON_THE_ISSUE] {
                 let first = rest_reply(&[row("stranger")]);
                 let second = rest_reply(&[review("tom", "COMMENTED", json!("rename it"))]);
-                let mut lists = [(); 4].map(|()| "[]".to_string());
+                let mut lists = nothing_in_any_list();
                 lists[list] = format!("{first}{second}");
-                assert!(read(&scripted(lists, never_edited())).unwrap(), "{list}");
+                assert!(wrote(&scripted(lists, never_edited())), "{list}");
             }
         }
 
         #[test]
-        fn an_issue_comment_written_before_the_floor_and_edited_after_it_holds() {
+        fn an_issue_comment_written_before_the_issue_was_ready_and_edited_after_it_holds() {
             let mut edited = row("tom");
             edited["created_at"] = json!("2020-01-01T00:00:00Z");
             edited["updated_at"] = json!(AFTER);
@@ -12328,17 +12444,18 @@ mod tests {
         }
 
         #[test]
-        fn a_body_an_instructor_edited_since_the_floor_holds_whoever_wrote_it_or_edited_it_last() {
+        fn a_body_an_instructor_edited_since_the_issue_was_ready_holds_whoever_wrote_it_or_edited_it_last()
+         {
             let created = e(CREATED, "stranger");
             let ours = e(AFTER, "tom");
             let app = e("2026-10-04T11:30:00Z", bot("foundry"));
             assert!(edited_by(&[created, ours]));
             assert!(edited_by(&[created, ours, app]));
-            assert!(edited_by(&[created, e(FLOOR, "tom")]));
+            assert!(edited_by(&[created, e(READY_AT, "tom")]));
         }
 
         #[test]
-        fn a_body_edited_before_the_floor_or_by_others_since_holds_nothing() {
+        fn a_body_edited_before_the_issue_was_ready_or_by_others_since_holds_nothing() {
             let created = e(CREATED, "tom");
             assert!(!edited_by(&[created]));
             assert!(!edited_by(&[created, e(BEFORE, "tom")]));
@@ -12347,7 +12464,7 @@ mod tests {
         }
 
         #[test]
-        fn a_body_whose_edits_since_the_floor_cannot_all_be_read_holds() {
+        fn a_body_whose_edits_since_the_issue_was_ready_cannot_all_be_read_holds() {
             let stranger = e(AFTER, "stranger");
             let early = e(BEFORE, "stranger");
             assert!(wrote_in_the_body(Some(stranger), &[stranger], 2));
@@ -12359,20 +12476,18 @@ mod tests {
         }
 
         #[test]
-        fn a_title_an_instructor_renamed_since_the_floor_holds_and_so_does_a_list_cut_off_there() {
-            let renamed = |events: &[Value], total: usize| {
-                let history = approval_reply(events, total, None, &[]);
-                read(&scripted([(); 4].map(|()| "[]".to_string()), history)).unwrap()
+        fn a_title_an_instructor_renamed_since_the_issue_was_ready_holds() {
+            let renamed = |at: &str, who: Who<'static>| {
+                let mut events = [ready_on(READY_AT, "tom"), rename_event(at, who)];
+                events.sort_by_key(|event| event["createdAt"].to_string());
+                wrote(&scripted(nothing_in_any_list(), labelled(&events)))
             };
-            assert!(renamed(&[rename_event(AFTER, "tom")], 1));
-            assert!(renamed(&[rename_event(FLOOR, "RawPHP")], 1));
-            assert!(renamed(&[rename_event(AFTER, NOBODY)], 1));
-            assert!(!renamed(&[rename_event(BEFORE, "tom")], 1));
-            assert!(!renamed(&[rename_event(AFTER, "stranger")], 1));
-            assert!(!renamed(&[rename_event(AFTER, bot("tom"))], 1));
-            assert!(!renamed(&[ready_on(AFTER, "tom")], 1));
-            assert!(renamed(&[ready_on(AFTER, "stranger")], 101));
-            assert!(!renamed(&[ready_on(BEFORE, "stranger")], 101));
+            assert!(renamed(AFTER, "tom".into()));
+            assert!(renamed(READY_AT, "RawPHP".into()));
+            assert!(renamed(AFTER, NOBODY));
+            assert!(!renamed(BEFORE, "tom".into()));
+            assert!(!renamed(AFTER, "stranger".into()));
+            assert!(!renamed(AFTER, bot("tom")));
         }
 
         #[test]
@@ -12389,9 +12504,9 @@ mod tests {
                 }
                 read(&fake).unwrap_err();
             }
-            let fake = scripted([(); 4].map(|()| "[]".to_string()), never_edited());
-            instructor_wrote(&fake, REPO, 6, 7, "yesterday", &names(&["tom"])).unwrap_err();
-            assert_eq!(fake.calls(), Vec::<Vec<String>>::new());
+            let mut lists = nothing_in_any_list();
+            lists[ON_THE_ISSUE] = rest_reply(&[row_at("tom", "yesterday")]);
+            read(&scripted(lists, never_edited())).unwrap_err();
         }
     }
 
