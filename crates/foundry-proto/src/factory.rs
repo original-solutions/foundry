@@ -8178,6 +8178,14 @@ pub(crate) mod tests {
         }
 
         #[test]
+        fn a_mode_from_a_later_build_reads_as_off_and_leaves_the_rest_of_the_setting() {
+            let later = read(r#"{"on":true,"merge_queue":"later","release_manager":false}"#);
+            assert_eq!(later.merge_queue, MergeQueue::Off);
+            assert!(later.on);
+            assert!(!later.release_manager);
+        }
+
+        #[test]
         fn settings_that_differ_only_in_the_queue_are_not_equal() {
             let base = ProjectFactory::default();
             let queued = ProjectFactory {

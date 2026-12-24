@@ -10610,6 +10610,313 @@ mod tests {
         }
     }
 
+    mod merge_queue_older {
+        use foundry_proto::factory::{MergeQueue, ProjectFactory};
+        use foundry_proto::messages::{DIRECTOR_SETTINGS_SINCE, QUEUE_RECORD_SINCE};
+
+        use super::director_login_older::{acting_peer, edit_of, factory, portal, sent_edits};
+        use super::*;
+
+        const BEFORE_QUEUE: u16 = QUEUE_RECORD_SINCE - 1;
+
+        fn queued(merge_queue: MergeQueue) -> ProjectFactory {
+            ProjectFactory {
+                merge_queue,
+                release_manager: false,
+                ..factory(&["builder"], "", "boss")
+            }
+        }
+
+        fn unqueued() -> ProjectFactory {
+            factory(&["builder"], "", "boss")
+        }
+
+        fn paused(mut from: ProjectFactory) -> ProjectFactory {
+            from.paused = true;
+            from
+        }
+
+        fn off(mut from: ProjectFactory) -> ProjectFactory {
+            from.on = false;
+            from
+        }
+
+        fn queue_of(factory: &ProjectFactory) -> (MergeQueue, bool) {
+            (factory.merge_queue, factory.release_manager)
+        }
+
+        fn at(settings: &SharedSettings) -> &ProjectFactory {
+            &settings.project_factory[&portal().id]
+        }
+
+        fn stamp_of(settings: &SharedSettings) -> Stamp {
+            settings.stamps[&StampKey::Setting(SettingKey::ProjectFactory(portal().id))]
+        }
+
+        fn in_queue() -> SharedSettings {
+            numbered(&base(), &edit_of(queued(MergeQueue::Press)), id(A))
+        }
+
+        fn as_older(settings: &SharedSettings) -> SharedSettings {
+            let without = |factory: &mut ProjectFactory| {
+                factory.merge_queue = MergeQueue::Off;
+                factory.release_manager = true;
+            };
+            let mut copy = settings.clone();
+            copy.project_factory.values_mut().for_each(without);
+            for item in copy.overwritten.values_mut() {
+                for side in [&mut item.kept, &mut item.lost].into_iter().flatten() {
+                    if let SettingValue::ProjectFactory(side) = side {
+                        without(side);
+                    }
+                }
+            }
+            copy
+        }
+
+        fn from_older(
+            held: &SharedSettings,
+            copy: SharedSettings,
+        ) -> (SharedSettings, BTreeSet<SettingKey>) {
+            let speaks = BTreeMap::from([(id(A), QUEUE_RECORD_SINCE), (id(B), BEFORE_QUEUE)]);
+            with_copy_among(held, BEFORE_QUEUE, copy, &speaks)
+        }
+
+        #[tokio::test]
+        async fn a_factory_edit_from_a_peer_below_the_queue_keeps_the_held_queue_and_release_manager()
+         {
+            for (speaks, expected) in [
+                (Some(BEFORE_QUEUE), (MergeQueue::Press, false)),
+                (Some(QUEUE_RECORD_SINCE), (MergeQueue::Off, true)),
+                (None, (MergeQueue::Off, true)),
+            ] {
+                let (_dir, coordinator) = alone_with(&[portal()]);
+                coordinator
+                    .edit_from(
+                        None,
+                        Instant::now(),
+                        EditId::random(),
+                        edit_of(queued(MergeQueue::Press)),
+                    )
+                    .await
+                    .unwrap();
+                let peer = MachineId::random();
+                if let Some(speaks) = speaks {
+                    lock(&coordinator.speaks).insert(peer, speaks);
+                }
+                coordinator
+                    .edit_from(
+                        Some(peer),
+                        Instant::now(),
+                        EditId::random(),
+                        edit_of(paused(unqueued())),
+                    )
+                    .await
+                    .unwrap();
+                let stored = coordinator.held().await.unwrap();
+                assert!(at(&stored).paused, "{speaks:?}");
+                assert_eq!(queue_of(at(&stored)), expected, "{speaks:?}");
+            }
+        }
+
+        #[tokio::test]
+        async fn an_edit_from_a_machine_below_the_queue_goes_on_with_the_held_queue() {
+            let (_dir, coordinator, _acting, mut there) = acting_peer(QUEUE_RECORD_SINCE).await;
+            let older = MachineId::random();
+            lock(&coordinator.speaks).insert(older, BEFORE_QUEUE);
+            let running = Arc::clone(&coordinator);
+            let task = tokio::spawn(async move {
+                running
+                    .edit_from(
+                        Some(older),
+                        Instant::now(),
+                        EditId::random(),
+                        edit_of(paused(queued(MergeQueue::Auto))),
+                    )
+                    .await
+            });
+            let until = Instant::now() + Duration::from_secs(5);
+            let edit = loop {
+                if let Some(edit) = sent_edits(&mut there).pop() {
+                    break edit;
+                }
+                assert!(Instant::now() < until, "the edit was never sent on");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+            task.abort();
+            assert_eq!(edit, edit_of(paused(unqueued())));
+        }
+
+        #[tokio::test]
+        async fn a_save_that_changes_the_queue_or_the_release_manager_is_not_sent_to_an_older_acting_machine()
+         {
+            let unmanaged = ProjectFactory {
+                release_manager: false,
+                ..unqueued()
+            };
+            let on = ProjectFactory {
+                merge_queue: MergeQueue::Auto,
+                ..unqueued()
+            };
+            for sent in [unmanaged, on] {
+                let (_dir, coordinator, acting, mut there) = acting_peer(BEFORE_QUEUE).await;
+                let made = coordinator
+                    .edit_from(None, Instant::now(), EditId::random(), edit_of(sent))
+                    .await;
+                let Err(CoordinatorError::Refused { reason, field }) = made else {
+                    panic!("{made:?}");
+                };
+                assert!(
+                    reason.ends_with(&format!(
+                        "cannot pass a project's merge queue settings on to {acting}, the acting \
+                         coordinator, which speaks protocol {BEFORE_QUEUE}: the merge queue \
+                         settings need protocol {QUEUE_RECORD_SINCE}"
+                    )),
+                    "{reason}"
+                );
+                assert_eq!(field, None);
+                assert!(sent_edits(&mut there).is_empty());
+            }
+        }
+
+        #[test]
+        fn a_save_that_leaves_the_queue_as_held_may_go_to_an_older_acting_machine() {
+            let (_dir, coordinator) = alone();
+            lock(&coordinator.speaks).insert(id(B), BEFORE_QUEUE);
+            let held = in_queue();
+            for (sent, uncarried) in [
+                (paused(queued(MergeQueue::Press)), None),
+                (unqueued(), Some(BEFORE_QUEUE)),
+            ] {
+                let edit = edit_of(sent);
+                assert_eq!(
+                    coordinator.uncarried(id(B), &edit, Held::of(&held, &edit)),
+                    uncarried
+                );
+            }
+            let new = edit_of(unqueued());
+            assert_eq!(
+                coordinator.uncarried(id(B), &new, Held::of(&base(), &new)),
+                None
+            );
+        }
+
+        #[test]
+        fn a_newer_save_an_older_peer_numbered_keeps_the_held_queue_and_release_manager() {
+            let held = in_queue();
+            let older = numbered(&as_older(&held), &edit_of(paused(unqueued())), id(B));
+            let (out, refused) = from_older(&held, older.clone());
+            assert!(refused.is_empty(), "{refused:?}");
+            assert!(at(&out).paused);
+            assert_eq!(queue_of(at(&out)), (MergeQueue::Press, false));
+            assert_eq!(at(&out).director, "boss");
+            assert_eq!(stamp_of(&out), stamp_of(&older));
+        }
+
+        #[test]
+        fn a_copy_from_a_peer_with_the_director_but_not_the_queue_sets_the_director_it_says() {
+            let held = in_queue();
+            let mut sent = unqueued();
+            sent.director = "newboss".into();
+            let (out, _) = from_older(&held, numbered(&as_older(&held), &edit_of(sent), id(B)));
+            assert_eq!(at(&out).director, "newboss");
+            assert_eq!(queue_of(at(&out)), (MergeQueue::Press, false));
+        }
+
+        #[test]
+        fn a_copy_from_a_peer_below_the_director_keeps_the_director_and_the_queue() {
+            const BEFORE_DIRECTOR: u16 = DIRECTOR_SETTINGS_SINCE - 1;
+            let held = in_queue();
+            let mut sent = paused(unqueued());
+            sent.director.clear();
+            let older = numbered(&as_older(&held), &edit_of(sent), id(B));
+            let speaks = BTreeMap::from([(id(B), BEFORE_DIRECTOR)]);
+            let (out, _) = with_copy_among(&held, BEFORE_DIRECTOR, older, &speaks);
+            assert!(at(&out).paused);
+            assert_eq!(at(&out).director, "boss");
+            assert_eq!(queue_of(at(&out)), (MergeQueue::Press, false));
+        }
+
+        #[test]
+        fn a_save_numbered_by_a_peer_at_the_queue_sets_the_queue_it_says() {
+            let held = in_queue();
+            let newer = numbered(&held, &edit_of(unqueued()), id(B));
+            let speaks = BTreeMap::from([(id(B), QUEUE_RECORD_SINCE)]);
+            let (out, _) = with_copy_among(&held, QUEUE_RECORD_SINCE, newer, &speaks);
+            assert_eq!(queue_of(at(&out)), (MergeQueue::Off, true));
+        }
+
+        #[test]
+        fn both_sides_of_an_overwritten_factory_an_older_peer_recorded_keep_the_held_queue() {
+            let held = in_queue();
+            let key = SettingKey::ProjectFactory(portal().id);
+            let mut older = as_older(&held);
+            older.seq = held.seq + 1;
+            let by_older = Stamp {
+                seq: older.seq,
+                by: id(B),
+            };
+            older
+                .stamps
+                .insert(StampKey::Overwritten(key.clone()), by_older);
+            older.overwritten.insert(
+                key.clone(),
+                Overwritten {
+                    kept: Some(SettingValue::ProjectFactory(paused(unqueued()))),
+                    lost: Some(SettingValue::ProjectFactory(off(unqueued()))),
+                    lost_stamp: by_older,
+                },
+            );
+            older.seen.insert(id(B), older.seq);
+            older.factory_seen.insert(id(B), older.seq);
+            let (out, _) = from_older(&held, older);
+            let item = &out.overwritten[&key];
+            for side in [&item.kept, &item.lost] {
+                let Some(SettingValue::ProjectFactory(side)) = side else {
+                    panic!("{item:?}");
+                };
+                assert_eq!(queue_of(side), (MergeQueue::Press, false));
+            }
+        }
+
+        #[test]
+        fn an_overwritten_factory_held_here_keeps_each_sides_own_queue_when_an_older_peer_sends_it_back()
+         {
+            let mut held = in_queue();
+            let by = id(A);
+            let key = SettingKey::ProjectFactory(portal().id);
+            held.stamps
+                .insert(StampKey::Overwritten(key.clone()), Stamp { seq: 2, by });
+            held.overwritten.insert(
+                key,
+                Overwritten {
+                    kept: Some(SettingValue::ProjectFactory(queued(MergeQueue::Press))),
+                    lost: Some(SettingValue::ProjectFactory(queued(MergeQueue::Auto))),
+                    lost_stamp: Stamp { seq: 1, by },
+                },
+            );
+            let (out, _) = from_older(&held, as_older(&held));
+            assert_eq!(out, held);
+        }
+
+        #[test]
+        fn an_unseen_queue_change_that_comes_through_an_older_peer_is_refused_until_a_newer_one_sends_it()
+         {
+            let stale = in_queue();
+            let at_a = numbered(&stale, &edit_of(queued(MergeQueue::Auto)), id(A));
+            let (at_c, refused) = from_older(&stale, as_older(&at_a));
+            assert_eq!(
+                refused,
+                BTreeSet::from([SettingKey::ProjectFactory(portal().id)])
+            );
+            assert_eq!(queue_of(at(&at_c)), (MergeQueue::Press, false));
+            assert_eq!(stamp_of(&at_c), stamp_of(&stale));
+            let speaks = BTreeMap::from([(id(A), QUEUE_RECORD_SINCE)]);
+            let (out, _) = with_copy_among(&at_c, QUEUE_RECORD_SINCE, at_a, &speaks);
+            assert_eq!(queue_of(at(&out)), (MergeQueue::Auto, false));
+        }
+    }
+
     mod agent_providers {
         use foundry_proto::factory::{
             AccountKind, AccountRecord, AccountStatus, AgentModel, FactoryBody, FactoryRecord,

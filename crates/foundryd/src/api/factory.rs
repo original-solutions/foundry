@@ -12398,6 +12398,138 @@ mod view_tests {
             let (status, answer) = holder.post(&queue_path(), take_out()).await;
             assert_eq!(status, 409, "{answer}");
             assert_eq!(holder.hub.labels(REPO, PR), Vec::<String>::new());
+
+            held(holder, 3);
+            let (status, answer) = holder.post(&queue_path(), add(HEAD, &["title"])).await;
+            assert_eq!(status, 200, "{answer}");
+            lost_after(holder, 3);
+            let (status, answer) = holder.post(&queue_path(), take_out()).await;
+            assert_eq!(status, 409, "{answer}");
+            assert!(
+                error_of(&answer).ends_with(
+                    "the pull request's label queue:out is on, but its press and its mark to merge next were not removed; take it out again to remove them"
+                ),
+                "{answer}"
+            );
+            assert_eq!(holder.hub.labels(REPO, PR), [OUT]);
+            assert_eq!(record(holder).unwrap().presses, [press(HEAD, &["title"])]);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_take_out_removes_the_runs_press_and_its_next_mark() {
+            let fleet = one_ready(&[]).await;
+            let holder = &fleet[0];
+            step(holder, format!("queue-joined {HEAD} press"));
+            for body in [add(HEAD, &["title"]), next()] {
+                let (status, answer) = holder.post(&queue_path(), body).await;
+                assert_eq!(status, 200, "{answer}");
+            }
+            let (status, answer) = holder.post(&queue_path(), take_out()).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["out"], json!(true), "{answer}");
+            assert_eq!(holder.hub.labels(REPO, PR), [OUT]);
+            assert_eq!(
+                record(holder),
+                Some(QueueRecord::new(project_id(), 3)),
+                "a later add must not find what was pressed before"
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_record_a_later_holder_wrote_refuses_every_ask_and_stays_as_it_is() {
+            let fleet = one_ready(&[OUT]).await;
+            let holder = &fleet[0];
+            step(holder, format!("queue-joined {HEAD} press"));
+            let later = MachineId::random();
+            let theirs = QueueRecord {
+                presses: vec![press(MOVED, &["body"])],
+                ..QueueRecord::new(project_id(), 4)
+            };
+            let applied = holder
+                .store
+                .lock()
+                .unwrap()
+                .apply_factory(
+                    &FactoryRecord {
+                        owner: later,
+                        version: 1,
+                        body: FactoryBody::Queue(theirs.clone()),
+                    },
+                    later,
+                )
+                .unwrap();
+            assert_eq!(applied, crate::store::Applied::Stored);
+            for (path, body, said, labels) in [
+                (
+                    queue_path(),
+                    add(HEAD, &[]),
+                    "the press was not stored and the pull request was not added to the merge queue; its label queue:out is off",
+                    &[][..],
+                ),
+                (queue_path(), next(), "was not marked to merge next", &[]),
+                (again_path(), None, "was not asked to try again", &[]),
+                (
+                    queue_path(),
+                    take_out(),
+                    "the pull request's label queue:out is on, but its press and its mark to merge next were not removed; take it out again to remove them",
+                    &[OUT],
+                ),
+            ] {
+                let (status, answer) = holder.post(&path, body).await;
+                assert_eq!(status, 409, "{answer}");
+                assert!(error_of(&answer).ends_with(said), "{answer}");
+                assert_eq!(holder.hub.labels(REPO, PR), labels);
+            }
+            assert_eq!(record(holder), Some(theirs.clone()));
+            assert_eq!(records(holder, later), [(1, theirs)]);
+            assert_eq!(records(holder, holder.me), []);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_try_again_for_one_project_is_stored_by_its_holder_not_another_projects() {
+            let url = format!("https://github.com/{REPO}");
+            let fleet = fleet_of(
+                2,
+                &[
+                    (project_id(), &url, queued(MergeQueue::Press)),
+                    (other_project(), &url, queued(MergeQueue::Press)),
+                ],
+            )
+            .await;
+            let (first, second) = (&fleet[0], &fleet[1]);
+            held(first, 3);
+            first.write_status(holding(3, 4));
+            second.hold_of(
+                other_project(),
+                REPO,
+                LeaseState::Held { generation: 3 },
+                Arc::new(AlwaysHeld(3)),
+            );
+            second.write_status(FactoryStatus {
+                project: other_project(),
+                ..holding(3, 4)
+            });
+            until(|| {
+                first.statuses_of(other_project()).len() == 1
+                    && second.statuses_of(project_id()).len() == 1
+            })
+            .await;
+
+            let path = format!("/api/projects/{}/merge-queue/try-again", other_project());
+            let (status, answer) = first.post(&path, None).await;
+            assert_eq!(status, 200, "{answer}");
+            let stored: Vec<QueueRecord> = records(second, second.me)
+                .into_iter()
+                .map(|(_, record)| record)
+                .collect();
+            assert_eq!(
+                stored,
+                [QueueRecord {
+                    try_again: true,
+                    ..QueueRecord::new(other_project(), 3)
+                }]
+            );
+            assert_eq!(records(first, first.me), []);
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -12436,7 +12568,6 @@ mod view_tests {
             for (path, body) in [
                 (queue_path(), add(HEAD, &["title"])),
                 (queue_path(), next()),
-                (queue_path(), take_out()),
                 (again_path(), None),
             ] {
                 let (status, answer) = second.post(&path, body).await;
@@ -12447,6 +12578,15 @@ mod view_tests {
                 Some(QueueRecord {
                     next: vec![run_id()],
                     presses: vec![press(HEAD, &["title"])],
+                    try_again: true,
+                    ..QueueRecord::new(project_id(), 3)
+                })
+            );
+            let (status, answer) = second.post(&queue_path(), take_out()).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(
+                record(first),
+                Some(QueueRecord {
                     try_again: true,
                     ..QueueRecord::new(project_id(), 3)
                 })

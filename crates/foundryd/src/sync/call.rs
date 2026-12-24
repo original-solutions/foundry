@@ -900,6 +900,45 @@ mod tests {
         }
     }
 
+    mod merge_queue_calls {
+        use foundry_proto::messages::QUEUE_RECORD_SINCE;
+
+        use super::*;
+
+        const QUEUE: &str = "/api/factory/runs/rawphp__softfac__8__1/queue";
+        const AGAIN: &str =
+            "/api/projects/0b8f5a0e-5b0c-4f3e-9d43-0d0f7a6f2c11/merge-queue/try-again";
+
+        #[test]
+        fn only_the_merge_queues_buttons_need_the_constant() {
+            for path in [QUEUE, AGAIN] {
+                assert_eq!(needs(path, b"{}"), QUEUE_RECORD_SINCE, "{path}");
+            }
+            for path in [
+                QUEUE.replace("queue", "merge"),
+                AGAIN.replace("try-again", "other"),
+            ] {
+                assert_eq!(needs(&path, b"{}"), MIN_PROTOCOL, "{path}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_press_to_a_peer_below_the_constant_is_older_and_never_dialled() {
+            for path in [QUEUE, AGAIN] {
+                let (me, old) = (MachineId::random(), MachineId::random());
+                let (_dir, peers, dialed) = listing(me, old);
+                peers.inner.heard_from(old);
+                let (link, _unread) = mpsc::channel(4);
+                let _open = peers.inner.opened(old, QUEUE_RECORD_SINCE - 1, link);
+                match peers.call(old, path, None, b"{}").await {
+                    Err(CallError::Older(name)) => assert_eq!(name, "peer"),
+                    other => panic!("not refused as older: {other:?}"),
+                }
+                assert!(lock(&dialed).is_empty(), "{path} was sent");
+            }
+        }
+    }
+
     mod pull_read {
         use foundry_proto::messages::PULL_READ_SINCE;
 
