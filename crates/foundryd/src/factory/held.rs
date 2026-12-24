@@ -453,7 +453,7 @@ pub(crate) async fn run_with(
         codex.read_finished(checked).await;
         sandbox.read_finished().await;
         sandbox.begin_when_due(&clock);
-        let able = sandbox.able.as_ref().map(|()| ()).map_err(Unable::said);
+        let able = sandbox.able.as_ref().copied().map_err(Unable::said);
         // No `last` makes the check write whatever it finds.
         let (store, secrets, install, keys, watch, link, probed) = (
             store.clone(),
