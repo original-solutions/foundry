@@ -4,6 +4,7 @@ type Part = { kind: "text"; lines: string[] } | { kind: "list"; list: List } | {
 
 interface Item {
   number: number;
+  content: number;
   parts: Part[];
 }
 
@@ -30,13 +31,14 @@ interface Marker {
   indent: number;
   ordered: boolean;
   start: number;
+  content: number;
   text: string;
 }
 
 function marker(line: string): Marker | null {
   const found = ITEM.exec(line);
   if (!found) return null;
-  return { indent: found[1].length, ordered: found[2] === undefined, start: found[3] === undefined ? 1 : Number(found[3]), text: found[4] };
+  return { indent: found[1].length, ordered: found[2] === undefined, start: found[3] === undefined ? 1 : Number(found[3]), content: line.length - found[4].length, text: found[4] };
 }
 
 function startsBlock(line: string, inParagraph: boolean): boolean {
@@ -60,7 +62,7 @@ function itemFence(lines: string[], from: number, indent: number, run: number): 
     const line = lines[at];
     const own = indentOf(line);
     const closes = closesFence(line.trimStart(), run);
-    if (!closes && !blank(line) && own < indent) break;
+    if (!closes && !blank(line) && own < indent && marker(line)) break;
     shown.push(line.slice(Math.min(own, indent)));
     at += 1;
     if (closes) break;
@@ -76,9 +78,18 @@ function parseList(lines: string[], from: number, first: Marker): [List, number]
     if (blank(line)) {
       let next = at;
       while (next < lines.length && blank(lines[next])) next += 1;
-      if (next < lines.length && list.items.length > 0 && opensFence(lines[next].trimStart()) && indentOf(lines[next]) > list.indent) {
-        at = next;
-        continue;
+      const follow = lines[next] ?? "";
+      const last = list.items.at(-1);
+      if (last && !blank(follow) && !marker(follow) && indentOf(follow) > list.indent) {
+        if (opensFence(follow.trimStart())) {
+          at = next;
+          continue;
+        }
+        if (indentOf(follow) >= last.content && !HEADING.test(follow)) {
+          last.parts.push({ kind: "text", lines: [follow.trim()] });
+          at = next + 1;
+          continue;
+        }
       }
       const item = next < lines.length ? marker(lines[next]) : null;
       if (!item || item.indent < list.indent || (item.indent <= list.indent + 1 && item.ordered !== list.ordered)) return [list, at];
@@ -91,7 +102,7 @@ function parseList(lines: string[], from: number, first: Marker): [List, number]
       if (item.indent < list.indent) return [list, at];
       if (item.indent <= list.indent + 1 || !last) {
         if (item.ordered !== list.ordered) return [list, at];
-        list.items.push({ number: item.start, parts: [{ kind: "text", lines: [item.text] }] });
+        list.items.push({ number: item.start, content: item.content, parts: [{ kind: "text", lines: [item.text] }] });
         at += 1;
         continue;
       }
@@ -296,9 +307,10 @@ function Fence({ text }: { text: string }) {
   return <pre className="rounded bg-neutral-900 p-2 font-mono text-xs whitespace-pre-wrap wrap-anywhere text-neutral-200">{text}</pre>;
 }
 
-function PartShown({ part }: { part: Part }) {
+function PartShown({ part, first }: { part: Part; first: boolean }) {
   switch (part.kind) {
     case "text":
+      if (!first) return <p className="mt-1">{inline(part.lines.join("\n"))}</p>;
       return <>{inline(part.lines.join("\n"))}</>;
     case "list":
       return <ListShown list={part.list} />;
@@ -311,7 +323,7 @@ function ListShown({ list }: { list: List }) {
   const items = list.items.map((item, index) => (
     <li key={index} className="whitespace-pre-line" value={list.ordered && index > 0 && item.number !== list.items[index - 1].number + 1 ? item.number : undefined}>
       {item.parts.map((part, at) => (
-        <PartShown key={at} part={part} />
+        <PartShown key={at} part={part} first={at === 0} />
       ))}
     </li>
   ));
