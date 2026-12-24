@@ -743,6 +743,7 @@ mod tests {
             stop_requested: true,
             gate_machine: Some(machine),
             conflict: false,
+            merge_blocked: None,
             gate_attempt: None,
         }];
         let held_up = vec![HeldUp {

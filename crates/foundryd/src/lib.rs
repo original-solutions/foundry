@@ -8,6 +8,7 @@ pub mod attention;
 pub mod base64;
 pub mod claude_auth;
 pub mod clock;
+mod codex_models;
 pub mod coordinator;
 pub mod daemon;
 pub mod dashboard;

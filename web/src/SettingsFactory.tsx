@@ -1,12 +1,14 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useRef, useState, type FC, type ReactNode } from "react";
 import { ChevronIcon } from "./accountIcons";
-import { factoryOverview, refusedField, saveFactorySettings, type FactoryOverview, type FactorySettings, type PoolMode } from "./api";
+import { factoryOverview, refusedField, saveFactorySettings, type FactoryOverview, type FactorySave, type FactorySettings, type PoolMode } from "./api";
 import { numberIn } from "./dial";
 import { factoryKey } from "./factory";
 import { ClaimSwitch, Stepper } from "./FactoryDial";
 import { EffortPicker } from "./EffortPicker";
-import { defaultText, factoryDefaults, factoryFields, factoryTexts, POOL_OPTIONS, type FactoryTexts } from "./factoryFields";
+import { AGENT_OPTIONS, CODEX_KEYS, codexEfforts, codexMissing, codexModels, codexSent, defaultText, everyFactoryField, factoryDefaults, factoryFields, factoryTexts, POOL_OPTIONS, type AgentChoice, type CodexTexts, type FactoryTexts } from "./factoryFields";
+import { CODEX_OPEN } from "./generated/limits";
+import type { AgentHeldModel } from "./generated/wire";
 import { couldNot } from "./labels";
 import { useLanding } from "./landing";
 import { button, field, fieldLook } from "./Modal";
@@ -50,6 +52,43 @@ export function Locked({ access, children }: { access: Access; children: ReactNo
   );
 }
 
+type CodexOffer = Required<AgentHeldModel>[];
+
+export function CodexControl({ part, id, values, models, onChange }: { part: keyof CodexTexts; id: string; values: CodexTexts; models: CodexOffer; onChange: (patch: Partial<CodexTexts>) => void }) {
+  const value = values[part];
+  if (part === "agent") {
+    return (
+      <select id={id} value={value} onChange={(e) => onChange({ agent: e.target.value as AgentChoice })} className={field}>
+        {AGENT_OPTIONS.map((o) => (
+          <option key={o.value} value={o.value}>
+            {o.text}
+          </option>
+        ))}
+      </select>
+    );
+  }
+  const look = `${field} font-mono`;
+  if (part === "codex_model" && models.length === 0) {
+    return <input id={id} autoComplete="off" spellCheck={false} value={value} onChange={(e) => onChange({ codex_model: e.target.value })} className={look} />;
+  }
+  const offered = part === "codex_model" ? models.map((m) => m.model) : codexEfforts(models, values.codex_model);
+  const pick = (picked: string) => {
+    if (part === "codex_effort") return onChange({ codex_effort: picked });
+    const keeps = codexEfforts(models, picked).includes(values.codex_effort);
+    onChange({ codex_model: picked, ...(!keeps && { codex_effort: "" }) });
+  };
+  return (
+    <select id={id} value={value} onChange={(e) => pick(e.target.value)} className={look}>
+      <option value="">{part === "codex_model" ? "Choose a model" : "Choose an effort"}</option>
+      {[...offered, ...(value && !offered.includes(value) ? [value] : [])].map((o) => (
+        <option key={o} value={o}>
+          {o}
+        </option>
+      ))}
+    </select>
+  );
+}
+
 export const SettingsFactory: FC<PageProps> = ({ state, machines, here }) => {
   const access = settingAccess("factory", actingCoordinator(machines, here), state.protocols, state.protocol);
   const { data: overview, error } = useQuery({ queryKey: factoryKey, queryFn: factoryOverview, retry: false });
@@ -62,12 +101,12 @@ export const SettingsFactory: FC<PageProps> = ({ state, machines, here }) => {
       )}
       {!overview && !error && <p className="text-sm text-neutral-500">Loading…</p>}
       <SettingsFactoryStatus state={state} machines={machines} overview={overview} />
-      {overview && <Form saved={overview.settings} access={access} />}
+      {overview && <Form saved={overview.settings} access={access} models={codexModels(state.held, machines)} />}
     </Page>
   );
 };
 
-function Form({ saved, access }: { saved: FactorySettings; access: Access }) {
+function Form({ saved, access, models }: { saved: FactorySettings; access: Access; models: CodexOffer }) {
   const client = useQueryClient();
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
@@ -75,9 +114,10 @@ function Form({ saved, access }: { saved: FactorySettings; access: Access }) {
   const [refusals, setRefusals] = useState<Refusal[]>([]);
 
   const now = factoryTexts(saved);
-  const draft = useReviewDraft(now, (a, b) => diff(a, b, factoryFields), (key, value) => diff(now, { ...now, [key]: value }, factoryFields).length === 0);
+  const draft = useReviewDraft(now, (a, b) => diff(a, b, everyFactoryField), (key, value) => diff(now, { ...now, [key]: value }, everyFactoryField).length === 0);
   const { values } = draft;
-  const changes = diff(now, values, factoryFields);
+  const rows = factoryFields(now, values);
+  const changes = diff(now, values, rows);
   const stale = changes.map((c) => c.key).filter((key) => draft.moved.has(key));
   useLeaveGuard(changes.length > 0);
 
@@ -87,13 +127,19 @@ function Form({ saved, access }: { saved: FactorySettings; access: Access }) {
     draft.set({ [key]: value } as Partial<FactoryTexts>);
   };
 
+  const setCodex = (patch: Partial<CodexTexts>) => {
+    if (!access.editable) return;
+    setRefusals((r) => r.filter((x) => !(CODEX_KEYS as readonly (string | undefined)[]).includes(x.key)));
+    draft.set(patch);
+  };
+
   const discard = () => {
     draft.discard();
     setRefusals([]);
   };
 
   const save = async (): Promise<Refusal[]> => {
-    const next: FactorySettings = {
+    const next: FactorySave = {
       paused: values.paused,
       pool: values.pool,
       model: values.model.trim(),
@@ -102,15 +148,18 @@ function Form({ saved, access }: { saved: FactorySettings; access: Access }) {
       max_gates: numberIn(values.max_gates),
       poll_seconds: numberIn(values.poll_seconds),
       feedback_seconds: numberIn(values.feedback_seconds),
+      ...codexSent(CODEX_OPEN.builds, values, "agent" in draft.edits),
     };
     const refuse = (found: Refusal[]) => {
       setRefusals(found);
       return found;
     };
+    const missing = CODEX_OPEN.builds ? codexMissing(values) : undefined;
+    if (missing) return refuse([{ key: missing, message: "Choose a Codex model and an effort for builds." }]);
     const sent = Object.keys(draft.edits) as (keyof FactoryTexts)[];
     const settle = draft.send(sent);
     try {
-      const answer = await saveFactorySettings(next);
+      const answer = await saveFactorySettings(next, saved.codex);
       client.setQueryData<FactoryOverview>(factoryKey, (old) => old && { ...old, settings: answer });
       const answered = factoryTexts(answer);
       settle(Object.fromEntries(sent.map((key) => [key, answered[key]])) as Partial<FactoryTexts>);
@@ -118,35 +167,35 @@ function Form({ saved, access }: { saved: FactorySettings; access: Access }) {
       return refuse([]);
     } catch (e) {
       settle({});
-      const named = refusedField(e, factoryFields.map((d) => d.key));
-      return refuse([{ key: named, message: e instanceof Error ? e.message : "The settings were not saved." }]);
+      const named = refusedField(e, [...everyFactoryField.map((d) => d.key), "codex"]);
+      return refuse([{ key: named === "codex" ? "codex_model" : named, message: e instanceof Error ? e.message : "The settings were not saved." }]);
     }
   };
 
   return (
     <>
       <div ref={root}>
-        {factoryFields.map((def) => {
+        {rows.map((def) => {
           const key = def.key;
           const control = `${id}-${key}`;
           const name = def.name !== undefined && def.name !== def.label ? { "aria-label": def.name } : {};
           const note = refusals.find((r) => r.key === key);
           const isStale = stale.includes(key);
           const shown = def.show ? def.show(now[key]) : now[key];
-          const offDefault = diff(values, { ...values, [key]: factoryDefaults[key] }, [def]).length > 0;
+          const offDefault = !def.required && diff(values, { ...values, [key]: factoryDefaults[key] }, [def]).length > 0;
           return (
             <Row
               key={key}
               land={key}
               label={def.label}
-              help={<DefaultHelp help={def.help} value={defaultText(def)} />}
+              help={def.required ? def.help : <DefaultHelp help={def.help} value={defaultText(def)} />}
               htmlFor={control}
               changed={changes.some((c) => c.key === key)}
               stale={isStale}
               note={
                 (note || isStale) && (
                   <p className={`mt-1 text-xs ${note ? "text-red-400" : "text-amber-300"}`}>
-                    {note ? note.message : `This changed elsewhere, to ${String(shown)}, since you edited it.`}
+                    {note ? note.message : `This changed elsewhere, to ${String(shown) || "empty"}, since you edited it.`}
                   </p>
                 )
               }
@@ -176,6 +225,8 @@ function Form({ saved, access }: { saved: FactorySettings; access: Access }) {
                   />
                 ) : def.kind === "effort" ? (
                   <EffortPicker id={control} disabled={!access.editable} value={values.effort} onChange={(effort) => set("effort", effort)} className={`mt-1 w-full rounded ${fieldLook} py-1 font-mono text-sm focus-within:border-neutral-400`} />
+                ) : key === "agent" || key === "codex_model" || key === "codex_effort" ? (
+                  <CodexControl part={key} id={control} values={values} models={models} onChange={setCodex} />
                 ) : def.numeric ? (
                   <Stepper id={control} name={def.name ?? def.label} value={values[key] as string} saved={now[key] as string} step={def.step ?? 1} reads={def.reads} onChange={(value) => set(key, value)} />
                 ) : (

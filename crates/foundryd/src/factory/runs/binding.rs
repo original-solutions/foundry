@@ -92,7 +92,7 @@ pub(super) fn check(
 #[cfg(test)]
 mod tests {
     use super::{Unbound, check, does_not_exist, not_a_draft};
-    use crate::factory::github::{Mergeable, PullRequest};
+    use crate::factory::github::{MergeState, Mergeable, PullRequest};
     use crate::factory::runs::progress::Seen;
     use crate::factory::runs::{Stop, StuckCode};
 
@@ -107,6 +107,7 @@ mod tests {
             base_ref: base.into(),
             head_sha: "abc123".into(),
             mergeable: Mergeable::Mergeable,
+            merge_state: MergeState::Clean,
             created_at: "2026-12-01T00:00:00Z".into(),
         }
     }

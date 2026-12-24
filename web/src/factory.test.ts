@@ -269,6 +269,12 @@ describe("settingsLine", () => {
       "opus · high effort · 1 run at once · 3 gates at once · looks every 30s · feedback every 300s",
     );
   });
+
+  it("starts with the Codex model and effort while the settings hold them for builds", () => {
+    expect(settingsLine({ paused: false, model: "opus", effort: "high", max_runs: 1, max_gates: 3, poll_seconds: 30, feedback_seconds: 300, codex: { model: "gpt-5.6-sol", effort: "medium" } })).toBe(
+      "gpt-5.6-sol · medium effort · 1 run at once · 3 gates at once · looks every 30s · feedback every 300s",
+    );
+  });
 });
 
 describe("projectLine: a spent GitHub limit in local time", () => {

@@ -1922,6 +1922,96 @@ describe("a Ready for merge card whose pull request conflicts", () => {
   });
 });
 
+describe("merge_blocked", () => {
+  const PR = "https://github.com/o/r/pull/7";
+  const WAITS = "Checks still running";
+  const ready = (extra: Partial<LiveRun> = {}) =>
+    runCard(liveRun({ run: "o__r__42__1", title: "Fix login", step: "pr-open", pr_url: PR, ...extra }), "merge", { prUrl: PR });
+  const mergeIn = (scope: HTMLElement) => within(scope).queryByRole("button", { name: "Merge" });
+  const dialog = () => screen.queryByRole("dialog");
+
+  function board(first: Placed) {
+    const shared = client();
+    const ui = (card: Placed) => (
+      <QueryClientProvider client={shared}>
+        <FlowCard card={card} now={NOW} projects={projects} machines={[studio]} typical={undefined} />
+      </QueryClientProvider>
+    );
+    const { rerender } = render(ui(first));
+    return { card: () => screen.getByRole("article"), arrives: (next: Placed) => rerender(ui(next)) };
+  }
+
+  it("shows the sentence as muted text in place of Merge, and keeps Open PR", () => {
+    const card = show(ready({ merge_blocked: WAITS }));
+    expect(mergeIn(card)).toBeNull();
+    expect(within(card).getByText(WAITS).className).toContain("text-(--flow-muted)");
+    expect(within(card).getByRole("link", { name: "Open PR" }).getAttribute("href")).toBe(PR);
+  });
+
+  it("shows Merge on a run without the field, as an older build sends it", () => {
+    const card = show(ready());
+    expect((mergeIn(card) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("still shows Resolve conflicts on a run with conflict, whatever merge_blocked says", () => {
+    const card = show(ready({ conflict: true, merge_blocked: WAITS }));
+    expect(within(card).getByRole("button", { name: "Resolve conflicts" })).toBeDefined();
+    expect(within(card).queryByText(WAITS)).toBeNull();
+    expect(mergeIn(card)).toBeNull();
+  });
+
+  it("shows Merge again once the reason is gone", () => {
+    const { card, arrives } = board(ready({ merge_blocked: WAITS }));
+    arrives(ready());
+    expect(mergeIn(card())).not.toBeNull();
+    expect(within(card()).queryByText(WAITS)).toBeNull();
+  });
+
+  it("closes an open merge dialog and posts nothing, and does not open it again once the reason is gone", async () => {
+    const daemon = fakeDaemon({}, json(200, { merged: true }));
+    const { card, arrives } = board(ready());
+    fireEvent.click(mergeIn(card()) as HTMLElement);
+    expect(dialog()).not.toBeNull();
+    arrives(ready({ merge_blocked: WAITS }));
+    await waitFor(() => expect(dialog()).toBeNull());
+    expect(within(card()).getByText(WAITS)).toBeDefined();
+    arrives(ready());
+    expect(mergeIn(card())).not.toBeNull();
+    expect(dialog()).toBeNull();
+    expect(daemon.calls).toEqual([]);
+  });
+
+  it("still reads Merging… and then Merged on a merge already sent", async () => {
+    let answer: (reply: Response) => void = () => {};
+    fakeDaemon({}, new Promise<Response>((resolve) => (answer = resolve)));
+    const { card, arrives } = board(ready());
+    fireEvent.click(mergeIn(card()) as HTMLElement);
+    fireEvent.click(mergeIn(dialog() as HTMLElement) as HTMLElement);
+    await within(card()).findByRole("button", { name: "Merging…" });
+    arrives(ready({ merge_blocked: WAITS }));
+    expect(within(card()).getByRole("button", { name: "Merging…" })).toBeDefined();
+    expect(within(card()).queryByText(WAITS)).toBeNull();
+    answer(json(200, { merged: true }));
+    await within(card()).findByRole("button", { name: "Merged" });
+    expect(within(card()).queryByText(WAITS)).toBeNull();
+  });
+
+  it("keeps a refused merge's message, which can wrap anywhere, beside the reason that arrives after it", async () => {
+    const refused = "Head sha was modified: 0123456789abcdef0123456789abcdef01234567";
+    fakeDaemon({}, json(409, { error: refused }));
+    const { card, arrives } = board(ready());
+    fireEvent.click(mergeIn(card()) as HTMLElement);
+    fireEvent.click(mergeIn(dialog() as HTMLElement) as HTMLElement);
+    const alert = await within(card()).findByRole("alert");
+    expect(alert.textContent).toBe(refused);
+    expect(alert.className).toContain("wrap-anywhere");
+    arrives(ready({ merge_blocked: WAITS }));
+    expect(within(card()).getByRole("alert").textContent).toBe(refused);
+    expect(within(card()).getByText(WAITS)).toBeDefined();
+    expect(mergeIn(card())).toBeNull();
+  });
+});
+
 describe("flow filter chip", () => {
   beforeEach(() => clearFlowFilter());
 
