@@ -2958,13 +2958,12 @@ async fn merge_queue(
     if !settings.projects.iter().any(|held| held.id == project) {
         return Err(ApiError::NotFound(format!("no project {project} here")));
     }
-    let stored = merging::queued(&settings, project);
-    let gate = MergeQueueGate {
-        open: stored,
+    let shut = MergeQueueGate {
+        open: false,
         waits_for: Vec::new(),
-        refused: stored.then(|| NO_MERGE_QUEUE.to_owned()),
+        refused: None,
     };
-    view.answer(to_json(&gate)?).await
+    view.answer(to_json(&shut)?).await
 }
 
 async fn project_factory(
@@ -7592,32 +7591,24 @@ mod view_tests {
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn the_queue_is_not_open_and_one_already_stored_can_only_be_turned_off() {
+        async fn the_queue_is_not_open_whatever_is_stored() {
             let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
             let alone = &fleet[0];
             let path = format!("/api/projects/{}/merge-queue", project_id());
             assert_eq!(alone.get(&path).await, (200, json!({ "open": false })));
-            for merge_queue in [MergeQueue::Press, MergeQueue::Auto] {
-                stored(
-                    alone,
-                    ProjectFactory {
-                        merge_queue,
-                        ..ProjectFactory::default()
-                    },
-                );
-                assert_eq!(
-                    alone.get(&path).await,
-                    (200, json!({ "open": true, "refused": NOT_YET }))
-                );
+            for merge_queue in [MergeQueue::Off, MergeQueue::Press, MergeQueue::Auto] {
+                for release_manager in [true, false] {
+                    stored(
+                        alone,
+                        ProjectFactory {
+                            merge_queue,
+                            release_manager,
+                            ..ProjectFactory::default()
+                        },
+                    );
+                    assert_eq!(alone.get(&path).await, (200, json!({ "open": false })));
+                }
             }
-            stored(
-                alone,
-                ProjectFactory {
-                    release_manager: false,
-                    ..ProjectFactory::default()
-                },
-            );
-            assert_eq!(alone.get(&path).await, (200, json!({ "open": false })));
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

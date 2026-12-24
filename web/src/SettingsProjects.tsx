@@ -709,6 +709,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
                     {isOpen && saved && (
                       <MergeQueueBlock
                         project={p}
+                        stored={saved.merge_queue ?? "off"}
                         mode={String(values[keyMergeQueue(p.id)])}
                         releaseManager={values[keyReleaseManager(p.id)] === true}
                         locked={factoryReason}
@@ -748,6 +749,7 @@ async function readQueueGate(project: string): Promise<Required<MergeQueueGate>>
 
 function MergeQueueBlock({
   project,
+  stored,
   mode,
   releaseManager,
   locked,
@@ -756,6 +758,7 @@ function MergeQueueBlock({
   onChange,
 }: {
   project: Project;
+  stored: MergeQueue;
   mode: string;
   releaseManager: boolean;
   locked: string | undefined;
@@ -765,9 +768,32 @@ function MergeQueueBlock({
 }) {
   const id = useId();
   const gate = useQuery({ queryKey: ["merge-queue", project.id], queryFn: () => readQueueGate(project.id), retry: false }).data;
-  if (!gate?.open) return null;
-  const onlyOff = gate.waits_for.length > 0 || gate.refused !== "";
   const modeKey = keyMergeQueue(project.id);
+  if (gate === undefined) return null;
+  if (!gate.open) {
+    if (stored === "off") return null;
+    return (
+      <tr className="bg-neutral-900/70">
+        <td colSpan={7} className="px-3 pb-3">
+          <Row
+            label="Merges through its queue"
+            help="This build has no merge queue yet. While this is on, Foundry merges none of this project's pull requests."
+            htmlFor={`${id}-stored`}
+            {...marksOf(modeKey)}
+            note={
+              <>
+                {noteFor(modeKey)}
+                <LockedReason reason={locked} />
+              </>
+            }
+          >
+            <Switch id={`${id}-stored`} label={`Merges through its queue for ${project.name}`} checked={mode !== "off"} disabled={locked !== undefined} onChange={(next) => onChange(modeKey, next ? stored : "off")} />
+          </Row>
+        </td>
+      </tr>
+    );
+  }
+  const onlyOff = gate.waits_for.length > 0 || gate.refused !== "";
   const managerKey = keyReleaseManager(project.id);
   return (
     <tr className="bg-neutral-900/70">
