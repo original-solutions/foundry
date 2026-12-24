@@ -264,7 +264,7 @@ On foundry, the canary runs are read from their run records: one run with findin
 - A project whose effective `review` is `off` gates exactly as before.
 - With the effective `review` at `review-gate` or `shadow`, no pull request is marked ready or labelled `factory:pr-open` without a saved review-gate round of 5/5 on its head, posted on the pull request by the factory's login.
 - Open findings reach the build session, and every stop with a saved round names its open ids.
-- A settle from the factory's login is never counted. A settle from the project's Director login on a ruling is counted, and is posted only by the worker's arbiter step.
+- A settle from the factory's login is never counted. A settle from the project's Director login, on a ruling or for a person's decision, is counted. Only two steps post one: the worker's arbiter step, for a ruling with no `unsure`, and the coordinator, for the `wrong` rulings kept with a question once a person has answered it (`arbiter.md`, A28).
 - No round runs on a head already reviewed while findings are open on it.
 - No text from the pull request or the issue is run as a command.
 - The exit criterion above holds over 10 foundry runs.

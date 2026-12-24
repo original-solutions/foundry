@@ -111,7 +111,7 @@ Designed in `~/Documents/foundry-board.pen`, page **Director**.
 
 ## Changes to other documents
 
-- `AGENTS.md`: the token bullet says the director's token is read only for a ruling, and the session bullet names the director session.
+- `AGENTS.md`: the token bullet says the director's token is read only for a ruling or for a person's decision on one, and the session bullet names the director session.
 - [P2-factory.md](P2-factory.md): the approval rule gains D9c's one exception; "When an instructor answers and sets `factory:ready`" gains the director's answer; "Retry stays an instructor's" gains `stuck_retry`.
 - [arbiter.md](arbiter.md): A23 is retired in favour of D10 ([one-director.md](one-director.md), M3).
 - The `factory-build` skill, whose source is `~/EA/skills/factory-build` (see [install.md](../install.md#the-factory-build-skill)): the launch message carries the director's answer and says how to treat it.
