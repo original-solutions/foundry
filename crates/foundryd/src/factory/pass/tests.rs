@@ -24274,6 +24274,22 @@ mod a_ruling_waiting_30_minutes_for_the_directors_token {
         );
     }
 
+    #[test]
+    fn a_waiting_comment_from_before_the_lost_post_is_not_taken_as_it() {
+        let mut posted = waiting();
+        pass_at(&mut posted, 30);
+        let body = said(&posted.rig)[0].1.clone();
+        let mut w = waiting();
+        w.rig.hub.comment_as(5, LOGIN, &body);
+        w.rig.hub.fail("issue comment 5 ", 1);
+        w.wall.store(w.t0 + 30 * MINUTE_MS, Ordering::SeqCst);
+        w.rig.pass();
+        assert_eq!(said(&w.rig).len(), 1, "{:?}", w.rig.hub.lock().comments);
+        pass_at(&mut w, 31);
+        assert_eq!(said(&w.rig).len(), 2, "{:?}", w.rig.hub.lock().comments);
+        assert_eq!(count(&w.rig, &w.run, "ruling-secret-posted 1"), 1);
+    }
+
     fn issue_reads(rig: &Rig) -> usize {
         rig.hub
             .calls()
