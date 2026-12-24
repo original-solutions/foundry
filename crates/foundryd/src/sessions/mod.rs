@@ -29,7 +29,7 @@ use axum::Router;
 use axum::routing::{get, post};
 use bytes::Bytes;
 use foundry_proto::away::{ScheduleEvent, TrailEvent, TrailState};
-use foundry_proto::factory::IdentityKey;
+use foundry_proto::factory::{IdentityKey, Provider};
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{
     AnyRecord, Origin, Record, Session, SessionAccount, Terminal, Workspace,
@@ -43,7 +43,7 @@ use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
-use foundry_proto::factory::{KeysMode, Provider};
+use foundry_proto::factory::KeysMode;
 
 use crate::gateway::{Gateway, gateway_key, stored_gateway, url_now};
 use crate::lock::lock;
@@ -64,6 +64,7 @@ pub(crate) mod expiry;
 pub mod factory;
 mod hooks;
 mod limit;
+pub(crate) mod links;
 pub mod message;
 pub mod result_line;
 pub mod state;
@@ -185,6 +186,14 @@ fn ran(body: &mut Session, model: Option<&str>) {
     }
 }
 
+fn transcript_after(body: &Session, conversation: &str, named: Option<&str>) -> Option<String> {
+    let keeps =
+        body.provider == Provider::Codex && body.conversation.as_deref() == Some(conversation);
+    named
+        .map(str::to_owned)
+        .or_else(|| body.transcript.clone().filter(|_| keeps))
+}
+
 fn trail_state(state: SessionState) -> Option<TrailState> {
     match state {
         SessionState::Working => Some(TrailState::Working),
@@ -283,6 +292,7 @@ struct Inner {
     login: Arc<claude::Login>,
     /// Held while a worktree is marked trusted, so two starts never overwrite each other.
     trust: Mutex<()>,
+    walking: Arc<tokio::sync::Mutex<()>>,
     live: Mutex<HashMap<SessionId, Arc<Live>>>,
     unsettle: unsettle::Turns,
     #[cfg(test)]
@@ -298,6 +308,7 @@ struct Inner {
 /// A session this daemon started, or took up from the daemon before it.
 struct Live {
     id: SessionId,
+    provider: foundry_proto::factory::Provider,
     /// What the session's hooks present as a bearer token.
     token: String,
     /// What the session was given and the store may since have let go of. Read back from the given
@@ -371,6 +382,7 @@ impl Sessions {
                 config,
                 session_keys: OnceLock::new(),
                 trust: Mutex::new(()),
+                walking: Arc::default(),
                 live: Mutex::default(),
                 unsettle: Mutex::default(),
                 #[cfg(test)]
@@ -405,6 +417,10 @@ impl Sessions {
 
     pub fn login(&self) -> Arc<claude::Login> {
         self.inner.login.clone()
+    }
+
+    pub(crate) fn link_check(&self) -> links::LinkCheck {
+        self.inner.link_check()
     }
 
     pub fn with_lessons(self, sender: crate::lessons::Sender) -> Self {
@@ -767,6 +783,7 @@ impl Inner {
         let (activity, _) = watch::channel(Instant::now());
         let live = Arc::new(Live {
             id,
+            provider: agent.provider(),
             token,
             given: given_values.clone(),
             body: tokio::sync::Mutex::new(Session {
@@ -1672,6 +1689,7 @@ impl Inner {
         let started = (session.state != SessionState::Starting).then(Instant::now);
         let live = Arc::new(Live {
             id,
+            provider: session.provider,
             token,
             given,
             body: tokio::sync::Mutex::new(session),
@@ -1852,6 +1870,15 @@ impl Inner {
         self.git_home()
             .map(Into::into)
             .or_else(|| std::env::var_os("HOME"))
+    }
+
+    fn link_check(&self) -> links::LinkCheck {
+        links::LinkCheck::new(
+            self.hub_home(),
+            self.data.clone(),
+            self.login.clone(),
+            self.walking.clone(),
+        )
     }
 
     async fn stage_hub(&self) {
@@ -2044,8 +2071,8 @@ impl Inner {
     }
 
     async fn take_prompt(&self, body: &mut Session, conversation: &str, transcript: Option<&str>) {
+        body.transcript = transcript_after(body, conversation, transcript);
         body.conversation = Some(conversation.to_owned());
-        body.transcript = transcript.map(str::to_owned);
         if body.folder.is_none() {
             body.folder = self.workspace_folder(body.workspace).await;
         }
@@ -3173,6 +3200,47 @@ async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, SessionError> {
     Ok(tokio::task::spawn_blocking(work).await?)
+}
+
+#[cfg(test)]
+mod prompt_transcript {
+    use super::*;
+
+    fn held(provider: Provider) -> Session {
+        serde_json::from_value(serde_json::json!({
+            "id": uuid::Uuid::nil(),
+            "workspace": uuid::Uuid::nil(),
+            "terminal": uuid::Uuid::nil(),
+            "model": "gpt-5.5-codex",
+            "state": "idle",
+            "provider": provider,
+            "conversation": "conv-a",
+            "transcript": "/codex/conv-a.jsonl",
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_null_path_keeps_the_one_there_only_in_the_same_codex_conversation() {
+        let codex = held(Provider::Codex);
+        assert_eq!(
+            transcript_after(&codex, "conv-a", None).as_deref(),
+            Some("/codex/conv-a.jsonl")
+        );
+        assert_eq!(transcript_after(&codex, "conv-b", None), None);
+        let claude = held(Provider::Claude);
+        assert_eq!(transcript_after(&claude, "conv-a", None), None);
+    }
+
+    #[test]
+    fn a_named_path_is_taken_in_any_conversation() {
+        for provider in [Provider::Codex, Provider::Claude] {
+            for conversation in ["conv-a", "conv-b"] {
+                let path = transcript_after(&held(provider), conversation, Some("/new.jsonl"));
+                assert_eq!(path.as_deref(), Some("/new.jsonl"));
+            }
+        }
+    }
 }
 
 /// [`Sessions::adopt`] against a store that is busy for a while. The sessions are ones whose

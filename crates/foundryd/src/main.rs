@@ -139,6 +139,8 @@ enum FactoryCommand {
             problem with the whole file, where `<file>` is the file checked, and the check exits 1 \
             when any prints. Each key the factory reads and ignores prints a note, which leaves the exit \
             code alone. A merge setting the factory will not act on prints a note too. \
+            So does each workflow of the repository the file is in that runs on a push to a \
+            `foundry-queue-build/` branch, where the merge queue builds a candidate. \
             The check exits 0 when the file loads.\n\n\
             It cannot check rules that compare the file with the fleet's settings, such as a \
             project's logins against its `instructors`. It reads no network and no secret."
@@ -214,6 +216,14 @@ fn factory_init(login: &str, gate: &[String], base: &str) -> ExitCode {
     }
 }
 
+fn workflow_notes(path: &Path) {
+    for workflow in config::workflows_on_queue_build(path) {
+        println!(
+            "note: {workflow}: runs on a push to a foundry-queue-build/ branch; leave those branches out before you turn the merge queue on"
+        );
+    }
+}
+
 fn factory_check(path: &Path) -> ExitCode {
     let Ok(text) = std::fs::read_to_string(path) else {
         eprintln!("{}: cannot be read", path.display());
@@ -232,6 +242,7 @@ fn factory_check(path: &Path) -> ExitCode {
             for note in &loaded.merge_notes {
                 println!("note: {note}");
             }
+            workflow_notes(path);
             ExitCode::SUCCESS
         }
         Err(refused) => {
@@ -239,6 +250,7 @@ fn factory_check(path: &Path) -> ExitCode {
                 error.file = path.display().to_string();
                 eprintln!("{error}");
             }
+            workflow_notes(path);
             ExitCode::FAILURE
         }
     }
