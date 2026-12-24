@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use super::factory::{Sent, one_word, read_fields, start_refused};
 use super::session_job::write_new;
-use super::{Api, ApiError, error, unprocessable};
+use super::{Api, ApiError, carry, error, unprocessable};
 use crate::factory::director_thread::sessions::{
     ThreadFile, ThreadKind, ThreadRead, ThreadSession, ThreadStart, ThreadState, ThreadTranscript,
     conversation_folder, thread_folder,
@@ -63,7 +63,7 @@ pub(super) async fn start(
 ) -> Result<Response, ApiError> {
     let StartAsk { workspace, start } = read_fields(body, "start and, for a hand-off, workspace")?;
     if machine != api.peers.me() {
-        return Ok(misdirected(machine));
+        return Ok(carry::misdirected(machine));
     }
     one_word("an effort", &start.effort)?;
     let line = one_line(start.line)?;
@@ -261,7 +261,7 @@ pub(super) async fn end(api: &Api, machine: MachineId, body: &Bytes) -> Result<R
         session,
     } = read_fields(body, "kind, workspace and session")?;
     if machine != api.peers.me() {
-        return Ok(misdirected(machine));
+        return Ok(carry::misdirected(machine));
     }
     if kind == ThreadKind::Conversation && session.is_none() {
         return Err(unprocessable(
@@ -312,14 +312,7 @@ fn elsewhere(api: &Api, machine: MachineId, session: MachineId) -> Option<Respon
     [machine, session]
         .into_iter()
         .find(|named| *named != me)
-        .map(misdirected)
-}
-
-fn misdirected(machine: MachineId) -> Response {
-    error(
-        StatusCode::MISDIRECTED_REQUEST,
-        format!("this call names machine {machine}, not this one, and is not carried on"),
-    )
+        .map(carry::misdirected)
 }
 
 fn failed(reason: String) -> ApiError {

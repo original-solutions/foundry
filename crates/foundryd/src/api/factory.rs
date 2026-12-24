@@ -157,8 +157,8 @@ use serde_json::{Map, Value};
 use super::accounts::can_run;
 use super::carry::{self, Owner, Worker};
 use super::{
-    Api, ApiError, created, director_job, edit_status, error, no_route, on_store, parse_id,
-    unprocessable, unprocessable_field,
+    Api, ApiError, created, director_job, edit_status, no_route, on_store, parse_id, unprocessable,
+    unprocessable_field,
 };
 use crate::coordinator::{Coordinator, CoordinatorError};
 use crate::factory::config::{self, DirectorRefusal, director_refusal};
@@ -505,13 +505,7 @@ struct Create {
 async fn create(api: &Api, body: &Bytes) -> Result<Response, ApiError> {
     let create: Create = read(body)?;
     if create.machine != api.peers.me() {
-        return Ok(error(
-            StatusCode::MISDIRECTED_REQUEST,
-            format!(
-                "this call names machine {}, not this one, and is not carried on",
-                create.machine
-            ),
-        ));
+        return Ok(carry::misdirected(create.machine));
     }
     let made = api
         .workspaces

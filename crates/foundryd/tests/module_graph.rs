@@ -2213,4 +2213,18 @@ mod shared_rules {
             );
         }
     }
+
+    #[test]
+    fn only_carry_answers_a_call_that_names_another_machine() {
+        assert_eq!(
+            files_that_name("MISDIRECTED_REQUEST"),
+            set(&["api/carry.rs"]),
+            "answer it with carry::misdirected"
+        );
+        assert_eq!(
+            files_with_string("is not carried on"),
+            set(&["api/carry.rs"]),
+            "answer it with carry::misdirected"
+        );
+    }
 }

@@ -20,7 +20,7 @@ use crate::sync::call::CallError;
 use crate::workspaces::{PrHead, Restored, WorkspaceError};
 
 use super::accounts::can_run;
-use super::{Api, ApiError, Blockers, Body, carry, created, error, on_store, parse_id, redacted};
+use super::{Api, ApiError, Blockers, Body, carry, created, on_store, parse_id, redacted};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Pick {
@@ -138,11 +138,7 @@ pub(super) async fn create_workspace(
         Some(Pick::Choose | Pick::Vims) | None => None,
     };
     if machine.is_some_and(|m| m != me) || (carried && machine != Some(me)) {
-        let named = machine.map_or_else(|| "no machine".to_owned(), |m| format!("machine {m}"));
-        return Ok(error(
-            StatusCode::MISDIRECTED_REQUEST,
-            format!("this call names {named}, not this one, and is not carried on"),
-        ));
+        return Ok(carry::misdirected(machine));
     }
     let warning = if carried {
         None
