@@ -1765,6 +1765,141 @@ mod merging {
         assert_eq!(pass.base, BASE_TIP);
         assert!(pass.end.clean);
     }
+    mod criteria_that_need_a_person {
+        use super::*;
+        use crate::factory::lifecycle::State;
+        use crate::factory::receipt::NeedsPerson;
+
+        const ONE: &str = "1 acceptance criterion needs a person.";
+        const UNREAD: &str = "the criteria that need a person could not be read.";
+
+        fn listed(flow: &Flow, k: u32, criteria: &[&str]) {
+            flow.wrote(&Step::GateReceiptNeedsPerson {
+                k,
+                items: criteria
+                    .iter()
+                    .map(|criterion| NeedsPerson {
+                        criterion: (*criterion).into(),
+                        what: "a person opens the page".into(),
+                    })
+                    .collect(),
+            });
+        }
+
+        fn merges(flow: &Flow) {
+            assert_eq!(flow.step(), LATER);
+            assert_eq!(flow.merges(), [format!("{PR} {HEAD} * Make it faster")]);
+        }
+
+        fn ruled(flow: &Flow) {
+            flow.wrote(&Step::RulingGateRequested {
+                attempt: 1,
+                k: 2,
+                head: HEAD.into(),
+                target: machine().to_string(),
+                from: 1,
+            });
+        }
+
+        #[test]
+        fn a_head_with_one_is_held_and_no_merge_is_sent() {
+            let flow = ready();
+            listed(&flow, 1, &["It works."]);
+            held_for(12, &flow, ONE);
+        }
+
+        #[test]
+        fn a_head_with_several_says_how_many() {
+            let flow = ready();
+            listed(&flow, 1, &["It works.", "It is quick."]);
+            held_for(12, &flow, "2 acceptance criteria need a person.");
+        }
+
+        #[test]
+        fn a_passing_receipt_that_lists_none_merges() {
+            let flow = ready();
+            let steps = flow.steps();
+            assert!(steps.iter().any(|step| step == "gate-receipt-passed 1"));
+            assert!(!steps.iter().any(|step| step.contains("needs-person")));
+            merges(&flow);
+        }
+
+        #[test]
+        fn a_held_run_stays_at_ready_for_merge_and_a_person_merges_it() {
+            let flow = ready();
+            listed(&flow, 1, &["It works."]);
+            held_for(12, &flow, ONE);
+            let events = flow.rig.events(&flow.run);
+            assert_eq!(read_progress(&events).state, Some(State::PrOpen));
+            assert!(!read_progress(&events).finished);
+            let person = Actor {
+                typename: Some("User".into()),
+                login: "tom".into(),
+            };
+            flow.rig.fake.merged_by(REPO, PR, person, SQUASHED_AS);
+            assert_eq!(flow.step(), LATER);
+            assert_eq!(flow.merge_steps().len(), 1);
+            assert!(flow.merges().is_empty());
+            assert!(flow.undo_comments().is_empty());
+        }
+
+        #[test]
+        fn a_list_that_cannot_be_read_is_held() {
+            for line in [
+                "gate-receipt-needs-person 1 []",
+                "gate-receipt-needs-person 1 [{\"criterion\":",
+                "gate-receipt-needs-person",
+            ] {
+                let flow = ready();
+                flow.rig.step(&flow.run, line);
+                held_for(12, &flow, UNREAD);
+            }
+        }
+
+        #[test]
+        fn a_new_head_is_judged_on_its_own_receipt() {
+            let mut flow = begin(Review::Council);
+            flow.sent_back(&["c1"]);
+            listed(&flow, 1, &["It works."]);
+            flow.pushes(NEXT);
+            assert_eq!(flow.reviewed(passed()), GateStep::Passed { pr: PR });
+            let flow = allowed(flow);
+            let events = flow.rig.events(&flow.run);
+            let pass = gating::council_pass(&events).unwrap();
+            assert_eq!(pass.head, NEXT);
+            assert_eq!(pass.needs_person, Some(0));
+
+            let k = flow
+                .steps()
+                .iter()
+                .filter(|step| step.starts_with("gate-receipt-passed "))
+                .filter_map(|step| step.rsplit(' ').next()?.parse().ok())
+                .next_back()
+                .unwrap();
+            listed(&flow, k, &["It works.", "It is quick."]);
+            let events = flow.rig.events(&flow.run);
+            let pass = gating::council_pass(&events).unwrap();
+            assert_eq!(pass.needs_person, Some(2));
+        }
+
+        #[test]
+        fn a_ruling_carries_the_list_of_the_receipt_it_passes_on() {
+            let flow = ready();
+            listed(&flow, 1, &["It works."]);
+            ruled(&flow);
+            held_for(12, &flow, ONE);
+
+            let flow = ready();
+            flow.rig.step(&flow.run, "gate-receipt-needs-person 1 []");
+            ruled(&flow);
+            held_for(12, &flow, UNREAD);
+
+            let flow = ready();
+            ruled(&flow);
+            merges(&flow);
+        }
+    }
+
     mod what_the_review_found {
         use super::*;
 

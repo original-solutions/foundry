@@ -3762,6 +3762,7 @@ mod tests {
                 factory_paused: Some(false),
                 factory_switch_on: Some(true),
                 coordinator_paused: Some(false),
+                needs_person: Some(0),
                 head_moved: false,
             }
         }
@@ -4099,6 +4100,54 @@ mod tests {
             );
         }
 
+        mod criteria_that_need_a_person {
+            use super::*;
+
+            #[test]
+            fn none_meets_condition_12_and_the_change_merges() {
+                let facts = facts_with(|f| f.needs_person = Some(0));
+                only_condition(&facts, 12, Condition::Holds);
+                assert_eq!(decide(&facts), Decision::Merge);
+            }
+
+            #[test]
+            fn one_or_more_fails_condition_12_and_says_how_many() {
+                failing(12, "1 acceptance criterion needs a person.", |f| {
+                    f.needs_person = Some(1)
+                });
+                failing(12, "2 acceptance criteria need a person.", |f| {
+                    f.needs_person = Some(2)
+                });
+                failing(12, "11 acceptance criteria need a person.", |f| {
+                    f.needs_person = Some(11)
+                });
+            }
+
+            #[test]
+            fn a_count_that_cannot_be_read_fails_condition_12() {
+                failing(
+                    12,
+                    "the criteria that need a person could not be read.",
+                    |f| f.needs_person = None,
+                );
+            }
+
+            #[test]
+            fn it_fails_over_a_condition_that_waits() {
+                let facts = facts_with(|f| {
+                    f.factory_paused = Some(true);
+                    f.needs_person = Some(1);
+                });
+                assert_eq!(
+                    decide(&facts),
+                    Decision::Fails {
+                        condition: 12,
+                        words: sentence("1 acceptance criterion needs a person.")
+                    }
+                );
+            }
+        }
+
         #[test]
         fn missing_evidence_fails_its_condition_with_the_could_not_read_sentence() {
             let cases: Vec<(usize, &str, Change)> = vec![
@@ -4136,6 +4185,9 @@ mod tests {
                 }),
                 (11, "the pause on this machine", |f| {
                     f.coordinator_paused = None
+                }),
+                (12, "the criteria that need a person", |f| {
+                    f.needs_person = None
                 }),
             ];
             for (n, what, change) in cases {
@@ -5259,6 +5311,7 @@ mod tests {
             - 10. Unresolved review threads: 0. Reviews that request changes: 0. It holds.\n\
             - 11. The factory pause: off. The project's Factory switch: on. The pause on this \
             machine: off.\n\
+            - 12. Acceptance criteria that need a person: 0. It holds.\n\
             \n\
             The seats:\n\
             \n\
@@ -5324,6 +5377,7 @@ mod tests {
                 factory_paused: Some(false),
                 factory_switch_on: Some(true),
                 coordinator_paused: Some(false),
+                needs_person: Some(0),
                 head_moved: false,
             }
         }
@@ -5498,7 +5552,7 @@ mod tests {
         }
 
         #[test]
-        fn conditions_3_8_and_10_are_each_shown_with_their_result() {
+        fn conditions_3_8_10_and_12_are_each_shown_with_their_result() {
             type Change = fn(&mut MergeFacts);
             let one = |state, bound| {
                 Some(vec![RequiredCheck {
@@ -5527,7 +5581,23 @@ mod tests {
                  deleted. It fails: the pull request's branch was deleted, so GitHub can no \
                  longer show that the required check lint ran on it."
             ));
-            let told: [(Change, &str, &str); 9] = [
+            let told: [(Change, &str, &str); 12] = [
+                (
+                    |f| f.needs_person = Some(1),
+                    "- 12.",
+                    "that need a person: 1. It fails: 1 acceptance criterion needs a person.",
+                ),
+                (
+                    |f| f.needs_person = Some(3),
+                    "- 12.",
+                    "that need a person: 3. It fails: 3 acceptance criteria need a person.",
+                ),
+                (
+                    |f| f.needs_person = None,
+                    "- 12.",
+                    "that need a person: could not be read. It fails: the criteria that need a \
+                     person could not be read.",
+                ),
                 (
                     |f| f.checks = None,
                     "- 3.",
