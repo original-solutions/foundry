@@ -61,6 +61,7 @@ pub(crate) mod expiry;
 pub mod factory;
 mod hooks;
 mod limit;
+pub(crate) mod links;
 pub mod message;
 pub mod result_line;
 pub mod state;
@@ -280,6 +281,7 @@ struct Inner {
     login: Arc<claude::Login>,
     /// Held while a worktree is marked trusted, so two starts never overwrite each other.
     trust: Mutex<()>,
+    walking: Arc<tokio::sync::Mutex<()>>,
     live: Mutex<HashMap<SessionId, Arc<Live>>>,
     unsettle: unsettle::Turns,
     #[cfg(test)]
@@ -368,6 +370,7 @@ impl Sessions {
                 config,
                 session_keys: OnceLock::new(),
                 trust: Mutex::new(()),
+                walking: Arc::default(),
                 live: Mutex::default(),
                 unsettle: Mutex::default(),
                 #[cfg(test)]
@@ -402,6 +405,10 @@ impl Sessions {
 
     pub fn login(&self) -> Arc<claude::Login> {
         self.inner.login.clone()
+    }
+
+    pub(crate) fn link_check(&self) -> links::LinkCheck {
+        self.inner.link_check()
     }
 
     pub fn with_lessons(self, sender: crate::lessons::Sender) -> Self {
@@ -1692,6 +1699,15 @@ impl Inner {
         self.git_home()
             .map(Into::into)
             .or_else(|| std::env::var_os("HOME"))
+    }
+
+    fn link_check(&self) -> links::LinkCheck {
+        links::LinkCheck::new(
+            self.hub_home(),
+            self.data.clone(),
+            self.login.clone(),
+            self.walking.clone(),
+        )
     }
 
     async fn stage_hub(&self) {

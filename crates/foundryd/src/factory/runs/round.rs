@@ -17,7 +17,7 @@ use crate::factory::lifecycle::State;
 use crate::factory::messages::{self, LAUNCH_FAILED, Message, prepare_output_tail};
 use crate::factory::text;
 use crate::factory::worker::{CreateWorkspace, Target, WorkerError, fleet_machine};
-use crate::sandbox::SANDBOX_REASON;
+use crate::sandbox::{CREDENTIALS_REASON, SANDBOX_REASON};
 use crate::sessions::factory::{FactoryStart, SendRefused};
 use crate::workspaces::{Checkout, FactoryTag, Setup};
 
@@ -608,8 +608,13 @@ pub(super) fn start_first(
                     if u128::from(ctx.ledger.now_ms().saturating_sub(since))
                         >= SANDBOX_WAIT.as_millis() =>
                 {
+                    let reason = if what.starts_with(CREDENTIALS_REASON) {
+                        CREDENTIALS_REASON
+                    } else {
+                        SANDBOX_REASON
+                    };
                     return Ok(Err(Stop {
-                        reason: SANDBOX_REASON.into(),
+                        reason: reason.into(),
                         detail: Some(what),
                         sandbox: true,
                         ..Stop::default()

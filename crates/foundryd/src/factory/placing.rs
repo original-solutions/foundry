@@ -751,7 +751,11 @@ fn not_held(
 fn sandbox_reason(held: &MachineHeld) -> Option<String> {
     match held.sandbox {
         Some(true) => None,
-        Some(false) => Some(SANDBOX_REASON.to_owned()),
+        Some(false) => Some(
+            held.sandbox_reason
+                .clone()
+                .unwrap_or_else(|| SANDBOX_REASON.to_owned()),
+        ),
         None => Some(SANDBOX_NOT_SAID.to_owned()),
     }
 }
@@ -2616,6 +2620,52 @@ mod tests {
                 assert_eq!(
                     not_held(view.held(Target::Machine(mac)), Some(PROTOCOL), LOGIN, need),
                     Some(REASON.to_owned())
+                );
+            }
+        }
+
+        mod credential_links {
+            use super::*;
+
+            const LINK: &str = "a build may be able to read a credential on this machine: the link ~/.aws/credentials leads out to a place the sandbox does not close";
+
+            fn linked(sandbox: bool) -> MachineHeld {
+                MachineHeld {
+                    sandbox_reason: Some(LINK.into()),
+                    ..able(sandbox)
+                }
+            }
+
+            #[test]
+            fn a_run_a_gate_session_and_a_council_gate_are_refused_with_the_link_named() {
+                let (mac, view, settings) = one_machine(linked(false));
+                let why = vec![format!("mac: {LINK}")];
+                assert_eq!(
+                    place_run(&view, &settings, LOGIN, &mut Reserved::default()),
+                    Err(why.clone())
+                );
+                assert_eq!(
+                    place_gate(&view, &settings, LOGIN, true).map_err(|refused| refused.reasons),
+                    Err(why)
+                );
+                for need in [Need::Run, Need::GateSession, Need::Council] {
+                    assert!(could_take(&view, &BTreeSet::new(), LOGIN, need).is_empty());
+                    assert_eq!(
+                        not_held(view.held(Target::Machine(mac)), Some(PROTOCOL), LOGIN, need),
+                        Some(LINK.to_owned())
+                    );
+                }
+                for need in [Need::Gate, Need::Arbiter, Need::Director] {
+                    assert_eq!(could_take(&view, &BTreeSet::new(), LOGIN, need), vec![mac]);
+                }
+            }
+
+            #[test]
+            fn a_reason_beside_a_machine_that_can_start_it_refuses_nothing() {
+                let (mac, view, settings) = one_machine(linked(true));
+                assert_eq!(
+                    place_run(&view, &settings, LOGIN, &mut Reserved::default()),
+                    Ok(Target::Machine(mac))
                 );
             }
         }
