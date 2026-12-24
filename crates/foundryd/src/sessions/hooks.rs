@@ -382,6 +382,8 @@ fn tool_decision(
     }
 }
 
+const PROCESSES: &str = "/proc";
+
 struct Paths<'a> {
     reach: &'a claude::Reach,
     cwd: &'a FsPath,
@@ -441,6 +443,9 @@ impl Paths<'_> {
     }
 
     fn readable(&self, path: &FsPath) -> bool {
+        if path.starts_with(PROCESSES) {
+            return false;
+        }
         self.in_read_roots(path)
             || self.is_own_saved_output(path)
             || !(self.reach.denied.iter().any(|shut| in_any_case(path, shut))
@@ -3102,7 +3107,91 @@ mod tool_check {
         ] {
             assert!(reads(&t.built, path).is_err(), "{path}");
         }
-        assert_eq!(reads(&t.built, "/proc/meminfo"), Ok(None));
+    }
+
+    mod processes {
+        use super::*;
+
+        fn sessions(t: &Tree) -> [(&'static str, &claude::Reach); 2] {
+            [
+                ("a build and a gate session", &t.built),
+                ("a review, an arbiter and a Director session", &t.reading),
+            ]
+        }
+
+        fn denied(answer: Result<Option<String>, String>, what: &str) {
+            let reason = answer.expect_err(what);
+            assert!(reason.contains("FACTORY-STOP: stuck"), "{what}: {reason}");
+        }
+
+        #[test]
+        fn a_read_under_proc_is_refused_in_each_checked_session() {
+            let t = tree();
+            let process = std::process::id();
+            for (kind, reach) in sessions(&t) {
+                for path in [
+                    format!("/proc/{process}/environ"),
+                    "/proc/self/environ".to_owned(),
+                    "/proc/thread-self/environ".to_owned(),
+                    "/proc/meminfo".to_owned(),
+                    "/proc/sys/kernel/hostname".to_owned(),
+                    "/proc".to_owned(),
+                    "/etc/../proc/meminfo".to_owned(),
+                ] {
+                    denied(reads(reach, &path), &format!("{kind}: {path}"));
+                }
+            }
+        }
+
+        #[test]
+        fn a_link_in_the_worktree_into_proc_is_refused_in_each_checked_session() {
+            let t = tree();
+            for (link, target) in [
+                ("environ", "/proc/self/environ"),
+                ("memory", "/proc/meminfo"),
+                ("kernel", "/proc/sys"),
+            ] {
+                symlink(target, t.worktree.join(link)).unwrap();
+            }
+            for (kind, reach) in sessions(&t) {
+                for given in ["environ", "memory", "kernel/kernel/hostname"] {
+                    let path = text(&t.worktree.join(given));
+                    denied(reads(reach, &path), &format!("{kind}: {path}"));
+                }
+                for answer in searches(reach, &text(&t.worktree.join("kernel"))) {
+                    denied(answer, kind);
+                }
+            }
+        }
+
+        #[test]
+        fn a_search_under_proc_is_refused_in_each_checked_session() {
+            let t = tree();
+            for (kind, reach) in sessions(&t) {
+                for path in ["/proc", "/proc/self", "/proc/sys"] {
+                    for answer in searches(reach, path) {
+                        denied(answer, &format!("{kind}: {path}"));
+                    }
+                }
+                denied(
+                    asked(reach, "Glob", json!({"pattern": "/proc/*/environ"})),
+                    kind,
+                );
+            }
+        }
+
+        #[test]
+        fn a_folder_named_proc_in_the_worktree_is_still_read() {
+            let t = tree();
+            put(&t.worktree.join("proc/meminfo"));
+            for (kind, reach) in sessions(&t) {
+                assert_eq!(
+                    reads(reach, &text(&t.worktree.join("proc/meminfo"))),
+                    Ok(None),
+                    "{kind}"
+                );
+            }
+        }
     }
 
     #[test]

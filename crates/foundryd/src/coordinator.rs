@@ -97,6 +97,7 @@ use crate::store::{Store, StoreError};
 use crate::sync::{Coordinates, OFFLINE_AFTER, Peers, Unsent, on_store};
 use crate::wall::{SystemWall, WallClock};
 pub(crate) use crate::workspaces::fold;
+pub(crate) use edit_rules::codex_behind;
 use futures::future::BoxFuture;
 
 mod edit_rules;

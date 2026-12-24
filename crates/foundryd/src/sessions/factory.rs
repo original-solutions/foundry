@@ -6939,6 +6939,9 @@ exec "$agent" "$@""#;
                     .unwrap()
                     .write_own_factory(f.me, FactoryBody::Account(record.clone()))
                     .unwrap();
+                f.secrets
+                    .set(&format!("provider-key:{}", record.id), "a-stored-key")
+                    .unwrap();
                 record
             }
 
@@ -7053,6 +7056,66 @@ exec "$agent" "$@""#;
                 starts_on(&f, Some(&key)).await;
 
                 only_the_default_asked(&f, &asked);
+            }
+
+            const ENVIRONMENT: &str = "
+- print_env: ANTHROPIC_API_KEY
+- print_env: ANTHROPIC_AUTH_TOKEN
+- print_env: ANTHROPIC_BASE_URL
+- print_env: SSH_AUTH_SOCK
+- print_env: GPG_AGENT_INFO
+- print_env: DONE_PRINTING
+- wait_input
+";
+
+            #[test]
+            fn a_daemon_that_holds_other_credentials_starts_a_keys_factory_session_without_them() {
+                let probe = concat!(
+                    "sessions::factory::tests::account_at_start::on_a_key::",
+                    "a_factory_session_on_a_key_gets_that_key_and_neither_set_of_dropped_variables"
+                );
+                let out = Command::new(std::env::current_exe().unwrap())
+                    .args([probe, "--exact", "--test-threads=1"])
+                    .env("ANTHROPIC_API_KEY", "daemon-api-key-value")
+                    .env("ANTHROPIC_AUTH_TOKEN", "daemon-auth-token-value")
+                    .env("ANTHROPIC_BASE_URL", "http://127.0.0.1:9/inherited")
+                    .env("SSH_AUTH_SOCK", "/run/ssh")
+                    .env("GPG_AGENT_INFO", "/run/gpg")
+                    .output()
+                    .unwrap();
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                assert!(
+                    out.status.success() && stdout.contains("1 passed"),
+                    "{stdout}{}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+
+            #[tokio::test]
+            async fn a_factory_session_on_a_key_gets_that_key_and_neither_set_of_dropped_variables()
+            {
+                let mut f = Fx::new(ENVIRONMENT).await;
+                held(&mut f).await;
+                key(&f, AccountStatus::Ready);
+
+                let id = f
+                    .start_factory(WorkspaceId::random(), ProjectId::random())
+                    .await;
+
+                let seen = f.shown(id, |t| t.contains("DONE_PRINTING")).await;
+                assert_eq!(
+                    value(&seen, "ANTHROPIC_API_KEY=").as_deref(),
+                    Some("a-stored-key"),
+                    "{seen}"
+                );
+                for name in [
+                    "ANTHROPIC_AUTH_TOKEN",
+                    "ANTHROPIC_BASE_URL",
+                    "SSH_AUTH_SOCK",
+                    "GPG_AGENT_INFO",
+                ] {
+                    assert!(seen.contains(&format!("{name} unset")), "{name} {seen}");
+                }
             }
 
             #[tokio::test]
@@ -10370,7 +10433,10 @@ exec "$agent" "$@""#;
         #[test]
         fn an_agent_socket_the_daemon_holds_does_not_reach_the_command() {
             let show = "echo \"[${SSH_AUTH_SOCK-unset}][${GPG_AGENT_INFO-unset}][$KEPT]\"";
-            let argv = claude::without_agents(["sh", "-c", show].map(str::to_owned).to_vec());
+            let argv = claude::without(
+                &claude::AGENTS,
+                ["sh", "-c", show].map(str::to_owned).to_vec(),
+            );
             let out = Command::new(&argv[0])
                 .args(&argv[1..])
                 .env("SSH_AUTH_SOCK", "/run/ssh")
