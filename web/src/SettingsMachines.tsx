@@ -1,7 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Dialog } from "radix-ui";
-import { useRef, useState, type FC } from "react";
+import { useState, type FC } from "react";
 import { rankedMachines, type MachineView } from "./fleet";
 import { addMachine, movePriority } from "./machineApi";
 import { MachinesSideBySide } from "./MachinesSideBySide";
@@ -9,6 +9,7 @@ import { button, field, Modal, primaryButton } from "./Modal";
 import { Page, pageAction, Section, type PageProps } from "./SettingsRow";
 import { TokenEverywhere } from "./TokenEverywhere";
 import { UpdateChecklist } from "./UpdateChecklist";
+import { useCopyCommand } from "./useCopyCommand";
 
 export const SettingsMachines: FC<PageProps> = ({ state, machines, here }) => (
   <Page title="Machines" intro="What spans the fleet. Each machine's name, limits, logins and keys are on its own page." action={<AddMachine machines={machines} />}>
@@ -89,8 +90,7 @@ function CoordinatorOrder({ machines }: { machines: MachineView[] }) {
 function AddMachine({ machines }: { machines: MachineView[] }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
-  const [copied, setCopied] = useState<"copied" | "selected" | null>(null);
-  const command = useRef<HTMLElement>(null);
+  const { copied, command, copy, forget } = useCopyCommand();
   const add = useMutation({ mutationFn: addMachine });
   const added = add.data;
   const joined =
@@ -100,20 +100,8 @@ function AddMachine({ machines }: { machines: MachineView[] }) {
     setOpen(next);
     if (!next) {
       setName("");
-      setCopied(null);
+      forget();
       add.reset();
-    }
-  };
-  const copy = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied("copied");
-    } catch {
-      const range = document.createRange();
-      if (command.current) range.selectNodeContents(command.current);
-      window.getSelection()?.removeAllRanges();
-      window.getSelection()?.addRange(range);
-      setCopied("selected");
     }
   };
   return (
