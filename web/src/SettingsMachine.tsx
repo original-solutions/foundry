@@ -64,7 +64,7 @@ function Pause({ machine, seq, access }: { machine: MachineView; seq: number; ac
     }
   };
   return (
-    <Section id={id} title="Pause" className="pb-[0.5px]">
+    <Section id={id} title="New work" className="pb-[0.5px]">
       <Row
         label={machinePauseCopy.label}
         help={machinePauseCopy.help(machine.name)}
@@ -79,7 +79,7 @@ function Pause({ machine, seq, access }: { machine: MachineView; seq: number; ac
       >
         <Locked access={access}>
           <span className="inline-flex items-center gap-3">
-            <Switch id={`${id}-pause`} label={machinePauseCopy.label} checked={shown} disabled={pressed !== undefined || !access.editable || !machine.listed} tone="warn" onChange={(paused) => void press(paused)} />
+            <Switch id={`${id}-pause`} label={machinePauseCopy.label} checked={!shown} disabled={pressed !== undefined || !access.editable || !machine.listed} onChange={(taking) => void press(!taking)} />
             <span className={`inline-flex items-center gap-1.5 text-sm font-medium ${shown ? "text-(--set-warn)" : "text-(--set-text)"}`}>
               {!shown && <span aria-hidden className="size-1.5 rounded-full bg-(--set-ok)" />}
               {shown ? "Paused" : "Taking work"}
@@ -211,7 +211,7 @@ function Shared({ machine }: { machine: MachineView }) {
       {sessionsPaused(machine.limits) && (
         <p className="mt-1 text-xs text-amber-300">
           <span className="mr-1.5 rounded-full bg-amber-400/10 px-2 py-px text-[11px] font-medium">Paused (Max sessions 0)</span>
-          Placement starts no new runs, review-gate rounds, Director sessions or rulings here, but every project's gates still come. To keep gates off too, turn on Pause this machine. To resume, set Max sessions back to what it was, or clear the limits.
+          Placement starts no new runs, review-gate rounds, Director sessions or rulings here, but every project's gates still come. To keep gates off too, turn off Take new work. To resume, set Max sessions back to what it was, or clear the limits.
         </p>
       )}
       <div className="mt-2">

@@ -2,8 +2,8 @@ import { accountsSummary } from "./accounts";
 import { directorDefaults } from "./directorApi";
 import type { FactorySettings, MachineHeld, Project, ProjectFactory, SharedSettings } from "./api";
 import { settingsLine } from "./factory";
-import { offlineCount, type MachineView } from "./fleet";
-import type { AccountRecord, AccountSettings } from "./generated/wire";
+import { offlineCount, rankedMachines, type MachineView } from "./fleet";
+import type { AccountRecord, AccountSettings, AwaySettings } from "./generated/wire";
 import { integrations } from "./integrations";
 import { plural } from "./labels";
 import { FACTORYS } from "./settingSpots";
@@ -27,6 +27,7 @@ export interface NavInput {
   accounts?: AccountRecord[];
   accountSettings?: AccountSettings;
   notify: Notify;
+  away?: AwaySettings;
   theme: ThemeChoice;
   factoryTodo?: number;
 }
@@ -93,9 +94,19 @@ export function directorSummary(director: SharedSettings["director"]): string {
   return paused ? `paused · ${line}` : line;
 }
 
-function notifySummary(notify: Notify): string {
+function notifySummary({ notify, away, machines, held }: Pick<NavInput, "notify" | "away" | "machines" | "held">): string {
   const on = [notify.cards && "cards", notify.desktop && "desktop", notify.away && "catch-up"].filter((s): s is string => s !== false);
-  return on.length > 0 ? on.join(" · ") : "all off";
+  const browser = on.length > 0 ? on.join(" · ") : "all off";
+  return away === undefined ? browser : `${browser} · digest ${away.digest_at} · ${webhookSummary(machines, held)}`;
+}
+
+function webhookSummary(machines: MachineView[], held: NavInput["held"]): string {
+  const ranked = rankedMachines(machines);
+  const holds = (m: MachineView) => held?.[m.id]?.notify_webhook === true;
+  const holding = ranked.filter(holds).length;
+  if (holding === 0) return "no webhook";
+  const acting = ranked.find((m) => m.acting);
+  return `webhook on ${holding} of ${ranked.length}${acting && !holds(acting) ? " · not on the coordinator" : ""}`;
 }
 
 export function councilSummary(council: SharedSettings["council"]): string {
@@ -138,7 +149,7 @@ export function navEntries(input: NavInput): NavGroup[] {
     {
       title: "This browser",
       entries: [
-        { category: "notifications", label: label("notifications"), summary: notifySummary(input.notify) },
+        { category: "notifications", label: label("notifications"), summary: notifySummary(input) },
         { category: "appearance", label: label("appearance"), summary: input.theme },
         { category: "keyboard", label: label("keyboard") },
       ],

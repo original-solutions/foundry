@@ -160,7 +160,7 @@ export type ScheduleChange = { model: string, prompt: string, when: AskedWhen, e
 
 export type ScheduleRuns = { slots: Array<ScheduleSlot>, };
 
-export type ScheduleSlot = { slot: EpochMs, events: Array<SlotEvent>, transcript?: TranscriptKept, };
+export type ScheduleSlot = { slot: EpochMs, end: SlotEnd, events: Array<SlotEvent>, transcript?: TranscriptKept, };
 
 export type SessionStartAsk = { model: string, provider?: Provider, prompt?: string, account?: IdentityKey, try_again?: boolean, effort?: string, origin?: Origin, limit_minutes?: number, on_limit?: string, };
 

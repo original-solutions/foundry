@@ -4,21 +4,25 @@ import { useState } from "react";
 import { sessionDefaults, startEffort } from "./accounts";
 import { listMachines, type Placing } from "./api";
 import type { MachineView } from "./fleet";
-import type { Capabilities } from "./generated/wire";
+import type { ScheduleChange, ScheduleSlot, SlotEvent } from "./generated/rest";
+import type { Capabilities, OnLimit, TrailState } from "./generated/wire";
 import { makeWorkspace, whereOf } from "./launch";
 import { button, dangerButton, inlineField } from "./Modal";
-import type { ScheduleChange } from "./generated/rest";
-import { changeSchedule, firstLine, listSchedules, pauseSchedule, removeSchedule, slotText, whenText, type ListedSchedule } from "./scheduleApi";
+import { BOARD_BUSY_EVERY, pollEvery } from "./poll";
+import { changeSchedule, endWords, firstLine, limitOf, listSchedules, pauseSchedule, removeSchedule, scheduleRuns, slotText, whenText, type ListedSchedule } from "./scheduleApi";
 import { ScheduleEdit } from "./ScheduleEdit";
 import { ScheduleWeek } from "./ScheduleWeek";
 import { actingCoordinator, settingAccess } from "./settingAccess";
 import { LockedReason } from "./SettingsFactory";
 import { Page, pageAction, type PageProps } from "./SettingsRow";
+import { took } from "./trail";
 
 const schedulesKey = ["schedules"];
 
 export function SettingsSchedules({ state, machines, here, onSchedule }: PageProps) {
-  const access = settingAccess("schedule", actingCoordinator(machines, here), state.protocols, state.protocol);
+  const acting = actingCoordinator(machines, here);
+  const access = settingAccess("schedule", acting, state.protocols, state.protocol);
+  const limits = settingAccess("away", acting, state.protocols, state.protocol);
   const reason = access.editable ? undefined : access.reason;
   const seq = state.settings.seq;
   const list = useQuery({ queryKey: [...schedulesKey, seq], queryFn: listSchedules, retry: false, placeholderData: (previous) => previous });
@@ -50,7 +54,7 @@ export function SettingsSchedules({ state, machines, here, onSchedule }: PagePro
           <ScheduleWeek schedules={list.data} projects={projects} lit={lit} onLight={setLit} onAdd={access.editable ? onSchedule : undefined} />
           <ul className="mt-3">
             {list.data.map((s) => (
-              <Row key={s.id} schedule={s} project={projects.find((p) => p.id === s.project)?.name} fleet={machines} lit={lit.includes(s.id)} onLight={setLit} reason={reason} here={here} capabilities={state.capabilities} defaultEffort={defaultEffort} />
+              <Row key={s.id} schedule={s} project={projects.find((p) => p.id === s.project)?.name} fleet={machines} lit={lit.includes(s.id)} onLight={setLit} reason={reason} limitLocked={limits.editable ? undefined : limits.reason} here={here} capabilities={state.capabilities} defaultEffort={defaultEffort} />
             ))}
           </ul>
         </>
@@ -71,6 +75,87 @@ function runNowName(name: string, zone: string, ms: number): string {
   return `${name}-${p.year}${p.month}${p.day}-${p.hour}${p.minute}-now`;
 }
 
+const thenWords: Record<OnLimit, string> = { stop: "end", notify: "tell" };
+
+const stateWords: Record<TrailState, string> = { working: "working", idle: "idle", waiting_for_you: "waiting for you", stuck: "stuck", failed: "failed", unknown: "unknown" };
+
+function eventWords({ event, writer_name }: SlotEvent, transcript: ScheduleSlot["transcript"], machineName: (id: string) => string): string {
+  switch (event.event) {
+    case "placed":
+      return `placed on ${machineName(event.machine)}`;
+    case "place_failed":
+      return `could not place: ${event.reason}`;
+    case "started":
+      return `started with a ${event.limit_minutes}-minute limit, then ${thenWords[event.on_limit]}`;
+    case "first_prompt":
+      if (event.transcript === undefined) return "first prompt";
+      if (transcript === "gone") return "first prompt · transcript gone";
+      return `first prompt · ${event.transcript}${transcript === "elsewhere" ? ` on ${writer_name}` : ""}`;
+    case "prompted":
+      return "prompted by a person";
+    case "state":
+      return event.waiting_for === undefined ? stateWords[event.to] : `${stateWords[event.to]}, waiting for ${event.waiting_for}`;
+    case "over_limit":
+      return `over its limit after ${event.limit_minutes} minutes`;
+    case "limit_done":
+      return event.action === "stop" ? "stopped at its limit" : "told at its limit";
+    case "stop_failed":
+      return "could not stop it";
+    case "ended":
+      return event.code === undefined ? "ended" : `ended (${event.code})`;
+    default:
+      return event.event;
+  }
+}
+
+function History({ schedule: s, name, fleet }: { schedule: ListedSchedule; name: string; fleet: MachineView[] }) {
+  const runs = useQuery({ queryKey: ["schedule-runs", s.id], queryFn: () => scheduleRuns(s.id), retry: false, refetchInterval: pollEvery(BOARD_BUSY_EVERY, true) });
+  if (runs.isLoadingError)
+    return (
+      <p role="alert" className="mt-2 text-xs text-red-400">
+        Could not read the history: {runs.error.message}
+      </p>
+    );
+  if (!runs.data) return <p className="mt-2 text-xs text-neutral-500">Loading…</p>;
+  if (runs.data.length === 0) return <p className="mt-2 text-xs text-neutral-400">No runs yet.</p>;
+  return (
+    <ul aria-label={`History of ${name}`} className="mt-2 space-y-3 border-l border-neutral-800 pl-3 text-xs">
+      {runs.data.map((slot) => (
+        <Slot key={slot.slot} slot={slot} zone={s.zone} fleet={fleet} />
+      ))}
+    </ul>
+  );
+}
+
+function Slot({ slot: { slot, end, events, transcript }, zone, fleet }: { slot: ScheduleSlot; zone: string; fleet: MachineView[] }) {
+  const time = slotText(slot, zone);
+  const at = (kind: SlotEvent["event"]["event"]) => events.find((e) => e.event.event === kind)?.at;
+  const machineName = (id: string) => fleet.find((m) => m.id === id)?.name ?? events.find((e) => e.writer === id)?.writer_name ?? id;
+  const placed = events.flatMap(({ event }) => (event.event === "placed" ? [machineName(event.machine)] : []));
+  const firedAt = end === "not_started" ? at("fired") : undefined;
+  const onlyFired = firedAt !== undefined && events.every((e) => e.event.event === "fired");
+  const from = at("started");
+  const to = at("ended") ?? at("archived");
+  const lasted = from !== undefined && to !== undefined ? [took(to - from)] : [];
+  const parts = firedAt !== undefined ? [time, `fired at ${slotText(firedAt, zone)}, not started`] : [time, ...placed.slice(-1), endWords[end], ...lasted];
+  return (
+    <li>
+      <div role="group" aria-label={time}>
+        <p className="text-neutral-300">{parts.join(" · ")}</p>
+        {!onlyFired && (
+          <ol className="mt-1 space-y-0.5 text-neutral-500">
+            {events.map((e, i) => (
+              <li key={i} className="break-words">
+                <span className="tabular-nums">{slotText(e.at, zone)}</span> {eventWords(e, transcript, machineName)}
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
+    </li>
+  );
+}
+
 const runQuestion = "Do you want to choose the machine to run on or let Foundry choose?";
 
 function Row({
@@ -80,6 +165,7 @@ function Row({
   lit,
   onLight,
   reason,
+  limitLocked,
   here,
   capabilities,
   defaultEffort,
@@ -90,6 +176,7 @@ function Row({
   lit: boolean;
   onLight: (ids: string[]) => void;
   reason: string | undefined;
+  limitLocked: string | undefined;
   here: string | undefined;
   capabilities: Record<string, Capabilities>;
   defaultEffort: string;
@@ -109,6 +196,7 @@ function Row({
     onSuccess: () => setChoice("closed"),
   });
   const [editing, setEditing] = useState(false);
+  const [history, setHistory] = useState(false);
   const change = useMutation({
     mutationFn: (c: ScheduleChange) => changeSchedule(s.id, c),
     onSuccess: async () => {
@@ -122,6 +210,7 @@ function Row({
   const error = pause.error ?? remove.error ?? run.error ?? change.error;
   const name = firstLine(s.prompt);
   const orphan = project === undefined;
+  const limit = limitOf(s);
   return (
     <li
       aria-label={name}
@@ -142,6 +231,7 @@ function Row({
           schedule={s}
           pending={change.isPending}
           locked={reason !== undefined}
+          limitLocked={limitLocked}
           defaultEffort={defaultEffort}
           onSave={(c) => {
             if (reason === undefined) change.mutate(c);
@@ -159,7 +249,7 @@ function Row({
             </p>
             <p className="text-xs text-neutral-400">
               {orphan ? <span className="text-amber-300">project removed</span> : project} · {whenText(s.when)} · {s.zone} · {s.model}
-              {s.effort ? ` · ${s.effort}` : ""}
+              {s.effort ? ` · ${s.effort}` : ""} · {limit.minutes} min, then {thenWords[limit.then]}
             </p>
             <p className="text-xs text-neutral-500">
               <span className={s.paused && !orphan ? "text-amber-300" : undefined}>{nextText(s, orphan)}</span> · {s.fired === null ? "Never fired" : `Last fired ${slotText(s.fired, s.zone)}`}
@@ -228,6 +318,9 @@ function Row({
                     Edit
                   </button>
                 )}
+                <button type="button" onClick={() => setHistory((open) => !open)} aria-expanded={history} aria-label={`History ${name}`} className={button}>
+                  History
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -250,6 +343,7 @@ function Row({
         </div>
       )}
       <LockedReason reason={reason} />
+      {history && <History schedule={s} name={name} fleet={fleet} />}
       {choice !== "closed" && !orphan && (
         <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-neutral-300">
           <span>{runQuestion}</span>

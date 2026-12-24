@@ -130,6 +130,7 @@ function Pause({ saved, send, access }: { saved: DirectorSettings; send: Send; a
   const id = useId();
   const [pressed, setPressed] = useState<boolean>();
   const [error, setError] = useState<string>();
+  const shown = pressed ?? saved.paused;
   const press = async (paused: boolean) => {
     setPressed(paused);
     setError(undefined);
@@ -155,7 +156,13 @@ function Pause({ saved, send, access }: { saved: DirectorSettings; send: Send; a
       }
     >
       <Locked access={access}>
-        <Switch id={`${id}-pause`} label={directorCopy.paused.label} checked={pressed ?? saved.paused} disabled={pressed !== undefined || !access.editable} tone="warn" onChange={(paused) => void press(paused)} />
+        <span className="inline-flex items-center gap-3">
+          <Switch id={`${id}-pause`} label={directorCopy.paused.label} checked={!shown} disabled={pressed !== undefined || !access.editable} onChange={(running) => void press(!running)} />
+          <span className={`inline-flex items-center gap-1.5 text-sm font-medium ${shown ? "text-(--set-warn)" : "text-(--set-text)"}`}>
+            {!shown && <span aria-hidden className="size-1.5 rounded-full bg-(--set-ok)" />}
+            {shown ? "Paused" : "Running"}
+          </span>
+        </span>
       </Locked>
     </Row>
   );

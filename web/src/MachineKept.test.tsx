@@ -771,14 +771,14 @@ describe("MachineKept", () => {
       expect(screen.getByRole("status").textContent).toContain("laptop is offline");
     });
 
-    it("says nothing is posted to it yet, before and after a save", async () => {
+    it("does not say that nothing is posted to it, before or after a save", async () => {
       mockFetch(new Response(null, { status: 204 }));
       await show({ capabilities: on, held: held({ notify_webhook: false }) });
-      expect(screen.getByText("Foundry posts nothing to it yet.")).toBeTruthy();
+      expect(screen.queryByText(/posts nothing to it/)).toBeNull();
       type("New notification webhook", url);
       fireEvent.click(screen.getByRole("button", { name: "Set notification webhook" }));
       await within(row()).findByText("Stored. Only the acting coordinator posts.");
-      expect(screen.getByText("Foundry posts nothing to it yet.")).toBeTruthy();
+      expect(screen.queryByText(/posts nothing to it/)).toBeNull();
     });
 
     it("comes in its own part after Integration tokens", async () => {

@@ -2,7 +2,7 @@ pub mod shape;
 pub mod webhook;
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Display;
 
 use foundry_proto::away::{TrailEvent, TrailState};
@@ -177,13 +177,17 @@ fn add_runs(
         let Some(repo) = github_repo(&project.repo) else {
             continue;
         };
-        for run in changed
-            .iter()
-            .filter(|run| run.repo().eq_ignore_ascii_case(&repo))
-        {
+        let runs = || {
+            changed
+                .iter()
+                .filter(|run| run.repo().eq_ignore_ascii_case(&repo))
+        };
+        let newest: HashMap<_, _> = runs().map(|run| (run.issue(), run.attempt())).collect();
+        for run in runs() {
             let events = store.read(|store| store.run_events_unquoted(run));
             if let Some(events) = readable(events, format_args!("run {run}"))? {
-                add_run(project, run, &events, digest);
+                let replaced = run.attempt() < newest[&run.issue()];
+                add_run(project, run, &events, replaced, digest);
             }
         }
     }
@@ -202,7 +206,13 @@ fn add_runs(
     Ok(())
 }
 
-fn add_run(project: &Project, run: &RunId, events: &[RunEvent], digest: &mut Digest) {
+fn add_run(
+    project: &Project,
+    run: &RunId,
+    events: &[RunEvent],
+    replaced: bool,
+    digest: &mut Digest,
+) {
     let told: Vec<(&RunEvent, Event)> = events
         .iter()
         .filter_map(|e| Some((e, decoded(e)?)))
@@ -231,9 +241,6 @@ fn add_run(project: &Project, run: &RunId, events: &[RunEvent], digest: &mut Dig
         }),
         _ => None,
     });
-    let ready = after()
-        .any(|(_, event)| matches!(event, Event::StateChanged { to, .. } if *to == State::PrOpen))
-        .then(listed);
     let finished = after().find_map(|(e, event)| match event {
         Event::Finished { pr_end, .. } => Some((e, *pr_end)),
         _ => None,
@@ -252,8 +259,14 @@ fn add_run(project: &Project, run: &RunId, events: &[RunEvent], digest: &mut Dig
         Some((e, _)) if caused_by(e, ISSUE_CLOSED) => ended = Some(listed()),
         _ => {}
     }
+    let over = merged.is_some() || merged_by_factory.is_some() || ended.is_some();
+    let state = after().find_map(|(_, event)| match event {
+        Event::StateChanged { to, .. } => Some(*to),
+        _ => None,
+    });
+    let ready = !replaced && !over && state == Some(State::PrOpen);
     digest.wedged_runs.extend(wedged);
-    digest.ready.extend(ready);
+    digest.ready.extend(ready.then(listed));
     digest.merged.extend(merged);
     digest.merged_by_factory.extend(merged_by_factory);
     digest.ended.extend(ended);
@@ -386,6 +399,23 @@ fn wedged(event: &TrailEvent) -> Option<SlotWedged> {
     }
 }
 
+pub(crate) fn slot_end(trail: &[StoredScheduleEvent]) -> SlotEnd {
+    let has = |of: fn(&TrailEvent) -> bool| trail.iter().any(|e| of(&e.body.event));
+    if has(|e| matches!(e, TrailEvent::Archived)) {
+        SlotEnd::Archived
+    } else if has(|e| matches!(e, TrailEvent::Ended { .. })) {
+        SlotEnd::Ended
+    } else if has(|e| matches!(e, TrailEvent::PlaceFailed { .. })) {
+        SlotEnd::PlaceFailed
+    } else if has(|e| matches!(e, TrailEvent::Fired { .. }))
+        && !has(|e| matches!(e, TrailEvent::Placed { .. }))
+    {
+        SlotEnd::NotStarted
+    } else {
+        SlotEnd::Running
+    }
+}
+
 fn read_slot(
     store: &Store,
     settings: &SharedSettings,
@@ -417,17 +447,6 @@ fn read_slot(
         _ => None,
     });
     let has = |event: &TrailEvent| trail.iter().any(|e| e.body.event == *event);
-    let end = if has(&TrailEvent::Archived) {
-        SlotEnd::Archived
-    } else if ended.is_some() {
-        SlotEnd::Ended
-    } else if place_failed.is_some() {
-        SlotEnd::PlaceFailed
-    } else if fired.is_some() && placed.is_none() {
-        SlotEnd::NotStarted
-    } else {
-        SlotEnd::Running
-    };
     let limit = if has(&TrailEvent::StopFailed) {
         Some(SlotLimit::StopFailed)
     } else if has(&TrailEvent::LimitDone {
@@ -472,7 +491,7 @@ fn read_slot(
         machine_name: machine.map(|id| settings.machine_name(id)),
         session: started.map(|(_, session)| session),
         terminal,
-        end,
+        end: slot_end(trail),
         last_state,
         waiting_for,
         code: ended.and_then(|(_, code)| code),
@@ -1089,7 +1108,8 @@ mod digest {
         for (nth, (repo, issue, attempt)) in order.into_iter().enumerate() {
             let run = run_of(repo, issue, attempt);
             let ms = AFTER + nth as u64;
-            night.run(&run, ms, "state_changed", pr_open());
+            let ready = run_of(repo, issue + 30, attempt);
+            night.run(&ready, ms, "state_changed", pr_open());
             night.run(&run, ms, "stuck", json!({ "reason": "x" }));
             night.run(&run, ms, "finished", finished("closed", None));
         }
@@ -1100,7 +1120,10 @@ mod digest {
             ("zeta", 1, 1),
         ];
         let digest = night.digest(&[]);
-        assert_eq!(issues(&digest.ready), expected);
+        assert_eq!(
+            issues(&digest.ready),
+            [("alpha", 33, 2), ("alpha", 50, 1), ("zeta", 31, 1)]
+        );
         assert_eq!(issues(&digest.wedged_runs), expected);
         assert_eq!(issues(&digest.ended), expected);
     }
@@ -1734,6 +1757,96 @@ mod digest {
                 matches!(answered, Err(StoreError::Sqlite(_))),
                 "read {refused} of {}",
                 whole.2.get()
+            );
+        }
+    }
+
+    mod away {
+        use super::*;
+
+        fn ready(night: &Night, runs: &[RunId]) {
+            for run in runs {
+                night.run(run, AFTER, "state_changed", pr_open());
+            }
+        }
+
+        #[test]
+        fn a_run_that_was_ready_and_then_finished_is_listed_only_where_it_finished() {
+            let night = Night::new();
+            night.project("alpha");
+            let runs = [1, 2, 3, 4, 5].map(|issue| run_of("alpha", issue, 1));
+            ready(&night, &runs);
+            let [merged, by_factory, closed, abandoned, _] = &runs;
+            let recorded = json!({ "step": "merge-recorded aaaa111 bbbb222" });
+            night.run(by_factory, AFTER, "step_changed", recorded);
+            for (run, end) in [
+                (merged, "merged"),
+                (by_factory, "merged"),
+                (closed, "closed"),
+            ] {
+                night.run(run, AFTER, "finished", finished(end, None));
+            }
+            night.caused(
+                abandoned,
+                AFTER,
+                "finished",
+                json!({
+                    "outcome": "stuck", "total_ms": 1, "gate_attempts": 0, "review_cycles": 0,
+                }),
+                Some(json!({ "step": "pass", "reason": "issue-closed" })),
+            );
+            let digest = night.digest(&[]);
+            assert_eq!(issues(&digest.ready), [("alpha", 5, 1)]);
+            assert_eq!(issues(&digest.merged), [("alpha", 1, 1)]);
+            assert_eq!(issues(&digest.merged_by_factory), [("alpha", 2, 1)]);
+            assert_eq!(issues(&digest.ended), [("alpha", 3, 1), ("alpha", 4, 1)]);
+        }
+
+        #[test]
+        fn a_run_that_left_pr_open_is_ready_only_once_it_is_back() {
+            let night = Night::new();
+            night.project("alpha");
+            let runs = [1, 2, 3].map(|issue| run_of("alpha", issue, 1));
+            ready(&night, &runs);
+            let [building, back, stuck] = &runs;
+            let moved = |run: &RunId, to: &str| {
+                let change = json!({ "from": "pr-open", "to": to });
+                night.run(run, AFTER, "state_changed", change);
+            };
+            moved(building, "building");
+            moved(back, "building");
+            night.run(back, AFTER, "state_changed", pr_open());
+            night.run(stuck, AFTER, "stuck", json!({ "reason": "why" }));
+            moved(stuck, "stuck");
+            let digest = night.digest(&[]);
+            assert_eq!(issues(&digest.ready), [("alpha", 2, 1)]);
+            assert_eq!(issues(&digest.wedged_runs), [("alpha", 3, 1)]);
+        }
+
+        #[test]
+        fn a_ready_run_that_a_newer_attempt_of_its_issue_replaced_is_not_ready() {
+            let night = Night::new();
+            night.project("alpha");
+            night.project("beta");
+            ready(
+                &night,
+                &[
+                    run_of("alpha", 7, 1),
+                    run_of("alpha", 8, 1),
+                    run_of("alpha", 8, 2),
+                    run_of("alpha", 9, 1),
+                    run_of("beta", 7, 1),
+                ],
+            );
+            night.run(
+                &run_of("alpha", 7, 2),
+                AFTER,
+                "state_changed",
+                json!({ "from": "ready", "to": "triage" }),
+            );
+            assert_eq!(
+                issues(&night.digest(&[]).ready),
+                [("alpha", 8, 2), ("alpha", 9, 1), ("beta", 7, 1)]
             );
         }
     }

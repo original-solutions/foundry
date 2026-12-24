@@ -447,10 +447,10 @@ describe("DirectorPage conversation", () => {
     expect((await within(failed).findByRole("alert")).textContent).toBe("The Director cannot be reached. Your message was not sent");
   });
 
-  it("says the Director is paused and the hand-off waits, only while Pause Director is on, and still takes a message", async () => {
+  it("says the Director is paused and the hand-off waits, only while Run the Director is off, and still takes a message", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const { answer } = await openPage(threadIs({ paused: true }));
-    const line = "The Director is paused. It still answers here. The hand-off waits until Pause Director is off.";
+    const line = "The Director is paused. It still answers here. The hand-off waits until Run the Director is on.";
     expect(await screen.findByText(line)).toBeDefined();
     type("Why?");
     expect(send().disabled).toBe(false);

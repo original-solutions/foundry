@@ -795,6 +795,22 @@ describe("NewTask repeat", () => {
   });
 });
 
+describe("unattended work", () => {
+  it("keeps Schedule off while Stop after is out of range, and says the range on the button", async () => {
+    mockFetch();
+    await renderApp(<Harness />);
+    const dialog = await show();
+    const change = (label: string, value: string) => fireEvent.change(within(dialog).getByLabelText(label), { target: { value } });
+    const schedule = () => within(dialog).getByRole("button", { name: "Schedule" }) as HTMLButtonElement;
+    fireEvent.change(taskBox(dialog), { target: { value: "Bump the deps" } });
+    change("Repeat", "day");
+    expect(schedule().disabled).toBe(false);
+    change("Stop after", "0");
+    expect(schedule().disabled).toBe(true);
+    expect(schedule().title).toBe("Stop after is 1 to 1440 minutes.");
+  });
+});
+
 describe("NewTask attachments", () => {
   const make = vi.fn((file: File) => `blob:${file.name}`);
   const revoke = vi.fn();

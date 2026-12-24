@@ -148,10 +148,10 @@ describe("spotOn", () => {
 describe("jump palette entries for the Director, AI accounts and machine pause", () => {
   const director: DirectorSettings = { paused: true, needs_info: "draft", stuck_retry: "send", disputed_finding: "rule", answers_per_issue: 3, compact_at: 90000, days_kept: 11 };
 
-  it("lists the Director's pause, each mode and each limit with the values it holds, each opening its row on Settings → Director", () => {
+  it("lists Run the Director, each mode and each limit with the values it holds, each opening its row on Settings → Director", () => {
     const all = settingsToFind({ ...base, director });
     expect(all.filter((s) => s.where === "Director").map((s) => [s.label, s.value, s.href])).toEqual([
-      ["Pause Director", "On", "/settings/director#paused"],
+      ["Run the Director", "Paused", "/settings/director#paused"],
       ["Run needs info", "Draft", "/settings/director#needs_info"],
       ["Stuck on a fault that is not the run's", "Send", "/settings/director#stuck_retry"],
       ["Disputed finding", "Rule", "/settings/director#disputed_finding"],
@@ -159,13 +159,13 @@ describe("jump palette entries for the Director, AI accounts and machine pause",
       ["Compact at", "90000", "/settings/director#compact_at"],
       ["Days kept", "11", "/settings/director#days_kept"],
     ]);
-    expect(named(all, "Pause Director")?.help).toBe("Drafts stay. Nothing is sent, and no ruling is asked.");
+    expect(named(all, "Run the Director")?.help).toBe("While it is off, drafts stay, nothing is sent, and no ruling is asked.");
     expect(named(all, "Disputed finding")?.help).toContain("the Director rules on it with no person");
   });
 
   it("shows the Director's defaults when the fleet holds no Director settings", () => {
     const all = settingsToFind(base);
-    expect(all.filter((s) => s.where === "Director").map((s) => s.value)).toEqual(["Off", "Off", "Off", "Off", "1", "150000", "7"]);
+    expect(all.filter((s) => s.where === "Director").map((s) => s.value)).toEqual(["Running", "Off", "Off", "Off", "1", "150000", "7"]);
   });
 
   it("shows Disputed finding as Off for Director settings written before it existed", () => {
@@ -218,14 +218,14 @@ describe("jump palette entries for the Director, AI accounts and machine pause",
     expect(named(settingsToFind({ ...base, accounts: { defaults: { provider: "claude", model: "sonnet", effort: "low" } } }), "Effort", "AI accounts")?.help).toBe("The effort a new session starts with.");
   });
 
-  it("lists each listed machine's pause first on that machine's page, as Paused or Taking work", () => {
+  it("lists each listed machine's Take new work first on that machine's page, as Paused or Taking work", () => {
     const all = settingsToFind({ ...base, machines: [machine("m1", "studio", { paused: true }), machine("m2", "mini"), machine("m3", "joining", { listed: false })] });
-    expect(all.filter((s) => s.label === "Pause this machine").map((s) => [s.where, s.value, s.href])).toEqual([
+    expect(all.filter((s) => s.label === "Take new work").map((s) => [s.where, s.value, s.href])).toEqual([
       ["Machines › studio", "Paused", "/settings/machines/m1#pause"],
       ["Machines › mini", "Taking work", "/settings/machines/m2#pause"],
     ]);
-    expect(all.filter((s) => s.where === "Machines › studio")[0].label).toBe("Pause this machine");
-    expect(named(all, "Pause this machine", "Machines › mini")?.help).toContain("A paused mini takes no new factory run");
+    expect(all.filter((s) => s.where === "Machines › studio")[0].label).toBe("Take new work");
+    expect(named(all, "Take new work", "Machines › mini")?.help).toContain("A paused mini takes no new factory run");
   });
 
   it("finds each new entry by its page and its kind of setting", () => {
@@ -234,7 +234,7 @@ describe("jump palette entries for the Director, AI accounts and machine pause",
     expect(named(all, "Disputed finding")?.words).toContain("Director");
     expect(named(all, "Run needs info")?.words).toContain("mode");
     expect(named(all, "Effort", "AI accounts")?.words).toContain("default");
-    expect(named(all, "Pause this machine")?.words).toContain("paused");
+    expect(named(all, "Take new work")?.words).toContain("paused");
   });
 
   it("reads each new field as a spot on its own page only", () => {

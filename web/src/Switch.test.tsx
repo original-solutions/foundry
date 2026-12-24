@@ -25,13 +25,6 @@ describe("Switch", () => {
     expect(track(sw).firstElementChild!.className).toContain("bg-(--set-muted)");
   });
 
-  it("draws the warn tone when asked", () => {
-    render(<Switch label="Pause" checked tone="warn" onChange={() => {}} />);
-    const sw = screen.getByRole("switch", { name: "Pause" });
-    expect(track(sw).className).toContain("bg-(--set-warn)/20");
-    expect(track(sw).firstElementChild!.className).toContain("bg-(--set-warn)");
-  });
-
   it("toggles on a click, and says the new state", () => {
     const onChange = vi.fn();
     render(<Switch label="Cards" checked={false} onChange={onChange} />);

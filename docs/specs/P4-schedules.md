@@ -19,7 +19,7 @@ Some work repeats. A dependency sweep every Monday. A nightly "triage the new is
 
 ## Goal
 
-A person sets a task to repeat from the New task dialog. At each due time, the fleet makes a fresh workspace for the project and starts a Claude Code session on the task's prompt. No browser needs to be open and nobody needs to be at the keyboard.
+A person sets a task to repeat from the New task dialog. At each due time, the fleet makes a fresh workspace for the project and starts a Claude Code session on the task's prompt. No browser needs to be open and nobody needs to be at the keyboard when it runs. What it did is in the next morning's digest, and the digest's reader owns it ([unattended-work.md](unattended-work.md)).
 
 - A schedule lives in the shared settings, so every machine sees it and it survives any one machine sleeping.
 - The acting coordinator starts it. A slot runs at most once, except across a split or a failover before replication (see Risks).
@@ -49,8 +49,8 @@ Out:
 - Pinning a schedule to one machine. Placement picks, as it does for "Any machine" today.
 - Durable dispatch. A run recorded as fired but lost before its session starts is not retried (see Risks).
 - Skipping a run while the last run's session still works. Each run gets its own workspace.
-- Marking scheduled workspaces in the sidebar.
-- Notifications.
+- Marking scheduled workspaces in the sidebar. See [unattended-work.md](unattended-work.md), which marks a scheduled session's record and adds one webhook.
+- Notifications. See [unattended-work.md](unattended-work.md), which marks a scheduled session's record and adds one webhook.
 - A general toast system.
 
 ## Design
@@ -72,8 +72,13 @@ pub struct Schedule {
     pub paused: bool,
     pub armed: EpochMs,      // ms since epoch: no slot at or before this runs
     pub fired: Option<EpochMs>, // ms since epoch of the last slot fired
+    pub limit_minutes: Option<u32>, // 1..=1440; None reads as 120
+    pub on_limit: Option<OnLimit>,  // stop or notify; None reads as stop
+    pub limit_stamp: Stamp,         // when the limit last changed
 }
 ```
+
+[unattended-work.md](unattended-work.md) says what `limit_minutes` and `on_limit` do.
 
 `When` has exactly three JSON shapes:
 
@@ -97,7 +102,7 @@ There are five edits, and each one stamps `SettingKey::Schedule(id)`:
 - `PauseSchedule { id, paused }`
 - `ScheduleFired { id, slot }`
 - `RemoveSchedule { id }`
-- `ChangeSchedule { id, model, prompt, when }`
+- `ChangeSchedule { id, model, prompt, when, limit_minutes, on_limit }`. The two limit fields are optional, and one left out keeps the held value. A change that carries either needs an acting machine that speaks `AWAY_SINCE` ([unattended-work.md](unattended-work.md))
 
 **Wall clock.** Issue A gives `Coordinator` an injected wall clock, `with_wall_clock`, beside `with_vims`. It also adds `now: u64` to `Facts`. `Coordinator::new` defaults to the system clock, so issue A needs no `daemon.rs` edit. Tests pass a fake one, and issue C passes that same fake clock to the firing loop.
 
@@ -204,7 +209,7 @@ The routes live in `crates/foundryd/src/api/schedules.rs`. They are built as `sc
   - An unknown zone, or an hour or minute out of range, is `422`, naming the field.
   - `next` comes from the schedule in the local copy if it has arrived, and otherwise from the request with `armed` set to this machine's clock. On a machine that is not acting, the stamp can arrive before the copy.
 - `POST /api/schedules/{id}/pause` takes `{"paused": bool}` and answers `204`.
-- `POST /api/schedules/{id}/change` takes `{model, prompt, when}`, with `when` in the three shapes a create takes, sends `Edit::ChangeSchedule` and answers `204` with no body. Name, base, zone and project are not editable, and the route does no rearming of its own: the coordinator's change rule does. Its checks are the create's for the same fields, made by the same code: a blank prompt is `422` `a schedule needs a prompt`, the prompt must pass `check_prompt`, the model must pass `one_word`, and an hour or minute out of range is `422`, naming the field.
+- `POST /api/schedules/{id}/change` takes `{model, prompt, when}` and, optionally, `limit_minutes` and `on_limit` ([unattended-work.md](unattended-work.md)), with `when` in the three shapes a create takes, sends `Edit::ChangeSchedule` and answers `204` with no body. Name, base, zone and project are not editable, and the route does no rearming of its own: the coordinator's change rule does. Its checks are the create's for the same fields, made by the same code: a blank prompt is `422` `a schedule needs a prompt`, the prompt must pass `check_prompt`, the model must pass `one_word`, and an hour or minute out of range is `422`, naming the field.
 - `POST /api/schedules/{id}/remove` answers `204`.
 
 An unknown id is `404`. Coordinator refusals go through `edit_status` (`api/mod.rs:554-566`), so a conflict is `409`.
