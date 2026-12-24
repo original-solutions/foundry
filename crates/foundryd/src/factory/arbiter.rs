@@ -1,7 +1,7 @@
 use super::gate::MACHINE_GONE_AFTER;
 use super::messages::output_reason;
 use super::runs::gating::UNSEEN_PASSES;
-use super::text::{sanitize, short_sha};
+use super::text::{digits, sanitize, short_sha};
 use foundry_proto::factory::RunId;
 use std::time::Duration;
 
@@ -41,7 +41,7 @@ impl Verdict {
         }
     }
 
-    fn from_word(word: &str) -> Option<Verdict> {
+    pub(crate) fn from_word(word: &str) -> Option<Verdict> {
         [Verdict::Stands, Verdict::Wrong, Verdict::Unsure]
             .into_iter()
             .find(|verdict| verdict.word() == word)
@@ -373,13 +373,8 @@ fn earlier_marker(line: &str, run: &RunId, head: &str) -> Option<(u32, u32)> {
     let [issue, attempt, k] = ruling.split('-').collect::<Vec<_>>()[..] else {
         return None;
     };
-    let number = |text: &str| -> Option<u32> {
-        (!text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
-            .then(|| text.parse().ok())
-            .flatten()
-    };
-    let attempt = number(attempt)?;
-    let k = number(k.strip_prefix('a')?)?;
+    let attempt: u32 = digits(attempt)?;
+    let k: u32 = digits(k.strip_prefix('a')?)?;
     let head: String = head.chars().filter(char::is_ascii_hexdigit).collect();
     let same = issue == run.issue().to_string()
         && attempt < run.attempt()

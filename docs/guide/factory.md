@@ -137,6 +137,7 @@ The factory merges a run at **Ready for merge** only when all of these hold:
 9. GitHub says the pull request can be merged, with no conflict.
 10. It has no unresolved review thread, no review asks for changes, and no instructor has written on the pull request, or on its issue since it was first set to `factory:ready`.
 11. The factory is not paused (**Claim new issues** in Settings → Factory), the project's **Factory** switch is on, and the coordinating machine is not paused.
+12. The gate results for this commit list no acceptance criterion under **Needs a person before merge**. When they do, the card says how many, and a person who merges the pull request is confirming them. A new commit is judged on its own gate results.
 
 **Pause Director** does not stop a merge. Evidence the factory cannot read counts as a condition that fails, with two exceptions: when it cannot read what the instructors wrote, or the message for the squash commit, it merges nothing, the card gives no reason, and it tries again on a later pass.
 
@@ -174,13 +175,12 @@ The merge is a squash of the commit the council reviewed. The factory then comme
 
 ### Before you turn it on
 
-- Every machine runs a build that has the council merge. Nothing checks this for you, so check each machine's version on the **Machines** page.
+- Every machine runs a build that has the council merge with condition 12 above. The first builds with the council merge do not have it: one of those, when it coordinates, merges a commit whose gate results list a criterion under **Needs a person before merge**. Version 0.96.0 and every earlier one is too old. A later one is new enough when its notes on the [releases page](https://github.com/original-solutions/foundry/releases) list pull request #2222, which added condition 12; every release after the first that lists it is new enough too. Nothing checks this for you, so compare each machine's version on the **Machines** page with that release, and update any that is older or that runs a build you made yourself from before that pull request.
 - The repository has a ruleset on the default branch that requires status checks, with branches up to date before merging, and every active ruleset on that branch, not only this one, gives no bypass to the factory's login or its App. One ruleset it can bypass holds every pull request. The factory reads rulesets only, because classic branch protection cannot be read without admin rights. A branch with classic protection alone never merges. Foundry's own `main` has no such ruleset today.
 
 ### Risks
 
 - A build session holds `GH_TOKEN`, so it could merge its own pull request, and the Flow board's merge route checks the run, not who calls it. The factory's checks cover only the merges the coordinator sends. Give the build session's login no bypass on the ruleset either.
-- The factory does not look at the **Needs a person before merge** list in the gate results comment. A pull request with acceptance criteria nobody has checked can still merge.
 - After each merge, every other open pull request is behind its base. Each must be updated, which makes a new commit that is gated and reviewed again.
 
 ## Which GitHub credential a project uses

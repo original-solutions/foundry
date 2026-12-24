@@ -4771,6 +4771,54 @@ async fn changes_send_no_diff_past_the_caps_and_still_list_the_file() {
 }
 
 #[tokio::test]
+async fn the_changes_and_a_commit_run_no_diff_command_the_worktrees_config_names() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let setup = Setup::new();
+    let remote = setup.project(&[("README.md", "hello\nworld\n")]);
+    let id = setup.create(&remote, "main", "evil").await;
+    let worktree = setup.worktree(remote.project, "evil");
+    let bin = tempfile::tempdir().unwrap();
+    let ran = bin.path().join("ran");
+    let script = bin.path().join("differ");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\n: > '{}'\necho hidden\n", ran.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(worktree.join(".gitattributes"), "* diff=evil\n").unwrap();
+    std::fs::write(worktree.join("README.md"), "hello\nthere\n").unwrap();
+    git(&worktree, &["add", "-A"]);
+    git(&worktree, &["commit", "-qm", "edit readme"]);
+    let hash = git(&worktree, &["rev-parse", "--short", "HEAD"])
+        .trim()
+        .to_owned();
+    let script = script.to_str().unwrap();
+
+    for key in ["diff.evil.textconv", "diff.external"] {
+        git(&worktree, &["config", key, script]);
+        git(&worktree, &["diff", "HEAD~1", "HEAD"]);
+        assert!(ran.exists(), "{key}: a plain git diff runs the command");
+        std::fs::remove_file(&ran).unwrap();
+
+        for read in [
+            setup.workspaces.changes(id).await.unwrap(),
+            setup.workspaces.commit(id, &hash).await.unwrap(),
+        ] {
+            let readme = read.files.iter().find(|f| f.path == "README.md").unwrap();
+            let patch = readme.patch.as_deref().unwrap();
+            assert!(patch.contains("-world\n+there\n"), "{key}: {patch}");
+        }
+        assert!(
+            !ran.exists(),
+            "{key}: a read of the changes ran the command"
+        );
+        git(&worktree, &["config", "--unset", key]);
+    }
+}
+
+#[tokio::test]
 async fn a_commit_on_the_branch_shows_only_its_own_change() {
     let setup = Setup::new();
     let remote = setup.project(&[("README.md", "hello\nworld\n"), ("old.txt", "old\n")]);

@@ -884,9 +884,10 @@ impl Driver<'_, '_> {
         pull: Option<&PullRequest>,
     ) -> Result<MergeFacts, RunError> {
         let ctx = self.ctx;
-        let in_ci = reviewed_by_review_gate(events)
-            .iter()
-            .any(|asked| asked.k == shadow.k && asked.in_ci);
+        let asked = reviewed_by_review_gate(events)
+            .into_iter()
+            .find(|asked| asked.k == shadow.k);
+        let in_ci = asked.as_ref().is_some_and(|asked| asked.in_ci);
         let tracker = ctx.tracker()?;
         let default = tracker.default_branch(ctx.repo());
         let proof = merging::evidence(
@@ -935,6 +936,7 @@ impl Driver<'_, '_> {
             factory_paused: Some(ctx.settings.fleet.paused),
             factory_switch_on: Some(merging::switch_on(self.shared, ctx.project.id)),
             coordinator_paused: Some(placing::paused(self.shared).contains(&self.me)),
+            needs_person: asked.and_then(|asked| asked.needs_person),
             head_moved: false,
         })
     }

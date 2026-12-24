@@ -714,6 +714,17 @@ impl Inner {
                 return Err(error);
             }
         };
+        let provider_key = match &bound {
+            Some(bound) => self.login.key_of(bound).await,
+            None => Ok(None),
+        };
+        let provider_key = match provider_key {
+            Ok(key) => key,
+            Err(error) => {
+                self.end_keys(id).await;
+                return Err(error);
+            }
+        };
         let (prompt, prompt_body) = match prompt {
             Some(text) if factory.is_none() => match self.typed_first(id, text).await {
                 Ok((line, body)) => (Some(line), body),
@@ -761,9 +772,12 @@ impl Inner {
             .as_ref()
             .and_then(Credential::helper)
             .map(|base_url| (self.keycurl(id), base_url.to_owned()));
-        let inherited = match helper {
-            Some(_) => Vec::new(),
-            None => claude::inherited_credentials(gateway.is_some(), |name| self.inherited(name)),
+        let inherited = match (&helper, &provider_key) {
+            (Some(_), _) => Vec::new(),
+            (None, Some(key)) => vec![(claude::KEY_VAR, key.clone())],
+            (None, None) => {
+                claude::inherited_credentials(gateway.is_some(), |name| self.inherited(name))
+            }
         };
         let given_json = claude::given_json(key.as_deref(), gh_token.as_deref(), &inherited);
         let given_values: Vec<String> = key
@@ -1034,6 +1048,7 @@ impl Inner {
                     .filter(|_| claude::hub_flag(factory.map(|f| f.args), account.is_some())),
                 resume.map(|resume| resume.conversation.as_str()),
                 account.as_deref(),
+                provider_key.as_deref(),
                 choice.effort.as_deref(),
             )
             .await;
@@ -1605,6 +1620,7 @@ impl Inner {
         skill_stage: Option<&Path>,
         resume: Option<&str>,
         account: Option<&Path>,
+        provider_key: Option<&str>,
         effort: Option<&str>,
     ) -> Result<(TerminalId, u64), SessionError> {
         #[cfg(test)]
@@ -1649,9 +1665,15 @@ impl Inner {
         if let Some(stage) = skill_stage {
             argv.extend(["--add-dir".into(), stage.to_string_lossy().into_owned()]);
         }
+        let mut dropped: Vec<&str> = Vec::new();
         if factory.is_some_and(|f| f.args == factory::FactoryArgs::Local) {
-            argv = claude::without_agents(argv);
+            dropped.extend(claude::AGENTS);
         }
+        if let Some(key) = provider_key {
+            env.push((claude::KEY_VAR.into(), key.to_owned()));
+            dropped.extend(claude::KEY_RIVALS);
+        }
+        let argv = claude::without(&dropped, argv);
         let terminal = self
             .terminals
             .start(workspace, worktree, &argv, &env)

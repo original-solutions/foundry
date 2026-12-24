@@ -20,7 +20,7 @@ use crate::sync::call::CallError;
 use crate::workspaces::{PrHead, Restored, WorkspaceError};
 
 use super::accounts::can_run;
-use super::{Api, ApiError, Blockers, Body, carry, created, error, on_store, parse_id, redacted};
+use super::{Api, ApiError, Blockers, Body, carry, created, on_store, parse_id, redacted};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Pick {
@@ -65,6 +65,10 @@ pub(super) struct Create {
     pr: Option<u64>,
     #[serde(default)]
     effort: Option<String>,
+}
+
+pub(super) fn conflict(message: String) -> ApiError {
+    ApiError::Rejected(StatusCode::CONFLICT, message)
 }
 
 pub(super) fn unprocessable(message: String) -> ApiError {
@@ -138,11 +142,7 @@ pub(super) async fn create_workspace(
         Some(Pick::Choose | Pick::Vims) | None => None,
     };
     if machine.is_some_and(|m| m != me) || (carried && machine != Some(me)) {
-        let named = machine.map_or_else(|| "no machine".to_owned(), |m| format!("machine {m}"));
-        return Ok(error(
-            StatusCode::MISDIRECTED_REQUEST,
-            format!("this call names {named}, not this one, and is not carried on"),
-        ));
+        return Ok(carry::misdirected(machine));
     }
     let warning = if carried {
         None
@@ -235,13 +235,10 @@ async fn create_on_pull_request(
         .create_on_pull_request(project, name, branch.clone())
         .await
     {
-        Err(only_here @ WorkspaceError::CommitsOnlyHere { .. }) => Err(ApiError::Rejected(
-            StatusCode::CONFLICT,
-            format!(
-                "pull request #{pr} opens on branch {branch}, and {only_here}. Push them or \
+        Err(only_here @ WorkspaceError::CommitsOnlyHere { .. }) => Err(conflict(format!(
+            "pull request #{pr} opens on branch {branch}, and {only_here}. Push them or \
                  delete the branch, then open the pull request again"
-            ),
-        )),
+        ))),
         created => made(created),
     }
 }
@@ -941,9 +938,8 @@ pub(super) async fn unsettle_session(
             StatusCode::GONE,
             "The conversation is gone".into(),
         )),
-        Unsettled::Unrestored(reason) => Err(ApiError::Rejected(StatusCode::CONFLICT, reason)),
-        Unsettled::Factory => Err(ApiError::Rejected(
-            StatusCode::CONFLICT,
+        Unsettled::Unrestored(reason) => Err(conflict(reason)),
+        Unsettled::Factory => Err(conflict(
             "This is a factory session. It resumes through its run.".into(),
         )),
     }
@@ -963,10 +959,7 @@ pub(super) async fn forget_session(
         Forgot::Unknown => Err(ApiError::NotFound(format!(
             "no resumable session {id} on this machine"
         ))),
-        Forgot::Factory => Err(ApiError::Rejected(
-            StatusCode::CONFLICT,
-            "This is a factory session.".into(),
-        )),
+        Forgot::Factory => Err(conflict("This is a factory session.".into())),
     }
 }
 

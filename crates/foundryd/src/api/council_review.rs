@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -293,18 +292,8 @@ where
 }
 
 fn git(dir: &Path) -> std::process::Command {
-    let mut command = std::process::Command::new("git");
-    command.env_clear();
-    if let Some(path) = std::env::var_os("PATH") {
-        command.env("PATH", path);
-    }
-    crate::git_auth::harden(&mut command);
-    command
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_GRAFT_FILE", NO_GRAFTS)
-        .env("GIT_NO_LAZY_FETCH", "1")
-        .current_dir(dir)
-        .stdin(Stdio::null());
+    let mut command = crate::git_auth::isolated("git", dir);
+    command.env("GIT_GRAFT_FILE", NO_GRAFTS);
     command
 }
 
@@ -414,13 +403,9 @@ async fn in_copy(
         .await
         .map_err(|_| "the base and the head have no merge base".to_owned())?;
     let mut diff = git(copy);
-    diff.args([
-        "diff",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-color",
-        &range,
-    ]);
+    diff.arg("diff")
+        .args(crate::git_auth::PLAIN_DIFF)
+        .args(["--no-color", &range]);
     let patch = run(diff, "the patch's git diff").await?;
     let notes = notes(copy, &files.base).await?;
     let facts = facts(copy, &range, facts_limit).await;
@@ -464,10 +449,7 @@ async fn notes(copy: &Path, base: &str) -> Result<Option<String>, String> {
 
 async fn facts(copy: &Path, range: &str, limit: usize) -> Result<String, String> {
     let mut command = git(copy);
-    command.args([
-        "diff",
-        "--no-ext-diff",
-        "--no-textconv",
+    command.arg("diff").args(crate::git_auth::PLAIN_DIFF).args([
         "--raw",
         "--numstat",
         "-M",

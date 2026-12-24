@@ -1,3 +1,4 @@
+use std::path::Path as FolderPath;
 use std::sync::{Arc, Mutex};
 
 use axum::Json;
@@ -12,10 +13,12 @@ use foundry_proto::factory::{CODEX_OPEN, IdentityKey, Provider};
 use foundry_proto::ids::{AccountId, MachineId};
 use foundry_proto::settings::{EFFORTS, Edit, SessionDefaults, is_effort};
 use serde::Deserialize;
+use uuid::Uuid;
 
 use super::{Api, ApiError, Body, carry, edit_status, error, on_store, parse_id, unprocessable};
-use crate::accounts::{NotOrdered, SignInError, SignIns};
-use crate::coordinator::Coordinator;
+use crate::accounts::{Hidden, KeyError, Keys, NewKey, NotOrdered, SignInError, SignIns};
+use crate::coordinator::{Coordinator, codex_behind};
+use crate::secrets::{Secrets, check_value, is_web_url};
 use crate::store::Store;
 
 const CLAUDE: &str = "claude";
@@ -237,10 +240,7 @@ pub(super) fn refused(me: MachineId, id: &str) -> Option<Response> {
         Err(not_found) => return Some(not_found.into_response()),
     };
     if id != me {
-        return Some(error(
-            StatusCode::MISDIRECTED_REQUEST,
-            format!("this call names machine {id}, not this one, and is not carried on"),
-        ));
+        return Some(carry::misdirected(id));
     }
     None
 }
@@ -307,6 +307,103 @@ async fn outcome(
             StatusCode::NOT_FOUND,
             format!("no sign-in {sign_in} was started on this machine"),
         ),
+    }
+}
+
+pub fn provider_keys(
+    me: MachineId,
+    home: &FolderPath,
+    store: Arc<Mutex<Store>>,
+    secrets: Arc<dyn Secrets>,
+) -> Arc<Keys> {
+    Arc::new(Keys::new(me, home, store, secrets, codex_behind))
+}
+
+pub fn key_router(api: Api, keys: Arc<Keys>, open: bool) -> Router {
+    key_bare(keys, open).layer(middleware::from_fn_with_state(api, carry::carry))
+}
+
+pub(crate) fn key_bare(keys: Arc<Keys>, open: bool) -> Router {
+    if !open {
+        return Router::new();
+    }
+    Router::new()
+        .route("/api/machines/{id}/accounts/key", post(add_key))
+        .with_state(keys)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeyBody {
+    provider: String,
+    id: Uuid,
+    label: String,
+    #[serde(default)]
+    key: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+}
+
+const NOT_A_KEY_BODY: &str =
+    "the body must name a provider, an id, a label and a key, and for a Codex endpoint a url";
+
+fn key_asked(body: &[u8]) -> Result<NewKey, ApiError> {
+    let asked =
+        serde_json::from_slice::<KeyBody>(body).map_err(|_| bad(NOT_A_KEY_BODY.to_owned()))?;
+    let provider = [Provider::Claude, Provider::Codex]
+        .into_iter()
+        .find(|provider| provider.as_str() == asked.provider)
+        .ok_or_else(|| unprocessable(NO_KNOWN_PROVIDER.to_owned()))?;
+    let label = asked.label.trim();
+    if label.is_empty() || label.chars().count() > MOST_LABEL {
+        return Err(bad(format!(
+            "the label must be 1 to {MOST_LABEL} characters"
+        )));
+    }
+    if asked.url.is_some() && provider.is_claude() {
+        return Err(bad(
+            "Claude's endpoint is the machine's gateway. Set it in that machine's settings."
+                .to_owned(),
+        ));
+    }
+    let key = asked.key.unwrap_or_default();
+    check_value(&key).map_err(|refused| bad(format!("the key was not stored: {refused}")))?;
+    if let Some(url) = &asked.url
+        && (check_value(url).is_err() || !is_web_url(url))
+    {
+        return Err(bad(
+            "the endpoint must be an http or https URL with a host, on one line".to_owned(),
+        ));
+    }
+    Ok(NewKey {
+        provider,
+        identity: IdentityKey::new("key", &asked.id.to_string()),
+        label: label.to_owned(),
+        key: Hidden::new(key),
+        url: asked.url.map(Hidden::new),
+    })
+}
+
+async fn add_key(State(keys): State<Arc<Keys>>, Path(id): Path<String>, body: Bytes) -> Response {
+    if let Some(answer) = refused(keys.me(), &id) {
+        return answer;
+    }
+    let asked = match key_asked(&body) {
+        Ok(asked) => asked,
+        Err(refused) => return refused.into_response(),
+    };
+    match keys.add(asked).await {
+        Ok(record) => Json(record).into_response(),
+        Err(refused @ (KeyError::Behind(_) | KeyError::Held { .. } | KeyError::Removed(_))) => {
+            error(StatusCode::CONFLICT, refused.to_string())
+        }
+        Err(cause) => {
+            tracing::warn!(error = %cause, "a key could not be added");
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the key was not added; see the daemon log".to_owned(),
+            )
+        }
     }
 }
 
@@ -1393,3 +1490,7 @@ mod agent_providers {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "accounts/key_tests.rs"]
+mod key_accounts;

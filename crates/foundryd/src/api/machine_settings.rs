@@ -126,10 +126,7 @@ fn refused(held: &Held, id: &str, body: &Bytes) -> Option<Response> {
     if id != held.me {
         // A call naming another machine is carried there before this runs, so one that
         // reaches here was carried in, and is never carried on.
-        return Some(error(
-            StatusCode::MISDIRECTED_REQUEST,
-            format!("this call names machine {id}, not this one, and is not carried on"),
-        ));
+        return Some(carry::misdirected(id));
     }
     if body.len() > BODY_LIMIT {
         return Some(carry::too_large(BODY_LIMIT));

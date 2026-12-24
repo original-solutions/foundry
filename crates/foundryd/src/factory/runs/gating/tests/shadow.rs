@@ -1552,6 +1552,38 @@ mod told {
         assert!(text.contains("The pause on this machine: on."), "{text}");
     }
 
+    mod criteria_that_need_a_person {
+        use super::*;
+
+        fn told_with(line: Option<&str>) -> String {
+            told(|side| {
+                if let Some(line) = line {
+                    side.flow.rig.step(&side.flow.run, line);
+                }
+            })
+        }
+
+        #[test]
+        fn the_comment_counts_those_the_receipt_of_the_reviewed_head_lists() {
+            const ONE: &str = r#"gate-receipt-needs-person 1 [{"criterion":"It works.","what":"a person opens the page"}]"#;
+            for (line, says) in [
+                (None, "0. It holds."),
+                (
+                    Some(ONE),
+                    "1. It fails: 1 acceptance criterion needs a person.",
+                ),
+                (
+                    Some("gate-receipt-needs-person 1 []"),
+                    "could not be read. It fails: the criteria that need a person could not be read.",
+                ),
+            ] {
+                let text = told_with(line);
+                let want = format!("- 12. Acceptance criteria that need a person: {says}");
+                assert!(text.lines().any(|line| line == want), "{want:?} in {text}");
+            }
+        }
+    }
+
     #[test]
     fn the_rules_the_runs_and_the_reviews_are_told_with_their_result() {
         let line = |text: &str, start: &str| {
