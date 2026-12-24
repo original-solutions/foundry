@@ -1,0 +1,12 @@
+{
+  "attempt_number": 1,
+  "cwd": "~/codex-contract-2147/src/target/tmp/.tmpMWksRu/foundry/worktrees/w",
+  "hook_event_name": "PreModelRequest",
+  "kind": "sampling",
+  "model": "gpt-6.3-astra",
+  "request_id": "2fb7bf67-606f-46a8-82c0-6d85d83fcc28",
+  "session_id": "01a29fb0-2f3b-7db1-9549-5ecd70c2c843",
+  "thread_id": "01a29fb0-2f3b-7db1-9549-5ecd70c2c843",
+  "transcript_path": "~/codex-contract-2147/src/target/tmp/.tmpMWksRu/foundry/accounts/key/sessions/2026/12/23/rollout-2026-12-23T07-37-33-01a29fb0-2f3b-7db1-9549-5ecd70c2c843.jsonl",
+  "turn_id": "01a29fb0-2fb8-7023-a786-575bc803c80c"
+}

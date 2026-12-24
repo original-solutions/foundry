@@ -3506,3 +3506,61 @@ mod tool_check {
         assert!(!own.contains("again"), "{own}");
     }
 }
+
+#[cfg(test)]
+mod codex_payloads {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    fn read(fixture: &str) -> (Hook, Value) {
+        let payload = serde_json::from_str(fixture).unwrap();
+        (Hook::from_codex_payload(&payload).unwrap(), payload)
+    }
+
+    #[test]
+    fn a_stop_ends_the_turn_and_no_failure_does() {
+        let (stop, payload) = read(include_str!("../fixtures/codex/hooks/recorded/stop.json"));
+        assert_eq!(Ending::of(stop, &payload), Some(Ending::Completed));
+        let (ended, mut payload) = read(include_str!(
+            "../fixtures/codex/hooks/recorded/post_model_request.json"
+        ));
+        payload["status"] = json!("failed");
+        payload["error"] = json!("rate_limit");
+        assert_eq!(Ending::of(ended, &payload), None);
+        let payload = json!({"hook_event_name": "StopFailure", "error": "rate_limit"});
+        let hook = Hook::from_codex_payload(&payload).unwrap();
+        assert_eq!(Ending::of(hook, &payload), None);
+    }
+
+    #[test]
+    fn a_stop_says_its_last_message_and_a_permission_request_what_it_asks() {
+        let (stop, mut payload) = read(include_str!("../fixtures/codex/hooks/recorded/stop.json"));
+        payload["last_assistant_message"] = json!("Done.");
+        assert_eq!(text_of(stop, &payload), "Done.");
+        let (asks, payload) = read(include_str!(
+            "../fixtures/codex/hooks/from_documentation/permission_request.json"
+        ));
+        assert_eq!(text_of(asks, &payload), "Tool: Bash\nCommand: cargo check");
+    }
+
+    #[test]
+    fn only_a_prompt_names_the_conversation() {
+        let (prompt, payload) = read(include_str!(
+            "../fixtures/codex/hooks/recorded/user_prompt_submit.json"
+        ));
+        let prompted = prompted_of(prompt, &payload).unwrap();
+        assert_eq!(
+            Some(prompted.conversation.as_str()),
+            payload["session_id"].as_str()
+        );
+        assert_eq!(
+            prompted.transcript.as_deref(),
+            payload["transcript_path"].as_str()
+        );
+        let (request, payload) = read(include_str!(
+            "../fixtures/codex/hooks/recorded/pre_model_request.json"
+        ));
+        assert!(prompted_of(request, &payload).is_none());
+    }
+}
