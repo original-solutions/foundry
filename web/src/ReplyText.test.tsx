@@ -135,6 +135,30 @@ describe("ReplyText", () => {
     expect(root.textContent).toBe(text);
   });
 
+  it("closes a bold on the nearest opener before it, leaving an unclosed one as typed", () => {
+    const root = shown("**unclosed and **#12** waits");
+    expect(all(root, "strong")).toEqual(["#12"]);
+    expect(root.textContent).toBe("**unclosed and #12 waits");
+  });
+
+  it("keeps a glob's stars as typed and still bolds a later bold", () => {
+    const root = shown("Changed src/**/x.ts and **two** tests");
+    expect(all(root, "strong")).toEqual(["two"]);
+    expect(root.textContent).toBe("Changed src/**/x.ts and two tests");
+  });
+
+  it("nests a bold inside a bold", () => {
+    const root = shown("**a **b** c**");
+    expect(all(root, "strong")).toEqual(["a b c", "b"]);
+    expect(root.querySelector("strong strong")?.textContent).toBe("b");
+  });
+
+  it.each(["src/**/*.ts and test/**/*.ts", "2**10 and 2**20", "Pass f(**opts) and then g(**kw) here"])("leaves stars in a path, a number or a call as typed: %s", (text) => {
+    const root = shown(text);
+    expect(root.querySelectorAll("strong")).toHaveLength(0);
+    expect(root.textContent).toBe(text);
+  });
+
   it("shows a long reply of unclosed bold quickly", () => {
     const text = "**a ".repeat(20000);
     const started = performance.now();
