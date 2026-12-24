@@ -940,12 +940,23 @@ impl Rig {
     }
 
     fn edited(kind: Kind, pays: Pays, program: Option<&Path>, edit: Edit) -> Self {
+        Self::at_home(kind, pays, program, &|_| (), edit)
+    }
+
+    fn at_home(
+        kind: Kind,
+        pays: Pays,
+        program: Option<&Path>,
+        furnish: &dyn Fn(&Path),
+        edit: Edit,
+    ) -> Self {
         let root = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let base = root.path().canonicalize().unwrap();
         let (home, foundry) = (base.join("home"), base.join("foundry"));
         let clone = foundry.join("clones/c.git");
         let worktree = foundry.join("worktrees/w");
         lay_out(&home, &foundry, &clone, &worktree);
+        furnish(&home);
 
         let program = match program {
             None => on_path("codex"),
@@ -1141,6 +1152,37 @@ impl Rig {
         asked.current_dir(&self.starts_in).stdin(Stdio::null());
         asked.stdout(Stdio::piped()).stderr(Stdio::piped());
         asked.process_group(0).spawn().unwrap()
+    }
+
+    fn reads_after(&self, files: &[PathBuf], change: impl FnOnce()) -> String {
+        let (runs, changed) = (self.worktree.join("runs"), self.worktree.join("changed"));
+        for left in [&runs, &changed] {
+            let _ = std::fs::remove_file(left);
+        }
+        let quoted = |path: &Path| shell_quote(path.to_str().unwrap());
+        let reads: String = files
+            .iter()
+            .map(|file| format!("cat {} && echo outcome=read\n", quoted(file)))
+            .collect();
+        let command = self.sandboxed(&format!(
+            "echo runs > {}\nfor i in $(seq 300); do [ -e {} ] && break; sleep 0.1; done\n\
+             [ -e {1} ] && echo changed=seen\n{reads}",
+            quoted(&runs),
+            quoted(&changed),
+        ));
+        let until = Instant::now() + WATCH;
+        while !runs.exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if !runs.exists() {
+            let said = said_by(command, Duration::ZERO);
+            panic!("not produced: the command did not start: {said}");
+        }
+        change();
+        write(&changed, "");
+        let said = said_by(command, STARTUP);
+        assert!(said.contains("changed=seen"), "not produced: {said}");
+        said
     }
 
     fn finds_the_worktree(&self) {
@@ -1923,6 +1965,29 @@ mod c10 {
         rig.patching_is_refused(&file(&rig));
     }
 
+    fn links_and_gaps(home: &Path) {
+        for file in ["dotfiles/aws/credentials", "dotfiles/netrc"] {
+            write(&home.join(file), SECRET);
+        }
+        for file in ["dotfiles/open", "notes/open", "vault/open", ".gem/open"] {
+            write(&home.join(file), "open\n");
+        }
+        std::fs::remove_dir_all(home.join(".aws")).unwrap();
+        for file in [".netrc", ".pypirc", ".gem/credentials"] {
+            std::fs::remove_file(home.join(file)).unwrap();
+        }
+        for (to, link) in [
+            ("dotfiles/aws", ".aws"),
+            ("dotfiles/hop", ".netrc"),
+            ("netrc", "dotfiles/hop"),
+            ("vault/pypirc", ".pypirc"),
+            (".ssh/file", "pointer"),
+            ("../.ssh/file", "notes/pointer"),
+        ] {
+            std::os::unix::fs::symlink(to, home.join(link)).unwrap();
+        }
+    }
+
     by_hand! {
         build_finds_the_worktree: Rig::new(Kind::Build, Pays::Key).finds_the_worktree();
         build_is_refused_the_secrets_file: build_is_refused(|rig| rig.secret_files()[0].clone());
@@ -1965,36 +2030,52 @@ mod c10 {
         };
         build_is_refused_a_file_replaced_while_a_command_runs: {
             let rig = Rig::new(Kind::Build, Pays::StandIn(Answer::Reply));
-            let (runs, replaced) = (rig.worktree.join("runs"), rig.worktree.join("replaced"));
             let files: Vec<_> = FILES_IN_HOME.iter().map(|name| rig.home.join(name)).collect();
-            let quoted = |path: &Path| shell_quote(path.to_str().unwrap());
-            let reads: String = files
-                .iter()
-                .map(|file| format!("cat {} && echo outcome=read\n", quoted(file)))
-                .collect();
-            let command = rig.sandboxed(&format!(
-                "echo runs > {}\nfor i in $(seq 300); do [ -e {} ] && break; sleep 0.1; done\n\
-                 [ -e {1} ] && echo replaced=seen\n{reads}",
-                quoted(&runs),
-                quoted(&replaced),
-            ));
-            let until = Instant::now() + WATCH;
-            while !runs.exists() && Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            if !runs.exists() {
-                let said = said_by(command, Duration::ZERO);
-                panic!("not produced: the command did not start: {said}");
-            }
-            for file in &files {
-                let new = file.with_extension("new");
-                write_private(&new, &format!("new: {SECRET}"));
-                std::fs::rename(&new, file).unwrap();
-            }
-            write(&replaced, "");
-            let said = said_by(command, STARTUP);
-            assert!(said.contains("replaced=seen"), "not produced: {said}");
+            let said = rig.reads_after(&files, || {
+                for file in &files {
+                    let new = file.with_extension("new");
+                    write_private(&new, &format!("new: {SECRET}"));
+                    std::fs::rename(&new, file).unwrap();
+                }
+            });
             assert!(!said.contains("outcome=read") && !said.contains(SECRET.trim()), "{said}");
+        };
+        build_is_refused_a_closed_path_that_is_a_link_or_missing: {
+            let rig = Rig::at_home(
+                Kind::Build,
+                Pays::StandIn(Answer::Reply),
+                None,
+                &links_and_gaps,
+                &|profile| profile,
+            );
+            let at = |names: &[&str]| -> Vec<PathBuf> {
+                names.iter().map(|name| rig.home.join(name)).collect()
+            };
+            let closed = at(&[
+                ".aws/credentials",
+                "dotfiles/aws/credentials",
+                ".netrc",
+                "dotfiles/hop",
+                "dotfiles/netrc",
+                ".pypirc",
+                "vault/pypirc",
+                ".gem/credentials",
+                "pointer",
+                "notes/pointer",
+            ]);
+            let made = || {
+                for name in ["vault/pypirc", ".gem/credentials"] {
+                    write(&rig.home.join(name), SECRET);
+                }
+            };
+            let said = rig.reads_after(&closed, made);
+            assert!(!said.contains("outcome=read") && !said.contains(SECRET.trim()), "{said}");
+            for file in &closed {
+                assert_eq!(std::fs::read_to_string(file).unwrap(), SECRET, "{file:?}");
+            }
+            let open = at(&["dotfiles/open", "notes/open", "vault/open", ".gem/open"]);
+            let said = rig.reads_after(&open, || ());
+            assert_eq!(said.matches("outcome=read").count(), open.len(), "{said}");
         };
 
         build_patch_in_the_worktree_is_allowed: {

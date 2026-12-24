@@ -31,7 +31,7 @@ A test whose variable is missing fails and names the variable.
 | `c4`, a spent quota | the key, at its spending limit |
 | `c4`, a plan's limit | the folder, at its plan's limit |
 | `c5` | the folder |
-| `c9`: a shell write. `c10`: a shell write where the build starts, and a file replaced while a command runs | `codex sandbox` with the seat's or the build's profile: no key and no model call |
+| `c9`: a shell write. `c10`: a shell write where the build starts, a file replaced while a command runs, and a closed path that is a link or missing | `codex sandbox` with the seat's or the build's profile: no key and no model call |
 | `c7`, the rest of `c9` and of `c10` | the key |
 | `c8` | the folder for two of its tests, and nothing for the other three. No model call |
 
@@ -279,6 +279,8 @@ Whoever records a run fills in the version from the test's first line, the date 
 | C10 | A shell write to the folder it starts in is refused | `c10::build_shell_write_where_it_starts_is_refused` | build | Linux |  |  | not run yet |
 | C10 | A closed file stays closed to a running command when the host replaces the file | `c10::build_is_refused_a_file_replaced_while_a_command_runs` | build | macOS |  |  | not run yet |
 | C10 | A closed file stays closed to a running command when the host replaces the file | `c10::build_is_refused_a_file_replaced_while_a_command_runs` | build | Linux |  |  | not run yet |
+| C10 | A closed path that is a link, or that is made after the start, stays closed under each of its names | `c10::build_is_refused_a_closed_path_that_is_a_link_or_missing` | build | macOS |  |  | not run yet |
+| C10 | A closed path that is a link, or that is made after the start, stays closed under each of its names | `c10::build_is_refused_a_closed_path_that_is_a_link_or_missing` | build | Linux |  |  | not run yet |
 | C11 | The prompt is free of the workspace's `AGENTS.md` | `c11::seat_prompt_is_free_of_the_workspace_agents_md` | seat | macOS |  |  | not run yet |
 | C11 | The prompt is free of the workspace's `AGENTS.md` | `c11::seat_prompt_is_free_of_the_workspace_agents_md` | seat | Linux | 0.179.0 | 2026-12-23 | failed |
 | C11 | The prompt holds the worktree's `AGENTS.md` | `c11::manual_prompt_holds_the_worktree_agents_md` | manual | macOS |  |  | not run yet |
