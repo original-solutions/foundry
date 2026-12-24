@@ -1,4 +1,4 @@
-# 152. The Release Manager's session is one per project, kept in the pass's memory and counted as no run
+# 153. The Release Manager's session is one per project, kept in the pass's memory and counted as no run
 
 Status: accepted, 2026-12-25
 
