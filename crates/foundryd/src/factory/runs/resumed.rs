@@ -23,7 +23,7 @@ use super::{
 };
 use crate::factory::config;
 use crate::factory::director_records::Move;
-use crate::factory::github::{OwnComment, Tracker, TrackerError};
+use crate::factory::github::{OwnComment, Tracker, TrackerError, newest_opening};
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::{
     Cause, CauseStep, Event, ModelOption, OptionValue, ResumedFrom, names,
@@ -798,14 +798,14 @@ pub(crate) fn stuck_comment(
     issue: u64,
     seen: &Seen,
 ) -> Result<Option<OwnComment>, RunError> {
-    let is_stuck = |own: &OwnComment| own.body.starts_with(STUCK_HEADER);
     let Some(above) = seen.stuck_commenting else {
-        return Ok(newest_own(ctx, issue)?.filter(is_stuck));
+        return Ok(newest_opening(newest_own(ctx, issue)?, STUCK_HEADER, 0));
     };
-    Ok(own_comments(ctx, issue)?
-        .into_iter()
-        .filter(|own| own.id > above && is_stuck(own))
-        .max_by_key(|own| own.id))
+    Ok(newest_opening(
+        own_comments(ctx, issue)?,
+        STUCK_HEADER,
+        above,
+    ))
 }
 
 fn floored_ms(ms: u64) -> Result<String, RunError> {
@@ -955,7 +955,7 @@ mod a_repo_whose_owner_has_capitals {
     }
 
     impl Tracker for GitHub {
-        forward_tracker!(rest => label_writes, snapshot, list_issues, issue, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, ref_checks);
+        forward_tracker!(rest => label_writes, snapshot, list_issues, issue, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, ref_checks);
 
         fn issue_labels(
             &self,

@@ -310,17 +310,35 @@ pub fn own_comments<G: Tracker + ?Sized>(
     issue: u64,
     identity: &FactoryIdentity,
 ) -> Result<Vec<OwnComment>, TrackerError> {
-    Ok(tracker
-        .issue_comments(repo, issue)?
-        .into_iter()
+    Ok(own_among(&tracker.issue_comments(repo, issue)?, identity))
+}
+
+pub fn own_among(comments: &[IssueComment], identity: &FactoryIdentity) -> Vec<OwnComment> {
+    comments
+        .iter()
         .filter(|comment| identity.is_own_comment(comment.author.as_deref()))
-        .map(|comment| OwnComment {
-            id: comment.id,
-            body: as_posted_body(&comment.body),
-            created_at: comment.created_at,
-        })
-        .filter(|comment| comment.body.ends_with(MARKER))
-        .collect())
+        .filter_map(marked)
+        .collect()
+}
+
+pub fn marked(comment: &IssueComment) -> Option<OwnComment> {
+    let body = as_posted_body(&comment.body);
+    body.ends_with(MARKER).then(|| OwnComment {
+        id: comment.id,
+        body,
+        created_at: comment.created_at.clone(),
+    })
+}
+
+pub fn newest_opening(
+    comments: impl IntoIterator<Item = OwnComment>,
+    opener: &str,
+    above: u64,
+) -> Option<OwnComment> {
+    comments
+        .into_iter()
+        .filter(|comment| comment.id > above && comment.body.starts_with(opener))
+        .max_by_key(|comment| comment.id)
 }
 
 pub fn newest_own<G: Tracker + ?Sized>(
@@ -3329,6 +3347,50 @@ mod tests {
                 .unwrap_err();
             assert!(is_failed(&error));
         }
+    }
+}
+
+#[cfg(test)]
+mod finding_a_stop_comment {
+    use super::*;
+
+    const OPENER: &str = "Stopped.";
+
+    fn by(id: u64, author: &str, body: &str) -> IssueComment {
+        IssueComment {
+            id,
+            author: Some(author.into()),
+            body: body.into(),
+            created_at: String::new(),
+        }
+    }
+
+    fn found(comments: &[IssueComment], above: u64) -> Option<u64> {
+        let identity = FactoryIdentity {
+            logins: vec!["tom".into()],
+            bots: vec!["softfac[bot]".into()],
+        };
+        newest_opening(own_among(comments, &identity), OPENER, above).map(|own| own.id)
+    }
+
+    #[test]
+    fn it_is_the_newest_own_marked_comment_that_opens_as_one_above_the_id() {
+        let stop = "Stopped. Why.\r\n\r\n<!-- softfac -->\r\n";
+        let comments = [
+            by(1, "tom", stop),
+            by(2, "softfac[bot]", stop),
+            by(3, "tom", "Picked up.\n\n<!-- softfac -->"),
+            by(4, "tom", "Stopped. No marker."),
+            by(5, "tom", "I read: Stopped.\n\n<!-- softfac -->"),
+            by(6, "a-stranger", stop),
+            by(7, "other[bot]", stop),
+        ];
+
+        assert_eq!(found(&comments, 0), Some(2));
+        assert_eq!(found(&comments, 1), Some(2));
+        assert_eq!(found(&comments, 2), None);
+        assert_eq!(found(&comments[..1], 0), Some(1));
+        assert_eq!(found(&comments[2..], 0), None);
     }
 }
 

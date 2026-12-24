@@ -44,7 +44,8 @@ pub use read::{
 pub use write::{
     Claim, CommentBody, GhCouncil, GhDirector, IssueComment, MARKER, OwnComment, QueueMerge,
     QueueRef, QueueRefGone, Retried, STATUS_MARKER, SquashMerge, TreeCommit, as_posted_body,
-    claim_comment, claim_comment_in, claim_marker, newest_claim, own_comments,
+    claim_comment, claim_comment_in, claim_marker, marked, newest_claim, newest_opening, own_among,
+    own_comments,
 };
 
 /// Hides the secrets it knows in text that is about to leave the machine. The factory's is to
@@ -297,7 +298,7 @@ const NO_DIRECTOR: &str = "this tracker names no director to post as";
 
 macro_rules! forward_tracker {
     ($to:ident => ALL) => {
-        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, ref_checks);
+        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, ref_checks);
     };
     ($to:ident => $($method:ident),+ $(,)?) => {
         $($crate::factory::github::forward_tracker!(@ $to $method);)+
@@ -385,6 +386,11 @@ macro_rules! forward_tracker {
     (@ $to:ident open_pull_requests_on_head) => {
         fn open_pull_requests_on_head(&self, repo: &str, head: &str) -> ::std::result::Result<Vec<$crate::factory::github::OpenPullRequest>, $crate::factory::github::TrackerError> {
             $crate::factory::github::Tracker::open_pull_requests_on_head(self.$to(), repo, head)
+        }
+    };
+    (@ $to:ident branch_merged) => {
+        fn branch_merged(&self, repo: &str, branch: &str) -> ::std::result::Result<bool, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::branch_merged(self.$to(), repo, branch)
         }
     };
     (@ $to:ident open_pull_requests_closing) => {
@@ -779,6 +785,8 @@ pub trait Tracker: Send + Sync {
         head: &str,
     ) -> Result<Vec<OpenPullRequest>, TrackerError>;
 
+    fn branch_merged(&self, repo: &str, branch: &str) -> Result<bool, TrackerError>;
+
     /// How each named check stands on the commit `sha`, in the order asked.
     fn checks(
         &self,
@@ -1103,6 +1111,10 @@ impl<T: Gh> Tracker for T {
         head: &str,
     ) -> Result<Vec<OpenPullRequest>, TrackerError> {
         read::open_pull_requests_on_head(self, repo, head)
+    }
+
+    fn branch_merged(&self, repo: &str, branch: &str) -> Result<bool, TrackerError> {
+        read::branch_merged(self, repo, branch)
     }
 
     fn open_pull_requests_closing(
