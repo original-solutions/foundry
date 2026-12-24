@@ -7296,10 +7296,14 @@ mod codex_sessions {
     async fn the_profile_goes_when_its_settled_record_is_only_cleared() {
         let c = Codex::new().await;
         let id = c.settled(None).await;
-        c.rewrite(id, |body| body.since = Some(1));
+        let missing = c.f.data.path().join("gone.jsonl");
+        c.rewrite(id, |body| {
+            body.transcript = Some(missing.to_string_lossy().into_owned());
+        });
 
-        c.f.sessions.expire_settled().await;
+        let outcome = c.resumed(id, None).await;
 
+        assert!(matches!(outcome, Ok(Unsettled::Gone)), "{outcome:?}");
         let record = c.f.record(id).unwrap();
         assert!(!record.deleted);
         assert_eq!(record.body.conversation, None);
