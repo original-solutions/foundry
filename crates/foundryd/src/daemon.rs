@@ -874,6 +874,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 session_keys,
                 gateway_reader.clone(),
                 sandbox,
+                sessions.link_check(),
                 claude,
                 codex,
                 home.clone(),
@@ -2635,6 +2636,51 @@ mod tests {
             }
             watch.abort();
             assert_eq!(held.expect("a record").sandbox, Some(false));
+        }
+
+        #[tokio::test]
+        async fn a_built_nodes_held_record_names_a_link_out_of_a_credential_folder() {
+            let dir = tempfile::tempdir().unwrap();
+            make_home(&dir.path().join("data")).unwrap();
+            let person = dir.path().join("person");
+            std::fs::create_dir_all(person.join(".aws")).unwrap();
+            std::fs::write(person.join("hidden-name"), "made-up").unwrap();
+            std::os::unix::fs::symlink(person.join("hidden-name"), person.join(".aws/credentials"))
+                .unwrap();
+            let node = build(NodeConfig {
+                sandbox: None,
+                seams: Seams {
+                    claude: Some(vec!["false".into()]),
+                    user_home: Some(person),
+                    ..Seams::default()
+                },
+                ..config(dir.path())
+            })
+            .await
+            .unwrap();
+            let (_, watch) = node
+                .services
+                .into_iter()
+                .find(|(name, _)| *name == "the logins and skill this machine holds")
+                .unwrap();
+            let watch = tokio::spawn(watch);
+            let mut held = None;
+            for _ in 0..600 {
+                held = node.store.lock().unwrap().held(node.me).unwrap();
+                if held.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            watch.abort();
+            let held = held.expect("a record");
+            assert_eq!(held.sandbox, Some(false));
+            assert_eq!(
+                held.sandbox_reason.as_deref(),
+                Some(
+                    "a build may be able to read a credential on this machine: the link ~/.aws/credentials leads out to a place the sandbox does not close"
+                )
+            );
         }
 
         mod the_codex_command_reaches_the_held_loop {

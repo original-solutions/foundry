@@ -4433,6 +4433,7 @@ mod tests {
                         agents: Vec::new(),
                         writes_lessons: false,
                         sandbox: None,
+                        sandbox_reason: None,
                         vims: None,
                         logins: logins.iter().map(|l| (*l).to_owned()).collect(),
                         skill: false,

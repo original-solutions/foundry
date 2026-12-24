@@ -8450,6 +8450,7 @@ mod view_tests {
                             agents: Vec::new(),
                             writes_lessons: false,
                             sandbox: None,
+                            sandbox_reason: None,
                             vims: None,
                             logins: vec!["fleet-bot".to_owned()],
                             skill: false,

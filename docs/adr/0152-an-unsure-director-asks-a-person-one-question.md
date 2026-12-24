@@ -1,4 +1,4 @@
-# 151. An unsure Director asks a person one question, and a line on the pull request answers it
+# 152. An unsure Director asks a person one question, and a line on the pull request answers it
 
 Status: accepted, 2026-12-24
 
