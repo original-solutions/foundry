@@ -177,6 +177,7 @@ describe("ReplyText", () => {
       ["1. Run:\n ```sh\n npm ci\n\n npm test\n```\n2. Next", "```sh\nnpm ci\n\nnpm test\n```", "ol > li", ["Run:```sh\nnpm ci\n\nnpm test\n```", "Next"]],
       ["- ```sh\nnpm ci\n\nnpm test\n```\n\nDone", "```sh\nnpm ci\n\nnpm test\n```", ":scope > div > p", ["Done"]],
       ["- a\n  ```\n      deep\n\n  shallow\n```\n- b", "```\n    deep\n\nshallow\n```", ":scope > div > ul > li", ["a```\n    deep\n\nshallow\n```", "b"]],
+      ["- a\n  ```\n  x\nz\n\n  y\n```\n- b", "```\nx\nz\n\ny\n```", ":scope > div > ul > li", ["a```\nx\nz\n\ny\n```", "b"]],
     ])("closes an item's fence with a blank line in its code at a closer on the margin: %s", (reply, fence, selector, after) => {
       const root = shown(reply);
       expect(all(root, "pre")).toEqual([fence]);
@@ -442,7 +443,7 @@ describe("ReplyText", () => {
     expect(root.querySelector("strong strong")?.textContent).toBe("b");
   });
 
-  it.each(["src/**/*.ts and test/**/*.ts", "2**10 and 2**20", "Pass f(**opts) and then g(**kw) here", "Changed crates/**, web/** only", "See crates/**; then web/**.", 'Set paths to "crates/**", "web/**" only', "Paths [crates/**] or {web/**} or docs/**? or “ops/**”", "Paths “src/**” and web/** too", "Ignore src/**. Then web/** too", "Match src/**: then web/** too", "Changed src/**.ts and test/**.ts", "src/**:dest/**", "(see crates/**.) and (web/**.)", "Branches release/**, hotfix-** only", "Changed crates/**, web/src/Reply** only", "Ignore **/node_modules/** here", "Changed src/**Spec.ts and test/**.ts"])("leaves stars in a path, a number or a call as typed: %s", (text) => {
+  it.each(["src/**/*.ts and test/**/*.ts", "2**10 and 2**20", "Pass f(**opts) and then g(**kw) here", "Changed crates/**, web/** only", "See crates/**; then web/**.", 'Set paths to "crates/**", "web/**" only', "Paths [crates/**] or {web/**} or docs/**? or “ops/**”", "Paths “src/**” and web/** too", "Ignore src/**. Then web/** too", "Match src/**: then web/** too", "Changed src/**.ts and test/**.ts", "src/**:dest/**", "(see crates/**.) and (web/**.)", "Branches release/**, hotfix-** only", "Changed crates/**, web/src/Reply** only", "Ignore **/node_modules/** here", "Changed src/**Spec.ts and test/**.ts", "Match src/a**/**, web/b** only"])("leaves stars in a path, a number or a call as typed: %s", (text) => {
     const root = shown(text);
     expect(root.querySelectorAll("strong")).toHaveLength(0);
     expect(root.textContent).toBe(text);
@@ -461,6 +462,8 @@ describe("ReplyText", () => {
     ["Copy **.env**/**.env.local** first", [".env", ".env.local"], "Copy .env/.env.local first"],
     ['Pick **"Retry"**/**"Skip"**', ['"Retry"', '"Skip"'], 'Pick "Retry"/"Skip"'],
     ['**"a"**/**"b"**', ['"a"', '"b"'], '"a"/"b"'],
+    ["Access is read/**write**", ["write"], "Access is read/write"],
+    ["**Note** src/**.ts and test** too", ["Note"], "Note src/**.ts and test** too"],
   ])("bolds a word next to a slash or a suffix, and still leaves a glob or a power as typed: %s", (text, strong, plain) => {
     const root = shown(text);
     expect(all(root, "strong")).toEqual(strong);

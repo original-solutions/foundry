@@ -55,7 +55,7 @@ function addText(item: Item, line: string) {
   else item.parts.push({ kind: "text", lines: [line] });
 }
 
-type CloserAfter = (from: number, run: number, margin: number, ordered: boolean) => number;
+type CloserAfter = (from: number, run: number, margin: number, ordered: boolean, indent: number) => number;
 
 function seeker(length: number, test: (at: number) => boolean): (from: number) => number {
   let start = Infinity;
@@ -74,6 +74,7 @@ function closers(lines: string[]): CloserAfter {
   const runs = lines.map((line) => FENCE_CLOSE.exec(line.trimStart())?.[1].length ?? 0);
   const fences = lines.map((line) => (FENCE_OPEN.test(line.trimStart()) ? indentOf(line) : Infinity));
   const markers = lines.map(marker);
+  const indents = lines.map(indentOf);
   const sibling = (at: number, margin: number, ordered: boolean) => {
     const item = markers[at];
     return item !== null && (item.indent < margin || (item.indent <= margin + 1 && item.ordered === ordered));
@@ -87,19 +88,23 @@ function closers(lines: string[]): CloserAfter {
     }
     return found;
   };
-  return (from, run, margin, ordered) => {
+  return (from, run, margin, ordered, indent) => {
     const at = seek(`close ${run}`, (line) => runs[line] >= run)(from + 1);
     if (at >= lines.length) return -1;
     const barrier = seek(`barrier ${margin} ${ordered}`, (line) => fences[line] <= margin || sibling(line, margin, ordered))(from + 1);
     if (barrier < at) return -1;
     if (fences[at] > margin) return at;
     const pause = seek("blank", (line) => blank(lines[line]))(from + 1);
-    return pause < at ? -1 : at;
+    if (pause > at) return at;
+    const code = seek("code", (line) => !blank(lines[line]))(from + 1);
+    const keep = Math.min(indent, indents[code]);
+    const left = seek(`left ${keep}`, (line) => !blank(lines[line]) && indents[line] < keep)(pause + 1);
+    return left < at ? -1 : at;
   };
 }
 
 function itemFence(lines: string[], from: number, indent: number, run: number, list: List, closerAfter: CloserAfter): [string, number] {
-  const closer = closerAfter(from, run, list.indent, list.ordered);
+  const closer = closerAfter(from, run, list.indent, list.ordered, indent);
   const end = closer < 0 ? lines.length : closer + 1;
   const shown = [lines[from].slice(indent)];
   let at = from + 1;
@@ -257,7 +262,7 @@ function closesBold(before: string | undefined, after: string | undefined): bool
   return !space(before) && (!punctuation(before) || space(after) || punctuation(after));
 }
 
-type Token = { kind: "text"; text: string } | { kind: "code"; text: string } | { kind: "bold"; opens: boolean; closes: boolean; wordBefore: boolean; wordAfter: boolean; slashBefore: boolean; pair: number };
+type Token = { kind: "text"; text: string } | { kind: "code"; text: string } | { kind: "bold"; opens: boolean; closes: boolean; wordBefore: boolean; wordAfter: boolean; slashBefore: boolean; slashAfter: boolean; pair: number };
 
 function tokens(text: string): Token[] {
   const found: Token[] = [];
@@ -290,7 +295,7 @@ function tokens(text: string): Token[] {
       const closes = closesBold(before, after);
       if (end - at === 2 && !(before === "/" && after === "/") && (opens || closes)) {
         flush();
-        found.push({ kind: "bold", opens, closes, wordBefore: wordOrSlash(before), wordAfter: wordOrSlash(after), slashBefore: before === "/", pair: -1 });
+        found.push({ kind: "bold", opens, closes, wordBefore: wordOrSlash(before), wordAfter: wordOrSlash(after), slashBefore: before === "/", slashAfter: after === "/", pair: -1 });
       } else {
         plain += text.slice(at, end);
       }
@@ -304,19 +309,25 @@ function tokens(text: string): Token[] {
   return found;
 }
 
+function afterClosedBold(found: Token[], index: number): boolean {
+  const slash = found[index - 1];
+  const bold = found[index - 2];
+  return slash?.kind === "text" && slash.text === "/" && bold?.kind === "bold" && bold.pair >= 0;
+}
+
 function pairBold(found: Token[]) {
   const open: number[] = [];
   found.forEach((token, index) => {
     if (token.kind !== "bold") return;
     const opener = open.at(-1);
     const match = opener === undefined ? undefined : found[opener];
-    if (token.closes && opener !== undefined && match?.kind === "bold" && !(match.closes && match.wordBefore && token.opens && token.wordAfter) && !(match.slashBefore && token.slashBefore)) {
+    if (token.closes && opener !== undefined && match?.kind === "bold" && !(match.closes && match.wordBefore && token.opens && token.wordAfter) && !(match.slashBefore && token.slashBefore) && !(match.slashAfter && token.slashBefore)) {
       open.pop();
       token.pair = opener;
       match.pair = index;
       return;
     }
-    if (token.opens) open.push(index);
+    if (token.opens && !(token.slashBefore && token.closes && !afterClosedBold(found, index))) open.push(index);
   });
 }
 
