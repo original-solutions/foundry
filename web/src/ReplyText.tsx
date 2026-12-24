@@ -105,6 +105,7 @@ function parseList(lines: string[], from: number, first: Marker): [List, number]
       continue;
     }
     if (run || HEADING.test(line) || !last) return [list, at];
+    if (last.parts.at(-1)?.kind !== "text" && indent <= list.indent) return [list, at];
     addText(last, line.trim());
     at += 1;
   }
