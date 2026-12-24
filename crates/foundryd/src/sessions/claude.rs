@@ -1291,11 +1291,14 @@ pub const LOGIN_EVERY: Duration = Duration::from_secs(5 * 60);
 
 type Answer = Result<Result<SignIn, AuthStatusError>, LoggedOut>;
 
+fn has_folder_here(me: MachineId) -> impl Fn(&AccountRecord) -> bool {
+    move |record| record.owner == me && record.provider == Provider::Claude && !record.removed
+}
+
 fn startable(me: MachineId) -> impl Fn(&AccountRecord) -> bool {
+    let has_folder = has_folder_here(me);
     move |record| {
-        record.owner == me
-            && record.provider == Provider::Claude
-            && !record.removed
+        has_folder(record)
             && match record.kind {
                 AccountKind::Subscription | AccountKind::ApiKey | AccountKind::Endpoint => true,
                 AccountKind::Unknown => false,
@@ -1762,7 +1765,7 @@ impl Login {
         let (records, _) = held.read().await?;
         Ok(records
             .into_iter()
-            .filter(live_here(held.me))
+            .filter(has_folder_here(held.me))
             .map(|record| PathBuf::from(record.directory))
             .chain(held.default_dir.clone())
             .collect())
