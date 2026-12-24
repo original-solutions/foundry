@@ -2668,6 +2668,7 @@ pub(crate) mod testing {
                 workspace,
                 terminal: TerminalId(uuid::Uuid::from_u128(0x5e6)),
                 model: "opus".into(),
+                ran_model: None,
                 state,
                 name: None,
                 since: None,

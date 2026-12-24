@@ -548,6 +548,14 @@ describe("the jump palette's preview", () => {
       expect(urls.filter((u) => u.includes("s5"))).toEqual([]);
     });
 
+    it("names the model version the session ran", async () => {
+      const ran = ended.map((r) => (r.kind === "session" && r.body.id === "s5" ? { ...r, body: { ...r.body, ran_model: "claude-opus-5-6" } } : r));
+      const { dialog, input } = await open(fleet(ran, two, briefs));
+      fireEvent.change(input, { target: { value: "auth spike" } });
+      const peek = within(dialog).getByRole("region", { name: "Preview of auth spike" });
+      expect(within(peek).getByText(/^An opus 5\.6 session\. You can resume it until .+\.$/)).toBeDefined();
+    });
+
     it("names what Tab lists for it, Resume first", async () => {
       const shown = fleet(ended, two, briefs);
       const view = await renderApp(

@@ -689,6 +689,7 @@ mod digest {
                             terminal,
                             provider: foundry_proto::factory::Provider::Claude,
                             model: "sonnet".into(),
+                            ran_model: None,
                             state: SessionState::WaitingForYou,
                             name: None,
                             since: None,

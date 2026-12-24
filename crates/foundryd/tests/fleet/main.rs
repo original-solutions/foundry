@@ -614,6 +614,7 @@ pub fn session(
                 workspace,
                 terminal,
                 model: "claude-opus-5-5".into(),
+                ran_model: None,
                 state,
                 name: None,
                 since: None,
