@@ -14,7 +14,7 @@ use foundry_proto::factory::{AtLimit, Provider};
 use foundry_proto::ids::SessionId;
 use tokio::time::Instant;
 
-use super::brief::{StepKind, acts_on};
+use super::brief::{Brief, acts_on};
 use super::claude::{self, TurnEnd};
 use super::state::{Event, Hook, at_rest_after};
 use super::whole_suite;
@@ -129,7 +129,6 @@ pub(super) async fn answered(
     let before = lock(&live.hook_applied).replace(applied_before);
     let answer_by = started + SEAT_ANSWER_WITHIN;
     let decided = decided(&inner, &live, hook, &payload, answer_by).await;
-    let said_before = lock(&live.brief).said.clone();
     note(&inner, &live, &payload);
     let (applied_inner, applied_live) = (inner.clone(), live.clone());
     let applied = tokio::spawn(async move {
@@ -138,14 +137,10 @@ pub(super) async fn answered(
         if let Some(before) = before {
             let _ = before.await;
         }
-        let codex = live.body.lock().await.provider == Provider::Codex;
-        let hook = match codex {
-            true => Hook::from_codex_payload(&payload).unwrap_or(Hook::Other),
-            false => hook,
+        let hook = match live.provider {
+            Provider::Codex => Hook::from_codex_payload(&payload).unwrap_or(Hook::Other),
+            Provider::Claude | Provider::Unknown => hook,
         };
-        if codex && hook == Hook::Stop && payload["last_assistant_message"].is_null() {
-            keep_said(&live, said_before);
-        }
         let ending = Ending::of(hook, &payload);
         let ended = ending.as_ref().and_then(Ending::turn);
         let at_rest = at_rest_after(hook, &payload);
@@ -192,17 +187,6 @@ pub(super) async fn answered(
         }
     };
     (StatusCode::OK, axum::Json(answer)).into_response()
-}
-
-fn keep_said(live: &Live, said_before: Option<String>) {
-    let mut brief = lock(&live.brief);
-    let ended_last = brief
-        .trail
-        .back()
-        .is_some_and(|mark| mark.kind == StepKind::Done);
-    if ended_last && brief.said.is_none() {
-        brief.said = said_before;
-    }
 }
 
 async fn decided(
@@ -1351,7 +1335,30 @@ fn asked(payload: &serde_json::Value) -> String {
 fn note(inner: &Inner, live: &Live, payload: &serde_json::Value) {
     let memory = inner.live_secrets();
     let secrets: Vec<&str> = memory.iter().map(String::as_str).collect();
-    lock(&live.brief).note(payload, &secrets, crate::wall::system_ms());
+    note_for(
+        &mut lock(&live.brief),
+        live.provider,
+        payload,
+        &secrets,
+        crate::wall::system_ms(),
+    );
+}
+
+fn note_for(
+    brief: &mut Brief,
+    provider: Provider,
+    payload: &serde_json::Value,
+    secrets: &[&str],
+    at: u64,
+) {
+    let silent_stop = provider == Provider::Codex
+        && Hook::from_codex_payload(payload) == Some(Hook::Stop)
+        && payload["last_assistant_message"].is_null();
+    let kept = silent_stop.then(|| brief.said.take());
+    brief.note(payload, secrets, at);
+    if let Some(said) = kept {
+        brief.said = said;
+    }
 }
 
 /// Applies `hook` until the store takes it, for [`KEEP_TRYING_FOR`]. A factory session's hook is
@@ -3566,6 +3573,35 @@ mod codex_payloads {
             "../fixtures/codex/hooks/from_documentation/permission_request.json"
         ));
         assert_eq!(text_of(asks, &payload), "Tool: Bash\nCommand: cargo check");
+    }
+
+    #[test]
+    fn a_stop_without_a_message_leaves_what_a_codex_session_said_and_clears_what_claude_said() {
+        let (_, mut stop) = read(include_str!("../fixtures/codex/hooks/recorded/stop.json"));
+        let mut brief = Brief::default();
+        let mut take = |provider, payload: &Value| {
+            note_for(&mut brief, provider, payload, &["sk-gateway"], 0);
+            (brief.said.clone(), brief.trail.len())
+        };
+        let kept = Some("Done with •••.".to_owned());
+
+        stop["last_assistant_message"] = json!("Done with sk-gateway.");
+        let (said, steps) = take(Provider::Codex, &stop);
+        assert_eq!((&said, steps), (&kept, 1));
+        stop["last_assistant_message"] = Value::Null;
+        assert_eq!(take(Provider::Codex, &stop), (kept.clone(), 2));
+        stop.as_object_mut()
+            .unwrap()
+            .remove("last_assistant_message");
+        assert_eq!(take(Provider::Codex, &stop), (kept, 3));
+        stop["last_assistant_message"] = json!("Next.");
+        assert_eq!(take(Provider::Codex, &stop), (Some("Next.".to_owned()), 4));
+        let clear = json!({"hook_event_name": "SessionStart", "source": "clear", "last_assistant_message": null});
+        assert_eq!(take(Provider::Codex, &clear), (None, 4));
+
+        take(Provider::Claude, &stop);
+        stop["last_assistant_message"] = Value::Null;
+        assert_eq!(take(Provider::Claude, &stop), (None, 6));
     }
 
     #[test]

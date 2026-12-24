@@ -289,6 +289,7 @@ struct Inner {
 /// A session this daemon started, or took up from the daemon before it.
 struct Live {
     id: SessionId,
+    provider: foundry_proto::factory::Provider,
     /// What the session's hooks present as a bearer token.
     token: String,
     /// What the session was given and the store may since have let go of. Read back from the given
@@ -958,12 +959,14 @@ impl Inner {
         }
 
         let (activity, _) = watch::channel(Instant::now());
+        let provider = foundry_proto::factory::Provider::Claude;
         let live = Arc::new(Live {
             id,
+            provider,
             token,
             given: given_values.clone(),
             body: tokio::sync::Mutex::new(Session {
-                provider: foundry_proto::factory::Provider::Claude,
+                provider,
                 id,
                 workspace,
                 terminal: TerminalId(uuid::Uuid::nil()),
@@ -1465,6 +1468,7 @@ impl Inner {
         let started = (session.state != SessionState::Starting).then(Instant::now);
         let live = Arc::new(Live {
             id,
+            provider: session.provider,
             token,
             given,
             body: tokio::sync::Mutex::new(session),

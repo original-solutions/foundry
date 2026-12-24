@@ -2024,13 +2024,41 @@ mod codex_hooks {
         payload
     }
 
-    async fn on_codex(f: &Fixture, id: SessionId) {
+    async fn on_codex(f: &mut Fixture, id: SessionId) {
         f.until_state(id, SessionState::Idle).await;
-        let live = f.sessions.inner.live(id).unwrap();
-        live.body.lock().await.provider = Provider::Codex;
+        f.server.abort();
+        let _ = (&mut f.server).await;
+        let next = Sessions::new(
+            f.me,
+            f.store.clone(),
+            f.terminals.clone(),
+            f.data.path(),
+            f.sessions.inner.config.clone(),
+        )
+        .with_secrets(f.secrets.clone())
+        .with_folders(crate::workspaces::folder_in);
+        drop(std::mem::replace(&mut f.sessions, next));
+        let mut body = f.record(id).unwrap().body;
+        body.provider = Provider::Codex;
+        let owner = f.me;
+        f.store
+            .lock()
+            .unwrap()
+            .write_own(|version| {
+                AnyRecord::Session(Record {
+                    owner,
+                    version,
+                    deleted: false,
+                    body,
+                })
+            })
+            .unwrap();
+        f.sessions.adopt().await;
+        assert_eq!(f.record(id).unwrap().body.provider, Provider::Codex);
+        assert_eq!(f.state(id), Some(SessionState::Idle));
     }
 
-    async fn codex(f: &Fixture) -> SessionId {
+    async fn codex(f: &mut Fixture) -> SessionId {
         let id = f.start().await;
         on_codex(f, id).await;
         id
@@ -2085,8 +2113,8 @@ mod codex_hooks {
 
     #[tokio::test]
     async fn a_session_end_finishes_nothing_and_the_exit_does() {
-        let f = Fixture::new(SCRIPT).await;
-        let id = codex(&f).await;
+        let mut f = Fixture::new(SCRIPT).await;
+        let id = codex(&mut f).await;
 
         assert_eq!(post(&f, id, &payload(PROMPT)).await, SessionState::Working);
         assert_eq!(post(&f, id, &payload(STOP)).await, SessionState::Idle);
@@ -2133,7 +2161,7 @@ mod codex_hooks {
     async fn a_failed_model_request_is_left_to_the_stall_and_its_error_is_kept_nowhere() {
         const MARKER: &str = "codex-error-marker-2150";
         let logged = Logged::everywhere();
-        let f = Fixture::new(SCRIPT).await;
+        let mut f = Fixture::new(SCRIPT).await;
         let choice = StartChoice {
             origin: Some(Origin::Scheduled {
                 schedule: SCHEDULE,
@@ -2152,7 +2180,7 @@ mod codex_hooks {
             )
             .await
             .unwrap();
-        on_codex(&f, id).await;
+        on_codex(&mut f, id).await;
         assert_eq!(post(&f, id, &payload(PROMPT)).await, SessionState::Working);
         let mut failed = with(MODEL_REQUEST_ENDED, "status", json!("failed"));
         failed["error"] = json!(MARKER);
@@ -2189,8 +2217,8 @@ mod codex_hooks {
 
     #[tokio::test]
     async fn a_stop_says_its_last_message_and_one_without_it_leaves_what_was_said() {
-        let f = Fixture::new(SCRIPT).await;
-        let id = codex(&f).await;
+        let mut f = Fixture::new(SCRIPT).await;
+        let id = codex(&mut f).await;
 
         let done = with(STOP, "last_assistant_message", json!("All tests pass."));
         assert_eq!(post(&f, id, &done).await, SessionState::Idle);
@@ -2203,6 +2231,36 @@ mod codex_hooks {
         post(&f, id, &payload(PROMPT)).await;
         post(&f, id, &silent).await;
         assert_eq!(said(&f, id), None);
+    }
+
+    #[tokio::test]
+    async fn a_stop_without_a_message_that_waits_to_be_recorded_brings_no_old_message_back() {
+        let mut f = Fixture::new(SCRIPT).await;
+        let id = codex(&mut f).await;
+        let done = with(STOP, "last_assistant_message", json!("All tests pass."));
+        let silent = with(STOP, "last_assistant_message", Value::Null);
+        let cleared = with(SESSION_START, "source", json!("clear"));
+        let live = f.sessions.inner.live(id).unwrap();
+        let stops = || lock(&live.brief).trail.len();
+
+        for forgets in [cleared, payload(PROMPT)] {
+            post(&f, id, &done).await;
+            let before = stops();
+            let recording = live.body.lock().await;
+            let meanwhile = async {
+                until("the stop to be noted", || stops() > before).await;
+                assert_eq!(said(&f, id).as_deref(), Some("All tests pass."));
+                let forgotten = async {
+                    until("the message to be forgotten", || said(&f, id).is_none()).await;
+                    drop(recording);
+                };
+                tokio::join!(answer(&f, id, &forgets), forgotten).0
+            };
+            let (stopped, forgot) = tokio::join!(answer(&f, id, &silent), meanwhile);
+            assert_eq!(stopped.0, StatusCode::NO_CONTENT);
+            assert_eq!(forgot.0, StatusCode::NO_CONTENT);
+            assert_eq!(said(&f, id), None, "{forgets}");
+        }
     }
 
     #[tokio::test]
@@ -2224,8 +2282,8 @@ mod codex_hooks {
 
     #[tokio::test]
     async fn a_prompt_records_the_conversation_and_a_null_transcript_leaves_the_one_there() {
-        let f = Fixture::new(SCRIPT).await;
-        let id = codex(&f).await;
+        let mut f = Fixture::new(SCRIPT).await;
+        let id = codex(&mut f).await;
         let prompt = payload(PROMPT);
         let transcript = prompt["transcript_path"].as_str().map(str::to_owned);
         assert!(transcript.is_some());
