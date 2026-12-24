@@ -2,9 +2,11 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use foundry_proto::ids::{SessionId, WorkspaceId};
 use futures::future::BoxFuture;
+use serde::de::DeserializeOwned;
 
 use super::jobs::Jobs;
 use crate::factory::messages::Message;
@@ -184,19 +186,32 @@ impl<K: Kind> LiveHost<K> {
     }
 }
 
-async fn look_at<T>(first_turn: impl Fn() -> T, running: impl FnOnce() -> bool) -> Look
+pub(super) async fn look_at<T>(turn_text: impl Fn() -> T, running: impl FnOnce() -> bool) -> Look
 where
     T: Future<Output = Option<String>>,
 {
-    if let Some(message) = first_turn().await {
+    if let Some(message) = turn_text().await {
         return Look::Ended(message);
     }
     if running() {
         return Look::Running;
     }
-    match first_turn().await {
+    match turn_text().await {
         Some(message) => Look::Ended(message),
         None => Look::Gone,
+    }
+}
+
+pub(super) async fn watch<T>(every: Duration, look: impl Fn() -> T) -> Look
+where
+    T: Future<Output = Look>,
+{
+    loop {
+        tokio::time::sleep(every).await;
+        match look().await {
+            Look::Running => {}
+            ended => return ended,
+        }
     }
 }
 
@@ -283,14 +298,59 @@ pub(super) async fn write_new(worktree: &Path, path: &str, bytes: &[u8]) -> Resu
 }
 
 pub(super) async fn write_result<K: Kind>(worktree: &Path, result: &str) -> Result<(), String> {
+    put_result(worktree, K::RESULT_PATH, K::RESULT_WRITING, result).await
+}
+
+pub(super) async fn put_result(
+    worktree: &Path,
+    path: &str,
+    writing: &str,
+    result: &str,
+) -> Result<(), String> {
     plain_factory(worktree).await?;
-    write_new(worktree, K::RESULT_WRITING, result.as_bytes()).await?;
-    tokio::fs::rename(
-        worktree.join(K::RESULT_WRITING),
-        worktree.join(K::RESULT_PATH),
-    )
-    .await
-    .map_err(|error| format!("{} cannot be written: {error}", K::RESULT_PATH))
+    write_new(worktree, writing, result.as_bytes()).await?;
+    tokio::fs::rename(worktree.join(writing), worktree.join(path))
+        .await
+        .map_err(|error| format!("{path} cannot be written: {error}"))
+}
+
+pub(super) async fn holds_result(
+    worktree: &Path,
+    path: &str,
+    ours: impl FnOnce(&str) -> bool,
+) -> bool {
+    let path = worktree.join(path);
+    let plain = tokio::fs::symlink_metadata(&path)
+        .await
+        .is_ok_and(|found| found.file_type().is_file());
+    plain
+        && tokio::fs::read_to_string(&path)
+            .await
+            .is_ok_and(|text| ours(&text))
+}
+
+pub(super) fn first_lines(head: &str, run: &str) -> String {
+    format!("head {head}\nrun {run}\n")
+}
+
+pub(super) fn names_head(result: &str, head: &str) -> bool {
+    result
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("head "))
+        .is_some_and(|named| !head.is_empty() && named.trim_end().eq_ignore_ascii_case(head))
+}
+
+pub(super) fn json_result<T: DeserializeOwned>(text: &str, run: &str, head: &str) -> Option<T> {
+    if !names_head(text, head) {
+        return None;
+    }
+    let mut lines = text.splitn(3, '\n');
+    lines.next()?;
+    if lines.next()?.strip_prefix("run ")? != run {
+        return None;
+    }
+    serde_json::from_str(lines.next()?).ok()
 }
 
 #[cfg(test)]

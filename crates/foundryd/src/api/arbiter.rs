@@ -9,8 +9,10 @@ use foundry_proto::factory::RunId;
 use foundry_proto::ids::{SessionId, WorkspaceId};
 use futures::future::BoxFuture;
 
+pub(super) use super::session_job::names_head;
 use super::session_job::{
-    self, Kind, LiveHost, Running, plain_factory, remove_stale, write_new, write_result,
+    self, Kind, LiveHost, Running, first_lines, holds_result, plain_factory, remove_stale,
+    write_new, write_result,
 };
 pub(crate) use super::session_job::{Look, Unprepared};
 use crate::factory::arbiter::{self as ruling, Finding, Request, Ruling, Verdict};
@@ -148,22 +150,14 @@ async fn diff(worktree: &Path, base: &str, head: &str) -> Result<Vec<u8>, String
 }
 
 async fn held(worktree: &Path, head: &str, run: &str) -> bool {
-    let path = worktree.join(RESULT_PATH);
-    let plain = tokio::fs::symlink_metadata(&path)
-        .await
-        .is_ok_and(|found| found.file_type().is_file());
-    plain
-        && tokio::fs::read_to_string(&path).await.is_ok_and(|text| {
-            names_head(&text, head)
-                && text
-                    .lines()
-                    .nth(1)
-                    .is_none_or(|line| line == format!("run {run}") || !line.starts_with("run "))
-        })
-}
-
-fn first_lines(head: &str, run: &str) -> String {
-    format!("head {head}\nrun {run}\n")
+    holds_result(worktree, RESULT_PATH, |text| {
+        names_head(text, head)
+            && text
+                .lines()
+                .nth(1)
+                .is_none_or(|line| line == format!("run {run}") || !line.starts_with("run "))
+    })
+    .await
 }
 
 const TRANSCRIPT: &str = "transcript ";
@@ -178,14 +172,6 @@ pub(crate) fn without_transcript(result: &str) -> (String, Option<String>) {
         }
     }
     (rest, path)
-}
-
-pub(crate) fn names_head(result: &str, head: &str) -> bool {
-    result
-        .lines()
-        .next()
-        .and_then(|line| line.strip_prefix("head "))
-        .is_some_and(|named| !head.is_empty() && named.trim_end().eq_ignore_ascii_case(head))
 }
 
 pub(crate) fn run_name(repo: &str, run: &str) -> Option<(RunId, u32)> {
@@ -482,7 +468,11 @@ impl Job {
                 return Some("session-not-started");
             }
         };
-        let looked = tokio::time::timeout(self.limit, self.watch(session)).await;
+        let looked = tokio::time::timeout(
+            self.limit,
+            session_job::watch(self.look_every, || self.host.look(session)),
+        )
+        .await;
         if let Some(path) = self.host.transcript(session)
             && path.lines().count() == 1
         {
@@ -505,16 +495,6 @@ impl Job {
                 None
             }
             Posted::Refused => Some("comment-refused"),
-        }
-    }
-
-    async fn watch(&self, session: SessionId) -> Look {
-        loop {
-            tokio::time::sleep(self.look_every).await;
-            match self.host.look(session).await {
-                Look::Running => {}
-                ended => return ended,
-            }
         }
     }
 

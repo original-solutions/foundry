@@ -954,7 +954,7 @@ async fn arbiter_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Respo
         if !running
             && let Some(text) = found
                 .text
-                .filter(|text| super::arbiter::names_head(text, &ask.commit))
+                .filter(|text| super::session_job::names_head(text, &ask.commit))
         {
             let (text, transcript) = super::arbiter::without_transcript(&text);
             read.state = RulingState::Done;
