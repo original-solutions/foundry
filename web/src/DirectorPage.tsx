@@ -10,6 +10,7 @@ import type { RulingEnd } from "./generated/wire";
 import { couldNot } from "./labels";
 import { button, field, primaryButton } from "./Modal";
 import { BOARD_BUSY_EVERY, pollEvery } from "./poll";
+import { ReplyText } from "./ReplyText";
 
 const WAITING_EVERY = 3000;
 const threadKey = ["director-thread"];
@@ -211,7 +212,7 @@ function Reply({ entry }: { entry: DirectorReplyEntry }) {
   return (
     <>
       <blockquote className="line-clamp-3 border-l-2 border-neutral-700 pl-3 text-xs whitespace-pre-line break-words text-neutral-400">{entry.asked}</blockquote>
-      {entry.state === "answered" && <p className={prose}>{entry.text}</p>}
+      {entry.state === "answered" && <ReplyText text={entry.text} />}
       {entry.state === "failed" && (
         <>
           <p className={prose}>{`The reply failed: ${entry.reason}`}</p>

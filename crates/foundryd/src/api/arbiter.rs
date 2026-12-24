@@ -14,6 +14,7 @@ use super::session_job::{
 };
 pub(crate) use super::session_job::{Look, Unprepared};
 use crate::factory::arbiter::{self as ruling, Finding, Request, Ruling, Verdict};
+use crate::factory::decision;
 use crate::factory::messages::Message;
 use crate::factory::worker::{RulingStart, RulingStop};
 use crate::lock::lock;
@@ -496,6 +497,7 @@ impl Job {
         };
         let rulings = ruling::rulings(&self.hide(&message), ids);
         write_rulings(result, &rulings);
+        write_questions(result, &self.hide(&message), &rulings);
         if rulings.iter().any(|r| r.verdict == Verdict::Unsure) || !self.begin_post() {
             return None;
         }
@@ -633,6 +635,17 @@ fn write_rulings(result: &mut String, rulings: &[Ruling]) {
             found.verdict.word(),
             found.reason
         ));
+    }
+}
+
+fn write_questions(result: &mut String, message: &str, rulings: &[Ruling]) {
+    if !decision::speaks(message) {
+        return;
+    }
+    for question in decision::questions(message, rulings) {
+        if let Ok(json) = serde_json::to_string(&question) {
+            result.push_str(&format!("question {json}\n"));
+        }
     }
 }
 
@@ -1172,6 +1185,25 @@ mod tests {
                     rig.repo.head
                 )
             );
+        }
+
+        #[tokio::test]
+        async fn a_question_the_director_asked_is_written_after_the_rulings_with_secrets_hidden() {
+            let text = format!(
+                "FACTORY-RULING: f1 wrong: b is used by a\nFACTORY-RULING: f6 unsure: a product call\nFACTORY-QUESTION: f6: Should {TOKEN} be kept?\nFACTORY-CHOICE: f6 settle: Keep it.\nFACTORY-CHOICE: f6 fix: Drop it.\n"
+            );
+            let rig = rig(Script::EndsWith(text));
+
+            let result = rig.run(rig.start()).await;
+
+            assert_eq!(rig.posts(), 0);
+            let last = result.lines().last().unwrap();
+            let question: crate::factory::decision::Question =
+                serde_json::from_str(last.strip_prefix("question ").unwrap()).unwrap();
+            assert_eq!(question.id, "f6");
+            assert_eq!(question.choices.len(), 2);
+            assert_eq!(question.choices[0].text, "Keep it.");
+            assert!(!result.contains(TOKEN), "{result}");
         }
 
         #[tokio::test]

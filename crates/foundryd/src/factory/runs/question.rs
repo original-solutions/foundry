@@ -1,0 +1,297 @@
+use std::sync::Arc;
+
+use super::progress::{Seen, read_progress, step_text};
+use super::resumed::{StuckAt, copied, resumed_by_person, stuck_at};
+use super::start::{ClaimOutcome, stopped_run};
+use super::stuck::StuckCode;
+use super::{RunContext, RunError, own_comments, recorded_code, ruling};
+use crate::factory::arbiter::{self, Ruling, Verdict};
+use crate::factory::decision::{self, Answer, Asked, ChoiceKind};
+use crate::factory::github::read::FeedbackKind;
+use crate::factory::github::{DirectorPoster, IssueComment, NoPoster, PullRequest};
+use crate::factory::ledger::events::Event;
+use crate::factory::ledger::steps::Step;
+use crate::factory::lifecycle::State;
+use crate::factory::messages;
+use foundry_proto::factory::{RunEvent, RunId};
+use serde::{Deserialize, Serialize};
+
+const BEFORE_ANY_COMMENT: &str = "1970-01-01T00:00:00Z";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Answered {
+    pub run: RunId,
+    pub asked: Asked,
+    pub answers: Vec<Answer>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Told {
+    Asked(Asked),
+    Answered(Answered),
+}
+
+#[derive(Debug)]
+pub(super) enum Hold {
+    Free,
+    Waits(ClaimOutcome),
+    Answered(Step),
+}
+
+fn told(events: &[RunEvent]) -> impl DoubleEndedIterator<Item = Told> + '_ {
+    events
+        .iter()
+        .filter(|event| !copied(event))
+        .filter_map(step_text)
+        .filter_map(|step| match Step::parse(&step) {
+            Step::DirectorAsked { asked } => serde_json::from_str(&asked).ok().map(Told::Asked),
+            Step::DirectorAnswered { answered } => {
+                serde_json::from_str(&answered).ok().map(Told::Answered)
+            }
+            _ => None,
+        })
+}
+
+pub fn last(events: &[RunEvent]) -> Option<Told> {
+    told(events).next_back()
+}
+
+pub(crate) fn waits(events: &[RunEvent], seen: &Seen) -> bool {
+    recorded_code(seen) == Some(StuckCode::ArbiterUnsure) && open(events).is_some()
+}
+
+fn open(events: &[RunEvent]) -> Option<Asked> {
+    match last(events)? {
+        Told::Asked(asked) => Some(asked),
+        Told::Answered(_) => None,
+    }
+}
+
+pub(super) fn asked_of(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    code: &StuckCode,
+) -> Result<Option<Asked>, RunError> {
+    if *code != StuckCode::ArbiterUnsure {
+        return Ok(None);
+    }
+    Ok(open(&ctx.ledger.read(run)?))
+}
+
+pub(super) fn hold(ctx: &RunContext<'_>, issue: u64) -> Result<Hold, RunError> {
+    let next = ctx.ledger.next_attempt(ctx.repo(), issue)?;
+    let Some(run) = stopped_run(ctx, issue, next)? else {
+        return Ok(Hold::Free);
+    };
+    let events = ctx.ledger.read(&run)?;
+    let seen = read_progress(&events);
+    if !waits(&events, &seen) {
+        return Ok(Hold::Free);
+    }
+    let Some(mut asked) = open(&events) else {
+        return Ok(Hold::Free);
+    };
+    let pull = pull(ctx, &asked)?;
+    if pull.as_ref().is_some_and(|pull| pull.merged) {
+        return Ok(Hold::Free);
+    }
+    let stuck = stuck_at(ctx, issue, &seen)?;
+    let answers = given(ctx, stuck.as_ref(), &asked)?;
+    let unanswered = decision::open(&asked.questions, &answers);
+    ctx.held()?;
+    if !unanswered.is_empty() {
+        let above = stuck.and_then(|stuck| stuck.comment).unwrap_or(0);
+        let pointed = own_comments(ctx, issue)?
+            .iter()
+            .any(|own| own.id > above && decision::is_pointer(&own.body));
+        if !pointed {
+            ctx.post_comment(issue, &decision::pointer(&asked, &unanswered))?;
+        }
+        ctx.set_state(issue, State::Stuck)?;
+        let ids: Vec<&str> = unanswered
+            .iter()
+            .map(|question| question.id.as_str())
+            .collect();
+        return Ok(Hold::Waits(ClaimOutcome::Refused {
+            reason: format!(
+                "issue #{issue} waits for an answer to the Director's question on {}",
+                ids.join(", ")
+            ),
+        }));
+    }
+    if pull.is_some_and(|pull| !pull.head_sha.eq_ignore_ascii_case(&asked.head)) {
+        asked.decided.retain(|ruling| ruling.stands);
+    }
+    if let Err(why) = waive(ctx, &run, &asked)? {
+        return Ok(Hold::Waits(ClaimOutcome::Skipped {
+            reason: format!("the Director's rulings on issue #{issue} are not posted: {why}"),
+        }));
+    }
+    let answered = serde_json::to_string(&Answered {
+        run,
+        asked,
+        answers,
+    })
+    .map_err(|error| RunError::Invalid(error.to_string()))?;
+    Ok(Hold::Answered(Step::DirectorAnswered { answered }))
+}
+
+fn given(
+    ctx: &RunContext<'_>,
+    stuck: Option<&StuckAt>,
+    asked: &Asked,
+) -> Result<Vec<Answer>, RunError> {
+    let since = stuck.map_or(BEFORE_ANY_COMMENT, |stuck| stuck.floor.as_str());
+    let feedback =
+        ctx.tracker()?
+            .pr_feedback(ctx.repo(), asked.pr, since, since, &ctx.config.instructors)?;
+    let comments: Vec<(&str, &str)> = feedback
+        .iter()
+        .filter(|item| item.kind == FeedbackKind::PrComment)
+        .map(|item| (item.author.as_str(), item.body.as_str()))
+        .collect();
+    let mut answers = decision::answers(&comments, &asked.questions);
+    for answer in &mut answers {
+        answer.text = ctx.hide(&answer.text);
+    }
+    Ok(answers)
+}
+
+fn pull(ctx: &RunContext<'_>, asked: &Asked) -> Result<Option<PullRequest>, RunError> {
+    Ok(ctx.tracker()?.pull_request(ctx.repo(), asked.pr)?)
+}
+
+fn waive(ctx: &RunContext<'_>, run: &RunId, asked: &Asked) -> Result<Result<(), String>, RunError> {
+    if asked.decided.iter().all(|ruling| ruling.stands) {
+        return Ok(Ok(()));
+    }
+    if let Some(why) = ruling::refusal(ctx) {
+        return Ok(Err(why));
+    }
+    let poster: Arc<dyn DirectorPoster> = match ctx.tracker()?.ruling_poster() {
+        Ok(poster) => poster,
+        Err(NoPoster::Never(why) | NoPoster::Missing(why)) => return Ok(Err(why)),
+        Err(NoPoster::Later(error)) => return Err(error.into()),
+    };
+    let posted: Vec<IssueComment> = poster
+        .issue_comments(ctx.repo(), asked.pr)?
+        .into_iter()
+        .filter(|comment| {
+            comment
+                .author
+                .as_deref()
+                .is_some_and(|author| author.eq_ignore_ascii_case(poster.login()))
+        })
+        .collect();
+    let owed: Vec<Ruling> = asked
+        .decided
+        .iter()
+        .map(|ruling| Ruling {
+            id: ruling.id.clone(),
+            verdict: if ruling.stands {
+                Verdict::Stands
+            } else {
+                Verdict::Wrong
+            },
+            reason: ruling.reason.clone(),
+        })
+        .filter(|ruling| {
+            !posted
+                .iter()
+                .any(|comment| arbiter::is_posted(ruling, &comment.body, run, &asked.head))
+        })
+        .collect();
+    if owed.iter().any(|ruling| ruling.verdict == Verdict::Wrong) {
+        poster.post_comment(
+            ctx.repo(),
+            asked.pr,
+            &arbiter::comment(run, asked.k, &asked.head, &owed),
+        )?;
+    }
+    Ok(Ok(()))
+}
+
+pub(super) fn answered_paragraph(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+) -> Result<Option<String>, RunError> {
+    let mut own = true;
+    let mut launched = false;
+    let mut continued: Option<String> = None;
+    let mut later: Vec<RunEvent> = Vec::new();
+    for attempt in (1..=run.attempt()).rev() {
+        let held = RunId::new(ctx.repo(), run.issue(), attempt).map_err(RunError::Invalid)?;
+        let events = ctx.ledger.read(&held)?;
+        let seen = read_progress(&events);
+        own = own && (held == *run || resumed_by_person(&later, &held));
+        if own {
+            continued = continued.or(seen.launch_resumed_pr);
+        } else if completed(&events) {
+            return Ok(None);
+        } else {
+            launched |= seen.thread_id.is_some();
+        }
+        let answered = told(&events).rev().find_map(|told| match told {
+            Told::Answered(answered) => Some(answered),
+            Told::Asked(_) => None,
+        });
+        if let Some(answered) = answered {
+            let same_pull = continued
+                .as_deref()
+                .is_some_and(|url| url.eq_ignore_ascii_case(&answered.asked.url));
+            let told = own
+                || same_pull
+                || (!launched && !pull(ctx, &answered.asked)?.is_some_and(|pull| pull.merged));
+            return Ok(told.then(|| paragraph(ctx, &answered)));
+        }
+        later = events;
+    }
+    Ok(None)
+}
+
+fn completed(events: &[RunEvent]) -> bool {
+    events.iter().any(|event| {
+        matches!(
+            Event::from_parts(&event.event, &event.data),
+            Some(Event::StateChanged {
+                to: State::PrOpen,
+                ..
+            })
+        )
+    })
+}
+
+fn paragraph(ctx: &RunContext<'_>, answered: &Answered) -> String {
+    let Answered {
+        run,
+        asked,
+        answers,
+    } = answered;
+    let answered = |kind: ChoiceKind| answers.iter().filter(move |answer| answer.kind == kind);
+    let ruled = |stands: bool| {
+        asked
+            .decided
+            .iter()
+            .filter(move |ruling| ruling.stands == stands)
+    };
+    let fixes: Vec<(&str, &str)> = answered(ChoiceKind::Fix)
+        .map(|answer| (answer.id.as_str(), answer.text.as_str()))
+        .collect();
+    let stands: Vec<(&str, &str)> = ruled(true)
+        .map(|ruling| (ruling.id.as_str(), ruling.reason.as_str()))
+        .collect();
+    let settled: Vec<&str> = answered(ChoiceKind::Settle)
+        .map(|answer| answer.id.as_str())
+        .chain(ruled(false).map(|ruling| ruling.id.as_str()))
+        .collect();
+    messages::answered_paragraph(
+        ctx.repo(),
+        run,
+        &messages::Answered {
+            url: &asked.url,
+            fixes: &fixes,
+            stands: &stands,
+            settled: &settled,
+        },
+    )
+}
