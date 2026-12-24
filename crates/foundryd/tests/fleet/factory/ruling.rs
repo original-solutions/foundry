@@ -54,6 +54,7 @@ async fn a_ruling_start_is_accepted_on(machine: usize) {
         base,
         head,
         run: format!("{ISSUE}-{ATTEMPT}-a1"),
+        unseen_commits: None,
     };
     let worker = h.worker(0);
     let workspace = tokio::task::spawn_blocking(move || {

@@ -20,7 +20,7 @@ describe("accounts efforts and models", () => {
 
   it("offers exactly the known models, from the generated list, fable among them", () => {
     expect(generatedList(readFileSync(generatedLimits, "utf8"), "KNOWN_MODELS")).toEqual(KNOWN_MODELS);
-    expect(KNOWN_MODELS).toEqual(["opus", "sonnet", "haiku", "fable"]);
+    expect(KNOWN_MODELS).toEqual(["opus", "sonnet", "haiku", "fable", "claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-haiku-4-5-20251001", "claude-fable-5-2", "claude-fable-5-1"]);
   });
 
   it("reads the generated list however many entries it has", () => {

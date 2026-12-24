@@ -185,7 +185,7 @@ describe("NewTask", () => {
     const dialog = await show();
     fireEvent.click(within(dialog).getByRole("button", { name: "Model opus" }));
     const popover = screen.getByTestId("model-picker-popover");
-    expect(within(within(popover).getByRole("group", { name: "Models" }).parentElement!).getAllByRole("button").map((b) => b.textContent)).toEqual(["opus", "sonnet", "haiku", "fable", "Custom model…"]);
+    expect(within(within(popover).getByRole("group", { name: "Models" }).parentElement!).getAllByRole("button").map((b) => b.textContent)).toEqual(["opus", "sonnet", "haiku", "fable", "claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-haiku-4-5-20251001", "claude-fable-5-2", "claude-fable-5-1", "Custom model…"]);
   });
 
   it("names no machine picker it cannot honour, and says where the task runs", async () => {

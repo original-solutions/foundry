@@ -896,7 +896,7 @@ async fn review_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Respon
 }
 
 const RULING_FIELDS: &str = "project, effort, token, login, repo, pull_request, issue_body, \
-     title, pull_request_body, findings, message, base, head and run";
+     title, pull_request_body, findings, message, base, head, run and unseen_commits";
 
 async fn arbiter(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
     let ask: RulingStart = read_fields(body, RULING_FIELDS)?;
@@ -9414,6 +9414,7 @@ mod view_tests {
                 workspace: workspace_id(),
                 terminal: TerminalId::random(),
                 model: "claude-opus-5-5".into(),
+                ran_model: None,
                 state: SessionState::Idle,
                 name: None,
                 since,
@@ -12376,6 +12377,7 @@ mod the_owner_of_a_deleted_session {
                 terminal: TerminalId::random(),
                 provider: foundry_proto::factory::Provider::Claude,
                 model: "opus".into(),
+                ran_model: None,
                 state: SessionState::Working,
                 name: None,
                 since: None,
@@ -12537,6 +12539,7 @@ mod refusal_log {
                 workspace: WorkspaceId::random(),
                 terminal: TerminalId::random(),
                 model: "claude-opus-5-5".into(),
+                ran_model: None,
                 state: foundry_proto::state::SessionState::Working,
                 name: None,
                 since: None,

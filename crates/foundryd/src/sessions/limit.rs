@@ -35,7 +35,7 @@ pub(super) struct LimitState {
     #[cfg(test)]
     pub(super) workspace_reads: Arc<AtomicU32>,
     #[cfg(test)]
-    pub(super) after_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    pub(super) after_read: Mutex<Option<futures::future::BoxFuture<'static, ()>>>,
     #[cfg(test)]
     pub(super) every: Mutex<Option<Duration>>,
 }
@@ -229,7 +229,7 @@ impl Inner {
         {
             let after_read = lock(&self.limit.after_read).take();
             if let Some(after_read) = after_read {
-                after_read();
+                after_read.await;
             }
         }
         for (session, error) in unreadable {

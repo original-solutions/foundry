@@ -3534,6 +3534,7 @@ fn peer_session(owner: MachineId, version: u64, state: SessionState) -> AnyRecor
             workspace: WorkspaceId::random(),
             terminal: TerminalId::random(),
             model: MODEL.into(),
+            ran_model: None,
             state,
             name: None,
             since: None,
