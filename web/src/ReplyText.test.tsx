@@ -88,6 +88,45 @@ describe("ReplyText", () => {
     expect(all(root, ":scope > div > p")).toEqual(["Done"]);
   });
 
+  it("ends an item's unclosed fence before a paragraph and a heading on the margin after a blank line", () => {
+    const root = shown("- a\n  ```\n  x\n\nDone\n\n## Next");
+    expect(all(root, "pre")).toEqual(["```\nx"]);
+    expect(all(root, ":scope > div > p")).toEqual(["Done"]);
+    expect(all(root, "h3")).toEqual(["Next"]);
+  });
+
+  it("shows a fence that opens on an item's own line as a block of that item, and ends the list after its closer", () => {
+    const root = shown("Run:\n- ```sh\n npm ci\n ```\n\nDone. **#12** is next.");
+    expect(all(root, "ul > li > pre")).toEqual(["```sh\nnpm ci\n```"]);
+    expect(all(root, "ul > li")).toHaveLength(1);
+    expect(all(root, ":scope > div > p")).toEqual(["Run:", "Done. #12 is next."]);
+    expect(all(root, "strong")).toEqual(["#12"]);
+  });
+
+  it("keeps a dash line inside a fence that opens on an item's own line as code", () => {
+    const root = shown("- ```yaml\n  - run: x\n  ```\n- b");
+    expect(all(root, "pre")).toEqual(["```yaml\n- run: x\n```"]);
+    expect(root.querySelectorAll("ul ul")).toHaveLength(0);
+    expect(all(root, ":scope > div > ul > li")).toEqual(["```yaml\n- run: x\n```", "b"]);
+  });
+
+  it("keeps an item's fence whole up to its closer when an unindented code line starts with a dash", () => {
+    const root = shown("1. Run:\n\n   ```yaml\nsteps:\n- run: x\n   ```\n2. Next");
+    expect(all(root, "pre")).toEqual(["```yaml\nsteps:\n- run: x\n```"]);
+    expect(root.querySelectorAll("ol ul, ul")).toHaveLength(0);
+    expect(all(root, ":scope > div > ol > li")).toEqual(["Run:```yaml\nsteps:\n- run: x\n```", "Next"]);
+  });
+
+  it("keeps a later paragraph of two lines in the outer item after a nested list", () => {
+    const root = shown("1. Deploy\n   - run fmt\n\n   Then wait\n   for CI.\n2. Check");
+    const lists = root.querySelectorAll(":scope > div > ol");
+    expect(lists).toHaveLength(1);
+    expect(lists[0].children).toHaveLength(2);
+    expect(all(lists[0], ":scope > li:first-child > p")).toEqual(["Then wait\nfor CI."]);
+    expect(all(root, "ol ul > li")).toEqual(["run fmt"]);
+    expect(lists[0].children[1].textContent).toBe("Check");
+  });
+
   it("shows a paragraph and then a fence after blank lines under a two-digit item as parts of that item", () => {
     const root = shown("10. Deploy:\n\n    Run this:\n\n    ```yaml\n    - run: x\n    ```\n11. Check");
     const items = root.querySelectorAll(":scope > div > ol > li");
@@ -290,7 +329,7 @@ describe("ReplyText", () => {
     expect(root.querySelector("strong strong")?.textContent).toBe("b");
   });
 
-  it.each(["src/**/*.ts and test/**/*.ts", "2**10 and 2**20", "Pass f(**opts) and then g(**kw) here"])("leaves stars in a path, a number or a call as typed: %s", (text) => {
+  it.each(["src/**/*.ts and test/**/*.ts", "2**10 and 2**20", "Pass f(**opts) and then g(**kw) here", "Changed crates/**, web/** only", "See crates/**; then web/**."])("leaves stars in a path, a number or a call as typed: %s", (text) => {
     const root = shown(text);
     expect(root.querySelectorAll("strong")).toHaveLength(0);
     expect(root.textContent).toBe(text);
@@ -317,6 +356,14 @@ describe("ReplyText", () => {
     const root = shown(text);
     expect(performance.now() - started).toBeLessThan(1000);
     expect(root.textContent).toBe(text);
+  });
+
+  it("shows a long reply of items that open fences quickly", () => {
+    const text = "- ```\n".repeat(20000);
+    const started = performance.now();
+    const root = shown(text);
+    expect(performance.now() - started).toBeLessThan(2000);
+    expect(root.querySelectorAll("li")).toHaveLength(20000);
   });
 
   it("shows nothing for an empty reply", () => {
