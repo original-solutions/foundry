@@ -173,6 +173,29 @@ describe("ReplyText", () => {
       expect(all(root, "ol > li")).toEqual(["Run:```\nnpm ci\n```", "Next"]);
     });
 
+    it.each([
+      ["1. Run:\n ```sh\n npm ci\n\n npm test\n```\n2. Next", "```sh\nnpm ci\n\nnpm test\n```", "ol > li", ["Run:```sh\nnpm ci\n\nnpm test\n```", "Next"]],
+      ["- ```sh\nnpm ci\n\nnpm test\n```\n\nDone", "```sh\nnpm ci\n\nnpm test\n```", ":scope > div > p", ["Done"]],
+      ["- a\n  ```\n      deep\n\n  shallow\n```\n- b", "```\n    deep\n\nshallow\n```", ":scope > div > ul > li", ["a```\n    deep\n\nshallow\n```", "b"]],
+    ])("closes an item's fence with a blank line in its code at a closer on the margin: %s", (reply, fence, selector, after) => {
+      const root = shown(reply);
+      expect(all(root, "pre")).toEqual([fence]);
+      expect(all(root, selector)).toEqual(after);
+    });
+
+    it("ends an item's unclosed fence at a paragraph on the margin after a blank line, and opens the next fence there", () => {
+      const root = shown("- a\n  ```\n  x\n\nText\n```\ny\n```");
+      expect(all(root, "pre")).toEqual(["```\nx", "```\ny\n```"]);
+      expect(all(root, ":scope > div > p")).toEqual(["Text"]);
+    });
+
+    it("ends an item's fence at an unindented code line that starts with a dash in a dash list", () => {
+      const root = shown("- Run:\n  ```yaml\nsteps:\n- run: x\n  ```\n- Next");
+      expect(all(root, "pre")[0]).toBe("```yaml");
+      expect(all(root, ":scope > div > p")).toEqual(["steps:"]);
+      expect(all(root, ":scope > div > ul:last-child > li")).toHaveLength(2);
+    });
+
     it("ends a nested item's unclosed fence at the outer list's next item, and keeps that item's own fence", () => {
       const root = shown("- a\n  - b\n    ```\n    x\n- c\n  ```\n  y\n  ```\n- d");
       const outer = root.querySelectorAll(":scope > div > ul > li");
@@ -200,7 +223,7 @@ describe("ReplyText", () => {
     expect(all(root, ":scope > div > ul > li")).toEqual(["```yaml\n- run: x\n```", "b"]);
   });
 
-  it("keeps an item's fence whole up to its closer when an unindented code line starts with a dash", () => {
+  it("keeps an item's fence whole up to its closer when an unindented code line starts with a dash in a numbered list", () => {
     const root = shown("1. Run:\n\n   ```yaml\nsteps:\n- run: x\n   ```\n2. Next");
     expect(all(root, "pre")).toEqual(["```yaml\nsteps:\n- run: x\n```"]);
     expect(root.querySelectorAll("ol ul, ul")).toHaveLength(0);
@@ -419,7 +442,7 @@ describe("ReplyText", () => {
     expect(root.querySelector("strong strong")?.textContent).toBe("b");
   });
 
-  it.each(["src/**/*.ts and test/**/*.ts", "2**10 and 2**20", "Pass f(**opts) and then g(**kw) here", "Changed crates/**, web/** only", "See crates/**; then web/**.", 'Set paths to "crates/**", "web/**" only', "Paths [crates/**] or {web/**} or docs/**? or “ops/**”", "Paths “src/**” and web/** too", "Ignore src/**. Then web/** too", "Match src/**: then web/** too", "Changed src/**.ts and test/**.ts", "src/**:dest/**", "(see crates/**.) and (web/**.)"])("leaves stars in a path, a number or a call as typed: %s", (text) => {
+  it.each(["src/**/*.ts and test/**/*.ts", "2**10 and 2**20", "Pass f(**opts) and then g(**kw) here", "Changed crates/**, web/** only", "See crates/**; then web/**.", 'Set paths to "crates/**", "web/**" only', "Paths [crates/**] or {web/**} or docs/**? or “ops/**”", "Paths “src/**” and web/** too", "Ignore src/**. Then web/** too", "Match src/**: then web/** too", "Changed src/**.ts and test/**.ts", "src/**:dest/**", "(see crates/**.) and (web/**.)", "Branches release/**, hotfix-** only", "Changed crates/**, web/src/Reply** only", "Ignore **/node_modules/** here", "Changed src/**Spec.ts and test/**.ts"])("leaves stars in a path, a number or a call as typed: %s", (text) => {
     const root = shown(text);
     expect(root.querySelectorAll("strong")).toHaveLength(0);
     expect(root.textContent).toBe(text);
@@ -457,11 +480,15 @@ describe("ReplyText", () => {
     ["items that open fences before one closer on the margin", (count: number) => `${"- ```sh\n".repeat(count)}\`\`\``],
   ])("parses a long reply of %s without mounting it, in time that grows with its length", (_, reply: (count: number) => string) => {
     const timed = (count: number) => {
-      const started = performance.now();
-      const element = ReplyText({ text: reply(count) });
-      const spent = performance.now() - started;
-      expect(element.props.children).toHaveLength(1);
-      return spent;
+      const text = reply(count);
+      const spent = [0, 1, 2].map(() => {
+        const started = performance.now();
+        const element = ReplyText({ text });
+        const took = performance.now() - started;
+        expect(element.props.children).toHaveLength(1);
+        return took;
+      });
+      return Math.min(...spent);
     };
     timed(500);
     const small = timed(5000);
