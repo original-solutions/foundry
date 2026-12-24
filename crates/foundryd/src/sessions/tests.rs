@@ -7650,7 +7650,7 @@ mod codex_sessions {
     }
 
     #[tokio::test]
-    async fn the_profile_goes_when_its_settled_record_is_only_cleared() {
+    async fn the_profile_stays_while_its_settled_record_is_only_cleared() {
         let c = Codex::new().await;
         let id = c.settled(None).await;
         let missing = c.f.data.path().join("gone.jsonl");
@@ -7664,11 +7664,11 @@ mod codex_sessions {
         let record = c.f.record(id).unwrap();
         assert!(!record.deleted);
         assert_eq!(record.body.conversation, None);
-        assert!(!c.profile(id).exists());
+        assert!(c.profile(id).exists());
     }
 
     #[tokio::test]
-    async fn the_profile_goes_with_a_session_that_had_no_conversation() {
+    async fn the_profile_outlives_a_session_that_had_no_conversation() {
         let c = Codex::new().await;
         let id = c.start().await;
         seen(&c.f, id).await;
@@ -7678,12 +7678,14 @@ mod codex_sessions {
 
         c.f.until_state(id, SessionState::Finished).await;
         until("the session's files to go", || c.f.files_gone(id)).await;
-        assert_eq!(c.f.record(id).unwrap().body.conversation, None);
-        assert!(!c.profile(id).exists());
+        let record = c.f.record(id).unwrap();
+        assert!(!record.deleted);
+        assert_eq!(record.body.conversation, None);
+        assert!(c.profile(id).exists());
     }
 
     #[tokio::test]
-    async fn a_restarted_daemon_removes_only_the_profiles_nothing_can_resume() {
+    async fn a_restarted_daemon_removes_only_the_profiles_with_no_record() {
         let c = Codex::new().await;
         let account = c.f.data.path().join("accounts").join("one");
         std::fs::create_dir_all(&account).unwrap();
@@ -7695,7 +7697,8 @@ mod codex_sessions {
         };
         let of = |id: SessionId| write(format!("foundry-{id}.config.toml"));
         let kept = c.ended();
-        let spent = Session {
+        let forgotten = c.ended();
+        let unprompted = Session {
             conversation: None,
             ..c.ended()
         };
@@ -7705,16 +7708,18 @@ mod codex_sessions {
             terminal: c.running_terminal(),
             ..c.ended()
         });
-        let removed = [of(SessionId::random()), of(spent.id)];
+        let removed = [of(SessionId::random()), of(forgotten.id)];
         let left = [
             of(kept.id),
+            of(unprompted.id),
             of(starting.id),
             of(idle.id),
             write("config.toml".into()),
             write("foundry-mine.config.toml".into()),
             write(format!("{}.config.toml", SessionId::random())),
         ];
-        for body in [kept, spent, starting, idle] {
+        super::unsettle::put(&c.f, c.f.me, true, forgotten);
+        for body in [kept, unprompted, starting, idle] {
             super::unsettle::put(&c.f, c.f.me, false, body);
         }
 
