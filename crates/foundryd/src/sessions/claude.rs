@@ -5,9 +5,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::io::{self, Write as _};
-use std::os::unix::fs::{
-    DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
-};
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -855,7 +853,7 @@ fn make_missing(path: &Path, missing: &Missing) -> Result<(), SessionError> {
         return Ok(());
     }
     let made = match missing {
-        Missing::Folder => create_private_dir(path),
+        Missing::Folder => crate::private_folder::make(path),
         Missing::File => std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -1233,7 +1231,7 @@ fn write_new(
         move |source| SessionError::Io { what, source }
     };
     if let Some(dir) = path.parent() {
-        create_private_dir(dir).map_err(io("create the folder"))?;
+        crate::private_folder::make(dir).map_err(io("create the folder"))?;
     }
     create(path, bytes).map_err(io("write the file"))
 }
@@ -1243,15 +1241,8 @@ pub(super) fn private_dir(dir: &Path) -> Result<PathBuf, SessionError> {
         let what = format!("{}: {step}", dir.display());
         move |source| SessionError::Io { what, source }
     };
-    create_private_dir(dir).map_err(io("create the folder"))?;
+    crate::private_folder::make(dir).map_err(io("create the folder"))?;
     std::fs::canonicalize(dir).map_err(io("resolve the folder"))
-}
-
-fn create_private_dir(dir: &Path) -> io::Result<()> {
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
 }
 
 const TOKEN_INHERITED: &str = "auth_token_inherited";

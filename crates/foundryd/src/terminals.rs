@@ -1,6 +1,5 @@
 use std::collections::{HashMap, VecDeque};
 use std::io;
-use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, Weak};
@@ -1033,11 +1032,7 @@ impl Inner {
     ) -> Result<(), String> {
         let (dir, file, vars) = (folder.to_path_buf(), env_file.to_path_buf(), env.to_vec());
         tokio::task::spawn_blocking(move || {
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&dir)
-                .map_err(|e| format!("{}: {e}", dir.display()))?;
+            crate::private_folder::make(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
             pty::write_env_file(&file, &vars).map_err(|e| format!("env file: {e}"))
         })
         .await

@@ -19,6 +19,7 @@ use crate::factory::director_thread::sessions::{
     conversation_folder, thread_folder,
 };
 use crate::factory::messages::Message;
+use crate::private_folder;
 use crate::secrets::redact;
 use crate::sessions::factory::{
     SendRefused, ThreadLook, ThreadSessionKind, ThreadSessionStart, ThreadStanding,
@@ -97,7 +98,9 @@ async fn start_conversation(
     line: &str,
 ) -> Result<ThreadSession, ApiError> {
     let folder = conversation(api);
-    make_folder(&folder, true).await.map_err(unwritten)?;
+    make_folder(&folder, private_folder::make)
+        .await
+        .map_err(unwritten)?;
     let workspace = conversation_workspace(&folder).await.map_err(unwritten)?;
     api.sessions.end_threads_in(workspace).await?;
     clear(&folder).await.map_err(unwritten)?;
@@ -121,10 +124,12 @@ async fn start_hand_off(
     line: &str,
 ) -> Result<ThreadSession, ApiError> {
     let folder = hand_off_folder(api, workspace);
-    make_folder(&hand_offs(api), true)
+    make_folder(&hand_offs(api), private_folder::make)
         .await
         .map_err(unwritten)?;
-    make_folder(&folder, false).await.map_err(unwritten)?;
+    make_folder(&folder, private_folder::make_new)
+        .await
+        .map_err(unwritten)?;
     let opened = async {
         write_files(&folder, files).await?;
         open(api, ThreadKind::HandOff, workspace, &folder, effort, line).await
@@ -376,12 +381,9 @@ fn hand_off_folder(api: &Api, workspace: WorkspaceId) -> PathBuf {
     hand_offs(api).join(workspace.to_string())
 }
 
-async fn make_folder(folder: &Path, may_exist: bool) -> std::io::Result<()> {
-    tokio::fs::DirBuilder::new()
-        .recursive(may_exist)
-        .mode(0o700)
-        .create(folder)
-        .await
+async fn make_folder(folder: &Path, make: fn(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
+    let folder = folder.to_path_buf();
+    tokio::task::spawn_blocking(move || make(&folder)).await?
 }
 
 async fn remove_folder(folder: &Path) -> std::io::Result<()> {

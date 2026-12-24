@@ -27,6 +27,7 @@ pub mod lister;
 pub mod lock;
 pub mod machine;
 pub mod placement;
+mod private_folder;
 pub mod process;
 pub mod raise;
 pub mod redraw;

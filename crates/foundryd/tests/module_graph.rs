@@ -14,7 +14,7 @@ const API_IMPORTERS: &[(&str, &str)] = &[
     ),
 ];
 
-const SECRETS_REACHES: &[&str] = &["base64", "file_stamp", "home", "update"];
+const SECRETS_REACHES: &[&str] = &["base64", "file_stamp", "home", "private_folder", "update"];
 
 const RAISE_REACHES: &[&str] = &[];
 
@@ -2808,6 +2808,30 @@ mod session_file_owners {
         assert!(
             !names("workspaces/writable.rs", "read_to_end"),
             "writable.rs reads no file"
+        );
+    }
+
+    #[test]
+    fn only_private_folder_makes_a_folder_closed_to_other_users() {
+        for name in ["DirBuilder", "DirBuilderExt"] {
+            let namers: BTreeSet<String> = production_files()
+                .into_keys()
+                .filter(|path| names(path, name))
+                .collect();
+            assert_eq!(
+                namers,
+                set(&["private_folder.rs"]),
+                "{name}: make the folder with private_folder"
+            );
+        }
+        let closed: BTreeSet<String> = production_files()
+            .into_keys()
+            .filter(|path| names(path, "0o700"))
+            .collect();
+        assert_eq!(
+            closed,
+            set(&["git_auth.rs", "private_folder.rs"]),
+            "close a folder with private_folder; git_auth.rs makes the askpass script, a file"
         );
     }
 
