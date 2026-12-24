@@ -2869,6 +2869,9 @@ pub(crate) struct ProjectEdit {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     director: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    machines: Option<Vec<MachineId>>,
 }
 
 async fn project_factory(
@@ -3063,6 +3066,25 @@ async fn project_factory(
             }
         }
     }
+    let held_machines = held
+        .map(|factory| factory.machines.clone())
+        .unwrap_or_default();
+    let machines: BTreeSet<MachineId> = match edit.machines {
+        Some(given) => given.into_iter().collect(),
+        None => held_machines.clone(),
+    };
+    if let Some(unknown) = machines.iter().find(|machine| {
+        !held_machines.contains(machine) && !settings.machines.iter().any(|m| m.id == **machine)
+    }) {
+        return Err(unprocessable_field(
+            format!(
+                "the factory setting of {:?} was not saved: {unknown} is not a machine of this \
+                 fleet",
+                held_project.name
+            ),
+            rules::field::MACHINES,
+        ));
+    }
     let factory = ProjectFactory {
         on: edit.on,
         logins,
@@ -3072,6 +3094,7 @@ async fn project_factory(
         priority: edit
             .priority
             .unwrap_or_else(|| settings.priority_of(project)),
+        machines,
         ..ProjectFactory::default()
     };
     view.readable().await?;
