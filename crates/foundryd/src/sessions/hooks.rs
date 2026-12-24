@@ -17,6 +17,7 @@ use tokio::time::Instant;
 use super::brief::acts_on;
 use super::claude::{self, TurnEnd};
 use super::state::{Event, Hook, at_rest_after};
+use super::whole_suite;
 use super::{Backoff, Inner, Live, lock};
 
 /// How long a hook whose record cannot be written is tried again for, with a growing wait. No
@@ -373,6 +374,15 @@ fn tool_decision(
             .globbed(input.get("path"), named("pattern")?)
             .map(|()| None),
         "WebFetch" => fetched_host(named("url")?).map(Some),
+        "Bash"
+            if reach.suite_elsewhere
+                && input
+                    .get("command")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(whole_suite::runs_it) =>
+        {
+            Err(whole_suite::REFUSED.into())
+        }
         "Bash" => Ok(None),
         _ if PATH_FREE.contains(&tool) => Ok(None),
         _ => Err(format!(
@@ -2670,6 +2680,46 @@ mod tool_check {
 
     fn text(path: &Path) -> String {
         path.to_string_lossy().into_owned()
+    }
+
+    mod whole_suite_elsewhere {
+        use super::*;
+
+        const WHOLE: &str = "nohup cargo nextest run --workspace > full.log 2>&1 &";
+
+        fn bash(suite_elsewhere: bool, input: Value) -> Result<Option<String>, String> {
+            let reach = claude::Reach {
+                suite_elsewhere,
+                ..tree().built
+            };
+            asked(&reach, "Bash", input)
+        }
+
+        #[test]
+        fn the_whole_suite_is_refused_with_what_to_run_instead() {
+            assert_eq!(
+                bash(true, json!({"command": WHOLE})).unwrap_err(),
+                "This session does not run the whole suite: it runs outside the session after you \
+                 push. Run only the tests that cover what you changed, with `-p <crate> -E \
+                 'test(<name>)'`."
+            );
+        }
+
+        #[test]
+        fn a_narrowed_run_is_allowed() {
+            let command = "cargo nextest run -p foundryd -E 'test(x)'";
+            assert_eq!(bash(true, json!({"command": command})), Ok(None));
+        }
+
+        #[test]
+        fn a_call_with_no_command_is_allowed_as_before() {
+            assert_eq!(bash(true, json!({})), Ok(None));
+        }
+
+        #[test]
+        fn a_session_that_runs_its_own_suite_is_allowed_it() {
+            assert_eq!(bash(false, json!({"command": WHOLE})), Ok(None));
+        }
     }
 
     const WRITERS: [(&str, &str); 3] = [

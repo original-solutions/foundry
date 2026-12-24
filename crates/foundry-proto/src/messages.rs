@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = COUNCIL_MERGE_SINCE;
+pub const PROTOCOL: u16 = SUITE_ELSEWHERE_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -100,6 +100,7 @@ pub const DIRECTOR_CALLS_SINCE: u16 = 51;
 pub const PULL_READ_SINCE: u16 = 52;
 pub const AGENT_PROVIDERS_SINCE: u16 = 53;
 pub const COUNCIL_MERGE_SINCE: u16 = 54;
+pub const SUITE_ELSEWHERE_SINCE: u16 = 55;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -945,7 +946,7 @@ mod tests {
         #[test]
         fn the_council_merge_needs_the_protocol_after_agent_providers_and_this_build_speaks_it() {
             assert_eq!(COUNCIL_MERGE_SINCE, AGENT_PROVIDERS_SINCE + 1);
-            assert_eq!(PROTOCOL, COUNCIL_MERGE_SINCE);
+            const { assert!(PROTOCOL >= COUNCIL_MERGE_SINCE) };
         }
     }
 
@@ -1978,5 +1979,16 @@ mod agent_providers_tests {
     fn agent_providers_are_the_newest_thing_this_build_speaks() {
         assert_eq!(AGENT_PROVIDERS_SINCE, PULL_READ_SINCE + 1);
         const { assert!(PROTOCOL >= AGENT_PROVIDERS_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod suite_elsewhere_tests {
+    use super::*;
+
+    #[test]
+    fn a_suite_that_runs_elsewhere_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(SUITE_ELSEWHERE_SINCE, COUNCIL_MERGE_SINCE + 1);
+        const { assert!(PROTOCOL >= SUITE_ELSEWHERE_SINCE) };
     }
 }

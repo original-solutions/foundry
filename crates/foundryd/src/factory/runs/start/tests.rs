@@ -1669,6 +1669,52 @@ mod the_launch {
         }
     }
 
+    mod whole_suite_elsewhere {
+        use super::*;
+        use foundry_proto::messages::SUITE_ELSEWHERE_SINCE;
+
+        fn told(
+            review: bool,
+            speaks: impl Fn(
+                MachineId,
+                crate::factory::worker::FleetViewBuilder,
+            ) -> crate::factory::worker::FleetViewBuilder,
+        ) -> Vec<bool> {
+            let (mut rig, run) = workspace_shown();
+            rig.config.review_gate = review;
+            let view = StoreView::builder()
+                .online(rig.machine)
+                .workspace(workspace_record(rig.machine, ws_id(), "fac/8-1"));
+            rig.view = speaks(rig.machine, view).build();
+            assert_eq!(pass(&rig, &run), StartStep::Started { session: session() });
+            rig.worker.started_suites_elsewhere()
+        }
+
+        #[test]
+        fn a_launch_with_review_on_is_told() {
+            let told = told(true, |m, view| view.speaks(m, SUITE_ELSEWHERE_SINCE));
+            assert_eq!(told, [true]);
+        }
+
+        #[test]
+        fn a_launch_with_review_off_is_not_told() {
+            let told = told(false, |m, view| view.speaks(m, SUITE_ELSEWHERE_SINCE));
+            assert_eq!(told, [false]);
+        }
+
+        #[test]
+        fn a_launch_on_an_older_machine_starts_and_is_not_told() {
+            let told = told(true, |m, view| view.speaks(m, SUITE_ELSEWHERE_SINCE - 1));
+            assert_eq!(told, [false]);
+        }
+
+        #[test]
+        fn a_launch_on_a_machine_whose_protocol_is_unknown_starts_and_is_not_told() {
+            let told = told(true, |m, view| view.protocol_unknown(m));
+            assert_eq!(told, [false]);
+        }
+    }
+
     mod each_run_as_its_own_hosts_login {
         use super::*;
         use foundry_proto::factory::HostKind;

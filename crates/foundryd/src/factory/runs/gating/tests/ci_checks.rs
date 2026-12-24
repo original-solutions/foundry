@@ -1226,6 +1226,7 @@ mod ci_gate {
                     model: "opus".into(),
                     effort: "high".into(),
                     run: None,
+                    suite_elsewhere: false,
                 },
                 messages::reminder(),
             )
@@ -1254,6 +1255,7 @@ mod ci_gate {
                     model: "opus".into(),
                     effort: "high".into(),
                     run: None,
+                    suite_elsewhere: false,
                 },
                 messages::reminder(),
             )

@@ -579,6 +579,7 @@ pub(super) fn start_first(
             .protocol(target)
             .is_some_and(|since| since >= FACTORY_RUN_SINCE)
             .then(|| run.clone()),
+        suite_elsewhere: ctx.suite_elsewhere(target),
     };
     match ctx.start_session(workspace, start, message) {
         Ok(session) => Ok(Ok(session)),
