@@ -7359,6 +7359,109 @@ mod view_tests {
         }
     }
 
+    mod allowed_machines {
+        use super::*;
+
+        const GONE: MachineId = MachineId(uuid::Uuid::from_u128(0xdead));
+
+        fn limited(machines: &[MachineId]) -> ProjectFactory {
+            ProjectFactory {
+                machines: machines.iter().copied().collect(),
+                ..Default::default()
+            }
+        }
+
+        async fn saved(machine: &Served, body: Value) -> Value {
+            let (status, answer) = machine.post(&project_path(), Some(body.clone())).await;
+            assert_eq!(status, 200, "{body}: {answer}");
+            answer
+        }
+
+        async fn holding(machine: &Served, factory: ProjectFactory) {
+            until(|| factory_of(machine).as_ref() == Some(&factory)).await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_edit_naming_machines_stores_them_one_leaving_them_out_keeps_them_and_an_empty_list_clears_them()
+         {
+            let fleet = fleet(2, &format!("https://github.com/{REPO}"), None).await;
+            let (saver, other) = (&fleet[0], &fleet[1]);
+            let answer = saved(
+                saver,
+                json!({ "on": false, "paused": false, "machines": [other.me] }),
+            )
+            .await;
+            assert_eq!(answer["factory"]["machines"], json!([other.me]));
+            for machine in &fleet {
+                holding(machine, limited(&[other.me])).await;
+            }
+            let (_, view) = saver.get("/api/factory").await;
+            assert_eq!(
+                view["projects"][0]["factory"]["machines"],
+                json!([other.me])
+            );
+
+            for body in [
+                json!({ "on": false, "paused": true }),
+                json!({ "on": false, "paused": true, "machines": null }),
+            ] {
+                let answer = saved(saver, body).await;
+                assert_eq!(answer["factory"]["machines"], json!([other.me]));
+            }
+            holding(
+                saver,
+                ProjectFactory {
+                    paused: true,
+                    ..limited(&[other.me])
+                },
+            )
+            .await;
+
+            let answer = saved(
+                saver,
+                json!({ "on": false, "paused": false, "machines": [] }),
+            )
+            .await;
+            assert_eq!(answer["factory"].get("machines"), None);
+            holding(saver, limited(&[])).await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_machine_that_is_not_in_the_fleet_is_refused_unless_the_list_already_holds_it() {
+            let url = format!("https://github.com/{REPO}");
+            let held = fleet(1, &url, Some(limited(&[GONE]))).await;
+            let alone = &held[0];
+            let answer = saved(
+                alone,
+                json!({ "on": false, "paused": true, "machines": [GONE, alone.me] }),
+            )
+            .await;
+            assert_eq!(
+                answer["factory"]["machines"].as_array().map(Vec::len),
+                Some(2),
+                "{answer}"
+            );
+
+            let fresh = fleet(1, &url, None).await;
+            let (status, answer) = fresh[0]
+                .post(
+                    &project_path(),
+                    Some(json!({ "on": false, "paused": false, "machines": [GONE] })),
+                )
+                .await;
+            assert_eq!(status, 422, "{answer}");
+            assert_eq!(answer["field"], json!("machines"));
+            assert!(
+                answer["error"]
+                    .as_str()
+                    .is_some_and(|error| error.contains(&GONE.to_string())),
+                "{answer}"
+            );
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(factory_of(&fresh[0]), None);
+        }
+    }
+
     mod the_director_login {
         use super::*;
         use crate::factory::github::fake::Op;
