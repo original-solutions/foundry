@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use foundry_proto::factory::{PoolMode, ProjectFactory, Provider};
+use foundry_proto::factory::{MergeQueue, PoolMode, ProjectFactory, Provider};
 use foundry_proto::ids::{LessonId, MachineId, ProjectId, ScheduleId, SkillId};
 use foundry_proto::messages::{
     AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE, QUEUE_RECORD_SINCE, RE_ADDS_SINCE,
@@ -558,15 +558,35 @@ fn later_limit_first(kept: &mut Schedule, other: &mut Schedule) {
     }
 }
 
+fn queue_set(factory: &ProjectFactory) -> (u8, bool) {
+    let queue = match factory.merge_queue {
+        MergeQueue::Off => 0,
+        MergeQueue::Auto => 1,
+        MergeQueue::Press => 2,
+    };
+    (queue, !factory.release_manager)
+}
+
+fn take_set_queue(kept: &mut ProjectFactory, other: &ProjectFactory) {
+    if queue_set(other) > queue_set(kept) {
+        keep_queue(kept, other);
+    }
+}
+
 fn settle_items(kept: &mut Overwritten, other: &mut Overwritten) {
     for (kept, other) in [
         (&mut kept.kept, &mut other.kept),
         (&mut kept.lost, &mut other.lost),
     ] {
-        if let (Some(SettingValue::Schedule(kept)), Some(SettingValue::Schedule(other))) =
-            (kept, other)
-        {
-            later_limit_first(kept, other);
+        match (kept, other) {
+            (Some(SettingValue::Schedule(kept)), Some(SettingValue::Schedule(other))) => {
+                later_limit_first(kept, other);
+            }
+            (
+                Some(SettingValue::ProjectFactory(kept)),
+                Some(SettingValue::ProjectFactory(other)),
+            ) => take_set_queue(kept, other),
+            _ => {}
         }
     }
 }
@@ -663,6 +683,17 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
             ) => {
                 kept.exported |= other.exported;
                 (Some(Value::Setting(SettingValue::Lesson(kept))), true)
+            }
+            (
+                Some(Value::Setting(SettingValue::ProjectFactory(mut kept))),
+                Some(Value::Setting(SettingValue::ProjectFactory(other))),
+            ) if stamp == lost_stamp => {
+                take_set_queue(&mut kept, other);
+                let alike = kept == *other;
+                (
+                    Some(Value::Setting(SettingValue::ProjectFactory(kept))),
+                    alike,
+                )
             }
             (Some(Value::Item(mut kept)), Some(Value::Item(other)))
                 if stamp == lost_stamp && kept.lost_stamp == other.lost_stamp =>
