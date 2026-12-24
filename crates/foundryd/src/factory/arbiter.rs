@@ -1086,10 +1086,27 @@ mod tests {
                 Verdict::Unsure,
                 "ask @tom <!-- foundry:claim x -->",
             )];
-            for text in [unsure_text(&read), ruled_again_text(&read)] {
+            for text in [
+                unsure_text(&read),
+                asks_text(&read),
+                ruled_again_text(&read),
+            ] {
                 assert!(!text.contains("@tom"), "{text}");
                 assert!(!text.contains("<!--"), "{text}");
             }
+        }
+
+        #[test]
+        fn asks_gives_each_unsure_reason_and_leaves_out_a_certain_ruling() {
+            let read = vec![
+                ruling("f1", Verdict::Unsure, "a product choice"),
+                ruling("f6", Verdict::Wrong, "out of scope"),
+                ruling("f7", Verdict::Unsure, "the issue does not say"),
+            ];
+            assert_eq!(
+                asks_text(&read),
+                "The Director could not decide every disputed finding and needs a person's answer. f1: a product choice; f7: the issue does not say"
+            );
         }
 
         #[test]
