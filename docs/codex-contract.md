@@ -393,9 +393,9 @@ not run yet
 | A refused key (401) | build | macOS | not run yet |
 | A refused key (401) | build | Linux | `unexpected status 401 Unauthorized: Incorrect API key provided., url: <base_url>/responses` |
 | A 402 | manual | macOS | not run yet |
-| A 402 | manual | Linux | The shape of the 401's text, with `402 Payment Required`. The whole text is not copied here yet |
+| A 402 | manual | Linux | `unexpected status 402 Payment Required: Payment is required., url: <base_url>/responses` (put together, see below) |
 | A 402 | build | macOS | not run yet |
-| A 402 | build | Linux | The shape of the 401's text, with `402 Payment Required`. The whole text is not copied here yet |
+| A 402 | build | Linux | `unexpected status 402 Payment Required: Payment is required., url: <base_url>/responses` (put together, see below) |
 | A 429 | manual | macOS | not run yet |
 | A 429 | manual | Linux | `exceeded retry limit, last status: 429 Too Many Requests` |
 | A 429 | build | macOS | not run yet |
@@ -431,7 +431,7 @@ not run yet
 | A plan's limit | manual | macOS | not run yet |
 | A plan's limit | manual | Linux | not run yet |
 
-The bodies the stand-in server sends for a 401, a 402, a 429, a 5xx and a too-long conversation are written in the test. They follow OpenAI's documented error shape, so the text around them is Codex's and the message inside is the test's. The 5xx is a 500. Its text is Codex's own: it shows neither the status nor the test's message. The text of a 429 shows the status and drops the test's message. The Linux texts are from the runs below, "The C4 runs of 2026-12-23, in a trusted folder".
+The bodies the stand-in server sends for a 401, a 402, a 429, a 5xx and a too-long conversation are written in the test. They follow OpenAI's documented error shape, so the text around them is Codex's and the message inside is the test's. The 5xx is a 500. Its text is Codex's own: it shows neither the status nor the test's message. The text of a 429 shows the status and drops the test's message. The Linux texts are from the runs below, "The C4 runs of 2026-12-23, in a trusted folder". The 402's was not copied from the log: the run's notes (#2244) say that it has the 401's shape with `402 Payment Required`, and "Payment is required." is the message the test sends (`UNPAID` in `codex_contract.rs`).
 
 ## What the other rows found
 
