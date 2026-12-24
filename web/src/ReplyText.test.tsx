@@ -124,6 +124,36 @@ describe("ReplyText", () => {
       expect(all(root, ":scope > div > ul > li:last-child > pre")).toEqual([`${opener}\ny\n\`\`\``]);
     });
 
+    it("ends an item's unclosed fence at the next item even when that item's fence comes after its text", () => {
+      const root = shown("- a\n  ```\n  x\n- b\n  more\n  ```\n  y");
+      expect(all(root, "pre")).toEqual(["```\nx", "```\ny"]);
+      expect(all(root, ":scope > div > ul > li")).toHaveLength(2);
+    });
+
+    it("ends an item's unclosed fence at a sibling item indented by one more space", () => {
+      const root = shown("- a\n  ```\n  x\n - b\n   ```\n   y\n   ```");
+      expect(all(root, "pre")).toEqual(["```\nx", "```\ny\n```"]);
+      expect(all(root, ":scope > div > ul > li")).toHaveLength(2);
+    });
+
+    it("ends a nested item's unclosed fence at the outer list's next item of another kind", () => {
+      const root = shown("1. a\n   - b\n     ```\n     x\n2. c\n     ```");
+      expect(all(root, "pre")).toEqual(["```\nx", "```"]);
+      expect(all(root, ":scope > div > ol > li")).toHaveLength(2);
+    });
+
+    it("ends an item's unclosed fence at a fence that opens on the margin", () => {
+      const root = shown("- a\n  ```\n  x\n```sh\ny\n  ```");
+      expect(all(root, "pre")).toEqual(["```\nx", "```sh\ny\n  ```"]);
+      expect(all(root, ":scope > div > ul > li")).toEqual(["a```\nx"]);
+    });
+
+    it("keeps a blank line and a less indented line in an item's indented fence up to its indented closer", () => {
+      const root = shown("- a\n   ```\n   x\n\n  y\n   ```\n- b");
+      expect(all(root, "pre")).toEqual(["```\nx\n\ny\n```"]);
+      expect(all(root, ":scope > div > ul > li")).toHaveLength(2);
+    });
+
     it("ends the next item's fence at its own closer when that item opens it on its own line", () => {
       const root = shown("- a\n  ```\n  x\n- ```sh\n  y\n  ```\n- c");
       expect(all(root, "pre")).toEqual(["```\nx", "```sh\ny\n```"]);
