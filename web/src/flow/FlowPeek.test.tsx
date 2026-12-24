@@ -1435,6 +1435,19 @@ describe("a Ready for merge peek whose pull request conflicts", () => {
   });
 });
 
+describe("merge_blocked", () => {
+  const PR = "https://github.com/o/r/pull/7";
+  const CHANGES = { "/api/workspaces/:id/changes": () => json(200, { base: "main", commits: [], files: [] } satisfies Changes) };
+
+  it("shows the sentence in place of Merge in the peek too, and keeps Open PR", async () => {
+    fakeDaemon(CHANGES);
+    const { drawer } = await peek(runCard({ run: "o__r__42__1", step: "pr-open", pr_url: PR, merge_blocked: "Needs a review" }, "merge", { prUrl: PR }));
+    expect(within(drawer).getByText("Needs a review").className).toContain("text-(--flow-muted)");
+    expect(within(drawer).queryByRole("button", { name: "Merge" })).toBeNull();
+    expect(within(drawer).getByRole("link", { name: "Open PR" }).getAttribute("href")).toBe(PR);
+  });
+});
+
 describe("flow peek v2 links, workspace actions and terminal controls", () => {
   const ISSUE = "https://github.com/o/r/issues/42";
   const PR = "https://github.com/o/r/pull/7";

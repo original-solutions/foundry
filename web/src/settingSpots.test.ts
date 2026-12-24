@@ -1,13 +1,21 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FactorySettings } from "./api";
 import type { CouncilSettings, DirectorSettings } from "./generated/wire";
 import type { MachineView } from "./fleet";
 import { NO_MAX_LOAD_PER_CORE, NO_MAX_SESSIONS } from "./generated/limits";
 import { settingsToFind, spotOn, useSettingsToFind, type Setting } from "./settingSpots";
 import { setTheme } from "./theme";
+
+const open = vi.hoisted(() => ({ builds: false, seats: false, sessions: false }));
+
+vi.mock("./generated/limits", async (importOriginal) => ({ ...(await importOriginal<typeof import("./generated/limits")>()), CODEX_OPEN: open }));
+
+afterEach(() => {
+  Object.assign(open, { builds: false, seats: false, sessions: false });
+});
 
 const factory: FactorySettings = { paused: false, pool: "defer_bulk", poll_seconds: 45, feedback_seconds: 900, max_runs: 4, max_gates: 3, model: "sonnet", effort: "medium" };
 
@@ -306,5 +314,67 @@ describe("council", () => {
     const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children);
     const { result } = renderHook(() => useSettingsToFind({ machines: [], council, notify: base.notify, desktop: base.desktop }), { wrapper });
     expect(named(result.current, "Correctness model")?.value).toBe("opus");
+  });
+});
+
+describe("Codex in the settings search", () => {
+  const codex = { model: "gpt-5.6-sol", effort: "high" };
+  const council: CouncilSettings = { correctness: { model: "opus", codex } };
+  const listed = (where: string, input: Partial<Parameters<typeof settingsToFind>[0]> = {}) =>
+    settingsToFind({ ...base, ...input })
+      .filter((s) => s.where === where)
+      .map((s) => [s.label, s.value, s.href.split("#")[1]]);
+
+  it("lists nothing new while both switches are shut, and reads no new spot", () => {
+    expect(listed("Factory", { factory: { ...factory, codex } }).map(([, , key]) => key)).toEqual(["paused", "pool", "model", "effort", "max_runs", "max_gates", "poll_seconds", "feedback_seconds"]);
+    expect(listed("Council", { council }).map(([, , key]) => key)).toEqual(["correctness_model", "correctness_effort", "shipping_risk_model", "shipping_risk_effort", "intent_model", "intent_effort"]);
+    expect(spotOn("factory")("agent")).toBeUndefined();
+    expect(spotOn("council")("intent_agent")).toBeUndefined();
+  });
+
+  it("says in the Model and Effort help what a build starts with while the settings hold codex", () => {
+    const all = settingsToFind({ ...base, factory: { ...factory, codex } });
+    expect(named(all, "Model", "Factory")?.help).toContain("Builds run on Codex, with the model and effort set for it.");
+    expect(named(all, "Effort", "Factory")?.help).toBe("The effort review and gate sessions start with. A build starts with the Codex effort.");
+    expect(named(settingsToFind({ ...base, factory }), "Effort", "Factory")?.help).toBe("The effort a run's session starts with.");
+  });
+
+  describe("while open", () => {
+    beforeEach(() => {
+      Object.assign(open, { builds: true, seats: true });
+    });
+
+    it("lists the build agent, and the Codex model and effort only while builds are on Codex", () => {
+      expect(listed("Factory", { factory }).slice(2, 6)).toEqual([
+        ["Model", "sonnet", "model"],
+        ["Effort", "medium", "effort"],
+        ["Build agent", "Claude", "agent"],
+        ["Runs at once", "4", "max_runs"],
+      ]);
+      expect(listed("Factory", { factory: { ...factory, codex } }).slice(4, 7)).toEqual([
+        ["Build agent", "Codex", "agent"],
+        ["Codex model", "gpt-5.6-sol", "codex_model"],
+        ["Codex effort", "high", "codex_effort"],
+      ]);
+    });
+
+    it("lists each seat's agent, with the model and effort of the agent it is on", () => {
+      expect(listed("Council", { council }).slice(0, 6)).toEqual([
+        ["Correctness agent", "Codex", "correctness_agent"],
+        ["Correctness Codex model", "gpt-5.6-sol", "correctness_codex_model"],
+        ["Correctness Codex effort", "high", "correctness_codex_effort"],
+        ["Shipping risk agent", "Claude", "shipping_risk_agent"],
+        ["Shipping risk model", "Factory's", "shipping_risk_model"],
+        ["Shipping risk effort", "Factory's", "shipping_risk_effort"],
+      ]);
+    });
+
+    it("reads each as a spot on its own page", () => {
+      for (const key of ["agent", "codex_model", "codex_effort"]) expect(spotOn("factory")(key)).toEqual({ mark: key, kept: false });
+      for (const key of ["intent_agent", "intent_codex_model", "intent_codex_effort", "intent_model"]) expect(spotOn("council")(key)).toEqual({ mark: key, kept: false });
+      open.builds = false;
+      expect(spotOn("factory")("agent")).toBeUndefined();
+      expect(spotOn("council")("intent_agent")).toBeDefined();
+    });
   });
 });

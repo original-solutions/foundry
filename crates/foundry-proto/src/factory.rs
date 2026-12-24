@@ -1651,6 +1651,9 @@ pub struct LiveRun {
     pub conflict: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub merge_blocked: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub gate_attempt: Option<u32>,
 }
 
@@ -2857,6 +2860,7 @@ pub(crate) mod tests {
                 stop_requested: false,
                 gate_machine: None,
                 conflict: false,
+                merge_blocked: None,
                 gate_attempt: Some(2),
             }],
             held_up: vec![
@@ -6652,6 +6656,29 @@ pub(crate) mod tests {
                 assert!(status.get(key).is_none(), "{key}: {status}");
             }
             assert_eq!(serde_json::to_string(&bare_run()).unwrap(), BEFORE_RUN);
+        }
+
+        mod merge_blocked {
+            use super::*;
+
+            #[test]
+            fn a_run_written_without_it_parses_to_none_and_writes_no_key() {
+                let run = bare_run();
+                assert_eq!(run.merge_blocked, None);
+                assert_eq!(serde_json::to_string(&run).unwrap(), BEFORE_RUN);
+                assert_eq!(bare_status().runs[0].merge_blocked, None);
+            }
+
+            #[test]
+            fn the_sentence_round_trips_under_its_own_key() {
+                let run = LiveRun {
+                    merge_blocked: Some("Checks still running".into()),
+                    ..bare_run()
+                };
+                let json = serde_json::to_value(&run).unwrap();
+                assert_eq!(json["merge_blocked"], "Checks still running");
+                assert_round_trip(&run);
+            }
         }
 
         #[test]

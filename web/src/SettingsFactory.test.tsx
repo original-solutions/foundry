@@ -1,17 +1,25 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { QueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FactoryOverview, FactorySettings, FactoryStatus } from "./api";
 import { factoryKey } from "./factory";
 import { emptyState, fleet, type MachineView } from "./fleet";
-import { MIN_PROTOCOL, POLL_SECONDS_MAX, POLL_SECONDS_MIN } from "./generated/limits";
+import { EFFORTS, MIN_PROTOCOL, POLL_SECONDS_MAX, POLL_SECONDS_MIN } from "./generated/limits";
+import type { MachineHeld } from "./generated/wire";
 import { SettingsFactory } from "./SettingsFactory";
 import { pickSetting } from "./settingSpots";
 import { ME, OTHER, sample, settings, workspace } from "./test-fixtures";
 import { json, mockFetch, pageProps, renderApp } from "./test-utils";
 
-afterEach(() => vi.unstubAllGlobals());
+const open = vi.hoisted(() => ({ builds: false, seats: false, sessions: false }));
+
+vi.mock("./generated/limits", async (importOriginal) => ({ ...(await importOriginal<typeof import("./generated/limits")>()), CODEX_OPEN: open }));
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  Object.assign(open, { builds: false, seats: false, sessions: false });
+});
 
 const saved: FactorySettings = { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 3, max_gates: 2, model: "opus", effort: "high" };
 const overview = (over: Partial<FactorySettings> = {}): FactoryOverview => ({ settings: { ...saved, ...over }, projects: [] });
@@ -858,8 +866,8 @@ describe("SettingsFactory setting access", () => {
   const view = (id: string, acting = false): MachineView => ({ id, name: id, listed: true, status: "online", acting, sample: { update_refused: null, version: null, update_ready: null }, workspaces: [] });
   const reason = `A factory setting can be edited once the acting coordinator speaks protocol ${MIN_PROTOCOL}`;
 
-  async function behind(coordinator: number) {
-    const calls = mockFetch(json(200, overview()));
+  async function behind(coordinator: number, over: Partial<FactorySettings> = {}) {
+    const calls = mockFetch(json(200, overview(over)));
     const state = { ...emptyState, synced: true, protocol: 33, protocols: { [OTHER]: coordinator } };
     await renderApp(<SettingsFactory {...pageProps({ state, machines: [view(ME), view(OTHER, true)], here: ME })} />);
     await screen.findByLabelText("Runs at once");
@@ -876,9 +884,176 @@ describe("SettingsFactory setting access", () => {
     expect(calls.filter((c) => c.method === "POST")).toEqual([]);
   });
 
+  it("disables the Codex controls too, and a change to one keeps no draft", async () => {
+    open.builds = true;
+    const calls = await behind(MIN_PROTOCOL - 1, { codex: { model: "gpt-5.6-sol", effort: "medium" } });
+    for (const [label, value] of [["Codex model", "gpt-other"], ["Codex effort", "low"], ["Build agent", "claude"]] as const) {
+      expect(control(label).matches(":disabled")).toBe(true);
+      expect(within(row(label)).getByText(reason)).toBeDefined();
+      type(label, value);
+      expect(bar()).toBeNull();
+    }
+    expect(calls.filter((c) => c.method === "POST")).toEqual([]);
+  });
+
   it("leaves Claim new issues editable when the acting coordinator speaks the factory's protocol", async () => {
     await behind(MIN_PROTOCOL);
     expect(screen.getByRole("switch", { name: "Claim new issues" }).matches(":disabled")).toBe(false);
     expect(screen.queryByText(reason)).toBeNull();
+  });
+});
+
+describe("builds on Codex", () => {
+  const HALF = "Choose a Codex model and an effort for builds.";
+  const codex = { model: "gpt-5.6-sol", effort: "medium" };
+  const claudeModelHelp = "Factory runs build, review and gate on this model and effort. The Director always uses fable, at this effort. Manual sessions and schedules start with the defaults in Settings → AI accounts.";
+  const codexModelHelp = "Review and gate sessions run on this model and effort. Builds run on Codex, with the model and effort set for it. The Director always uses fable, at this effort. Manual sessions and schedules start with the defaults in Settings → AI accounts.";
+  const codexEffortHelp = "The effort review and gate sessions start with. A build starts with the Codex effort.";
+  const held: Record<string, MachineHeld> = { [ME]: { logins: [], skill: true, default: null, gateway: { key: true, management: false }, vims: null, agents: [{ provider: "codex", models: [{ model: "gpt-5.6-sol", efforts: ["low", "medium"] }] }] } };
+  const maybe = (label: string) => screen.queryByLabelText(label);
+  const posts = (calls: { method?: string; body?: unknown }[]) => calls.filter((c) => c.method === "POST");
+  const save = () => act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
+
+  let client: QueryClient;
+
+  async function showBuilds(over: Partial<FactorySettings>, answers: Response[] = [], reported: Record<string, MachineHeld> = {}) {
+    const calls = mockFetch(json(200, overview(over)), ...answers);
+    client = (await renderApp(<SettingsFactory {...pageProps({ state: { ...emptyState, synced: true, held: reported } })} />)).client as QueryClient;
+    await screen.findByLabelText("Runs at once");
+    return calls;
+  }
+
+  it("offers nothing and sends no codex while builds are shut, whether or not seats are open", async () => {
+    open.seats = true;
+    const calls = await showBuilds({ codex }, [json(200, { settings: { ...saved, max_runs: 4, codex } })], held);
+    expect(maybe("Build agent")).toBeNull();
+    expect(maybe("Codex model")).toBeNull();
+    expect(maybe("Codex effort")).toBeNull();
+    type("Runs at once", "4");
+    await save();
+    expect("codex" in (posts(calls)[0]!.body as object)).toBe(false);
+  });
+
+  it("keeps the Codex choice it read when a save with builds shut answers with it hidden", async () => {
+    const calls = await showBuilds({ codex }, [
+      json(200, { unreadable: true, settings: { ...saved, model: "•••", effort: "•••", max_runs: 4, codex: { model: "•••", effort: "•••" } } }),
+      json(503, { error: "the secret store could not be read" }),
+    ]);
+    type("Runs at once", "4");
+    await save();
+    await waitFor(() => expect(bar()).toBeNull());
+    await waitFor(() => expect(calls.filter((c) => c.url === "/api/factory")).toHaveLength(2));
+    expect("codex" in (posts(calls)[0]!.body as object)).toBe(false);
+    expect((client.getQueryData(factoryKey) as FactoryOverview).settings).toMatchObject({ max_runs: 4, codex });
+    expect(document.body.textContent).not.toContain("•••");
+  });
+
+  it.each([false, true])("says under Model and Effort what a build starts with, with the switch open: %s", async (builds) => {
+    open.builds = builds;
+    await showBuilds({ codex });
+    expect(row("Model").textContent).toContain(codexModelHelp);
+    expect(row("Effort").textContent).toContain(codexEffortHelp);
+  });
+
+  it.each([false, true])("reads as today under Model and Effort with no codex, with the switch open: %s", async (builds) => {
+    open.builds = builds;
+    await showBuilds({});
+    expect(row("Model").textContent).toContain(claudeModelHelp);
+    expect(row("Effort").textContent).toContain("The effort a run's session starts with.");
+  });
+
+  describe("while builds are open", () => {
+    beforeEach(() => {
+      open.builds = true;
+    });
+
+    it("sends the Codex model and effort chosen, and leaves Claude's as they are", async () => {
+      const calls = await showBuilds({}, [json(200, { settings: { ...saved, codex } }), json(200, overview({ codex }))], held);
+      expect(control("Build agent").value).toBe("claude");
+      expect(maybe("Codex model")).toBeNull();
+      type("Build agent", "codex");
+      type("Codex model", "gpt-5.6-sol");
+      type("Codex effort", "medium");
+      expect(shown("Model")).toBe("opus");
+      expect(bar()!.textContent).toContain("Build agent Claude → Codex");
+      expect(row("Model").textContent).toContain(claudeModelHelp);
+      await save();
+      expect(posts(calls)[0]!.body).toMatchObject({ model: "opus", effort: "high", codex });
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(control("Codex model").value).toBe("gpt-5.6-sol");
+      expect(row("Model").textContent).toContain(codexModelHelp);
+    });
+
+    it("sends null when a person puts builds back on Claude", async () => {
+      const calls = await showBuilds({ codex }, [json(200, { settings: saved }), json(200, overview())], held);
+      expect(control("Build agent").value).toBe("codex");
+      type("Build agent", "claude");
+      expect(maybe("Codex model")).toBeNull();
+      await save();
+      expect((posts(calls)[0]!.body as FactorySettings).codex).toBeNull();
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(row("Model").textContent).toContain(claudeModelHelp);
+    });
+
+    it("marks an edited Codex model that changed elsewhere, and asks for a look before it posts", async () => {
+      const calls = await showBuilds({ codex });
+      type("Codex model", "gpt-mine");
+      await overviewChanges(client, { codex: { ...codex, model: "gpt-theirs" } });
+      expect(row("Codex model").getAttribute("data-stale")).toBe("true");
+      expect(row("Codex model").textContent).toContain("This changed elsewhere, to gpt-theirs, since you edited it.");
+      expect(control("Codex model").value).toBe("gpt-mine");
+      fireEvent.click(screen.getByRole("button", { name: "Look again" }));
+      await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+      expect(posts(calls)).toEqual([]);
+      expect(screen.getByRole("button", { name: "Save 1 change" })).toBeDefined();
+    });
+
+    it("sends no codex when builds were on Claude and nobody chose an agent", async () => {
+      const calls = await showBuilds({}, [json(200, { settings: { ...saved, max_runs: 4 } })]);
+      type("Runs at once", "4");
+      await save();
+      expect("codex" in (posts(calls)[0]!.body as object)).toBe(false);
+    });
+
+    it("keeps the Codex choice in a save of another field", async () => {
+      const calls = await showBuilds({ codex }, [json(200, { settings: { ...saved, codex, max_runs: 4 } })]);
+      type("Runs at once", "4");
+      await save();
+      expect(posts(calls)[0]!.body).toMatchObject({ max_runs: 4, codex });
+    });
+
+    it.each([
+      ["no model", { "Codex effort": "low" }, "Codex model"],
+      ["no effort", { "Codex model": "gpt-5.6-sol" }, "Codex effort"],
+    ])("sends nothing with %s, and says so on the field that is missing", async (_, given, missing) => {
+      const calls = await showBuilds({});
+      type("Build agent", "codex");
+      for (const [label, value] of Object.entries(given)) type(label, value);
+      await save();
+      expect(posts(calls)).toEqual([]);
+      expect(row(missing).textContent).toContain(HALF);
+    });
+
+    it("puts the daemon's refusal of codex on the Codex model", async () => {
+      await showBuilds({}, [json(400, { error: "This fleet cannot run Codex yet.", field: "codex" })]);
+      type("Build agent", "codex");
+      type("Codex model", "gpt-5.6-sol");
+      type("Codex effort", "low");
+      await save();
+      expect(row("Codex model").textContent).toContain("This fleet cannot run Codex yet.");
+    });
+
+    it("offers the reported models and their efforts, or a typed model and every effort", async () => {
+      await showBuilds({ codex }, [], held);
+      const values = (label: string) => [...(control(label) as unknown as HTMLSelectElement).options].map((o) => o.value).filter((v) => v !== "");
+      expect(values("Codex model")).toEqual(["gpt-5.6-sol"]);
+      expect(values("Codex effort")).toEqual(["low", "medium"]);
+    });
+
+    it("takes a typed model and every effort when none is reported", async () => {
+      await showBuilds({ codex });
+      expect(control("Codex model").tagName).toBe("INPUT");
+      expect([...(control("Codex effort") as unknown as HTMLSelectElement).options].map((o) => o.value).filter((v) => v !== "")).toEqual([...EFFORTS]);
+    });
   });
 });
