@@ -469,6 +469,8 @@ pub enum FactoryBody {
     DirectorSaved(DirectorSaved),
     #[serde(rename = "council_settle")]
     CouncilSettle(CouncilSettleRecord),
+    #[serde(rename = "queue")]
+    Queue(QueueRecord),
 }
 
 impl FactoryBody {
@@ -492,6 +494,7 @@ impl FactoryBody {
             Self::DirectorSummary(_) => "director_summary",
             Self::DirectorSaved(_) => "director_saved",
             Self::CouncilSettle(_) => "council_settle",
+            Self::Queue(_) => "queue",
         }
     }
 
@@ -509,6 +512,7 @@ impl FactoryBody {
             | Self::DirectorSummary(_)
             | Self::DirectorSaved(_) => crate::messages::DIRECTOR_THREAD_SINCE,
             Self::CouncilSettle(_) => crate::messages::COUNCIL_SETTLE_SINCE,
+            Self::Queue(_) => crate::messages::QUEUE_RECORD_SINCE,
             Self::RunEvent(_) | Self::Status(_) | Self::Held(_) | Self::Turn(_) => {
                 crate::messages::MIN_PROTOCOL
             }
@@ -534,7 +538,8 @@ impl FactoryBody {
             | Self::ResumeAsk(_)
             | Self::ScheduleEvent(_)
             | Self::AwayPost(_)
-            | Self::CouncilSettle(_) => None,
+            | Self::CouncilSettle(_)
+            | Self::Queue(_) => None,
         }
     }
 }
@@ -582,6 +587,7 @@ impl FactoryRecord {
             FactoryBody::CouncilSettle(settle) => {
                 format!("{}/{}/{}", settle.run, settle.finding, self.owner)
             }
+            FactoryBody::Queue(queue) => format!("{}/{}", queue.project, queue.generation),
         };
         FactoryKey {
             kind: self.body.kind(),
@@ -732,6 +738,49 @@ pub struct DirectorRecord {
     pub apps: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused_label: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueRecord {
+    pub project: ProjectId,
+    pub generation: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<QueuePlace>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub next: Vec<RunId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub presses: Vec<QueuePress>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub try_again: bool,
+}
+
+impl QueueRecord {
+    pub fn new(project: ProjectId, generation: u64) -> Self {
+        Self {
+            project,
+            generation,
+            order: Vec::new(),
+            next: Vec::new(),
+            presses: Vec::new(),
+            try_again: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueuePlace {
+    pub run: RunId,
+    pub head: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueuePress {
+    pub run: RunId,
+    pub head: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waives: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1379,6 +1428,53 @@ pub struct VimsLaunch {
     pub body: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum RunQueueState {
+    Testing,
+    Waiting,
+    Person,
+    Out,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct QueueHold {
+    pub key: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct RunQueue {
+    pub state: RunQueueState,
+    pub head: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub place: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub why: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub next: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<QueueHold>>"))]
+    pub holds: Vec<QueueHold>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct QueueLine {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub line: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub try_again: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 pub struct FactoryStatus {
@@ -1442,6 +1538,9 @@ pub struct FactoryStatus {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<RunId>>"))]
     pub director_token_missing: Vec<RunId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub queue: Option<QueueLine>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1658,6 +1757,9 @@ pub struct LiveRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub gate_attempt: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub queue: Option<RunQueue>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2385,7 +2487,23 @@ impl Priority {
     }
 }
 
-#[derive(Clone, Debug, Default, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum MergeQueue {
+    #[default]
+    Off,
+    Press,
+    Auto,
+}
+
+impl MergeQueue {
+    pub fn is_off(&self) -> bool {
+        *self == Self::Off
+    }
+}
+
+#[derive(Clone, Debug, Eq)]
 #[cfg_attr(
     any(test, feature = "ts"),
     derive(ts_rs::TS),
@@ -2398,7 +2516,15 @@ pub struct ProjectFactory {
     pub priority: Priority,
     pub arbiter: String,
     pub director: String,
+    pub merge_queue: MergeQueue,
+    pub release_manager: bool,
     pub legacy_login: bool,
+}
+
+impl Default for ProjectFactory {
+    fn default() -> Self {
+        ProjectFactoryRead::default().into()
+    }
 }
 
 impl PartialEq for ProjectFactory {
@@ -2410,6 +2536,8 @@ impl PartialEq for ProjectFactory {
             priority,
             arbiter,
             director,
+            merge_queue,
+            release_manager,
             legacy_login: _,
         } = self;
         *on == other.on
@@ -2418,6 +2546,8 @@ impl PartialEq for ProjectFactory {
             && *priority == other.priority
             && *arbiter == other.arbiter
             && *director == other.director
+            && *merge_queue == other.merge_queue
+            && *release_manager == other.release_manager
     }
 }
 
@@ -2437,6 +2567,8 @@ struct ProjectFactoryRead {
     priority: Priority,
     arbiter: String,
     director: String,
+    merge_queue: MergeQueue,
+    release_manager: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -2459,25 +2591,38 @@ struct ProjectFactoryWrite<'a> {
     #[serde(skip_serializing_if = "str::is_empty")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<String>"))]
     director: &'a str,
+    #[serde(skip_serializing_if = "MergeQueue::is_off")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<MergeQueue>"))]
+    merge_queue: MergeQueue,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    release_manager: Option<bool>,
 }
 
-impl<'de> Deserialize<'de> for ProjectFactory {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let read = ProjectFactoryRead::deserialize(deserializer)?;
+impl From<ProjectFactoryRead> for ProjectFactory {
+    fn from(read: ProjectFactoryRead) -> Self {
         let logins = match (read.logins, read.login) {
             (Some(logins), _) => logins,
             (None, Some(login)) if !login.is_empty() => vec![login],
             (None, _) => Vec::new(),
         };
-        Ok(Self {
+        Self {
             on: read.on,
             logins,
             paused: read.paused,
             priority: read.priority,
             arbiter: read.arbiter,
             director: read.director,
+            merge_queue: read.merge_queue,
+            release_manager: read.release_manager.unwrap_or(true),
             legacy_login: false,
-        })
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ProjectFactory {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        ProjectFactoryRead::deserialize(deserializer).map(Self::from)
     }
 }
 
@@ -2500,6 +2645,8 @@ impl Serialize for ProjectFactory {
             priority: self.priority,
             arbiter: &self.arbiter,
             director: &self.director,
+            merge_queue: self.merge_queue,
+            release_manager: (!self.release_manager).then_some(false),
         }
         .serialize(serializer)
     }
@@ -2866,6 +3013,7 @@ pub(crate) mod tests {
                 merge_note: None,
                 merge_blocked: None,
                 gate_attempt: Some(2),
+                queue: None,
             }],
             held_up: vec![
                 HeldUp {
@@ -2951,6 +3099,7 @@ pub(crate) mod tests {
             unreadable: vec![],
             gate_infra_detail: vec![],
             director_token_missing: vec![],
+            queue: None,
         }
     }
 
@@ -4442,6 +4591,7 @@ pub(crate) mod tests {
                         unreadable: vec![],
                         gate_infra_detail: vec![],
                         director_token_missing: vec![],
+                        queue: None,
                     }),
                 },
             ),
@@ -4892,6 +5042,8 @@ pub(crate) mod tests {
             arbiter: String::new(),
             director: String::new(),
             legacy_login: false,
+            merge_queue: MergeQueue::Off,
+            release_manager: true,
         };
         assert_eq!(setting.with_legacy_login(), setting);
         assert_eq!(setting, setting.with_legacy_login());
@@ -4907,6 +5059,8 @@ pub(crate) mod tests {
             arbiter: String::new(),
             director: String::new(),
             legacy_login: false,
+            merge_queue: MergeQueue::Off,
+            release_manager: true,
         };
         let changed = [
             ProjectFactory {
@@ -5223,6 +5377,7 @@ pub(crate) mod tests {
                     crate::messages::AWAY_SINCE
                 }
                 FactoryBody::CouncilSettle(_) => crate::messages::COUNCIL_SETTLE_SINCE,
+                FactoryBody::Queue(_) => crate::messages::QUEUE_RECORD_SINCE,
                 _ => MIN_PROTOCOL,
             };
             assert_eq!(record.body.since(), needs, "{}", record.body.kind());
@@ -7739,7 +7894,7 @@ pub(crate) mod tests {
 
         pub(crate) fn queue() -> QueueRecord {
             QueueRecord {
-                project: "d61d4e76-6be5-4d1b-b609-1f62d2a1faad".parse().unwrap(),
+                project: ProjectId("d61d4e76-6be5-4d1b-b609-1f62d2a1faad".parse().unwrap()),
                 generation: 4,
                 order: vec![QueuePlace {
                     run: new_run("original-solutions/foundry", 2101, 1),
