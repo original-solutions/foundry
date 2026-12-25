@@ -20,6 +20,7 @@ import { usePeekEscape } from "../usePeekEscape";
 import { ArbiterPart } from "./ArbiterPart";
 import { cardLinkTargets, StopDialog, useFleetActs } from "./CardMenu";
 import { useCopied } from "./CopyLink";
+import { DecisionPart } from "./DecisionPart";
 import { Head, mergeable, MergeActions } from "./FlowCard";
 import {
   LucideArchive,
@@ -264,6 +265,7 @@ function NeedPart({ card, edit }: { card: Placed; edit: Editing | null }) {
         </p>
       )}
       <DirectorPeek card={card} edit={edit} />
+      <DecisionPart card={card} />
       {card.run?.held === "stuck" && <CouncilFindings run={card.run.item.run} retry={card.items.some(retryable)} />}
       <NeedActions card={card} now={now} drafts={false} />
     </div>

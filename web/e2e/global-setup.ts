@@ -5,10 +5,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 const root = path.resolve(import.meta.dirname, "../..");
-const web = path.join(root, "web");
-const bin = (name: string) => path.join(root, "target/debug", name);
+export const web = path.join(root, "web");
+export const bin = (name: string) => path.join(root, "target/debug", name);
 
-function freePort(): Promise<number> {
+export function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = net.createServer();
     server.once("error", reject);
@@ -21,9 +21,9 @@ function freePort(): Promise<number> {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-class Fatal extends Error {}
+export class Fatal extends Error {}
 
-async function until<T>(what: string, check: () => Promise<T | undefined | false>, ms = 60_000): Promise<T> {
+export async function until<T>(what: string, check: () => Promise<T | undefined | false>, ms = 60_000): Promise<T> {
   const end = Date.now() + ms;
   for (;;) {
     try {
@@ -39,7 +39,7 @@ async function until<T>(what: string, check: () => Promise<T | undefined | false
 
 const sessionVars = ["FOUNDRY_GIT_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "GIT_ASKPASS", "GIT_ALLOW_PROTOCOL", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"];
 
-function withoutSessionVars(): NodeJS.ProcessEnv {
+export function withoutSessionVars(): NodeJS.ProcessEnv {
   const env = { ...process.env };
   for (const name of sessionVars) delete env[name];
   return env;
@@ -62,7 +62,7 @@ const firstRunLogin = { loggedIn: true, authMethod: "claude.ai", email: "first-r
 const agentScript = () =>
   (fresh ? [`login: ${JSON.stringify(firstRunLogin)}`, "steps:", ...sessionSteps.map((step) => `  ${step}`)] : sessionSteps).join("\n") + "\n";
 
-const hasExited = (child: ChildProcess) => child.exitCode !== null || child.signalCode !== null;
+export const hasExited = (child: ChildProcess) => child.exitCode !== null || child.signalCode !== null;
 
 function exited(child: ChildProcess): Promise<void> {
   return new Promise((resolve) => {
@@ -71,7 +71,7 @@ function exited(child: ChildProcess): Promise<void> {
   });
 }
 
-async function stop(child: ChildProcess | undefined) {
+export async function stop(child: ChildProcess | undefined) {
   if (!child) return;
   child.kill("SIGTERM");
   await Promise.race([exited(child), sleep(10_000)]);

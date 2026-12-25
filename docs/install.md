@@ -469,6 +469,14 @@ sqlite3 <home>/store.sqlite "DELETE FROM factory_records WHERE kind IN ('directo
 
 Deleting them loses that machine's copy of the thread. A run, a draft or a ruling is not touched, and a peer that already has the rows keeps them. The machine keeps the last count it gave an entry in its own table, `own_thread_count`, which the command leaves alone, so entries it writes on a later release go on from that count and never replace one a peer holds.
 
+An answer to the Director's question given on the board is another such exception. The `run_answer` records that keep it are in the factory's own records, and a release from before them cannot read one: a single such row stops every factory record that machine still has to send to a peer. Install a release that reads them again, or delete the rows with the daemon stopped, then start it:
+
+```sh
+sqlite3 <home>/store.sqlite "DELETE FROM factory_records WHERE kind = 'run_answer'"
+```
+
+Deleting them loses that machine's copy of each answer given on the board. An answer that was not posted yet is gone. One that was posted stays on the pull request, but a run not started since asks its question again. Answer either with a line on the pull request, as [Answer the Director's question](guide/factory.md#answer-the-directors-question) says. A peer that already has the rows keeps them.
+
 The merge queue's stored buttons are the same exception. A release from before them cannot read a row of kind `queue`, and one such row stops that machine's factory records in the same way. After going back to such a release, either install a release that has the merge queue again, or stop the daemon, delete the rows on that machine and start it:
 
 ```sh

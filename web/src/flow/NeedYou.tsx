@@ -13,6 +13,7 @@ import { ResumeButton, ResumePanel, useRunResume } from "../ResumeRun";
 import { type Context, useTerminalActions } from "../TerminalMenu";
 import { agoText } from "../trail";
 import { flowAttentionKey } from "./attention";
+import { decisionOf } from "./DecisionPart";
 import { type Forget, refused, RETRIED, useForgetRefused } from "./forgetRefused";
 import { LucideFactory } from "./icons";
 import { idOf, lookAt } from "./changes";
@@ -329,13 +330,14 @@ export function NeedActions({ card, now, drafts = true, second = false }: { card
   }, RETRY);
   const draft = useDraftAnswer(card);
   const names = stoppedNames(card, at?.machines ?? []);
+  const asks = decisionOf(card) !== undefined;
   const refocusRef = useRef<string | undefined>(undefined);
   const navigate = useNavigate();
   useForgetRefused(mutationKey, refusedOrSent);
   const rows = useMutationState({ filters: { mutationKey }, select: (m) => ({ state: m.state, retry: m.options.meta?.does === RETRY }) });
   const last = rows.at(-1)?.state;
   const busy = rows.some((r) => r.state.status === "pending");
-  const acts = cardActs(card, draft.shown, (item) => at && resumeAct(item, at, now)).filter(({ act }) => drafts || (act.does !== "send" && act.does !== "edit" && act.does !== "leave")).map((one) => (second ? { ...one, primary: false } : one));
+  const acts = cardActs(card, draft.shown, (item) => at && resumeAct(item, at, now)).filter(({ act }) => act.does !== "retry" || !asks).filter(({ act }) => drafts || (act.does !== "send" && act.does !== "edit" && act.does !== "leave")).map((one) => (second ? { ...one, primary: false } : one));
   const failed = last?.status === "error" ? last.error : null;
   const sent = rows.at(-1)?.retry === true && last?.status === "success";
   const forgetSent = () => {

@@ -139,19 +139,19 @@ use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use foundry_proto::factory::ResumeAsker;
 use foundry_proto::factory::{
     AgentModel, CODEX_OPEN, CouncilSettleRecord, FactorySettings, FactoryStatus, HostKind,
-    HostOptions, HostSettings, POLL_SECONDS_MAX, POLL_SECONDS_MIN, PoolMode, Priority,
+    HostOptions, HostSettings, MergeQueue, POLL_SECONDS_MAX, POLL_SECONDS_MIN, PoolMode, Priority,
     ProjectFactory, ProjectHost, Provider, RunId, VimsOptions, VimsSettings,
 };
+use foundry_proto::factory::{GivenAnswer, ResumeAsker};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::COUNCIL_SETTLE_SINCE;
 use foundry_proto::settings::{
-    CouncilLens, EFFORTS, Edit, SettingKey, SharedSettings, Stamp, StampKey, is_effort,
+    CouncilLens, EFFORTS, Edit, KeptFactory, SettingKey, SharedSettings, Stamp, StampKey, is_effort,
 };
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::de::{DeserializeOwned, Error as _};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use super::accounts::can_run;
@@ -162,7 +162,7 @@ use super::{
     Api, ApiError, blocking, created, director_job, edit_status, no_route, on_store, parse_id,
     unprocessable, unprocessable_field,
 };
-use crate::coordinator::{Coordinator, CoordinatorError};
+use crate::coordinator::{Coordinator, CoordinatorError, fill_unnamed};
 use crate::factory::config::{self, DirectorRefusal, director_refusal};
 use crate::factory::council;
 use crate::factory::file_read::{Git, ReadError, file_read};
@@ -175,7 +175,9 @@ use crate::factory::lifecycle::State as LifecycleState;
 use crate::factory::messages::{BODY_LIMIT, LINE_LIMIT, Message};
 use crate::factory::pass::{BOARD_LABELS, POSTPONED, PRIORITY_HIGH};
 use crate::factory::queue_records::{self, QueueError, QueueRecords};
+use crate::factory::runs::answering;
 use crate::factory::runs::feedback::{ConflictsAsk, ask_to_resolve_conflicts};
+use crate::factory::runs::merging;
 use crate::factory::runs::progress::{Seen, read_progress};
 use crate::factory::runs::resumed::{self, Asking, NotAsked};
 use crate::factory::runs::stop::{self, StopAnswer};
@@ -192,6 +194,7 @@ use crate::factory::worker::{
 };
 use crate::factory::{ActingCoordinator, Answering, Leased, Leases, github_repo, status};
 use crate::git_auth::{GITHUB_WEB, NoToken, github_page};
+use crate::lock::lock;
 use crate::plain_file::{WHOLE, is_missing_or_a_link, read_plain};
 use crate::secrets::{self, Secrets, redact};
 use crate::sessions::FactoryResumed;
@@ -1503,6 +1506,7 @@ pub struct View {
     pub relay: Option<Arc<Relay>>,
     pub github: Option<Github>,
     pub bot: Option<BotOf>,
+    pub answering: Option<Arc<answering::Answering>>,
 }
 
 pub type BotOf = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
@@ -1518,6 +1522,8 @@ pub fn view_router(view: View) -> Router {
         .route("/api/factory/runs/{id}/resume", post(resume_run))
         .route("/api/factory/runs/{id}/findings", get(run_findings))
         .route("/api/factory/runs/{id}/settle", post(settle_run))
+        .route("/api/factory/runs/{id}/decision", post(open_decision))
+        .route("/api/factory/runs/{id}/answer", post(answer_run))
         .route("/api/factory/runs/{id}/merge", post(merge_run))
         .route("/api/factory/runs/{id}/pull", post(pull_run))
         .route(
@@ -1529,6 +1535,7 @@ pub fn view_router(view: View) -> Router {
         .route("/api/sessions/{id}/hand-back", post(hand_back_session))
         .route("/api/factory/settings", post(fleet_settings))
         .route("/api/projects/{id}/factory", post(project_factory))
+        .route("/api/projects/{id}/merge-queue", get(merge_queue))
         .route(
             "/api/projects/{id}/issues/{issue}/labels",
             post(issue_labels),
@@ -1631,6 +1638,11 @@ impl View {
             .unwrap_or_else(|_| secrets::HIDDEN_UNREADABLE.to_owned())
     }
 
+    fn ledger_hide(&self) -> crate::factory::ledger::Hide {
+        let secrets = self.secrets.clone();
+        Arc::new(move |text: &str| secrets::hide_known(text, &*secrets))
+    }
+
     /// Where an edit that needs the acting coordinator's own secret store is made: on that
     /// machine. `None` there. On any other, the acting coordinator's answer to the request,
     /// `path` with `body`, carried there; a request carried here is `503`, never carried on.
@@ -1692,6 +1704,45 @@ impl View {
             }
         }
     }
+
+    async fn held_since(&self, keys: &[SettingKey], stamp: Stamp) -> Option<SharedSettings> {
+        copy_since(&self.store, keys, stamp, COPY_WAIT).await
+    }
+
+    async fn held_after_save(&self) -> Option<SharedSettings> {
+        settings_after_save(&self.store).await
+    }
+}
+
+async fn copy_since(
+    store: &Arc<Mutex<Store>>,
+    keys: &[SettingKey],
+    stamp: Stamp,
+    within: std::time::Duration,
+) -> Option<SharedSettings> {
+    let mut changes = lock(store).changes();
+    let look = async {
+        loop {
+            let held = settings_after_save(store).await?;
+            let stamps = keys
+                .iter()
+                .filter_map(|key| held.stamps.get(&StampKey::Setting(key.clone())));
+            if stamps.max().is_some_and(|at| *at >= stamp) {
+                return Some(held);
+            }
+            changes.changed().await.ok()?;
+        }
+    };
+    tokio::time::timeout(within, look).await.ok().flatten()
+}
+
+async fn settings_after_save(store: &Arc<Mutex<Store>>) -> Option<SharedSettings> {
+    on_store(store, |store| store.settings())
+        .await
+        .inspect_err(|error| {
+            tracing::warn!("a setting was saved, but not read back: {error}");
+        })
+        .ok()
 }
 
 /// `value` as JSON, or the server error that says it could not be.
@@ -1794,6 +1845,7 @@ async fn run_events(
 
 const TAKE_OVER_TRIES: u32 = 240;
 const TAKE_OVER_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
+const COPY_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 const TAKE_OVER_UNSETTLED: &str =
     "a message to the session has not settled yet; try Take over again";
 
@@ -2023,6 +2075,117 @@ async fn settle_run(
         },
     )
     .await
+}
+
+async fn open_decision(
+    State(view): State<Arc<View>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let run = run_named(&id)?;
+    if let Some(desk) = answer_desk(&view, &run)? {
+        let shown = blocking(move || desk.show(&run)).await?;
+        return view.answer(json_of(shown.map_err(not_answered)?)?).await;
+    }
+    to_lease_holder(
+        &view,
+        &headers,
+        run.repo(),
+        Carry {
+            path: &format!("/api/factory/runs/{run}/decision"),
+            content_type: None,
+            body: &body,
+            not_done: "the question could not be read",
+            holder_does: "reads it",
+            project: None,
+        },
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnswerAsk {
+    #[serde(default)]
+    answers: Option<Vec<GivenAnswer>>,
+}
+
+async fn answer_run(
+    State(view): State<Arc<View>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let run = run_named(&id)?;
+    if let Some(desk) = answer_desk(&view, &run)? {
+        view.readable().await?;
+        let ask: AnswerAsk = read_fields(&body, "`answers`, or of nothing to try again")?;
+        let done = blocking(move || match ask.answers {
+            Some(answers) => desk.answer(&run, &answers),
+            None => desk.retry(&run),
+        })
+        .await?;
+        return view
+            .answer_made(json_of(done.map_err(not_answered)?)?)
+            .await;
+    }
+    to_lease_holder(
+        &view,
+        &headers,
+        run.repo(),
+        Carry {
+            path: &format!("/api/factory/runs/{run}/answer"),
+            content_type: Some("application/json"),
+            body: &body,
+            not_done: "the answer was not stored",
+            holder_does: "stores it",
+            project: None,
+        },
+    )
+    .await
+}
+
+fn answer_desk(view: &View, run: &RunId) -> Result<Option<answering::Desk>, ApiError> {
+    if view
+        .leases
+        .of_repo(run.repo())
+        .and_then(|(_, leased)| leased.holding())
+        .is_none()
+    {
+        return Ok(None);
+    }
+    let Some(answering) = view.answering.clone() else {
+        return Err(ApiError::Rejected(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "this machine cannot answer a run".to_owned(),
+        ));
+    };
+    Ok(Some(answering::Desk {
+        me: view.peers.me(),
+        store: view.store.clone(),
+        leases: view.leases.clone(),
+        hide: view.ledger_hide(),
+        answering,
+    }))
+}
+
+fn json_of(shown: answering::OpenDecision) -> Result<Value, ApiError> {
+    serde_json::to_value(shown)
+        .map_err(|error| ApiError::Rejected(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
+}
+
+fn not_answered(refused: answering::Refused) -> ApiError {
+    match refused {
+        answering::Refused::Invalid(why) => unprocessable_field(why, "answers"),
+        answering::Refused::Conflict(why) => conflict(why),
+        answering::Refused::Unavailable(why) => {
+            ApiError::Rejected(StatusCode::SERVICE_UNAVAILABLE, why)
+        }
+        answering::Refused::Failed(why) => {
+            ApiError::Rejected(StatusCode::INTERNAL_SERVER_ERROR, why)
+        }
+    }
 }
 
 async fn council_configured(view: &View, project: ProjectId, repo: &str) -> Result<(), ApiError> {
@@ -2264,9 +2427,7 @@ async fn resume_here(
     generation: u64,
     message: Option<String>,
 ) -> Result<Response, ApiError> {
-    let secrets = view.secrets.clone();
-    let hide: crate::factory::ledger::Hide =
-        Arc::new(move |text: &str| secrets::hide_known(text, &*secrets));
+    let hide = view.ledger_hide();
     let me = view.peers.me();
     let hider = hide.clone();
     let ledger = Ledger::new(view.store.clone(), me, generation, hide);
@@ -2324,16 +2485,51 @@ async fn resume_here(
     Err(ApiError::Rejected(status, view.hide(said).await))
 }
 
+fn merges_through_its_queue(
+    settings: &SharedSettings,
+    repo: &str,
+    held: Option<ProjectId>,
+) -> bool {
+    if let Some(project) = held {
+        return merging::queued(settings, project);
+    }
+    let on_repo: Vec<ProjectId> = settings
+        .projects
+        .iter()
+        .filter(|project| {
+            github_repo(&project.repo).is_some_and(|of| of.eq_ignore_ascii_case(repo))
+        })
+        .map(|project| project.id)
+        .collect();
+    let watched: Vec<ProjectId> = crate::factory::watched(settings)
+        .into_iter()
+        .map(|watched| watched.project)
+        .filter(|project| on_repo.contains(project))
+        .collect();
+    let deciding = if watched.is_empty() {
+        &on_repo
+    } else {
+        &watched
+    };
+    deciding
+        .iter()
+        .any(|project| merging::queued(settings, *project))
+}
+
 async fn merge_run(
     State(view): State<Arc<View>>,
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
     let run = run_named(&id)?;
+    let settings = on_store(&view.store, |store| store.settings()).await?;
     let held = view
         .leases
         .of_repo(run.repo())
         .and_then(|(project, leased): (ProjectId, Leased)| leased.holding().map(|_| project));
+    if merges_through_its_queue(&settings, run.repo(), held) {
+        return Err(conflict(MERGES_THROUGH_ITS_QUEUE.to_owned()));
+    }
     if let Some(project) = held {
         view.readable().await?;
         return merge_here(&view, run, project).await;
@@ -2642,15 +2838,28 @@ async fn merge_here(view: &View, run: RunId, project: ProjectId) -> Result<Respo
             "the gate has not passed on this pull request's head".to_owned(),
         ));
     };
-    on_tracker(
+    let store = Arc::clone(&view.store);
+    let sent = on_tracker(
         view,
         &settings,
         project,
         run.repo(),
         "the merge was not made",
-        move |tracker, repo| Ok(tracker.merge_pull_request(repo, pr, &pass.sha)?),
+        move |tracker, repo| {
+            let mut unqueued = Ok(true);
+            let sent = tracker.merge_pull_request(repo, pr, &pass.sha, &mut || {
+                unqueued = lock(&store)
+                    .settings()
+                    .map(|settings| !merging::queued(&settings, project));
+                matches!(unqueued, Ok(true))
+            })?;
+            Ok(unqueued.map(|_| sent))
+        },
     )
-    .await?;
+    .await??;
+    if !sent {
+        return Err(conflict(MERGES_THROUGH_ITS_QUEUE.to_owned()));
+    }
     view.answer_made(serde_json::json!({ "merged": true }))
         .await
 }
@@ -3130,6 +3339,8 @@ fn fleet_field_takes(key: &str) -> Option<String> {
     }
 }
 
+const NO_MERGE_QUEUE: &str = "This build has no merge queue yet.";
+const MERGES_THROUGH_ITS_QUEUE: &str = "This project merges through its queue.";
 const CODEX_FOR_BUILDS: &str = "Choose a Codex model and an effort for builds.";
 
 pub(super) fn codex_sent(
@@ -3280,9 +3491,82 @@ pub(crate) struct ProjectEdit {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     director: Option<String>,
+    #[serde(default, deserialize_with = "known_mode")]
+    #[cfg_attr(test, ts(optional))]
+    merge_queue: Option<MergeQueue>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    release_manager: Option<bool>,
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     machines: Option<Vec<MachineId>>,
+}
+
+fn known_mode<'de, D: Deserializer<'de>>(d: D) -> Result<Option<MergeQueue>, D::Error> {
+    let Some(word) = Option::<String>::deserialize(d)? else {
+        return Ok(None);
+    };
+    match word.as_str() {
+        "off" => Ok(Some(MergeQueue::Off)),
+        "press" => Ok(Some(MergeQueue::Press)),
+        "auto" => Ok(Some(MergeQueue::Auto)),
+        _ => Err(D::Error::unknown_variant(&word, &["off", "press", "auto"])),
+    }
+}
+
+impl ProjectEdit {
+    fn keeps(&self) -> KeptFactory {
+        KeptFactory {
+            machines: self.machines.is_none(),
+            director: self.director.is_none(),
+            priority: self.priority.is_none(),
+            logins: self
+                .login
+                .as_deref()
+                .is_some_and(|login| !login.trim().is_empty()),
+        }
+    }
+
+    fn queue_fields(&self) -> Vec<String> {
+        let named = [
+            (self.merge_queue.is_some(), ProjectFactory::MERGE_QUEUE),
+            (
+                self.release_manager.is_some(),
+                ProjectFactory::RELEASE_MANAGER,
+            ),
+        ];
+        let named = named.into_iter().filter(|(named, _)| *named);
+        named.map(|(_, field)| field.to_owned()).collect()
+    }
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct MergeQueueGate {
+    open: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional, as = "Option<Vec<String>>"))]
+    waits_for: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    refused: Option<String>,
+}
+
+async fn merge_queue(
+    State(view): State<Arc<View>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let project = parse_id(&id, "project", ProjectId)?;
+    let settings = on_store(&view.store, |store| store.settings()).await?;
+    if !settings.projects.iter().any(|held| held.id == project) {
+        return Err(ApiError::NotFound(format!("no project {project} here")));
+    }
+    let shut = MergeQueueGate {
+        open: false,
+        waits_for: Vec::new(),
+        refused: None,
+    };
+    view.answer(to_json(&shut)?).await
 }
 
 async fn project_factory(
@@ -3293,6 +3577,14 @@ async fn project_factory(
 ) -> Result<Response, ApiError> {
     let project = parse_id(&id, "project", ProjectId)?;
     let edit: ProjectEdit = read(&body)?;
+    let keeps = edit.keeps();
+    let fields = edit.queue_fields();
+    if edit.merge_queue.is_some_and(|mode| !mode.is_off()) {
+        return Err(unprocessable_field(
+            NO_MERGE_QUEUE.to_owned(),
+            rules::field::MERGE_QUEUE,
+        ));
+    }
     if edit.login.is_some() && edit.logins.is_some() {
         return Err(unprocessable_field(
             "send either login or logins, not both: name the logins in logins".to_owned(),
@@ -3306,8 +3598,6 @@ async fn project_factory(
             rules::field::DIRECTOR,
         ));
     }
-    // What a client on the previous release sends: the whole setting with `login` alone.
-    let login_only = edit.logins.is_none() && edit.login.is_some();
     let mut named: Vec<String> = Vec::new();
     for login in edit.logins.into_iter().flatten().chain(edit.login) {
         let login = login.trim();
@@ -3338,29 +3628,15 @@ async fn project_factory(
             rules::field::ON,
         )
     };
-    let held_on = settings
-        .project_factory
-        .get(&project)
-        .is_some_and(|factory| factory.on);
+    let held = settings.project_factory.get(&project).cloned();
+    let held = held.unwrap_or_default();
     let mut default_login = None;
     let logins = match named {
         named if !named.is_empty() => {
-            if edit.on && !held_on && !on_github_https(&held_project.repo) {
+            if edit.on && !held.on && !on_github_https(&held_project.repo) {
                 return Err(refused_url());
             }
-            // A `login`-only edit naming the stored first login keeps the stored list, so a
-            // client on the previous release that toggles the pause does not cut it to one.
-            let stored = settings
-                .project_factory
-                .get(&project)
-                .map(|factory| &factory.logins)
-                .filter(|stored| {
-                    login_only
-                        && stored
-                            .first()
-                            .is_some_and(|first| first.eq_ignore_ascii_case(&named[0]))
-                });
-            stored.cloned().unwrap_or(named)
+            named
         }
         _ if !edit.on => Vec::new(),
         _ => {
@@ -3371,7 +3647,7 @@ async fn project_factory(
             if let Some(answer) = view.at_coordinator(&headers, &path, &body).await? {
                 return Ok(answer);
             }
-            if held_on {
+            if held.on {
                 return Err(unprocessable_field(
                     format!(
                         "the factory of {:?} is on, and acts as its login: an edit of it names \
@@ -3415,24 +3691,29 @@ async fn project_factory(
             }
         }
     };
-    let held = settings.project_factory.get(&project);
-    let held_arbiter = held
-        .map(|factory| factory.arbiter.as_str())
-        .unwrap_or_default();
-    let held_director = held
-        .map(|factory| factory.director.as_str())
-        .unwrap_or_default();
-    let arbiter = held_arbiter.to_owned();
-    let director_changed = given_director.is_some_and(|director| director != held_director);
-    let director = given_director.unwrap_or(held_director).to_owned();
-    let logins_changed = held.is_none_or(|factory| {
-        factory.logins.len() != logins.len()
-            || factory
-                .logins
-                .iter()
-                .zip(&logins)
-                .any(|(held, given)| !held.eq_ignore_ascii_case(given))
-    });
+    let mut factory = ProjectFactory {
+        on: edit.on,
+        logins,
+        paused: edit.paused,
+        arbiter: held.arbiter.clone(),
+        director: given_director.unwrap_or_default().to_owned(),
+        priority: edit.priority.unwrap_or_default(),
+        merge_queue: edit.merge_queue.unwrap_or_default(),
+        release_manager: edit.release_manager.unwrap_or_default(),
+        machines: edit.machines.into_iter().flatten().collect(),
+        ..ProjectFactory::default()
+    };
+    fill_unnamed(&settings, &project, &mut factory, &keeps);
+    let queue = held.queue_with(&factory, &fields);
+    let mut factory = factory.with_queue(queue);
+    let (director, logins) = (&factory.director, &factory.logins);
+    let director_changed = *director != held.director;
+    let logins_changed = held.logins.len() != logins.len()
+        || held
+            .logins
+            .iter()
+            .zip(logins)
+            .any(|(held, given)| !held.eq_ignore_ascii_case(given));
     if !director.is_empty() {
         let refused = |reason: DirectorRefusal| {
             unprocessable_field(
@@ -3444,13 +3725,13 @@ async fn project_factory(
             )
         };
         if director_changed {
-            if let Some(reason) = director_refusal(&director, &logins, &[]) {
+            if let Some(reason) = director_refusal(director, logins, &[]) {
                 return Err(refused(reason));
             }
         } else if logins_changed
             && let Some(login) = logins
                 .iter()
-                .find(|login| login.eq_ignore_ascii_case(&director))
+                .find(|login| login.eq_ignore_ascii_case(director))
         {
             return Err(refused(DirectorRefusal::FactoryLogin(login.clone())));
         }
@@ -3472,20 +3753,13 @@ async fn project_factory(
                     rules::field::DIRECTOR,
                 ));
             };
-            if let Some(reason) = director_refusal(&director, &logins, &instructors) {
+            if let Some(reason) = director_refusal(director, logins, &instructors) {
                 return Err(refused(reason));
             }
         }
     }
-    let held_machines = held
-        .map(|factory| factory.machines.clone())
-        .unwrap_or_default();
-    let machines: BTreeSet<MachineId> = match edit.machines {
-        Some(given) => given.into_iter().collect(),
-        None => held_machines.clone(),
-    };
-    if let Some(unknown) = machines.iter().find(|machine| {
-        !held_machines.contains(machine) && !settings.machines.iter().any(|m| m.id == **machine)
+    if let Some(unknown) = factory.machines.iter().find(|machine| {
+        !held.machines.contains(machine) && !settings.machines.iter().any(|m| m.id == **machine)
     }) {
         return Err(unprocessable_field(
             format!(
@@ -3496,36 +3770,36 @@ async fn project_factory(
             rules::field::MACHINES,
         ));
     }
-    let ProjectFactory {
-        merge_queue,
-        release_manager,
-        ..
-    } = settings
-        .project_factory
-        .get(&project)
-        .cloned()
-        .unwrap_or_default();
-    let factory = ProjectFactory {
-        on: edit.on,
-        logins,
-        paused: edit.paused,
-        arbiter,
-        director,
-        priority: edit
-            .priority
-            .unwrap_or_else(|| settings.priority_of(project)),
-        machines,
-        merge_queue,
-        release_manager,
-        ..ProjectFactory::default()
-    };
     view.readable().await?;
-    view.edit(Edit::SetProjectFactory {
-        project,
-        factory: factory.clone(),
-        fields: Vec::new(),
-    })
-    .await?;
+    let stamp = view
+        .edit(Edit::SetProjectFactory {
+            project,
+            factory: factory.clone(),
+            fields: fields.clone(),
+            keeps,
+        })
+        .await?;
+    let keys = [
+        SettingKey::ProjectFactory(project),
+        SettingKey::ProjectQueue(project),
+    ];
+    if let Some(mut held) = view.held_since(&keys, stamp).await {
+        if let Some(stored) = held.project_factory.remove(&project) {
+            let queue_key = StampKey::Setting(SettingKey::ProjectQueue(project));
+            let brought_the_queue = held.stamps.get(&queue_key).is_some_and(|at| *at >= stamp);
+            factory = if brought_the_queue {
+                stored
+            } else {
+                let queue = stored.queue_with(&factory, &fields);
+                stored.with_queue(queue)
+            };
+        }
+    } else if let Some(held) = view.held_after_save().await {
+        fill_unnamed(&held, &project, &mut factory, &keeps);
+        let ours = held.project_factory.get(&project).cloned();
+        let queue = ours.unwrap_or_default().queue_with(&factory, &fields);
+        factory = factory.with_queue(queue);
+    }
     // A login is no secret, but it is hidden like any string while the store reads, and is given in
     // the clear when the rest of the answer is unreadable.
     let default_login = default_login.filter(|login| secrets::is_login(login));
@@ -3661,14 +3935,13 @@ async fn project_host(
             host: host.clone(),
         })
         .await?;
-    // Numbered here, so this machine's copy holds it already, unless the role moved on while
-    // the edit was made: then the answer is the setting as sent.
-    let key = StampKey::Setting(SettingKey::ProjectHost(project));
-    let held = on_store(&view.store, |store| store.settings()).await?;
-    if held.stamps.get(&key).is_some_and(|at| *at >= stamp)
-        && let Some(stored) = held.project_host.get(&project)
+    let held = view
+        .held_since(&[SettingKey::ProjectHost(project)], stamp)
+        .await;
+    if let Some(mut held) = held
+        && let Some(stored) = held.project_host.remove(&project)
     {
-        host = stored.clone();
+        host = stored;
     }
     view.answer_made(serde_json::json!({ "host": to_json(&host)? }))
         .await
@@ -3677,6 +3950,70 @@ async fn project_host(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod the_copy_after_a_save {
+        use std::time::Duration;
+
+        use super::*;
+
+        const KEY: SettingKey = SettingKey::ProjectFactory(ProjectId(uuid::Uuid::from_u128(7)));
+        const LOOKED: Duration = Duration::from_millis(500);
+        const LONG: Duration = Duration::from_secs(60);
+
+        fn stamp(seq: u64) -> Stamp {
+            Stamp {
+                seq,
+                by: MachineId(uuid::Uuid::from_u128(1)),
+            }
+        }
+
+        fn copy_at(seq: u64) -> SharedSettings {
+            SharedSettings {
+                seq,
+                stamps: [(StampKey::Setting(KEY), stamp(seq))].into(),
+                ..SharedSettings::default()
+            }
+        }
+
+        fn store_in(dir: &tempfile::TempDir) -> Arc<Mutex<Store>> {
+            let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
+            assert!(store.apply_settings(copy_at(1)).unwrap());
+            Arc::new(Mutex::new(store))
+        }
+
+        #[tokio::test]
+        async fn a_wait_for_the_copy_reads_the_settings_again_only_when_the_store_changes() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = store_in(&dir);
+            let keys = [KEY];
+            let wait = copy_since(&store, &keys, stamp(2), LONG);
+            tokio::pin!(wait);
+            assert_eq!(tokio::time::timeout(LOOKED, &mut wait).await.ok(), None);
+
+            let unannounced = serde_json::to_string(&copy_at(2)).unwrap();
+            rusqlite::Connection::open(dir.path().join("foundry.db"))
+                .unwrap()
+                .execute("UPDATE settings SET seq = 2, settings = ?1", [&unannounced])
+                .unwrap();
+            assert_eq!(tokio::time::timeout(LOOKED, &mut wait).await.ok(), None);
+
+            assert!(lock(&store).apply_settings(copy_at(3)).unwrap());
+            let held = tokio::time::timeout(LONG / 2, wait).await.unwrap();
+            assert_eq!(held, Some(copy_at(3)));
+        }
+
+        #[tokio::test]
+        async fn a_wait_ends_at_its_limit_when_the_copy_that_came_is_an_older_one() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = store_in(&dir);
+            let keys = [KEY];
+            let wait = copy_since(&store, &keys, stamp(3), LOOKED * 2);
+            tokio::pin!(wait);
+            assert_eq!(tokio::time::timeout(LOOKED, &mut wait).await.ok(), None);
+            assert!(lock(&store).apply_settings(copy_at(2)).unwrap());
+            assert_eq!(wait.await, None);
+        }
+    }
 
     mod factory_build_session {
         use super::*;
@@ -5962,6 +6299,7 @@ mod view_tests {
     use crate::factory::ledger::Ledger;
     use crate::factory::ledger::events::{Cause, CauseStep, Event};
     use crate::factory::lifecycle::State;
+    use crate::factory::runs::answering;
     use crate::factory::runs::stop::{already_requested_message, requested_message};
     use crate::factory::testing::Fixed;
     use crate::factory::worker::{AlwaysHeld, Guard};
@@ -6037,6 +6375,30 @@ mod view_tests {
                 task.abort();
             }
         }
+    }
+
+    fn posting_as_director(hub: Arc<FakeGitHub>, lent: Lent) -> answering::Reach {
+        use crate::factory::github::{Commenting, Hiding, NoPoster, Poster};
+
+        Arc::new(move |_: &crate::factory::Watched, hide| {
+            lent.lock().unwrap().as_ref()?;
+            let (named, posting) = (hub.clone(), hub.clone());
+            let tracker: Arc<dyn Commenting> = Arc::new(
+                Hiding::new(hub.clone(), hide)
+                    .with_arbiter_poster(Arc::new(move || match named.director_poster() {
+                        Ok(director) => Ok(Poster {
+                            login: director.login().to_owned(),
+                            token: TOKEN.to_owned(),
+                        }),
+                        Err(later @ NoPoster::Later(_)) => Err(later),
+                        Err(_) => Err(NoPoster::Missing(
+                            "no token is stored for the Director login".into(),
+                        )),
+                    }))
+                    .with_ruling_poster(Arc::new(move |_| posting.director_poster().unwrap())),
+            );
+            Some(tracker)
+        })
     }
 
     fn project_id() -> ProjectId {
@@ -6153,6 +6515,10 @@ mod view_tests {
                     );
                     (Some(owner) == REPO.split('/').next()).then(|| APP_BOT.to_owned())
                 })),
+                answering: Some(Arc::new(answering::Answering::new(posting_as_director(
+                    hub.clone(),
+                    tracker.clone(),
+                )))),
             })
             .layer(axum::middleware::from_fn({
                 let heard = heard.clone();
@@ -7917,6 +8283,166 @@ mod view_tests {
         }
     }
 
+    mod the_merge_queue_setting {
+        use super::*;
+        use foundry_proto::factory::MergeQueue;
+
+        const NOT_YET: &str = "This build has no merge queue yet.";
+
+        fn stored(machine: &Served, factory: ProjectFactory) {
+            let mut store = machine.store.lock().unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            settings.project_factory.insert(project_id(), factory);
+            assert!(store.apply_settings(settings).unwrap());
+        }
+
+        fn opened() -> ProjectFactory {
+            ProjectFactory {
+                merge_queue: MergeQueue::Auto,
+                release_manager: false,
+                ..ProjectFactory::default()
+            }
+        }
+
+        async fn refused(machine: &Served, body: Value) -> Value {
+            let (status, answer) = machine.post(&project_path(), Some(body.clone())).await;
+            assert_eq!(status, 422, "{body}: {answer}");
+            answer
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_edit_of_the_priority_alone_keeps_both() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            stored(alone, opened());
+            let (status, answer) = alone
+                .post(
+                    &project_path(),
+                    Some(json!({ "on": false, "paused": false, "priority": "high" })),
+                )
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["factory"]["merge_queue"], "auto");
+            assert_eq!(answer["factory"]["release_manager"], json!(false));
+            let kept = ProjectFactory {
+                priority: Priority::High,
+                ..opened()
+            };
+            until(|| factory_of(alone).as_ref() == Some(&kept)).await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn press_and_auto_are_refused_and_nothing_is_saved() {
+            let fleet = fleet(2, &format!("https://github.com/{REPO}"), None).await;
+            for machine in fleet.iter() {
+                for mode in ["press", "auto"] {
+                    for on in [false, true] {
+                        let answer = refused(
+                            machine,
+                            json!({
+                                "on": on, "paused": true, "release_manager": false,
+                                "merge_queue": mode
+                            }),
+                        )
+                        .await;
+                        assert_eq!(answer["error"], NOT_YET);
+                        assert_eq!(answer["field"], "merge_queue");
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(factory_of(&fleet[0]), None);
+            assert_eq!(factory_of(&fleet[1]), None);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_mode_no_build_has_is_refused_and_the_stored_one_is_kept() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            stored(alone, opened());
+            refused(
+                alone,
+                json!({ "on": false, "paused": true, "merge_queue": "batched" }),
+            )
+            .await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(factory_of(alone), Some(opened()));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn off_and_the_release_manager_switch_are_taken() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            stored(
+                alone,
+                ProjectFactory {
+                    merge_queue: MergeQueue::Press,
+                    ..ProjectFactory::default()
+                },
+            );
+            for (edit, merge_queue, release_manager) in [
+                (
+                    json!({ "release_manager": false }),
+                    MergeQueue::Press,
+                    false,
+                ),
+                (json!({ "merge_queue": "off" }), MergeQueue::Off, false),
+                (json!({ "release_manager": true }), MergeQueue::Off, true),
+            ] {
+                let mut body = json!({ "on": false, "paused": false });
+                body.as_object_mut()
+                    .unwrap()
+                    .extend(edit.as_object().unwrap().clone());
+                let asked = std::time::Instant::now();
+                let (status, answer) = alone.post(&project_path(), Some(body)).await;
+                assert_eq!(status, 200, "{edit}: {answer}");
+                assert!(asked.elapsed() < super::super::COPY_WAIT, "{edit}");
+                let saved = ProjectFactory {
+                    merge_queue,
+                    release_manager,
+                    ..ProjectFactory::default()
+                };
+                until(|| factory_of(alone).as_ref() == Some(&saved)).await;
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn the_queue_is_not_open_whatever_is_stored() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            let path = format!("/api/projects/{}/merge-queue", project_id());
+            assert_eq!(alone.get(&path).await, (200, json!({ "open": false })));
+            for merge_queue in [MergeQueue::Off, MergeQueue::Press, MergeQueue::Auto] {
+                for release_manager in [true, false] {
+                    stored(
+                        alone,
+                        ProjectFactory {
+                            merge_queue,
+                            release_manager,
+                            ..ProjectFactory::default()
+                        },
+                    );
+                    assert_eq!(alone.get(&path).await, (200, json!({ "open": false })));
+                }
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn the_queue_of_a_project_not_here_is_not_found() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            for id in ["00000000-0000-0000-0000-00000000dead", "not-an-id"] {
+                let path = format!("/api/projects/{id}/merge-queue");
+                let (status, answer) = fleet[0].get(&path).await;
+                assert_eq!(status, 404, "{id}: {answer}");
+                assert!(
+                    answer["error"].to_string().contains("no project"),
+                    "{id}: {answer}"
+                );
+            }
+        }
+    }
+
     mod the_director_login {
         use super::*;
         use crate::factory::github::fake::Op;
@@ -9508,6 +10034,7 @@ mod view_tests {
                 relay,
                 github: None,
                 bot: None,
+                answering: None,
             })
         }
 
@@ -11021,7 +11548,13 @@ mod view_tests {
                 Tracker::retry_stuck(self.hub(), repo, issue, approved_at)
             }
 
-            fn merge_pull_request(&self, _: &str, _: u64, _: &str) -> Result<(), TrackerError> {
+            fn merge_pull_request(
+                &self,
+                _: &str,
+                _: u64,
+                _: &str,
+                _: &mut dyn FnMut() -> bool,
+            ) -> Result<bool, TrackerError> {
                 Err((self.error)())
             }
         }
@@ -11201,7 +11734,10 @@ mod view_tests {
             held(holder, 3);
             ready_run(holder, 3, Some(HEAD));
             pull_at(holder, HEAD);
-            holder.hub.merge_pull_request(REPO, PR, HEAD).unwrap();
+            holder
+                .hub
+                .merge_pull_request(REPO, PR, HEAD, &mut || true)
+                .unwrap();
             let (status, answer) = holder.post(&merge_path(), None).await;
             assert_eq!(status, 200, "{answer}");
             assert_eq!(answer["merged"], json!(true), "{answer}");
@@ -11254,6 +11790,670 @@ mod view_tests {
                 [(Op::MergePullRequest, format!("{PR} {HEAD}"))]
             );
             assert_eq!(other.hub.calls(), [], "only the holder calls GitHub");
+        }
+
+        mod while_the_queue_is_on {
+            use super::*;
+            use foundry_proto::factory::MergeQueue;
+            use foundry_proto::settings::{KeptFactory, SettingKey, StampKey};
+
+            const THROUGH_THE_QUEUE: &str = "This project merges through its queue.";
+
+            fn queued(machine: &Served, mode: MergeQueue) {
+                queued_in(&machine.store, project_id(), mode);
+            }
+
+            fn changed_in(
+                store: &Mutex<Store>,
+                project: ProjectId,
+                change: impl FnOnce(&mut ProjectFactory),
+            ) {
+                let mut store = store.lock().unwrap();
+                let mut settings = store.settings().unwrap();
+                settings.seq += 1;
+                change(settings.project_factory.get_mut(&project).unwrap());
+                assert!(store.apply_settings(settings).unwrap());
+            }
+
+            fn queued_in(store: &Mutex<Store>, project: ProjectId, mode: MergeQueue) {
+                changed_in(store, project, |factory| factory.merge_queue = mode);
+            }
+
+            fn off() -> Option<ProjectFactory> {
+                on().map(|factory| ProjectFactory {
+                    on: false,
+                    ..factory
+                })
+            }
+
+            async fn two_projects_on_one_repo(
+                first: Option<ProjectFactory>,
+                second: Option<ProjectFactory>,
+            ) -> Vec<Served> {
+                let repo = format!("https://github.com/{REPO}");
+                fleet_of(
+                    1,
+                    &[
+                        (other_project(), &repo, first),
+                        (project_id(), &repo, second),
+                    ],
+                )
+                .await
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn the_holder_refuses_the_merge_and_sends_nothing_to_github() {
+                for mode in [MergeQueue::Press, MergeQueue::Auto] {
+                    let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                    let holder = &fleet[0];
+                    held(holder, 3);
+                    ready_run(holder, 3, Some(HEAD));
+                    pull_at(holder, HEAD);
+                    queued(holder, mode);
+                    let (status, answer) = holder.post(&merge_path(), None).await;
+                    assert_eq!(status, 409, "{answer}");
+                    assert_eq!(error_of(&answer), THROUGH_THE_QUEUE);
+                    let (status, body) = holder
+                        .send("POST", &merge_path(), None, &[(CARRIED, "1")])
+                        .await;
+                    assert_eq!(status, 409, "{body}");
+                    assert!(body.contains(THROUGH_THE_QUEUE), "{body}");
+                    assert_eq!(holder.hub.calls(), []);
+                    assert!(!merged(holder));
+
+                    queued(holder, MergeQueue::Off);
+                    let (status, answer) = holder.post(&merge_path(), None).await;
+                    assert_eq!(status, 200, "{answer}");
+                }
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_merge_carried_from_a_machine_that_sees_no_queue_is_refused_at_the_holder() {
+                let fleet = fleet(2, &format!("https://github.com/{REPO}"), on()).await;
+                let (holder, other) = (&fleet[0], &fleet[1]);
+                held(holder, 3);
+                holder.write_status(holding(3, 4));
+                ready_run(holder, 3, Some(HEAD));
+                pull_at(holder, HEAD);
+                until(|| other.statuses().len() == 1).await;
+                queued(holder, MergeQueue::Auto);
+                assert!(factory_of(other).unwrap().merge_queue.is_off());
+
+                let (status, answer) = other.post(&merge_path(), None).await;
+                assert_eq!(status, 409, "{answer}");
+                assert_eq!(error_of(&answer), THROUGH_THE_QUEUE);
+                assert_eq!(holder.hub.calls(), []);
+                assert_eq!(other.hub.calls(), []);
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_machine_that_holds_no_lease_refuses_it_too() {
+                let fleet = fleet(1, "https://github.com/RawPHP/SoftFac.git", on()).await;
+                let alone = &fleet[0];
+                queued(alone, MergeQueue::Press);
+                let (status, answer) = alone.post(&merge_path(), None).await;
+                assert_eq!(status, 409, "{answer}");
+                assert_eq!(error_of(&answer), THROUGH_THE_QUEUE);
+                assert_eq!(alone.hub.calls(), []);
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn the_holder_reads_the_queue_of_the_project_it_holds_and_of_no_other_on_the_repo()
+             {
+                for other in [off(), on()] {
+                    let fleet = two_projects_on_one_repo(other, on()).await;
+                    let holder = &fleet[0];
+                    held(holder, 3);
+                    ready_run(holder, 3, Some(HEAD));
+                    pull_at(holder, HEAD);
+
+                    queued(holder, MergeQueue::Press);
+                    let (status, answer) = holder.post(&merge_path(), None).await;
+                    assert_eq!(status, 409, "{answer}");
+                    assert_eq!(error_of(&answer), THROUGH_THE_QUEUE);
+                    assert_eq!(holder.hub.calls(), []);
+
+                    queued(holder, MergeQueue::Off);
+                    queued_in(&holder.store, other_project(), MergeQueue::Press);
+                    let (status, answer) = holder.post(&merge_path(), None).await;
+                    assert_eq!(status, 200, "{answer}");
+                    assert!(merged(holder));
+                }
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn with_no_lease_here_the_project_whose_factory_is_on_says_whether_there_is_a_queue()
+             {
+                for (first, second, asked, refused) in [
+                    (off(), on(), other_project(), false),
+                    (off(), on(), project_id(), true),
+                    (off(), off(), other_project(), true),
+                    (off(), off(), project_id(), true),
+                ] {
+                    let fleet = two_projects_on_one_repo(first, second).await;
+                    let alone = &fleet[0];
+                    queued_in(&alone.store, asked, MergeQueue::Auto);
+                    let (_, answer) = alone.post(&merge_path(), None).await;
+                    assert_eq!(
+                        error_of(&answer) == THROUGH_THE_QUEUE,
+                        refused,
+                        "{asked}: {answer}"
+                    );
+                    assert_eq!(alone.hub.calls(), []);
+                }
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn with_no_lease_here_a_project_run_by_its_host_switch_says_whether_there_is_a_queue()
+             {
+                for (asked, refused) in [(other_project(), false), (project_id(), true)] {
+                    let fleet = two_projects_on_one_repo(off(), off()).await;
+                    let alone = &fleet[0];
+                    {
+                        let mut store = alone.store.lock().unwrap();
+                        let mut settings = store.settings().unwrap();
+                        settings.seq += 1;
+                        settings.project_host.insert(
+                            project_id(),
+                            foundry_proto::factory::ProjectHost {
+                                on: true,
+                                paused: false,
+                                login: "softfac-bot".into(),
+                                options: foundry_proto::factory::HostOptions::Vims(
+                                    foundry_proto::factory::VimsOptions {
+                                        template: "portal".into(),
+                                        gate_template: "gate".into(),
+                                    },
+                                ),
+                            },
+                        );
+                        assert!(store.apply_settings(settings).unwrap());
+                    }
+                    queued_in(&alone.store, asked, MergeQueue::Auto);
+                    let (_, answer) = alone.post(&merge_path(), None).await;
+                    assert_eq!(
+                        error_of(&answer) == THROUGH_THE_QUEUE,
+                        refused,
+                        "{asked}: {answer}"
+                    );
+                    assert_eq!(alone.hub.calls(), []);
+                }
+            }
+
+            #[derive(PartialEq)]
+            enum At {
+                ConfigRead,
+                Merge,
+                UnsentMerge,
+            }
+
+            struct Meanwhile {
+                hub: Arc<FakeGitHub>,
+                at: At,
+                happens: Box<dyn Fn() + Send + Sync>,
+            }
+
+            fn while_at(machine: &Served, at: At, happens: impl Fn() + Send + Sync + 'static) {
+                *machine.tracker.lock().unwrap() = Some(Arc::new(Meanwhile {
+                    hub: machine.hub.clone(),
+                    at,
+                    happens: Box::new(happens),
+                }));
+            }
+
+            fn meanwhile(machine: &Served, happens: impl Fn() + Send + Sync + 'static) {
+                while_at(machine, At::Merge, happens);
+            }
+
+            impl Meanwhile {
+                fn hub(&self) -> &FakeGitHub {
+                    &self.hub
+                }
+            }
+
+            impl Tracker for Meanwhile {
+                crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merged_hold, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, instructor_words);
+
+                fn retry_stuck(
+                    &self,
+                    repo: &str,
+                    issue: u64,
+                    approved_at: &str,
+                ) -> Result<Retried, TrackerError> {
+                    Tracker::retry_stuck(self.hub(), repo, issue, approved_at)
+                }
+
+                fn default_branch(&self, repo: &str) -> Result<String, TrackerError> {
+                    if self.at == At::ConfigRead {
+                        (self.happens)();
+                    }
+                    Tracker::default_branch(self.hub(), repo)
+                }
+
+                fn merge_pull_request(
+                    &self,
+                    repo: &str,
+                    pull: u64,
+                    sha: &str,
+                    may_send: &mut dyn FnMut() -> bool,
+                ) -> Result<bool, TrackerError> {
+                    (self.happens)();
+                    if self.at == At::UnsentMerge {
+                        return Ok(false);
+                    }
+                    Tracker::merge_pull_request(self.hub(), repo, pull, sha, may_send)
+                }
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_merge_the_tracker_did_not_send_is_never_answered_as_merged() {
+                let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                let holder = &fleet[0];
+                held(holder, 3);
+                ready_run(holder, 3, Some(HEAD));
+                pull_at(holder, HEAD);
+                while_at(holder, At::UnsentMerge, || {});
+                assert!(factory_of(holder).unwrap().merge_queue.is_off());
+                let (status, answer) = holder.post(&merge_path(), None).await;
+                assert_eq!(status, 409, "{answer}");
+                assert_ne!(answer["merged"], true, "{answer}");
+                assert_eq!(holder.hub.writes(), []);
+                assert!(!merged(holder));
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_save_keeps_and_answers_the_settings_changed_while_it_reads_github_unless_it_names_them()
+             {
+                for (named, merge_queue, release_manager) in [
+                    (json!({}), MergeQueue::Auto, false),
+                    (json!({"merge_queue": "off"}), MergeQueue::Off, false),
+                    (json!({"release_manager": true}), MergeQueue::Auto, true),
+                ] {
+                    let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                    let alone = &fleet[0];
+                    alone.hub.set_tip(REPO, "main", HEAD);
+                    let config = "factory:\n  instructors: [tomkaczocha]\n  base: main\n  \
+                                  provision: [cargo fetch]\n  gate:\n    - cargo test\n  \
+                                  limits: { minutes: 90, gate_retries: 2 }\n  autonomy: pr\n";
+                    alone.hub.put_file(REPO, ".dw/config.yml", HEAD, config);
+                    let store = alone.store.clone();
+                    let limited = MachineId::random();
+                    while_at(alone, At::ConfigRead, move || {
+                        changed_in(&store, project_id(), |factory| {
+                            factory.merge_queue = MergeQueue::Auto;
+                            factory.release_manager = false;
+                            factory.machines = [limited].into();
+                            factory.priority = Priority::High;
+                        });
+                    });
+                    let mut body = json!({
+                        "on": true, "paused": true,
+                        "director": "foundry-director",
+                        "logins": ["softfac-bot"],
+                    });
+                    for (field, value) in named.as_object().unwrap() {
+                        body[field] = value.clone();
+                    }
+                    let (status, answer) = alone.post(&project_path(), Some(body)).await;
+                    assert_eq!(status, 200, "{answer}");
+                    let stored = ProjectFactory {
+                        paused: true,
+                        director: "foundry-director".into(),
+                        merge_queue,
+                        release_manager,
+                        machines: [limited].into(),
+                        priority: Priority::High,
+                        ..on().unwrap()
+                    };
+                    assert_eq!(factory_of(alone).unwrap(), stored, "{named}");
+                    let answered: ProjectFactory =
+                        serde_json::from_value(answer["factory"].clone()).unwrap();
+                    assert_eq!(answered, stored.with_legacy_login(), "{named}");
+                }
+            }
+
+            #[test]
+            fn a_save_keeps_exactly_the_settings_its_body_does_not_name() {
+                use super::super::super::ProjectEdit;
+
+                let parsed = |named: Value| {
+                    let mut body = json!({"on": true, "paused": false});
+                    for (field, value) in named.as_object().unwrap() {
+                        body[field] = value.clone();
+                    }
+                    serde_json::from_value::<ProjectEdit>(body).unwrap()
+                };
+                let all = KeptFactory {
+                    machines: true,
+                    director: true,
+                    priority: true,
+                    logins: false,
+                };
+                let keeps = |named: Value| parsed(named).keeps();
+                assert_eq!(keeps(json!({})), all);
+                for not_named in [
+                    json!({"logins": ["builder"]}),
+                    json!({"login": ""}),
+                    json!({"login": " "}),
+                    json!({"login": null}),
+                ] {
+                    assert_eq!(keeps(not_named.clone()), all, "{not_named}");
+                }
+                for (named, kept) in [
+                    (
+                        json!({"machines": []}),
+                        KeptFactory {
+                            machines: false,
+                            ..all
+                        },
+                    ),
+                    (
+                        json!({"director": ""}),
+                        KeptFactory {
+                            director: false,
+                            ..all
+                        },
+                    ),
+                    (
+                        json!({"login": "builder"}),
+                        KeptFactory {
+                            logins: true,
+                            ..all
+                        },
+                    ),
+                    (
+                        json!({"priority": "normal"}),
+                        KeptFactory {
+                            priority: false,
+                            ..all
+                        },
+                    ),
+                ] {
+                    assert_eq!(keeps(named.clone()), kept, "{named}");
+                }
+                for (named, fields) in [
+                    (json!({}), &[][..]),
+                    (json!({"merge_queue": null, "release_manager": null}), &[]),
+                    (json!({"merge_queue": "off"}), &["merge_queue"]),
+                    (json!({"release_manager": false}), &["release_manager"]),
+                    (
+                        json!({"merge_queue": "off", "release_manager": true}),
+                        &["merge_queue", "release_manager"],
+                    ),
+                ] {
+                    assert_eq!(keeps(named.clone()), all, "{named}");
+                    assert_eq!(parsed(named.clone()).queue_fields(), fields, "{named}");
+                }
+            }
+
+            const CONFIG: &str = "factory:\n  instructors: [tomkaczocha]\n  base: main\n  \
+                                  provision: [cargo fetch]\n  gate:\n    - cargo test\n  \
+                                  limits: { minutes: 90, gate_retries: 2 }\n  autonomy: pr\n";
+
+            fn answered(answer: &Value) -> ProjectFactory {
+                serde_json::from_value(answer["factory"].clone()).unwrap()
+            }
+
+            fn changed_there(factory: &mut ProjectFactory, limited: MachineId) {
+                factory.logins.push("second-bot".into());
+                factory.merge_queue = MergeQueue::Auto;
+                factory.release_manager = false;
+                factory.machines = [limited].into();
+                factory.priority = Priority::High;
+            }
+
+            fn runs_sql(
+                machine: &Served,
+                sql: impl Into<String>,
+            ) -> impl Fn() + Send + Sync + 'static {
+                let path = machine._dir.path().join("foundry.db");
+                let sql = sql.into();
+                move || {
+                    rusqlite::Connection::open(&path)
+                        .unwrap()
+                        .execute_batch(&sql)
+                        .unwrap();
+                }
+            }
+
+            const TAKES_NO_COPY: &str = "CREATE TRIGGER takes_no_copy BEFORE UPDATE ON settings \
+                                         BEGIN SELECT RAISE(IGNORE); END";
+
+            const UNREADABLE_ONCE_SAVED: &str = "CREATE TRIGGER unreadable_once_saved AFTER UPDATE ON settings \
+                 BEGIN UPDATE settings SET settings = 'unreadable'; END";
+
+            async fn saved_through_another_machine(takes_the_copy: bool, named: Value) {
+                let fleet = fleet(2, &format!("https://github.com/{REPO}"), on()).await;
+                let (acting, other) = (&fleet[0], &fleet[1]);
+                other.hub.set_tip(REPO, "main", HEAD);
+                other.hub.put_file(REPO, ".dw/config.yml", HEAD, CONFIG);
+                let limited = MachineId::random();
+                let runtime = tokio::runtime::Handle::current();
+                let coordinator = acting.coordinator.clone();
+                let store = other.store.clone();
+                let freeze = runs_sql(other, TAKES_NO_COPY);
+                while_at(other, At::ConfigRead, move || {
+                    let mut factory = on().unwrap();
+                    changed_there(&mut factory, limited);
+                    let edit = Edit::SetProjectFactory {
+                        project: project_id(),
+                        factory,
+                        fields: vec![
+                            ProjectFactory::MERGE_QUEUE.into(),
+                            ProjectFactory::RELEASE_MANAGER.into(),
+                        ],
+                        keeps: KeptFactory::default(),
+                    };
+                    let earlier = runtime.block_on(coordinator.edit(edit)).unwrap();
+                    if !takes_the_copy {
+                        changed_in(&store, project_id(), |factory| {
+                            changed_there(factory, limited);
+                        });
+                        let mut store = store.lock().unwrap();
+                        let mut copy = store.settings().unwrap();
+                        let key = SettingKey::ProjectFactory(project_id());
+                        copy.seq += 1;
+                        copy.stamps.insert(StampKey::Setting(key), earlier);
+                        assert!(store.apply_settings(copy).unwrap());
+                        freeze();
+                    }
+                });
+                let mut body = json!({
+                    "on": true, "paused": true,
+                    "director": "foundry-director", "login": "softfac-bot",
+                });
+                let mut stored = ProjectFactory {
+                    paused: true,
+                    director: "foundry-director".into(),
+                    ..on().unwrap()
+                };
+                changed_there(&mut stored, limited);
+                for (field, value) in named.as_object().unwrap() {
+                    body[field] = value.clone();
+                    match field.as_str() {
+                        ProjectFactory::MERGE_QUEUE => {
+                            stored.merge_queue = serde_json::from_value(value.clone()).unwrap();
+                        }
+                        ProjectFactory::RELEASE_MANAGER => {
+                            stored.release_manager = value.as_bool().unwrap();
+                        }
+                        other => panic!("{other} is no queue setting"),
+                    }
+                }
+                let (status, answer) = other.post(&project_path(), Some(body)).await;
+                assert_eq!(status, 200, "{answer}");
+                assert_eq!(
+                    factory_of(acting).unwrap(),
+                    stored,
+                    "{takes_the_copy} {named}"
+                );
+                assert_eq!(
+                    answered(&answer),
+                    stored.with_legacy_login(),
+                    "{takes_the_copy} {named}"
+                );
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_save_through_a_machine_that_does_not_act_answers_what_the_acting_one_stored()
+            {
+                for takes_the_copy in [true, false] {
+                    saved_through_another_machine(takes_the_copy, json!({})).await;
+                }
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_queue_setting_the_save_names_is_answered_as_sent_when_no_copy_comes() {
+                tokio::join!(
+                    saved_through_another_machine(false, json!({"merge_queue": "off"})),
+                    saved_through_another_machine(false, json!({"release_manager": true})),
+                );
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_queue_setting_the_save_names_is_answered_as_sent_when_the_copy_came_through_an_older_build()
+             {
+                let fleet = fleet(2, &format!("https://github.com/{REPO}"), on()).await;
+                let (acting, other) = (&fleet[0], &fleet[1]);
+                let project = project_id();
+                let key = StampKey::Setting(SettingKey::ProjectQueue(project));
+                let stamp = serde_json::to_value(&key).unwrap();
+                runs_sql(
+                    other,
+                    format!(
+                        "CREATE TRIGGER without_the_queue AFTER UPDATE ON settings BEGIN \
+                         UPDATE settings SET settings = json_set(\
+                         json_remove(settings, '$.stamps.\"{}\"'), \
+                         '$.project_factory.\"{project}\".release_manager', json('true')); END",
+                        stamp.as_str().unwrap()
+                    ),
+                )();
+                let body = json!({
+                    "on": true, "paused": true, "logins": ["softfac-bot"],
+                    "release_manager": false,
+                });
+                let (status, answer) = other.post(&project_path(), Some(body)).await;
+                assert_eq!(status, 200, "{answer}");
+                let stored = ProjectFactory {
+                    paused: true,
+                    release_manager: false,
+                    ..on().unwrap()
+                };
+                assert_eq!(factory_of(acting).unwrap(), stored);
+                assert!(acting.settings().stamps.contains_key(&key));
+                let copy = other.settings();
+                assert!(copy.project_factory[&project].paused);
+                assert!(copy.project_factory[&project].release_manager);
+                assert!(!copy.stamps.contains_key(&key));
+                assert_eq!(answered(&answer), stored.with_legacy_login());
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_save_that_was_made_is_answered_when_the_settings_cannot_be_read_after_it() {
+                let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                let alone = &fleet[0];
+                runs_sql(alone, UNREADABLE_ONCE_SAVED)();
+                let body = json!({"on": true, "paused": true, "logins": ["softfac-bot"]});
+                let (status, answer) = alone.post(&project_path(), Some(body)).await;
+                assert!(alone.store.lock().unwrap().settings().is_err());
+                assert_eq!(status, 200, "{answer}");
+                let sent = ProjectFactory {
+                    paused: true,
+                    ..on().unwrap()
+                };
+                assert_eq!(answered(&answer), sent.with_legacy_login());
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_host_save_that_was_made_is_answered_when_the_settings_cannot_be_read_after_it()
+             {
+                let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                let alone = &fleet[0];
+                runs_sql(alone, UNREADABLE_ONCE_SAVED)();
+                let body = host_body(false, true, "portal", "gate");
+                let (status, answer) = alone.post(&host_path(), Some(body)).await;
+                assert!(alone.store.lock().unwrap().settings().is_err());
+                assert_eq!(status, 200, "{answer}");
+                assert_eq!(
+                    answer["host"],
+                    json!({
+                        "kind": "vims", "on": false, "paused": true, "login": "",
+                        "template": "portal", "gate_template": "gate",
+                    })
+                );
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_queue_turned_on_while_github_is_read_for_the_merge_stops_the_send() {
+                let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                let holder = &fleet[0];
+                held(holder, 3);
+                ready_run(holder, 3, Some(HEAD));
+                pull_at(holder, HEAD);
+                let store = holder.store.clone();
+                meanwhile(holder, move || {
+                    queued_in(&store, project_id(), MergeQueue::Press);
+                });
+                let (status, answer) = holder.post(&merge_path(), None).await;
+                assert_eq!(status, 409, "{answer}");
+                assert_eq!(error_of(&answer), THROUGH_THE_QUEUE);
+                assert_eq!(holder.hub.writes(), []);
+                assert!(!merged(holder));
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn settings_that_cannot_be_read_while_github_is_read_for_the_merge_stop_the_send()
+            {
+                let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                let holder = &fleet[0];
+                held(holder, 3);
+                ready_run(holder, 3, Some(HEAD));
+                pull_at(holder, HEAD);
+                let path = holder._dir.path().join("foundry.db");
+                meanwhile(holder, move || {
+                    let hidden = rusqlite::Connection::open(&path)
+                        .unwrap()
+                        .execute("UPDATE settings SET settings = 'unreadable'", [])
+                        .unwrap();
+                    assert_eq!(hidden, 1);
+                });
+                let (status, answer) = holder.post(&merge_path(), None).await;
+                assert_eq!(status, 500, "{answer}");
+                assert_eq!(holder.hub.writes(), []);
+                assert!(!merged(holder));
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_queue_turned_on_while_the_merge_is_on_its_way_stops_it_before_github() {
+                let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                let holder = &fleet[0];
+                held(holder, 3);
+                ready_run(holder, 3, Some(HEAD));
+                pull_at(holder, HEAD);
+                let (ready, is_ready) = tokio::sync::oneshot::channel::<()>();
+                let turned_on = tokio::task::spawn_blocking({
+                    let (tracker, asked) = (holder.tracker.clone(), holder.asked.clone());
+                    let store = holder.store.clone();
+                    move || {
+                        let lent = tracker.lock().unwrap();
+                        ready.send(()).unwrap();
+                        let deadline = std::time::Instant::now() + WAIT;
+                        while asked.lock().unwrap().is_empty() {
+                            assert!(std::time::Instant::now() < deadline, "not in time");
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        queued_in(&store, project_id(), MergeQueue::Press);
+                        drop(lent);
+                    }
+                });
+                is_ready.await.unwrap();
+                let (status, answer) = holder.post(&merge_path(), None).await;
+                turned_on.await.unwrap();
+                assert_eq!(status, 409, "{answer}");
+                assert_eq!(error_of(&answer), THROUGH_THE_QUEUE);
+                assert_eq!(holder.hub.calls(), []);
+                assert!(!merged(holder));
+            }
         }
 
         mod reading_the_pull_request {
@@ -13153,8 +14353,9 @@ mod view_tests {
                 repo: &str,
                 pull: u64,
                 sha: &str,
-            ) -> Result<(), TrackerError> {
-                Tracker::merge_pull_request(self.hub(), repo, pull, sha)
+                may_send: &mut dyn FnMut() -> bool,
+            ) -> Result<bool, TrackerError> {
+                Tracker::merge_pull_request(self.hub(), repo, pull, sha, may_send)
             }
 
             fn set_issue_label(
@@ -13703,6 +14904,1138 @@ mod view_tests {
                 factory_of(alone).is_some_and(|f| f.logins == ["octo_acme"] && f.arbiter.is_empty())
             })
             .await;
+        }
+    }
+
+    mod answered_on_the_board {
+        use foundry_proto::factory::AnswerKind;
+
+        use super::*;
+        use crate::factory::arbiter;
+        use crate::factory::decision::{
+            self, About, Asked, Choice, ChoiceKind, Decided, Question, SEND_BACK,
+            is_answered_comment,
+        };
+        use crate::factory::github::fake::{DirectorCall, FakeIssue, Op, approval_history};
+        use crate::factory::ledger::events::Outcome;
+        use crate::factory::ledger::steps::Step;
+        use crate::factory::runs::{Stop, StuckCode, StuckStop, recorded_reason};
+        use crate::factory::worker::{LeaseLost, Lost};
+        use foundry_proto::factory::GivenAnswer;
+        use foundry_proto::messages::RUN_ANSWER_SINCE;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        const HEAD: &str = "89abcdef0123456789abcdef0123456789abcdef";
+        const APPROVED: &str = "2026-12-01T00:00:00Z";
+        const DIRECTOR: &str = "para-director";
+        const ISSUE: u64 = 8;
+        const PR: u64 = 12;
+
+        fn path(route: &str) -> String {
+            format!("/api/factory/runs/{}/{route}", run_id())
+        }
+
+        fn write(machine: &Served, event: &Event) {
+            machine
+                .ledger(3)
+                .write(&run_id(), event, &Cause::new(CauseStep::Gate, "test"))
+                .unwrap();
+        }
+
+        fn step(machine: &Served, step: &Step) {
+            write(
+                machine,
+                &Event::StepChanged {
+                    step: step.to_string(),
+                },
+            );
+        }
+
+        fn asked() -> Asked {
+            Asked {
+                k: 1,
+                head: HEAD.into(),
+                pr: PR,
+                url: pull(),
+                questions: vec![
+                    Question {
+                        id: "F1".into(),
+                        text: "Should the draft be kept for good?".into(),
+                        choices: vec![
+                            Choice {
+                                kind: ChoiceKind::Settle,
+                                text: "Keep the change as it is.".into(),
+                            },
+                            Choice {
+                                kind: ChoiceKind::Fix,
+                                text: "Delete the draft after a day.".into(),
+                            },
+                        ],
+                    },
+                    Question {
+                        id: "F2".into(),
+                        text: "Is the slow path worth a test?".into(),
+                        choices: vec![Choice {
+                            kind: ChoiceKind::Fix,
+                            text: SEND_BACK.into(),
+                        }],
+                    },
+                ],
+                decided: vec![Decided {
+                    id: "F3".into(),
+                    stands: false,
+                    reason: "The test is there.".into(),
+                }],
+                about: vec![About {
+                    id: "F1".into(),
+                    site: "src/draft.rs:7".into(),
+                    title: "The draft is lost.".into(),
+                    reasoning: "The issue does not say how long.".into(),
+                    objection: "The issue asks for one day.".into(),
+                }],
+                report: "I dispute F1 and F2.".into(),
+            }
+        }
+
+        fn pull() -> String {
+            format!("https://github.com/{REPO}/pull/{PR}")
+        }
+
+        fn the_issue(machine: &Served, label: &str, edits: &[(&str, &str)]) {
+            machine.hub.put_issue(
+                REPO,
+                ISSUE,
+                FakeIssue {
+                    title: "Keep the draft".into(),
+                    body: "The brief.".into(),
+                    labels: vec![label.into()],
+                    history: approval_history(APPROVED, "softfac-bot", edits),
+                    ..FakeIssue::default()
+                },
+            );
+        }
+
+        fn unsure(machine: &Served) {
+            unsure_of(machine, &asked());
+        }
+
+        fn unsure_of(machine: &Served, asked: &Asked) {
+            machine.hold(LeaseState::Held { generation: 3 }, Arc::new(AlwaysHeld(3)));
+            machine.hub.set_director(Some(DIRECTOR));
+            machine.hub.set_tip(REPO, "main", HEAD);
+            machine.hub.put_file(
+                REPO,
+                ".dw/config.yml",
+                HEAD,
+                "factory:\n  instructors: [softfac-bot]\n  base: main\n  provision: []\n  \
+                 gate: [cargo test]\n  limits: { minutes: 90, gate_retries: 2 }\n  autonomy: pr\n",
+            );
+            the_issue(machine, "factory:stuck", &[]);
+            building_run(machine, 3);
+            step(
+                machine,
+                &Step::Approved {
+                    at: APPROVED.into(),
+                },
+            );
+            write(
+                machine,
+                &Event::PrOpened {
+                    pr: PR,
+                    url: pull(),
+                },
+            );
+            step(
+                machine,
+                &Step::DirectorAsked {
+                    asked: serde_json::to_string(asked).unwrap(),
+                },
+            );
+            let stop = Stop::new("the Director is unsure");
+            step(
+                machine,
+                &Step::StuckStop {
+                    decision: serde_json::to_string(&StuckStop {
+                        code: StuckCode::ArbiterUnsure,
+                        stop: stop.clone(),
+                    })
+                    .unwrap(),
+                },
+            );
+            write(
+                machine,
+                &Event::Stuck {
+                    reason: recorded_reason(&stop),
+                    branch: None,
+                    commits_ahead: None,
+                },
+            );
+            let end = Cause::new(CauseStep::Gate, "test");
+            machine
+                .ledger(3)
+                .finish(&run_id(), Outcome::Stuck, None, None, &end, None)
+                .unwrap();
+        }
+
+        fn directed(director: &str) -> Option<ProjectFactory> {
+            on().map(|factory| ProjectFactory {
+                director: director.into(),
+                ..factory
+            })
+        }
+
+        async fn waiting_with(director: &str) -> Vec<Served> {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), directed(director)).await;
+            unsure(&fleet[0]);
+            fleet
+        }
+
+        async fn waiting() -> Vec<Served> {
+            waiting_with(DIRECTOR).await
+        }
+
+        fn both() -> Value {
+            json!({ "answers": [
+                { "id": "F1", "kind": "settle", "text": "Keep the change as it is." },
+                { "id": "F2", "kind": "fix", "text": "Add the slow test." },
+            ] })
+        }
+
+        async fn show(machine: &Served) -> (u16, Value) {
+            machine.post(&path("decision"), Some(json!({}))).await
+        }
+
+        async fn go_on(machine: &Served) -> (u16, Value) {
+            machine.post(&path("answer"), Some(both())).await
+        }
+
+        async fn retry(machine: &Served) -> (u16, Value) {
+            machine.post(&path("answer"), Some(json!({}))).await
+        }
+
+        fn posts(machine: &Served) -> Vec<String> {
+            machine
+                .hub
+                .director_calls()
+                .into_iter()
+                .filter_map(|call| match call {
+                    DirectorCall::Post {
+                        login,
+                        repo,
+                        issue,
+                        text,
+                    } => {
+                        assert_eq!((login.as_str(), repo.as_str(), issue), (DIRECTOR, REPO, PR));
+                        Some(text)
+                    }
+                    DirectorCall::MoveLabel { .. } => None,
+                })
+                .collect()
+        }
+
+        fn resumes(machine: &Served) -> usize {
+            machine
+                .hub
+                .calls()
+                .iter()
+                .filter(|(op, _)| *op == Op::RetryStuck)
+                .count()
+        }
+
+        fn is_ready(machine: &Served) -> bool {
+            machine.hub.labels(REPO, ISSUE) == ["factory:ready"]
+        }
+
+        fn stored(machine: &Served) -> bool {
+            machine
+                .store
+                .lock()
+                .unwrap()
+                .run_answer(&run_id())
+                .unwrap()
+                .is_some()
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_question_is_shown_with_all_a_person_needs_to_answer_it() {
+            let fleet = waiting().await;
+            let (status, shown) = show(&fleet[0]).await;
+            assert_eq!(status, 200, "{shown}");
+            assert_eq!(
+                shown,
+                json!({
+                    "issue": 8,
+                    "issue_url": format!("https://github.com/{REPO}/issues/8"),
+                    "pr": 12,
+                    "pr_url": pull(),
+                    "questions": [
+                        {
+                            "id": "F1",
+                            "question": "Should the draft be kept for good?",
+                            "site": "src/draft.rs:7",
+                            "title": "The draft is lost.",
+                            "reasoning": "The issue does not say how long.",
+                            "objection": "The issue asks for one day.",
+                            "choices": [
+                                { "kind": "settle", "text": "Keep the change as it is.", "needs_text": false },
+                                { "kind": "fix", "text": "Delete the draft after a day.", "needs_text": false },
+                            ],
+                            "lines": [
+                                "settle F1: Keep the change as it is.",
+                                "fix F1: Delete the draft after a day.",
+                                "settle F1: <reason>",
+                                "fix F1: <instruction>",
+                            ],
+                        },
+                        {
+                            "id": "F2",
+                            "question": "Is the slow path worth a test?",
+                            "choices": [{ "kind": "fix", "text": SEND_BACK, "needs_text": true }],
+                            "lines": ["fix F2: <instruction>", "settle F2: <reason>"],
+                        },
+                    ],
+                    "decided": [
+                        { "id": "F3", "ruling": "wrong", "reason": "The test is there." },
+                    ],
+                    "report": "I dispute F1 and F2.",
+                })
+            );
+            assert!(posts(&fleet[0]).is_empty());
+        }
+
+        fn recorded_cases() -> Vec<Value> {
+            let shared: Value = serde_json::from_str(include_str!(
+                "../../../../web/src/recorded_decision_cases.json"
+            ))
+            .unwrap();
+            let cases = shared["cases"].as_array().unwrap().clone();
+            assert_eq!(cases.len(), 4);
+            cases
+        }
+
+        fn asked_in(case: &Value) -> Asked {
+            let told = |field: &str| case[field].as_str().unwrap();
+            let director = told("director");
+            let disputed: Vec<String> = director
+                .lines()
+                .filter_map(|line| line.strip_prefix("FACTORY-RULING: "))
+                .map(|line| line.split(' ').next().unwrap().to_string())
+                .collect();
+            let ruled = arbiter::rulings(director, &disputed);
+            let said = case["told"]["report"].as_str().unwrap();
+            Asked {
+                questions: decision::questions(director, &ruled),
+                decided: decision::decided(&ruled),
+                about: decision::about(&ruled, &[told("finding").to_string()], said),
+                report: decision::report(said),
+                ..asked()
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn the_board_is_told_what_the_shared_recorded_cases_say() {
+            for case in recorded_cases() {
+                let fleet =
+                    fleet(1, &format!("https://github.com/{REPO}"), directed(DIRECTOR)).await;
+                unsure_of(&fleet[0], &asked_in(&case));
+                let (status, shown) = show(&fleet[0]).await;
+                assert_eq!(status, 200, "{shown}");
+                for field in ["questions", "decided", "report"] {
+                    assert_eq!(
+                        shown[field], case["told"][field],
+                        "{} {field}",
+                        case["issue"]
+                    );
+                }
+                let names = |told: &Value| -> Vec<String> {
+                    told.as_object().unwrap().keys().cloned().collect()
+                };
+                assert_eq!(names(&shown), names(&case["told"]), "{}", case["issue"]);
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn each_recorded_case_is_answered_from_the_board_and_resumed() {
+            for case in recorded_cases() {
+                let question = &case["told"]["questions"][0];
+                let id = question["id"].as_str().unwrap();
+                for choice in question["choices"].as_array().unwrap() {
+                    let kind = choice["kind"].as_str().unwrap();
+                    let text = match choice["needs_text"].as_bool().unwrap() {
+                        true => "Widen the change.",
+                        false => choice["text"].as_str().unwrap(),
+                    };
+                    let fleet =
+                        fleet(1, &format!("https://github.com/{REPO}"), directed(DIRECTOR)).await;
+                    unsure_of(&fleet[0], &asked_in(&case));
+                    let sent = json!({ "answers": [{ "id": id, "kind": kind, "text": text }] });
+                    let (status, shown) = fleet[0].post(&path("answer"), Some(sent)).await;
+                    assert_eq!(status, 200, "{shown}");
+                    assert_eq!(shown["given"]["resumed"], true, "{shown}");
+                    let posts = posts(&fleet[0]);
+                    assert_eq!(posts.len(), 1, "{posts:?}");
+                    let line = format!("{kind} {id}: {text}");
+                    assert!(
+                        posts[0].lines().any(|posted| posted == line),
+                        "{line} in {posts:?}"
+                    );
+                    assert!(is_ready(&fleet[0]), "{id} {kind}");
+                }
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_answer_is_stored_then_posted_as_the_director_then_resumes_the_run() {
+            let fleet = waiting().await;
+            let (status, shown) = go_on(&fleet[0]).await;
+            assert_eq!(status, 200, "{shown}");
+            assert_eq!(shown["given"]["resumed"], true, "{shown}");
+            assert_eq!(shown["given"]["working"], false, "{shown}");
+            assert_eq!(shown["given"].get("failed"), None, "{shown}");
+            let posts = posts(&fleet[0]);
+            assert_eq!(posts.len(), 1, "{posts:?}");
+            assert!(is_answered_comment(&run_id(), &posts[0]), "{}", posts[0]);
+            let lines: Vec<&str> = posts[0].lines().collect();
+            assert!(
+                lines.contains(&"settle F1: Keep the change as it is."),
+                "{posts:?}"
+            );
+            assert!(lines.contains(&"fix F2: Add the slow test."), "{posts:?}");
+            assert_eq!(
+                lines
+                    .iter()
+                    .filter(|line| line.starts_with("settle "))
+                    .count(),
+                1,
+                "{posts:?}"
+            );
+            assert!(posts[0].contains(crate::factory::decision::NOT_EDITED));
+            assert!(is_ready(&fleet[0]));
+            let kept = fleet[0]
+                .store
+                .lock()
+                .unwrap()
+                .run_answer(&run_id())
+                .unwrap()
+                .unwrap();
+            assert_eq!(kept.record.answers[0].kind, AnswerKind::Settle);
+            assert_eq!(kept.record.answers[1].text, "Add the slow test.");
+            assert!(kept.record.resumed && kept.record.posted.is_some());
+            assert_eq!(
+                shown["given"]["posted"].as_str().map(str::to_owned),
+                kept.record.posted
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn the_issue_is_only_relabelled_and_never_edited() {
+            let fleet = waiting().await;
+            go_on(&fleet[0]).await;
+            let writes: Vec<Op> = fleet[0]
+                .hub
+                .calls()
+                .into_iter()
+                .map(|(op, _)| op)
+                .filter(|op| {
+                    matches!(
+                        op,
+                        Op::DirectorPost
+                            | Op::DirectorMoveLabel
+                            | Op::PostComment
+                            | Op::RetryStuck
+                            | Op::SetState
+                            | Op::Assign
+                            | Op::Unassign
+                    )
+                })
+                .collect();
+            assert_eq!(writes, [Op::DirectorPost, Op::RetryStuck]);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_failed_post_says_so_and_a_retry_goes_on_without_the_answers() {
+            let fleet = waiting().await;
+            fleet[0].hub.fail(Op::DirectorPost, 1);
+            let (status, shown) = go_on(&fleet[0]).await;
+            assert_eq!(status, 200, "{shown}");
+            assert_eq!(shown["given"]["failed"]["part"], "post", "{shown}");
+            assert!(!is_ready(&fleet[0]), "nothing resumes before the post");
+            assert_eq!(resumes(&fleet[0]), 0);
+            let (_, again) = show(&fleet[0]).await;
+            assert_eq!(again["given"]["failed"]["part"], "post", "{again}");
+            let (status, shown) = retry(&fleet[0]).await;
+            assert_eq!(status, 200, "{shown}");
+            assert_eq!(shown["given"]["resumed"], true, "{shown}");
+            assert_eq!(posts(&fleet[0]).len(), 1);
+            assert!(is_ready(&fleet[0]));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_post_whose_answer_was_lost_is_found_and_not_made_twice() {
+            let fleet = waiting().await;
+            fleet[0].hub.lose(Op::DirectorPost, 1);
+            let (_, shown) = go_on(&fleet[0]).await;
+            assert_eq!(shown["given"]["failed"]["part"], "post", "{shown}");
+            assert_eq!(posts(&fleet[0]).len(), 1);
+            let (_, shown) = retry(&fleet[0]).await;
+            assert_eq!(shown["given"]["resumed"], true, "{shown}");
+            assert_eq!(posts(&fleet[0]).len(), 1);
+            let id = fleet[0].hub.comments_on(REPO, PR)[0].id;
+            assert_eq!(
+                shown["given"]["posted"],
+                format!("{}#issuecomment-{id}", pull())
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_failed_resume_says_so_and_a_retry_resumes_without_posting_again() {
+            let fleet = waiting().await;
+            fleet[0].hub.fail(Op::RetryStuck, 1);
+            let (status, shown) = go_on(&fleet[0]).await;
+            assert_eq!(status, 200, "{shown}");
+            assert_eq!(shown["given"]["failed"]["part"], "resume", "{shown}");
+            assert!(shown["given"]["posted"].is_string(), "{shown}");
+            let (_, shown) = retry(&fleet[0]).await;
+            assert_eq!(shown["given"]["resumed"], true, "{shown}");
+            assert_eq!(posts(&fleet[0]).len(), 1);
+            assert!(is_ready(&fleet[0]));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_resume_whose_answer_was_lost_counts_as_done_on_a_retry() {
+            let fleet = waiting().await;
+            fleet[0].hub.lose(Op::RetryStuck, 1);
+            let (_, shown) = go_on(&fleet[0]).await;
+            assert_eq!(shown["given"]["failed"]["part"], "resume", "{shown}");
+            let (_, shown) = retry(&fleet[0]).await;
+            assert_eq!(shown["given"]["resumed"], true, "{shown}");
+            assert_eq!(posts(&fleet[0]).len(), 1);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_resume_of_a_changed_issue_fails_and_says_what_to_do() {
+            let fleet = waiting().await;
+            the_issue(
+                &fleet[0],
+                "factory:stuck",
+                &[("2026-12-02T00:00:00Z", "a-stranger")],
+            );
+            let (_, shown) = go_on(&fleet[0]).await;
+            assert_eq!(shown["given"]["failed"]["part"], "resume", "{shown}");
+            assert_eq!(
+                shown["given"]["failed"]["reason"],
+                "the text of issue #8 is not as an instructor approved it, or that cannot be \
+                 told: review the issue text, then apply factory:ready on GitHub"
+            );
+            assert!(!is_ready(&fleet[0]));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_resume_of_an_issue_a_person_took_off_the_factory_fails() {
+            let fleet = waiting().await;
+            fleet[0]
+                .hub
+                .set_labels(REPO, ISSUE, &["factory:needs-info"]);
+            let (_, shown) = go_on(&fleet[0]).await;
+            assert_eq!(
+                shown["given"]["failed"],
+                json!({
+                    "part": "resume",
+                    "reason": "issue #8 no longer carries factory:stuck: apply factory:ready on GitHub",
+                })
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_second_answer_is_told_the_question_is_answered_and_posts_nothing() {
+            let fleet = waiting().await;
+            go_on(&fleet[0]).await;
+            let (status, answer) = go_on(&fleet[0]).await;
+            assert_eq!(status, 409, "{answer}");
+            assert_eq!(
+                answer["error"],
+                format!(
+                    "the question of run {} is already answered, so nothing more was posted",
+                    run_id()
+                )
+            );
+            assert_eq!(posts(&fleet[0]).len(), 1);
+            assert_eq!(resumes(&fleet[0]), 1);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn two_answers_at_once_post_one() {
+            let fleet = waiting().await;
+            let (one, two) = tokio::join!(go_on(&fleet[0]), go_on(&fleet[0]));
+            let mut both = [one.0, two.0];
+            both.sort_unstable();
+            assert_eq!(both, [200, 409], "{one:?} {two:?}");
+            assert_eq!(posts(&fleet[0]).len(), 1);
+            assert_eq!(resumes(&fleet[0]), 1);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_retry_of_a_finished_answer_does_nothing_more() {
+            let fleet = waiting().await;
+            go_on(&fleet[0]).await;
+            let (status, shown) = retry(&fleet[0]).await;
+            assert_eq!(status, 200, "{shown}");
+            assert_eq!(shown["given"]["resumed"], true, "{shown}");
+            assert_eq!(posts(&fleet[0]).len(), 1);
+            assert_eq!(resumes(&fleet[0]), 1);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_retry_with_no_stored_answer_is_refused() {
+            let fleet = waiting().await;
+            let (status, answer) = retry(&fleet[0]).await;
+            assert_eq!(status, 409, "{answer}");
+            assert!(posts(&fleet[0]).is_empty());
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn with_no_way_to_post_it_says_why_and_gives_the_lines_and_stores_nothing() {
+            for (director, login) in [("", Some(DIRECTOR)), (DIRECTOR, None)] {
+                let fleet = waiting_with(director).await;
+                fleet[0].hub.set_director(login);
+                let (_, shown) = show(&fleet[0]).await;
+                let why = shown["cannot_post"].as_str().unwrap_or_default().to_owned();
+                assert!(!why.is_empty(), "{director:?}: {shown}");
+                assert_eq!(
+                    shown["questions"][0]["lines"][0],
+                    "settle F1: Keep the change as it is."
+                );
+                let (status, shown) = go_on(&fleet[0]).await;
+                assert_eq!(status, 200, "{shown}");
+                assert_eq!(shown["cannot_post"], why, "{shown}");
+                assert!(!stored(&fleet[0]));
+                assert!(posts(&fleet[0]).is_empty());
+                assert_eq!(resumes(&fleet[0]), 0);
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_director_login_that_instructs_the_factory_posts_nothing() {
+            let fleet = waiting_with("softfac-bot").await;
+            let (_, shown) = go_on(&fleet[0]).await;
+            assert!(shown["cannot_post"].is_string(), "{shown}");
+            assert!(!stored(&fleet[0]));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_answer_that_leaves_a_question_open_is_refused_and_stores_nothing() {
+            let fleet = waiting().await;
+            for (answers, why) in [
+                (
+                    json!([{ "id": "F1", "kind": "settle", "text": "Keep it." }]),
+                    "answer every open question: F2 has none",
+                ),
+                (
+                    json!([
+                        { "id": "F1", "kind": "settle", "text": "Keep it." },
+                        { "id": "F2", "kind": "fix", "text": " " },
+                    ]),
+                    "give the answer to F2 a text",
+                ),
+                (
+                    json!([
+                        { "id": "F1", "kind": "settle", "text": "Keep it." },
+                        { "id": "F3", "kind": "fix", "text": "Redo it." },
+                    ]),
+                    "F3 is not one open question of this run, answered once",
+                ),
+            ] {
+                let (status, answer) = fleet[0]
+                    .post(&path("answer"), Some(json!({ "answers": answers })))
+                    .await;
+                assert_eq!(status, 422, "{answer}");
+                assert_eq!(answer["error"], why);
+                assert_eq!(answer["field"], "answers");
+            }
+            assert!(!stored(&fleet[0]));
+            assert!(posts(&fleet[0]).is_empty());
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_run_a_later_attempt_replaced_takes_no_answer() {
+            let fleet = waiting().await;
+            replaced(&fleet[0]);
+            for (status, answer) in [show(&fleet[0]).await, go_on(&fleet[0]).await] {
+                assert_eq!(status, 409, "{answer}");
+                assert_eq!(
+                    answer["error"],
+                    format!(
+                        "run {} no longer waits for an answer, so nothing was posted",
+                        run_id()
+                    )
+                );
+            }
+            assert!(!stored(&fleet[0]));
+        }
+
+        fn answer_stored(machine: &Served) {
+            let given = |id: &str, kind, text: &str| GivenAnswer {
+                id: id.into(),
+                kind,
+                text: text.into(),
+            };
+            machine
+                .ledger(3)
+                .run_answers()
+                .answer(
+                    &run_id(),
+                    vec![
+                        given("F1", AnswerKind::Settle, "Keep it."),
+                        given("F2", AnswerKind::Fix, "Add it."),
+                    ],
+                )
+                .unwrap();
+        }
+
+        fn post_recorded(machine: &Served) {
+            machine
+                .ledger(3)
+                .run_answers()
+                .posted(&run_id(), "https://github.com/a/b/pull/12#issuecomment-1")
+                .unwrap();
+        }
+
+        fn replaced(machine: &Served) {
+            let later = RunId::new(REPO, ISSUE, 2).unwrap();
+            let step = Step::Approved {
+                at: APPROVED.into(),
+            }
+            .to_string();
+            machine
+                .ledger(3)
+                .write(
+                    &later,
+                    &Event::StepChanged { step },
+                    &Cause::new(CauseStep::Gate, "test"),
+                )
+                .unwrap();
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_recorded_post_is_never_made_again_even_when_its_comment_is_gone() {
+            let fleet = waiting().await;
+            answer_stored(&fleet[0]);
+            post_recorded(&fleet[0]);
+            assert!(fleet[0].hub.comments_on(REPO, PR).is_empty());
+            let (_, shown) = retry(&fleet[0]).await;
+            assert_eq!(shown["given"]["resumed"], true, "{shown}");
+            assert!(posts(&fleet[0]).is_empty());
+            assert_eq!(resumes(&fleet[0]), 1);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_stored_answer_of_a_run_that_went_on_is_not_posted() {
+            let fleet = waiting().await;
+            answer_stored(&fleet[0]);
+            replaced(&fleet[0]);
+            let (_, shown) = retry(&fleet[0]).await;
+            assert_eq!(
+                shown["given"]["failed"],
+                json!({
+                    "part": "post",
+                    "reason": format!(
+                        "run {} went on without this answer, so nothing was posted",
+                        run_id()
+                    ),
+                }),
+                "{shown}"
+            );
+            assert!(posts(&fleet[0]).is_empty());
+            assert_eq!(resumes(&fleet[0]), 0);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_posted_answer_of_a_run_that_went_on_counts_as_resumed_and_moves_no_label() {
+            let fleet = waiting().await;
+            answer_stored(&fleet[0]);
+            post_recorded(&fleet[0]);
+            replaced(&fleet[0]);
+            let (_, shown) = retry(&fleet[0]).await;
+            assert_eq!(shown["given"]["resumed"], true, "{shown}");
+            assert_eq!(resumes(&fleet[0]), 0);
+            assert!(!is_ready(&fleet[0]));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn only_the_directors_own_comment_with_the_marker_counts_as_the_post() {
+            let given = [GivenAnswer {
+                id: "F1".into(),
+                kind: AnswerKind::Settle,
+                text: "Keep it.".into(),
+            }];
+            let marked = decision::answered_comment(&run_id(), &given);
+            for (author, body) in [
+                ("a-stranger", marked.as_str()),
+                (DIRECTOR, "settle F9: No."),
+            ] {
+                let fleet = waiting().await;
+                fleet[0].hub.add_comment(REPO, PR, Some(author), body);
+                let (_, shown) = go_on(&fleet[0]).await;
+                assert_eq!(shown["given"]["resumed"], true, "{author}: {shown}");
+                assert_eq!(posts(&fleet[0]).len(), 1, "{author}");
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_machine_too_old_to_keep_an_answer_stops_it_before_it_is_stored() {
+            let fleet = waiting().await;
+            let other = MachineId::random();
+            {
+                let mut store = fleet[0].store.lock().unwrap();
+                let mut settings = store.settings().unwrap();
+                settings.seq += 1;
+                settings.machines.push(foundry_proto::settings::Machine {
+                    id: other,
+                    name: "machine-behind".into(),
+                    address: "100.64.0.9".into(),
+                    key: Default::default(),
+                });
+                assert!(store.apply_settings(settings).unwrap());
+            }
+            let speaks = |protocol| {
+                fleet[0]
+                    .store
+                    .lock()
+                    .unwrap()
+                    .note_factory_link(other, protocol)
+                    .unwrap();
+            };
+            speaks(RUN_ANSWER_SINCE - 1);
+            let why = format!(
+                "machine machine-behind speaks protocol {}, below {RUN_ANSWER_SINCE}, so an answer \
+                 given here could be lost: update that machine",
+                RUN_ANSWER_SINCE - 1
+            );
+            let (_, shown) = show(&fleet[0]).await;
+            assert_eq!(shown["cannot_post"], why, "{shown}");
+            let (_, shown) = go_on(&fleet[0]).await;
+            assert_eq!(shown["cannot_post"], why, "{shown}");
+            assert!(!stored(&fleet[0]));
+            assert!(posts(&fleet[0]).is_empty());
+            speaks(RUN_ANSWER_SINCE);
+            let (_, shown) = go_on(&fleet[0]).await;
+            assert_eq!(shown["given"]["resumed"], true, "{shown}");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_posted_answer_never_asks_for_a_line_to_paste() {
+            let fleet = waiting().await;
+            fleet[0].hub.fail(Op::RetryStuck, 1);
+            go_on(&fleet[0]).await;
+            fleet[0].hub.set_director(None);
+            let (_, shown) = show(&fleet[0]).await;
+            assert_eq!(shown["given"]["failed"]["part"], "resume", "{shown}");
+            assert_eq!(shown.get("cannot_post"), None, "{shown}");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_director_login_the_config_names_an_instructor_posts_nothing() {
+            let fleet = waiting().await;
+            fleet[0].hub.put_file(
+                REPO,
+                ".dw/config.yml",
+                HEAD,
+                "factory:\n  instructors: [softfac-bot, para-director]\n  base: main\n  \
+                 provision: []\n  gate: [cargo test]\n  limits: { minutes: 90, gate_retries: 2 }\n  \
+                 autonomy: pr\n",
+            );
+            let (_, before) = show(&fleet[0]).await;
+            assert!(before["cannot_post"].is_string(), "{before}");
+            let (_, shown) = go_on(&fleet[0]).await;
+            assert_eq!(shown["cannot_post"], before["cannot_post"], "{shown}");
+            assert!(!stored(&fleet[0]));
+            assert!(posts(&fleet[0]).is_empty());
+        }
+
+        const NEXT_DIRECTOR: &str = "next-director";
+
+        fn now_directed_by(machine: &Served, login: &str) {
+            let mut store = machine.store.lock().unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            for factory in settings.project_factory.values_mut() {
+                factory.director = login.into();
+            }
+            assert!(store.apply_settings(settings).unwrap());
+            machine.hub.set_director(Some(login));
+        }
+
+        fn marked(machine: &Served) -> Vec<(Option<String>, u64)> {
+            machine
+                .hub
+                .comments_on(REPO, PR)
+                .into_iter()
+                .filter(|comment| is_answered_comment(&run_id(), &comment.body))
+                .map(|comment| (comment.author, comment.id))
+                .collect()
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_post_whose_reply_was_lost_is_found_after_the_director_login_changes() {
+            let fleet = waiting().await;
+            fleet[0].hub.lose(Op::DirectorPost, 1);
+            let (_, shown) = go_on(&fleet[0]).await;
+            assert_eq!(shown["given"]["failed"]["part"], "post", "{shown}");
+            now_directed_by(&fleet[0], NEXT_DIRECTOR);
+            let (_, shown) = retry(&fleet[0]).await;
+            assert_eq!(shown["given"]["resumed"], true, "{shown}");
+            let marked = marked(&fleet[0]);
+            assert_eq!(marked.len(), 1, "{marked:?}");
+            assert_eq!(marked[0].0.as_deref(), Some(DIRECTOR));
+            let posted = shown["given"]["posted"].as_str().unwrap();
+            assert!(
+                posted.ends_with(&format!("#issuecomment-{}", marked[0].1)),
+                "{posted}"
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_post_whose_reply_was_lost_is_found_by_its_words_as_github_shows_them() {
+            for named in ["a_rollback_to_protocol_59_is_refused", HEAD] {
+                let fleet = waiting().await;
+                fleet[0].hub.lose(Op::DirectorPost, 1);
+                let said = format!("Make {named} pass.");
+                let answers = json!({ "answers": [
+                    { "id": "F1", "kind": "settle", "text": "Keep the change as it is." },
+                    { "id": "F2", "kind": "fix", "text": said },
+                ] });
+                let (_, shown) = fleet[0].post(&path("answer"), Some(answers)).await;
+                assert_eq!(shown["given"]["failed"]["part"], "post", "{shown}");
+                let body = &fleet[0].hub.comments(REPO, PR)[0];
+                assert!(body.contains("fix F2: Make ••• pass."), "{body}");
+                let (_, shown) = retry(&fleet[0]).await;
+                assert_eq!(shown["given"]["resumed"], true, "{shown}");
+                assert_eq!(shown["given"]["answers"][1]["text"], said, "{shown}");
+                let marked = marked(&fleet[0]);
+                assert_eq!(marked.len(), 1, "{marked:?}");
+                let posted = shown["given"]["posted"].as_str().unwrap();
+                assert!(
+                    posted.ends_with(&format!("#issuecomment-{}", marked[0].1)),
+                    "{posted}"
+                );
+            }
+        }
+
+        fn config_reads(machine: &Served) -> usize {
+            machine
+                .hub
+                .calls()
+                .iter()
+                .filter(|(op, _)| *op == Op::FileAt)
+                .count()
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn one_press_works_out_once_who_may_post() {
+            let fleet = waiting().await;
+            fleet[0].hub.fail(Op::DirectorPost, 2);
+            let (_, shown) = go_on(&fleet[0]).await;
+            assert_eq!(shown["given"]["failed"]["part"], "post", "{shown}");
+            assert_eq!(config_reads(&fleet[0]), 1);
+            let (_, shown) = retry(&fleet[0]).await;
+            assert_eq!(shown["given"]["failed"]["part"], "post", "{shown}");
+            assert_eq!(config_reads(&fleet[0]), 2);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_look_while_the_answer_is_being_sent_does_not_ask_who_may_post() {
+            let fleet = waiting().await;
+            let (arrived, release) = fleet[0].hub.hold(Op::DirectorPost);
+            let (first, (before, looked, after)) = tokio::join!(go_on(&fleet[0]), async {
+                arrived.await.unwrap();
+                let before = config_reads(&fleet[0]);
+                let looked = show(&fleet[0]).await;
+                let after = config_reads(&fleet[0]);
+                release.send(()).unwrap();
+                (before, looked, after)
+            });
+            assert_eq!(looked.1["given"]["working"], true, "{}", looked.1);
+            assert_eq!(after, before);
+            assert_eq!(first.1["given"]["resumed"], true, "{}", first.1);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_marked_comment_of_the_director_with_other_words_is_not_this_answers_post() {
+            let fleet = waiting().await;
+            let other = [GivenAnswer {
+                id: "F1".into(),
+                kind: AnswerKind::Settle,
+                text: "Drop the change.".into(),
+            }];
+            fleet[0].hub.add_comment(
+                REPO,
+                PR,
+                Some(DIRECTOR),
+                &decision::answered_comment(&run_id(), &other),
+            );
+            let id = marked(&fleet[0])[0].1;
+            for (_, shown) in [go_on(&fleet[0]).await, retry(&fleet[0]).await] {
+                assert_eq!(shown["given"]["failed"]["part"], "post", "{shown}");
+                let reason = shown["given"]["failed"]["reason"].as_str().unwrap();
+                assert!(reason.contains(&format!("#issuecomment-{id}")), "{reason}");
+                assert!(posts(&fleet[0]).is_empty());
+                assert_eq!(resumes(&fleet[0]), 0);
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_stored_answer_that_can_no_longer_be_posted_gives_its_own_lines_to_paste() {
+            let fleet = waiting().await;
+            fleet[0].hub.fail(Op::DirectorPost, 1);
+            go_on(&fleet[0]).await;
+            fleet[0].hub.set_director(None);
+            for (status, shown) in [show(&fleet[0]).await, retry(&fleet[0]).await] {
+                assert_eq!(status, 200, "{shown}");
+                assert!(shown["cannot_post"].is_string(), "{shown}");
+                assert_eq!(shown["given"]["failed"]["part"], "post", "{shown}");
+                assert_eq!(
+                    shown["given"]["lines"],
+                    json!([
+                        "settle F1: Keep the change as it is.",
+                        "fix F2: Add the slow test."
+                    ]),
+                    "{shown}"
+                );
+                assert!(posts(&fleet[0]).is_empty());
+                assert_eq!(resumes(&fleet[0]), 0);
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_second_retry_while_the_first_is_posting_is_refused() {
+            let fleet = waiting().await;
+            fleet[0].hub.fail(Op::DirectorPost, 1);
+            go_on(&fleet[0]).await;
+            assert!(posts(&fleet[0]).is_empty());
+            let (arrived, release) = fleet[0].hub.hold(Op::DirectorPost);
+            let (first, second) = tokio::join!(retry(&fleet[0]), async {
+                arrived.await.unwrap();
+                let second = retry(&fleet[0]).await;
+                release.send(()).unwrap();
+                second
+            });
+            assert_eq!(second.0, 409, "{}", second.1);
+            assert_eq!(
+                second.1["error"],
+                format!(
+                    "the answer to run {} is already being sent, so nothing more was done",
+                    run_id()
+                )
+            );
+            assert_eq!(first.1["given"]["resumed"], true, "{}", first.1);
+            assert_eq!(posts(&fleet[0]).len(), 1);
+            assert_eq!(resumes(&fleet[0]), 1);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_fault_that_may_pass_before_the_post_keeps_the_answer_for_a_retry() {
+            let config: fn(&Served) = |machine| machine.hub.fail(Op::FileAt, 1);
+            let token: fn(&Served) = |machine| machine.hub.director_later(1);
+            for (fault, says) in [(config, "could not be read"), (token, "no token")] {
+                let fleet = waiting().await;
+                fault(&fleet[0]);
+                let (status, shown) = go_on(&fleet[0]).await;
+                assert_eq!(status, 200, "{shown}");
+                assert!(stored(&fleet[0]), "{says}");
+                assert_eq!(shown["given"]["failed"]["part"], "post", "{shown}");
+                let reason = shown["given"]["failed"]["reason"].as_str().unwrap();
+                assert!(reason.contains(says), "{reason}");
+                assert_eq!(shown.get("cannot_post"), None, "{shown}");
+                assert!(posts(&fleet[0]).is_empty());
+                assert_eq!(resumes(&fleet[0]), 0);
+                let (_, shown) = retry(&fleet[0]).await;
+                assert_eq!(shown["given"]["resumed"], true, "{shown}");
+                assert_eq!(posts(&fleet[0]).len(), 1);
+                assert_eq!(resumes(&fleet[0]), 1);
+            }
+        }
+
+        struct HeldFor(AtomicUsize);
+
+        impl Guard for HeldFor {
+            fn check(&self) -> Result<u64, LeaseLost> {
+                let left = |left: usize| left.checked_sub(1);
+                match self.0.try_update(Ordering::SeqCst, Ordering::SeqCst, left) {
+                    Ok(_) => Ok(3),
+                    Err(_) => Lost.check(),
+                }
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_lease_lost_at_any_step_stops_the_answer_before_that_steps_write() {
+            for (checks, status, part, posted, resumed) in [
+                (2, 409, Value::Null, 0, 0),
+                (3, 200, json!("post"), 0, 0),
+                (4, 200, json!("post"), 0, 0),
+                (5, 200, json!("resume"), 1, 0),
+                (6, 200, Value::Null, 1, 1),
+            ] {
+                let fleet = waiting().await;
+                fleet[0].hold(
+                    LeaseState::Held { generation: 3 },
+                    Arc::new(HeldFor(AtomicUsize::new(checks))),
+                );
+                let (answered, shown) = go_on(&fleet[0]).await;
+                assert_eq!(answered, status, "{checks}: {shown}");
+                assert_eq!(shown["given"]["failed"]["part"], part, "{checks}: {shown}");
+                assert_eq!(stored(&fleet[0]), status == 200, "{checks}");
+                assert_eq!(posts(&fleet[0]).len(), posted, "{checks}");
+                assert_eq!(resumes(&fleet[0]), resumed, "{checks}");
+            }
+        }
+
+        struct NeverHeld;
+
+        impl Guard for NeverHeld {
+            fn check(&self) -> Result<u64, LeaseLost> {
+                Lost.check()
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_machine_that_lost_the_lease_stores_and_posts_nothing() {
+            let fleet = waiting().await;
+            fleet[0].hold(LeaseState::Held { generation: 3 }, Arc::new(NeverHeld));
+            let (status, answer) = go_on(&fleet[0]).await;
+            assert_eq!(status, 409, "{answer}");
+            assert!(!stored(&fleet[0]));
+            assert!(posts(&fleet[0]).is_empty());
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_answer_cut_off_by_a_restart_is_shown_as_failed_with_the_part_left() {
+            let fleet = waiting().await;
+            answer_stored(&fleet[0]);
+            let (_, shown) = show(&fleet[0]).await;
+            assert_eq!(
+                shown["given"]["failed"],
+                json!({ "part": "post", "reason": "Foundry stopped before it finished" })
+            );
+            post_recorded(&fleet[0]);
+            let (_, shown) = show(&fleet[0]).await;
+            assert_eq!(shown["given"]["failed"]["part"], "resume", "{shown}");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_answer_given_on_another_machine_is_carried_to_the_holder_of_the_lease() {
+            let fleet = fleet(2, &format!("https://github.com/{REPO}"), directed(DIRECTOR)).await;
+            unsure(&fleet[1]);
+            fleet[1].write_status(holding(3, 4));
+            until(|| fleet[0].statuses().len() == 1).await;
+            let (status, shown) = show(&fleet[0]).await;
+            assert_eq!(status, 200, "{shown}");
+            assert_eq!(shown["pr"], 12);
+            let (status, shown) = go_on(&fleet[0]).await;
+            assert_eq!(status, 200, "{shown}");
+            assert_eq!(shown["given"]["resumed"], true, "{shown}");
+            assert_eq!(posts(&fleet[1]).len(), 1);
+            assert!(posts(&fleet[0]).is_empty());
         }
     }
 }

@@ -1,4 +1,4 @@
-import type { AwaySettings, CouncilSettings, Day, DirectorEventKind, DirectorLearning, DirectorMessageId, DirectorSettings, EpochMs, FactorySettings, FactoryStatus, IdentityKey, LessonId, MachineId, Origin, Priority, ProjectFactory, ProjectId, Provider, RunId, ScheduleId, SessionId, Stamp, TerminalId, TrailEvent, TrailState, WorkspaceId } from "./wire";
+import type { AnswerFailure, AnswerKind, AwaySettings, CouncilSettings, Day, DirectorEventKind, DirectorLearning, DirectorMessageId, DirectorSettings, EpochMs, FactorySettings, FactoryStatus, GivenAnswer, IdentityKey, LessonId, MachineId, MergeQueue, Origin, Priority, ProjectFactory, ProjectId, Provider, RunId, RunRulingFinding, ScheduleId, SessionId, Stamp, TerminalId, TrailEvent, TrailState, WorkspaceId } from "./wire";
 
 export type AskedWhen = { "every": "day", hour: number, minute: number, } | { "every": "weekday", hour: number, minute: number, } | { "every": "week", day: Day, hour: number, minute: number, };
 
@@ -100,6 +100,8 @@ export type FoundKind = "issue" | "pull_request";
 
 export type FoundState = "open" | "closed" | "merged";
 
+export type GivenDecision = { answers: Array<GivenAnswer>, lines: Array<string>, posted?: string, resumed: boolean, working: boolean, failed?: AnswerFailure, };
+
 export type HeldLesson = { project_name: string | null, id: LessonId, skill: string, text: string, session: SessionId, project: ProjectId | null, at: number, exported: boolean, };
 
 export type IssueSearch = { items: Array<FoundIssue>, skipped: Array<SkippedProject>, };
@@ -118,9 +120,17 @@ export type Mark = { kind: StepKind, text: string, tool?: string, at: number, };
 
 export type Measured = { at: number, size: number, free: number, worktrees: number, build_files: number, clones: number, foundry: number, other: number | null, unread: number, };
 
+export type MergeQueueGate = { open: boolean, waits_for?: Array<string>, refused?: string, };
+
 export type Mergeable = "mergeable" | "conflicting" | "unknown";
 
 export type NamedSize = { name: string, bytes: number, };
+
+export type OpenChoice = { kind: AnswerKind, text: string, needs_text: boolean, };
+
+export type OpenDecision = { issue: number, issue_url: string, pr: number, pr_url: string, questions: Array<OpenQuestion>, decided: Array<RunRulingFinding>, report?: string, given?: GivenDecision, cannot_post?: string, };
+
+export type OpenQuestion = { id: string, question: string, site?: string, title?: string, reasoning?: string, objection?: string, choices: Array<OpenChoice>, lines: Array<string>, };
 
 export type Phase = "waiting" | "placing" | "failed";
 
@@ -132,7 +142,7 @@ export type PlacementWaiting = { request: string, reasons: Array<string>, warnin
 
 export type PrState = "open" | "merged" | "closed";
 
-export type ProjectFactoryAsk = { on: boolean, paused: boolean, login?: string, logins?: Array<string>, priority?: Priority, arbiter?: string, director?: string, machines?: Array<MachineId>, };
+export type ProjectFactoryAsk = { on: boolean, paused: boolean, login?: string, logins?: Array<string>, priority?: Priority, arbiter?: string, director?: string, merge_queue?: MergeQueue, release_manager?: boolean, machines?: Array<MachineId>, };
 
 export type ProjectFactorySaved = { factory: ProjectFactory, default_login?: string, };
 

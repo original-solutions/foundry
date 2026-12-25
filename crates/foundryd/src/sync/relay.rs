@@ -19,13 +19,13 @@ use bytes::Bytes;
 use foundry_proto::ids::{MachineId, SessionId, TerminalId};
 use foundry_proto::messages::{PROTOCOL, PeerMessage, TerminalSize};
 use futures::StreamExt as _;
-use miniz_oxide::deflate::compress_to_vec;
 use miniz_oxide::inflate::decompress_to_vec_with_limit;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
 use tokio::time::{Instant, timeout, timeout_at};
 
 use super::link::{listed, send_message};
+use super::pieces::deflate;
 use super::{Conn, Inner, OFFLINE_AFTER, Peers, TICK, Task, Unopened, lock, on_store};
 use crate::store::StoreError;
 use crate::store::factory::relay_read;
@@ -44,8 +44,6 @@ const CHUNK: usize = 1024 * 1024;
 /// The most bytes one snapshot or one input is put back together from: the holder's own frame
 /// limit, which nothing larger could pass.
 const MOST: usize = foundry_holder::protocol::MAX_FRAME;
-
-const DEFLATE_LEVEL: u8 = 6;
 
 /// One message on a relay link.
 #[derive(Debug, Serialize, Deserialize)]
@@ -351,9 +349,7 @@ pub(super) async fn serve(
     };
     let deflated = size.is_some();
     let sent = if deflated {
-        let deflating =
-            tokio::task::spawn_blocking(move || compress_to_vec(&snapshot.bytes, DEFLATE_LEVEL));
-        match deflating.await {
+        match deflate(snapshot.bytes).await {
             Ok(bytes) => Bytes::from(bytes),
             Err(error) => return finish(&send, &mut recv, failed(error.to_string())).await,
         }

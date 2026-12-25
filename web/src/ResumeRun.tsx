@@ -1,10 +1,12 @@
 import { useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { useEffect, useId, useRef, useState } from "react";
 import { type HeldUp, resumeRun } from "./api";
 import { RETRY_SENT, retryable, retryItem, runOfItem } from "./attention/attention";
 import { useFleetView } from "./FleetView";
 import { buildRecorded, canResume } from "./fleet";
 import { flowAttentionKey, useFlowAttention } from "./flow/attention";
+import { questionOf } from "./flow/DecisionPart";
 import { refused, useForgetRefused } from "./flow/forgetRefused";
 import { look as flowButton } from "./flow/look";
 import { button, fieldLook, lostFocus } from "./Modal";
@@ -187,6 +189,7 @@ export function StuckRun({ held }: { held: HeldUp }) {
   const { state } = useFleetView();
   const resume = useRunResume(held, buildRecorded(state.records, held.run));
   const item = useFlowAttention().items?.find((i) => retryable(i) && runOfItem(i) === held.run);
+  const asked = questionOf(held);
   const retry = useMutation({
     mutationFn: (id: string) => retryItem(id),
     onSettled: () => client.invalidateQueries({ queryKey: flowAttentionKey }),
@@ -194,8 +197,21 @@ export function StuckRun({ held }: { held: HeldUp }) {
   return (
     <div className="flex w-full flex-col items-center gap-2">
       <p className="max-w-full text-sm break-words whitespace-pre-line text-neutral-300">{held.reason}</p>
+      {asked && (
+        <p className="max-w-full text-sm break-words text-neutral-300">
+          {"The Director asks a question. Answer it on the run's card on the "}
+          <Link to="/" search={{ card: held.run }} className="text-sky-300 hover:underline">
+            Flow board
+          </Link>
+          {", or on the "}
+          <a href={asked.pr_url} target="_blank" rel="noreferrer" className="text-sky-300 hover:underline">
+            pull request
+          </a>
+          .
+        </p>
+      )}
       <div data-run-actions className="flex flex-wrap justify-center gap-2">
-        {item && (
+        {item && !asked && (
           <button type="button" disabled={retry.isPending || retry.isSuccess} aria-busy={retry.isPending || undefined} onClick={() => retry.mutate(item.id)} className={LOOKS.page.act}>
             {retry.isSuccess ? "Retried" : retry.isPending ? "Retrying…" : "Retry"}
           </button>

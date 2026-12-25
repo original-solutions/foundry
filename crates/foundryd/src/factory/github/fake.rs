@@ -975,6 +975,15 @@ struct Hub {
     quiet: Option<std::thread::ThreadId>,
     director: Option<String>,
     director_calls: Vec<DirectorCall>,
+    director_later: usize,
+    holds: Vec<Hold>,
+}
+
+#[derive(Debug)]
+struct Hold {
+    op: Op,
+    arrived: tokio::sync::oneshot::Sender<()>,
+    go: std::sync::mpsc::Receiver<()>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1011,7 +1020,16 @@ impl FakeDirector {
         line: String,
         run: impl FnOnce() -> Result<T, TrackerError>,
     ) -> Result<T, TrackerError> {
-        let fault = self.lock().enter(op, line);
+        let (fault, held) = {
+            let mut hub = self.lock();
+            let fault = hub.enter(op, line);
+            let at = hub.holds.iter().position(|hold| hold.op == op);
+            (fault, at.map(|at| hub.holds.remove(at)))
+        };
+        if let Some(hold) = held {
+            let _ = hold.arrived.send(());
+            let _ = hold.go.recv();
+        }
         match fault {
             None => run(),
             Some(Fault::Fail) => Err(injected(op, "injected failure")),
@@ -1062,6 +1080,7 @@ impl DirectorPoster for FakeDirector {
     }
 
     fn post_comment(&self, repo: &str, issue: u64, text: &str) -> Result<String, TrackerError> {
+        let body = self.as_posted(text)?;
         self.call(Op::DirectorPost, format!("{issue} {text}"), || {
             let mut hub = self.lock();
             hub.repo(repo)?;
@@ -1075,14 +1094,14 @@ impl DirectorPoster for FakeDirector {
                 .push(IssueComment {
                     id,
                     author: Some(self.login.clone()),
-                    body: text.to_owned(),
+                    body: body.clone(),
                     created_at: stamp(id),
                 });
             hub.director_calls.push(DirectorCall::Post {
                 login: self.login.clone(),
                 repo: repo.to_owned(),
                 issue,
-                text: text.to_owned(),
+                text: body,
             });
             Ok(format!(
                 "{}#issuecomment-{id}",
@@ -1511,6 +1530,23 @@ impl FakeGitHub {
 
     pub fn lose(&self, op: Op, times: usize) {
         self.lock().loses.push((op, times));
+    }
+
+    pub fn hold(
+        &self,
+        op: Op,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        let (arrived, seen) = tokio::sync::oneshot::channel();
+        let (release, go) = std::sync::mpsc::channel();
+        self.lock().holds.push(Hold { op, arrived, go });
+        (seen, release)
+    }
+
+    pub fn director_later(&self, times: usize) {
+        self.lock().director_later = times;
     }
 
     pub fn fail_at(&self, index: usize, lose: bool) {
@@ -2423,11 +2459,20 @@ impl Tracker for FakeGitHub {
         })
     }
 
-    fn merge_pull_request(&self, repo: &str, pr: u64, sha: &str) -> Result<(), TrackerError> {
+    fn merge_pull_request(
+        &self,
+        repo: &str,
+        pr: u64,
+        sha: &str,
+        may_send: &mut dyn FnMut() -> bool,
+    ) -> Result<bool, TrackerError> {
+        if !may_send() {
+            return Ok(false);
+        }
         self.write(Op::MergePullRequest, format!("{pr} {sha}"), repo, |at| {
             let pull = &mut at.pull_mut(pr)?.pull;
             if pull.merged {
-                return Ok(());
+                return Ok(true);
             }
             if !pull.open {
                 return Err(TrackerError::Other {
@@ -2443,7 +2488,7 @@ impl Tracker for FakeGitHub {
             }
             pull.merged = true;
             pull.open = false;
-            Ok(())
+            Ok(true)
         })
     }
 
@@ -2729,7 +2774,15 @@ impl Commenting for FakeGitHub {
     }
 
     fn director_poster(&self) -> Result<Arc<dyn DirectorPoster>, NoPoster> {
-        match self.lock().director.clone() {
+        let mut hub = self.lock();
+        if let Some(left) = hub.director_later.checked_sub(1) {
+            hub.director_later = left;
+            return Err(NoPoster::Later(injected(
+                Op::DirectorPost,
+                "no token could be minted",
+            )));
+        }
+        match hub.director.clone() {
             Some(login) => Ok(Arc::new(FakeDirector {
                 login,
                 hub: self.hub.clone(),
@@ -4151,7 +4204,7 @@ mod merge_from_the_board {
     #[test]
     fn a_merge_at_the_head_merges_the_pull_request_and_is_recorded_with_its_commit() {
         let hub = hub();
-        hub.merge_pull_request(REPO, 7, HEAD).unwrap();
+        hub.merge_pull_request(REPO, 7, HEAD, &mut || true).unwrap();
         let pull = hub.pull_request(REPO, 7).unwrap().unwrap();
         assert!(pull.merged);
         assert!(!pull.open);
@@ -4159,17 +4212,30 @@ mod merge_from_the_board {
     }
 
     #[test]
+    fn a_merge_that_may_no_longer_be_sent_is_not_sent() {
+        let hub = hub();
+        assert!(
+            !hub.merge_pull_request(REPO, 7, HEAD, &mut || false)
+                .unwrap()
+        );
+        assert_eq!(hub.calls(), []);
+        assert!(!hub.pull_request(REPO, 7).unwrap().unwrap().merged);
+    }
+
+    #[test]
     fn a_merge_of_a_pull_request_already_merged_is_done() {
         let hub = hub();
-        hub.merge_pull_request(REPO, 7, HEAD).unwrap();
-        hub.merge_pull_request(REPO, 7, HEAD).unwrap();
+        hub.merge_pull_request(REPO, 7, HEAD, &mut || true).unwrap();
+        hub.merge_pull_request(REPO, 7, HEAD, &mut || true).unwrap();
         assert!(hub.pull_request(REPO, 7).unwrap().unwrap().merged);
     }
 
     #[test]
     fn a_merge_pinned_to_a_commit_that_is_not_the_head_is_refused_and_merges_nothing() {
         let hub = hub();
-        let error = hub.merge_pull_request(REPO, 7, OTHER).unwrap_err();
+        let error = hub
+            .merge_pull_request(REPO, 7, OTHER, &mut || true)
+            .unwrap_err();
         assert!(
             matches!(&error, TrackerError::Other { kind: OtherKind::Failed, message } if message.contains("Head branch was modified")),
             "{error:?}"

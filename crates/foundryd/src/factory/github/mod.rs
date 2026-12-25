@@ -27,6 +27,7 @@ use foundry_proto::factory::{RunId, TurnMode};
 
 use super::lifecycle::State;
 use super::lifecycle::approval::{Approval, TextCheck};
+use super::text;
 use super::worker::Target;
 
 pub use fake::{DirectorCall, FakeGitHub, FakeIssue, FakeMerge, FakePull, FakeTracker};
@@ -123,6 +124,10 @@ pub type ArbiterPosting = Arc<dyn Fn() -> Result<Poster, NoPoster> + Send + Sync
 
 pub trait DirectorPoster: Send + Sync + std::fmt::Debug {
     fn login(&self) -> &str;
+
+    fn as_posted(&self, text: &str) -> Result<String, TrackerError> {
+        Ok(text::for_comment(text))
+    }
 
     fn post_comment(&self, repo: &str, issue: u64, text: &str) -> Result<String, TrackerError>;
 
@@ -579,8 +584,8 @@ macro_rules! forward_tracker {
         }
     };
     (@ $to:ident merge_pull_request) => {
-        fn merge_pull_request(&self, repo: &str, pr: u64, sha: &str) -> ::std::result::Result<(), $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::merge_pull_request(self.$to(), repo, pr, sha)
+        fn merge_pull_request(&self, repo: &str, pr: u64, sha: &str, may_send: &mut dyn FnMut() -> bool) -> ::std::result::Result<bool, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::merge_pull_request(self.$to(), repo, pr, sha, may_send)
         }
     };
     (@ $to:ident put_file) => {
@@ -958,7 +963,13 @@ pub trait Tracker: Send + Sync {
     /// done.
     fn mark_pr_draft(&self, repo: &str, pr: u64) -> Result<(), TrackerError>;
 
-    fn merge_pull_request(&self, repo: &str, pr: u64, sha: &str) -> Result<(), TrackerError>;
+    fn merge_pull_request(
+        &self,
+        repo: &str,
+        pr: u64,
+        sha: &str,
+        may_send: &mut dyn FnMut() -> bool,
+    ) -> Result<bool, TrackerError>;
 
     fn put_file(
         &self,
@@ -1377,8 +1388,14 @@ impl<T: Gh> Tracker for T {
         write::mark_pr_draft(self, repo, pr)
     }
 
-    fn merge_pull_request(&self, repo: &str, pr: u64, sha: &str) -> Result<(), TrackerError> {
-        write::merge_pull_request(self, repo, pr, sha)
+    fn merge_pull_request(
+        &self,
+        repo: &str,
+        pr: u64,
+        sha: &str,
+        may_send: &mut dyn FnMut() -> bool,
+    ) -> Result<bool, TrackerError> {
+        write::merge_pull_request(self, repo, pr, sha, may_send)
     }
 
     fn put_file(

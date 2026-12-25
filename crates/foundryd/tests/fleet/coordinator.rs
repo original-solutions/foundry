@@ -17,8 +17,8 @@ use foundry_proto::messages::{
 };
 use foundry_proto::record::AnyRecord;
 use foundry_proto::settings::{
-    Edit, EditId, Hour, Lesson, Limits, Minute, Outcome, Overwritten, Project, Schedule,
-    SettingKey, SettingValue, SharedSettings, Stamp, StampKey, When,
+    Edit, EditId, Hour, KeptFactory, Lesson, Limits, Minute, Outcome, Overwritten, Project,
+    Schedule, SettingKey, SettingValue, SharedSettings, Stamp, StampKey, When,
 };
 use foundry_proto::state::TerminalState;
 use foundry_proto::units::{Bytes, EpochMs};
@@ -774,6 +774,213 @@ mod lesson_setting {
     async fn agreed_at_start(fleet: &Fleet, which: &[usize]) {
         settled(fleet, fleet.daemons[0].id).await;
         agreed(fleet, which, "every machine holds one copy").await;
+    }
+
+    mod over_a_slow_path {
+        use foundry_proto::factory::{FactoryBody, RunId};
+
+        use super::*;
+
+        use crate::sync::{in_pieces, run_event, write_factory};
+
+        const SLOW: u32 = 3_000;
+
+        fn scrambled(bytes: usize) -> String {
+            let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+            let mut text = String::with_capacity(bytes);
+            while text.len() < bytes {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                text.push_str(&format!("{state:016x}"));
+            }
+            text.truncate(bytes);
+            text
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn settings_too_large_to_cross_within_the_offline_limit_still_open_a_link() {
+            let fleet = Fleet::start_coordinated(2);
+            agreed_at_start(&fleet, &[0, 1]).await;
+            for n in 1..=30 {
+                fleet.daemons[0]
+                    .coordinator()
+                    .edit(Edit::AddLesson {
+                        lesson: lesson(n, &scrambled(3_500)),
+                    })
+                    .await
+                    .unwrap();
+            }
+            agreed(&fleet, &[0, 1], "the lessons reach both").await;
+            let run = RunId::new("original-solutions/foundry", 2298, 1).unwrap();
+            fleet.cut(1);
+            until(OFFLINE_AFTER * 2, "the cut shows", || {
+                fleet.daemons[0].peers.online().len() == 1
+            })
+            .await;
+            write_factory(&fleet.daemons[0], run_event(&run, "claimed"));
+
+            fleet.pace(SLOW);
+            fleet.heal(1);
+            until(Duration::from_secs(180), "the event arrives", || {
+                lock(&fleet.daemons[1].store)
+                    .run_events(&run)
+                    .unwrap()
+                    .len()
+                    == 1
+            })
+            .await;
+            settled(&fleet, fleet.daemons[0].id).await;
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_factory_record_too_large_to_cross_within_the_offline_limit_arrives_with_those_after_it()
+         {
+            let fleet = Fleet::start_coordinated(2);
+            agreed_at_start(&fleet, &[0, 1]).await;
+            let run = RunId::new("original-solutions/foundry", 2298, 1).unwrap();
+            fleet.pace(SLOW);
+            let mut large = run_event(&run, "gate");
+            if let FactoryBody::RunEvent(event) = &mut large {
+                event.data = serde_json::json!({ "output": scrambled(70_000) });
+            }
+            write_factory(&fleet.daemons[0], large);
+            for n in 0..5 {
+                write_factory(&fleet.daemons[0], run_event(&run, &format!("after-{n}")));
+            }
+            let until_there = Instant::now() + Duration::from_secs(180);
+            while lock(&fleet.daemons[1].store)
+                .run_events(&run)
+                .unwrap()
+                .len()
+                < 6
+            {
+                assert!(Instant::now() < until_there, "the records never arrived");
+                assert!(
+                    fleet.daemons[1]
+                        .peers
+                        .online()
+                        .contains(&fleet.daemons[0].id),
+                    "the sender showed offline while its record was arriving"
+                );
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn p1_records_too_large_to_cross_within_the_offline_limit_arrive() {
+            let fleet = Fleet::start_coordinated(2);
+            agreed_at_start(&fleet, &[0, 1]).await;
+            let (sender, reader) = (&fleet.daemons[0], &fleet.daemons[1]);
+            fleet.cut(1);
+            until(OFFLINE_AFTER * 2, "the cut shows", || {
+                reader.peers.online().len() == 1
+            })
+            .await;
+            let mut newest = 0;
+            for _ in 0..400 {
+                newest = sender
+                    .write(workspace(WorkspaceId::random(), false))
+                    .version();
+            }
+
+            fleet.pace(SLOW);
+            fleet.heal(1);
+            let until_there = Instant::now() + Duration::from_secs(180);
+            let mut heard = false;
+            while lock(&reader.store)
+                .versions()
+                .unwrap()
+                .get(&sender.id)
+                .is_none_or(|held| *held < newest)
+            {
+                assert!(Instant::now() < until_there, "the records never arrived");
+                let online = reader.peers.online().contains(&sender.id);
+                assert!(online || !heard, "the sender showed offline while sending");
+                heard = online;
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_link_that_refused_a_message_takes_settings_whose_pieces_cross_its_end() {
+            let peer = MachineId::random();
+            let fleet = Fleet::start_coordinated_with(1, &[peer]);
+            let daemon = &fleet.daemons[0];
+            let to = drained(raw_link(daemon, peer).await);
+            say(&to, &settings_message(daemon.settings())).await;
+            until(WAIT, "the peer is online", || {
+                daemon.peers.online().contains(&peer)
+            })
+            .await;
+            to.send("not a message".to_owned()).await.unwrap();
+            let refused = Instant::now();
+            let mut theirs = daemon.settings();
+            theirs.seq += 5;
+            theirs.projects.push(project(8, "in pieces"));
+            theirs.stamps.insert(
+                StampKey::Setting(SettingKey::Project(project(8, "").id)),
+                Stamp {
+                    seq: theirs.seq,
+                    by: peer,
+                },
+            );
+            theirs.seen.insert(peer, theirs.seq);
+
+            let beat = beating(to.clone());
+            tokio::time::sleep(RETRY_REFUSED - Duration::from_millis(1_500)).await;
+            beat.abort();
+            for piece in in_pieces(&settings_message(theirs), 5) {
+                say(&to, &piece).await;
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+
+            assert!(refused.elapsed() > RETRY_REFUSED);
+            holds_project(daemon, 8, Duration::from_secs(2)).await;
+            until(Duration::from_secs(2), "the link closes", || to.is_closed()).await;
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn pieces_show_a_machine_online_only_after_its_settings_and_only_until_it_is_refused()
+        {
+            let peer = MachineId::random();
+            let fleet = Fleet::start_coordinated_with(1, &[peer]);
+            let daemon = &fleet.daemons[0];
+            let online = || daemon.peers.online().contains(&peer);
+            let to = drained(raw_link(daemon, peer).await);
+            let pieces = in_pieces(&settings_message(daemon.settings()), 5);
+            let (last, first) = pieces.split_last().unwrap();
+            assert!(first.len() > 1);
+
+            for piece in first {
+                say(&to, piece).await;
+                say(&to, &edit_message(set_project(7, "p"))).await;
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                assert!(!online(), "online before its settings were taken");
+            }
+            say(&to, last).await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert!(online(), "offline after its settings were taken");
+
+            let more = in_pieces(&settings_message(daemon.settings()), 60);
+            let mut more = more
+                .iter()
+                .filter(|piece| !matches!(piece, PeerMessage::Piece { last: true, .. }));
+            for _ in 0..OFFLINE_AFTER.as_secs() + 2 {
+                say(&to, more.next().unwrap()).await;
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                assert!(online(), "offline while its pieces arrive");
+            }
+
+            to.send(r#"{"type":"records","protocol":1,"records":[{}]}"#.to_owned())
+                .await
+                .unwrap();
+            for _ in 0..OFFLINE_AFTER.as_secs() + 2 {
+                say(&to, more.next().unwrap()).await;
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            assert!(!online(), "online on pieces after a refusal");
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -2872,6 +3079,7 @@ fn set_project_factory(n: u128, login: &str) -> Edit {
             ..Default::default()
         },
         fields: Vec::new(),
+        keeps: KeptFactory::default(),
     }
 }
 
@@ -3975,6 +4183,7 @@ mod overflow {
                 ..ProjectFactory::default()
             },
             fields: Vec::new(),
+            keeps: KeptFactory::default(),
         };
         let vims_on = Edit::SetProjectHost {
             project: project(1, "").id,

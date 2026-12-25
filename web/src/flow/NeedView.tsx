@@ -12,6 +12,7 @@ import { Head } from "./FlowCard";
 import { holdsOf } from "./holds";
 import { LucideChevronLeft, LucideChevronRight, LucideExternalLink } from "./icons";
 import { barLook, look } from "./look";
+import { DecisionPart } from "./DecisionPart";
 import { decidable, DirectorBlock, NeedActions, useShownDraft } from "./NeedYou";
 import { onThis, PeekTerminal } from "./PeekTerminal";
 import { ageText, COLUMN_NAMES, type FlowBoard, type FlowCard as Placed, issueOf, liveOf, upNextGroups, waitedSince } from "./place";
@@ -173,6 +174,7 @@ function Ask({ card, now }: { card: Placed; now: number }) {
         </section>
       )}
       <DirectorBlock card={card} />
+      <DecisionPart card={card} />
       <div className="flex flex-wrap items-start gap-x-1.5 max-md:gap-x-2">
         {answer && (
           <a href={answer.url} target="_blank" rel="noreferrer" className={`${look(!drafted)} mt-1 gap-1.5 max-md:flex-none`}>

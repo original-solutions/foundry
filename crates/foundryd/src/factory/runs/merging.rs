@@ -46,22 +46,33 @@ pub fn advance(
     if ctx.config.autonomy != Autonomy::Merge {
         return Ok(Next::Later(None));
     }
-    let Some(pass) = gating::council_pass(events) else {
+    let Some(merging) = Merging::of(ctx, run, events, settings, me) else {
         return Ok(Next::Later(None));
     };
-    let Some(pr) = read_progress(events).last_pr.map(|pull| pull.pr) else {
+    if merging.queued()? {
         return Ok(Next::Later(None));
-    };
-    let merging = Merging {
-        ctx,
-        run,
-        events,
-        settings,
-        me,
-        pass,
-        pr,
-    };
-    match merging.step() {
+    }
+    unless_finished(merging.step())
+}
+
+pub fn next_step(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+    settings: Settings<'_>,
+    me: MachineId,
+) -> Result<Next, RunError> {
+    if !queued(&*settings()?, ctx.project.id) {
+        return advance(ctx, run, events, settings, me);
+    }
+    match Merging::of(ctx, run, events, settings, me) {
+        Some(merging) => unless_finished(merging.finish_sent()),
+        None => Ok(Next::Later(None)),
+    }
+}
+
+fn unless_finished(next: Result<Next, RunError>) -> Result<Next, RunError> {
+    match next {
         Err(RunError::Ledger(LedgerError::AlreadyFinished { .. })) => Ok(Next::Later(None)),
         other => other,
     }
@@ -106,17 +117,33 @@ struct Merging<'a> {
     pr: u64,
 }
 
-impl Merging<'_> {
+impl<'a> Merging<'a> {
+    fn of(
+        ctx: &'a RunContext<'a>,
+        run: &'a RunId,
+        events: &'a [RunEvent],
+        settings: Settings<'a>,
+        me: MachineId,
+    ) -> Option<Self> {
+        Some(Self {
+            ctx,
+            run,
+            events,
+            settings,
+            me,
+            pass: gating::council_pass(events)?,
+            pr: read_progress(events).last_pr?.pr,
+        })
+    }
+
+    fn queued(&self) -> Result<bool, RunError> {
+        Ok(queued(&*(self.settings)()?, self.ctx.project.id))
+    }
+
     fn step(&self) -> Result<Next, RunError> {
         let past = Past::read(self.events, &self.pass.head);
-        if past.held || past.commented {
-            return Ok(Next::Later(None));
-        }
-        if let Some(sha) = &past.recorded {
-            return self.comment(sha);
-        }
-        if past.sent {
-            return self.recover();
+        if past.held || past.commented || past.recorded.is_some() || past.sent {
+            return self.finish(&past);
         }
         if feedback::waiting(self.events) {
             self.look(true, None);
@@ -126,6 +153,23 @@ impl Merging<'_> {
             return Ok(Next::Later(None));
         }
         self.decide(&past)
+    }
+
+    fn finish_sent(&self) -> Result<Next, RunError> {
+        self.finish(&Past::read(self.events, &self.pass.head))
+    }
+
+    fn finish(&self, past: &Past) -> Result<Next, RunError> {
+        if past.held || past.commented {
+            return Ok(Next::Later(None));
+        }
+        if let Some(sha) = &past.recorded {
+            return self.comment(sha);
+        }
+        if past.sent {
+            return self.recover();
+        }
+        Ok(Next::Later(None))
     }
 
     fn look(&self, left: bool, at: Option<Duration>) {
@@ -239,6 +283,9 @@ impl Merging<'_> {
         }
         if let Some(next) = self.stops(past)? {
             return Ok(next);
+        }
+        if self.queued()? {
+            return Ok(Next::Later(None));
         }
         self.ctx.reads().keep_merge_look(self.run, None);
         self.send(&message)
@@ -501,6 +548,13 @@ impl Pauses {
     fn wait(&self) -> Option<&'static str> {
         council::pause_wait(self.factory, self.switch_on, self.machine)
     }
+}
+
+pub(crate) fn queued(shared: &SharedSettings, project: ProjectId) -> bool {
+    shared
+        .project_factory
+        .get(&project)
+        .is_some_and(|factory| !factory.merge_queue.is_off())
 }
 
 pub(in crate::factory) fn switch_on(shared: &SharedSettings, project: ProjectId) -> bool {
@@ -2292,6 +2346,143 @@ mod merging {
                 &flow,
                 "a finding on this pull request was settled by a person or a ruling.",
             );
+        }
+    }
+
+    mod while_the_queue_is_on {
+        use super::*;
+        use foundry_proto::factory::MergeQueue;
+
+        fn queued(shared: &mut SharedSettings, mode: MergeQueue) {
+            shared
+                .project_factory
+                .get_mut(&project_id())
+                .unwrap()
+                .merge_queue = mode;
+        }
+
+        fn does_nothing(flow: &Flow) {
+            let (steps, calls) = (flow.steps(), flow.rig.fake.calls().len());
+            assert_eq!(flow.step(), LATER);
+            assert_eq!(flow.steps(), steps);
+            assert_eq!(flow.rig.fake.calls().len(), calls, "GitHub is not asked");
+        }
+
+        #[test]
+        fn a_clean_pass_is_left_whatever_the_autonomy() {
+            for mode in [MergeQueue::Press, MergeQueue::Auto] {
+                for autonomy in [Autonomy::Merge, Autonomy::Pr] {
+                    let mut flow = ready();
+                    flow.rig.config.autonomy = autonomy;
+                    queued(&mut flow.settings, mode);
+                    does_nothing(&flow);
+                }
+            }
+        }
+
+        #[test]
+        fn a_merge_already_sent_or_recorded_is_left() {
+            let mut sent = ready();
+            sent.sent();
+            queued(&mut sent.settings, MergeQueue::Auto);
+            does_nothing(&sent);
+
+            let mut recorded = ready();
+            recorded.wrote(&Step::MergeRecorded {
+                head: HEAD.into(),
+                sha: SQUASHED_AS.into(),
+            });
+            queued(&mut recorded.settings, MergeQueue::Press);
+            does_nothing(&recorded);
+        }
+
+        fn finishes(flow: &Flow) -> Next {
+            next_step(
+                &flow.rig.ctx(),
+                &flow.run,
+                &flow.rig.events(&flow.run),
+                &|| Ok(Arc::new(flow.settings.clone())),
+                machine(),
+            )
+            .unwrap()
+        }
+
+        fn each_with_the_queue_on(check: fn(Flow)) {
+            for mode in [MergeQueue::Press, MergeQueue::Auto] {
+                for autonomy in [Autonomy::Merge, Autonomy::Pr] {
+                    let mut flow = ready();
+                    flow.rig.config.autonomy = autonomy;
+                    queued(&mut flow.settings, mode);
+                    check(flow);
+                }
+            }
+        }
+
+        #[test]
+        fn a_merge_sent_before_the_queue_was_on_is_still_recorded_and_commented_once() {
+            each_with_the_queue_on(|flow| {
+                flow.sent();
+                flow.rig.fake.merged_by(REPO, PR, factory(), SQUASHED_AS);
+                assert_eq!(finishes(&flow), Next::Held(None));
+                assert_eq!(
+                    flow.merge_steps(),
+                    [
+                        format!("merge-sent {HEAD}"),
+                        format!("merge-recorded {HEAD} {SQUASHED_AS}")
+                    ]
+                );
+                assert_eq!(finishes(&flow), LATER);
+                assert_eq!(finishes(&flow), LATER);
+                assert_eq!(flow.undo_comments().len(), 1);
+                assert!(flow.merges().is_empty());
+            });
+        }
+
+        #[test]
+        fn a_merge_github_lost_before_the_queue_was_on_is_held_and_never_sent_again() {
+            each_with_the_queue_on(|flow| {
+                flow.sent();
+                assert_eq!(finishes(&flow), Next::Held(None));
+                assert_eq!(flow.note().as_deref(), Some(MERGE_LOST));
+                assert_eq!(finishes(&flow), LATER);
+                assert_eq!(flow.count("merge-held "), 1);
+                assert!(flow.merges().is_empty());
+            });
+        }
+
+        #[test]
+        fn a_clean_pass_with_no_merge_sent_is_left_for_the_queue() {
+            each_with_the_queue_on(|flow| {
+                let (steps, calls) = (flow.steps(), flow.rig.fake.calls().len());
+                assert_eq!(finishes(&flow), LATER);
+                assert_eq!(flow.steps(), steps);
+                assert_eq!(flow.rig.fake.calls().len(), calls, "GitHub is not asked");
+            });
+        }
+
+        #[test]
+        fn a_project_whose_queue_is_off_takes_the_merge_step_of_today() {
+            let flow = ready();
+            assert_eq!(finishes(&flow), LATER);
+            assert_eq!(flow.merges().len(), 1);
+        }
+
+        #[test]
+        fn a_queue_turned_on_while_the_squash_message_is_read_stops_the_send() {
+            let flow = ready();
+            let settings = || {
+                let mut shared = flow.settings.clone();
+                let read = flow.rig.fake.calls();
+                if read.iter().any(|(op, _)| *op == Op::SquashMessage) {
+                    queued(&mut shared, MergeQueue::Press);
+                }
+                Ok(Arc::new(shared))
+            };
+            let events = flow.rig.events(&flow.run);
+            let next = advance(&flow.rig.ctx(), &flow.run, &events, &settings, machine());
+            assert_eq!(next.unwrap(), LATER);
+            assert!(flow.merge_steps().is_empty(), "{:?}", flow.merge_steps());
+            assert!(flow.merges().is_empty());
         }
     }
 

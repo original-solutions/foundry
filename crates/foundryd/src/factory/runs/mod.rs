@@ -30,6 +30,7 @@
 //!   in the snapshot moves, or when its timer comes due.
 
 pub mod activity;
+pub mod answering;
 mod binding;
 pub mod building;
 mod calls;
@@ -5667,6 +5668,7 @@ mod tests {
                         ],
                     }],
                     decided: Vec::new(),
+                    ..Asked::default()
                 }
             }
 

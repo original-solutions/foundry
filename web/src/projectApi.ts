@@ -1,6 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { post, refused, setProjectFactory, setProjectHost, type Priority, type ProjectFactory, type ProjectHost, type ProjectHostEdit } from "./api";
+import type { MergeQueue } from "./generated/wire";
 
 export async function addProject({ name, repo, id }: { name: string; repo: string; id: string }): Promise<string> {
   const { status, json } = await post("/api/projects", { name, repo, id });
@@ -23,6 +24,8 @@ export interface FactoryEdit {
   paused: boolean;
   logins: string[];
   director?: string;
+  merge_queue?: MergeQueue;
+  release_manager?: boolean;
   machines?: string[];
 }
 
@@ -46,7 +49,7 @@ const loginKey = (login: string) => login.trim().toLowerCase();
 
 export const sameLogins = (a: string[], b: string[]): boolean => a.length === b.length && a.every((login, i) => loginKey(login) === loginKey(b[i]));
 
-export type HeldFactory = { priority?: Priority; director?: string; machines?: string[] };
+export type HeldFactory = { priority?: Priority; director?: string; merge_queue?: MergeQueue; machines?: string[] };
 
 export async function saveProjectFactory(id: string, factory: FactoryEdit, priority?: Priority, held: HeldFactory = {}): Promise<ProjectFactory> {
   const logins = factory.logins.map((login) => login.trim()).filter((login) => login !== "");
@@ -57,10 +60,13 @@ export async function saveProjectFactory(id: string, factory: FactoryEdit, prior
     ...(logins.length === 0 ? {} : { logins }),
     ...(priority === undefined ? {} : { priority }),
     ...(director === undefined ? {} : { director }),
+    ...(factory.merge_queue === undefined ? {} : { merge_queue: factory.merge_queue }),
+    ...(factory.release_manager === undefined ? {} : { release_manager: factory.release_manager }),
     ...(factory.machines === undefined ? {} : { machines: factory.machines }),
   });
   if (!unreadable) return answer;
   const shown = logins.length === 0 && default_login !== undefined ? [default_login] : answer.logins.map((_, i) => logins[i] ?? "").filter((login) => login !== "");
+  const keptQueue = factory.merge_queue ?? held.merge_queue ?? (answer.merge_queue === undefined ? undefined : "off");
   const keptDirector = director ?? held.director ?? (answer.director === undefined ? undefined : "");
   const keptMachines = factory.machines ?? held.machines ?? answer.machines;
   return {
@@ -70,10 +76,11 @@ export async function saveProjectFactory(id: string, factory: FactoryEdit, prior
     priority: priority ?? held.priority ?? answer.priority,
     ...(keptDirector === undefined ? {} : { director: keptDirector }),
     ...(keptMachines === undefined ? {} : { machines: keptMachines }),
+    ...(keptQueue === undefined ? {} : { merge_queue: keptQueue }),
   };
 }
 
-export type FactoryField = "logins" | "on" | "paused" | "priority" | "director" | "machines";
+export type FactoryField = "logins" | "on" | "paused" | "priority" | "director" | "merge_queue" | "release_manager" | "machines";
 
 export function factoryRefusalField(field: string | undefined): FactoryField | undefined {
   switch (field) {
@@ -84,6 +91,8 @@ export function factoryRefusalField(field: string | undefined): FactoryField | u
     case "paused":
     case "priority":
     case "director":
+    case "merge_queue":
+    case "release_manager":
     case "machines":
       return field;
     default:

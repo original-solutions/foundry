@@ -81,6 +81,7 @@ pub mod queue;
 pub mod queue_records;
 pub mod release_manager;
 pub mod resume_asks;
+pub mod run_answers;
 pub mod runs;
 pub mod status;
 pub mod stuck_rounds;

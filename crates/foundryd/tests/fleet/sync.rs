@@ -42,10 +42,55 @@ async fn send(conn: &Conn, message: &PeerMessage) {
 
 /// The next message on `conn`, or `None` when the link closed.
 async fn next(conn: &mut Conn) -> Option<serde_json::Value> {
-    let text = timeout(OFFLINE_AFTER * 2, conn.recv.recv())
+    let text = timeout(OFFLINE_AFTER * 2, next_whole(conn))
         .await
         .expect("a message or a close within the offline limit")?;
     Some(serde_json::from_str(&text).unwrap())
+}
+
+#[derive(Default)]
+pub(crate) struct Whole(Vec<u8>);
+
+impl Whole {
+    pub(crate) fn take(&mut self, text: String) -> Option<String> {
+        let Ok(PeerMessage::Piece { bytes, last, .. }) = serde_json::from_str(&text) else {
+            return Some(text);
+        };
+        self.0.extend(bytes.bytes());
+        last.then(|| {
+            let inflated = miniz_oxide::inflate::decompress_to_vec(&std::mem::take(&mut self.0));
+            String::from_utf8(inflated.unwrap()).unwrap()
+        })
+    }
+}
+
+pub(crate) fn piece(bytes: &[u8], last: bool) -> PeerMessage {
+    PeerMessage::Piece {
+        protocol: PROTOCOL,
+        bytes: Hex::of(bytes),
+        last,
+    }
+}
+
+pub(crate) fn in_pieces(message: &PeerMessage, count: usize) -> Vec<PeerMessage> {
+    let text = serde_json::to_string(message).unwrap();
+    let deflated = miniz_oxide::deflate::compress_to_vec(text.as_bytes(), 6);
+    let chunks: Vec<_> = deflated.chunks(deflated.len().div_ceil(count)).collect();
+    chunks
+        .iter()
+        .enumerate()
+        .map(|(n, bytes)| piece(bytes, n + 1 == chunks.len()))
+        .collect()
+}
+
+async fn next_whole(conn: &mut Conn) -> Option<String> {
+    let mut whole = Whole::default();
+    loop {
+        if let Some(text) = whole.take(conn.recv.recv().await?) {
+            return Some(text);
+        }
+        let _ = conn.send.try_send(heartbeat());
+    }
 }
 
 fn hello(protocol: u16, machine: MachineId) -> PeerMessage {
@@ -927,7 +972,7 @@ async fn a_busy_store_never_stalls_the_async_workers() {
 }
 
 /// A run event of `run` written under lease generation 1.
-fn run_event(run: &RunId, event: &str) -> FactoryBody {
+pub(crate) fn run_event(run: &RunId, event: &str) -> FactoryBody {
     FactoryBody::RunEvent(RunEvent {
         run: run.clone(),
         generation: 1,
@@ -941,7 +986,7 @@ fn run_event(run: &RunId, event: &str) -> FactoryBody {
 
 /// Writes one of `daemon`'s own factory records under its next factory version, as a writer
 /// must: the version taken and the record stored under the store's lock held once.
-fn write_factory(daemon: &Daemon, body: FactoryBody) -> FactoryRecord {
+pub(crate) fn write_factory(daemon: &Daemon, body: FactoryBody) -> FactoryRecord {
     let mut store = lock(&daemon.store);
     let version = store.own_next_factory_version().unwrap();
     let record = FactoryRecord {
@@ -974,12 +1019,17 @@ fn hello_factory(
 /// the link stays open.
 async fn messages_for(conn: &mut Conn, long: Duration) -> Vec<serde_json::Value> {
     let mut messages = Vec::new();
+    let mut whole = Whole::default();
     let start = Instant::now();
     while start.elapsed() < long {
         let _ = conn.send.try_send(heartbeat());
         loop {
             match conn.recv.try_recv() {
-                Ok(text) => messages.push(serde_json::from_str(&text).unwrap()),
+                Ok(text) => messages.extend(
+                    whole
+                        .take(text)
+                        .map(|text| serde_json::from_str::<serde_json::Value>(&text).unwrap()),
+                ),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => panic!("the link closed"),
             }
@@ -1244,7 +1294,7 @@ async fn a_factory_catch_up_of_large_run_events_goes_in_messages_a_link_can_carr
     send(&conn, &hello(PROTOCOL, peer)).await;
     let mut received = Vec::new();
     while received.len() < total {
-        let text = timeout(OFFLINE_AFTER * 2, conn.recv.recv())
+        let text = timeout(OFFLINE_AFTER * 2, next_whole(&mut conn))
             .await
             .expect("a message within the offline limit")
             .expect("the link stays open");
@@ -1644,7 +1694,7 @@ async fn a_p1_record_written_during_a_factory_catch_up_waits_behind_at_most_one_
     let mut ahead = 0;
     loop {
         tokio::time::sleep(Duration::from_millis(200)).await;
-        let text = timeout(OFFLINE_AFTER, conn.recv.recv())
+        let text = timeout(OFFLINE_AFTER, next_whole(&mut conn))
             .await
             .expect("a message within the offline limit")
             .expect("the link stays open");
@@ -1726,7 +1776,7 @@ async fn over_a_slow_link_a_factory_catch_up_keeps_p1_records_behind_at_most_one
     let (mut others, mut factory_messages) = (0, 0);
     let start = Instant::now();
     while received < total || !arrived {
-        let text = timeout(OFFLINE_AFTER, conn.recv.recv())
+        let text = timeout(OFFLINE_AFTER, next_whole(&mut conn))
             .await
             .expect("a message within the offline limit")
             .expect("the link stays open");
@@ -2849,6 +2899,93 @@ mod host_sessions {
         assert_eq!(
             lock(&a.store).factory_versions().unwrap(),
             BTreeMap::from([(liar, 2)])
+        );
+    }
+}
+
+mod messages_in_pieces {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn after_pieces_it_cannot_read_a_link_takes_nothing_more_and_the_peer_shows_offline() {
+        let peer = MachineId::random();
+        let fleet = Fleet::start_with(1, &[peer]);
+        let a = &fleet.daemons[0];
+        let mut conn = raw_link(&a.peers);
+        send(&conn, &hello(PROTOCOL, peer)).await;
+        next(&mut conn).await.expect("a hello back");
+        assert!(keep_talking(&mut conn, Duration::from_secs(2)).await);
+        assert!(a.peers.online().contains(&peer));
+
+        send(&conn, &piece(b"not deflated", true)).await;
+        until(Duration::from_secs(5), "the refusal is noted", || {
+            a.peers
+                .trouble(peer)
+                .is_some_and(|trouble| trouble.why.contains("in pieces"))
+        })
+        .await;
+        send(
+            &conn,
+            &PeerMessage::Records {
+                protocol: PROTOCOL,
+                records: vec![workspace(WorkspaceId::random(), false)(peer, 2)],
+            },
+        )
+        .await;
+
+        assert!(
+            keep_talking(&mut conn, OFFLINE_AFTER * 2).await,
+            "the link stays open"
+        );
+        assert_eq!(a.held(|record| record.owner() == peer), None);
+        assert!(!a.peers.online().contains(&peer));
+        assert!(
+            !keep_talking(&mut conn, RETRY_REFUSED).await,
+            "the refusing link ends"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_message_whose_pieces_never_end_after_an_unreadable_one_does_not_hold_a_link_open() {
+        let peer = MachineId::random();
+        let fleet = Fleet::start_with(1, &[peer]);
+        let mut conn = raw_link(&fleet.daemons[0].peers);
+        send(&conn, &hello(PROTOCOL, peer)).await;
+        next(&mut conn).await.expect("a hello back");
+        let unreadable = format!(r#"{{"type":"piece","protocol":{PROTOCOL},"bytes":"0"}}"#);
+        conn.send.send(unreadable).await.unwrap();
+
+        let start = Instant::now();
+        while conn
+            .send
+            .send(serde_json::to_string(&piece(b"more", false)).unwrap())
+            .await
+            .is_ok()
+        {
+            assert!(
+                start.elapsed() < RETRY_REFUSED + OFFLINE_AFTER,
+                "the link stays open"
+            );
+            while conn.recv.try_recv().is_ok() {}
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        assert!(start.elapsed() >= RETRY_REFUSED);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_link_closed_for_silence_is_a_warning_that_names_the_peer() {
+        let logged = Logged::everywhere();
+        let peer = MachineId::random();
+        let fleet = Fleet::start_with(1, &[peer]);
+        let mut conn = raw_link(&fleet.daemons[0].peers);
+        send(&conn, &hello(PROTOCOL, peer)).await;
+        while conn.recv.recv().await.is_some() {}
+
+        let text = logged.text();
+        assert!(
+            text.lines().any(|line| line.contains("WARN")
+                && line.contains(&format!("a link to {peer} closed: silent for"))),
+            "no warning names {peer}"
         );
     }
 }

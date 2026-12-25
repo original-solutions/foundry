@@ -830,6 +830,18 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             let trackers = trackers.clone();
             Arc::new(move |owner: &str| trackers.bot(owner))
         }),
+        answering: Some(Arc::new(crate::factory::runs::answering::Answering::new({
+            let trackers = trackers.clone();
+            Arc::new(move |watched: &crate::factory::Watched, hide| {
+                let (gh, _) = trackers.tracker(&watched.repo, &watched.logins)?;
+                let tracker: Arc<dyn crate::factory::github::Commenting> = Arc::new(
+                    crate::factory::github::Hiding::new(Arc::new(gh), hide)
+                        .with_arbiter_poster(trackers.arbiter_posting(&watched.director))
+                        .with_ruling_poster(trackers.ruling_posting()),
+                );
+                Some(tracker)
+            })
+        }))),
     });
     let sign_in_routes = api::accounts::sign_in_bare(sign_ins)
         .merge(api::accounts::key_bare(provider_keys, CODEX_OPEN.sessions))

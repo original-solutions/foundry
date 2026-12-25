@@ -81,6 +81,7 @@ fn queue_choice(held: &SharedSettings, edit: &Edit) -> Option<(ProjectId, Projec
         project,
         factory,
         fields,
+        ..
     } = edit
     else {
         return None;

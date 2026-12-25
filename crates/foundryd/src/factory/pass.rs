@@ -1770,7 +1770,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 let config = run_config(self.config, k.info.base.as_deref());
                 let next = {
                     let ctx = context(self.world, self.ledger, self.settings, &config, self.memo);
-                    merging::advance(&ctx, run, &k.events, &|| self.world.newest(), self.world.me)
+                    merging::next_step(&ctx, run, &k.events, &|| self.world.newest(), self.world.me)
                 };
                 match next {
                     Ok(merging::Next::Later(said)) => {

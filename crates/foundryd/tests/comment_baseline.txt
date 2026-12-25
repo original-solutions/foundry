@@ -13,7 +13,7 @@ crates/foundryd/src/api/assets.rs 18
 crates/foundryd/src/api/briefs.rs 3
 crates/foundryd/src/api/carry.rs 116
 crates/foundryd/src/api/changes.rs 7
-crates/foundryd/src/api/factory.rs 310
+crates/foundryd/src/api/factory.rs 305
 crates/foundryd/src/api/files.rs 28
 crates/foundryd/src/api/machine.rs 2
 crates/foundryd/src/api/machine_add.rs 68
@@ -59,7 +59,7 @@ crates/foundryd/src/factory/lifecycle/base.rs 6
 crates/foundryd/src/factory/lifecycle/depends_on.rs 16
 crates/foundryd/src/factory/lifecycle/mod.rs 5
 crates/foundryd/src/factory/lifecycle/state.rs 47
-crates/foundryd/src/factory/messages.rs 294
+crates/foundryd/src/factory/messages.rs 289
 crates/foundryd/src/factory/mod.rs 365
 crates/foundryd/src/factory/pass.rs 554
 crates/foundryd/src/factory/placing.rs 113
@@ -69,7 +69,7 @@ crates/foundryd/src/factory/runs/gating.rs 594
 crates/foundryd/src/factory/runs/mod.rs 504
 crates/foundryd/src/factory/runs/progress.rs 430
 crates/foundryd/src/factory/runs/resume.rs 530
-crates/foundryd/src/factory/runs/start.rs 237
+crates/foundryd/src/factory/runs/start.rs 227
 crates/foundryd/src/factory/runs/stop.rs 316
 crates/foundryd/src/factory/status.rs 79
 crates/foundryd/src/factory/text.rs 78
@@ -116,9 +116,9 @@ crates/foundryd/src/store/factory.rs 213
 crates/foundryd/src/store/mod.rs 117
 crates/foundryd/src/store/tests.rs 166
 crates/foundryd/src/sync/call.rs 139
-crates/foundryd/src/sync/factory.rs 128
+crates/foundryd/src/sync/factory.rs 120
 crates/foundryd/src/sync/link.rs 167
-crates/foundryd/src/sync/mod.rs 145
+crates/foundryd/src/sync/mod.rs 144
 crates/foundryd/src/sync/relay.rs 75
 crates/foundryd/src/sync/ws.rs 21
 crates/foundryd/src/tailscale.rs 59

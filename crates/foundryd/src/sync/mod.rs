@@ -9,9 +9,8 @@
 //!
 //! A machine not heard from for [`OFFLINE_AFTER`] is offline, and [`Peers::state`] shows its
 //! sessions and terminals as unreachable, except an ended session with a `conversation`, which
-//! keeps its state and `since`. A machine is heard from when this machine takes a message from it,
-//! so one whose records this machine refuses also shows offline. An empty records message, the
-//! heartbeat, is heard without touching the store; any other is heard once it is stored.
+//! keeps its state and `since`. One whose records this machine refuses also shows offline. An
+//! empty records message, the heartbeat, is heard without touching the store.
 //!
 //! Every store call runs on the blocking pool ([`on_store`]), so a slow disk or a busy store
 //! never stalls an async worker.
@@ -64,6 +63,7 @@ use crate::terminals::Terminals;
 pub mod call;
 pub mod factory;
 mod link;
+mod pieces;
 pub mod relay;
 pub mod ws;
 
