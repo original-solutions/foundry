@@ -1760,7 +1760,7 @@ mod legacy_login_tests {
     use crate::assert_round_trip;
     use crate::factory::ProjectFactory;
     use crate::ids::ProjectId;
-    use crate::settings::{KeptQueue, Overwritten, SettingKey, SettingValue, Stamp};
+    use crate::settings::{KeptFactory, Overwritten, SettingKey, SettingValue, Stamp};
 
     fn factory_of(logins: &[&str]) -> ProjectFactory {
         ProjectFactory {
@@ -1781,7 +1781,7 @@ mod legacy_login_tests {
                 kept: Some(SettingValue::ProjectFactory(factory.clone())),
                 lost: Some(SettingValue::ProjectFactory(factory.clone())),
                 lost_stamp: Stamp { seq: 1, by: mac },
-                queue_known: false,
+                queue_stamp: None,
             },
         );
         PeerMessage::Settings {
@@ -1797,7 +1797,7 @@ mod legacy_login_tests {
             edit: Edit::SetProjectFactory {
                 project: ProjectId::random(),
                 factory: factory.clone(),
-                keeps: KeptQueue::default(),
+                keeps: KeptFactory::default(),
             }
             .for_protocol(protocol),
         }
@@ -1945,7 +1945,7 @@ mod legacy_login_tests {
             edit: Edit::SetProjectFactory {
                 project,
                 factory,
-                keeps: KeptQueue::default(),
+                keeps: KeptFactory::default(),
             },
         })
         .unwrap();
@@ -1964,7 +1964,7 @@ mod legacy_login_tests {
         let edit = Edit::SetProjectFactory {
             project,
             factory,
-            keeps: KeptQueue::default(),
+            keeps: KeptFactory::default(),
         };
         let marked = |edit: Edit| match edit {
             Edit::SetProjectFactory { factory, .. } => factory.legacy_login,

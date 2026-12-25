@@ -148,7 +148,7 @@ use foundry_proto::factory::{
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::COUNCIL_SETTLE_SINCE;
 use foundry_proto::settings::{
-    CouncilLens, EFFORTS, Edit, KeptQueue, SettingKey, SharedSettings, Stamp, StampKey, is_effort,
+    CouncilLens, EFFORTS, Edit, KeptFactory, SettingKey, SharedSettings, Stamp, StampKey, is_effort,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -1689,6 +1689,16 @@ impl View {
             }
         }
     }
+
+    async fn held_since(
+        &self,
+        key: SettingKey,
+        stamp: Stamp,
+    ) -> Result<Option<SharedSettings>, ApiError> {
+        let held = on_store(&self.store, |store| store.settings()).await?;
+        let at = held.stamps.get(&StampKey::Setting(key));
+        Ok(at.is_some_and(|at| *at >= stamp).then_some(held))
+    }
 }
 
 /// `value` as JSON, or the server error that says it could not be.
@@ -3000,6 +3010,18 @@ pub(crate) struct ProjectEdit {
     machines: Option<Vec<MachineId>>,
 }
 
+impl ProjectEdit {
+    fn keeps(&self) -> KeptFactory {
+        KeptFactory {
+            merge_queue: self.merge_queue.is_none(),
+            release_manager: self.release_manager.is_none(),
+            machines: self.machines.is_none(),
+            director: self.director.is_none(),
+            priority: self.priority.is_none(),
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(crate) struct MergeQueueGate {
@@ -3037,6 +3059,7 @@ async fn project_factory(
 ) -> Result<Response, ApiError> {
     let project = parse_id(&id, "project", ProjectId)?;
     let edit: ProjectEdit = read(&body)?;
+    let keeps = edit.keeps();
     if edit.merge_queue.is_some_and(|mode| !mode.is_off()) {
         return Err(unprocessable_field(
             NO_MERGE_QUEUE.to_owned(),
@@ -3246,11 +3269,7 @@ async fn project_factory(
             rules::field::MACHINES,
         ));
     }
-    let keeps = KeptQueue {
-        merge_queue: edit.merge_queue.is_none(),
-        release_manager: edit.release_manager.is_none(),
-    };
-    let factory = ProjectFactory {
+    let mut factory = ProjectFactory {
         on: edit.on,
         logins,
         paused: edit.paused,
@@ -3269,12 +3288,21 @@ async fn project_factory(
         ..ProjectFactory::default()
     };
     view.readable().await?;
-    view.edit(Edit::SetProjectFactory {
-        project,
-        factory: factory.clone(),
-        keeps,
-    })
-    .await?;
+    let stamp = view
+        .edit(Edit::SetProjectFactory {
+            project,
+            factory: factory.clone(),
+            keeps,
+        })
+        .await?;
+    let held = view
+        .held_since(SettingKey::ProjectFactory(project), stamp)
+        .await?;
+    if let Some(mut held) = held
+        && let Some(stored) = held.project_factory.remove(&project)
+    {
+        factory = stored;
+    }
     // A login is no secret, but it is hidden like any string while the store reads, and is given in
     // the clear when the rest of the answer is unreadable.
     let default_login = default_login.filter(|login| secrets::is_login(login));
@@ -3412,12 +3440,13 @@ async fn project_host(
         .await?;
     // Numbered here, so this machine's copy holds it already, unless the role moved on while
     // the edit was made: then the answer is the setting as sent.
-    let key = StampKey::Setting(SettingKey::ProjectHost(project));
-    let held = on_store(&view.store, |store| store.settings()).await?;
-    if held.stamps.get(&key).is_some_and(|at| *at >= stamp)
-        && let Some(stored) = held.project_host.get(&project)
+    let held = view
+        .held_since(SettingKey::ProjectHost(project), stamp)
+        .await?;
+    if let Some(mut held) = held
+        && let Some(stored) = held.project_host.remove(&project)
     {
-        host = stored.clone();
+        host = stored;
     }
     view.answer_made(serde_json::json!({ "host": to_json(&host)? }))
         .await
@@ -11182,16 +11211,20 @@ mod view_tests {
                 queued_in(&machine.store, project_id(), mode);
             }
 
-            fn queued_in(store: &Mutex<Store>, project: ProjectId, mode: MergeQueue) {
+            fn changed_in(
+                store: &Mutex<Store>,
+                project: ProjectId,
+                change: impl FnOnce(&mut ProjectFactory),
+            ) {
                 let mut store = store.lock().unwrap();
                 let mut settings = store.settings().unwrap();
                 settings.seq += 1;
-                settings
-                    .project_factory
-                    .get_mut(&project)
-                    .unwrap()
-                    .merge_queue = mode;
+                change(settings.project_factory.get_mut(&project).unwrap());
                 assert!(store.apply_settings(settings).unwrap());
+            }
+
+            fn queued_in(store: &Mutex<Store>, project: ProjectId, mode: MergeQueue) {
+                changed_in(store, project, |factory| factory.merge_queue = mode);
             }
 
             fn off() -> Option<ProjectFactory> {
@@ -11437,9 +11470,13 @@ mod view_tests {
             }
 
             #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-            async fn a_save_keeps_the_queue_changed_while_it_reads_github_unless_it_names_the_queue()
+            async fn a_save_keeps_and_answers_the_settings_changed_while_it_reads_github_unless_it_names_them()
              {
-                for (named, stored) in [(None, MergeQueue::Auto), (Some("off"), MergeQueue::Off)] {
+                for (named, merge_queue, release_manager) in [
+                    (json!({}), MergeQueue::Auto, false),
+                    (json!({"merge_queue": "off"}), MergeQueue::Off, false),
+                    (json!({"release_manager": true}), MergeQueue::Auto, true),
+                ] {
                     let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
                     let alone = &fleet[0];
                     alone.hub.set_tip(REPO, "main", HEAD);
@@ -11448,25 +11485,98 @@ mod view_tests {
                                   limits: { minutes: 90, gate_retries: 2 }\n  autonomy: pr\n";
                     alone.hub.put_file(REPO, ".dw/config.yml", HEAD, config);
                     let store = alone.store.clone();
+                    let limited = MachineId::random();
                     while_at(alone, At::ConfigRead, move || {
-                        queued_in(&store, project_id(), MergeQueue::Auto);
+                        changed_in(&store, project_id(), |factory| {
+                            factory.merge_queue = MergeQueue::Auto;
+                            factory.release_manager = false;
+                            factory.machines = [limited].into();
+                            factory.priority = Priority::High;
+                        });
                     });
                     let mut body = json!({
-                        "on": true, "paused": false, "priority": "high",
+                        "on": true, "paused": true,
                         "director": "foundry-director",
                         "logins": ["softfac-bot"],
                     });
-                    if let Some(named) = named {
-                        body["merge_queue"] = json!(named);
+                    for (field, value) in named.as_object().unwrap() {
+                        body[field] = value.clone();
                     }
                     let (status, answer) = alone.post(&project_path(), Some(body)).await;
                     assert_eq!(status, 200, "{answer}");
-                    until(|| {
-                        factory_of(alone).is_some_and(|factory| {
-                            factory.priority == Priority::High && factory.merge_queue == stored
-                        })
-                    })
-                    .await;
+                    let stored = ProjectFactory {
+                        paused: true,
+                        director: "foundry-director".into(),
+                        merge_queue,
+                        release_manager,
+                        machines: [limited].into(),
+                        priority: Priority::High,
+                        ..on().unwrap()
+                    };
+                    assert_eq!(factory_of(alone).unwrap(), stored, "{named}");
+                    let answered: ProjectFactory =
+                        serde_json::from_value(answer["factory"].clone()).unwrap();
+                    assert_eq!(answered, stored.with_legacy_login(), "{named}");
+                }
+            }
+
+            #[test]
+            fn a_save_keeps_exactly_the_settings_its_body_does_not_name() {
+                use super::super::super::{KeptFactory, ProjectEdit};
+
+                let keeps = |named: Value| {
+                    let mut body = json!({"on": true, "paused": false});
+                    for (field, value) in named.as_object().unwrap() {
+                        body[field] = value.clone();
+                    }
+                    serde_json::from_value::<ProjectEdit>(body).unwrap().keeps()
+                };
+                let all = KeptFactory {
+                    merge_queue: true,
+                    release_manager: true,
+                    machines: true,
+                    director: true,
+                    priority: true,
+                };
+                assert_eq!(keeps(json!({})), all);
+                for (named, kept) in [
+                    (
+                        json!({"merge_queue": "off"}),
+                        KeptFactory {
+                            merge_queue: false,
+                            ..all
+                        },
+                    ),
+                    (
+                        json!({"release_manager": false}),
+                        KeptFactory {
+                            release_manager: false,
+                            ..all
+                        },
+                    ),
+                    (
+                        json!({"machines": []}),
+                        KeptFactory {
+                            machines: false,
+                            ..all
+                        },
+                    ),
+                    (
+                        json!({"director": ""}),
+                        KeptFactory {
+                            director: false,
+                            ..all
+                        },
+                    ),
+                    (
+                        json!({"priority": "normal"}),
+                        KeptFactory {
+                            priority: false,
+                            ..all
+                        },
+                    ),
+                ] {
+                    assert_eq!(keeps(named.clone()), kept, "{named}");
                 }
             }
 

@@ -3961,7 +3961,7 @@ fn a_projects_repo_inside_an_overwritten_item_is_shown_redacted() {
                     kept: Some(SettingValue::Project(project("kept", "kept-secret"))),
                     lost: Some(SettingValue::Project(project("lost", "lost-secret"))),
                     lost_stamp: Stamp::NONE,
-                    queue_known: false,
+                    queue_stamp: None,
                 },
             ),
             (
@@ -3970,7 +3970,7 @@ fn a_projects_repo_inside_an_overwritten_item_is_shown_redacted() {
                     kept: None,
                     lost: Some(SettingValue::Project(project("gone", "gone-secret"))),
                     lost_stamp: Stamp::NONE,
-                    queue_known: false,
+                    queue_stamp: None,
                 },
             ),
         ]

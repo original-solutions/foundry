@@ -110,7 +110,7 @@ use edit_rules::{
     codex_listing_refusal, held_back_for_codex, held_back_for_director, held_back_for_machines,
     held_back_for_merge_queue, held_back_for_pool, held_back_for_relay,
     held_back_for_schedule_change, held_back_for_schedule_effort, held_back_for_schedule_limit,
-    held_pool, keep_director, keep_machines, keep_merge_queue, keep_schedule_effort,
+    held_pool, keep_director, keep_machines, keep_schedule_effort, keep_unnamed,
     passed_on_refusal_of, relay_refusal, template_of, turns_relay_on,
 };
 #[cfg(test)]
@@ -1142,7 +1142,7 @@ impl Coordinator {
                 if let Some(stamp) = id.and_then(|id| held.numbered.get(&id)) {
                     return Ok(Numbering::Numbered(*stamp));
                 }
-                keep_merge_queue(&held, &mut edit, facts.sender_speaks);
+                keep_unnamed(&held, &mut edit, facts.sender_speaks).map_err(Unnumbered::Breaks)?;
                 let (edit, enabled, returned) = if id.is_some() {
                     match breaks(store, &held, &edit, &facts).map_err(Unnumbered::read)? {
                         Verdict::Holds(edit) => (edit, None, None),
@@ -1342,7 +1342,7 @@ impl Coordinator {
             keep_machines(held, &mut edit, speaks);
             keep_director(held, &mut edit, speaks)?;
         }
-        keep_merge_queue(held, &mut edit, speaks);
+        keep_unnamed(held, &mut edit, speaks)?;
         Ok(edit)
     }
 
@@ -2002,7 +2002,7 @@ mod tests {
 
     use foundry_proto::ids::{MachineId, ProjectId};
     use foundry_proto::settings::{
-        Edit, EditId, KeptQueue, Limits, Machine, Overwritten, Project, SettingKey, SettingValue,
+        Edit, EditId, KeptFactory, Limits, Machine, Overwritten, Project, SettingKey, SettingValue,
         SharedSettings, Stamp, StampKey,
     };
 
@@ -2156,7 +2156,7 @@ mod tests {
             &Edit::SetProjectFactory {
                 project,
                 factory: one.clone(),
-                keeps: KeptQueue::default(),
+                keeps: KeptFactory::default(),
             },
             id(A),
         );
@@ -2196,7 +2196,7 @@ mod tests {
             &Edit::SetProjectFactory {
                 project,
                 factory: one.clone(),
-                keeps: KeptQueue::default(),
+                keeps: KeptFactory::default(),
             },
             id(A),
         );
@@ -2266,7 +2266,7 @@ mod tests {
             &Edit::SetProjectFactory {
                 project,
                 factory: foundry_proto::factory::ProjectFactory::default(),
-                keeps: KeptQueue::default(),
+                keeps: KeptFactory::default(),
             },
             id(A),
         );
@@ -2342,7 +2342,7 @@ mod tests {
                     kept: Some(factory_value(4)),
                     lost: Some(factory_value(6)),
                     lost_stamp: Stamp { seq: 3, by: id(B) },
-                    queue_known: false
+                    queue_stamp: None
                 }
             )]
             .into()
@@ -2575,7 +2575,7 @@ mod tests {
                     kept: Some(host_value(4)),
                     lost: Some(host_value(6)),
                     lost_stamp: Stamp { seq: 2, by: id(B) },
-                    queue_known: false
+                    queue_stamp: None
                 }
             )]
             .into()
@@ -2673,7 +2673,7 @@ mod tests {
                     kept: Some(host_value(4)),
                     lost: Some(host_value(6)),
                     lost_stamp: Stamp { seq: 2, by: id(B) },
-                    queue_known: false
+                    queue_stamp: None
                 }
             )]
             .into()
@@ -2705,7 +2705,7 @@ mod tests {
                     kept: Some(host_value(4)),
                     lost: Some(host_value(6)),
                     lost_stamp: Stamp { seq: 2, by: id(9) },
-                    queue_known: false
+                    queue_stamp: None
                 }
             )]
             .into()
@@ -3261,7 +3261,7 @@ mod tests {
                 kept: Some(SettingValue::Project(project(7, "from b"))),
                 lost: Some(SettingValue::Project(project(7, "from a"))),
                 lost_stamp: Stamp { seq: 2, by: id(A) },
-                queue_known: false
+                queue_stamp: None
             }
         );
         assert_eq!(
@@ -3329,7 +3329,7 @@ mod tests {
                 kept: Some(SettingValue::Project(project(7, "from c"))),
                 lost: Some(SettingValue::Project(project(7, "from b"))),
                 lost_stamp: Stamp { seq: 3, by: id(B) },
-                queue_known: false
+                queue_stamp: None
             }
         );
     }
@@ -3394,7 +3394,7 @@ mod tests {
                 kept: Some(SettingValue::Project(project(7, "kept"))),
                 lost: None,
                 lost_stamp: Stamp { seq: 3, by: id(A) },
-                queue_known: false
+                queue_stamp: None
             }
         );
     }
@@ -3563,7 +3563,7 @@ mod tests {
                 kept: Some(SettingValue::Project(project(7, "x"))),
                 lost: Some(SettingValue::Project(project(7, "y"))),
                 lost_stamp: y.stamps[&StampKey::Setting(key.clone())],
-                queue_known: false
+                queue_stamp: None
             })
         );
         // The new item can itself be dismissed.
@@ -5274,7 +5274,7 @@ mod tests {
                 logins: logins.iter().map(|l| (*l).to_owned()).collect(),
                 ..ProjectFactory::default()
             },
-            keeps: KeptQueue::default(),
+            keeps: KeptFactory::default(),
         };
         let (why, field) = refusal(&h, &with(&["someone"])).await;
         assert_eq!(field, Some("logins"));
@@ -5283,7 +5283,7 @@ mod tests {
         let off = Edit::SetProjectFactory {
             project: portal().id,
             factory: ProjectFactory::default(),
-            keeps: KeptQueue::default(),
+            keeps: KeptFactory::default(),
         };
         numbered_ok(&h, &off).await;
     }
@@ -5485,7 +5485,7 @@ mod tests {
                 logins: vec!["tomkaczocha".into()],
                 ..ProjectFactory::default()
             },
-            keeps: KeptQueue::default(),
+            keeps: KeptFactory::default(),
         };
         numbered_ok(&h, &on).await;
         numbered_ok(&h, &remove_project(1)).await;
@@ -6996,7 +6996,7 @@ mod tests {
                         kept: Some(SettingValue::Schedule(sched(1, 1, "one"))),
                         lost: Some(SettingValue::Schedule(sched(1, 1, "two"))),
                         lost_stamp: Stamp { seq: 2, by: id(B) },
-                        queue_known: false
+                        queue_stamp: None
                     }
                 )]
                 .into()
@@ -7110,7 +7110,7 @@ mod tests {
                         kept: Some(SettingValue::Schedule(sched(1, 1, "one"))),
                         lost: Some(SettingValue::Schedule(sched(1, 1, "two"))),
                         lost_stamp: Stamp { seq: 2, by: id(9) },
-                        queue_known: false
+                        queue_stamp: None
                     }
                 )]
                 .into()
@@ -7940,7 +7940,7 @@ mod tests {
                     kept: Some(SettingValue::Schedule(sched(1, None))),
                     lost: Some(SettingValue::Schedule(sched(1, None))),
                     lost_stamp: Stamp { seq: 1, by: id(A) },
-                    queue_known: false,
+                    queue_stamp: None,
                 },
             );
             copy.stamps.insert(
@@ -7968,7 +7968,7 @@ mod tests {
                 kept: Some(SettingValue::Schedule(sched(1, kept))),
                 lost: Some(SettingValue::Schedule(sched(1, lost))),
                 lost_stamp,
-                queue_known: false,
+                queue_stamp: None,
             };
             let mut held = holding(&[sched(1, Some("max"))]);
             held.overwritten.insert(
@@ -8142,7 +8142,7 @@ mod tests {
             Edit::SetProjectFactory {
                 project: portal().id,
                 factory: factory(on, paused, logins),
-                keeps: KeptQueue::default(),
+                keeps: KeptFactory::default(),
             }
         }
 
@@ -9105,7 +9105,7 @@ mod tests {
                         ..FactorySettings::default()
                     })),
                     lost_stamp: Stamp { seq: 1, by },
-                    queue_known: false,
+                    queue_stamp: None,
                 },
             );
             let copy = held.for_protocol(POOL_SINCE - 1);
@@ -9366,7 +9366,7 @@ mod tests {
                     seq: lost_seq,
                     by: id(B),
                 },
-                queue_known: false,
+                queue_stamp: None,
             }
         }
 
@@ -9565,7 +9565,7 @@ mod tests {
             Edit::SetProjectFactory {
                 project: portal().id,
                 factory,
-                keeps: KeptQueue::default(),
+                keeps: KeptFactory::default(),
             }
         }
 
@@ -10097,7 +10097,7 @@ mod tests {
                     ))),
                     lost: Some(SettingValue::ProjectFactory(paused("oldboss"))),
                     lost_stamp: Stamp { seq: 1, by },
-                    queue_known: false,
+                    queue_stamp: None,
                 },
             );
             let copy = as_older(&held);
@@ -10129,7 +10129,7 @@ mod tests {
                         seq: older.seq,
                         by: id(B),
                     },
-                    queue_known: false,
+                    queue_stamp: None,
                 },
             );
             older.seen.insert(id(B), older.seq);
@@ -10196,7 +10196,7 @@ mod tests {
                     kept: Some(SettingValue::ProjectFactory(paused(""))),
                     lost: Some(SettingValue::ProjectFactory(off(""))),
                     lost_stamp,
-                    queue_known: false,
+                    queue_stamp: None,
                 },
             );
             for seen in [&mut older.seen, &mut older.factory_seen] {
@@ -10352,7 +10352,7 @@ mod tests {
                 &Edit::SetProjectFactory {
                     project: other(),
                     factory: factory(&["builder"], "", "amy"),
-                    keeps: KeptQueue::default(),
+                    keeps: KeptFactory::default(),
                 },
                 id(A),
             );
@@ -10487,7 +10487,7 @@ mod tests {
                 &Edit::SetProjectFactory {
                     project: other(),
                     factory: factory(&["builder"], "", "amy"),
-                    keeps: KeptQueue::default(),
+                    keeps: KeptFactory::default(),
                 },
                 id(A),
             );
@@ -10565,7 +10565,7 @@ mod tests {
                 &Edit::SetProjectFactory {
                     project: other(),
                     factory: factory(&["builder"], "", "amy"),
-                    keeps: KeptQueue::default(),
+                    keeps: KeptFactory::default(),
                 },
                 id(B),
             );
@@ -10603,7 +10603,7 @@ mod tests {
             let edit = Edit::SetProjectFactory {
                 project: project(8, "other").id,
                 factory: paused("boss"),
-                keeps: KeptQueue::default(),
+                keeps: KeptFactory::default(),
             };
             assert_eq!(
                 coordinator.uncarried(id(B), &edit, Held::of(&held, &edit)),
@@ -10667,17 +10667,18 @@ mod tests {
                     panic!("{forwarded}: another edit was sent on");
                 };
                 assert_eq!(factory, sent, "{forwarded}");
-                let says_nothing_of_the_queue = KeptQueue {
-                    merge_queue: forwarded,
-                    release_manager: forwarded,
+                let said = if forwarded {
+                    KeptFactory::QUEUE
+                } else {
+                    KeptFactory::default()
                 };
-                assert_eq!(keeps, says_nothing_of_the_queue, "{forwarded}");
+                assert_eq!(keeps, said, "{forwarded}");
             }
         }
     }
 
     mod merge_queue_settings_older_builds {
-        use foundry_proto::factory::{MergeQueue, ProjectFactory};
+        use foundry_proto::factory::{MergeQueue, Priority, ProjectFactory};
         use foundry_proto::messages::{MERGE_QUEUE_SETTINGS_SINCE, MIN_PROTOCOL};
 
         use super::director_login_older::{acting_peer, edit_of, factory, portal, sent_edits};
@@ -10954,7 +10955,7 @@ mod tests {
             Edit::SetProjectFactory {
                 project: project(8, "other").id,
                 factory,
-                keeps: KeptQueue::default(),
+                keeps: KeptFactory::default(),
             }
         }
 
@@ -11199,7 +11200,7 @@ mod tests {
                     kept: Some(SettingValue::ProjectFactory(paused(unqueued()))),
                     lost: Some(SettingValue::ProjectFactory(unqueued())),
                     lost_stamp: at,
-                    queue_known: false,
+                    queue_stamp: None,
                 },
             );
             older.seen.insert(id(B), older.seq);
@@ -11222,7 +11223,7 @@ mod tests {
                 kept: Some(SettingValue::ProjectFactory(press.clone())),
                 lost: Some(SettingValue::ProjectFactory(lost)),
                 lost_stamp,
-                queue_known: false,
+                queue_stamp: None,
             };
             let by = |seq, by| Stamp { seq, by };
             let first = by(held.seq, id(A));
@@ -11248,9 +11249,44 @@ mod tests {
                     kept: Some(SettingValue::ProjectFactory(auto())),
                     lost: Some(SettingValue::ProjectFactory(paused(auto()))),
                     lost_stamp: second,
-                    queue_known: false
+                    queue_stamp: None
                 }
             );
+        }
+
+        #[test]
+        fn an_item_an_older_peer_recorded_again_for_the_same_lost_save_does_not_know_its_queue() {
+            let mut held = holding(auto());
+            let key = SettingKey::ProjectFactory(portal().id);
+            let press = queued(MergeQueue::Press, true);
+            let by = |seq, by| Stamp { seq, by };
+            let first = by(held.seq, id(A));
+            let item = |lost: ProjectFactory, queue_stamp| Overwritten {
+                kept: Some(SettingValue::ProjectFactory(press.clone())),
+                lost: Some(SettingValue::ProjectFactory(lost)),
+                lost_stamp: first,
+                queue_stamp,
+            };
+            held.stamps
+                .insert(StampKey::Overwritten(key.clone()), first);
+            held.overwritten
+                .insert(key.clone(), item(paused(press.clone()), Some(first)));
+            let mut older = as_older(&held);
+            older.seq = held.seq + 1;
+            let second = by(older.seq, id(B));
+            older
+                .stamps
+                .insert(StampKey::Overwritten(key.clone()), second);
+            older
+                .overwritten
+                .insert(key.clone(), item(paused(unqueued()), None));
+            older.seen.insert(id(B), older.seq);
+            older.factory_seen.insert(id(B), older.seq);
+            let out = from_older(&held, older);
+            let item = &out.overwritten[&key];
+            assert_eq!(item.queue_stamp, None);
+            assert_eq!(item.kept, Some(SettingValue::ProjectFactory(auto())));
+            assert_eq!(item.lost_stamp, first);
         }
 
         #[test]
@@ -11271,7 +11307,7 @@ mod tests {
                         true,
                     )))),
                     lost_stamp: Stamp { seq: 1, by: id(C) },
-                    queue_known: true,
+                    queue_stamp: Some(at),
                 },
             );
             assert_eq!(from_older(&held, as_older(&held)), held);
@@ -11299,7 +11335,7 @@ mod tests {
                 Some(SettingValue::ProjectFactory(paused(auto())))
             );
             assert_eq!(item.lost_stamp, portal_stamp(&at_a));
-            assert!(item.queue_known);
+            assert!(item.queue_stamp.is_some());
         }
 
         fn a_real_item() -> (SharedSettings, SharedSettings) {
@@ -11315,13 +11351,13 @@ mod tests {
             let (at_a, at_c) = a_real_item();
             let lost = Some(SettingValue::ProjectFactory(unqueued()));
             assert_eq!(portal_item(&at_a).lost, lost);
-            assert!(portal_item(&at_a).queue_known);
+            assert!(portal_item(&at_a).queue_stamp.is_some());
             let at_c = from_older(&at_c, as_older(&at_a));
             assert_eq!(
                 portal_item(&at_c).lost,
                 Some(SettingValue::ProjectFactory(auto()))
             );
-            assert!(!portal_item(&at_c).queue_known);
+            assert_eq!(portal_item(&at_c).queue_stamp, None);
             let out = assert_same_either_way(&at_c, &at_a);
             assert_eq!(portal_item(&out), portal_item(&at_a));
             assert_eq!(assert_same_either_way(&out, &at_c), out);
@@ -11333,11 +11369,29 @@ mod tests {
             let at_a = numbered(&stale, &edit_of(auto()), id(A));
             let at_c = numbered(&stale, &edit_of(paused(unqueued())), id(C));
             let out = from_older(&at_c, as_older(&at_a));
-            assert!(!portal_item(&out).queue_known);
+            assert_eq!(portal_item(&out).queue_stamp, None);
             let real = merge(&at_c, &at_a);
-            assert!(portal_item(&real).queue_known);
+            assert!(portal_item(&real).queue_stamp.is_some());
             let settled = assert_same_either_way(&out, &real);
             assert_eq!(portal_item(&settled), portal_item(&real));
+        }
+
+        #[test]
+        fn an_item_made_without_the_queue_the_project_holds_gives_way_to_the_one_that_has_it() {
+            let stale = holding(queued(MergeQueue::Press, true));
+            let at_d = numbered(&stale, &edit_of(paused(unqueued())), id(4));
+            let ahead = numbered(&stale, &other_edit(unqueued()), id(A));
+            let at_a = numbered(&ahead, &edit_of(auto()), id(A));
+            let at_c = from_older(&stale, as_older(&at_a));
+            let (at_a, at_c) = (merge(&at_a, &at_d), merge(&at_c, &at_d));
+            assert_eq!(portal_stamp(&at_a), portal_stamp(&at_c));
+            let off = Some(SettingValue::ProjectFactory(unqueued()));
+            assert_eq!(portal_item(&at_c).kept, off);
+            let out = assert_same_either_way(&at_a, &at_c);
+            assert_eq!(*portal_of(&out), auto());
+            assert_eq!(portal_item(&out), portal_item(&at_a));
+            let auto = Some(SettingValue::ProjectFactory(auto()));
+            assert_eq!(portal_item(&out).kept, auto);
         }
 
         #[test]
@@ -11352,9 +11406,10 @@ mod tests {
             Edit::SetProjectFactory {
                 project: portal().id,
                 factory,
-                keeps: KeptQueue {
+                keeps: KeptFactory {
                     merge_queue: !merge_queue,
                     release_manager: !release_manager,
+                    ..KeptFactory::default()
                 },
             }
         }
@@ -11416,6 +11471,152 @@ mod tests {
             let sent = sent_on(&coordinator, &mut there, None, edit).await;
             assert_eq!(sent, naming(false, false, paused(auto())));
         }
+
+        const KEEPS_THE_REST: KeptFactory = KeptFactory {
+            merge_queue: false,
+            release_manager: false,
+            machines: true,
+            director: true,
+            priority: true,
+        };
+
+        fn rest(machine: u128, director: &str, priority: Priority) -> ProjectFactory {
+            ProjectFactory {
+                machines: BTreeSet::from([id(machine)]),
+                director: director.into(),
+                priority,
+                ..auto()
+            }
+        }
+
+        fn keeping(keeps: KeptFactory, factory: ProjectFactory) -> Edit {
+            Edit::SetProjectFactory {
+                project: portal().id,
+                factory,
+                keeps,
+            }
+        }
+
+        #[tokio::test]
+        async fn a_save_takes_the_machines_the_director_and_the_priority_it_does_not_name_from_what_is_held()
+         {
+            let nothing = KeptFactory::default();
+            for from in [None, Some(Some(MERGE_QUEUE_SETTINGS_SINCE)), Some(None)] {
+                for edit_id in [None, Some(EditId::random())] {
+                    for (keeps, stored) in [
+                        (nothing, rest(B, "other", Priority::Normal)),
+                        (
+                            KeptFactory {
+                                machines: true,
+                                ..nothing
+                            },
+                            rest(A, "other", Priority::Normal),
+                        ),
+                        (
+                            KeptFactory {
+                                director: true,
+                                ..nothing
+                            },
+                            rest(B, "chief", Priority::Normal),
+                        ),
+                        (
+                            KeptFactory {
+                                priority: true,
+                                ..nothing
+                            },
+                            rest(B, "other", Priority::High),
+                        ),
+                        (KEEPS_THE_REST, rest(A, "chief", Priority::High)),
+                    ] {
+                        let (_dir, coordinator) = alone_with(&[portal()]);
+                        let now = edit_of(rest(A, "chief", Priority::High));
+                        coordinator
+                            .edit_from(None, Instant::now(), EditId::random(), now)
+                            .await
+                            .unwrap();
+                        let peer = from.map(|speaks| {
+                            let peer = MachineId::random();
+                            if let Some(speaks) = speaks {
+                                lock(&coordinator.speaks).insert(peer, speaks);
+                            }
+                            peer
+                        });
+                        let stale = paused(rest(B, "other", Priority::Normal));
+                        coordinator
+                            .number_with(edit_id, peer, &keeping(keeps, stale), &mut None)
+                            .await
+                            .map_err(|_| "not numbered")
+                            .unwrap();
+                        assert_eq!(
+                            *portal_of(&coordinator.held().await.unwrap()),
+                            paused(stored),
+                            "{from:?} {edit_id:?} {keeps:?}"
+                        );
+                    }
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_save_that_keeps_the_rest_goes_on_to_the_acting_machine_with_what_is_held() {
+            let (_dir, coordinator, _acting, mut there) =
+                acting_peer(MERGE_QUEUE_SETTINGS_SINCE).await;
+            let held = coordinator.held().await.unwrap();
+            let now = edit_of(rest(A, "chief", Priority::High));
+            lock(&coordinator.store)
+                .apply_settings(numbered(&held, &now, id(A)))
+                .unwrap();
+            let stale = paused(rest(B, "other", Priority::Normal));
+            let edit = keeping(KEEPS_THE_REST, stale);
+            let sent = sent_on(&coordinator, &mut there, None, edit).await;
+            let filled = paused(rest(A, "chief", Priority::High));
+            assert_eq!(sent, keeping(KEEPS_THE_REST, filled));
+        }
+
+        #[tokio::test]
+        async fn a_save_that_makes_the_director_it_keeps_a_factory_login_is_refused_on_the_director()
+         {
+            let with = |logins: &[&str], director: &str| ProjectFactory {
+                logins: logins.iter().map(|login| (*login).to_owned()).collect(),
+                ..rest(A, director, Priority::Normal)
+            };
+            let (_dir, coordinator) = alone_with(&[portal()]);
+            let now = edit_of(with(&["builder"], "chief"));
+            coordinator
+                .edit_from(None, Instant::now(), EditId::random(), now)
+                .await
+                .unwrap();
+            let edit = keeping(KEEPS_THE_REST, with(&["builder", "Chief"], ""));
+            let refused = coordinator
+                .edit_from(None, Instant::now(), EditId::random(), edit)
+                .await;
+            let Err(CoordinatorError::Conflict { reason, field, .. }) = refused else {
+                panic!("{refused:?}");
+            };
+            assert_eq!(field.as_deref(), Some(field::DIRECTOR));
+            assert!(
+                reason.contains("keeps the project's Director login"),
+                "{reason}"
+            );
+            assert!(!reason.contains("protocol"), "{reason}");
+            let held = coordinator.held().await.unwrap();
+            assert_eq!(*portal_of(&held), with(&["builder"], "chief"));
+
+            let clash = edit_of(with(&["builder", "chief"], "chief"));
+            lock(&coordinator.store)
+                .apply_settings(numbered(&held, &clash, coordinator.me))
+                .unwrap();
+            let edit = keeping(KEEPS_THE_REST, paused(with(&["Chief", "builder"], "")));
+            coordinator
+                .edit_from(None, Instant::now(), EditId::random(), edit)
+                .await
+                .unwrap();
+            let held = coordinator.held().await.unwrap();
+            assert_eq!(
+                *portal_of(&held),
+                paused(with(&["Chief", "builder"], "chief"))
+            );
+        }
     }
 
     mod allowed_machines {
@@ -11445,7 +11646,7 @@ mod tests {
             Edit::SetProjectFactory {
                 project: portal().id,
                 factory,
-                keeps: KeptQueue::default(),
+                keeps: KeptFactory::default(),
             }
         }
 
@@ -11593,7 +11794,7 @@ mod tests {
                 Edit::SetProjectFactory {
                     project: portal().id,
                     factory: paused(&[A]),
-                    keeps: KeptQueue::BOTH,
+                    keeps: KeptFactory::QUEUE,
                 }
             );
         }
@@ -11722,7 +11923,7 @@ mod tests {
                     kept: Some(SettingValue::ProjectFactory(paused(&[]))),
                     lost: Some(SettingValue::ProjectFactory(limited(&[]))),
                     lost_stamp: stamp,
-                    queue_known: false,
+                    queue_stamp: None,
                 },
             );
             older.seen.insert(id(B), older.seq);
@@ -12941,7 +13142,7 @@ mod tests {
                         kept: Some(SettingValue::Skill(skill(1, "one", 'a'))),
                         lost: Some(SettingValue::Skill(skill(1, "two", 'b'))),
                         lost_stamp: Stamp { seq: 2, by: id(B) },
-                        queue_known: false
+                        queue_stamp: None
                     }
                 )]
                 .into()
@@ -15154,7 +15355,7 @@ mod tests {
                     kept: Some(SettingValue::AccountOrder(ids(&[1, 2, 3]))),
                     lost: Some(SettingValue::AccountOrder(ids(&[2, 1]))),
                     lost_stamp: Stamp { seq: 3, by: id(A) },
-                    queue_known: false
+                    queue_stamp: None
                 }
             );
             assert_eq!(*out.account_seen, [(id(A), 3), (id(B), 4)].into());
@@ -16224,7 +16425,7 @@ mod tests {
                     kept: Some(SettingValue::Council(council("sonnet"))),
                     lost: Some(SettingValue::Council(council("opus"))),
                     lost_stamp: Stamp { seq: 2, by: id(A) },
-                    queue_known: false
+                    queue_stamp: None
                 }
             );
         }
@@ -16544,7 +16745,7 @@ mod tests {
                 kept: Some(SettingValue::Schedule(sched(1, kept))),
                 lost: Some(SettingValue::Schedule(sched(1, lost))),
                 lost_stamp: Stamp { seq: 1, by: id(A) },
-                queue_known: false,
+                queue_stamp: None,
             }
         }
 
@@ -16956,7 +17157,7 @@ mod tests {
                     kept: Some(SettingValue::Away(away("18:00"))),
                     lost: Some(SettingValue::Away(away("07:30"))),
                     lost_stamp: Stamp { seq: 2, by: id(A) },
-                    queue_known: false
+                    queue_stamp: None
                 }
             );
         }
@@ -17096,7 +17297,7 @@ mod tests {
                     kept: Some(SettingValue::Director(director(5, false))),
                     lost: Some(SettingValue::Director(director(3, true))),
                     lost_stamp: Stamp { seq: 2, by: id(A) },
-                    queue_known: false
+                    queue_stamp: None
                 }
             );
         }
@@ -17118,7 +17319,7 @@ mod tests {
                     kept: None,
                     lost: Some(SettingValue::Director(director(3, true))),
                     lost_stamp: Stamp { seq: 2, by: id(A) },
-                    queue_known: false
+                    queue_stamp: None
                 }
             );
 

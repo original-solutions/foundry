@@ -168,7 +168,7 @@ export type OpenMessage = { n: number, ended: boolean, };
 
 export type Origin = { "kind": "scheduled", schedule: ScheduleId, slot: EpochMs, } | { "kind": "unknown" };
 
-export type Overwritten = { kept: SettingValue | null, lost: SettingValue | null, lost_stamp: Stamp, queue_known?: boolean, };
+export type Overwritten = { kept: SettingValue | null, lost: SettingValue | null, lost_stamp: Stamp, queue_stamp?: Stamp, };
 
 export type Plan = { subscription?: string, tier?: string, };
 

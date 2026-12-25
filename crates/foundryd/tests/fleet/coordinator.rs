@@ -17,8 +17,8 @@ use foundry_proto::messages::{
 };
 use foundry_proto::record::AnyRecord;
 use foundry_proto::settings::{
-    Edit, EditId, Hour, KeptQueue, Lesson, Limits, Minute, Outcome, Overwritten, Project, Schedule,
-    SettingKey, SettingValue, SharedSettings, Stamp, StampKey, When,
+    Edit, EditId, Hour, KeptFactory, Lesson, Limits, Minute, Outcome, Overwritten, Project,
+    Schedule, SettingKey, SettingValue, SharedSettings, Stamp, StampKey, When,
 };
 use foundry_proto::state::TerminalState;
 use foundry_proto::units::{Bytes, EpochMs};
@@ -445,7 +445,7 @@ async fn after_a_split_with_one_edit_on_each_side_the_later_one_holds_and_an_ite
                 kept: Some(SettingValue::Project(project(7, "from the rest"))),
                 lost: Some(SettingValue::Project(project(7, "from the cut side"))),
                 lost_stamp: cut_edit,
-                queue_known: false,
+                queue_stamp: None,
             }
         )]
         .into()
@@ -2872,7 +2872,7 @@ fn set_project_factory(n: u128, login: &str) -> Edit {
             paused: false,
             ..Default::default()
         },
-        keeps: KeptQueue::default(),
+        keeps: KeptFactory::default(),
     }
 }
 
@@ -3666,7 +3666,7 @@ async fn after_a_split_with_a_factory_setting_edited_on_each_side_an_item_shows_
                 kept: Some(factory(6)),
                 lost: Some(factory(4)),
                 lost_stamp: cut_edit,
-                queue_known: false,
+                queue_stamp: None,
             }
         )]
         .into()
@@ -3976,7 +3976,7 @@ mod overflow {
                 logins: vec!["fleet-bot".into()],
                 ..ProjectFactory::default()
             },
-            keeps: KeptQueue::default(),
+            keeps: KeptFactory::default(),
         };
         let vims_on = Edit::SetProjectHost {
             project: project(1, "").id,

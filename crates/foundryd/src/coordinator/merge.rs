@@ -452,7 +452,7 @@ fn keep_queue_settings(held: &SharedSettings, copy: &mut SharedSettings) {
             continue;
         };
         let ours = held.overwritten.get(key).filter(|_| same.contains(key));
-        theirs.queue_known = ours.is_some_and(|ours| ours.queue_known);
+        theirs.queue_stamp = ours.and_then(|ours| ours.queue_stamp);
         for (theirs, ours) in [
             (&mut theirs.kept, ours.map(|ours| &ours.kept)),
             (&mut theirs.lost, ours.map(|ours| &ours.lost)),
@@ -481,7 +481,9 @@ fn same_items(held: &SharedSettings, other: &SharedSettings) -> BTreeSet<Setting
 fn forget_guessed_queues(held: &SharedSettings, merged: &mut SharedSettings) {
     let same = same_items(held, merged);
     for (key, item) in &mut merged.overwritten {
-        item.queue_known &= same.contains(key);
+        if !same.contains(key) {
+            item.queue_stamp = None;
+        }
     }
 }
 
@@ -654,8 +656,8 @@ fn later_limit_first(kept: &mut Schedule, other: &mut Schedule) {
 }
 
 fn settle_items(kept: &mut Overwritten, other: &mut Overwritten) {
-    let takes_queue = other.queue_known && !kept.queue_known;
-    kept.queue_known |= other.queue_known;
+    let takes_queue = other.queue_stamp > kept.queue_stamp;
+    kept.queue_stamp = kept.queue_stamp.max(other.queue_stamp);
     for (kept, other) in [
         (&mut kept.kept, &mut other.kept),
         (&mut kept.lost, &mut other.lost),
@@ -815,6 +817,8 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
             }
         };
         let alike = alike || matches!(key, StampKey::Setting(setting) if setting.is_lesson());
+        let queue_stamp = matches!(key, StampKey::Setting(SettingKey::ProjectFactory(_)))
+            .then(|| queue_seen(a, key).0.max(queue_seen(b, key).0));
         if let StampKey::Setting(setting) = key
             && !alike
             && ((!covers(seen_a, sb) && !covers(seen_b, sa))
@@ -824,7 +828,7 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
                 kept: self::setting(&held),
                 lost: self::setting(&lost),
                 lost_stamp,
-                queue_known: matches!(setting, SettingKey::ProjectFactory(_)),
+                queue_stamp,
             };
             conflicts.push((setting.clone(), item, stamp));
         } else if let StampKey::Setting(setting) = key
@@ -834,7 +838,7 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
                 kept: self::setting(&held),
                 lost: Some(SettingValue::ProjectFactory(lost)),
                 lost_stamp,
-                queue_known: true,
+                queue_stamp,
             };
             conflicts.push((setting.clone(), item, stamp));
         }

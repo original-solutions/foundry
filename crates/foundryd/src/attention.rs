@@ -1069,8 +1069,6 @@ fn idle(
     }
 }
 
-/// One value of an overwritten setting as the item shows it, `removed` for none. A project's
-/// repo has any password hidden.
 fn queue_text(factory: &ProjectFactory, other: Option<&SettingValue>) -> String {
     let unset = ProjectFactory::default();
     let other = match other {
@@ -1095,6 +1093,8 @@ fn queue_text(factory: &ProjectFactory, other: Option<&SettingValue>) -> String 
     text
 }
 
+/// One value of an overwritten setting as the item shows it, `removed` for none. A project's
+/// repo has any password hidden.
 fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
     match value {
         None => "removed".to_owned(),
@@ -2739,7 +2739,7 @@ mod tests {
                     seq: 3,
                     by: world.peer,
                 },
-                queue_known: false,
+                queue_stamp: None,
             },
         );
         (key, project)
@@ -2792,7 +2792,7 @@ mod tests {
                 kept: Some(SettingValue::Limits(limits)),
                 lost: None,
                 lost_stamp: Stamp { seq: 2, by: me },
-                queue_known: false,
+                queue_stamp: None,
             },
         );
         world.settings.overwritten.insert(
@@ -2801,7 +2801,7 @@ mod tests {
                 kept: Some(SettingValue::Priority(vec![me, peer])),
                 lost: Some(SettingValue::Priority(vec![peer, me])),
                 lost_stamp: Stamp { seq: 2, by: peer },
-                queue_known: false,
+                queue_stamp: None,
             },
         );
         let items = world.of(Kind::SettingOverwritten);
@@ -2879,7 +2879,7 @@ mod tests {
                 })),
                 lost: Some(SettingValue::Factory(FactorySettings::default())),
                 lost_stamp: Stamp { seq: 2, by: peer },
-                queue_known: false,
+                queue_stamp: None,
             },
         );
         world.settings.overwritten.insert(
@@ -2898,7 +2898,7 @@ mod tests {
                     ..Default::default()
                 })),
                 lost_stamp: Stamp { seq: 2, by: me },
-                queue_known: false,
+                queue_stamp: None,
             },
         );
         let gone = ProjectId::random();
@@ -2908,7 +2908,7 @@ mod tests {
                 kept: None,
                 lost: Some(SettingValue::ProjectFactory(ProjectFactory::default())),
                 lost_stamp: Stamp { seq: 2, by: me },
-                queue_known: false,
+                queue_stamp: None,
             },
         );
         let items = world.of(Kind::SettingOverwritten);
@@ -2967,7 +2967,7 @@ mod tests {
                     kept: kept.map(SettingValue::ProjectFactory),
                     lost: lost.map(SettingValue::ProjectFactory),
                     lost_stamp: Stamp { seq: 2, by },
-                    queue_known: true,
+                    queue_stamp: Some(Stamp::NONE),
                 },
             );
             let what = world.of(Kind::SettingOverwritten).remove(0).what;
@@ -3048,7 +3048,7 @@ mod tests {
                     options: HostOptions::Vims(VimsOptions::default()),
                 })),
                 lost_stamp: Stamp { seq: 2, by: me },
-                queue_known: false,
+                queue_stamp: None,
             },
         );
         let gone = ProjectId::random();
@@ -3063,7 +3063,7 @@ mod tests {
                     options: HostOptions::Vims(VimsOptions::default()),
                 })),
                 lost_stamp: Stamp { seq: 2, by: me },
-                queue_known: false,
+                queue_stamp: None,
             },
         );
         world.settings.overwritten.insert(
@@ -3079,7 +3079,7 @@ mod tests {
                     relay: false,
                 }))),
                 lost_stamp: Stamp { seq: 2, by: peer },
-                queue_known: false,
+                queue_stamp: None,
             },
         );
         let items = world.of(Kind::SettingOverwritten);
@@ -3170,7 +3170,7 @@ mod tests {
                     ..held.clone()
                 })),
                 lost_stamp: Stamp { seq: 2, by: me },
-                queue_known: false,
+                queue_stamp: None,
             },
         );
         // Removed here: the name comes from a value the item holds.
@@ -3188,7 +3188,7 @@ mod tests {
                 kept: None,
                 lost: Some(SettingValue::Schedule(removed.clone())),
                 lost_stamp: Stamp { seq: 2, by: peer },
-                queue_known: false,
+                queue_stamp: None,
             },
         );
         // Nothing to name it by.
@@ -3199,7 +3199,7 @@ mod tests {
                 kept: None,
                 lost: None,
                 lost_stamp: Stamp { seq: 2, by: peer },
-                queue_known: false,
+                queue_stamp: None,
             },
         );
         let items = world.of(Kind::SettingOverwritten);
@@ -3270,7 +3270,7 @@ mod tests {
                     ..held.clone()
                 })),
                 lost_stamp: Stamp { seq: 2, by: me },
-                queue_known: false,
+                queue_stamp: None,
             },
         );
         let removed = skill("nightly", "c", 7);
@@ -3280,7 +3280,7 @@ mod tests {
                 kept: None,
                 lost: Some(SettingValue::Skill(removed.clone())),
                 lost_stamp: Stamp { seq: 2, by: peer },
-                queue_known: false,
+                queue_stamp: None,
             },
         );
         let unknown = SkillId::random();
@@ -3290,7 +3290,7 @@ mod tests {
                 kept: None,
                 lost: None,
                 lost_stamp: Stamp { seq: 2, by: peer },
-                queue_known: false,
+                queue_stamp: None,
             },
         );
         let items = world.of(Kind::SettingOverwritten);
@@ -3593,7 +3593,7 @@ mod tests {
                     kept: Some(SettingValue::Lesson(lesson(1, "kept-skill"))),
                     lost: Some(SettingValue::Lesson(lesson(1, "lost-skill"))),
                     lost_stamp: Stamp { seq: 2, by: me },
-                    queue_known: false,
+                    queue_stamp: None,
                 },
             );
             let removed = lesson(2, "nightly");
@@ -3603,7 +3603,7 @@ mod tests {
                     kept: None,
                     lost: Some(SettingValue::Lesson(removed.clone())),
                     lost_stamp: Stamp { seq: 2, by: peer },
-                    queue_known: false,
+                    queue_stamp: None,
                 },
             );
             let unknown = LessonId([3; 16]);
@@ -3613,7 +3613,7 @@ mod tests {
                     kept: None,
                     lost: None,
                     lost_stamp: Stamp { seq: 2, by: peer },
-                    queue_known: false,
+                    queue_stamp: None,
                 },
             );
             let items = world.of(Kind::SettingOverwritten);
@@ -3665,7 +3665,7 @@ mod tests {
                         seq: 2,
                         by: world.peer,
                     },
-                    queue_known: false,
+                    queue_stamp: None,
                 },
             );
             let items = world.of(Kind::SettingOverwritten);
@@ -3715,7 +3715,7 @@ mod tests {
                     kept: Some(kept),
                     lost: Some(lost),
                     lost_stamp: Stamp { seq: 2, by },
-                    queue_known: false,
+                    queue_stamp: None,
                 },
             );
         }
@@ -3820,7 +3820,7 @@ mod tests {
                         intent: seat(None, None),
                     })),
                     lost_stamp: Stamp { seq: 2, by },
-                    queue_known: false,
+                    queue_stamp: None,
                 },
             );
             let items = world.of(Kind::SettingOverwritten);
@@ -3899,7 +3899,7 @@ mod tests {
                 kept: Some(kept),
                 lost: Some(lost),
                 lost_stamp: Stamp { seq: 2, by },
-                queue_known: false,
+                queue_stamp: None,
             };
             world.settings.overwritten.insert(
                 SettingKey::Director,
@@ -4728,7 +4728,7 @@ mod tests {
             kept: kept.map(SettingValue::Schedule),
             lost: lost.map(SettingValue::Schedule),
             lost_stamp: Stamp { seq: 2, by: me },
-            queue_known: false,
+            queue_stamp: None,
         };
         let shown = |world: &World| {
             let items = world.of(Kind::SettingOverwritten);
@@ -6826,7 +6826,7 @@ mod tests {
                     ..project
                 })),
                 lost_stamp: Stamp { seq: 1, by: me },
-                queue_known: false,
+                queue_stamp: None,
             },
         );
     }
@@ -9151,7 +9151,7 @@ mod tests {
                     kept,
                     lost,
                     lost_stamp: Stamp { seq: 2, by: me },
-                    queue_known: false,
+                    queue_stamp: None,
                 },
             );
             let items = world.of(Kind::SettingOverwritten);
@@ -9210,7 +9210,7 @@ mod tests {
                     kept,
                     lost,
                     lost_stamp: Stamp { seq: 2, by: me },
-                    queue_known: false,
+                    queue_stamp: None,
                 },
             );
             let items = world.of(Kind::SettingOverwritten);

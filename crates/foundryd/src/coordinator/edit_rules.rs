@@ -11,7 +11,7 @@ use foundry_proto::messages::{
     RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE, SCHEDULES_SINCE,
 };
 use foundry_proto::settings::{
-    CODEX_KEYS, Edit, KeptQueue, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Project,
+    CODEX_KEYS, Edit, KeptFactory, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Project,
     ProviderAccounts, Schedule, SettingKey, SharedSettings, StampKey, learning_text, skill_name_ok,
 };
 use foundry_proto::units::EpochMs;
@@ -529,17 +529,21 @@ pub(super) fn keep_director(
     Ok(())
 }
 
-pub(super) fn keep_merge_queue(held: &SharedSettings, edit: &mut Edit, speaks: Option<u16>) {
+pub(super) fn keep_unnamed(
+    held: &SharedSettings,
+    edit: &mut Edit,
+    speaks: Option<u16>,
+) -> Result<(), Refusal> {
     let Edit::SetProjectFactory {
         project,
         factory,
         keeps,
     } = edit
     else {
-        return;
+        return Ok(());
     };
     if speaks.is_some_and(|speaks| speaks < MERGE_QUEUE_SETTINGS_SINCE) {
-        *keeps = KeptQueue::BOTH;
+        *keeps = KeptFactory::QUEUE;
     }
     let holds = held_queue(held, project);
     if keeps.merge_queue {
@@ -548,6 +552,41 @@ pub(super) fn keep_merge_queue(held: &SharedSettings, edit: &mut Edit, speaks: O
     if keeps.release_manager {
         factory.release_manager = holds.release_manager;
     }
+    if keeps.machines {
+        factory.machines = held_machines(held, project).cloned().unwrap_or_default();
+    }
+    if keeps.priority {
+        factory.priority = held.priority_of(*project);
+    }
+    if keeps.director {
+        factory.director = held_director(held, project).to_owned();
+        if let Some(refusal) = new_login_is_director(held, project, factory) {
+            return Err(refusal);
+        }
+    }
+    Ok(())
+}
+
+fn new_login_is_director(
+    held: &SharedSettings,
+    project: &ProjectId,
+    factory: &ProjectFactory,
+) -> Option<Refusal> {
+    let is_director = |login: &&String| login.eq_ignore_ascii_case(&factory.director);
+    let login = factory.logins.iter().find(is_director)?;
+    let held_logins = held.project_factory.get(project).map(|held| &held.logins);
+    if held_logins
+        .into_iter()
+        .flatten()
+        .any(|held| is_director(&held))
+    {
+        return None;
+    }
+    let refusal = DirectorRefusal::FactoryLogin(login.clone());
+    Some(Refusal::of(
+        format!("keeps the project's Director login, so the edit was not made: {refusal}"),
+        Some(field::DIRECTOR),
+    ))
 }
 
 fn kept_director_refusal(factory: &ProjectFactory, speaks: u16) -> Option<Refusal> {
