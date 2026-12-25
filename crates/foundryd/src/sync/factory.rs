@@ -220,7 +220,7 @@ pub(super) struct Cursor {
     sent: u64,
     /// The highest version read into `pending` so far, held back or not.
     read: u64,
-    carried: u64,
+    carried: Vec<u64>,
     /// Records read above `sent`, in version order, that did not fit in the last message.
     pending: Vec<FactoryRecord>,
     /// Whether the batch `pending` came from was full, so more may wait above it.
@@ -235,7 +235,7 @@ impl Cursor {
         Self {
             sent: held,
             read: held,
-            carried: 0,
+            carried: Vec::new(),
             pending: Vec::new(),
             more: false,
             warned: None,
@@ -246,8 +246,8 @@ impl Cursor {
         self.sent
     }
 
-    pub(super) fn carried(&self) -> u64 {
-        self.carried
+    pub(super) fn carried(&self) -> &[u64] {
+        &self.carried
     }
 }
 
@@ -348,8 +348,12 @@ pub(super) async fn send_own(
     if !records.is_empty() && !pieces::send(send, speak, text).await {
         return Sent::Closed;
     }
-    if let Some(last) = records.last() {
-        cursor.carried = last.version;
+    if !records.is_empty() {
+        let before = cursor.carried.len().saturating_sub(1);
+        cursor.carried.drain(..before);
+        cursor
+            .carried
+            .extend(records.iter().map(|record| record.version));
     }
     cursor.sent = cursor.sent.max(newest);
     if cursor.more || !cursor.pending.is_empty() {
@@ -1177,7 +1181,7 @@ mod tests {
     async fn a_cursor_tells_the_last_record_read_from_the_last_one_the_link_carried() {
         let (_data, peers) = holding_own(vec![event(1, 10), event(2, 10), host_run(3)]);
         let (send, _recv) = tokio::sync::mpsc::channel::<String>(64);
-        for (speak, carried) in [(HOSTS_SINCE - 1, 2), (HOSTS_SINCE, 3)] {
+        for (speak, carried) in [(HOSTS_SINCE - 1, vec![1, 2]), (HOSTS_SINCE, vec![1, 2, 3])] {
             let mut cursor = Cursor::new(0);
             let peer = MachineId::random();
             while send_own(&peers.inner, &send, peer, speak, &mut cursor, true).await == Sent::More
@@ -1185,7 +1189,7 @@ mod tests {
             }
             assert_eq!(
                 (cursor.sent(), cursor.carried()),
-                (3, carried),
+                (3, carried.as_slice()),
                 "protocol {speak}"
             );
         }

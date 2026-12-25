@@ -70,9 +70,9 @@ impl Delivery {
         );
     }
 
-    fn handed(&mut self, sent: u64, carried: u64) {
+    fn handed(&mut self, _from: u64, sent: u64, carried: &[u64], _now: Instant) {
         self.sent = self.sent.max(sent);
-        self.carried = self.carried.max(carried);
+        self.carried = carried.last().copied().unwrap_or(0).max(self.carried);
     }
 
     fn written(&mut self, link: u64, version: u64, now: Instant) {
@@ -187,9 +187,9 @@ pub(super) fn closed(inner: &Inner, peer: MachineId, link: u64) {
     }
 }
 
-pub(super) fn handed(inner: &Inner, peer: MachineId, sent: u64, carried: u64) {
+pub(super) fn handed(inner: &Inner, peer: MachineId, from: u64, sent: u64, carried: &[u64]) {
     if let Some(delivery) = lock(&inner.deliveries).get_mut(&peer) {
-        delivery.handed(sent, carried);
+        delivery.handed(from, sent, carried, Instant::now());
     }
 }
 
@@ -272,7 +272,7 @@ mod tests {
         let mut delivery = Delivery::default();
         delivery.opened(1, SPEAK, 5);
         delivery.newest_is(10, true, start);
-        delivery.handed(10, 10);
+        delivery.handed(5, 10, &[10], start);
         delivery.written(1, 10, start + seconds(1));
         assert_eq!(ticks(&mut delivery, start, 1..61, 10), []);
 
@@ -312,7 +312,7 @@ mod tests {
             let mut delivery = Delivery::default();
             delivery.opened(1, SPEAK, 5);
             delivery.newest_is(10, true, start);
-            delivery.handed(10, 8);
+            delivery.handed(5, 10, &[8], start);
             delivery.closed(1, start);
             delivery.opened(2, speak, 8);
             delivery.opened(3, speak, 8);
@@ -394,7 +394,7 @@ mod tests {
         let newer = inner.opened(peer, SPEAK, send);
         opened(inner, peer, newer.number, SPEAK, 5);
         watch(inner, 10);
-        handed(inner, peer, 10, 10);
+        handed(inner, peer, 5, 10, &[10]);
         written(inner, peer, newer.number, 10);
         drop(newer);
 
@@ -422,7 +422,7 @@ mod tests {
         let mut delivery = Delivery::default();
         delivery.opened(1, SPEAK, 5);
         delivery.newest_is(10, true, start);
-        delivery.handed(10, 10);
+        delivery.handed(5, 10, &[10], start);
         delivery.written(1, 10, start);
         delivery.opened(2, SPEAK, 5);
         delivery.written(1, 10, start + seconds(2));
@@ -439,7 +439,7 @@ mod tests {
             let mut delivery = Delivery::default();
             delivery.opened(1, SPEAK, 5);
             delivery.opened(2, SPEAK, 5);
-            delivery.handed(10, 10);
+            delivery.handed(5, 10, &[10], start);
             delivery.written(1, 10, start);
             assert_eq!(ticks(&mut delivery, start, 0..closed, 10), []);
             delivery.closed(1, start + seconds(closed));
@@ -456,7 +456,7 @@ mod tests {
             let mut delivery = Delivery::default();
             delivery.opened(1, SPEAK, 5);
             delivery.newest_is(10, true, start);
-            delivery.handed(10, 10);
+            delivery.handed(5, 10, &[10], start);
             delivery.written(1, 10, start + seconds(1));
             assert_eq!(ticks(&mut delivery, start, 1..closed, 10), []);
 
@@ -473,7 +473,7 @@ mod tests {
         let mut delivery = Delivery::default();
         delivery.opened(1, SPEAK, 5);
         delivery.newest_is(10, true, start);
-        delivery.handed(10, 10);
+        delivery.handed(5, 10, &[10], start);
         delivery.written(1, 10, start + seconds(1));
         delivery.closed(1, start + seconds(70));
 
@@ -493,7 +493,7 @@ mod tests {
         let mut delivery = Delivery::default();
         delivery.opened(1, SPEAK, 5);
         delivery.newest_is(10, true, start);
-        delivery.handed(10, 10);
+        delivery.handed(5, 10, &[10], start);
         delivery.written(1, 10, start + seconds(1));
         assert_eq!(ticks(&mut delivery, start, 1..75, 10), []);
         delivery.closed(1, start + seconds(75));
@@ -516,7 +516,7 @@ mod tests {
         let mut delivery = Delivery::default();
         delivery.opened(1, SPEAK, 5);
         delivery.newest_is(10, true, start);
-        delivery.handed(10, 10);
+        delivery.handed(5, 10, &[10], start);
         delivery.written(1, 10, start + seconds(1));
         let mut named = Vec::new();
         for (link, closes) in [(1, 120), (2, 240)] {
@@ -537,7 +537,7 @@ mod tests {
         let mut delivery = Delivery::default();
         delivery.opened(1, SPEAK, 5);
         delivery.newest_is(10, true, start);
-        delivery.handed(10, 10);
+        delivery.handed(5, 10, &[10], start);
         delivery.written(1, 10, start + seconds(1));
         delivery.closed(1, start + seconds(30));
         delivery.opened(2, SPEAK, 5);
@@ -554,11 +554,11 @@ mod tests {
         let mut delivery = Delivery::default();
         delivery.opened(1, SPEAK, 5);
         delivery.newest_is(10, true, start);
-        delivery.handed(10, 8);
+        delivery.handed(5, 10, &[8], start);
         delivery.closed(1, start);
         delivery.opened(2, SPEAK, 8);
         delivery.newest_is(12, true, start + seconds(50));
-        delivery.handed(12, 12);
+        delivery.handed(8, 12, &[12], start + seconds(50));
         delivery.closed(2, start + seconds(61));
         delivery.opened(3, SPEAK, 8);
 

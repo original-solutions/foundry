@@ -180,7 +180,8 @@ async fn round(
         return Next::Closed;
     }
     let room = at_most(send, cursors.behind);
-    let (sent, carried) = (cursors.factory_sent.sent(), cursors.factory_sent.carried());
+    let sent = cursors.factory_sent.sent();
+    let carried = cursors.factory_sent.carried().last().copied();
     if room {
         delivery::written(inner, open.peer, opened.number, sent);
     }
@@ -193,13 +194,14 @@ async fn round(
         room,
     )
     .await;
-    if cursors.factory_sent.carried() != carried {
+    if cursors.factory_sent.carried().last().copied() != carried {
         cursors.behind = 0;
     }
     if cursors.factory_sent.sent() != sent {
         delivery::handed(
             inner,
             open.peer,
+            sent,
             cursors.factory_sent.sent(),
             cursors.factory_sent.carried(),
         );
