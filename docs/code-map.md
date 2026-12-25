@@ -82,7 +82,7 @@ Where each part of Foundry lives. `crates/foundryd/tests/no_comments.rs` checks 
 | `crates/foundryd/src/status.rs` | `foundryd status`: prints the local daemon's machines, sessions and projects. |
 | `crates/foundryd/src/storage.rs` | What fills this machine's disk, measured once an hour and kept in the store. `crates/foundryd/src/workspaces/storage.rs` says which folders are live worktrees, build files and unclaimed. |
 | `crates/foundryd/src/store/mod.rs` | The SQLite schema, migrations and record upsert. |
-| `crates/foundryd/src/sync/mod.rs` | Peer links, record exchange and catch-up. `crates/foundryd/src/sync/relay.rs` carries a terminal of another machine over a link of its own. |
+| `crates/foundryd/src/sync/mod.rs` | Peer links, record exchange and catch-up. `crates/foundryd/src/sync/relay.rs` carries a terminal of another machine over a link of its own. `crates/foundryd/src/sync/pieces.rs` cuts a large message on a record link into pieces and puts it together again. |
 | `crates/foundryd/src/tail.rs` | The last bytes of a text, cut on a character boundary. |
 | `crates/foundryd/src/tailscale.rs` | This machine's Tailscale addresses and the entry it lists itself under. |
 | `crates/foundryd/src/terminals.rs` | Starts holders, reattaches to them after a restart, relays their bytes. `crates/foundryd/src/redraw.rs` turns the bytes a holder kept into the screen they leave, at a viewer's size. |

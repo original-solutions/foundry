@@ -776,6 +776,98 @@ mod lesson_setting {
         agreed(fleet, which, "every machine holds one copy").await;
     }
 
+    mod over_a_slow_path {
+        use foundry_proto::factory::{FactoryBody, RunId};
+
+        use super::*;
+
+        use crate::sync::{run_event, write_factory};
+
+        const SLOW: u32 = 3_000;
+
+        fn scrambled(bytes: usize) -> String {
+            let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+            let mut text = String::with_capacity(bytes);
+            while text.len() < bytes {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                text.push_str(&format!("{state:016x}"));
+            }
+            text.truncate(bytes);
+            text
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn settings_too_large_to_cross_within_the_offline_limit_still_open_a_link() {
+            let fleet = Fleet::start_coordinated(2);
+            agreed_at_start(&fleet, &[0, 1]).await;
+            for n in 1..=30 {
+                fleet.daemons[0]
+                    .coordinator()
+                    .edit(Edit::AddLesson {
+                        lesson: lesson(n, &scrambled(3_500)),
+                    })
+                    .await
+                    .unwrap();
+            }
+            agreed(&fleet, &[0, 1], "the lessons reach both").await;
+            let run = RunId::new("original-solutions/foundry", 2298, 1).unwrap();
+            fleet.cut(1);
+            until(OFFLINE_AFTER * 2, "the cut shows", || {
+                fleet.daemons[0].peers.online().len() == 1
+            })
+            .await;
+            write_factory(&fleet.daemons[0], run_event(&run, "claimed"));
+
+            fleet.pace(SLOW);
+            fleet.heal(1);
+            until(Duration::from_secs(180), "the event arrives", || {
+                lock(&fleet.daemons[1].store)
+                    .run_events(&run)
+                    .unwrap()
+                    .len()
+                    == 1
+            })
+            .await;
+            settled(&fleet, fleet.daemons[0].id).await;
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_factory_record_too_large_to_cross_within_the_offline_limit_arrives_with_those_after_it()
+         {
+            let fleet = Fleet::start_coordinated(2);
+            agreed_at_start(&fleet, &[0, 1]).await;
+            let run = RunId::new("original-solutions/foundry", 2298, 1).unwrap();
+            fleet.pace(SLOW);
+            let mut large = run_event(&run, "gate");
+            if let FactoryBody::RunEvent(event) = &mut large {
+                event.data = serde_json::json!({ "output": scrambled(70_000) });
+            }
+            write_factory(&fleet.daemons[0], large);
+            for n in 0..5 {
+                write_factory(&fleet.daemons[0], run_event(&run, &format!("after-{n}")));
+            }
+            let until_there = Instant::now() + Duration::from_secs(180);
+            while lock(&fleet.daemons[1].store)
+                .run_events(&run)
+                .unwrap()
+                .len()
+                < 6
+            {
+                assert!(Instant::now() < until_there, "the records never arrived");
+                assert!(
+                    fleet.daemons[1]
+                        .peers
+                        .online()
+                        .contains(&fleet.daemons[0].id),
+                    "the sender showed offline while its record was arriving"
+                );
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_lesson_added_on_one_machine_shows_in_the_others_copy() {
         let fleet = Fleet::start_coordinated(2);

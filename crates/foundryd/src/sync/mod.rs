@@ -64,6 +64,7 @@ use crate::terminals::Terminals;
 pub mod call;
 pub mod factory;
 mod link;
+mod pieces;
 pub mod relay;
 pub mod ws;
 

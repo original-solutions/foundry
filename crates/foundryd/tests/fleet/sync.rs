@@ -42,10 +42,36 @@ async fn send(conn: &Conn, message: &PeerMessage) {
 
 /// The next message on `conn`, or `None` when the link closed.
 async fn next(conn: &mut Conn) -> Option<serde_json::Value> {
-    let text = timeout(OFFLINE_AFTER * 2, conn.recv.recv())
+    let text = timeout(OFFLINE_AFTER * 2, next_whole(conn))
         .await
         .expect("a message or a close within the offline limit")?;
     Some(serde_json::from_str(&text).unwrap())
+}
+
+#[derive(Default)]
+struct Whole(Vec<u8>);
+
+impl Whole {
+    fn take(&mut self, text: String) -> Option<String> {
+        let Ok(PeerMessage::Piece { bytes, last, .. }) = serde_json::from_str(&text) else {
+            return Some(text);
+        };
+        self.0.extend(bytes.bytes());
+        last.then(|| {
+            let inflated = miniz_oxide::inflate::decompress_to_vec(&std::mem::take(&mut self.0));
+            String::from_utf8(inflated.unwrap()).unwrap()
+        })
+    }
+}
+
+async fn next_whole(conn: &mut Conn) -> Option<String> {
+    let mut whole = Whole::default();
+    loop {
+        if let Some(text) = whole.take(conn.recv.recv().await?) {
+            return Some(text);
+        }
+        let _ = conn.send.try_send(heartbeat());
+    }
 }
 
 fn hello(protocol: u16, machine: MachineId) -> PeerMessage {
@@ -927,7 +953,7 @@ async fn a_busy_store_never_stalls_the_async_workers() {
 }
 
 /// A run event of `run` written under lease generation 1.
-fn run_event(run: &RunId, event: &str) -> FactoryBody {
+pub(crate) fn run_event(run: &RunId, event: &str) -> FactoryBody {
     FactoryBody::RunEvent(RunEvent {
         run: run.clone(),
         generation: 1,
@@ -941,7 +967,7 @@ fn run_event(run: &RunId, event: &str) -> FactoryBody {
 
 /// Writes one of `daemon`'s own factory records under its next factory version, as a writer
 /// must: the version taken and the record stored under the store's lock held once.
-fn write_factory(daemon: &Daemon, body: FactoryBody) -> FactoryRecord {
+pub(crate) fn write_factory(daemon: &Daemon, body: FactoryBody) -> FactoryRecord {
     let mut store = lock(&daemon.store);
     let version = store.own_next_factory_version().unwrap();
     let record = FactoryRecord {
@@ -974,12 +1000,17 @@ fn hello_factory(
 /// the link stays open.
 async fn messages_for(conn: &mut Conn, long: Duration) -> Vec<serde_json::Value> {
     let mut messages = Vec::new();
+    let mut whole = Whole::default();
     let start = Instant::now();
     while start.elapsed() < long {
         let _ = conn.send.try_send(heartbeat());
         loop {
             match conn.recv.try_recv() {
-                Ok(text) => messages.push(serde_json::from_str(&text).unwrap()),
+                Ok(text) => messages.extend(
+                    whole
+                        .take(text)
+                        .map(|text| serde_json::from_str::<serde_json::Value>(&text).unwrap()),
+                ),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => panic!("the link closed"),
             }
@@ -1244,7 +1275,7 @@ async fn a_factory_catch_up_of_large_run_events_goes_in_messages_a_link_can_carr
     send(&conn, &hello(PROTOCOL, peer)).await;
     let mut received = Vec::new();
     while received.len() < total {
-        let text = timeout(OFFLINE_AFTER * 2, conn.recv.recv())
+        let text = timeout(OFFLINE_AFTER * 2, next_whole(&mut conn))
             .await
             .expect("a message within the offline limit")
             .expect("the link stays open");
@@ -1644,7 +1675,7 @@ async fn a_p1_record_written_during_a_factory_catch_up_waits_behind_at_most_one_
     let mut ahead = 0;
     loop {
         tokio::time::sleep(Duration::from_millis(200)).await;
-        let text = timeout(OFFLINE_AFTER, conn.recv.recv())
+        let text = timeout(OFFLINE_AFTER, next_whole(&mut conn))
             .await
             .expect("a message within the offline limit")
             .expect("the link stays open");
@@ -1726,7 +1757,7 @@ async fn over_a_slow_link_a_factory_catch_up_keeps_p1_records_behind_at_most_one
     let (mut others, mut factory_messages) = (0, 0);
     let start = Instant::now();
     while received < total || !arrived {
-        let text = timeout(OFFLINE_AFTER, conn.recv.recv())
+        let text = timeout(OFFLINE_AFTER, next_whole(&mut conn))
             .await
             .expect("a message within the offline limit")
             .expect("the link stays open");

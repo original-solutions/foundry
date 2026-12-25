@@ -37,6 +37,7 @@ use tokio::sync::mpsc::{Receiver, Sender};
 use tokio::time::{Instant, timeout, timeout_at};
 
 use super::factory::{self, Cursor, Sent};
+use super::pieces::{self, Assembling};
 use super::{BATCH, Conn, Inner, OFFLINE_AFTER, RETRY_REFUSED, TICK, WARN_EVERY, on_store};
 use crate::store::factory::Arrived;
 
@@ -255,7 +256,7 @@ async fn send_settings(
         protocol: open.speak,
         settings: Box::new(settings.for_protocol(open.speak)),
     };
-    if !send_message(send, &message).await {
+    if !send_in_pieces(send, open.speak, &message).await {
         return false;
     }
     *last = Some(seq);
@@ -294,13 +295,36 @@ async fn reading(
 ) -> String {
     let mut refused: Option<Instant> = None;
     let mut factory_refused: Option<Instant> = None;
+    let mut assembling = Assembling::default();
+    let mut met = false;
     loop {
         let text = match timeout(OFFLINE_AFTER, recv.recv()).await {
             Ok(Some(text)) => text,
             Ok(None) => return CLOSED.to_owned(),
             Err(_) => {
-                tracing::debug!("sync: {peer} has been silent for {OFFLINE_AFTER:?}");
+                tracing::warn!("sync: a link to {peer} closed: silent for {OFFLINE_AFTER:?}");
                 return format!("it sent nothing for {} s", OFFLINE_AFTER.as_secs());
+            }
+        };
+        let text = match assembling.take(text) {
+            Ok(Some(whole)) => whole,
+            Ok(None) => {
+                if met && refused.is_none() {
+                    inner.heard_from(peer);
+                }
+                continue;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "sync: a message in pieces from {peer} could not be read: {error}; nothing \
+                     more is taken from it on this link"
+                );
+                inner.note(
+                    peer,
+                    format!("a message in pieces could not be read: {error}"),
+                );
+                refused.get_or_insert_with(Instant::now);
+                continue;
             }
         };
         if let Some(at) = refused {
@@ -351,7 +375,10 @@ async fn reading(
             Err(error) => Err(format!("a message from {peer} could not be read: {error}")),
         };
         match taken {
-            Ok(()) => inner.heard_from(peer),
+            Ok(()) => {
+                met = true;
+                inner.heard_from(peer);
+            }
             Err(error) => {
                 tracing::warn!(
                     "sync: {error}; nothing more is taken from {peer} on this link, which \
@@ -425,7 +452,7 @@ async fn send_own(
             break;
         };
         let full = batch.len() == BATCH;
-        if !send_message(send, &records_message(open, batch)).await {
+        if !send_in_pieces(send, open.speak, &records_message(open, batch)).await {
             return false;
         }
         *sent = newest;
@@ -642,6 +669,16 @@ pub(super) async fn send_message(send: &Sender<String>, message: &impl Serialize
     }
 }
 
+async fn send_in_pieces(send: &Sender<String>, speak: u16, message: &impl Serialize) -> bool {
+    match serde_json::to_string(message) {
+        Ok(text) => pieces::send(send, speak, text).await,
+        Err(error) => {
+            tracing::warn!("sync: a message could not be written: {error}");
+            true
+        }
+    }
+}
+
 /// Sends a message already written as JSON, and says whether the link is still open, as
 /// [`send_message`] does.
 pub(super) async fn send_text(send: &Sender<String>, text: String) -> bool {
@@ -685,7 +722,10 @@ async fn take<R>(
             return Ok(());
         }
         // A relay or a call opens a link of its own and means nothing on a record link.
-        PeerMessageOf::Hello { .. } | PeerMessageOf::Relay { .. } | PeerMessageOf::Call { .. } => {
+        PeerMessageOf::Hello { .. }
+        | PeerMessageOf::Relay { .. }
+        | PeerMessageOf::Call { .. }
+        | PeerMessageOf::Piece { .. } => {
             return Ok(());
         }
         // `reading` takes factory records itself, so that one refused stops only the factory

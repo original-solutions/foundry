@@ -46,7 +46,7 @@ use foundry_proto::messages::{
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
 
-use super::link::send_text;
+use super::pieces;
 use super::{BATCH, Inner, TICK, WARN_EVERY, lock, on_store};
 #[cfg(test)]
 use crate::store::Applied;
@@ -343,7 +343,7 @@ pub(super) async fn send_own(
         Some(record) if !cursor.pending.is_empty() => record.version,
         _ => cursor.read,
     };
-    if !records.is_empty() && !send_text(send, text).await {
+    if !records.is_empty() && !pieces::send(send, speak, text).await {
         return Sent::Closed;
     }
     cursor.sent = cursor.sent.max(newest);
