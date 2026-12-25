@@ -11258,6 +11258,10 @@ mod tests {
             let press = queued(MergeQueue::Press);
             let auto = queued(MergeQueue::Auto);
             let off = queued(MergeQueue::Off);
+            let managed = ProjectFactory {
+                release_manager: true,
+                ..press.clone()
+            };
             let pause = |held: &SharedSettings, by| {
                 let mut next = at(held).clone();
                 next.paused = !next.paused;
@@ -11297,12 +11301,51 @@ mod tests {
                     split(&[Some(&press)], &[Some(&auto)], &[None, None, None]),
                     [&auto, &auto],
                 ),
+                (
+                    split(
+                        &[Some(&off)],
+                        &[None, Some(&auto)],
+                        &[None, None, Some(&managed)],
+                    ),
+                    [&managed, &auto],
+                ),
             ];
             for (n, (copies, shown)) in cases.into_iter().enumerate() {
                 for out in among([&copies[0], &copies[1], &copies[2]]) {
                     assert_eq!(queue_of(at(&out)), queue_of(shown[0]), "case {n}");
                     assert_eq!(item_queues(&out), shown.map(queue_of), "case {n}");
                 }
+            }
+        }
+
+        #[test]
+        fn a_replaced_choice_that_is_in_force_again_gives_way_to_one_that_is_not() {
+            const C: u128 = 3;
+            let choose = |held: &SharedSettings, queue, pauses: usize, by| {
+                let held = (0..pauses).fold(held.clone(), |held, _| {
+                    let mut next = at(&held).clone();
+                    next.paused = !next.paused;
+                    numbered(&held, &edit_of(next), id(by))
+                });
+                numbered(&held, &chosen(queued(queue)), id(by))
+            };
+            let start = in_queue();
+            let off = choose(&start, MergeQueue::Off, 0, A);
+            let auto = choose(&start, MergeQueue::Auto, 1, B);
+            let press = choose(
+                &choose(&start, MergeQueue::Off, 1, C),
+                MergeQueue::Press,
+                1,
+                C,
+            );
+            let again = choose(&press, MergeQueue::Auto, 0, C);
+            let (now, was) = ((MergeQueue::Auto, false), (MergeQueue::Off, false));
+            let one = once_updated(&auto, press.clone());
+            assert_eq!(item_queues(&one), [(MergeQueue::Press, false), now]);
+            let other = once_updated(&off, again);
+            assert_eq!(item_queues(&other), [now, was]);
+            for (a, b) in [(&one, &other), (&other, &one)] {
+                assert_eq!(item_queues(&once_updated(a, b.clone())), [now, was]);
             }
         }
 
