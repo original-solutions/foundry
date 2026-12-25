@@ -2761,6 +2761,11 @@ mod tests {
                 Step::QueueResult { .. } => "QueueResult",
                 Step::QueueLeft { .. } => "QueueLeft",
                 Step::QueueSentBack { .. } => "QueueSentBack",
+                Step::QueueWindow { .. } => "QueueWindow",
+                Step::QueueUnbuilt { .. } => "QueueUnbuilt",
+                Step::QueueSteppedOut { .. } => "QueueSteppedOut",
+                Step::QueueHeld { .. } => "QueueHeld",
+                Step::QueueCleared { .. } => "QueueCleared",
                 Step::Unknown(_) => "Unknown",
             }
         }
@@ -6648,6 +6653,11 @@ pub(crate) mod queue_forms {
         "QueueResult",
         "QueueLeft",
         "QueueSentBack",
+        "QueueWindow",
+        "QueueUnbuilt",
+        "QueueSteppedOut",
+        "QueueHeld",
+        "QueueCleared",
     ];
 
     pub(crate) const ACCEPTED: &[(&str, &str)] = &[
@@ -6690,6 +6700,66 @@ pub(crate) mod queue_forms {
         (
             "QueueSentBack",
             "queue-sent-back 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 checks rust",
+        ),
+        (
+            "QueueWindow",
+            "queue-window 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2 1 2c3d4e5f60718293a4b5c6d7e8f901234567890a 0",
+        ),
+        (
+            "QueueWindow",
+            "queue-window 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2 1 2c3d4e5f60718293a4b5c6d7e8f901234567890a 1 1b2c3d4e5f60718293a4b5c6d7e8f90123456789 [\"web tests\",\"rust\"]",
+        ),
+        (
+            "QueueUnbuilt",
+            "queue-unbuilt 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 conflict",
+        ),
+        (
+            "QueueUnbuilt",
+            "queue-unbuilt 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 nothing",
+        ),
+        (
+            "QueueUnbuilt",
+            "queue-unbuilt 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 refused Resource not accessible",
+        ),
+        (
+            "QueueSteppedOut",
+            "queue-stepped-out 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 failed [\"rust\"]",
+        ),
+        (
+            "QueueSteppedOut",
+            "queue-stepped-out 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 beside 14",
+        ),
+        (
+            "QueueSteppedOut",
+            "queue-stepped-out 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 tip-red [\"rust\"]",
+        ),
+        (
+            "QueueHeld",
+            "queue-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 3 sent-back-twice It waits for you",
+        ),
+        (
+            "QueueHeld",
+            "queue-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 3 nothing-to-merge It waits for you",
+        ),
+        (
+            "QueueHeld",
+            "queue-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 3 build-refused It waits for you",
+        ),
+        (
+            "QueueHeld",
+            "queue-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 3 merge-refused It waits for you",
+        ),
+        (
+            "QueueHeld",
+            "queue-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 3 answer-lost It waits for you",
+        ),
+        (
+            "QueueHeld",
+            "queue-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 3 no-landing It waits for you",
+        ),
+        (
+            "QueueCleared",
+            "queue-cleared 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 3",
         ),
     ];
 
@@ -6816,6 +6886,129 @@ pub(crate) mod queue_forms {
             "queue-sent-back 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 checks ",
         ),
         ("QueueSentBack", "queue-sent-back main conflict"),
+        (
+            "QueueWindow",
+            "queue-window 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2 1 2c3d4e5f60718293a4b5c6d7e8f901234567890a",
+        ),
+        (
+            "QueueWindow",
+            "queue-window 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0 1 2c3d4e5f60718293a4b5c6d7e8f901234567890a 0",
+        ),
+        (
+            "QueueWindow",
+            "queue-window 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2 01 2c3d4e5f60718293a4b5c6d7e8f901234567890a 0",
+        ),
+        (
+            "QueueWindow",
+            "queue-window 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2 1 main 0",
+        ),
+        (
+            "QueueWindow",
+            "queue-window main 2 1 2c3d4e5f60718293a4b5c6d7e8f901234567890a 0",
+        ),
+        (
+            "QueueWindow",
+            "queue-window 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2 1 2c3d4e5f60718293a4b5c6d7e8f901234567890a x",
+        ),
+        (
+            "QueueWindow",
+            "queue-window 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2 1 2c3d4e5f60718293a4b5c6d7e8f901234567890a 0 1b2c3d4e5f60718293a4b5c6d7e8f90123456789",
+        ),
+        (
+            "QueueWindow",
+            "queue-window 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2 1 2c3d4e5f60718293a4b5c6d7e8f901234567890a 0 1b2c3d4e5f60718293a4b5c6d7e8f90123456789 rust",
+        ),
+        (
+            "QueueWindow",
+            "queue-window 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2 1 2c3d4e5f60718293a4b5c6d7e8f901234567890a 0 1b2c3d4e5f60718293a4b5c6d7e8f90123456789 []",
+        ),
+        (
+            "QueueWindow",
+            "queue-window 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2 1 2c3d4e5f60718293a4b5c6d7e8f901234567890a 0 1b2c3d4e5f60718293a4b5c6d7e8f90123456789 [ \"rust\"]",
+        ),
+        (
+            "QueueWindow",
+            "queue-window 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2 1 2c3d4e5f60718293a4b5c6d7e8f901234567890a 0 tree [\"rust\"]",
+        ),
+        (
+            "QueueUnbuilt",
+            "queue-unbuilt 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1",
+        ),
+        (
+            "QueueUnbuilt",
+            "queue-unbuilt 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0 conflict",
+        ),
+        (
+            "QueueUnbuilt",
+            "queue-unbuilt 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 conflict rust",
+        ),
+        (
+            "QueueUnbuilt",
+            "queue-unbuilt 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 refused",
+        ),
+        (
+            "QueueUnbuilt",
+            "queue-unbuilt 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 refused ",
+        ),
+        ("QueueUnbuilt", "queue-unbuilt main 1 conflict"),
+        (
+            "QueueSteppedOut",
+            "queue-stepped-out 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 failed",
+        ),
+        (
+            "QueueSteppedOut",
+            "queue-stepped-out 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 failed []",
+        ),
+        (
+            "QueueSteppedOut",
+            "queue-stepped-out 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 beside",
+        ),
+        (
+            "QueueSteppedOut",
+            "queue-stepped-out 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 beside 0",
+        ),
+        (
+            "QueueSteppedOut",
+            "queue-stepped-out 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 beside 014",
+        ),
+        (
+            "QueueSteppedOut",
+            "queue-stepped-out 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0 beside 14",
+        ),
+        ("QueueSteppedOut", "queue-stepped-out main 1 beside 14"),
+        (
+            "QueueHeld",
+            "queue-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 3 answer-lost",
+        ),
+        (
+            "QueueHeld",
+            "queue-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 3 answer-lost ",
+        ),
+        (
+            "QueueHeld",
+            "queue-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 3 bored It waits for you",
+        ),
+        (
+            "QueueHeld",
+            "queue-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0 answer-lost It waits for you",
+        ),
+        (
+            "QueueHeld",
+            "queue-held main 3 answer-lost It waits for you",
+        ),
+        (
+            "QueueCleared",
+            "queue-cleared 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
+        ),
+        (
+            "QueueCleared",
+            "queue-cleared 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0",
+        ),
+        (
+            "QueueCleared",
+            "queue-cleared 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 3 4",
+        ),
+        ("QueueCleared", "queue-cleared main 3"),
     ];
 
     #[test]
