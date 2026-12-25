@@ -285,6 +285,58 @@ fn refused<T>() -> Result<T, WorkerError> {
     Err(WorkerError::Failed("the disk is full".into()))
 }
 
+mod review_facts {
+    use super::*;
+    use crate::factory::runs::gating::reviewed_files;
+    use crate::factory::worker::ReviewRead;
+
+    fn answered(facts: Option<String>) -> Option<Vec<String>> {
+        let mut side = Side::running();
+        side.reads(passed());
+        assert!(
+            side.flow.has("council-shadow 2 "),
+            "{:#?}",
+            side.flow.steps()
+        );
+        side.flow.until("review-session-started ", 0);
+        side.flow.gate_is(SessionState::Finished);
+        let head = side.flow.head.clone();
+        side.flow.rig.worker.on_review_read(Ok(ReviewRead {
+            diff_facts: facts,
+            ..ReviewRead::from(ReviewState::Done)
+        }));
+        side.flow.rig.worker.on_factory_file(Ok(FileRead {
+            text: Some(result(0, "done", 1, (0, 0)).replace(HEAD, &head)),
+            head: head.clone(),
+            ..FileRead::default()
+        }));
+        let body = format!(
+            "{}\nscore **5/5** · done\n\n{}",
+            crate::factory::review::POSTED_MARKER,
+            crate::factory::review::posted_state_block(
+                &crate::factory::review::posted_round_state("done", 5, &head)
+            )
+        );
+        let at = side.flow.after_now();
+        side.flow.says(BOT, "Bot", at, &body);
+        side.flow.go();
+        assert!(side.flow.has("review-passed 2"), "{:#?}", side.flow.steps());
+        let events = side.flow.rig.events(&side.flow.run);
+        reviewed_files(&events, 1, &head)
+            .map(|files| files.into_iter().map(|file| file.new_path).collect())
+    }
+
+    #[test]
+    fn the_files_come_from_the_review_that_decides_and_never_from_the_shadow() {
+        let gate: String = b":100644 100644 1111111 2222222 M\x00gate.rs\x001\t1\tgate.rs\x00"
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(answered(Some(gate)), Some(vec!["gate.rs".to_owned()]));
+        assert_eq!(answered(None), None);
+    }
+}
+
 mod asked {
     use super::*;
 

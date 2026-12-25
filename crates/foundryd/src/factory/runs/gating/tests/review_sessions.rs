@@ -2649,6 +2649,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                 flow.rig.worker.on_review_read(Ok(ReviewRead {
                     state,
                     why: Some("review-round prepare exited 2".into()),
+                    ..ReviewRead::from(state)
                 }));
                 flow.rig.worker.on_factory_file(Ok(FileRead {
                     text: None,

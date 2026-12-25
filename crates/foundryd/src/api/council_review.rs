@@ -10,6 +10,7 @@ use foundry_proto::settings::CouncilLens;
 use futures::future::BoxFuture;
 use tokio::time::Instant;
 
+use super::diff_facts::{FACTS_LIMIT, facts, fill, git, run};
 use super::session_job::{
     self, Look, Running, Unprepared, first_lines, holds_result, look_at, plain_factory, put_result,
     remove_stale, write_new,
@@ -42,10 +43,7 @@ pub(super) const RESULT_PATH: &str = FactoryFile::CouncilResult.path();
 const RESULT_WRITING: &str = ".factory/council-result.json.part";
 const COUNCILS: &str = "councils";
 const LOOK_EVERY: Duration = Duration::from_secs(10);
-const GIT_LIMIT: Duration = Duration::from_secs(120);
 const TURN_LIMIT: Duration = Duration::from_secs(20 * 60);
-const FACTS_LIMIT: usize = 512 * 1024;
-const NO_GRAFTS: &str = "/dev/null/foundry-council-grafts";
 const NOTES: &str = ".dw/council.md";
 const STOPPED: &str = "the council review was stopped";
 const CAP: &str = "the council review ran past its 50-minute cap";
@@ -277,40 +275,6 @@ impl CouncilHost for LiveCouncil {
     }
 }
 
-fn git(dir: &Path) -> std::process::Command {
-    let mut command = crate::git_auth::isolated("git", dir);
-    command.env("GIT_GRAFT_FILE", NO_GRAFTS);
-    command
-}
-
-pub(crate) fn fetch_command(
-    copy: &Path,
-    worktree: &Path,
-    base: &str,
-    head: &str,
-) -> std::process::Command {
-    let mut command = git(copy);
-    crate::git_auth::only_local_remotes(&mut command);
-    command
-        .args(["fetch", "--no-tags", "--quiet"])
-        .arg(worktree)
-        .args([base, head]);
-    command
-}
-
-async fn run(command: std::process::Command, what: &str) -> Result<Vec<u8>, String> {
-    let mut command = tokio::process::Command::from(command);
-    match crate::process::output_within(&mut command, GIT_LIMIT).await {
-        None => Err(format!("{what} did not finish in time")),
-        Some(Err(_)) => Err(format!("{what} could not run")),
-        Some(Ok(out)) if out.status.success() => Ok(out.stdout),
-        Some(Ok(out)) => {
-            tracing::warn!(stderr = %crate::workspaces::stderr_tail(&redact(&String::from_utf8_lossy(&out.stderr))), "{what} failed");
-            Err(format!("{what} failed"))
-        }
-    }
-}
-
 struct Scratch {
     path: PathBuf,
     armed: bool,
@@ -368,33 +332,14 @@ async fn in_copy(
     files: &Files,
     facts_limit: usize,
 ) -> Result<Prepared, String> {
-    let range = format!("{}...{}", files.base, files.head);
-    let mut init = git(copy);
-    init.args(["init", "--quiet", "--template="]);
-    run(init, "the copy's git init").await?;
-    run(
-        fetch_command(copy, worktree, &files.base, &files.head),
-        "the copy's git fetch",
-    )
-    .await?;
-    let mut shallow = git(copy);
-    shallow.args(["rev-parse", "--is-shallow-repository"]);
-    let shallow = run(shallow, "the copy's shallow check").await?;
-    if String::from_utf8_lossy(&shallow).trim() != "false" {
-        return Err("the copy is shallow".to_owned());
-    }
-    let mut merge_base = git(copy);
-    merge_base.args(["merge-base", &files.base, &files.head]);
-    run(merge_base, "the merge base")
-        .await
-        .map_err(|_| "the base and the head have no merge base".to_owned())?;
+    fill(copy, worktree, &files.base, &files.head).await?;
     let mut diff = git(copy);
     diff.arg("diff")
         .args(crate::git_auth::PLAIN_DIFF)
-        .args(["--no-color", &range]);
+        .args(["--no-color", &format!("{}...{}", files.base, files.head)]);
     let patch = run(diff, "the patch's git diff").await?;
     let notes = notes(copy, &files.base).await?;
-    let facts = facts(copy, &range, facts_limit).await;
+    let facts = facts(copy, &files.base, &files.head, facts_limit).await;
     let body = council::council_body(&BodyParts {
         issue_body: &files.issue_body,
         title: &files.title,
@@ -431,28 +376,6 @@ async fn notes(copy: &Path, base: &str) -> Result<Option<String>, String> {
     let bytes = run(read, "the notes' git cat-file").await?;
     let text = String::from_utf8_lossy(&bytes);
     Ok(Some(redact(council::cut_notes(&text))))
-}
-
-async fn facts(copy: &Path, range: &str, limit: usize) -> Result<String, String> {
-    let mut command = git(copy);
-    command.arg("diff").args(crate::git_auth::PLAIN_DIFF).args([
-        "--raw",
-        "--numstat",
-        "-M",
-        "-z",
-        range,
-    ]);
-    let out = run(command, "the diff facts' git diff").await?;
-    if out.len() > limit {
-        return Err(format!("the diff facts are over {} KiB", limit / 1024));
-    }
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut hex = String::with_capacity(out.len() * 2);
-    for byte in &out {
-        hex.push(char::from(DIGITS[usize::from(byte >> 4)]));
-        hex.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
-    }
-    Ok(hex)
 }
 
 async fn held(worktree: &Path, head: &str, run: &str) -> bool {
@@ -2280,6 +2203,234 @@ mod tests {
         }
     }
 
+    mod review_facts {
+        use super::*;
+        use crate::api::review_round::tests::review_facts::of_a_passed_round;
+        use crate::factory::council::FileFact;
+        use crate::factory::ledger::events::Event;
+        use crate::factory::ledger::steps::{
+            CouncilEnd, CouncilKind, CouncilSeatEnd, ReviewedDiff, Step,
+        };
+        use crate::factory::runs::gating::reviewed_files;
+        use foundry_proto::factory::{RunEvent, RunId};
+
+        fn many_kinds() -> Repo {
+            let mut repo = repo();
+            let tree = repo.path.clone();
+            git(&tree, &["checkout", "-q", "--detach", &repo.base]);
+            let long: String = (0..40).map(|n| format!("line {n}\n")).collect();
+            std::fs::write(tree.join("before.rs"), &long).unwrap();
+            std::fs::write(tree.join("gone.rs"), "a\nb\n").unwrap();
+            std::fs::write(tree.join("link"), "not a link\n").unwrap();
+            std::fs::write(tree.join("logo.bin"), b"\x00\x01\x02").unwrap();
+            git(&tree, &["add", "before.rs", "gone.rs", "link", "logo.bin"]);
+            git(&tree, &["commit", "-q", "-m", "base"]);
+            repo.base = git(&tree, &["rev-parse", "HEAD"]);
+            git(&tree, &["mv", "before.rs", "after name.rs"]);
+            std::fs::write(tree.join("after name.rs"), format!("{long}more\n")).unwrap();
+            std::fs::write(tree.join("logo.bin"), b"\x00\x03").unwrap();
+            std::fs::remove_file(tree.join("link")).unwrap();
+            std::os::unix::fs::symlink("a.rs", tree.join("link")).unwrap();
+            git(&tree, &["rm", "-q", "gone.rs"]);
+            git(&tree, &["add", "after name.rs", "link", "logo.bin"]);
+            git(&tree, &["commit", "-q", "-m", "head"]);
+            repo.head = git(&tree, &["rev-parse", "HEAD"]);
+            repo
+        }
+
+        fn fact(
+            paths: (&str, &str),
+            modes: (&str, &str),
+            status: char,
+            lines: Option<(u64, u64)>,
+        ) -> FileFact {
+            FileFact {
+                old_path: paths.0.to_owned(),
+                new_path: paths.1.to_owned(),
+                old_mode: modes.0.to_owned(),
+                new_mode: modes.1.to_owned(),
+                status,
+                additions: lines.map(|(added, _)| added),
+                deletions: lines.map(|(_, deleted)| deleted),
+            }
+        }
+
+        fn files(steps: &[Step], head: &str) -> Option<Vec<FileFact>> {
+            let events: Vec<RunEvent> = steps
+                .iter()
+                .map(|step| {
+                    let (name, data) = Event::StepChanged {
+                        step: step.to_string(),
+                    }
+                    .parts();
+                    RunEvent {
+                        run: RunId::new("o/foundry", 7, 1).unwrap(),
+                        generation: 1,
+                        ts: String::new(),
+                        ms: 1,
+                        event: name.into(),
+                        data,
+                        cause: None,
+                    }
+                })
+                .collect();
+            reviewed_files(&events, 1, head)
+        }
+
+        async fn after_a_council(repo: &Repo) -> Option<Vec<FileFact>> {
+            let host = Scripted::new(repo, vec![answers(yes(), None); 3]);
+            let (_, read) = review(&host, repo).await;
+            let done = done(read);
+            let head = repo.head.clone();
+            let steps = [
+                Step::CouncilRequested {
+                    attempt: 1,
+                    k: 2,
+                    head: head.clone(),
+                    target: "machine".into(),
+                    workspace: "workspace".into(),
+                    review: 1,
+                },
+                Step::council_ended(
+                    2,
+                    CouncilEnd {
+                        seats: CouncilLens::ALL
+                            .into_iter()
+                            .map(|lens| CouncilSeatEnd {
+                                lens,
+                                model: "opus".into(),
+                                effort: "high".into(),
+                                ready: true,
+                                win: None,
+                                risk: None,
+                            })
+                            .collect(),
+                        clean: done.clean_pass,
+                        diff_facts: done.diff_facts,
+                        diff_facts_failed: done.diff_facts_failed,
+                    },
+                ),
+                Step::CouncilSaved {
+                    pr: 12,
+                    kind: CouncilKind::Review,
+                    review: 1,
+                    head: head.clone(),
+                    base: repo.base.clone(),
+                    clean: true,
+                    open: Vec::new(),
+                    closed: Vec::new(),
+                    settled: Vec::new(),
+                },
+                Step::CouncilPosted { k: 2, comment: 99 },
+            ];
+            files(&steps, &head)
+        }
+
+        async fn after_review_gate(repo: &Repo) -> Option<Vec<FileFact>> {
+            let read = of_a_passed_round(&repo.path, &repo.base, &repo.head).await;
+            let head = repo.head.clone();
+            let steps = [
+                Step::ReviewSessionRequested {
+                    attempt: 1,
+                    k: 2,
+                    head: head.clone(),
+                    target: "machine".into(),
+                    workspace: "workspace".into(),
+                },
+                Step::ReviewFacts {
+                    k: 2,
+                    head: head.clone(),
+                    diff: ReviewedDiff {
+                        diff_facts: read.diff_facts,
+                        diff_facts_failed: read.diff_facts_failed,
+                    },
+                },
+                Step::ReviewSaved {
+                    k: 2,
+                    status: "done".into(),
+                    round: 1,
+                    score: "5".into(),
+                    head: head.clone(),
+                    blockers: 0,
+                    actions: 0,
+                    settled: 0,
+                    comment: "https://github.com/o/r/pull/12#issuecomment-77".into(),
+                    ids: Vec::new(),
+                },
+                Step::ReviewPassed { k: 2 },
+            ];
+            files(&steps, &head)
+        }
+
+        #[tokio::test]
+        async fn both_reviews_answer_the_same_files_for_one_branch() {
+            let repo = many_kinds();
+
+            let council = after_a_council(&repo).await;
+            let review_gate = after_review_gate(&repo).await;
+
+            let file = "100644";
+            assert_eq!(
+                council,
+                Some(vec![
+                    fact(
+                        ("before.rs", "after name.rs"),
+                        (file, file),
+                        'R',
+                        Some((1, 0))
+                    ),
+                    fact(("gone.rs", "gone.rs"), (file, "000000"), 'D', Some((0, 2))),
+                    fact(("link", "link"), (file, "120000"), 'T', Some((1, 1))),
+                    fact(("logo.bin", "logo.bin"), (file, file), 'M', None),
+                ])
+            );
+            assert_eq!(review_gate, council);
+        }
+
+        #[tokio::test]
+        async fn a_base_that_moved_after_the_branch_was_cut_adds_none_of_its_own_files() {
+            let mut repo = repo();
+            let tree = repo.path.clone();
+            let cut = repo.base.clone();
+            let before = after_a_council(&repo).await;
+            git(&tree, &["checkout", "-q", "-b", "moved", &cut]);
+            std::fs::create_dir_all(tree.join(".dw")).unwrap();
+            std::fs::write(tree.join(".dw/x"), "theirs\n").unwrap();
+            git(&tree, &["add", ".dw/x"]);
+            git(&tree, &["commit", "-q", "-m", "the base moves"]);
+            repo.base = git(&tree, &["rev-parse", "HEAD"]);
+            git(&tree, &["checkout", "-q", "--detach", &repo.head]);
+
+            let council = after_a_council(&repo).await;
+            let review_gate = after_review_gate(&repo).await;
+
+            let names: Vec<&str> = council
+                .as_deref()
+                .unwrap()
+                .iter()
+                .map(|file| file.new_path.as_str())
+                .collect();
+            assert!(!names.is_empty());
+            assert!(!names.contains(&".dw/x"), "{names:?}");
+            assert_eq!(council, before);
+            assert_eq!(review_gate, council);
+        }
+
+        #[tokio::test]
+        async fn a_branch_that_changes_nothing_is_an_empty_list_after_either_review() {
+            let mut repo = repo();
+            git(
+                &repo.path,
+                &["commit", "-q", "--allow-empty", "-m", "nothing"],
+            );
+            repo.base = repo.head.clone();
+            repo.head = git(&repo.path, &["rev-parse", "HEAD"]);
+
+            assert_eq!(after_a_council(&repo).await, Some(Vec::new()));
+            assert_eq!(after_review_gate(&repo).await, Some(Vec::new()));
+        }
+    }
+
     mod copy {
         use super::*;
 
@@ -2594,7 +2745,12 @@ mod tests {
 
         #[test]
         fn the_fetch_takes_local_remotes_only_with_no_lazy_fetch_no_grafts_and_no_token() {
-            let command = fetch_command(Path::new("/copy"), Path::new("/tree"), "b", "h");
+            let command = crate::api::diff_facts::fetch_command(
+                Path::new("/copy"),
+                Path::new("/tree"),
+                "b",
+                "h",
+            );
 
             assert_eq!(
                 crate::git_auth::allowed_protocols(&command).map(|(_, value)| value),
@@ -2610,7 +2766,10 @@ mod tests {
                 })
                 .collect();
             assert_eq!(envs["GIT_NO_LAZY_FETCH"].as_deref(), Some("1"));
-            assert_eq!(envs["GIT_GRAFT_FILE"].as_deref(), Some(NO_GRAFTS));
+            assert_eq!(
+                envs["GIT_GRAFT_FILE"].as_deref(),
+                Some(crate::api::diff_facts::NO_GRAFTS)
+            );
             for token in ["GITHUB_TOKEN", "GH_TOKEN", "FOUNDRY_GIT_TOKEN"] {
                 assert!(envs.get(token).is_none_or(Option::is_none), "{token}");
             }

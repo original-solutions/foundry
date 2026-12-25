@@ -766,6 +766,109 @@ fn red_ci_dropping_already_posted_review_saves_round_without_charging_review_rou
     assert_eq!(tally.review_rounds, 0);
 }
 
+mod review_facts {
+    use super::*;
+    use crate::factory::worker::ReviewRead;
+
+    #[test]
+    fn a_posted_review_saved_as_it_is_dropped_keeps_its_facts() {
+        let flow = started_while_ci_pending();
+        flow.rig.worker.on_review_read(Ok(ReviewRead {
+            diff_facts: Some("3a00".into()),
+            ..ReviewRead::from(ReviewState::Done)
+        }));
+        flow.rig.worker.on_factory_file(Ok(FileRead {
+            head: HEAD.into(),
+            text: Some(result(10, "open", 1, (1, 0))),
+            ..FileRead::default()
+        }));
+
+        red(&flow.hub);
+        assert_eq!(flow.go(), GateStep::SentBack { attempt: 1 });
+        let steps = flow.rig.steps(&flow.run);
+        let at = |prefix: &str| steps.iter().position(|step| step.starts_with(prefix));
+        let facts = at(&format!(r#"review-facts 2 {HEAD} {{"diff_facts":"3a00"}}"#));
+        assert!(facts.is_some(), "{steps:#?}");
+        assert!(facts < at("review-saved 2 "), "{steps:#?}");
+        assert!(at("review-saved 2 ") < at("review-dropped 2"), "{steps:#?}");
+    }
+
+    fn dropped_while_running(posted: bool, text: Option<String>) -> Vec<String> {
+        dropped_at(ReviewState::Running, Some(posted), text)
+    }
+
+    fn dropped_at(state: ReviewState, posted: Option<bool>, text: Option<String>) -> Vec<String> {
+        let flow = started_while_ci_pending();
+        flow.rig.worker.on_review_read(Ok(ReviewRead {
+            posted,
+            ..ReviewRead::from(state)
+        }));
+        flow.rig.worker.on_factory_file(Ok(FileRead {
+            head: HEAD.into(),
+            text,
+            ..FileRead::default()
+        }));
+
+        red(&flow.hub);
+        assert_eq!(flow.go(), GateStep::SentBack { attempt: 1 });
+        flow.rig.steps(&flow.run)
+    }
+
+    #[test]
+    fn a_review_dropped_after_its_post_but_before_its_facts_is_saved_with_the_reason() {
+        let steps = dropped_while_running(true, Some(result(10, "open", 1, (1, 0))));
+        let at = |prefix: &str| steps.iter().position(|step| step.starts_with(prefix));
+        let facts = at(&format!(
+            r#"review-facts 2 {HEAD} {{"diff_facts":null,"diff_facts_failed":"the worker sent no diff facts"}}"#
+        ));
+        assert!(facts.is_some(), "{steps:#?}");
+        assert!(facts < at("review-saved 2 "), "{steps:#?}");
+        assert!(at("review-saved 2 ") < at("review-dropped 2"), "{steps:#?}");
+    }
+
+    #[test]
+    fn a_review_dropped_before_it_posted_on_this_commit_saves_nothing() {
+        let other = result(10, "open", 1, (1, 0)).replace(HEAD, &"9".repeat(40));
+        for (posted, text) in [
+            (true, None),
+            (true, Some(other)),
+            (false, Some(result(10, "open", 1, (1, 0)))),
+            (false, Some(result(0, "done", 1, (0, 0)))),
+        ] {
+            let steps = dropped_while_running(posted, text);
+            let has = |prefix: &str| steps.iter().any(|step| step.starts_with(prefix));
+            assert!(has("review-dropped 2"), "{steps:#?}");
+            assert!(!has("review-saved 2 "), "{steps:#?}");
+            assert!(!has("review-facts 2 "), "{steps:#?}");
+        }
+    }
+
+    #[test]
+    fn a_review_dropped_once_done_is_saved_unless_its_worker_says_post_wrote_nothing() {
+        for (posted, saved) in [(None, true), (Some(true), true), (Some(false), false)] {
+            for text in [result(10, "open", 1, (1, 0)), result(0, "done", 1, (0, 0))] {
+                let steps = dropped_at(ReviewState::Done, posted, Some(text));
+                let has = |prefix: &str| steps.iter().any(|step| step.starts_with(prefix));
+                assert!(has("review-dropped 2"), "{steps:#?}");
+                assert_eq!(has("review-saved 2 "), saved, "{posted:?} {steps:#?}");
+                assert_eq!(has("review-facts 2 "), saved, "{posted:?} {steps:#?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_review_dropped_while_running_is_not_saved_when_its_worker_does_not_say_it_posted() {
+        let steps = dropped_at(
+            ReviewState::Running,
+            None,
+            Some(result(10, "open", 1, (1, 0))),
+        );
+        let has = |prefix: &str| steps.iter().any(|step| step.starts_with(prefix));
+        assert!(has("review-dropped 2"), "{steps:#?}");
+        assert!(!has("review-saved 2 "), "{steps:#?}");
+    }
+}
+
 #[test]
 fn review_could_not_run_exhausts_while_ci_pending() {
     let mut flow = started_while_ci_pending();

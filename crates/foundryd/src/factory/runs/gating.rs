@@ -519,6 +519,12 @@ pub(super) struct CouncilPass {
     pub(super) posted_ms: u64,
 }
 
+pub fn reviewed_files(events: &[RunEvent], attempt: u32, sha: &str) -> Option<Vec<FileFact>> {
+    let log = Log::read(events);
+    let raw = crate::join::unhex(log.passing_facts(attempt, sha)?)?;
+    council::diff_facts(&raw).ok()
+}
+
 pub(super) fn council_pass(events: &[RunEvent]) -> Option<CouncilPass> {
     let seen = read_progress(events);
     let pass = seen.pass.filter(|_| seen.state == Some(State::PrOpen))?;
@@ -587,13 +593,6 @@ pub(in crate::factory) fn gate_pass(
         reviewed,
         needs_person,
     })
-}
-
-pub fn reviewed_files(events: &[RunEvent], attempt: u32, sha: &str) -> Option<Vec<FileFact>> {
-    let log = Log::read(events);
-    let council = log.council_pass(attempt, sha)?.council.as_ref()?;
-    let raw = crate::join::unhex(council.end.as_ref()?.diff_facts.as_deref()?)?;
-    council::diff_facts(&raw).ok()
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1140,6 +1139,7 @@ struct Log {
     ci: Vec<(CiWaiting, usize)>,
     saved: Vec<SavedRound>,
     review_passed: BTreeSet<u32>,
+    review_facts: BTreeMap<u32, (String, Option<String>)>,
     posted: Option<(u32, String)>,
     reread: BTreeSet<u32>,
     checks_spent: Duration,
@@ -1452,14 +1452,33 @@ impl Log {
     }
 
     fn passed_review(&self, attempt: u32, sha: &str) -> Option<&review::Saved> {
-        self.saved
-            .iter()
-            .rev()
-            .filter(|round| round.attempt == attempt && self.review_passed.contains(&round.k))
-            .map(|round| &round.saved)
-            .find(|saved| {
-                saved.status == "done" && saved.score == "5" && saved.head.eq_ignore_ascii_case(sha)
-            })
+        self.passed_round(attempt, sha).map(|round| &round.saved)
+    }
+
+    fn passed_round(&self, attempt: u32, sha: &str) -> Option<&SavedRound> {
+        self.saved.iter().rev().find(|round| {
+            round.attempt == attempt
+                && self.review_passed.contains(&round.k)
+                && round.saved.status == "done"
+                && round.saved.score == "5"
+                && round.saved.head.eq_ignore_ascii_case(sha)
+        })
+    }
+
+    fn passing_facts(&self, attempt: u32, sha: &str) -> Option<&str> {
+        let council = self.council_pass(attempt, sha);
+        let round = self.passed_round(attempt, sha);
+        match (council, round) {
+            (Some(req), round) if round.is_none_or(|round| round.k < req.k) => {
+                let end = req.council.as_ref()?.end.as_ref()?;
+                end.diff_facts.as_deref()
+            }
+            (_, Some(round)) => {
+                let (head, facts) = self.review_facts.get(&round.k)?;
+                facts.as_deref().filter(|_| head.eq_ignore_ascii_case(sha))
+            }
+            _ => None,
+        }
     }
 
     fn council_passed(&self, attempt: u32, sha: &str) -> bool {
@@ -1966,6 +1985,9 @@ impl Log {
                     },
                 };
                 self.saved.push(saved);
+            }
+            Step::ReviewFacts { k, head, diff } => {
+                self.review_facts.insert(k, (head, diff.diff_facts));
             }
             Step::ReviewPassed { k } => {
                 self.review_passed.insert(k);

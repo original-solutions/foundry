@@ -166,6 +166,7 @@ pub(crate) use carry::{answered, not_carried, untaken};
 mod changes;
 mod council_review;
 pub mod council_settings;
+mod diff_facts;
 pub mod digest;
 mod director;
 mod director_job;
