@@ -18,6 +18,7 @@ use foundry_proto::factory::{
     NotHolding, RunId, Waiting,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
+use foundry_proto::settings::{Project, SharedSettings};
 
 use crate::clock::Clock;
 
@@ -25,6 +26,16 @@ use crate::clock::Clock;
 pub const FINISHED_KEPT: usize = 20;
 
 pub const SPENT_UNTIL: &str = " is spent until ";
+
+pub(crate) fn factory_on(settings: &SharedSettings) -> impl Iterator<Item = &Project> {
+    settings.projects.iter().filter(|project| {
+        settings
+            .project_factory
+            .get(&project.id)
+            .is_some_and(|f| f.on)
+            || settings.project_host.get(&project.id).is_some_and(|h| h.on)
+    })
+}
 
 /// The status a machine believes for one project, from every writer's status of it, with the
 /// writer that wrote it.

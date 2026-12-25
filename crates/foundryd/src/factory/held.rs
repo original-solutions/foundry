@@ -29,7 +29,7 @@ use foundry_proto::ids::{MachineId, ProjectId};
 use crate::clock::Clock;
 use crate::codex_models::{self, CODEX_READ_HOME, CodexRead};
 use crate::factory::cutoff::CUT_OFF_AFTER;
-use crate::factory::status::Freshness;
+use crate::factory::status::{Freshness, factory_on};
 use crate::file_stamp::FileStamp;
 use crate::process::ran;
 use crate::sandbox::{CREDENTIALS_REASON, SANDBOX_REASON, SandboxCheck};
@@ -726,7 +726,7 @@ pub(super) fn unheard(
 ) -> Result<Vec<ProjectId>, StoreError> {
     let listed = store.held(me)?.map(|held| held.unheard).unwrap_or_default();
     let settings = store.settings_shared()?;
-    let mut unheard: Vec<ProjectId> = crate::attention::factory_on(&settings)
+    let mut unheard: Vec<ProjectId> = factory_on(&settings)
         .map(|project| project.id)
         .filter(|project| {
             let never = freshness.since_heard(*project).is_none();
