@@ -166,16 +166,25 @@ impl fmt::Display for QueueResult {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum QueueSentBack {
     Conflict,
-    Checks { names: String },
+    Checks { names: String, run: Option<String> },
 }
 
 impl QueueSentBack {
     fn parse(text: &str) -> Option<QueueSentBack> {
         match text.split_once(' ') {
             None => (text == "conflict").then_some(QueueSentBack::Conflict),
-            Some(("checks", names)) => Some(QueueSentBack::Checks {
-                names: words(names)?,
-            }),
+            Some(("checks", rest)) => match rest.split_once(' ') {
+                Some((run, names)) if run.starts_with("https://") && !names.is_empty() => {
+                    Some(QueueSentBack::Checks {
+                        names: names.to_owned(),
+                        run: Some(run.to_owned()),
+                    })
+                }
+                _ => Some(QueueSentBack::Checks {
+                    names: words(rest)?,
+                    run: None,
+                }),
+            },
             Some(_) => None,
         }
     }
@@ -185,7 +194,11 @@ impl fmt::Display for QueueSentBack {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             QueueSentBack::Conflict => f.write_str("conflict"),
-            QueueSentBack::Checks { names } => write!(f, "checks {names}"),
+            QueueSentBack::Checks { names, run: None } => write!(f, "checks {names}"),
+            QueueSentBack::Checks {
+                names,
+                run: Some(run),
+            } => write!(f, "checks {run} {names}"),
         }
     }
 }

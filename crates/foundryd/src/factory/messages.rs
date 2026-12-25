@@ -155,6 +155,7 @@ pub struct WorkLeft {
 
 /// The longest name, branch or link a message shows in its own sentences, in characters.
 const NAME_LIMIT: usize = 200;
+const QUEUE_CHECKS_LIMIT: usize = 1000;
 
 /// A branch name from git, a session or an issue as one line of a comment's prose: cleaned to
 /// one line, cut at [`NAME_LIMIT`] characters, and escaped so it pings nobody and forges no
@@ -1112,6 +1113,18 @@ pub fn resolve_conflicts_text(base: &str) -> String {
     )
 }
 
+pub fn queue_checks_text(base: &str, checks: &str, run: Option<&str>) -> String {
+    let branch = one_line(base, NAME_LIMIT);
+    let checks = one_line(checks, QUEUE_CHECKS_LIMIT);
+    let run = match run {
+        Some(run) => format!(" Its run is {}.", one_line(run, QUEUE_CHECKS_LIMIT)),
+        None => String::new(),
+    };
+    format!(
+        "The merge queue tested this pull request on top of {branch} as it is now, and these checks failed on it: {checks}.{run} First fetch and merge origin/{branch} into this branch (git fetch origin {branch} && git merge origin/{branch}). Then make them pass on the merged branch, run the tests they cover, and push to the same branch."
+    )
+}
+
 /// Why the gate failed: a command failed, or the branch conflicts with `base` on `paths`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GateFailure {
@@ -1149,6 +1162,7 @@ pub enum FeedbackKind {
     PrComment,
     IssueComment,
     Conflict,
+    QueueChecks,
 }
 
 /// A review's comment on a line of the diff, or on a file when `line` is `None`.
@@ -1183,6 +1197,7 @@ fn feedback_kind(kind: &FeedbackKind) -> &'static str {
         FeedbackKind::PrComment => "pull request comment",
         FeedbackKind::IssueComment => "issue comment",
         FeedbackKind::Conflict => "request to resolve a merge conflict",
+        FeedbackKind::QueueChecks => "failed test in the merge queue",
     }
 }
 

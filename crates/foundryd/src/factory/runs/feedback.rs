@@ -311,7 +311,7 @@ use crate::factory::github::read::{
 use crate::factory::github::{OtherKind, TrackerError};
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
-use crate::factory::ledger::steps::{ReadResult, RoundKind, Step};
+use crate::factory::ledger::steps::{QueueSentBack, ReadResult, RoundKind, Step};
 use crate::factory::lifecycle::{Event as LifecycleEvent, State, transition};
 use crate::factory::messages::{self, CommentDropReason, LAUNCH_FAILED, Message};
 use crate::factory::placing::{self, Reserved, Slots};
@@ -366,18 +366,33 @@ pub fn ask_to_resolve_conflicts(
     Ok(ConflictsAsk::Recorded)
 }
 
-fn conflicts_pending(events: &[RunEvent]) -> bool {
-    let asked = events.iter().rposition(|event| {
-        step_text(event).is_some_and(|text| Step::parse(&text) == Step::ConflictsAsked)
-    });
-    let decided = events.iter().rposition(|event| {
+pub fn conflicts_decided(events: &[RunEvent]) -> Option<usize> {
+    events.iter().rposition(|event| {
         event.event == names::FEEDBACK_RELAUNCHING
             && matches!(
                 Event::from_parts(&event.event, &event.data),
                 Some(Event::FeedbackRelaunching { items, .. })
                     if items.iter().any(|item| item == CONFLICTS_ITEM)
             )
+    })
+}
+
+fn why_asked(events: &[RunEvent]) -> Option<QueueSentBack> {
+    let since = conflicts_decided(events).map_or(0, |decided| decided + 1);
+    events[since..]
+        .iter()
+        .rev()
+        .find_map(|event| match Step::parse(&step_text(event)?) {
+            Step::QueueSentBack { why, .. } => Some(why),
+            _ => None,
+        })
+}
+
+fn conflicts_pending(events: &[RunEvent]) -> bool {
+    let asked = events.iter().rposition(|event| {
+        step_text(event).is_some_and(|text| Step::parse(&text) == Step::ConflictsAsked)
     });
+    let decided = conflicts_decided(events);
     match (asked, decided) {
         (Some(asked), Some(decided)) => asked > decided,
         (asked, None) => asked.is_some(),
@@ -1341,10 +1356,20 @@ fn read_and_decide(
     let mut converted: Vec<messages::Feedback> = Vec::new();
     let mut ids: Vec<String> = Vec::new();
     if asked {
+        let (kind, body) = match why_asked(events) {
+            Some(QueueSentBack::Checks { names, run }) => (
+                messages::FeedbackKind::QueueChecks,
+                messages::queue_checks_text(&pull.base_ref, &names, run.as_deref()),
+            ),
+            Some(QueueSentBack::Conflict) | None => (
+                messages::FeedbackKind::Conflict,
+                messages::resolve_conflicts_text(&pull.base_ref),
+            ),
+        };
         converted.push(messages::Feedback {
             author: "foundry".into(),
-            kind: messages::FeedbackKind::Conflict,
-            body: messages::resolve_conflicts_text(&pull.base_ref),
+            kind,
+            body,
             inline: vec![],
             inline_unread: 0,
         });
