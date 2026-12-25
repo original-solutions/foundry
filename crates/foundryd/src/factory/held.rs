@@ -970,6 +970,7 @@ mod tests {
         store: Arc<Mutex<Store>>,
         secrets: Arc<FileSecrets>,
         clock: Arc<FakeClock>,
+        freshness: Arc<Freshness>,
         me: MachineId,
         skill: PathBuf,
         task: tokio::task::JoinHandle<()>,
@@ -1095,6 +1096,7 @@ mod tests {
             lists: lists.clone(),
         });
         let clock = Arc::new(FakeClock::new());
+        let freshness = Arc::new(Freshness::new(clock.clone()));
         let me = MachineId::random();
         let skill = dir.path().join("hub");
         let task = tokio::spawn(run_with(
@@ -1112,13 +1114,14 @@ mod tests {
             codex,
             Some(dir.path().to_path_buf()),
             clock.clone(),
-            None,
+            Some(freshness.clone()),
         ));
         let rig = Rig {
             dir,
             store,
             secrets,
             clock,
+            freshness,
             me,
             skill,
             task,
@@ -1856,6 +1859,7 @@ mod tests {
             dir,
             store,
             secrets: Arc::new(FileSecrets::new(PathBuf::from("unused"))),
+            freshness: Arc::new(Freshness::new(clock.clone())),
             clock,
             me,
             skill: PathBuf::from("unused"),
@@ -2330,9 +2334,8 @@ mod tests {
             on: ProjectId,
         }
 
-        fn worker() -> Worker {
-            let (dir, store, secrets, me) = rig_without_a_task();
-            let (on, off) = (ProjectId::random(), ProjectId::random());
+        fn one_of_two_factories_on(on: ProjectId) -> SharedSettings {
+            let off = ProjectId::random();
             let mut settings = SharedSettings {
                 seq: 9,
                 projects: [on, off]
@@ -2351,6 +2354,36 @@ mod tests {
                     ..ProjectFactory::default()
                 },
             );
+            settings
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn the_running_loop_publishes_the_list_and_clears_it_once_heard() {
+            let rig = rig();
+            let first = version_after(&rig, None).await;
+            assert_eq!(held(&rig).unwrap().unheard, []);
+            let on = ProjectId::random();
+            let settings = one_of_two_factories_on(on);
+            assert!(rig.store.lock().unwrap().apply_settings(settings).unwrap());
+
+            pass(&rig, UNHEARD_AFTER).await;
+            let second = version_after(&rig, first).await;
+            assert_eq!(held(&rig).unwrap().unheard, [on]);
+
+            rig.freshness.received(&build(PassResults {
+                generation: 1,
+                pass: 1,
+                ..PassResults::new(on)
+            }));
+            pass(&rig, CHECK_EVERY).await;
+            assert!(version_after(&rig, second).await > second);
+            assert_eq!(held(&rig).unwrap().unheard, []);
+        }
+
+        fn worker() -> Worker {
+            let (dir, store, secrets, me) = rig_without_a_task();
+            let on = ProjectId::random();
+            let settings = one_of_two_factories_on(on);
             assert!(store.lock().unwrap().apply_settings(settings).unwrap());
             let clock = Arc::new(FakeClock::new());
             let freshness = Freshness::new(clock.clone());
