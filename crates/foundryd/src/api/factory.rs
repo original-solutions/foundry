@@ -3821,7 +3821,14 @@ async fn project_factory(
     ];
     if let Some(mut held) = view.held_since(&keys, stamp).await {
         if let Some(stored) = held.project_factory.remove(&project) {
-            factory = stored;
+            let queue_key = StampKey::Setting(SettingKey::ProjectQueue(project));
+            let brought_the_queue = held.stamps.get(&queue_key).is_some_and(|at| *at >= stamp);
+            factory = if brought_the_queue {
+                stored
+            } else {
+                let queue = stored.queue_with(&factory, &fields);
+                stored.with_queue(queue)
+            };
         }
     } else if let Some(held) = view.held_after_save().await {
         fill_unnamed(&held, &project, &mut factory, &keeps);
