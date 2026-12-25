@@ -41,6 +41,11 @@ pub const RAN_TOO_LONG: &str = "ran longer than 30 minutes";
 
 /// How long a gate's machine may be unreachable before the gate could not run.
 pub const MACHINE_GONE_AFTER: Duration = Duration::from_secs(5 * 60);
+pub const GONE_MINUTES: u64 = MACHINE_GONE_AFTER.as_secs() / 60;
+
+pub fn is_gone(unreachable_for: Duration) -> bool {
+    unreachable_for >= MACHINE_GONE_AFTER
+}
 
 /// The passes to wait after each failure to run, in order. A failure past these has no retry.
 const RETRY_PASSES: [u32; 4] = [1, 2, 4, 8];
@@ -251,10 +256,9 @@ pub fn could_not_run(
     if let Some(error) = create {
         return Some(format!("the gate workspace could not be made: {error}"));
     }
-    if unreachable_for >= MACHINE_GONE_AFTER {
+    if is_gone(unreachable_for) {
         return Some(format!(
-            "the gate's machine was unreachable for {} minutes",
-            MACHINE_GONE_AFTER.as_secs() / 60
+            "the gate's machine was unreachable for {GONE_MINUTES} minutes"
         ));
     }
     (terminal == Some((TerminalState::Exited, None)))

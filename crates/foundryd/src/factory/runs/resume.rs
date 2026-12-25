@@ -298,7 +298,7 @@ use foundry_proto::state::SessionState;
 use super::gating::{self, Interrupted};
 use super::progress::{
     self, Current, Seen, UNREACHABLE_FOR, build_workspaces, feedback_name, highest_feedback_round,
-    highest_resumes, kept_workspace, parse_machine, pending_relaunch, read_progress,
+    highest_resumes, is_lost, kept_workspace, parse_machine, pending_relaunch, read_progress,
     resume_interrupted, resume_name, step_text, workspace_machine,
 };
 use super::resumed;
@@ -921,7 +921,7 @@ fn waiting_claim(
                 .map_or(made_on, |record| record.owner);
             let archived = view.archived(workspace);
             let lost = archived
-                || view.unreachable_for(Target::Machine(owner)) >= UNREACHABLE_FOR
+                || is_lost(view.unreachable_for(Target::Machine(owner)))
                 || (moved.is_some() && moved_since);
             if seen.thread_id.is_some() || seen.launch_sent || !lost {
                 return Ok(Err("has its build workspace"));
@@ -1505,7 +1505,7 @@ fn not_shown(ctx: &RunContext<'_>, run: &RunId, seen: &Seen) -> Option<Ended> {
         return Some(Ended::Gone);
     };
     let machine = workspace_machine(seen, workspace).map(Target::Machine);
-    if machine.is_some_and(|machine| ctx.view.unreachable_for(machine) >= UNREACHABLE_FOR) {
+    if machine.is_some_and(|machine| is_lost(ctx.view.unreachable_for(machine))) {
         return Some(Ended::Unreachable);
     }
     let online = machine.is_none_or(|machine| ctx.view.online(machine));
@@ -1517,7 +1517,7 @@ fn not_shown(ctx: &RunContext<'_>, run: &RunId, seen: &Seen) -> Option<Ended> {
     if online {
         (waited >= RESTORED_SHOWS_WITHIN).then_some(Ended::Gone)
     } else {
-        (waited >= UNREACHABLE_FOR).then_some(Ended::Unreachable)
+        is_lost(waited).then_some(Ended::Unreachable)
     }
 }
 

@@ -19,6 +19,7 @@ use crate::factory::lifecycle::State;
 use crate::factory::messages::{
     self, CommandFailure, FailedCheck, GateFailure, SESSION_GONE, STOPPED_BY_HAND,
 };
+use crate::factory::runs::progress::UNREACHABLE_FOR;
 use crate::factory::worker::{
     AlwaysHeld, Call, FleetViewBuilder, HostCall, Lost, StoreView, Target, WorkerError,
 };

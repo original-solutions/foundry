@@ -13,8 +13,8 @@ use foundry_proto::settings::SharedSettings;
 use super::directing::known_apps;
 use super::gating;
 use super::progress::{
-    Seen, UNREACHABLE_FOR, launched_workspace, read_progress, resumed_in_place, run_machine,
-    step_text, text_stop, workspace_machine,
+    Seen, is_lost, launched_workspace, read_progress, resumed_in_place, run_machine, step_text,
+    text_stop, workspace_machine,
 };
 use super::round::model_of;
 use super::start::{approval, claims_paused};
@@ -736,11 +736,11 @@ fn text_changed(issue: u64) -> String {
 }
 
 fn lost_for_long(ctx: &RunContext<'_>, seen: &Seen) -> bool {
-    placed_on(seen).is_some_and(|target| ctx.view.unreachable_for(target) >= UNREACHABLE_FOR)
+    placed_on(seen).is_some_and(|target| is_lost(ctx.view.unreachable_for(target)))
 }
 
 fn unanswered_for_long(ctx: &RunContext<'_>, held: &StoredResumeAsk) -> bool {
-    ctx.reads().unanswered_for(held, ctx.clock.now()) >= UNREACHABLE_FOR
+    is_lost(ctx.reads().unanswered_for(held, ctx.clock.now()))
 }
 
 fn placed_on(seen: &Seen) -> Option<Target> {

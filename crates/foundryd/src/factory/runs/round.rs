@@ -6,7 +6,7 @@ use foundry_proto::state::{SessionState, TerminalState};
 use serde_json::Value;
 
 use super::building::{SANDBOX_WAIT, sandbox_waiting_since};
-use super::progress::{Seen, UNREACHABLE_FOR, step_text, text_stop};
+use super::progress::{Seen, is_lost, step_text, text_stop};
 use super::start::{FIRST_PROMPT_COUNT, SETUP_FAILED};
 use super::{Progress, RunContext, RunError, Stop, StuckCode, StuckEnd, session_id, stuck};
 use crate::factory::ledger::events::{
@@ -22,7 +22,7 @@ use crate::sessions::factory::{FactoryStart, SendRefused};
 use crate::workspaces::{Checkout, FactoryTag, Setup};
 
 pub(super) fn unreachable_long(ctx: &RunContext<'_>, machine: MachineId) -> bool {
-    ctx.view.unreachable_for(Target::Machine(machine)) >= UNREACHABLE_FOR
+    is_lost(ctx.view.unreachable_for(Target::Machine(machine)))
 }
 
 pub(super) fn decision_detail(events: &[RunEvent], code: &str) -> Option<String> {

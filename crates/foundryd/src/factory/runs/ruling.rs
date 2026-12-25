@@ -1265,7 +1265,7 @@ impl Arbiter<'_, '_> {
     }
 
     fn unanswered(&self, log: &Log, k: u32, target: Target) -> Result<GateStep, RunError> {
-        if self.ctx.view.unreachable_for(target) >= gate::MACHINE_GONE_AFTER {
+        if self.is_gone(target) {
             return self.asked_could_not_rule(
                 log,
                 k,
@@ -1568,7 +1568,7 @@ impl Arbiter<'_, '_> {
     }
 
     fn is_gone(&self, target: Target) -> bool {
-        self.ctx.view.unreachable_for(target) >= gate::MACHINE_GONE_AFTER
+        gate::is_gone(self.ctx.view.unreachable_for(target))
     }
 
     fn gone(&self, log: &Log, ask: &Ask, target: Target, why: &str) -> Result<GateStep, RunError> {

@@ -1385,7 +1385,7 @@ impl Drafter<'_> {
     }
 
     fn gone(&self, machine: MachineId) -> bool {
-        self.view.unreachable_for(Target::Machine(machine)) >= gate::MACHINE_GONE_AFTER
+        gate::is_gone(self.view.unreachable_for(Target::Machine(machine)))
     }
 
     fn follow(
@@ -1567,10 +1567,10 @@ impl Drafter<'_> {
         missing: bool,
     ) -> Result<(), LeaseLost> {
         if self.gone(machine) {
-            let minutes = gate::MACHINE_GONE_AFTER.as_secs() / 60;
             let reason = format!(
-                "The director's machine {} was unreachable for {minutes} minutes.",
-                self.shared.machine_name(machine)
+                "The director's machine {} was unreachable for {} minutes.",
+                self.shared.machine_name(machine),
+                gate::GONE_MINUTES
             );
             self.write(run, from, DirectorState::LeftForPerson, Some(reason), None)?;
             return Ok(());

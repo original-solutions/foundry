@@ -346,7 +346,7 @@ use foundry_proto::state::{SessionState, TerminalState};
 use super::binding;
 use super::building::finish_posted_questions;
 use super::progress::{
-    CHECKS_TIMED_OUT, CiWaiting, PassRecord, Seen, UNREACHABLE_FOR, ci_waiting_of, read_is_green,
+    CHECKS_TIMED_OUT, CiWaiting, PassRecord, Seen, ci_waiting_of, is_lost, read_is_green,
     read_progress, resume_interrupted, step_text,
 };
 use super::resume::ResumeStep;
@@ -2725,9 +2725,8 @@ impl Gate<'_, '_> {
 
     /// Whether the view shows the build machine unreachable for `progress::UNREACHABLE_FOR`.
     fn build_machine_gone(&self, seen: &Seen, workspace: WorkspaceId) -> bool {
-        self.build_machine(seen, workspace).is_some_and(|machine| {
-            self.ctx.view.unreachable_for(Target::Machine(machine)) >= UNREACHABLE_FOR
-        })
+        self.build_machine(seen, workspace)
+            .is_some_and(|machine| is_lost(self.ctx.view.unreachable_for(Target::Machine(machine))))
     }
 
     fn builder_out_of_reach(&self, seen: &Seen, state: SessionState) -> Result<bool, RunError> {
@@ -2769,11 +2768,11 @@ impl Gate<'_, '_> {
                 Ok(()) => {}
                 Err(RunError::Worker(WorkerError::Unreachable(_) | WorkerError::NotRouted(_))) => {
                     if exit
-                        || self.waited(
+                        || is_lost(self.waited(
                             log.session_waiting,
                             |generation, ms| Step::BuildSessionWaiting { generation, ms },
                             "build-session-waiting",
-                        )? >= UNREACHABLE_FOR
+                        )?)
                     {
                         return left(LEFT_UNREACHABLE);
                     }

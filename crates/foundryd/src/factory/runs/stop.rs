@@ -185,7 +185,7 @@ use foundry_proto::state::SessionState;
 use super::feedback;
 use super::gating;
 use super::progress::{
-    Live, Seen, UNREACHABLE_FOR, kept_workspace, live_workspaces, pending_relaunch, read_progress,
+    Live, Seen, is_lost, kept_workspace, live_workspaces, pending_relaunch, read_progress,
     step_text, watched_text_stop,
 };
 use super::stuck::StuckCode;
@@ -1054,14 +1054,12 @@ fn end_unlisted(
         )?;
         return Ok(EndAsked::Waiting);
     };
-    let refused_for = u64::try_from(UNREACHABLE_FOR.as_millis()).unwrap_or(u64::MAX);
-    Ok(
-        if ctx.ledger.now_ms() >= first.saturating_add(refused_for) {
-            EndAsked::Done
-        } else {
-            EndAsked::Waiting
-        },
-    )
+    let refused_for = Duration::from_millis(ctx.ledger.now_ms().saturating_sub(first));
+    Ok(if is_lost(refused_for) {
+        EndAsked::Done
+    } else {
+        EndAsked::Waiting
+    })
 }
 
 fn ask_end_sessions(ctx: &RunContext<'_>, id: WorkspaceId) -> Result<EndAsked, RunError> {
