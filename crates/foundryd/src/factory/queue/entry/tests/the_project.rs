@@ -55,7 +55,9 @@ fn good() -> FakeGitHub {
 }
 
 fn why(fake: &FakeGitHub) -> String {
-    project(fake, REPO).expect_err("the project has a reason")
+    let stopped = project(fake, REPO).expect_err("the project has a reason");
+    assert_eq!(stopped.fault, None);
+    stopped.why
 }
 
 #[test]
@@ -136,10 +138,21 @@ fn a_merge_block_with_a_problem_does_not_stop_the_project() {
 }
 
 #[test]
-fn what_cannot_be_read_of_the_project_is_the_reason() {
+fn a_project_with_no_ruleset_is_checked_by_the_names_its_config_requires() {
+    let fake = good();
+    fake.put_branch_rules(REPO, "main", BranchRules::default());
+    assert_eq!(project(&fake, REPO).unwrap().checks, ["lint"]);
+}
+
+#[test]
+fn what_cannot_be_read_of_the_project_is_the_reason_beside_githubs_own_error() {
     for (op, unread) in [
         (Op::DefaultBranch, "the default branch could not be read"),
         (Op::BranchTip, "the default branch's tip could not be read"),
+        (
+            Op::FileAt,
+            "the default branch's `.dw/config.yml` could not be read",
+        ),
         (
             Op::BranchRules,
             "the default branch's rules could not be read",
@@ -148,12 +161,25 @@ fn what_cannot_be_read_of_the_project_is_the_reason() {
     ] {
         let fake = good();
         fake.fail(op, 1);
-        assert_eq!(why(&fake), unread);
+        let stopped = project(&fake, REPO).unwrap_err();
+        assert_eq!(stopped.why, unread);
+        assert!(stopped.fault.is_some(), "{unread}");
     }
+}
+
+#[test]
+fn a_config_that_does_not_load_or_is_missing_says_what_is_wrong_with_it() {
     let fake = good();
     fake.put_file(REPO, ".dw/config.yml", TIP, "factory: 5\n");
-    assert_eq!(
-        why(&fake),
-        "the default branch's `.dw/config.yml` could not be read"
-    );
+    let stopped = project(&fake, REPO).unwrap_err();
+    let said = "the .dw/config.yml on main does not load: ";
+    assert!(stopped.why.starts_with(said), "{}", stopped.why);
+    assert!(stopped.why.contains("factory"), "{}", stopped.why);
+    assert!(stopped.why.len() > said.len(), "{}", stopped.why);
+    assert_eq!(stopped.fault, None);
+    let fake = good();
+    fake.set_tip(REPO, "main", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    let stopped = project(&fake, REPO).unwrap_err();
+    assert_eq!(stopped.why, "the .dw/config.yml on main is missing");
+    assert_eq!(stopped.fault, None);
 }

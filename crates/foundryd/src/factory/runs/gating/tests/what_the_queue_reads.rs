@@ -19,7 +19,7 @@ const RULESET: u64 = 7;
 const LINT: &str = "https://github.com/rawphp/softfac/actions/runs/1/job/1";
 const TEST: &str = "https://github.com/rawphp/softfac/actions/runs/2/job/2";
 const NEEDS: &str = "criterion: It works.\ntest: src/it.rs\nimplementation: src/lib.rs\nresult: pass\nreason: needs a person: a person opens the page\n";
-const FACTS_UNREAD: &str = "unread:files";
+const NO_FILES: &str = "unrecorded:files";
 
 fn config(more: &str) -> String {
     format!(
@@ -192,7 +192,7 @@ fn a_head_review_gate_passed_is_read_with_a_shadow_and_without_one() {
         let held = keys(judge(&found, Mode::Auto, None, Candidate::None));
         assert_eq!(held.len(), 2, "{review}: {held:?}");
         assert!(held[0].starts_with("criterion:"), "{review}: {held:?}");
-        assert_eq!(held[1], FACTS_UNREAD, "{review}");
+        assert_eq!(held[1], NO_FILES, "{review}");
     }
     on_file(&flow.rig.fake, "  review: council\n");
     assert_eq!(
@@ -252,6 +252,22 @@ fn what_github_says_of_the_pull_request_now_puts_it_out() {
             "the pull request has an unresolved review thread",
         ),
         (
+            |fake| {
+                fake.put_review_state(
+                    REPO,
+                    PR,
+                    crate::factory::github::read::ReviewState {
+                        threads: vec![true],
+                        reviews: vec![LatestReview {
+                            reviewer: Some("tom".into()),
+                            state: "CHANGES_REQUESTED".into(),
+                        }],
+                    },
+                );
+            },
+            "a review requests changes",
+        ),
+        (
             |fake| fake.fail(Op::InstructorWords, 1),
             "what the instructors wrote could not be read",
         ),
@@ -261,6 +277,32 @@ fn what_github_says_of_the_pull_request_now_puts_it_out() {
         change(&flow.rig.fake);
         assert_eq!(auto(&flow), out(why));
     }
+}
+
+#[test]
+fn the_first_read_github_fails_is_kept_beside_the_facts() {
+    for op in [
+        Op::ActionsChecks,
+        Op::PullToMerge,
+        Op::Issue,
+        Op::ReviewState,
+        Op::InstructorWords,
+    ] {
+        let flow = councilled();
+        assert_eq!(facts(&flow.rig, &flow.run).fault(), None);
+        flow.rig.fake.fail(op, 1);
+        assert!(facts(&flow.rig, &flow.run).fault().is_some(), "{op:?}");
+    }
+}
+
+#[test]
+fn a_conflict_round_that_waits_puts_it_out() {
+    let flow = councilled();
+    flow.rig.step(&flow.run, &Step::ConflictsAsked.to_string());
+    assert_eq!(
+        auto(&flow),
+        out("a round of feedback or a conflict is waiting")
+    );
 }
 
 #[test]

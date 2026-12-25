@@ -65,6 +65,7 @@ fn ready() -> Facts {
         protected: vec!["src/auth".into()],
         merge_problems: vec![],
         rulings: vec![],
+        fault: None,
     }
 }
 
@@ -88,10 +89,10 @@ fn word(key: &str) -> Word {
     }
 }
 
-fn settled(attempt: u32, round: u32, finding: &str) -> SettledByRuling {
+fn settled(attempt: u32, ruling: u32, finding: &str) -> SettledByRuling {
     SettledByRuling {
         run: RunId::new("rawphp/softfac", 8, attempt).unwrap(),
-        round,
+        ruling,
         finding: finding.into(),
     }
 }
@@ -297,7 +298,7 @@ fn all_four_holds_that_stand_are_given_each_with_a_key_and_a_text() {
         [
             "It changes the protected file src/auth/key.rs.",
             "The criterion \"It works.\" needs a person: open the page",
-            "A ruling settled the finding c1 in review round 2 of attempt 1.",
+            "Ruling 2 of attempt 1 settled the finding c1.",
             "An instructor wrote comment:5@one.",
         ]
     );
@@ -509,6 +510,44 @@ fn a_candidates_protected_path_the_reviewed_diff_did_not_touch_is_a_hold() {
         text,
         "Merged with the default branch, it changes the protected file src/auth/new.rs, which its own diff does not."
     );
+}
+
+#[test]
+fn a_candidates_path_is_not_compared_with_a_diff_whose_files_are_not_known() {
+    let facts = with(|facts| facts.files = None);
+    let candidate = compared(&["src/auth/new.rs"], true);
+    let found = holds(judge(&facts, Mode::Auto, None, Candidate::Read(&candidate)));
+    assert_eq!(
+        found.last(),
+        Some(&Hold {
+            key: "path:src/auth/new.rs".into(),
+            text: "Merged with the default branch, it changes the protected file src/auth/new.rs."
+                .into(),
+        })
+    );
+}
+
+#[test]
+fn a_review_gate_pass_that_left_no_files_says_protected_files_were_not_checked() {
+    for review in [Review::ReviewGate, Review::Shadow] {
+        let facts = with(|facts| {
+            facts.review = review;
+            facts.files = None;
+        });
+        assert_eq!(
+            holds(auto(&facts)),
+            [Hold {
+                key: "unrecorded:files".into(),
+                text: "Its review left no record of the files it read, so protected files were not checked.".into(),
+            }],
+            "{review:?}"
+        );
+        let pressed = press(HEAD, &["unrecorded:files"]);
+        assert_eq!(
+            judge(&facts, Mode::Auto, Some(&pressed), Candidate::None),
+            Answer::In
+        );
+    }
 }
 
 #[test]
