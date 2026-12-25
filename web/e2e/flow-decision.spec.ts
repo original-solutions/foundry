@@ -191,6 +191,11 @@ async function showsAll(asks: Locator, { told }: Case) {
   await expect(asks.getByRole("link", { name: `issue #${told.issue}` })).toHaveAttribute("href", told.issue_url);
   await expect(asks).toContainText("Answering does not edit the issue");
   await expect(asks).not.toContainText("FACTORY-STOP: stuck");
+  await asks.getByRole("button", { name: "Show the session's report" }).click();
+  await expect(asks).toContainText("FACTORY-STOP: stuck");
+  await asks.getByRole("button", { name: "Hide the session's report" }).click();
+  await expect(asks).not.toContainText("FACTORY-STOP: stuck");
+  await expect(asks.page().getByRole("button", { name: "Retry", exact: true })).toHaveCount(0);
 }
 
 test.use({ viewport: { width: 1440, height: 1420 }, timezoneId: "Australia/Brisbane", locale: "en-AU" });
