@@ -13602,6 +13602,332 @@ mod tests {
         }
     }
 
+    mod the_words_with_their_keys {
+        use super::*;
+
+        const READY_AT: &str = "2026-10-04T10:00:00Z";
+        const BEFORE: &str = "2026-10-04T09:00:00Z";
+        const AFTER: &str = "2026-10-04T11:00:00Z";
+        const LATER: &str = "2026-10-04T12:00:00Z";
+        const LISTS: [&str; 4] = [
+            "repos/rawphp/softfac/pulls/7/reviews?per_page=100",
+            "repos/rawphp/softfac/pulls/7/comments?per_page=100",
+            "repos/rawphp/softfac/issues/7/comments?per_page=100",
+            "repos/rawphp/softfac/issues/6/comments?per_page=100",
+        ];
+        const REVIEWS: usize = 0;
+        const IN_THE_DIFF: usize = 1;
+        const ON_THE_PR: usize = 2;
+        const ON_THE_ISSUE: usize = 3;
+        const ASKED: &str = "**A person must decide.**\n\n<!-- foundry-decision 2254-1 -->";
+
+        fn list_call(path: &str) -> Vec<String> {
+            args(&["api", path, "--paginate"])
+        }
+
+        fn row(id: u64, login: &str, at: &str) -> Value {
+            json!({"id": id, "user": {"login": login}, "updated_at": at, "body": "rename it"})
+        }
+
+        fn asked(id: u64, login: &str, at: &str) -> Value {
+            let mut asked = row(id, login, at);
+            asked["body"] = json!(ASKED);
+            asked
+        }
+
+        fn review(id: u64, login: &str, state: &str, body: &str) -> Value {
+            json!({
+                "id": id, "node_id": format!("PRR_{id}"), "user": {"login": login},
+                "state": state, "body": body, "submitted_at": AFTER,
+            })
+        }
+
+        fn ready() -> String {
+            history(&[ready_on(READY_AT, "tom")], &[])
+        }
+
+        fn history(events: &[Value], oldest_first: &[Edit]) -> String {
+            let last = oldest_first.last().copied();
+            approval_reply(events, events.len(), last, oldest_first)
+        }
+
+        fn scripted(filled: &[(usize, Vec<Value>)], history: String) -> FakeTracker {
+            let fake = FakeTracker::new();
+            for (at, path) in LISTS.iter().enumerate() {
+                let rows = filled.iter().find(|(list, _)| *list == at);
+                let rows = rows.map_or("[]".into(), |(_, rows)| rest_reply(rows));
+                fake.on(list_call(path), Answer::ok(rows));
+            }
+            fake.on(approval_call(), Answer::ok(history));
+            fake
+        }
+
+        fn read(fake: &FakeTracker) -> Result<WordsRead, TrackerError> {
+            instructor_words(fake, REPO, 6, 7, &names(&["tom", "rawphp"]))
+        }
+
+        fn said(fake: &FakeTracker) -> (Vec<String>, Vec<String>) {
+            let read = read(fake).unwrap();
+            assert!(read.ready_shown);
+            let words = read.words.into_iter();
+            words.map(|word| (word.key, word.text)).unzip()
+        }
+
+        fn keys(fake: &FakeTracker) -> Vec<String> {
+            said(fake).0
+        }
+
+        fn reviewed(row: Value, last: Option<Edit>) -> FakeTracker {
+            let id = row["node_id"].as_str().unwrap().to_string();
+            let fake = scripted(&[(REVIEWS, vec![row])], ready());
+            let nodes: Vec<Edit> = last.into_iter().collect();
+            let answer = editor_reply_raw(last, &nodes, nodes.len(), &id);
+            fake.on(editor_call(&ids(&[&id])), Answer::ok(answer));
+            fake
+        }
+
+        #[test]
+        fn nobodys_words_are_no_words_and_every_list_is_read() {
+            let fake = scripted(&[], ready());
+            let said = read(&fake).unwrap();
+            assert_eq!(said.words, vec![]);
+            assert!(said.ready_shown);
+            let mut calls: Vec<Vec<String>> = LISTS.iter().map(|path| list_call(path)).collect();
+            calls.push(approval_call());
+            assert_eq!(fake.calls(), calls);
+        }
+
+        #[test]
+        fn every_comment_that_stands_has_a_key_of_githubs_id_and_time_of_change() {
+            let fake = scripted(
+                &[
+                    (IN_THE_DIFF, vec![row(11, "tom", BEFORE)]),
+                    (
+                        ON_THE_PR,
+                        vec![row(12, "RawPHP", BEFORE), row(13, "stranger", AFTER)],
+                    ),
+                    (
+                        ON_THE_ISSUE,
+                        vec![
+                            row(14, "tom", BEFORE),
+                            row(15, "tom", READY_AT),
+                            row(16, "tom", AFTER),
+                        ],
+                    ),
+                ],
+                ready(),
+            );
+            let (keys, texts) = said(&fake);
+            assert_eq!(
+                keys,
+                [
+                    format!("inline:11@{BEFORE}"),
+                    format!("comment:12@{BEFORE}"),
+                    format!("comment:15@{READY_AT}"),
+                    format!("comment:16@{AFTER}"),
+                ]
+            );
+            assert_eq!(
+                texts,
+                [
+                    "tom commented on the pull request.",
+                    "RawPHP commented on the pull request.",
+                    "tom commented on issue #6.",
+                    "tom commented on issue #6.",
+                ]
+            );
+        }
+
+        #[test]
+        fn an_edited_comment_is_a_new_word() {
+            for list in [IN_THE_DIFF, ON_THE_PR, ON_THE_ISSUE] {
+                let at = |at| keys(&scripted(&[(list, vec![row(11, "tom", at)])], ready()));
+                assert_ne!(at(AFTER), at(LATER), "{list}");
+                assert_eq!(at(AFTER), at(AFTER), "{list}");
+            }
+            let submitted = || review(21, "tom", "COMMENTED", "rename it");
+            let untouched = reviewed(submitted(), None);
+            let (written, texts) = said(&untouched);
+            assert_eq!(written, [format!("review:21@{AFTER}")]);
+            assert_eq!(texts, ["tom reviewed the pull request."]);
+            let edited = reviewed(submitted(), Some(e(LATER, "tom")));
+            assert_eq!(keys(&edited), [format!("review:21@{LATER}")]);
+        }
+
+        #[test]
+        fn a_review_counts_in_every_state_but_an_approval_that_says_nothing() {
+            for state in ["CHANGES_REQUESTED", "COMMENTED", "DISMISSED"] {
+                let fake = reviewed(review(21, "tom", state, ""), None);
+                assert_eq!(keys(&fake).len(), 1, "{state}");
+            }
+            let mut pending = review(21, "tom", "PENDING", "wait");
+            pending["submitted_at"] = Value::Null;
+            assert_eq!(keys(&reviewed(pending, None)), ["review:21@pending"]);
+            let bare = review(21, "tom", "APPROVED", " \n");
+            let fake = scripted(&[(REVIEWS, vec![bare])], ready());
+            assert_eq!(keys(&fake), Vec::<String>::new());
+            let said = reviewed(review(21, "tom", "APPROVED", "LGTM"), None);
+            assert_eq!(keys(&said).len(), 1);
+        }
+
+        #[test]
+        fn a_comment_that_asks_a_person_to_decide_counts_whichever_login_posted_it() {
+            for login in ["foundry-director", "stranger", "foundry[bot]"] {
+                let fake = scripted(
+                    &[
+                        (ON_THE_PR, vec![asked(12, login, BEFORE)]),
+                        (
+                            ON_THE_ISSUE,
+                            vec![asked(14, login, BEFORE), asked(15, login, AFTER)],
+                        ),
+                    ],
+                    ready(),
+                );
+                let (keys, texts) = said(&fake);
+                assert_eq!(
+                    keys,
+                    [
+                        format!("comment:12@{BEFORE}"),
+                        format!("comment:15@{AFTER}")
+                    ],
+                    "{login}"
+                );
+                assert_eq!(
+                    texts,
+                    [
+                        format!("{login} posted a decision for a person on the pull request."),
+                        format!("{login} posted a decision for a person on issue #6."),
+                    ]
+                );
+            }
+            let mut deleted = asked(12, "x", AFTER);
+            deleted["user"] = Value::Null;
+            let fake = scripted(&[(ON_THE_PR, vec![deleted])], ready());
+            assert_eq!(keys(&fake), [format!("comment:12@{AFTER}")]);
+        }
+
+        #[test]
+        fn a_comment_that_only_talks_about_the_marker_is_nobodys_decision() {
+            let mut quoted = row(12, "stranger", AFTER);
+            quoted["body"] = json!("see `<!-- foundry-decision 2254-1 -->` in the code");
+            let fake = scripted(&[(ON_THE_PR, vec![quoted])], ready());
+            assert_eq!(keys(&fake), Vec::<String>::new());
+        }
+
+        #[test]
+        fn every_edit_and_rename_of_the_issue_by_an_instructor_has_its_own_key() {
+            let events = [
+                ready_on(READY_AT, "tom"),
+                rename_event(AFTER, "tom"),
+                rename_event(LATER, "stranger"),
+            ];
+            let edits = [
+                e(CREATED, "tom"),
+                e(BEFORE, "tom"),
+                e(AFTER, "tom"),
+                e(AFTER, "rawphp"),
+                e(LATER, "stranger"),
+                e("2026-10-04T12:30:00Z", NOBODY),
+            ];
+            let fake = scripted(&[], history(&events, &edits));
+            let (keys, texts) = said(&fake);
+            assert_eq!(
+                keys,
+                [
+                    format!("body:6@{AFTER}"),
+                    format!("body:6@{AFTER}#2"),
+                    "body:6@2026-10-04T12:30:00Z".to_string(),
+                    format!("title:6@{AFTER}"),
+                ]
+            );
+            assert_eq!(
+                texts,
+                [
+                    "tom edited issue #6.",
+                    "rawphp edited issue #6.",
+                    "Somebody GitHub does not name edited issue #6.",
+                    "tom renamed issue #6.",
+                ]
+            );
+        }
+
+        #[test]
+        fn edits_github_does_not_show_are_a_word_that_changes_with_the_next_edit() {
+            let cut = |last: Edit, total: usize| {
+                let events = [ready_on(READY_AT, "tom")];
+                let reply = approval_reply_raw(&events, 1, Some(last), &[last], total);
+                scripted(&[], reply)
+            };
+            let (one, texts) = said(&cut(e(AFTER, "stranger"), 2));
+            assert_eq!(one, [format!("edits:6@{AFTER}#2")]);
+            assert_eq!(texts, ["GitHub does not show every edit of issue #6."]);
+            assert_ne!(one, keys(&cut(e(AFTER, "stranger"), 3)));
+            assert_ne!(one, keys(&cut(e(LATER, "stranger"), 2)));
+        }
+
+        #[test]
+        fn an_issue_whose_first_ready_is_not_shown_still_gives_each_word_its_key() {
+            let lists = [
+                (ON_THE_PR, vec![row(12, "tom", AFTER)]),
+                (ON_THE_ISSUE, vec![row(14, "tom", BEFORE)]),
+            ];
+            let edits = [e(CREATED, "stranger"), e(BEFORE, "tom")];
+            let said = read(&scripted(&lists, history(&[], &edits))).unwrap();
+            assert!(!said.ready_shown);
+            let keys: Vec<String> = said.words.into_iter().map(|word| word.key).collect();
+            assert_eq!(
+                keys,
+                [
+                    format!("comment:12@{AFTER}"),
+                    format!("comment:14@{BEFORE}"),
+                    format!("body:6@{BEFORE}"),
+                ]
+            );
+        }
+
+        #[test]
+        fn a_word_without_an_id_or_a_time_is_an_error_and_never_left_out() {
+            for missing in ["id", "updated_at"] {
+                for list in [IN_THE_DIFF, ON_THE_PR, ON_THE_ISSUE] {
+                    let mut partial = row(11, "tom", AFTER);
+                    partial[missing] = Value::Null;
+                    read(&scripted(&[(list, vec![partial])], ready())).unwrap_err();
+                }
+            }
+            for missing in ["id", "submitted_at"] {
+                let mut partial = review(21, "tom", "COMMENTED", "no");
+                partial[missing] = Value::Null;
+                read(&reviewed(partial, None)).unwrap_err();
+            }
+            let mut nameless = review(21, "tom", "COMMENTED", "no");
+            nameless["node_id"] = Value::Null;
+            read(&scripted(&[(REVIEWS, vec![nameless])], ready())).unwrap_err();
+            let gone = scripted(
+                &[(REVIEWS, vec![review(21, "tom", "COMMENTED", "no")])],
+                ready(),
+            );
+            let nobody = json!({"data": {"nodes": [null]}}).to_string();
+            gone.on(editor_call(&ids(&["PRR_21"])), Answer::ok(nobody));
+            read(&gone).unwrap_err();
+        }
+
+        #[test]
+        fn a_list_or_a_history_that_cannot_be_read_is_an_error() {
+            for missing in 0..=LISTS.len() {
+                let fake = FakeTracker::new();
+                for (at, path) in LISTS.iter().enumerate() {
+                    if at != missing {
+                        fake.on(list_call(path), Answer::ok("[]"));
+                    }
+                }
+                if missing != LISTS.len() {
+                    fake.on(approval_call(), Answer::ok(ready()));
+                }
+                read(&fake).unwrap_err();
+            }
+        }
+    }
+
     mod actions_rerun {
         use super::*;
 
