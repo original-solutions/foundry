@@ -7717,6 +7717,67 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         assert_eq!(ruling::queued(&events, gated), None);
                     }
 
+                    mod its_machine_has_not_heard_from_the_coordinator {
+                        use super::*;
+
+                        struct Hearing;
+
+                        impl placing::GateRoom for Hearing {
+                            fn wait(&self, wait: placing::GateWait<'_>) -> placing::InLine {
+                                Alone.wait(wait)
+                            }
+
+                            fn place(
+                                &self,
+                                view: &dyn crate::factory::worker::FleetView,
+                                settings: &SharedSettings,
+                                who: placing::For<'_>,
+                                need: placing::Need,
+                                run: &RunId,
+                                name: &str,
+                            ) -> Result<MachineId, placing::Refused> {
+                                let who = who.heard_in(project_id());
+                                Alone.place(view, settings, who, need, run, name)
+                            }
+                        }
+
+                        #[test]
+                        fn the_ruling_waits_in_the_gate_queue() {
+                            let mut flow = arbitrated();
+                            let ruled = stopped(&mut flow);
+                            let held = MachineHeld {
+                                unheard: vec![project_id()],
+                                ..super::super::super::super::super::super::gate_session_in_ci::gate_machine()
+                            };
+                            flow.rig.view = StoreView::builder()
+                                .online(machine())
+                                .sample(sample(machine(), 0))
+                                .held(machine(), held)
+                                .speaks(machine(), SANDBOX_SINCE)
+                                .build();
+                            let step = ruling::advance(
+                                &flow.ruled().ctx(),
+                                &flow.run,
+                                &shared(),
+                                &mut open_slots(),
+                                &Hearing,
+                                &ruled,
+                            )
+                            .unwrap();
+                            let GateStep::Waiting { reason } = step else {
+                                panic!("the ruling did not wait: {step:?}");
+                            };
+                            assert!(
+                                reason.starts_with(
+                                    "waiting for room, 1 of 1 in the gate queue; no machine can take the Director: "
+                                ),
+                                "{reason}"
+                            );
+                            assert!(reason.ends_with(placing::NOT_HEARD), "{reason}");
+                            assert!(!has_step(&flow.rig, &flow.run, "ruling-requested "));
+                        }
+                    }
+
                     #[test]
                     fn an_arbiter_start_the_worker_refuses_could_not_rule() {
                         let mut flow = arbitrated();

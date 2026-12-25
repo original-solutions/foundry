@@ -10768,6 +10768,48 @@ mod director {
             assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafting"));
         }
 
+        #[test]
+        fn a_stop_waits_while_its_only_machine_has_not_heard_from_the_coordinator() {
+            let mut rig = Rig::new();
+            let run = ready(&mut rig);
+            let hears = |unheard: Vec<ProjectId>| {
+                StoreView::builder()
+                    .online(me())
+                    .online(builder_machine())
+                    .sample(sample(builder_machine(), 0))
+                    .held(
+                        builder_machine(),
+                        MachineHeld {
+                            logins: vec![LOGIN.into()],
+                            skill: true,
+                            sandbox: Some(true),
+                            unheard,
+                            ..Default::default()
+                        },
+                    )
+                    .speaks(builder_machine(), SANDBOX_SINCE)
+                    .build()
+            };
+            rig.view = hears(vec![project_id()]);
+            for _ in 0..2 {
+                directed(&mut rig, DIRECTOR);
+                assert_eq!(
+                    state_of(&rig, &run),
+                    Some((
+                        "waiting",
+                        Some(format!(
+                            "{}builder: has not heard from the coordinator for over 5 minutes",
+                            crate::factory::runs::directing::BUSY
+                        ))
+                    ))
+                );
+                assert!(sends(&rig).is_empty());
+            }
+            rig.view = hears(vec![]);
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafting"));
+        }
+
         mod machine_pause {
             use super::*;
             use crate::factory::runs::directing::MACHINES_PAUSED;
@@ -26347,6 +26389,8 @@ mod overflow {
 }
 
 mod allowed_machines;
+
+mod not_heard_from_the_coordinator;
 
 mod why_a_ready_issue_waits_on_both_hosts;
 
