@@ -16,7 +16,7 @@ use foundry_proto::settings::CouncilLens;
 
 const LOST: &str = "could not be read after its merge was sent";
 
-fn council_passed(autonomy: &str, last: impl Into<Option<Step>>) -> (Rig, RunId) {
+pub(super) fn council_passed(autonomy: &str, last: impl Into<Option<Step>>) -> (Rig, RunId) {
     let mut rig = Rig::new();
     let council = format!(
         "autonomy: {autonomy}\n  review: council\n  gate_in_ci: true\n  required_checks: [test]"

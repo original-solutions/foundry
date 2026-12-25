@@ -1003,6 +1003,18 @@ pub enum DirectorCall {
     },
 }
 
+fn entered(mut hub: std::sync::MutexGuard<'_, Hub>, op: Op, line: String) -> Option<Fault> {
+    let fault = hub.enter(op, line);
+    let held = hub.holds.iter().position(|hold| hold.op == op);
+    let held = held.map(|at| hub.holds.remove(at));
+    drop(hub);
+    if let Some(hold) = held {
+        let _ = hold.arrived.send(());
+        let _ = hold.go.recv();
+    }
+    fault
+}
+
 #[derive(Debug)]
 struct FakeDirector {
     login: String,
@@ -1020,17 +1032,7 @@ impl FakeDirector {
         line: String,
         run: impl FnOnce() -> Result<T, TrackerError>,
     ) -> Result<T, TrackerError> {
-        let (fault, held) = {
-            let mut hub = self.lock();
-            let fault = hub.enter(op, line);
-            let at = hub.holds.iter().position(|hold| hold.op == op);
-            (fault, at.map(|at| hub.holds.remove(at)))
-        };
-        if let Some(hold) = held {
-            let _ = hold.arrived.send(());
-            let _ = hold.go.recv();
-        }
-        match fault {
+        match entered(self.lock(), op, line) {
             None => run(),
             Some(Fault::Fail) => Err(injected(op, "injected failure")),
             Some(Fault::Lose) => run().and_then(|_| Err(injected(op, "answer lost"))),
@@ -1665,8 +1667,7 @@ impl FakeGitHub {
         line: String,
         run: impl FnOnce() -> Result<T, TrackerError>,
     ) -> Result<T, TrackerError> {
-        let fault = self.lock().enter(op, line);
-        match fault {
+        match entered(self.lock(), op, line) {
             None => run(),
             Some(Fault::Fail) => Err(injected(op, "injected failure")),
             Some(Fault::Lose) => run().and_then(|_| Err(injected(op, "answer lost"))),
