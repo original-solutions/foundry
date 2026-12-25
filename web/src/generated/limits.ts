@@ -28,6 +28,7 @@ export const COUNCIL_SETTINGS_SINCE = 39;
 export const AWAY_SINCE = 42;
 export const STORAGE_SINCE = 47;
 export const AGENT_PROVIDERS_SINCE = 53;
+export const QUEUE_RECORD_SINCE = 60;
 export const CODEX_OPEN = {"builds":false,"seats":false,"sessions":false};
 export const COUNCIL_LENSES = 3;
 export const EFFORTS = ["low","medium","high","xhigh","max"];

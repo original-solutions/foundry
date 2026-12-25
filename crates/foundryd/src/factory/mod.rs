@@ -78,6 +78,7 @@ pub mod pass;
 pub mod placing;
 pub mod pressure;
 pub mod queue;
+pub mod queue_records;
 pub mod release_manager;
 pub mod resume_asks;
 pub mod runs;

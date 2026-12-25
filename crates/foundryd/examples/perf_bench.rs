@@ -342,10 +342,10 @@ fn build_heavy_fleet(
                     priority: Priority::Normal,
                     arbiter: String::new(),
                     director: String::new(),
-                    merge_queue: MergeQueue::Off,
-                    release_manager: true,
                     machines: Default::default(),
                     legacy_login: false,
+                    merge_queue: MergeQueue::Off,
+                    release_manager: true,
                 },
             );
         }
@@ -1339,10 +1339,10 @@ async fn bench_s4_workspace_create(scale: usize) -> BenchResult {
             priority: Priority::Normal,
             arbiter: String::new(),
             director: String::new(),
-            merge_queue: MergeQueue::Off,
-            release_manager: true,
             machines: Default::default(),
             legacy_login: false,
+            merge_queue: MergeQueue::Off,
+            release_manager: true,
         },
     );
     raw_store.apply_settings(settings).expect("apply settings");

@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{
-    AccountKind, HostKind, HostOptions, HostSettings, IdentityKey, MergeQueue, PoolMode,
-    ProjectFactory, ProjectHost, Provider,
+    AccountKind, HostKind, HostOptions, HostSettings, IdentityKey, PoolMode, ProjectFactory,
+    ProjectHost, ProjectQueue, Provider,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
     AGENT_PROVIDERS_SINCE, ALLOWED_MACHINES_SINCE, AWAY_SINCE, DIRECTOR_SETTINGS_SINCE,
-    HOST_GATES_SINCE, LESSONS_SINCE, MERGE_QUEUE_SETTINGS_SINCE, OVERFLOW_SINCE, POOL_SINCE,
+    HOST_GATES_SINCE, LESSONS_SINCE, OVERFLOW_SINCE, POOL_SINCE, QUEUE_RECORD_SINCE,
     RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE, SCHEDULES_SINCE,
 };
 use foundry_proto::settings::{
@@ -297,39 +297,6 @@ pub(super) fn held_director<'a>(held: &'a SharedSettings, project: &ProjectId) -
         .map_or("", |factory| factory.director.as_str())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct QueueSettings {
-    merge_queue: MergeQueue,
-    release_manager: bool,
-}
-
-impl QueueSettings {
-    pub(super) fn of(factory: &ProjectFactory) -> Self {
-        Self {
-            merge_queue: factory.merge_queue,
-            release_manager: factory.release_manager,
-        }
-    }
-
-    pub(super) fn put_in(self, factory: &mut ProjectFactory) {
-        factory.merge_queue = self.merge_queue;
-        factory.release_manager = self.release_manager;
-    }
-}
-
-impl Default for QueueSettings {
-    fn default() -> Self {
-        Self::of(&ProjectFactory::default())
-    }
-}
-
-pub(super) fn held_queue(held: &SharedSettings, project: &ProjectId) -> QueueSettings {
-    held.project_factory
-        .get(project)
-        .map(QueueSettings::of)
-        .unwrap_or_default()
-}
-
 pub(super) fn held_machines<'a>(
     held: &'a SharedSettings,
     project: &ProjectId,
@@ -349,23 +316,27 @@ pub(super) fn held_pool(held: &SharedSettings) -> PoolMode {
 pub(super) struct Held<'a> {
     pub pool: PoolMode,
     pub director: &'a str,
-    pub queue: QueueSettings,
     pub machines: Option<&'a BTreeSet<MachineId>>,
+    pub queue: Option<ProjectQueue>,
     pub schedule_effort: Option<&'a str>,
     pub codex: Option<&'a SharedSettings>,
 }
 
 impl<'a> Held<'a> {
     pub(super) fn of(settings: &'a SharedSettings, edit: &Edit) -> Self {
-        let (director, queue) = match edit {
-            Edit::SetProjectFactory { project, .. } => (
-                held_director(settings, project),
-                held_queue(settings, project),
-            ),
-            _ => ("", QueueSettings::default()),
+        let director = match edit {
+            Edit::SetProjectFactory { project, .. } => held_director(settings, project),
+            _ => "",
         };
         let machines = match edit {
             Edit::SetProjectFactory { project, .. } => held_machines(settings, project),
+            _ => None,
+        };
+        let queue = match edit {
+            Edit::SetProjectFactory { project, .. } => settings
+                .project_factory
+                .get(project)
+                .map(ProjectFactory::queue),
             _ => None,
         };
         let schedule_effort = match edit {
@@ -378,8 +349,8 @@ impl<'a> Held<'a> {
         Self {
             pool: held_pool(settings),
             director,
-            queue,
             machines,
+            queue,
             schedule_effort,
             codex: (adds_codex(settings, edit) || CODEX_KEYS.contains(edit.key().setting()))
                 .then_some(settings),
@@ -433,14 +404,23 @@ pub(super) fn held_back_for_machines(edit: &Edit, speaks: u16, held: Held) -> bo
 }
 
 pub(super) fn changes_merge_queue(edit: &Edit, held: Held) -> bool {
-    matches!(
-        edit,
-        Edit::SetProjectFactory { factory, .. } if QueueSettings::of(factory) != held.queue
-    )
+    let Edit::SetProjectFactory {
+        factory, fields, ..
+    } = edit
+    else {
+        return false;
+    };
+    let queue = held.queue.unwrap_or_default();
+    ProjectFactory::default()
+        .with_queue(queue)
+        .queue_with(factory, fields)
+        != queue
 }
 
 pub(super) fn held_back_for_merge_queue(edit: &Edit, speaks: u16, held: Held) -> bool {
-    changes_merge_queue(edit, held) && speaks >= edit.key().setting().since()
+    changes_merge_queue(edit, held)
+        && speaks < QUEUE_RECORD_SINCE
+        && speaks >= edit.key().setting().since()
 }
 
 pub(super) fn changes_schedule(edit: &Edit) -> bool {
@@ -502,16 +482,14 @@ pub(super) fn keep_unnamed(
         project,
         factory,
         keeps,
+        ..
     } = edit
     else {
         return Ok(());
     };
-    if let Some(speaks) = speaks.filter(|speaks| *speaks < MERGE_QUEUE_SETTINGS_SINCE) {
-        *keeps = KeptFactory {
-            machines: speaks < ALLOWED_MACHINES_SINCE,
-            director: speaks < DIRECTOR_SETTINGS_SINCE,
-            ..KeptFactory::QUEUE
-        };
+    if let Some(speaks) = speaks {
+        keeps.machines |= speaks < ALLOWED_MACHINES_SINCE;
+        keeps.director |= speaks < DIRECTOR_SETTINGS_SINCE;
     }
     fill_unnamed(held, project, factory, keeps);
     if !keeps.director && !keeps.logins {
@@ -529,13 +507,6 @@ pub(crate) fn fill_unnamed(
     factory: &mut ProjectFactory,
     keeps: &KeptFactory,
 ) {
-    let holds = held_queue(held, project);
-    if keeps.merge_queue {
-        factory.merge_queue = holds.merge_queue;
-    }
-    if keeps.release_manager {
-        factory.release_manager = holds.release_manager;
-    }
     if keeps.machines {
         factory.machines = held_machines(held, project).cloned().unwrap_or_default();
     }
@@ -608,7 +579,7 @@ pub(super) fn passed_on_refusal_of(
              protocol {speaks}: the pool setting needs protocol {POOL_SINCE}"
         );
     }
-    if held_back_for_director(edit, speaks, held) {
+    if speaks < DIRECTOR_SETTINGS_SINCE && held_back_for_director(edit, speaks, held) {
         return format!(
             "cannot pass a project's Director login on to {acting}, the acting coordinator, \
              which speaks protocol {speaks}: the Director login needs protocol {DIRECTOR_SETTINGS_SINCE}"
@@ -625,7 +596,7 @@ pub(super) fn passed_on_refusal_of(
         return format!(
             "cannot pass a project's merge queue settings on to {acting}, the acting coordinator, \
              which speaks protocol {speaks}: the merge queue settings need protocol \
-             {MERGE_QUEUE_SETTINGS_SINCE}"
+             {QUEUE_RECORD_SINCE}"
         );
     }
     if held_back_for_schedule_change(edit, speaks) {

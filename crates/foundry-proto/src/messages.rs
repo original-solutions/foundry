@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = MERGE_QUEUE_SETTINGS_SINCE;
+pub const PROTOCOL: u16 = QUEUE_RECORD_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -105,7 +105,7 @@ pub const RULING_UNSEEN_SINCE: u16 = 56;
 pub const DIRECTOR_QUESTION_SINCE: u16 = 57;
 pub const RELEASE_MANAGER_SINCE: u16 = 58;
 pub const ALLOWED_MACHINES_SINCE: u16 = 59;
-pub const MERGE_QUEUE_SETTINGS_SINCE: u16 = 60;
+pub const QUEUE_RECORD_SINCE: u16 = 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -1781,7 +1781,6 @@ mod legacy_login_tests {
                 kept: Some(SettingValue::ProjectFactory(factory.clone())),
                 lost: Some(SettingValue::ProjectFactory(factory.clone())),
                 lost_stamp: Stamp { seq: 1, by: mac },
-                queue_stamp: None,
             },
         );
         PeerMessage::Settings {
@@ -1797,6 +1796,7 @@ mod legacy_login_tests {
             edit: Edit::SetProjectFactory {
                 project: ProjectId::random(),
                 factory: factory.clone(),
+                fields: Vec::new(),
                 keeps: KeptFactory::default(),
             }
             .for_protocol(protocol),
@@ -1945,6 +1945,7 @@ mod legacy_login_tests {
             edit: Edit::SetProjectFactory {
                 project,
                 factory,
+                fields: Vec::new(),
                 keeps: KeptFactory::default(),
             },
         })
@@ -1964,6 +1965,7 @@ mod legacy_login_tests {
         let edit = Edit::SetProjectFactory {
             project,
             factory,
+            fields: Vec::new(),
             keeps: KeptFactory::default(),
         };
         let marked = |edit: Edit| match edit {
@@ -2055,12 +2057,12 @@ mod allowed_machines_tests {
 }
 
 #[cfg(test)]
-mod merge_queue_settings_tests {
+mod queue_record_tests {
     use super::*;
 
     #[test]
-    fn a_projects_merge_queue_settings_are_the_newest_thing_this_build_speaks() {
-        assert_eq!(MERGE_QUEUE_SETTINGS_SINCE, ALLOWED_MACHINES_SINCE + 1);
-        const { assert!(PROTOCOL >= MERGE_QUEUE_SETTINGS_SINCE) };
+    fn a_queue_record_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(QUEUE_RECORD_SINCE, ALLOWED_MACHINES_SINCE + 1);
+        const { assert!(PROTOCOL >= QUEUE_RECORD_SINCE) };
     }
 }

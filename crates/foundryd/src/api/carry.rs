@@ -361,13 +361,14 @@ fn target(path: &str) -> Option<Target> {
             "factory",
             "runs",
             run,
-            "stop" | "merge" | "pull" | "resolve-conflicts" | "resume" | "settle",
+            "stop" | "merge" | "pull" | "resolve-conflicts" | "resume" | "settle" | "queue",
         ] => {
             run.parse::<foundry_proto::factory::RunId>().ok()?;
             Some(Target::View)
         }
         ["projects", id, "factory" | "host" | "factory-config"]
-        | ["projects", id, "factory-config", "read"] => {
+        | ["projects", id, "factory-config", "read"]
+        | ["projects", id, "merge-queue", "try-again"] => {
             id.parse::<uuid::Uuid>().ok()?;
             Some(Target::View)
         }
@@ -1146,6 +1147,32 @@ mod tests {
         ] {
             assert!(carries(&path), "{path}");
             assert!(worker(&path).is_none(), "{path}");
+        }
+    }
+
+    mod merge_queue_routes {
+        use super::*;
+
+        #[test]
+        fn both_routes_are_carried_to_the_lease_holder() {
+            let project = uuid::Uuid::new_v4();
+            for path in [
+                "/api/factory/runs/rawphp__softfac__8__1/queue".to_owned(),
+                format!("/api/projects/{project}/merge-queue/try-again"),
+            ] {
+                assert!(carries(&path), "{path} is taken from a peer");
+                assert!(matches!(target(&path), Some(Target::View)), "{path}");
+                assert!(worker(&path).is_none(), "{path}");
+            }
+            for path in [
+                "/api/factory/runs/not-a-run/queue".to_owned(),
+                "/api/factory/runs/rawphp__softfac__8__1/queue/more".to_owned(),
+                "/api/projects/not-a-project/merge-queue/try-again".to_owned(),
+                format!("/api/projects/{project}/merge-queue"),
+                format!("/api/projects/{project}/merge-queue/other"),
+            ] {
+                assert!(!carries(&path), "{path}");
+            }
         }
     }
 

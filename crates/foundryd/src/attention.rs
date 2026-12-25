@@ -78,7 +78,7 @@ use std::time::Duration;
 use foundry_proto::away::{TrailEvent, TrailState};
 use foundry_proto::factory::{
     FactoryStatus, HeldUpKind, HostOptions, HostSession, HostSettings, IdentityKey, Keyboard,
-    ManualWorkspace, MergeQueue, NotHolding, ProjectFactory, RunId, SessionTask, StuckCode,
+    ManualWorkspace, MergeQueue, NotHolding, RunId, SessionTask, StuckCode,
 };
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::EDITED_SEND_SINCE;
@@ -606,6 +606,13 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
             SettingKey::Director => "the Director setting".to_owned(),
             SettingKey::Council => "the council setting".to_owned(),
             SettingKey::Away => "the notification settings".to_owned(),
+            SettingKey::ProjectQueue(id) => {
+                let named = fleet.settings.projects.iter().find(|p| p.id == *id);
+                match named {
+                    Some(project) => format!("the merge queue of the project {}", project.name),
+                    None => "the merge queue of a project".to_owned(),
+                }
+            }
             SettingKey::Learning(id, _) => {
                 match fleet.settings.projects.iter().find(|p| p.id == *id) {
                     Some(project) => format!("a learning of the project {}", project.name),
@@ -613,14 +620,10 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
                 }
             }
         };
-        let text = |value: Option<&SettingValue>, other: Option<&SettingValue>| match (key, value) {
+        let text = |value: Option<&SettingValue>| match (key, value) {
             (SettingKey::Paused(_), None) => "unpaused".to_owned(),
-            (_, Some(SettingValue::ProjectFactory(factory))) => {
-                value_text(fleet, value) + &queue_text(factory, other)
-            }
             _ => value_text(fleet, value),
         };
-        let (kept, lost) = (overwritten.kept.as_ref(), overwritten.lost.as_ref());
         items.push(fleet.item_detailed(
             Kind::SettingOverwritten,
             key,
@@ -628,8 +631,8 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
             format!("Two sides of a split both edited {setting}"),
             format!(
                 "kept {}; replaced {}, the edit made on {}",
-                text(kept, lost),
-                text(lost, kept),
+                text(overwritten.kept.as_ref()),
+                text(overwritten.lost.as_ref()),
                 fleet.name(machine)
             ),
             "Check it holds what you want, then dismiss this".to_owned(),
@@ -1069,30 +1072,6 @@ fn idle(
     }
 }
 
-fn queue_text(factory: &ProjectFactory, other: Option<&SettingValue>) -> String {
-    let unset = ProjectFactory::default();
-    let other = match other {
-        Some(SettingValue::ProjectFactory(other)) => other,
-        _ => &unset,
-    };
-    let mut text = String::new();
-    if factory.merge_queue != other.merge_queue {
-        text.push_str(match factory.merge_queue {
-            MergeQueue::Off => ", merge queue off",
-            MergeQueue::Press => ", merge queue when a person presses",
-            MergeQueue::Auto => ", merge queue automatic",
-        });
-    }
-    if factory.release_manager != other.release_manager {
-        text.push_str(if factory.release_manager {
-            ", the Release Manager orders the queue"
-        } else {
-            ", the queue's rules order it"
-        });
-    }
-    text
-}
-
 /// One value of an overwritten setting as the item shows it, `removed` for none. A project's
 /// repo has any password hidden.
 fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
@@ -1155,6 +1134,15 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
             }
             text
         }
+        Some(SettingValue::ProjectQueue(queue)) => format!(
+            "{}, Release Manager {}",
+            match queue.merge_queue {
+                MergeQueue::Off => "off",
+                MergeQueue::Press => "on press",
+                MergeQueue::Auto => "automatic",
+            },
+            if queue.release_manager { "on" } else { "off" }
+        ),
         Some(SettingValue::Host(HostSettings::Vims(vims))) => {
             crate::factory::vims::settings_text(vims)
         }
@@ -2739,7 +2727,6 @@ mod tests {
                     seq: 3,
                     by: world.peer,
                 },
-                queue_stamp: None,
             },
         );
         (key, project)
@@ -2792,7 +2779,6 @@ mod tests {
                 kept: Some(SettingValue::Limits(limits)),
                 lost: None,
                 lost_stamp: Stamp { seq: 2, by: me },
-                queue_stamp: None,
             },
         );
         world.settings.overwritten.insert(
@@ -2801,7 +2787,6 @@ mod tests {
                 kept: Some(SettingValue::Priority(vec![me, peer])),
                 lost: Some(SettingValue::Priority(vec![peer, me])),
                 lost_stamp: Stamp { seq: 2, by: peer },
-                queue_stamp: None,
             },
         );
         let items = world.of(Kind::SettingOverwritten);
@@ -2859,6 +2844,78 @@ mod tests {
     }
 
     #[test]
+    fn an_overwritten_merge_queue_shows_what_was_kept_and_what_was_replaced() {
+        use foundry_proto::factory::{MergeQueue, ProjectQueue};
+
+        let mut world = World::new();
+        let (me, peer) = (world.me, world.peer);
+        let fleet = Fleet {
+            me,
+            records: Vec::new(),
+            settings: world.settings.clone(),
+            online: BTreeSet::new(),
+        };
+        let queued = |merge_queue, release_manager| {
+            value_text(
+                &fleet,
+                Some(&SettingValue::ProjectQueue(ProjectQueue {
+                    merge_queue,
+                    release_manager,
+                })),
+            )
+        };
+        assert_eq!(queued(MergeQueue::Off, true), "off, Release Manager on");
+        assert_eq!(
+            queued(MergeQueue::Press, true),
+            "on press, Release Manager on"
+        );
+        assert_eq!(
+            queued(MergeQueue::Auto, false),
+            "automatic, Release Manager off"
+        );
+
+        let project = Project {
+            id: ProjectId::random(),
+            name: "foundry".into(),
+            repo: "https://github.com/o/foundry.git".into(),
+        };
+        world.settings.projects.push(project.clone());
+        let key = SettingKey::ProjectQueue(project.id);
+        world.settings.overwritten.insert(
+            key.clone(),
+            Overwritten {
+                kept: Some(SettingValue::ProjectQueue(ProjectQueue {
+                    merge_queue: MergeQueue::Press,
+                    release_manager: true,
+                })),
+                lost: Some(SettingValue::ProjectQueue(ProjectQueue {
+                    merge_queue: MergeQueue::Auto,
+                    release_manager: false,
+                })),
+                lost_stamp: Stamp { seq: 2, by: peer },
+            },
+        );
+        let items = world.of(Kind::SettingOverwritten);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert!(items[0].id.ends_with(&format!(":{key}")), "{items:?}");
+        let what = &items[0].what;
+        assert!(
+            what.contains(
+                "edited the merge queue of the project foundry: kept on press, Release Manager \
+                 on; replaced automatic, Release Manager off"
+            ),
+            "{what}"
+        );
+
+        world.settings.projects.clear();
+        let what = &world.of(Kind::SettingOverwritten)[0].what;
+        assert!(
+            what.contains("edited the merge queue of a project: kept"),
+            "{what}"
+        );
+    }
+
+    #[test]
     fn an_overwritten_factory_setting_reads_plainly() {
         use foundry_proto::factory::{FactorySettings, ProjectFactory};
 
@@ -2879,7 +2936,6 @@ mod tests {
                 })),
                 lost: Some(SettingValue::Factory(FactorySettings::default())),
                 lost_stamp: Stamp { seq: 2, by: peer },
-                queue_stamp: None,
             },
         );
         world.settings.overwritten.insert(
@@ -2898,7 +2954,6 @@ mod tests {
                     ..Default::default()
                 })),
                 lost_stamp: Stamp { seq: 2, by: me },
-                queue_stamp: None,
             },
         );
         let gone = ProjectId::random();
@@ -2908,7 +2963,6 @@ mod tests {
                 kept: None,
                 lost: Some(SettingValue::ProjectFactory(ProjectFactory::default())),
                 lost_stamp: Stamp { seq: 2, by: me },
-                queue_stamp: None,
             },
         );
         let items = world.of(Kind::SettingOverwritten);
@@ -2949,76 +3003,6 @@ mod tests {
     }
 
     #[test]
-    fn an_overwritten_factory_setting_names_each_queue_setting_the_two_edits_differ_in() {
-        use foundry_proto::factory::{MergeQueue, ProjectFactory};
-
-        let queued = |merge_queue, release_manager| ProjectFactory {
-            on: true,
-            merge_queue,
-            release_manager,
-            ..ProjectFactory::default()
-        };
-        let said = |kept: Option<ProjectFactory>, lost: Option<ProjectFactory>| {
-            let mut world = World::new();
-            let by = world.peer;
-            world.settings.overwritten.insert(
-                SettingKey::ProjectFactory(ProjectId::random()),
-                Overwritten {
-                    kept: kept.map(SettingValue::ProjectFactory),
-                    lost: lost.map(SettingValue::ProjectFactory),
-                    lost_stamp: Stamp { seq: 2, by },
-                    queue_stamp: Some(foundry_proto::settings::QueueStamp {
-                        held: Stamp::NONE,
-                        lost: Some(Stamp::NONE),
-                    }),
-                },
-            );
-            let what = world.of(Kind::SettingOverwritten).remove(0).what;
-            let from = what.find("kept ").unwrap();
-            let to = what.find(", the edit made on").unwrap();
-            what[from..to].to_owned()
-        };
-        use MergeQueue::{Auto, Off, Press};
-        for (kept, lost, text) in [
-            (
-                Some(queued(Auto, true)),
-                Some(queued(Off, true)),
-                "kept on, merge queue automatic; replaced on, merge queue off",
-            ),
-            (
-                Some(queued(Press, true)),
-                Some(queued(Auto, true)),
-                "kept on, merge queue when a person presses; replaced on, merge queue automatic",
-            ),
-            (
-                Some(queued(Auto, true)),
-                Some(queued(Auto, false)),
-                "kept on, the Release Manager orders the queue; replaced on, the queue's rules \
-                 order it",
-            ),
-            (
-                Some(queued(Press, false)),
-                Some(queued(Off, true)),
-                "kept on, merge queue when a person presses, the queue's rules order it; \
-                 replaced on, merge queue off, the Release Manager orders the queue",
-            ),
-            (
-                None,
-                Some(queued(Auto, false)),
-                "kept removed; replaced on, merge queue automatic, the queue's rules order it",
-            ),
-            (None, Some(queued(Off, true)), "kept removed; replaced on"),
-            (
-                Some(queued(Auto, false)),
-                Some(queued(Auto, false)),
-                "kept on; replaced on",
-            ),
-        ] {
-            assert_eq!(said(kept, lost), text);
-        }
-    }
-
-    #[test]
     fn an_overwritten_host_setting_reads_plainly() {
         use foundry_proto::factory::{
             HostKind, HostOptions, HostSettings, ProjectHost, VimsOptions, VimsSettings,
@@ -3051,7 +3035,6 @@ mod tests {
                     options: HostOptions::Vims(VimsOptions::default()),
                 })),
                 lost_stamp: Stamp { seq: 2, by: me },
-                queue_stamp: None,
             },
         );
         let gone = ProjectId::random();
@@ -3066,7 +3049,6 @@ mod tests {
                     options: HostOptions::Vims(VimsOptions::default()),
                 })),
                 lost_stamp: Stamp { seq: 2, by: me },
-                queue_stamp: None,
             },
         );
         world.settings.overwritten.insert(
@@ -3082,7 +3064,6 @@ mod tests {
                     relay: false,
                 }))),
                 lost_stamp: Stamp { seq: 2, by: peer },
-                queue_stamp: None,
             },
         );
         let items = world.of(Kind::SettingOverwritten);
@@ -3173,7 +3154,6 @@ mod tests {
                     ..held.clone()
                 })),
                 lost_stamp: Stamp { seq: 2, by: me },
-                queue_stamp: None,
             },
         );
         // Removed here: the name comes from a value the item holds.
@@ -3191,7 +3171,6 @@ mod tests {
                 kept: None,
                 lost: Some(SettingValue::Schedule(removed.clone())),
                 lost_stamp: Stamp { seq: 2, by: peer },
-                queue_stamp: None,
             },
         );
         // Nothing to name it by.
@@ -3202,7 +3181,6 @@ mod tests {
                 kept: None,
                 lost: None,
                 lost_stamp: Stamp { seq: 2, by: peer },
-                queue_stamp: None,
             },
         );
         let items = world.of(Kind::SettingOverwritten);
@@ -3273,7 +3251,6 @@ mod tests {
                     ..held.clone()
                 })),
                 lost_stamp: Stamp { seq: 2, by: me },
-                queue_stamp: None,
             },
         );
         let removed = skill("nightly", "c", 7);
@@ -3283,7 +3260,6 @@ mod tests {
                 kept: None,
                 lost: Some(SettingValue::Skill(removed.clone())),
                 lost_stamp: Stamp { seq: 2, by: peer },
-                queue_stamp: None,
             },
         );
         let unknown = SkillId::random();
@@ -3293,7 +3269,6 @@ mod tests {
                 kept: None,
                 lost: None,
                 lost_stamp: Stamp { seq: 2, by: peer },
-                queue_stamp: None,
             },
         );
         let items = world.of(Kind::SettingOverwritten);
@@ -3596,7 +3571,6 @@ mod tests {
                     kept: Some(SettingValue::Lesson(lesson(1, "kept-skill"))),
                     lost: Some(SettingValue::Lesson(lesson(1, "lost-skill"))),
                     lost_stamp: Stamp { seq: 2, by: me },
-                    queue_stamp: None,
                 },
             );
             let removed = lesson(2, "nightly");
@@ -3606,7 +3580,6 @@ mod tests {
                     kept: None,
                     lost: Some(SettingValue::Lesson(removed.clone())),
                     lost_stamp: Stamp { seq: 2, by: peer },
-                    queue_stamp: None,
                 },
             );
             let unknown = LessonId([3; 16]);
@@ -3616,7 +3589,6 @@ mod tests {
                     kept: None,
                     lost: None,
                     lost_stamp: Stamp { seq: 2, by: peer },
-                    queue_stamp: None,
                 },
             );
             let items = world.of(Kind::SettingOverwritten);
@@ -3668,7 +3640,6 @@ mod tests {
                         seq: 2,
                         by: world.peer,
                     },
-                    queue_stamp: None,
                 },
             );
             let items = world.of(Kind::SettingOverwritten);
@@ -3718,7 +3689,6 @@ mod tests {
                     kept: Some(kept),
                     lost: Some(lost),
                     lost_stamp: Stamp { seq: 2, by },
-                    queue_stamp: None,
                 },
             );
         }
@@ -3823,7 +3793,6 @@ mod tests {
                         intent: seat(None, None),
                     })),
                     lost_stamp: Stamp { seq: 2, by },
-                    queue_stamp: None,
                 },
             );
             let items = world.of(Kind::SettingOverwritten);
@@ -3917,7 +3886,6 @@ mod tests {
                 kept: Some(kept),
                 lost: Some(lost),
                 lost_stamp: Stamp { seq: 2, by },
-                queue_stamp: None,
             };
             world.settings.overwritten.insert(
                 SettingKey::Director,
@@ -4746,7 +4714,6 @@ mod tests {
             kept: kept.map(SettingValue::Schedule),
             lost: lost.map(SettingValue::Schedule),
             lost_stamp: Stamp { seq: 2, by: me },
-            queue_stamp: None,
         };
         let shown = |world: &World| {
             let items = world.of(Kind::SettingOverwritten);
@@ -6844,7 +6811,6 @@ mod tests {
                     ..project
                 })),
                 lost_stamp: Stamp { seq: 1, by: me },
-                queue_stamp: None,
             },
         );
     }
@@ -9169,7 +9135,6 @@ mod tests {
                     kept,
                     lost,
                     lost_stamp: Stamp { seq: 2, by: me },
-                    queue_stamp: None,
                 },
             );
             let items = world.of(Kind::SettingOverwritten);
@@ -9228,7 +9193,6 @@ mod tests {
                     kept,
                     lost,
                     lost_stamp: Stamp { seq: 2, by: me },
-                    queue_stamp: None,
                 },
             );
             let items = world.of(Kind::SettingOverwritten);

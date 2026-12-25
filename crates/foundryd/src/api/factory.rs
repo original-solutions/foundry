@@ -150,8 +150,8 @@ use foundry_proto::messages::COUNCIL_SETTLE_SINCE;
 use foundry_proto::settings::{
     CouncilLens, EFFORTS, Edit, KeptFactory, SettingKey, SharedSettings, Stamp, StampKey, is_effort,
 };
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::de::{DeserializeOwned, Error as _};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use super::accounts::can_run;
@@ -174,6 +174,7 @@ use crate::factory::ledger::steps::CouncilKind;
 use crate::factory::lifecycle::State as LifecycleState;
 use crate::factory::messages::{BODY_LIMIT, LINE_LIMIT, Message};
 use crate::factory::pass::{BOARD_LABELS, POSTPONED, PRIORITY_HIGH};
+use crate::factory::queue_records::{self, QueueError, QueueRecords};
 use crate::factory::runs::feedback::{ConflictsAsk, ask_to_resolve_conflicts};
 use crate::factory::runs::merging;
 use crate::factory::runs::progress::{Seen, read_progress};
@@ -187,8 +188,8 @@ use crate::factory::vims::rules;
 use crate::factory::worker::{
     CouncilFindingHeld, CouncilFindingState, CouncilReviewRead, CouncilReviewStart,
     CouncilSeatStart, DirectorRead, DirectorStart, DirectorState, FactoryFile, FileRead, Guard,
-    ReleaseManagerRead, ReleaseManagerStart, ReleaseManagerState, ReviewRead, ReviewStart,
-    RulingRead, RulingStart, RulingState, RulingStop, RulingStopRead,
+    LeaseLost, ReleaseManagerRead, ReleaseManagerStart, ReleaseManagerState, ReviewRead,
+    ReviewStart, RulingRead, RulingStart, RulingState, RulingStop, RulingStopRead,
 };
 use crate::factory::{ActingCoordinator, Answering, Leased, Leases, github_repo, status};
 use crate::git_auth::{GITHUB_WEB, NoToken, github_page};
@@ -1525,6 +1526,7 @@ pub fn view_router(view: View) -> Router {
             "/api/factory/runs/{id}/resolve-conflicts",
             post(resolve_conflicts_run),
         )
+        .route("/api/factory/runs/{id}/queue", post(queue_run))
         .route("/api/sessions/{id}/take-over", post(take_over_session))
         .route("/api/sessions/{id}/hand-back", post(hand_back_session))
         .route("/api/factory/settings", post(fleet_settings))
@@ -1533,6 +1535,10 @@ pub fn view_router(view: View) -> Router {
         .route(
             "/api/projects/{id}/issues/{issue}/labels",
             post(issue_labels),
+        )
+        .route(
+            "/api/projects/{id}/merge-queue/try-again",
+            post(queue_try_again),
         )
         .route("/api/factory/hosts/vims", post(vims_settings))
         .route("/api/projects/{id}/host", post(project_host))
@@ -1690,12 +1696,14 @@ impl View {
         }
     }
 
-    async fn held_since(&self, key: SettingKey, stamp: Stamp) -> Option<SharedSettings> {
-        let key = StampKey::Setting(key);
+    async fn held_since(&self, keys: &[SettingKey], stamp: Stamp) -> Option<SharedSettings> {
         let until = tokio::time::Instant::now() + COPY_WAIT;
         loop {
             let held = self.held_after_save().await?;
-            if held.stamps.get(&key).is_some_and(|at| *at >= stamp) {
+            let stamps = keys
+                .iter()
+                .filter_map(|key| held.stamps.get(&StampKey::Setting(key.clone())));
+            if stamps.max().is_some_and(|at| *at >= stamp) {
                 return Some(held);
             }
             if tokio::time::Instant::now() >= until {
@@ -2726,6 +2734,347 @@ async fn merge_here(view: &View, run: RunId, project: ProjectId) -> Result<Respo
         .await
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "do", rename_all = "kebab-case")]
+enum QueueAsk {
+    Add {
+        head: String,
+        #[serde(default)]
+        waives: Vec<String>,
+    },
+    Next,
+    TakeOut,
+}
+
+const NOT_ADDED: &str = "the pull request was not added to the merge queue";
+const NOT_MARKED: &str = "the pull request was not marked to merge next";
+const NOT_TAKEN_OUT: &str = "the pull request was not taken out of the merge queue";
+const STILL_STORED: &str = "the pull request's label queue:out is on, but its press and its mark to merge next were not removed; take it out again to remove them";
+const NOT_ASKED_AGAIN: &str = "the merge queue was not asked to try again";
+
+impl QueueAsk {
+    fn not_done(&self) -> &'static str {
+        match self {
+            QueueAsk::Add { .. } => NOT_ADDED,
+            QueueAsk::Next => NOT_MARKED,
+            QueueAsk::TakeOut => NOT_TAKEN_OUT,
+        }
+    }
+
+    fn holder_does(&self) -> &'static str {
+        match self {
+            QueueAsk::Add { .. } => "adds it",
+            QueueAsk::Next => "marks it",
+            QueueAsk::TakeOut => "takes it out",
+        }
+    }
+}
+
+struct QueueHere {
+    project: ProjectId,
+    guard: Arc<dyn Guard>,
+    records: QueueRecords,
+}
+
+fn ledger_here(view: &View, generation: u64) -> Ledger {
+    let secrets = view.secrets.clone();
+    let hide: crate::factory::ledger::Hide =
+        Arc::new(move |text: &str| secrets::hide_known(text, &*secrets));
+    Ledger::new(view.store.clone(), view.peers.me(), generation, hide)
+}
+
+fn queue_here(
+    view: &View,
+    project: ProjectId,
+    (guard, generation): (Arc<dyn Guard>, u64),
+) -> QueueHere {
+    QueueHere {
+        project,
+        guard,
+        records: ledger_here(view, generation).queue_records(),
+    }
+}
+
+async fn queue_run(
+    State(view): State<Arc<View>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let run = run_named(&id)?;
+    let ask = serde_json::from_slice::<QueueAsk>(&body).map_err(|_| {
+        ApiError::Rejected(
+            StatusCode::BAD_REQUEST,
+            "send do as \"add\" with the head and the hold keys it waives, \"next\" or \"take-out\""
+                .to_owned(),
+        )
+    })?;
+    let held = view
+        .leases
+        .of_repo(run.repo())
+        .and_then(|(project, leased): (ProjectId, Leased)| Some((project, leased.holding()?)));
+    let Some((project, holding)) = held else {
+        return to_lease_holder(
+            &view,
+            &headers,
+            run.repo(),
+            Carry {
+                path: &format!("/api/factory/runs/{run}/queue"),
+                content_type: Some("application/json"),
+                body: &body,
+                not_done: ask.not_done(),
+                holder_does: ask.holder_does(),
+                project: None,
+            },
+        )
+        .await;
+    };
+    view.readable().await?;
+    queue_is_on(&view, project, ask.not_done()).await?;
+    let here = queue_here(&view, project, holding);
+    match ask {
+        QueueAsk::Add { head, waives } => queue_add(&view, here, run, head, waives).await,
+        QueueAsk::Next => queue_next(&view, here, run).await,
+        QueueAsk::TakeOut => queue_take_out(&view, here, run).await,
+    }
+}
+
+async fn queue_try_again(
+    State(view): State<Arc<View>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let project = parse_id(&id, "project", ProjectId)?;
+    let settings = on_store(&view.store, |store| store.settings()).await?;
+    let Some(known) = settings.projects.iter().find(|p| p.id == project) else {
+        return Err(ApiError::NotFound(format!("no project {project} here")));
+    };
+    let Some(repo) = github_repo(&known.repo) else {
+        return Err(conflict(format!(
+            "project {:?} names no GitHub repo, so {NOT_ASKED_AGAIN}",
+            known.name
+        )));
+    };
+    let held = view
+        .leases
+        .of_repo(&repo)
+        .filter(|(leased_project, _): &(ProjectId, Leased)| *leased_project == project)
+        .and_then(|(_, leased)| leased.holding());
+    let Some(holding) = held else {
+        return to_lease_holder(
+            &view,
+            &headers,
+            &repo,
+            Carry {
+                path: &format!("/api/projects/{project}/merge-queue/try-again"),
+                content_type: None,
+                body: &[],
+                not_done: NOT_ASKED_AGAIN,
+                holder_does: "asks it",
+                project: Some(project),
+            },
+        )
+        .await;
+    };
+    view.readable().await?;
+    queue_is_on(&view, project, NOT_ASKED_AGAIN).await?;
+    let here = queue_here(&view, project, holding);
+    queue_stored(&view, here, NOT_ASKED_AGAIN, QueueRecords::ask_try_again).await?;
+    view.answer_made(serde_json::json!({ "asked": true })).await
+}
+
+async fn queue_is_on(view: &View, project: ProjectId, not_done: &str) -> Result<(), ApiError> {
+    let settings = on_store(&view.store, |store| store.settings()).await?;
+    let on = settings
+        .project_factory
+        .get(&project)
+        .is_some_and(|factory| !factory.merge_queue.is_off());
+    if on {
+        return Ok(());
+    }
+    Err(conflict(format!(
+        "the merge queue of this project is off, so {not_done}"
+    )))
+}
+
+async fn queue_stored<T: Send + 'static>(
+    view: &View,
+    here: QueueHere,
+    not_done: &str,
+    write: impl FnOnce(&QueueRecords, ProjectId) -> Result<T, QueueError> + Send + 'static,
+) -> Result<T, ApiError> {
+    let QueueHere {
+        project,
+        guard,
+        records,
+    } = here;
+    let written =
+        blocking(move || guard.check().map(|_generation| write(&records, project))).await?;
+    match written {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(error)) => Err(queue_refusal(view, error, not_done).await),
+        Err(lost) => Err(lease_lost(view, &lost, not_done).await),
+    }
+}
+
+async fn lease_lost(view: &View, lost: &LeaseLost, not_done: &str) -> ApiError {
+    conflict(view.hide(format!("{lost}, so {not_done}")).await)
+}
+
+async fn queue_refusal(view: &View, error: QueueError, not_done: &str) -> ApiError {
+    let status = match &error {
+        QueueError::Superseded { .. } => StatusCode::CONFLICT,
+        QueueError::SecretInKey => StatusCode::BAD_REQUEST,
+        QueueError::SecretsUnreadable => StatusCode::SERVICE_UNAVAILABLE,
+        QueueError::NotStored { .. } | QueueError::Store(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    ApiError::Rejected(status, view.hide(format!("{error}, so {not_done}")).await)
+}
+
+enum LabelOff {
+    Done,
+    Moved,
+    NotOpen,
+    Lost(LeaseLost),
+}
+
+async fn queue_add(
+    view: &View,
+    here: QueueHere,
+    run: RunId,
+    head: String,
+    waives: Vec<String>,
+) -> Result<Response, ApiError> {
+    let (settings, pr, seen) = ready_pull(view, &run).await?;
+    if seen.pass.is_none_or(|pass| pass.sha != head) {
+        return Err(conflict(format!(
+            "the head sent is not the one the gate passed, so {NOT_ADDED}"
+        )));
+    }
+    let (records, pressed, at) = (here.records.clone(), run.clone(), head.clone());
+    let press = match blocking(move || records.press(pressed, at, waives)).await? {
+        Ok(press) => press,
+        Err(error) => return Err(queue_refusal(view, error, NOT_ADDED).await),
+    };
+    let guard = here.guard.clone();
+    let off = on_tracker(
+        view,
+        &settings,
+        here.project,
+        run.repo(),
+        NOT_ADDED,
+        move |tracker, repo| {
+            let not_added = |error| Refused {
+                error,
+                after: format!(", so {NOT_ADDED}"),
+            };
+            match tracker.pull_request(repo, pr).map_err(not_added)? {
+                Some(pull) if pull.open && pull.head_sha == head => {}
+                Some(pull) if pull.open => return Ok(LabelOff::Moved),
+                _ => return Ok(LabelOff::NotOpen),
+            }
+            if let Err(lost) = guard.check() {
+                return Ok(LabelOff::Lost(lost));
+            }
+            tracker
+                .set_issue_label(repo, pr, queue_records::OUT_LABEL, false)
+                .map_err(not_added)?;
+            Ok(LabelOff::Done)
+        },
+    )
+    .await?;
+    match off {
+        LabelOff::Done => {}
+        LabelOff::Moved => {
+            return Err(conflict(format!(
+                "the pull request has moved past the head the gate passed, so {NOT_ADDED}"
+            )));
+        }
+        LabelOff::NotOpen => {
+            return Err(conflict(format!(
+                "the pull request is not open, so {NOT_ADDED}"
+            )));
+        }
+        LabelOff::Lost(lost) => return Err(lease_lost(view, &lost, NOT_ADDED).await),
+    }
+    let not_stored = format!(
+        "the press was not stored and {NOT_ADDED}; its label {} is off",
+        queue_records::OUT_LABEL
+    );
+    queue_stored(view, here, &not_stored, move |records, project| {
+        records.add(project, press)
+    })
+    .await?;
+    view.answer_made(serde_json::json!({ "added": true })).await
+}
+
+async fn queue_next(view: &View, here: QueueHere, run: RunId) -> Result<Response, ApiError> {
+    let read = run.clone();
+    let events = on_store(&view.store, move |store| {
+        crate::factory::ledger::read::events(store, &read)
+    })
+    .await?;
+    if read_progress(&events).finished || !queue_records::waiting(&events) {
+        return Err(conflict(format!(
+            "the pull request is not waiting in the merge queue, so {NOT_MARKED}"
+        )));
+    }
+    let marked = queue_stored(view, here, NOT_MARKED, move |records, project| {
+        records.next(project, &run)
+    })
+    .await?;
+    view.answer_made(serde_json::json!({ "next": true, "already": !marked }))
+        .await
+}
+
+async fn queue_take_out(view: &View, here: QueueHere, run: RunId) -> Result<Response, ApiError> {
+    let (settings, pr, _) = ready_pull(view, &run).await?;
+    let guard = here.guard.clone();
+    let labelled = on_tracker(
+        view,
+        &settings,
+        here.project,
+        run.repo(),
+        NOT_TAKEN_OUT,
+        move |tracker, repo| {
+            let not_taken_out = |error| Refused {
+                error,
+                after: format!(", so {NOT_TAKEN_OUT}"),
+            };
+            let known = tracker.label_names(repo).map_err(not_taken_out)?;
+            if let Err(lost) = guard.check() {
+                return Ok(Err(lost));
+            }
+            create_label_if_missing(
+                tracker,
+                repo,
+                &known,
+                queue_records::OUT_LABEL,
+                queue_records::OUT_LABEL_COLOR,
+                queue_records::OUT_LABEL_DESCRIPTION,
+                str::eq_ignore_ascii_case,
+            )
+            .map_err(not_taken_out)?;
+            if let Err(lost) = guard.check() {
+                return Ok(Err(lost));
+            }
+            tracker
+                .set_issue_label(repo, pr, queue_records::OUT_LABEL, true)
+                .map_err(not_taken_out)?;
+            Ok(Ok(()))
+        },
+    )
+    .await?;
+    if let Err(lost) = labelled {
+        return Err(lease_lost(view, &lost, NOT_TAKEN_OUT).await);
+    }
+    queue_stored(view, here, STILL_STORED, move |records, project| {
+        records.take_out(project, &run)
+    })
+    .await?;
+    view.answer_made(serde_json::json!({ "out": true })).await
+}
+
 async fn resolve_conflicts_run(
     State(view): State<Arc<View>>,
     headers: HeaderMap,
@@ -2762,10 +3111,7 @@ async fn resolve_conflicts_here(
     guard: Arc<dyn Guard>,
     generation: u64,
 ) -> Result<Response, ApiError> {
-    let secrets = view.secrets.clone();
-    let hide: crate::factory::ledger::Hide =
-        Arc::new(move |text: &str| secrets::hide_known(text, &*secrets));
-    let ledger = Ledger::new(view.store.clone(), view.peers.me(), generation, hide);
+    let ledger = ledger_here(view, generation);
     let asked = blocking(move || ask_to_resolve_conflicts(&ledger, &*guard, &run)).await?;
     match asked {
         Ok(ConflictsAsk::Recorded | ConflictsAsk::Already) => {
@@ -3015,7 +3361,7 @@ pub(crate) struct ProjectEdit {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     director: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "known_mode")]
     #[cfg_attr(test, ts(optional))]
     merge_queue: Option<MergeQueue>,
     #[serde(default)]
@@ -3026,11 +3372,21 @@ pub(crate) struct ProjectEdit {
     machines: Option<Vec<MachineId>>,
 }
 
+fn known_mode<'de, D: Deserializer<'de>>(d: D) -> Result<Option<MergeQueue>, D::Error> {
+    let Some(word) = Option::<String>::deserialize(d)? else {
+        return Ok(None);
+    };
+    match word.as_str() {
+        "off" => Ok(Some(MergeQueue::Off)),
+        "press" => Ok(Some(MergeQueue::Press)),
+        "auto" => Ok(Some(MergeQueue::Auto)),
+        _ => Err(D::Error::unknown_variant(&word, &["off", "press", "auto"])),
+    }
+}
+
 impl ProjectEdit {
     fn keeps(&self) -> KeptFactory {
         KeptFactory {
-            merge_queue: self.merge_queue.is_none(),
-            release_manager: self.release_manager.is_none(),
             machines: self.machines.is_none(),
             director: self.director.is_none(),
             priority: self.priority.is_none(),
@@ -3039,6 +3395,18 @@ impl ProjectEdit {
                 .as_deref()
                 .is_some_and(|login| !login.trim().is_empty()),
         }
+    }
+
+    fn queue_fields(&self) -> Vec<String> {
+        let named = [
+            (self.merge_queue.is_some(), ProjectFactory::MERGE_QUEUE),
+            (
+                self.release_manager.is_some(),
+                ProjectFactory::RELEASE_MANAGER,
+            ),
+        ];
+        let named = named.into_iter().filter(|(named, _)| *named);
+        named.map(|(_, field)| field.to_owned()).collect()
     }
 }
 
@@ -3080,6 +3448,7 @@ async fn project_factory(
     let project = parse_id(&id, "project", ProjectId)?;
     let edit: ProjectEdit = read(&body)?;
     let keeps = edit.keeps();
+    let fields = edit.queue_fields();
     if edit.merge_queue.is_some_and(|mode| !mode.is_off()) {
         return Err(unprocessable_field(
             NO_MERGE_QUEUE.to_owned(),
@@ -3312,16 +3681,23 @@ async fn project_factory(
         .edit(Edit::SetProjectFactory {
             project,
             factory: factory.clone(),
+            fields: fields.clone(),
             keeps,
         })
         .await?;
-    let key = SettingKey::ProjectFactory(project);
-    if let Some(mut held) = view.held_since(key, stamp).await {
+    let keys = [
+        SettingKey::ProjectFactory(project),
+        SettingKey::ProjectQueue(project),
+    ];
+    if let Some(mut held) = view.held_since(&keys, stamp).await {
         if let Some(stored) = held.project_factory.remove(&project) {
             factory = stored;
         }
     } else if let Some(held) = view.held_after_save().await {
         fill_unnamed(&held, &project, &mut factory, &keeps);
+        let ours = held.project_factory.get(&project).cloned();
+        let queue = ours.unwrap_or_default().queue_with(&factory, &fields);
+        factory = factory.with_queue(queue);
     }
     // A login is no secret, but it is hidden like any string while the store reads, and is given in
     // the clear when the rest of the answer is unreadable.
@@ -3459,7 +3835,7 @@ async fn project_host(
         })
         .await?;
     let held = view
-        .held_since(SettingKey::ProjectHost(project), stamp)
+        .held_since(&[SettingKey::ProjectHost(project)], stamp)
         .await;
     if let Some(mut held) = held
         && let Some(stored) = held.project_host.remove(&project)
@@ -7824,8 +8200,10 @@ mod view_tests {
                 body.as_object_mut()
                     .unwrap()
                     .extend(edit.as_object().unwrap().clone());
+                let asked = std::time::Instant::now();
                 let (status, answer) = alone.post(&project_path(), Some(body)).await;
                 assert_eq!(status, 200, "{edit}: {answer}");
+                assert!(asked.elapsed() < super::super::COPY_WAIT, "{edit}");
                 let saved = ProjectFactory {
                     merge_queue,
                     release_manager,
@@ -11543,21 +11921,20 @@ mod view_tests {
             fn a_save_keeps_exactly_the_settings_its_body_does_not_name() {
                 use super::super::super::ProjectEdit;
 
-                let keeps = |named: Value| {
+                let parsed = |named: Value| {
                     let mut body = json!({"on": true, "paused": false});
                     for (field, value) in named.as_object().unwrap() {
                         body[field] = value.clone();
                     }
-                    serde_json::from_value::<ProjectEdit>(body).unwrap().keeps()
+                    serde_json::from_value::<ProjectEdit>(body).unwrap()
                 };
                 let all = KeptFactory {
-                    merge_queue: true,
-                    release_manager: true,
                     machines: true,
                     director: true,
                     priority: true,
                     logins: false,
                 };
+                let keeps = |named: Value| parsed(named).keeps();
                 assert_eq!(keeps(json!({})), all);
                 for not_named in [
                     json!({"logins": ["builder"]}),
@@ -11568,20 +11945,6 @@ mod view_tests {
                     assert_eq!(keeps(not_named.clone()), all, "{not_named}");
                 }
                 for (named, kept) in [
-                    (
-                        json!({"merge_queue": "off"}),
-                        KeptFactory {
-                            merge_queue: false,
-                            ..all
-                        },
-                    ),
-                    (
-                        json!({"release_manager": false}),
-                        KeptFactory {
-                            release_manager: false,
-                            ..all
-                        },
-                    ),
                     (
                         json!({"machines": []}),
                         KeptFactory {
@@ -11612,6 +11975,19 @@ mod view_tests {
                     ),
                 ] {
                     assert_eq!(keeps(named.clone()), kept, "{named}");
+                }
+                for (named, fields) in [
+                    (json!({}), &[][..]),
+                    (json!({"merge_queue": null, "release_manager": null}), &[]),
+                    (json!({"merge_queue": "off"}), &["merge_queue"]),
+                    (json!({"release_manager": false}), &["release_manager"]),
+                    (
+                        json!({"merge_queue": "off", "release_manager": true}),
+                        &["merge_queue", "release_manager"],
+                    ),
+                ] {
+                    assert_eq!(keeps(named.clone()), all, "{named}");
+                    assert_eq!(parsed(named.clone()).queue_fields(), fields, "{named}");
                 }
             }
 
@@ -11666,6 +12042,10 @@ mod view_tests {
                         let edit = Edit::SetProjectFactory {
                             project: project_id(),
                             factory,
+                            fields: vec![
+                                ProjectFactory::MERGE_QUEUE.into(),
+                                ProjectFactory::RELEASE_MANAGER.into(),
+                            ],
                             keeps: KeptFactory::default(),
                         };
                         let earlier = runtime.block_on(coordinator.edit(edit)).unwrap();
@@ -12798,6 +13178,820 @@ mod view_tests {
                 assert_eq!(answer["field"], json!("ids"), "{answer}");
                 let error = answer["error"].as_str().unwrap();
                 assert!(error.contains(id) && !error.contains("c1"), "{answer}");
+            }
+        }
+    }
+
+    mod merge_queue_presses {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use foundry_proto::factory::{MergeQueue, QueuePress, QueueRecord};
+        use foundry_proto::settings::{SettingKey, Stamp, StampKey};
+
+        use super::*;
+        use crate::factory::github::FakePull;
+        use crate::factory::github::fake::{FakeIssue, Op};
+        use crate::factory::ledger::events::Outcome;
+        use crate::factory::worker::{LeaseLost, Lost};
+
+        const HEAD: &str = "89abcdef0123456789abcdef0123456789abcdef";
+        const MOVED: &str = "0123456789abcdef0123456789abcdef01234567";
+        const PR: u64 = 12;
+        const OUT: &str = "queue:out";
+
+        struct LostAfter {
+            checks: AtomicUsize,
+            allowed: usize,
+        }
+
+        impl Guard for LostAfter {
+            fn check(&self) -> Result<u64, LeaseLost> {
+                if self.checks.fetch_add(1, Ordering::SeqCst) >= self.allowed {
+                    return Lost.check();
+                }
+                Ok(3)
+            }
+        }
+
+        fn queue_path() -> String {
+            format!("/api/factory/runs/{}/queue", run_id())
+        }
+
+        fn again_path() -> String {
+            format!("/api/projects/{}/merge-queue/try-again", project_id())
+        }
+
+        fn queued(merge_queue: MergeQueue) -> Option<ProjectFactory> {
+            Some(ProjectFactory {
+                merge_queue,
+                ..on().unwrap()
+            })
+        }
+
+        async fn machines(n: usize) -> Vec<Served> {
+            fleet(
+                n,
+                &format!("https://github.com/{REPO}"),
+                queued(MergeQueue::Press),
+            )
+            .await
+        }
+
+        fn held(machine: &Served, generation: u64) {
+            machine.hold(
+                LeaseState::Held { generation },
+                Arc::new(AlwaysHeld(generation)),
+            );
+        }
+
+        fn lost_after(machine: &Served, allowed: usize) {
+            machine.hold(
+                LeaseState::Held { generation: 3 },
+                Arc::new(LostAfter {
+                    checks: AtomicUsize::new(0),
+                    allowed,
+                }),
+            );
+        }
+
+        fn write(machine: &Served, event: Event) {
+            machine
+                .ledger(3)
+                .write(&run_id(), &event, &Cause::new(CauseStep::Pass, "test"))
+                .unwrap();
+        }
+
+        fn step(machine: &Served, step: String) {
+            write(machine, Event::StepChanged { step });
+        }
+
+        fn ready(machine: &Served, passed: Option<&str>) {
+            building_run(machine, 3);
+            if let Some(sha) = passed {
+                machine
+                    .ledger(3)
+                    .write(
+                        &run_id(),
+                        &Event::StepChanged {
+                            step: format!("gate-passed {sha} 1"),
+                        },
+                        &Cause::new(CauseStep::Gate, "gate-passed").attempt(1),
+                    )
+                    .unwrap();
+            }
+            write(
+                machine,
+                Event::PrOpened {
+                    pr: PR,
+                    url: format!("https://github.com/{REPO}/pull/{PR}"),
+                },
+            );
+            write(
+                machine,
+                Event::StateChanged {
+                    from: State::Building,
+                    to: State::PrOpen,
+                },
+            );
+        }
+
+        fn finished(machine: &Served) {
+            write(
+                machine,
+                Event::Finished {
+                    outcome: Outcome::PrOpen,
+                    total_ms: 0,
+                    gate_attempts: 0,
+                    review_cycles: None,
+                    pr_url: None,
+                    pr_end: None,
+                },
+            );
+        }
+
+        fn pull_with(machine: &Served, sha: &str, labels: &[&str]) {
+            machine
+                .hub
+                .put_pull(REPO, FakePull::new(PR, "fac/8-1", sha));
+            machine.hub.put_issue(
+                REPO,
+                PR,
+                FakeIssue {
+                    title: "t".into(),
+                    labels: labels.iter().map(|label| label.to_string()).collect(),
+                    ..FakeIssue::default()
+                },
+            );
+        }
+
+        async fn one_ready(labels: &[&str]) -> Vec<Served> {
+            let fleet = machines(1).await;
+            held(&fleet[0], 3);
+            ready(&fleet[0], Some(HEAD));
+            pull_with(&fleet[0], HEAD, labels);
+            fleet
+        }
+
+        fn add(head: &str, waives: &[&str]) -> Option<Value> {
+            Some(json!({ "do": "add", "head": head, "waives": waives }))
+        }
+
+        fn next() -> Option<Value> {
+            Some(json!({ "do": "next" }))
+        }
+
+        fn take_out() -> Option<Value> {
+            Some(json!({ "do": "take-out" }))
+        }
+
+        fn record(machine: &Served) -> Option<QueueRecord> {
+            machine
+                .store
+                .lock()
+                .unwrap()
+                .queue_record(project_id())
+                .unwrap()
+                .map(|held| held.record)
+        }
+
+        fn records(machine: &Served, owner: MachineId) -> Vec<(u64, QueueRecord)> {
+            machine
+                .store
+                .lock()
+                .unwrap()
+                .factory_since(owner, 0, 1000)
+                .unwrap()
+                .into_iter()
+                .filter_map(|held| match held.body {
+                    FactoryBody::Queue(record) => Some((held.version, record)),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn press(head: &str, waives: &[&str]) -> QueuePress {
+            QueuePress {
+                run: run_id(),
+                head: head.into(),
+                waives: waives.iter().map(|key| key.to_string()).collect(),
+            }
+        }
+
+        fn error_of(answer: &Value) -> String {
+            answer["error"].as_str().unwrap_or_default().to_owned()
+        }
+
+        fn label_writes(machine: &Served) -> Vec<(Op, String)> {
+            machine.hub.writes()
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_add_takes_the_label_off_and_stores_the_head_and_the_other_keys() {
+            let fleet = one_ready(&[OUT, "bug"]).await;
+            let holder = &fleet[0];
+            let (status, answer) = holder
+                .post(&queue_path(), add(HEAD, &["title", "taken-out"]))
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["added"], json!(true), "{answer}");
+            assert_eq!(holder.hub.labels(REPO, PR), ["bug"]);
+            assert_eq!(
+                record(holder),
+                Some(QueueRecord {
+                    presses: vec![press(HEAD, &["title"])],
+                    ..QueueRecord::new(project_id(), 3)
+                })
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_add_for_a_head_the_gate_did_not_pass_or_the_pull_left_is_409() {
+            let fleet = one_ready(&[OUT]).await;
+            let holder = &fleet[0];
+            let (status, answer) = holder.post(&queue_path(), add(MOVED, &[])).await;
+            assert_eq!(status, 409, "{answer}");
+            assert_eq!(
+                error_of(&answer),
+                "the head sent is not the one the gate passed, so the pull request was not added to the merge queue"
+            );
+
+            pull_with(holder, MOVED, &[OUT]);
+            let (status, answer) = holder.post(&queue_path(), add(HEAD, &[])).await;
+            assert_eq!(status, 409, "{answer}");
+            assert!(
+                error_of(&answer).contains("has moved past the head"),
+                "{answer}"
+            );
+
+            let mut closed = FakePull::new(PR, "fac/8-1", HEAD);
+            closed.pull.open = false;
+            holder.hub.put_pull(REPO, closed);
+            let (status, answer) = holder.post(&queue_path(), add(HEAD, &[])).await;
+            assert_eq!(status, 409, "{answer}");
+            assert!(error_of(&answer).contains("is not open"), "{answer}");
+
+            assert_eq!(holder.hub.labels(REPO, PR), [OUT]);
+            assert_eq!(label_writes(holder), []);
+            assert_eq!(record(holder), None);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_add_for_a_run_with_no_gate_pass_is_409() {
+            let fleet = machines(1).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            ready(holder, None);
+            pull_with(holder, HEAD, &[]);
+            let (status, answer) = holder.post(&queue_path(), add(HEAD, &[])).await;
+            assert_eq!(status, 409, "{answer}");
+            assert_eq!(record(holder), None);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_add_whose_label_stays_on_stores_nothing() {
+            let fleet = one_ready(&[OUT]).await;
+            let holder = &fleet[0];
+            holder.hub.fail(Op::SetIssueLabel, 1);
+            let (status, answer) = holder.post(&queue_path(), add(HEAD, &["title"])).await;
+            assert!(status >= 400, "{status} {answer}");
+            assert!(
+                error_of(&answer)
+                    .ends_with(", so the pull request was not added to the merge queue"),
+                "{answer}"
+            );
+            assert_eq!(holder.hub.labels(REPO, PR), [OUT]);
+            assert_eq!(record(holder), None);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_key_that_holds_a_secret_is_refused_before_anything_is_done() {
+            let fleet = one_ready(&[OUT]).await;
+            let holder = &fleet[0];
+            let (status, answer) = holder.post(&queue_path(), add(HEAD, &[TOKEN])).await;
+            assert_eq!(status, 400, "{answer}");
+            assert!(!answer.to_string().contains(TOKEN), "{answer}");
+            assert_eq!(label_writes(holder), []);
+            assert_eq!(record(holder), None);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_waiting_run_is_marked_next_once() {
+            let fleet = one_ready(&[]).await;
+            let holder = &fleet[0];
+            let (status, answer) = holder.post(&queue_path(), next()).await;
+            assert_eq!(status, 409, "{answer}");
+            assert_eq!(
+                error_of(&answer),
+                "the pull request is not waiting in the merge queue, so the pull request was not marked to merge next"
+            );
+            assert_eq!(record(holder), None);
+
+            step(holder, format!("queue-joined {HEAD} press"));
+            for already in [false, true] {
+                let (status, answer) = holder.post(&queue_path(), next()).await;
+                assert_eq!(status, 200, "{answer}");
+                assert_eq!(answer["next"], json!(true), "{answer}");
+                assert_eq!(answer["already"], json!(already), "{answer}");
+                assert_eq!(record(holder).unwrap().next, [run_id()]);
+            }
+
+            finished(holder);
+            let (status, answer) = holder.post(&queue_path(), next()).await;
+            assert_eq!(status, 409, "{answer}");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_take_out_makes_the_label_when_the_repo_lacks_it_and_puts_it_on() {
+            let fleet = one_ready(&["bug"]).await;
+            let holder = &fleet[0];
+            let (status, answer) = holder.post(&queue_path(), take_out()).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["out"], json!(true), "{answer}");
+            assert_eq!(
+                label_writes(holder),
+                [
+                    (Op::CreateLabel, OUT.to_owned()),
+                    (Op::SetIssueLabel, format!("{PR} {OUT} true")),
+                ]
+            );
+            assert_eq!(holder.hub.labels(REPO, PR), ["bug", OUT]);
+
+            pull_with(holder, HEAD, &[]);
+            let (status, answer) = holder.post(&queue_path(), take_out()).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(
+                label_writes(holder).len(),
+                3,
+                "a label the repository has is not made again"
+            );
+            assert_eq!(holder.hub.labels(REPO, PR), [OUT]);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_take_out_github_refuses_is_not_done() {
+            for op in [Op::CreateLabel, Op::SetIssueLabel] {
+                let fleet = one_ready(&[]).await;
+                let holder = &fleet[0];
+                holder.hub.fail(op, 1);
+                let (status, answer) = holder.post(&queue_path(), take_out()).await;
+                assert!(status >= 400, "{op:?} {status} {answer}");
+                assert!(
+                    error_of(&answer)
+                        .ends_with(", so the pull request was not taken out of the merge queue"),
+                    "{op:?} {answer}"
+                );
+                assert_eq!(holder.hub.labels(REPO, PR), Vec::<String>::new());
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn try_again_is_stored_for_the_next_pass_to_take_once() {
+            let fleet = machines(1).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            let (status, answer) = holder.post(&again_path(), None).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["asked"], json!(true), "{answer}");
+            assert!(record(holder).unwrap().try_again);
+            let queue = holder.ledger(3).queue_records();
+            assert!(queue.take_try_again(project_id()).unwrap());
+            assert!(!queue.take_try_again(project_id()).unwrap());
+
+            let unknown = format!("/api/projects/{}/merge-queue/try-again", other_project());
+            let (status, answer) = holder.post(&unknown, None).await;
+            assert_eq!(status, 404, "{answer}");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn every_ask_is_409_while_the_projects_queue_is_off() {
+            for factory in [queued(MergeQueue::Off), None] {
+                let fleet = fleet(1, &format!("https://github.com/{REPO}"), factory).await;
+                let holder = &fleet[0];
+                held(holder, 3);
+                ready(holder, Some(HEAD));
+                step(holder, format!("queue-joined {HEAD} press"));
+                pull_with(holder, HEAD, &[OUT]);
+                for (path, body, not_done) in [
+                    (
+                        queue_path(),
+                        add(HEAD, &[]),
+                        "was not added to the merge queue",
+                    ),
+                    (queue_path(), next(), "was not marked to merge next"),
+                    (
+                        queue_path(),
+                        take_out(),
+                        "was not taken out of the merge queue",
+                    ),
+                    (again_path(), None, "was not asked to try again"),
+                ] {
+                    let (status, answer) = holder.post(&path, body).await;
+                    assert_eq!(status, 409, "{answer}");
+                    let said = error_of(&answer);
+                    assert!(
+                        said.starts_with("the merge queue of this project is off, so "),
+                        "{said}"
+                    );
+                    assert!(said.ends_with(not_done), "{said}");
+                }
+                assert_eq!(label_writes(holder), []);
+                assert_eq!(record(holder), None);
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_body_that_is_none_of_the_three_asks_is_400() {
+            let fleet = one_ready(&[]).await;
+            let holder = &fleet[0];
+            for body in [
+                None,
+                Some(json!({})),
+                Some(json!({ "do": "leave" })),
+                Some(json!({ "do": "add" })),
+            ] {
+                let (status, answer) = holder.post(&queue_path(), body).await;
+                assert_eq!(status, 400, "{answer}");
+            }
+            assert_eq!(record(holder), None);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn nothing_is_done_when_the_secret_store_cannot_be_read() {
+            let fleet = one_ready(&[OUT]).await;
+            let holder = &fleet[0];
+            step(holder, format!("queue-joined {HEAD} press"));
+            holder.secrets.readable(false);
+            for (path, body) in [
+                (queue_path(), add(HEAD, &[])),
+                (queue_path(), next()),
+                (queue_path(), take_out()),
+                (again_path(), None),
+            ] {
+                let (status, answer) = holder.post(&path, body).await;
+                assert_eq!(status, 503, "{answer}");
+            }
+            assert_eq!(label_writes(holder), []);
+            assert_eq!(record(holder), None);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_lease_lost_before_the_write_leaves_everything_as_it_was() {
+            let fleet = one_ready(&[OUT]).await;
+            let holder = &fleet[0];
+            step(holder, format!("queue-joined {HEAD} press"));
+            for (path, body, not_done) in [
+                (
+                    queue_path(),
+                    add(HEAD, &[]),
+                    "was not added to the merge queue",
+                ),
+                (queue_path(), next(), "was not marked to merge next"),
+                (
+                    queue_path(),
+                    take_out(),
+                    "was not taken out of the merge queue",
+                ),
+                (again_path(), None, "was not asked to try again"),
+            ] {
+                lost_after(holder, 1);
+                let (status, answer) = holder.post(&path, body).await;
+                assert_eq!(status, 409, "{answer}");
+                let said = error_of(&answer);
+                assert!(said.starts_with("the lease is lost"), "{said}");
+                assert!(said.ends_with(not_done), "{said}");
+            }
+            assert_eq!(label_writes(holder), []);
+            assert_eq!(record(holder), None);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_lease_lost_between_the_two_writes_says_which_was_made() {
+            let fleet = one_ready(&[OUT]).await;
+            let holder = &fleet[0];
+            lost_after(holder, 2);
+            let (status, answer) = holder.post(&queue_path(), add(HEAD, &[])).await;
+            assert_eq!(status, 409, "{answer}");
+            assert!(
+                error_of(&answer).ends_with(
+                    "the press was not stored and the pull request was not added to the merge queue; its label queue:out is off"
+                ),
+                "{answer}"
+            );
+            assert_eq!(holder.hub.labels(REPO, PR), Vec::<String>::new());
+            assert_eq!(record(holder), None);
+
+            lost_after(holder, 2);
+            let (status, answer) = holder.post(&queue_path(), take_out()).await;
+            assert_eq!(status, 409, "{answer}");
+            assert_eq!(holder.hub.labels(REPO, PR), Vec::<String>::new());
+
+            held(holder, 3);
+            let (status, answer) = holder.post(&queue_path(), add(HEAD, &["title"])).await;
+            assert_eq!(status, 200, "{answer}");
+            lost_after(holder, 3);
+            let (status, answer) = holder.post(&queue_path(), take_out()).await;
+            assert_eq!(status, 409, "{answer}");
+            assert!(
+                error_of(&answer).ends_with(
+                    "the pull request's label queue:out is on, but its press and its mark to merge next were not removed; take it out again to remove them"
+                ),
+                "{answer}"
+            );
+            assert_eq!(holder.hub.labels(REPO, PR), [OUT]);
+            assert_eq!(record(holder).unwrap().presses, [press(HEAD, &["title"])]);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_take_out_removes_the_runs_press_and_its_next_mark() {
+            let fleet = one_ready(&[]).await;
+            let holder = &fleet[0];
+            step(holder, format!("queue-joined {HEAD} press"));
+            for body in [add(HEAD, &["title"]), next()] {
+                let (status, answer) = holder.post(&queue_path(), body).await;
+                assert_eq!(status, 200, "{answer}");
+            }
+            let (status, answer) = holder.post(&queue_path(), take_out()).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["out"], json!(true), "{answer}");
+            assert_eq!(holder.hub.labels(REPO, PR), [OUT]);
+            assert_eq!(
+                record(holder),
+                Some(QueueRecord::new(project_id(), 3)),
+                "a later add must not find what was pressed before"
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_record_a_later_holder_wrote_refuses_every_ask_and_stays_as_it_is() {
+            let fleet = one_ready(&[OUT]).await;
+            let holder = &fleet[0];
+            step(holder, format!("queue-joined {HEAD} press"));
+            let later = MachineId::random();
+            let theirs = QueueRecord {
+                presses: vec![press(MOVED, &["body"])],
+                ..QueueRecord::new(project_id(), 4)
+            };
+            let applied = holder
+                .store
+                .lock()
+                .unwrap()
+                .apply_factory(
+                    &FactoryRecord {
+                        owner: later,
+                        version: 1,
+                        body: FactoryBody::Queue(theirs.clone()),
+                    },
+                    later,
+                )
+                .unwrap();
+            assert_eq!(applied, crate::store::Applied::Stored);
+            for (path, body, said, labels) in [
+                (
+                    queue_path(),
+                    add(HEAD, &[]),
+                    "the press was not stored and the pull request was not added to the merge queue; its label queue:out is off",
+                    &[][..],
+                ),
+                (queue_path(), next(), "was not marked to merge next", &[]),
+                (again_path(), None, "was not asked to try again", &[]),
+                (
+                    queue_path(),
+                    take_out(),
+                    "the pull request's label queue:out is on, but its press and its mark to merge next were not removed; take it out again to remove them",
+                    &[OUT],
+                ),
+            ] {
+                let (status, answer) = holder.post(&path, body).await;
+                assert_eq!(status, 409, "{answer}");
+                assert!(error_of(&answer).ends_with(said), "{answer}");
+                assert_eq!(holder.hub.labels(REPO, PR), labels);
+            }
+            assert_eq!(record(holder), Some(theirs.clone()));
+            assert_eq!(records(holder, later), [(1, theirs)]);
+            assert_eq!(records(holder, holder.me), []);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_try_again_for_one_project_is_stored_by_its_holder_not_another_projects() {
+            let url = format!("https://github.com/{REPO}");
+            let fleet = fleet_of(
+                2,
+                &[
+                    (project_id(), &url, queued(MergeQueue::Press)),
+                    (other_project(), &url, queued(MergeQueue::Press)),
+                ],
+            )
+            .await;
+            let (first, second) = (&fleet[0], &fleet[1]);
+            held(first, 3);
+            first.write_status(holding(3, 4));
+            second.hold_of(
+                other_project(),
+                REPO,
+                LeaseState::Held { generation: 3 },
+                Arc::new(AlwaysHeld(3)),
+            );
+            second.write_status(FactoryStatus {
+                project: other_project(),
+                ..holding(3, 4)
+            });
+            until(|| {
+                first.statuses_of(other_project()).len() == 1
+                    && second.statuses_of(project_id()).len() == 1
+            })
+            .await;
+
+            let path = format!("/api/projects/{}/merge-queue/try-again", other_project());
+            let (status, answer) = first.post(&path, None).await;
+            assert_eq!(status, 200, "{answer}");
+            let stored: Vec<QueueRecord> = records(second, second.me)
+                .into_iter()
+                .map(|(_, record)| record)
+                .collect();
+            assert_eq!(
+                stored,
+                [QueueRecord {
+                    try_again: true,
+                    ..QueueRecord::new(other_project(), 3)
+                }]
+            );
+            assert_eq!(records(first, first.me), []);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_ask_elsewhere_is_carried_to_the_lease_holder() {
+            let fleet = machines(2).await;
+            let (first, second) = (&fleet[0], &fleet[1]);
+            for (path, body, said) in [
+                (
+                    queue_path(),
+                    add(HEAD, &[]),
+                    "was not added to the merge queue",
+                ),
+                (queue_path(), next(), "was not marked to merge next"),
+                (
+                    queue_path(),
+                    take_out(),
+                    "was not taken out of the merge queue",
+                ),
+                (again_path(), None, "was not asked to try again"),
+            ] {
+                let (status, answer) = second.post(&path, body).await;
+                assert_eq!(status, 409, "{answer}");
+                assert!(
+                    error_of(&answer).contains("no machine is known"),
+                    "{answer}"
+                );
+                assert!(error_of(&answer).contains(said), "{answer}");
+            }
+
+            held(first, 3);
+            ready(first, Some(HEAD));
+            step(first, format!("queue-joined {HEAD} press"));
+            pull_with(first, HEAD, &[]);
+            first.write_status(holding(3, 4));
+            until(|| second.statuses_of(project_id()).len() == 1).await;
+            for (path, body) in [
+                (queue_path(), add(HEAD, &["title"])),
+                (queue_path(), next()),
+                (again_path(), None),
+            ] {
+                let (status, answer) = second.post(&path, body).await;
+                assert_eq!(status, 200, "{answer}");
+            }
+            assert_eq!(
+                record(first),
+                Some(QueueRecord {
+                    next: vec![run_id()],
+                    presses: vec![press(HEAD, &["title"])],
+                    try_again: true,
+                    ..QueueRecord::new(project_id(), 3)
+                })
+            );
+            let (status, answer) = second.post(&queue_path(), take_out()).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(
+                record(first),
+                Some(QueueRecord {
+                    try_again: true,
+                    ..QueueRecord::new(project_id(), 3)
+                })
+            );
+            assert_eq!(first.hub.labels(REPO, PR), [OUT]);
+            assert_eq!(label_writes(second), []);
+            assert_eq!(records(second, second.me), []);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_new_holder_reads_the_firsts_press_and_mark_and_writes_its_own_record() {
+            let fleet = machines(2).await;
+            let (first, second) = (&fleet[0], &fleet[1]);
+            held(first, 3);
+            ready(first, Some(HEAD));
+            step(first, format!("queue-joined {HEAD} press"));
+            pull_with(first, HEAD, &[]);
+            for body in [add(HEAD, &["title"]), next()] {
+                let (status, answer) = first.post(&queue_path(), body).await;
+                assert_eq!(status, 200, "{answer}");
+            }
+            let firsts = records(first, first.me);
+            assert_eq!(firsts.len(), 1);
+            until(|| records(second, first.me) == firsts).await;
+
+            first.hold(
+                LeaseState::HeldBy {
+                    machine: second.me,
+                    generation: 4,
+                },
+                Arc::new(Lost),
+            );
+            held(second, 4);
+            let asked = QueueRecord {
+                next: vec![run_id()],
+                presses: vec![press(HEAD, &["title"])],
+                ..QueueRecord::new(project_id(), 3)
+            };
+            assert_eq!(record(second), Some(asked.clone()));
+            let (status, answer) = second.post(&again_path(), None).await;
+            assert_eq!(status, 200, "{answer}");
+
+            let seconds = records(second, second.me);
+            assert_eq!(seconds.len(), 1);
+            assert_eq!(
+                seconds[0].1,
+                QueueRecord {
+                    generation: 4,
+                    try_again: true,
+                    ..asked
+                }
+            );
+            until(|| records(first, second.me) == seconds).await;
+            assert_eq!(records(first, first.me), firsts);
+            assert_eq!(records(second, first.me), firsts);
+            assert_eq!(record(first), Some(seconds[0].1.clone()));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_settings_edit_that_does_not_name_the_queue_keeps_its_setting() {
+            let stored = Some(ProjectFactory {
+                release_manager: false,
+                ..queued(MergeQueue::Auto).unwrap()
+            });
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), stored).await;
+            let alone = &fleet[0];
+            let (status, answer) = alone
+                .post(
+                    &project_path(),
+                    Some(json!({ "on": false, "paused": true, "login": "softfac-bot" })),
+                )
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            until(|| factory_of(alone).is_some_and(|factory| factory.paused)).await;
+            let kept = factory_of(alone).unwrap();
+            assert_eq!(kept.merge_queue, MergeQueue::Auto);
+            assert!(!kept.release_manager);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_pause_sent_from_a_copy_behind_the_acting_machines_keeps_the_acting_machines_queue()
+         {
+            let fleet = machines(2).await;
+            let (acting, behind) = (&fleet[0], &fleet[1]);
+            until(|| behind.peers.online().contains(&acting.me)).await;
+            assert_eq!(behind.coordinator.acting().await.unwrap(), acting.me);
+            let mut newer = acting.settings();
+            newer.seq += 1;
+            let at = Stamp {
+                seq: newer.seq,
+                by: acting.me,
+            };
+            for key in [
+                SettingKey::ProjectFactory(project_id()),
+                SettingKey::ProjectQueue(project_id()),
+            ] {
+                newer.stamps.insert(StampKey::Setting(key), at);
+            }
+            let chosen = ProjectFactory {
+                release_manager: false,
+                ..queued(MergeQueue::Auto).unwrap()
+            };
+            newer.project_factory.insert(project_id(), chosen.clone());
+            assert!(acting.store.lock().unwrap().apply_settings(newer).unwrap());
+            assert_eq!(factory_of(behind), queued(MergeQueue::Press));
+
+            let (status, answer) = behind
+                .post(
+                    &project_path(),
+                    Some(json!({ "on": true, "paused": true, "logins": chosen.logins })),
+                )
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            let kept = Some(ProjectFactory {
+                paused: true,
+                ..chosen
+            });
+            for machine in &fleet {
+                until(|| factory_of(machine) == kept).await;
             }
         }
     }
