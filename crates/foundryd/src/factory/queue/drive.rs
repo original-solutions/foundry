@@ -9,7 +9,7 @@ use foundry_proto::settings::SharedSettings;
 use super::board::{self, Board};
 use super::candidate::{self, Asked as Building, Landings};
 use super::entry::{self, Answer, Asked, Candidate, Mode, Press, Project};
-use super::history::Past;
+use super::history::{Made, Past};
 use super::members::{self, Gathered, Member};
 use super::rules::{self, Action, Fault, Notice, Pauses, Snapshot, StepOut, Stop, Stopped, Tip};
 use crate::factory::github::read::CommitShape;
@@ -123,7 +123,9 @@ impl Driver<'_, '_> {
 
     fn project_stopped(&self, members: &[Member], why: &str) {
         for member in members.iter().filter(|member| !member.joined()) {
-            if let (Some(head), None) = (&member.head, &member.past.put_aside) {
+            if let Some(head) = &member.head
+                && member.past.standing(head).next().is_none()
+            {
                 self.ctx
                     .reads()
                     .queue
@@ -258,35 +260,29 @@ impl Driver<'_, '_> {
         press: Option<&Press>,
         answer: Answer,
     ) -> Answer {
-        let Some(aside) = member
+        let mut asides: Vec<entry::Hold> = member
             .past
-            .put_aside
-            .as_ref()
-            .filter(|aside| aside.stands(head))
+            .standing(head)
             .filter(|aside| !press.is_some_and(|press| press.waives.contains(&aside.key())))
-        else {
-            return answer;
-        };
-        let aside = board::hold(aside);
-        let aside = entry::Hold {
-            key: aside.key,
-            text: aside.text,
-        };
+            .map(board::hold)
+            .map(|aside| entry::Hold {
+                key: aside.key,
+                text: aside.text,
+            })
+            .collect();
         match answer {
             Answer::Out { why } => Answer::Out { why },
-            Answer::In => Answer::Held { holds: vec![aside] },
-            Answer::Held { mut holds } => {
-                holds.insert(0, aside);
-                Answer::Held { holds }
+            Answer::In if asides.is_empty() => Answer::In,
+            Answer::In => Answer::Held { holds: asides },
+            Answer::Held { holds } => {
+                asides.extend(holds);
+                Answer::Held { holds: asides }
             }
         }
     }
 
     fn tested(&self, member: &Member, head: &str) -> Result<Tested, RunError> {
-        let Some((_, on, content)) = member
-            .made()
-            .filter(|_| member.joined_under() == Some(head))
-        else {
+        let Some(Made { on, content, .. }) = member.past.last_made(head) else {
             return Ok(Tested::None);
         };
         let kept = self
@@ -598,6 +594,11 @@ impl Driver<'_, '_> {
     fn forget(&self, tip: &str, members: &[Member]) {
         let mut commits = BTreeSet::from([tip.to_owned()]);
         let mut built = BTreeSet::new();
+        let last: BTreeSet<&str> = members
+            .iter()
+            .filter_map(|member| member.past.last_made(member.head.as_deref()?))
+            .map(|made| made.content.commit.as_str())
+            .collect();
         for member in members {
             if let Some((k, _, content)) = member.made() {
                 commits.insert(content.commit.clone());
@@ -608,7 +609,9 @@ impl Driver<'_, '_> {
         let queue = &mut reads.queue;
         queue.seen.retain(|commit, _| commits.contains(commit));
         queue.shapes.retain(|commit, _| commits.contains(commit));
-        queue.compared.retain(|commit, _| commits.contains(commit));
+        queue
+            .compared
+            .retain(|commit, _| last.contains(commit.as_str()));
         queue.passed.retain(|commit, _| commits.contains(commit));
         queue.landings.retain(|key, _| built.contains(key));
         queue

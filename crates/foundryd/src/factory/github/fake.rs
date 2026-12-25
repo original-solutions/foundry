@@ -535,13 +535,14 @@ struct Repo {
     merges: BTreeMap<u64, (Actor, String)>,
     merged_at: BTreeMap<u64, String>,
     refusals: BTreeMap<u64, String>,
+    commit_refusal: Option<String>,
     queue_ref_refusal: Option<String>,
     labels: Vec<String>,
     label_writes: u64,
     commits: BTreeMap<String, CommitShape>,
     trees: BTreeMap<String, Contents>,
     scripted_merges: BTreeMap<(String, String), FakeMerge>,
-    comparisons: BTreeMap<(String, String), Comparison>,
+    comparisons: BTreeMap<(String, String), Option<Comparison>>,
     test_merges: BTreeMap<u64, TestMerge>,
     move_before_send: Option<(String, String)>,
     ref_runs: Vec<(RefRun, Vec<RefJob>)>,
@@ -651,6 +652,7 @@ enum Fault {
 pub enum FakeMerge {
     Tree(String),
     Conflict,
+    Refused(String),
     NoAnswer,
 }
 
@@ -843,6 +845,7 @@ impl Repo {
                     message: "Pull Request has merge conflicts".into(),
                 });
             }
+            FakeMerge::Refused(message) => return Ok(SquashMerge::Refused { message }),
             FakeMerge::NoAnswer => return Err(no_answer()),
         };
         let sha = if self.commits.contains_key(SQUASHED_AS) {
@@ -894,6 +897,7 @@ impl Repo {
         let tree = match self.join(branch, &tip, head) {
             FakeMerge::Tree(tree) => tree,
             FakeMerge::Conflict => return Ok(QueueMerge::Conflict),
+            FakeMerge::Refused(message) => return Ok(QueueMerge::Refused { message }),
             FakeMerge::NoAnswer => return Err(no_answer()),
         };
         let sha = self.fresh_id("merge");
@@ -915,7 +919,7 @@ impl Repo {
     fn compare(&mut self, base: &str, head: &str) -> Result<Comparison, TrackerError> {
         let scripted = (base.to_owned(), head.to_owned());
         if let Some(known) = self.comparisons.get(&scripted) {
-            return Ok(known.clone());
+            return known.clone().ok_or_else(not_found);
         }
         let from = self.known(base).ok_or_else(not_found)?.tree;
         let to = self.known(head).ok_or_else(not_found)?.tree;
@@ -1324,7 +1328,14 @@ impl FakeGitHub {
     pub fn put_comparison(&self, repo: &str, base: &str, head: &str, comparison: Comparison) {
         self.edit(repo, |at| {
             at.comparisons
-                .insert((base.to_owned(), head.to_owned()), comparison);
+                .insert((base.to_owned(), head.to_owned()), Some(comparison));
+        });
+    }
+
+    pub fn lose_comparison(&self, repo: &str, base: &str, head: &str) {
+        self.edit(repo, |at| {
+            at.comparisons
+                .insert((base.to_owned(), head.to_owned()), None);
         });
     }
 
@@ -1419,6 +1430,10 @@ impl FakeGitHub {
 
     pub fn refuse_queue_ref(&self, repo: &str, message: &str) {
         self.edit(repo, |at| at.queue_ref_refusal = Some(message.to_owned()));
+    }
+
+    pub fn refuse_commit_tree(&self, repo: &str, message: &str) {
+        self.edit(repo, |at| at.commit_refusal = Some(message.to_owned()));
     }
 
     pub fn merge_at(&self, repo: &str, pr: u64, branch: &str, at: &str) {
@@ -2661,6 +2676,9 @@ impl Tracker for FakeGitHub {
         full_id(parent)?;
         let line = format!("{tree} {parent} {message}");
         self.write(Op::CommitTree, line, repo, |at| {
+            if let Some(message) = at.commit_refusal.take() {
+                return Ok(TreeCommit::Refused { message });
+            }
             if !at.trees.contains_key(tree) {
                 return Ok(TreeCommit::Refused {
                     message: "Tree SHA does not exist".into(),

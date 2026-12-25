@@ -31,10 +31,6 @@ impl PutAside {
     pub fn key(&self) -> String {
         format!("{}:{}", self.kind, self.k)
     }
-
-    pub fn stands(&self, head: &str) -> bool {
-        self.kind == QueueHeldKind::SentBackTwice || self.head == head
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +50,7 @@ pub struct Past {
     pub passed: BTreeSet<u32>,
     pub joins: u32,
     pub put_aside: Option<PutAside>,
+    pub sent_back_twice: Option<PutAside>,
     pub merged: Option<String>,
 }
 
@@ -74,6 +71,9 @@ impl Past {
         if other.joins > 0 || other.put_aside.is_some() {
             self.put_aside.clone_from(&other.put_aside);
         }
+        if other.sent_back_twice.is_some() {
+            self.sent_back_twice.clone_from(&other.sent_back_twice);
+        }
         self.joins += other.joins;
         self.built = self.built.max(other.built);
         self.sent_back += other.sent_back;
@@ -85,6 +85,18 @@ impl Past {
         if self.merged.is_none() {
             self.merged.clone_from(&other.merged);
         }
+    }
+
+    pub fn standing(&self, head: &str) -> impl Iterator<Item = &PutAside> {
+        self.sent_back_twice.iter().chain(
+            self.put_aside
+                .iter()
+                .filter(move |aside| aside.head == head),
+        )
+    }
+
+    pub fn last_made(&self, head: &str) -> Option<&Made> {
+        self.made.iter().rev().find(|made| made.head == head)
     }
 
     pub fn left_over(&self) -> impl Iterator<Item = (u32, &str)> {
@@ -242,12 +254,19 @@ impl History {
             } => {
                 now.leave();
                 past.end_landing();
-                past.put_aside = Some(PutAside {
+                let twice = kind == QueueHeldKind::SentBackTwice;
+                let aside = Some(PutAside {
                     head,
                     k,
                     kind,
                     words,
                 });
+                if twice {
+                    past.sent_back_twice = aside;
+                    past.put_aside = None;
+                } else {
+                    past.put_aside = aside;
+                }
             }
             Step::QueueCleared { k, .. } => {
                 past.cleared.insert(k);

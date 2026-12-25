@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -59,6 +60,7 @@ struct Queue {
     now: Arc<AtomicU64>,
     generation: u64,
     runs: AtomicU64,
+    heads: RefCell<BTreeMap<u64, String>>,
 }
 
 impl Queue {
@@ -84,6 +86,7 @@ impl Queue {
             now,
             generation: 1,
             runs: AtomicU64::new(100),
+            heads: RefCell::default(),
         };
         queue.main_is_at(TIP);
         queue.main_says(TIP, "success");
@@ -175,7 +178,7 @@ impl Queue {
                 ..FakeIssue::default()
             },
         );
-        let mut pull = FakePull::new(pr, &branch, &head(pr));
+        let mut pull = FakePull::new(pr, &branch, &self.head(pr));
         pull.pull.is_draft = false;
         pull.closes = vec![issue_of(pr)];
         pull.files = vec![ChangedFile {
@@ -189,7 +192,7 @@ impl Queue {
             &lint(pr),
             WorkflowRun {
                 event: "pull_request".into(),
-                head_sha: head(pr),
+                head_sha: self.head(pr),
                 pulls: vec![RunPull {
                     number: pr,
                     base_ref: "main".into(),
@@ -200,10 +203,21 @@ impl Queue {
         );
     }
 
+    fn head(&self, pr: u64) -> String {
+        let moved = self.heads.borrow().get(&pr).cloned();
+        moved.unwrap_or_else(|| head(pr))
+    }
+
+    fn next_run_at(&self, pr: u64, head: &str) -> RunId {
+        self.heads.borrow_mut().insert(pr, head.to_owned());
+        self.opened(pr);
+        self.next_run(pr)
+    }
+
     fn head_says(&self, pr: u64, state: CheckState) {
         self.rig.fake.put_actions_checks(
             REPO,
-            &head(pr),
+            &self.head(pr),
             vec![CheckStatus {
                 name: "lint".into(),
                 state,
@@ -215,7 +229,7 @@ impl Queue {
 
     fn passed(&self, pr: u64, attempt: u32) -> RunId {
         let run = run_of(pr, attempt);
-        let head = head(pr);
+        let head = self.head(pr);
         let branch = format!("fac/{}-1", issue_of(pr));
         let step = |text: String| self.rig.step(&run, &text);
         step(format!("approved {LABELED_AT}"));
@@ -415,7 +429,7 @@ impl Queue {
     fn press_run(&self, run: &RunId, pr: u64, waives: &[&str]) {
         let records = self.rig.ledger.queue_records();
         let waives = waives.iter().map(|key| (*key).to_owned()).collect();
-        let press = records.press(run.clone(), head(pr), waives).unwrap();
+        let press = records.press(run.clone(), self.head(pr), waives).unwrap();
         records.add(project_id(), press).unwrap();
     }
 

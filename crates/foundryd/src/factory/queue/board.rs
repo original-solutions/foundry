@@ -171,9 +171,9 @@ pub(super) fn runs(
                         .filter(|shown| shown.head == gated)
                         .cloned()
                         .or_else(|| {
-                            let aside = member.past.put_aside.as_ref()?;
-                            let aside = Some(aside).filter(|aside| aside.stands(gated))?;
-                            Some(waits(gated, vec![hold(aside)]))
+                            let holds: Vec<QueueHold> =
+                                member.past.standing(gated).map(hold).collect();
+                            (!holds.is_empty()).then(|| waits(gated, holds))
                         })?
                 },
             };

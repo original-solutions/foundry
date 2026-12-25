@@ -245,7 +245,7 @@ fn one_put_aside_has_a_key_until_it_joins_again() {
 }
 
 #[test]
-fn one_put_aside_stays_so_in_the_next_run_until_that_run_joins() {
+fn one_sent_back_twice_stays_held_in_the_next_run_even_after_it_joins() {
     let held = Step::QueueHeld {
         head: HEAD.into(),
         k: 2,
@@ -256,19 +256,31 @@ fn one_put_aside_stays_so_in_the_next_run_until_that_run_joins() {
     let with = |second: &[Step]| {
         let mut all = first.clone();
         all.add(&told(second).past);
-        all.put_aside.map(|aside| aside.key())
+        let keys: Vec<String> = all.standing(NEXT).map(PutAside::key).collect();
+        keys
     };
-    assert_eq!(with(&[]).as_deref(), Some("sent-back-twice:2"));
-    assert_eq!(with(&[joined(NEXT)]), None);
+    assert_eq!(with(&[]), ["sent-back-twice:2"]);
+    assert_eq!(with(&[joined(NEXT)]), ["sent-back-twice:2"]);
     let later = Step::QueueHeld {
         head: NEXT.into(),
         k: 5,
         kind: QueueHeldKind::SentBackTwice,
         words: "It was sent back twice.".into(),
     };
+    assert_eq!(with(&[joined(NEXT), later]), ["sent-back-twice:5"]);
+    let nothing = Step::QueueHeld {
+        head: NEXT.into(),
+        k: 6,
+        kind: QueueHeldKind::NothingToMerge,
+        words: "It adds nothing.".into(),
+    };
     assert_eq!(
-        with(&[joined(NEXT), later]).as_deref(),
-        Some("sent-back-twice:5")
+        with(&[joined(NEXT), nothing.clone()]),
+        ["sent-back-twice:2", "nothing-to-merge:6"]
+    );
+    assert_eq!(
+        with(&[joined(NEXT), nothing, joined(NEXT)]),
+        ["sent-back-twice:2"]
     );
 }
 
