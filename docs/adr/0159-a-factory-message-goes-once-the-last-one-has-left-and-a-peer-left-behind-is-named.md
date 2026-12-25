@@ -15,13 +15,15 @@ A link has no acknowledgement. The only word on what a peer holds is the version
 - A peer is presumed to hold what its last hello said, and what a link's writer has taken since. Only a hello, or the peer going offline, ends a wait: until the next hello, a wait for records a link took is hidden, not dropped. A hello that does not hold those records brings the first wait back, however long ago they were taken.
 - A link that closes proves nothing, so what it took stays presumed until the next hello. The exception is a peer that has another link open which has yet to take the same records: no hello is due then, so they count as waiting, unless they were taken `SETTLED_AFTER` before the close, longer than a link lives after the peer refuses records (`RETRY_REFUSED`) or goes silent.
 - A hello that names a lower version than the hello before it, or a link in another protocol, starts the wait at that hello. The peer asks for records it held or was not due before.
-- Records of a kind the link's protocol does not carry count as held when the peer's next hello, in the same protocol, has all that were carried.
+- Records of a kind the link's protocol does not carry count as held when the peer's next hello, in the same protocol, has all that were carried. Once a link has passed over such a record it has no wait of its own, so it lends none to a record written later. Until a link reaches it, a record counts whatever its kind.
+- The list of waits stays short under steady writing. Of the waits over `WARN_EVERY` old, one goes when the waits either side of it are no further apart than a tenth of the later one's age. The oldest wait and the oldest the peer is not presumed to hold always stay.
 - A wait of `WARN_EVERY` for a peer heard within `OFFLINE_AFTER` is a warning, at most one each `WARN_EVERY`. It holds the peer's id, two versions and a number of seconds, and nothing from a record. An offline peer's wait starts when it is back.
 
 ## Consequences
 
 - Factory records cross a link whose queue never empties, one message at a time.
-- A stalled queue is named after a minute. Records that a link's writer took and the peer never stored are named only at the peer's next hello, so later than a minute by up to the rest of that link's life and the redial. The warning then says how long they have really waited.
+- A stalled queue is named after a minute. Records that a link's writer took and the peer never stored are named only at the peer's next hello, so later than a minute by up to the rest of that link's life and the redial. The warning then says how long they have waited, to within the next point.
+- The wait named for a stalled queue is exact, however much is written meanwhile. When a hello holds part of the records, the wait named for the rest can be short by up to a tenth of itself, and a wait of a minute is still named after a minute.
 - A healthy peer whose link closes is not named before its next link opens.
 - What the operating system has buffered counts as taken.
 
