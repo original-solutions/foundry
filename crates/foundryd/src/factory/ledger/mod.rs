@@ -489,7 +489,7 @@ fn hide_texts(value: &mut Value, hide: &(dyn Fn(&str) -> String + Send + Sync)) 
 /// The last [`OUTPUT_LIMIT`] bytes of `text`, cut on a character boundary: the whole text when
 /// it is no longer than that.
 pub fn cut_output(text: &str) -> &str {
-    crate::sessions::message::tail_bytes(text, OUTPUT_LIMIT)
+    crate::tail::tail_bytes(text, OUTPUT_LIMIT)
 }
 
 // The runner's `time.ts`.

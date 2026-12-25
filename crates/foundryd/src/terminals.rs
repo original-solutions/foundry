@@ -1511,7 +1511,7 @@ fn plain_tail(bytes: &[u8], max_bytes: usize) -> String {
             }
         };
     }
-    out.split_off(out.ceil_char_boundary(out.len().saturating_sub(max_bytes)))
+    crate::tail::tail_bytes(&out, max_bytes).to_owned()
 }
 
 #[cfg(test)]

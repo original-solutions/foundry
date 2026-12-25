@@ -1104,7 +1104,7 @@ impl Worker for FleetWorker {
             return Err(WorkerError::Failed(reason(&answer)));
         }
         let text = String::from_utf8_lossy(&answer.body);
-        Ok(crate::sessions::message::tail_bytes(&text, TAIL_LIMIT).to_owned())
+        Ok(crate::tail::tail_bytes(&text, TAIL_LIMIT).to_owned())
     }
 
     fn end_sessions(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {

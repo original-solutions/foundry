@@ -42,6 +42,7 @@ pub mod status;
 pub mod storage;
 pub mod store;
 pub mod sync;
+mod tail;
 pub mod tailscale;
 pub mod terminals;
 #[cfg(test)]

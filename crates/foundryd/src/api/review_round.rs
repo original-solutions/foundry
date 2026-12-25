@@ -10,7 +10,7 @@ use futures::future::BoxFuture;
 use tokio::process::Command;
 
 use super::jobs::Jobs;
-use crate::factory::file_read::{Plain, plain_file};
+use crate::factory::file_read::{Plain, WHOLE, plain_file, read_plain};
 use crate::factory::messages::{Message, review_session_again, review_session_first};
 use crate::factory::worker::{ReviewRead, ReviewStart, ReviewState};
 use crate::lock::lock;
@@ -540,7 +540,7 @@ async fn run(job: Job) {
     let tree = folder.tree();
     let tree = Some(tree.as_path());
     let prepared = child(&program, "prepare", &worktree, tree, &env).await;
-    let result = plain_file(&worktree, REVIEW_RESULT, SEEN_CAP);
+    let result = plain_file(&worktree, REVIEW_RESULT, SEEN_CAP).ok();
     let saved = result
         .as_ref()
         .and_then(|plain| crate::factory::review::parse(&plain.head))
@@ -694,11 +694,12 @@ impl Seen {
         let report = report.to_owned();
         tokio::task::spawn_blocking(move || {
             let phase = plain_file(&worktree, &status, SEEN_CAP)
+                .ok()
                 .and_then(|plain| serde_json::from_slice::<serde_json::Value>(&plain.head).ok())
                 .and_then(|status| status.get("phase")?.as_str().map(str::to_owned));
             Seen {
                 phase,
-                report: plain_file(&worktree, &report, SEEN_CAP),
+                report: plain_file(&worktree, &report, SEEN_CAP).ok(),
             }
         })
         .await
@@ -766,15 +767,15 @@ impl Watcher<'_> {
 
 #[derive(PartialEq, Eq)]
 struct Pinned {
-    request: Option<Vec<u8>>,
-    state: Option<Vec<u8>>,
+    request: Option<Plain>,
+    state: Option<Plain>,
 }
 
 impl Pinned {
     async fn read(worktree: &Path) -> Self {
         Pinned {
-            request: tokio::fs::read(worktree.join(REVIEW_REQUEST)).await.ok(),
-            state: tokio::fs::read(worktree.join(REVIEW_STATE)).await.ok(),
+            request: read_plain(worktree, REVIEW_REQUEST, WHOLE).await.ok(),
+            state: read_plain(worktree, REVIEW_STATE, WHOLE).await.ok(),
         }
     }
 }
@@ -846,7 +847,7 @@ fn hidden_tail(stderr: &[u8], env: &[(String, String)]) -> String {
         }
     }
     let text = redact(text.trim_end());
-    crate::sessions::message::tail_bytes(&text, STDERR_KEPT).to_owned()
+    crate::tail::tail_bytes(&text, STDERR_KEPT).to_owned()
 }
 
 #[cfg(test)]
@@ -1812,9 +1813,9 @@ mod tests {
             for name in ["report.md", "status.json"] {
                 nix::unistd::mkfifo(&out.join(name), nix::sys::stat::Mode::S_IRWXU).unwrap();
             }
-            assert!(plain_file(dir.path(), REPORT, SEEN_CAP).is_none());
+            assert!(plain_file(dir.path(), REPORT, SEEN_CAP).is_err());
             assert!(
-                plain_file(dir.path(), &format!("{REVIEW_OUT}/status.json"), SEEN_CAP).is_none()
+                plain_file(dir.path(), &format!("{REVIEW_OUT}/status.json"), SEEN_CAP).is_err()
             );
         }
     }

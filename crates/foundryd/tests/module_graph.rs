@@ -2783,6 +2783,19 @@ mod session_file_owners {
             .filter(|path| path != "api/session_job.rs" && names(path, "RESULT_WRITING"))
             .collect();
         assert!(jobs.len() >= 3, "{jobs:?}");
+        let readers = [
+            "api/factory.rs",
+            "api/review_round.rs",
+            "api/session_job.rs",
+        ];
+        for path in readers {
+            for shape in [["fs", "::", "read"], ["fs", "::", "read_to_string"]] {
+                assert!(
+                    !files_with(&shape).contains_key(path),
+                    "{path}: read a worktree's file with file_read::read_plain"
+                );
+            }
+        }
         for path in jobs {
             for name in ["read_to_string", "rename"] {
                 assert!(
@@ -2873,7 +2886,7 @@ mod session_file_owners {
         assert_eq!(
             steps,
             BTreeSet::new(),
-            "cut with str::floor_char_boundary or str::ceil_char_boundary, or keep a tail with sessions::message::tail_bytes"
+            "cut with str::floor_char_boundary or str::ceil_char_boundary, or keep a tail with tail::tail_bytes"
         );
     }
 

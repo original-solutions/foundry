@@ -1,3 +1,5 @@
+use crate::tail::tail_bytes;
+
 pub const LINE_LIMIT: usize = 800;
 
 pub const BODY_LIMIT: usize = 64 * 1024;
@@ -22,10 +24,6 @@ impl Message {
     }
 }
 
-pub(crate) fn tail_bytes(text: &str, max: usize) -> &str {
-    &text[text.ceil_char_boundary(text.len().saturating_sub(max))..]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -44,12 +42,5 @@ mod tests {
         assert!(over.ends_with(&cut));
         assert!(cut.ends_with("é€tail"));
         assert!(!cut.contains("head"));
-    }
-
-    #[test]
-    fn a_tail_in_bytes_never_splits_a_character() {
-        assert_eq!(tail_bytes("éa", 2), "a");
-        assert_eq!(tail_bytes("éa", 3), "éa");
-        assert_eq!(tail_bytes("€", 2), "");
     }
 }

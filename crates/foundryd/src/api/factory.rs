@@ -165,7 +165,9 @@ use super::{
 use crate::coordinator::{Coordinator, CoordinatorError};
 use crate::factory::config::{self, DirectorRefusal, director_refusal};
 use crate::factory::council;
-use crate::factory::file_read::{Git, ReadError, file_read};
+use crate::factory::file_read::{
+    Git, ReadError, WHOLE, file_read, is_missing_or_a_link, read_plain,
+};
 use crate::factory::fleet::{Carrier, NOT_ROUTED, NotSent, Reach, TAIL_LIMIT};
 use crate::factory::github::write::create_label_if_missing;
 use crate::factory::github::{FactoryIdentity, Hiding, PullSummary, Tracker, TrackerError};
@@ -1253,10 +1255,10 @@ async fn posted(api: &Api, id: WorkspaceId, commit: String) -> Result<bool, ApiE
     api.workspaces
         .start_in(id, move |worktree| async move {
             let path = crate::workspaces::REVIEW_RESULT;
-            match tokio::fs::read(worktree.join(path)).await {
-                Ok(bytes) => Ok(crate::factory::review::parse(&bytes)
+            match read_plain(&worktree, path, WHOLE).await {
+                Ok(plain) => Ok(crate::factory::review::parse(&plain.head)
                     .is_some_and(|file| file.commit.eq_ignore_ascii_case(&commit))),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(error) if is_missing_or_a_link(&error) => Ok(false),
                 Err(error) => Err(ApiError::Rejected(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("{path} cannot be read: {error}"),
@@ -1485,7 +1487,7 @@ async fn tail(api: &Api, id: TerminalId) -> Result<Response, ApiError> {
 /// sees each URL whole unless its `://` is more than [`TAIL_LIMIT`] bytes before its password.
 /// Hiding can also lengthen the text, as `a@` becomes `***@`.
 fn shown_tail(fetched: &str) -> String {
-    crate::sessions::message::tail_bytes(&redact(fetched), TAIL_LIMIT).to_owned()
+    crate::tail::tail_bytes(&redact(fetched), TAIL_LIMIT).to_owned()
 }
 
 /// What the Factory view's routes act on: this machine's store and peers, the coordinator that
@@ -3826,15 +3828,9 @@ mod tests {
     #[test]
     fn a_tail_is_cut_to_its_last_bytes_on_a_character_boundary() {
         let text = format!("é{}", "x".repeat(10));
-        assert_eq!(
-            crate::sessions::message::tail_bytes(&text, 11),
-            "x".repeat(10)
-        );
-        assert_eq!(crate::sessions::message::tail_bytes(&text, 12), text);
-        assert_eq!(
-            crate::sessions::message::tail_bytes("short", TAIL_LIMIT),
-            "short"
-        );
+        assert_eq!(crate::tail::tail_bytes(&text, 11), "x".repeat(10));
+        assert_eq!(crate::tail::tail_bytes(&text, 12), text);
+        assert_eq!(crate::tail::tail_bytes("short", TAIL_LIMIT), "short");
     }
 
     mod factory_file {
@@ -4233,6 +4229,12 @@ pub(super) mod review_session {
         assert_eq!(state(other).await, "lost");
         std::fs::write(&result, "not a result file\n").unwrap();
         assert_eq!(state(HEAD).await, "lost");
+        std::fs::remove_file(&result).unwrap();
+        let outside = dir.path().join("outside.txt");
+        std::fs::write(&outside, format!("commit: {HEAD}\nexit: 0\n")).unwrap();
+        std::os::unix::fs::symlink(&outside, &result).unwrap();
+        assert_eq!(state(HEAD).await, "lost");
+        std::fs::remove_file(&result).unwrap();
         std::fs::write(&result, format!("commit: {HEAD}\nexit: 0\n")).unwrap();
         answer(&api, Worker::Review(id), start_body(HEAD, TOKEN, "opus")).await;
         assert!(api.rounds.has(id, HEAD, 1));

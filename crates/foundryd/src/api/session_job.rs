@@ -9,6 +9,7 @@ use futures::future::BoxFuture;
 use serde::de::DeserializeOwned;
 
 use super::jobs::Jobs;
+use crate::factory::file_read::{WHOLE, read_plain};
 use crate::factory::messages::Message;
 use crate::secrets::redact;
 use crate::sessions::factory::ArbiterStart;
@@ -457,14 +458,11 @@ pub(super) async fn holds_result(
     path: &str,
     ours: impl FnOnce(&str) -> bool,
 ) -> bool {
-    let path = worktree.join(path);
-    let plain = tokio::fs::symlink_metadata(&path)
+    read_plain(worktree, path, WHOLE)
         .await
-        .is_ok_and(|found| found.file_type().is_file());
-    plain
-        && tokio::fs::read_to_string(&path)
-            .await
-            .is_ok_and(|text| ours(&text))
+        .ok()
+        .and_then(|plain| String::from_utf8(plain.head).ok())
+        .is_some_and(|text| ours(&text))
 }
 
 pub(super) fn head_line(head: &str) -> String {

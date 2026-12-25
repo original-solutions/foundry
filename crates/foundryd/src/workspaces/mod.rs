@@ -720,7 +720,7 @@ pub fn stderr_tail(text: &str) -> String {
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
         .join(" / ");
-    said[said.ceil_char_boundary(said.len().saturating_sub(STDERR_TAIL))..].to_owned()
+    crate::tail::tail_bytes(&said, STDERR_TAIL).to_owned()
 }
 
 /// Whether `sha` is a full object id: 40 or 64 lower case hex digits.

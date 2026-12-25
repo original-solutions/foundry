@@ -1097,6 +1097,32 @@ mod director_thread {
     }
 
     #[tokio::test]
+    async fn a_part_started_twice_for_one_workspace_leaves_the_first_as_it_was() {
+        let f = Fx::new(TURN).await;
+        let one = WorkspaceId::random();
+        let first = f.started(hand_off(one, &[("part.txt", "the part")])).await;
+        let (status, said) = f
+            .call("start", hand_off(one, &[("part.txt", "another part")]))
+            .await;
+        assert_eq!(status, 500, "{said}");
+        assert_eq!(f.hand_offs(), [one.to_string()]);
+        let part = f
+            .data
+            .path()
+            .join("director/hand-off")
+            .join(one.to_string())
+            .join("part.txt");
+        assert_eq!(std::fs::read_to_string(part).unwrap(), "the part");
+        let (status, _) = f
+            .call(
+                "end",
+                json!({"kind": "hand-off", "workspace": first.workspace}),
+            )
+            .await;
+        assert_eq!(status, 204);
+    }
+
+    #[tokio::test]
     async fn a_part_whose_last_turn_cannot_be_read_still_ends() {
         let f = Fx::new(TURN).await;
         let session = f
