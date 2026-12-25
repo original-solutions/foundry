@@ -366,6 +366,13 @@ pub fn is_answered_comment(run: &RunId, body: &str) -> bool {
     last_line(body) == Some(marker(run).as_str())
 }
 
+pub fn is_answered_with(body: &str, answers: &[GivenAnswer]) -> bool {
+    answers.iter().all(|answer| {
+        let line = answered_line(answer);
+        body.lines().any(|said| said.trim_end() == line.trim_end())
+    })
+}
+
 pub fn lines_to_paste(question: &Question) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     let others = [
@@ -1106,6 +1113,25 @@ mod tests {
             assert!(is_answered_comment(&run(), &body));
             let next = RunId::new("original-solutions/foundry", 2098, 4).unwrap();
             assert!(!is_answered_comment(&next, &body));
+        }
+
+        #[test]
+        fn a_comment_answers_with_the_same_words_only_when_it_has_the_line_of_every_answer() {
+            let first = given("f1", AnswerKind::Settle, "Keep it.");
+            let second = given("f2", AnswerKind::Fix, "Widen it.");
+            let both = [first.clone(), second.clone()];
+            let body = answered_comment(&run(), &both);
+            assert!(is_answered_with(&body, &both));
+            assert!(is_answered_with(&body.replace('\n', "\r\n"), &both));
+            for other in [
+                given("f2", AnswerKind::Settle, "Widen it."),
+                given("f2", AnswerKind::Fix, "Widen"),
+                given("f3", AnswerKind::Fix, "Widen it."),
+            ] {
+                assert!(!is_answered_with(&body, &[first.clone(), other]));
+            }
+            let less = answered_comment(&run(), &[first]);
+            assert!(!is_answered_with(&less, &both));
         }
 
         #[test]

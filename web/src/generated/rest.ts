@@ -100,7 +100,7 @@ export type FoundKind = "issue" | "pull_request";
 
 export type FoundState = "open" | "closed" | "merged";
 
-export type GivenDecision = { answers: Array<GivenAnswer>, posted?: string, resumed: boolean, working: boolean, failed?: AnswerFailure, };
+export type GivenDecision = { answers: Array<GivenAnswer>, lines: Array<string>, posted?: string, resumed: boolean, working: boolean, failed?: AnswerFailure, };
 
 export type HeldLesson = { project_name: string | null, id: LessonId, skill: string, text: string, session: SessionId, project: ProjectId | null, at: number, exported: boolean, };
 

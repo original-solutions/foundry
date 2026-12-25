@@ -715,6 +715,8 @@ pub struct RunAnswerRecord {
     pub run: RunId,
     pub generation: u64,
     pub answers: Vec<GivenAnswer>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub logins: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub posted: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -8194,6 +8196,7 @@ pub(crate) mod tests {
                     kind: AnswerKind::Settle,
                     text: "The documented restriction is accepted.".into(),
                 }],
+                logins: Vec::new(),
                 posted: None,
                 resumed: false,
                 failed: None,
@@ -8232,6 +8235,7 @@ pub(crate) mod tests {
         #[test]
         fn an_answer_says_what_was_posted_and_which_part_failed() {
             let answer = RunAnswerRecord {
+                logins: vec!["para-director".into()],
                 posted: Some(
                     "https://github.com/original-solutions/foundry/pull/2117#issuecomment-9".into(),
                 ),

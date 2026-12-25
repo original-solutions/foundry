@@ -6613,6 +6613,7 @@ mod run_answers {
                 kind: AnswerKind::Settle,
                 text: text.into(),
             }],
+            logins: Vec::new(),
             posted: None,
             resumed: false,
             failed: None,

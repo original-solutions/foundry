@@ -4474,6 +4474,46 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     }
 
                     #[test]
+                    fn a_ruling_that_asks_no_one_is_kept_while_the_build_machine_is_down() {
+                        for (word, asks) in [("wrong", false), ("unsure", true)] {
+                            let mut flow = arbitrated();
+                            placed(&mut flow);
+                            flow.arbiter.on_arbiter_read(Ok(RulingRead {
+                                state: RulingState::Done,
+                                result: Some(format!(
+                                    "comment {RULED}\nruling F1 {word}: the spec says nothing\n"
+                                )),
+                                head: HEAD.into(),
+                                status: Vec::new(),
+                                transcript: None,
+                            }));
+                            let BuildStep::Ruling(ruled) =
+                                building::advance(&flow.ruled().ctx(), &flow.run).unwrap()
+                            else {
+                                panic!("the build pass did not hand the run to the arbiter");
+                            };
+                            flow.rig.worker.fail_next_turn(WorkerError::Unreachable(
+                                "the build session's machine is down".into(),
+                            ));
+                            let _ = ruling::advance(
+                                &flow.ruled().ctx(),
+                                &flow.run,
+                                &shared(),
+                                &mut open_slots(),
+                                &Alone,
+                                &ruled,
+                            );
+                            let saved = flow
+                                .rig
+                                .steps(&flow.run)
+                                .iter()
+                                .any(|step| step.starts_with("ruling-saved "));
+                            assert_eq!(saved, !asks, "{word}");
+                            assert!(last(&flow.rig.events(&flow.run)).is_none(), "{word}");
+                        }
+                    }
+
+                    #[test]
                     fn a_secret_in_a_question_is_hidden_before_it_is_kept() {
                         let mut flow = arbitrated();
                         placed(&mut flow);

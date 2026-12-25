@@ -5815,6 +5815,7 @@ mod view_tests {
                             login: director.login().to_owned(),
                             token: TOKEN.to_owned(),
                         }),
+                        Err(later @ NoPoster::Later(_)) => Err(later),
                         Err(_) => Err(NoPoster::Missing(
                             "no token is stored for the Director login".into(),
                         )),
@@ -13516,10 +13517,145 @@ mod view_tests {
                  provision: []\n  gate: [cargo test]\n  limits: { minutes: 90, gate_retries: 2 }\n  \
                  autonomy: pr\n",
             );
+            let (_, before) = show(&fleet[0]).await;
+            assert!(before["cannot_post"].is_string(), "{before}");
             let (_, shown) = go_on(&fleet[0]).await;
-            assert!(shown["cannot_post"].is_string(), "{shown}");
+            assert_eq!(shown["cannot_post"], before["cannot_post"], "{shown}");
             assert!(!stored(&fleet[0]));
             assert!(posts(&fleet[0]).is_empty());
+        }
+
+        const NEXT_DIRECTOR: &str = "next-director";
+
+        fn now_directed_by(machine: &Served, login: &str) {
+            let mut store = machine.store.lock().unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            for factory in settings.project_factory.values_mut() {
+                factory.director = login.into();
+            }
+            assert!(store.apply_settings(settings).unwrap());
+            machine.hub.set_director(Some(login));
+        }
+
+        fn marked(machine: &Served) -> Vec<(Option<String>, u64)> {
+            machine
+                .hub
+                .comments_on(REPO, PR)
+                .into_iter()
+                .filter(|comment| is_answered_comment(&run_id(), &comment.body))
+                .map(|comment| (comment.author, comment.id))
+                .collect()
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_post_whose_reply_was_lost_is_found_after_the_director_login_changes() {
+            let fleet = waiting().await;
+            fleet[0].hub.lose(Op::DirectorPost, 1);
+            let (_, shown) = go_on(&fleet[0]).await;
+            assert_eq!(shown["given"]["failed"]["part"], "post", "{shown}");
+            now_directed_by(&fleet[0], NEXT_DIRECTOR);
+            let (_, shown) = retry(&fleet[0]).await;
+            assert_eq!(shown["given"]["resumed"], true, "{shown}");
+            let marked = marked(&fleet[0]);
+            assert_eq!(marked.len(), 1, "{marked:?}");
+            assert_eq!(marked[0].0.as_deref(), Some(DIRECTOR));
+            let posted = shown["given"]["posted"].as_str().unwrap();
+            assert!(
+                posted.ends_with(&format!("#issuecomment-{}", marked[0].1)),
+                "{posted}"
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_marked_comment_of_the_director_with_other_words_is_not_this_answers_post() {
+            let fleet = waiting().await;
+            let other = [GivenAnswer {
+                id: "F1".into(),
+                kind: AnswerKind::Settle,
+                text: "Drop the change.".into(),
+            }];
+            fleet[0].hub.add_comment(
+                REPO,
+                PR,
+                Some(DIRECTOR),
+                &decision::answered_comment(&run_id(), &other),
+            );
+            let id = marked(&fleet[0])[0].1;
+            for (_, shown) in [go_on(&fleet[0]).await, retry(&fleet[0]).await] {
+                assert_eq!(shown["given"]["failed"]["part"], "post", "{shown}");
+                let reason = shown["given"]["failed"]["reason"].as_str().unwrap();
+                assert!(reason.contains(&format!("#issuecomment-{id}")), "{reason}");
+                assert!(posts(&fleet[0]).is_empty());
+                assert_eq!(resumes(&fleet[0]), 0);
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_stored_answer_that_can_no_longer_be_posted_gives_its_own_lines_to_paste() {
+            let fleet = waiting().await;
+            fleet[0].hub.fail(Op::DirectorPost, 1);
+            go_on(&fleet[0]).await;
+            fleet[0].hub.set_director(None);
+            let (_, shown) = show(&fleet[0]).await;
+            assert!(shown["cannot_post"].is_string(), "{shown}");
+            assert_eq!(
+                shown["given"]["lines"],
+                json!([
+                    "settle F1: Keep the change as it is.",
+                    "fix F2: Add the slow test."
+                ]),
+                "{shown}"
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_second_retry_while_the_first_is_posting_is_refused() {
+            let fleet = waiting().await;
+            fleet[0].hub.fail(Op::DirectorPost, 1);
+            go_on(&fleet[0]).await;
+            assert!(posts(&fleet[0]).is_empty());
+            let (arrived, release) = fleet[0].hub.hold(Op::DirectorPost);
+            let (first, second) = tokio::join!(retry(&fleet[0]), async {
+                arrived.await.unwrap();
+                let second = retry(&fleet[0]).await;
+                release.send(()).unwrap();
+                second
+            });
+            assert_eq!(second.0, 409, "{}", second.1);
+            assert_eq!(
+                second.1["error"],
+                format!(
+                    "the answer to run {} is already being sent, so nothing more was done",
+                    run_id()
+                )
+            );
+            assert_eq!(first.1["given"]["resumed"], true, "{}", first.1);
+            assert_eq!(posts(&fleet[0]).len(), 1);
+            assert_eq!(resumes(&fleet[0]), 1);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_fault_that_may_pass_before_the_post_keeps_the_answer_for_a_retry() {
+            let config: fn(&Served) = |machine| machine.hub.fail(Op::FileAt, 1);
+            let token: fn(&Served) = |machine| machine.hub.director_later(1);
+            for (fault, says) in [(config, "could not be read"), (token, "no token")] {
+                let fleet = waiting().await;
+                fault(&fleet[0]);
+                let (status, shown) = go_on(&fleet[0]).await;
+                assert_eq!(status, 200, "{shown}");
+                assert!(stored(&fleet[0]), "{says}");
+                assert_eq!(shown["given"]["failed"]["part"], "post", "{shown}");
+                let reason = shown["given"]["failed"]["reason"].as_str().unwrap();
+                assert!(reason.contains(says), "{reason}");
+                assert_eq!(shown.get("cannot_post"), None, "{shown}");
+                assert!(posts(&fleet[0]).is_empty());
+                assert_eq!(resumes(&fleet[0]), 0);
+                let (_, shown) = retry(&fleet[0]).await;
+                assert_eq!(shown["given"]["resumed"], true, "{shown}");
+                assert_eq!(posts(&fleet[0]).len(), 1);
+                assert_eq!(resumes(&fleet[0]), 1);
+            }
         }
 
         struct HeldFor(AtomicUsize);

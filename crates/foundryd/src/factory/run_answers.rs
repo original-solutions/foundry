@@ -73,11 +73,21 @@ impl RunAnswers {
                 run: run.clone(),
                 generation: self.generation,
                 answers,
+                logins: Vec::new(),
                 posted: None,
                 resumed: false,
                 failed: None,
             },
         )
+    }
+
+    pub fn posting(&self, run: &RunId, login: &str) -> Result<RunAnswerRecord, RunAnswerError> {
+        self.change(run, |mut held| {
+            if !tried_under(&held, login) {
+                held.logins.push(login.to_owned());
+            }
+            held
+        })
     }
 
     pub fn posted(&self, run: &RunId, url: &str) -> Result<RunAnswerRecord, RunAnswerError> {
@@ -164,6 +174,13 @@ impl RunAnswers {
     }
 }
 
+pub fn tried_under(record: &RunAnswerRecord, login: &str) -> bool {
+    record
+        .logins
+        .iter()
+        .any(|tried| tried.eq_ignore_ascii_case(login))
+}
+
 #[cfg(test)]
 mod the_run_answers {
     use foundry_proto::factory::AnswerKind;
@@ -236,6 +253,25 @@ mod the_run_answers {
         assert_eq!(resumed.failed, None);
         assert_eq!(resumed.answers, settle("keep it"));
         assert_eq!(answers.read(&run()).unwrap(), Some(resumed));
+    }
+
+    #[test]
+    fn each_login_a_post_is_tried_under_is_kept_once_and_changes_nothing_else() {
+        let (_dir, answers) = opened(1);
+        answers.answer(&run(), settle("keep it")).unwrap();
+        let failed = answers.failed(&run(), AnswerPart::Post, "down").unwrap();
+        for login in ["para-director", "Para-Director", "next-director"] {
+            answers.posting(&run(), login).unwrap();
+        }
+        let held = answers.read(&run()).unwrap().unwrap();
+        assert_eq!(held.logins, ["para-director", "next-director"]);
+        assert_eq!(
+            RunAnswerRecord {
+                logins: Vec::new(),
+                ..held
+            },
+            failed
+        );
     }
 
     #[test]

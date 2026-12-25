@@ -17,7 +17,7 @@ use crate::factory::github::write::Retried;
 use crate::factory::github::{Commenting, DirectorPoster, NoPoster, Tracker};
 use crate::factory::ledger::{Hide, Ledger};
 use crate::factory::lifecycle::State;
-use crate::factory::run_answers::{RunAnswerError, RunAnswers};
+use crate::factory::run_answers::{RunAnswerError, RunAnswers, tried_under};
 use crate::factory::worker::Guard;
 use crate::factory::{Leases, Watched, config, issue_url, watched};
 use crate::store::Store;
@@ -115,6 +115,7 @@ pub struct OpenChoice {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct GivenDecision {
     pub answers: Vec<GivenAnswer>,
+    pub lines: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub posted: Option<String>,
@@ -284,20 +285,33 @@ impl Desk {
     ) -> Result<String, String> {
         let (repo, asked) = (run.repo(), &held.asked);
         held.guard.check().map_err(|lost| lost.reason)?;
-        let earlier = poster
+        let earlier: Vec<_> = poster
             .issue_comments(repo, asked.pr)
             .map_err(|error| error.to_string())?
             .into_iter()
-            .find(|comment| {
-                comment
-                    .author
-                    .as_deref()
-                    .is_some_and(|author| author.eq_ignore_ascii_case(poster.login()))
-                    && decision::is_answered_comment(run, &comment.body)
-            });
-        if let Some(earlier) = earlier {
-            return Ok(format!("{}#issuecomment-{}", asked.url, earlier.id));
+            .filter(|comment| {
+                comment.author.as_deref().is_some_and(|author| {
+                    author.eq_ignore_ascii_case(poster.login()) || tried_under(record, author)
+                }) && decision::is_answered_comment(run, &comment.body)
+            })
+            .collect();
+        let at = |id: u64| format!("{}#issuecomment-{id}", asked.url);
+        if let Some(same) = earlier
+            .iter()
+            .find(|comment| decision::is_answered_with(&comment.body, &record.answers))
+        {
+            return Ok(at(same.id));
         }
+        if let Some(other) = earlier.first() {
+            return Err(format!(
+                "a comment of the Director login already answers this run with other words, so \
+                 nothing was posted: delete {} and press Retry",
+                at(other.id)
+            ));
+        }
+        held.answers
+            .posting(run, poster.login())
+            .map_err(|error| error.to_string())?;
         held.guard.check().map_err(|lost| lost.reason)?;
         poster
             .post_comment(
@@ -368,17 +382,10 @@ impl Desk {
     }
 
     fn cannot_post(&self, held: &Held) -> Option<String> {
-        let watched = &held.watched;
-        let why = match self.behind() {
-            Ok(Some(why)) => Some(why),
-            _ => refusal(&watched.director, &watched.logins, &[]).or_else(|| {
-                match held.tracker.ruling_poster() {
-                    Err(NoPoster::Never(why) | NoPoster::Missing(why)) => Some(why),
-                    Ok(_) | Err(NoPoster::Later(_)) => None,
-                }
-            }),
-        }?;
-        Some((self.hide)(&why))
+        match self.poster(held) {
+            Err(NotPosting::Cannot(why)) => Some((self.hide)(&why)),
+            Ok(_) | Err(NotPosting::Later(_)) => None,
+        }
     }
 
     fn behind(&self) -> Result<Option<String>, String> {
@@ -513,6 +520,7 @@ impl Desk {
                         reason: CUT_OFF.to_owned(),
                     })
                 }),
+                lines: given.answers.iter().map(decision::line_of).collect(),
                 answers: given.answers,
                 posted: given.posted,
                 resumed: given.resumed,

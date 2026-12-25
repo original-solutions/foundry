@@ -1964,6 +1964,7 @@ mod tests {
                     run: RunId::new("acme/app", 7, 1).unwrap(),
                     generation: 1,
                     answers: Vec::new(),
+                    logins: Vec::new(),
                     posted: None,
                     resumed: false,
                     failed: None,
