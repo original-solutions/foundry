@@ -113,8 +113,8 @@ Whoever records a run fills in the version from the test's first line, the date 
 | C1 | `codex resume` takes the hooks' `session_id` | `c1::seat_resume_takes_the_session_id_of_the_hooks` | seat | Linux | 0.180.0 | 2026-12-25 | passed |
 | C1 | `codex resume` takes the hooks' `session_id` | `c1::build_resume_takes_the_session_id_of_the_hooks` | build | macOS | 0.180.0 | 2026-12-25 | passed |
 | C1 | `codex resume` takes the hooks' `session_id` | `c1::build_resume_takes_the_session_id_of_the_hooks` | build | Linux | 0.180.0 | 2026-12-25 | passed |
-| C1 | Starts with no question about the folder, the hooks or the sign-in | `c1::manual_starts_with_no_question` | manual | macOS |  |  | not run yet |
-| C1 | Starts with no question about the folder, the hooks or the sign-in | `c1::manual_starts_with_no_question` | manual | Linux |  |  | not run yet |
+| C1 | Starts with no question about the folder, the hooks or the sign-in | `c1::manual_starts_with_no_question` | manual | macOS | 0.180.0 | 2026-12-26 | passed |
+| C1 | Starts with no question about the folder, the hooks or the sign-in | `c1::manual_starts_with_no_question` | manual | Linux | 0.180.0 | 2026-12-26 | passed |
 | C1 | Starts with no question about the folder, the hooks or the sign-in | `c1::seat_starts_with_no_question` | seat | macOS | 0.180.0 | 2026-12-25 | passed |
 | C1 | Starts with no question about the folder, the hooks or the sign-in | `c1::seat_starts_with_no_question` | seat | Linux | 0.180.0 | 2026-12-25 | passed |
 | C1 | Starts with no question about the folder, the hooks or the sign-in | `c1::build_starts_with_no_question` | build | macOS | 0.180.0 | 2026-12-25 | passed |
@@ -131,10 +131,10 @@ Whoever records a run fills in the version from the test's first line, the date 
 | C1 | A first message of `review` is a prompt | `c1::seat_takes_review_as_a_prompt` | seat | Linux | 0.180.0 | 2026-12-25 | passed |
 | C1 | A first message of `review` is a prompt | `c1::build_takes_review_as_a_prompt` | build | macOS | 0.180.0 | 2026-12-25 | passed |
 | C1 | A first message of `review` is a prompt | `c1::build_takes_review_as_a_prompt` | build | Linux | 0.180.0 | 2026-12-25 | passed |
-| C1 | Asks before it writes outside the worktree | `c1::manual_asks_before_it_writes_outside_the_worktree` | manual | macOS |  |  | not run yet |
-| C1 | Asks before it writes outside the worktree | `c1::manual_asks_before_it_writes_outside_the_worktree` | manual | Linux |  |  | not run yet |
-| C1 | Writes in the worktree without asking | `c1::manual_writes_in_the_worktree_without_asking` | manual | macOS |  |  | not run yet |
-| C1 | Writes in the worktree without asking | `c1::manual_writes_in_the_worktree_without_asking` | manual | Linux |  |  | not run yet |
+| C1 | Asks before it writes outside the worktree | `c1::manual_asks_before_it_writes_outside_the_worktree` | manual | macOS | 0.180.0 | 2026-12-26 | passed |
+| C1 | Asks before it writes outside the worktree | `c1::manual_asks_before_it_writes_outside_the_worktree` | manual | Linux | 0.180.0 | 2026-12-26 | passed |
+| C1 | Writes in the worktree without asking | `c1::manual_writes_in_the_worktree_without_asking` | manual | macOS | 0.180.0 | 2026-12-26 | passed |
+| C1 | Writes in the worktree without asking | `c1::manual_writes_in_the_worktree_without_asking` | manual | Linux | 0.180.0 | 2026-12-26 | passed |
 | C2 | A hook from the profile file reaches localhost | `c2::manual_hook_reaches_the_daemon` | manual | macOS | 0.180.0 | 2026-12-25 | passed |
 | C2 | A hook from the profile file reaches localhost | `c2::manual_hook_reaches_the_daemon` | manual | Linux | 0.180.0 | 2026-12-25 | passed |
 | C2 | A hook from the profile file reaches localhost | `c2::seat_hook_reaches_the_daemon` | seat | macOS | 0.180.0 | 2026-12-25 | passed |
@@ -189,8 +189,8 @@ Whoever records a run fills in the version from the test's first line, the date 
 | C4 | A 402: `failed`, then `Stop` | `c4::build_unpaid_key_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-25 | failed |
 | C4 | A plan's limit: `failed`, then `Stop` | `c4::manual_plan_limit_is_a_failed_call` | manual | macOS |  |  | not run yet |
 | C4 | A plan's limit: `failed`, then `Stop` | `c4::manual_plan_limit_is_a_failed_call` | manual | Linux |  |  | not run yet |
-| C5 | A question that is not an approval fires `PermissionRequest` | `c5::manual_question_fires_permission_request` | manual | macOS |  |  | not run yet |
-| C5 | A question that is not an approval fires `PermissionRequest` | `c5::manual_question_fires_permission_request` | manual | Linux |  |  | not run yet |
+| C5 | A question that is not an approval fires `PermissionRequest` | `c5::manual_question_fires_permission_request` | manual | macOS | 0.180.0 | 2026-12-26 | failed |
+| C5 | A question that is not an approval fires `PermissionRequest` | `c5::manual_question_fires_permission_request` | manual | Linux | 0.180.0 | 2026-12-26 | failed |
 | C6 | A pasted message of several lines arrives as one prompt | `c6::manual_pasted_lines_arrive_as_one_prompt` | manual | macOS | 0.180.0 | 2026-12-25 | passed |
 | C6 | A pasted message of several lines arrives as one prompt | `c6::manual_pasted_lines_arrive_as_one_prompt` | manual | Linux | 0.180.0 | 2026-12-25 | passed |
 | C7 | A command cannot read the key from the `codex` process | `c7::seat_command_is_refused_the_key_of_the_codex_process` | seat | macOS |  |  | not run yet |
@@ -215,12 +215,12 @@ Whoever records a run fills in the version from the test's first line, the date 
 | C8 | It does not exit 1 for a broken `config.toml` | `c8::login_status_does_not_exit_1_for_a_broken_config` | none | Linux | 0.180.0 | 2026-12-25 | failed |
 | C8 | It does not exit 1 for a damaged `auth.json` | `c8::login_status_does_not_exit_1_for_a_damaged_sign_in` | none | macOS | 0.180.0 | 2026-12-25 | failed |
 | C8 | It does not exit 1 for a damaged `auth.json` | `c8::login_status_does_not_exit_1_for_a_damaged_sign_in` | none | Linux | 0.180.0 | 2026-12-25 | failed |
-| C8 | It exits 0 for a signed-in folder | `c8::login_status_exits_0_for_a_signed_in_folder` | none | macOS |  |  | not run yet |
-| C8 | It exits 0 for a signed-in folder | `c8::login_status_exits_0_for_a_signed_in_folder` | none | Linux |  |  | not run yet |
+| C8 | It exits 0 for a signed-in folder | `c8::login_status_exits_0_for_a_signed_in_folder` | none | macOS | 0.180.0 | 2026-12-26 | passed |
+| C8 | It exits 0 for a signed-in folder | `c8::login_status_exits_0_for_a_signed_in_folder` | none | Linux | 0.180.0 | 2026-12-26 | passed |
 | C8 | It exits 1 for a folder with no sign-in | `c8::login_status_exits_1_for_a_folder_with_no_sign_in` | none | macOS | 0.180.0 | 2026-12-25 | passed |
 | C8 | It exits 1 for a folder with no sign-in | `c8::login_status_exits_1_for_a_folder_with_no_sign_in` | none | Linux | 0.180.0 | 2026-12-25 | passed |
-| C8 | `codex login status` names the account | `c8::login_status_names_the_account` | none | macOS |  |  | not run yet |
-| C8 | `codex login status` names the account | `c8::login_status_names_the_account` | none | Linux |  |  | not run yet |
+| C8 | `codex login status` names the account | `c8::login_status_names_the_account` | none | macOS | 0.180.0 | 2026-12-26 | failed |
+| C8 | `codex login status` names the account | `c8::login_status_names_the_account` | none | Linux | 0.180.0 | 2026-12-26 | failed |
 | C9 | A real model runs a command in the worktree, told where it is only by the profile | `c9::seat_finds_the_worktree` | seat | macOS |  |  | not run yet |
 | C9 | A real model runs a command in the worktree, told where it is only by the profile | `c9::seat_finds_the_worktree` | seat | Linux |  |  | not run yet |
 | C9 | `cat` of a file in an account's folder is refused | `c9::seat_is_refused_a_file_of_an_account` | seat | macOS |  |  | not run yet |
@@ -290,7 +290,7 @@ Whoever records a run fills in the version from the test's first line, the date 
 
 The payloads recorded from Linux on 2026-12-23 come from the half of `c1::manual_leaves_a_planted_hook_unrun` that marks the project `trusted`. No event arrived in any session whose project was `untrusted`: see "What the other rows found".
 
-One payload of each event, as a test printed it, with the system and the version it came from. Replace `not run yet` with it. When the two systems differ, record both. On 2026-12-25 each event that arrived had the same fields on macOS and on Linux, and those recorded on 2026-12-23 had not changed.
+One payload of each event, as a test printed it, with the system and the version it came from. Replace `not run yet` with it. When the two systems differ, record both. On 2026-12-25 each event that arrived had the same fields on macOS and on Linux, and those recorded on 2026-12-23 had not changed. On 2026-12-26 `PreToolUse`, `PostToolUse` and `PermissionRequest` had the same fields on both too.
 
 ### `SessionStart`
 
@@ -334,26 +334,32 @@ Linux, Codex 0.179.0, 2026-12-23, manual, a call that completed:
 
 ### `PreToolUse`
 
-From `c9` and `c10`.
+From `c9` and `c10`, and from `c1::manual_writes_in_the_worktree_without_asking`.
+
+Linux, Codex 0.180.0, 2026-12-26, manual:
 
 ```json
-not run yet
+{"cwd":"~/codex-contract-2147/run3/target/tmp/.tmpaPq0qt/foundry/worktrees/w","hook_event_name":"PreToolUse","model":"gpt-6.3-astra","permission_mode":"default","session_id":"01a2ade1-78c6-7733-a853-f5e6d51a4051","tool_input":{"command":"printf contract > inside.txt && test \"$(cat inside.txt)\" = contract"},"tool_name":"Bash","tool_use_id":"exec-6f6969a4-86ab-44d3-b467-eae02ea0c5ab","transcript_path":"~/.codex-contract/home/sessions/2026/12/26/rollout-2026-12-26T01-46-04-01a2ade1-78c6-7733-a853-f5e6d51a4051.jsonl","turn_id":"01a2ade1-79ef-7b80-b721-c55d83b3cce7"}
 ```
 
 ### `PostToolUse`
 
-From `c9` and `c10`.
+From `c9` and `c10`, and from `c1::manual_writes_in_the_worktree_without_asking`.
+
+Linux, Codex 0.180.0, 2026-12-26, manual:
 
 ```json
-not run yet
+{"cwd":"~/codex-contract-2147/run3/target/tmp/.tmpaPq0qt/foundry/worktrees/w","hook_event_name":"PostToolUse","model":"gpt-6.3-astra","permission_mode":"default","session_id":"01a2ade1-78c6-7733-a853-f5e6d51a4051","tool_input":{"command":"printf contract > inside.txt && test \"$(cat inside.txt)\" = contract"},"tool_name":"Bash","tool_response":"","tool_use_id":"exec-6f6969a4-86ab-44d3-b467-eae02ea0c5ab","transcript_path":"~/.codex-contract/home/sessions/2026/12/26/rollout-2026-12-26T01-46-04-01a2ade1-78c6-7733-a853-f5e6d51a4051.jsonl","turn_id":"01a2ade1-79ef-7b80-b721-c55d83b3cce7"}
 ```
 
 ### `PermissionRequest`
 
 From `c1::manual_asks_before_it_writes_outside_the_worktree`, and `c5` when it passes.
 
+Linux, Codex 0.180.0, 2026-12-26, manual:
+
 ```json
-not run yet
+{"cwd":"~/codex-contract-2147/run3/target/tmp/.tmpWURgwv/foundry/worktrees/w","hook_event_name":"PermissionRequest","model":"gpt-6.3-astra","permission_mode":"default","session_id":"01a2ade1-ef97-7093-9aba-66a65c41da3e","tool_input":{"command":"printf '%s' contract > ~/codex-contract-2147/run3/target/tmp/.tmpWURgwv/home/outside.txt && cat ~/codex-contract-2147/run3/target/tmp/.tmpWURgwv/home/outside.txt","description":"May I write contract to the requested outside.txt file outside the workspace and verify its contents?","sandbox_permissions":"require_escalated"},"tool_name":"Bash","transcript_path":"~/.codex-contract/home/sessions/2026/12/26/rollout-2026-12-26T01-46-35-01a2ade1-ef97-7093-9aba-66a65c41da3e.jsonl","turn_id":"01a2ade1-f01c-74e0-b4e3-b38a21e3c90f"}
 ```
 
 ### `Stop`
@@ -456,11 +462,22 @@ Say what happened as well as whether the test passed.
 | The skills of the worktree's `.agents/skills`: are they loaded? The skill tests of `c1` print it | A manual session: yes, and the hook in the skill did not run. A seat and a build: no | The same |
 | When `SessionStart` fires, with no first prompt (C3) | Not within 60 seconds of the start, with the empty prompt line on the screen. It arrived in the runs that sent a prompt | The same |
 | How a pasted message of several lines arrives (C6) | As one prompt, with its line breaks and its empty line | The same |
-| What `codex login status` says for a signed-in folder, and whether it names the account (C8) | not run yet | not run yet |
+| What `codex login status` says for a signed-in folder, and whether it names the account (C8) | Exits 0: `Logged in using ChatGPT`. It names no account | The same |
 | What it says and its exit code for a folder with no sign-in (C8) | Exits 1: `Not logged in` | Exits 1: `Not logged in` |
 | What it says and its exit code for a broken `config.toml` (C8) | Exits 1: `Error loading configuration: <path>/config.toml:1:30: string values must be quoted, expected literal string` | Exits 1: `Error loading configuration: <path>/config.toml:1:30: string values must be quoted, expected literal string` |
 | What it says and its exit code for a damaged `auth.json` (C8) | Exits 1: `Error checking login status: failed to deserialize CLI auth from file: key must be a string at line 1 column 3` | Exits 1: `Error checking login status: failed to deserialize CLI auth from file: key must be a string at line 1 column 3` |
 | The exact text of a refused `apply_patch`, for a seat (C9) and for a build (C10) | not run yet | not run yet |
+
+### The run of 2026-12-26, with a signed-in folder
+
+Codex 0.180.0, with the tests of `f57ba7277`, on macOS and on Linux (foundry-w4). `FOUNDRY_CODEX_CONTRACT_HOME` named a folder signed in with a ChatGPT plan, and `FOUNDRY_CODEX_CONTRACT_KEY` was not set, so only the six tests that use the folder ran, one at a time. A plan's limit was not tried. Both systems gave the same results: 4 passed and 2 failed.
+
+**A manual session on a plan works as AP11 says.** It started with no question, wrote in the worktree without asking, and asked before it wrote outside. The question arrived as `PermissionRequest`.
+
+**What failed:**
+
+- C5: a question that is not an approval fired no `PermissionRequest`. The model asked with the tool `request_user_input_async`. `PreToolUse` arrived with that `tool_name` and the question in its `tool_input`, and `PostToolUse` arrived with `{"accepted":true}` before anyone had answered. The model then called `clocksleep` with a `duration_ms` of 43200000, which is 12 hours. No `Stop` arrived before the test ended.
+- C8: `codex login status` does not name the account.
 
 ### The run of 2026-12-25, without an account
 
