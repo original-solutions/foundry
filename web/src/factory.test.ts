@@ -227,6 +227,13 @@ describe("keepAnswer and stillKept", () => {
     expect(stillKept(keepAnswer(undefined, a1, s0), x)).toBe(false);
   });
 
+  it("tells apart two settings that differ only in their allowed machines, whatever order they are listed in", () => {
+    const kept = keepAnswer(undefined, { ...a1, machines: ["m1", "m2"] }, a1);
+    expect(stillKept(kept, { ...a1, machines: [] })).toBe(true);
+    expect(stillKept(kept, { ...a1, machines: ["m2", "m1"] })).toBe(false);
+    expect(stillKept(kept, { ...a1, machines: ["m3"] })).toBe(false);
+  });
+
   it("keeps the newest answer of a chain while the settings catch up to an answer before it", () => {
     const first = keepAnswer(undefined, a1, s0);
     const second = keepAnswer(first, a2, s0);

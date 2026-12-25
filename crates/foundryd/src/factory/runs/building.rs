@@ -131,6 +131,7 @@ use crate::factory::messages::{
     self, SESSION_GONE, WRONG_ACCOUNT, WRONG_ACCOUNT_PREFIX, prepare_session_text,
     time_limit_reason,
 };
+use crate::factory::placing;
 use crate::sessions::factory::SendRefused;
 use crate::sessions::result_line::{self, NO_MESSAGE, NO_RESULT_LINE, SAID_STUCK, SessionResult};
 use crate::sessions::turns::TurnText;
@@ -314,9 +315,7 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<BuildStep, RunError>
     match state {
         // P1 marks a session stuck after 10 minutes of silence, and a long build is silent for
         // longer: the factory does nothing, and `limits.minutes` ends the run.
-        SessionState::Stuck | SessionState::Starting | SessionState::Working => {
-            Ok(BuildStep::Running)
-        }
+        SessionState::Stuck | SessionState::Starting | SessionState::Working => step.at_work(),
         // A machine that cannot be reached is `resume`'s to measure until a pull request is
         // reported. Then the pull request stays with the gate, which reads a gate in flight on
         // that machine when the session was at rest there. A session that may be at work keeps
@@ -325,7 +324,7 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<BuildStep, RunError>
         SessionState::Unreachable if gating::at_rest(&seen, turn.as_ref()) => {
             Ok(step.read_already())
         }
-        SessionState::Unreachable => Ok(BuildStep::Running),
+        SessionState::Unreachable => step.at_work(),
         SessionState::WaitingForYou => step.waiting(&mut at, turn.as_ref()),
         SessionState::Idle => {
             if waiting(&turn) {
@@ -560,6 +559,87 @@ pub(crate) fn sandbox_waits(events: &[RunEvent], now_ms: u64) -> Vec<(u64, u64)>
         .collect()
 }
 
+struct MachineWaits {
+    ended: Vec<(u64, u64)>,
+    open: Option<u64>,
+}
+
+fn read_machine_waits(events: &[RunEvent]) -> MachineWaits {
+    let mut waits = MachineWaits {
+        ended: Vec::new(),
+        open: None,
+    };
+    for event in events {
+        let step = progress::step_text(event).map(|text| steps::Step::parse(&text));
+        if step == Some(steps::Step::MachineWaiting) {
+            waits.open.get_or_insert(event.ms);
+            continue;
+        }
+        if step != Some(steps::Step::MachineWaitOver)
+            && step.as_ref().is_some_and(super::activity::aside)
+        {
+            continue;
+        }
+        if let Some(from) = waits.open.take() {
+            waits.ended.push((from, event.ms));
+        }
+    }
+    waits
+}
+
+pub(crate) fn waits_for_a_machine(events: &[RunEvent]) -> bool {
+    read_machine_waits(events).open.is_some()
+}
+
+fn machine_waits(events: &[RunEvent], now_ms: u64) -> Vec<(u64, u64)> {
+    let MachineWaits { mut ended, open } = read_machine_waits(events);
+    ended.extend(open.map(|from| (from, now_ms)));
+    ended
+}
+
+pub(crate) fn note_machine_wait(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    cause: CauseStep,
+    refused: &placing::Refused,
+) -> Result<(), RunError> {
+    if refused.allowed == placing::Allowed::Any {
+        return end_machine_wait(ctx, run, cause);
+    }
+    if waits_for_a_machine(&ctx.ledger.read(run)?) {
+        return Ok(());
+    }
+    ctx.held()?;
+    ctx.write_step(
+        run,
+        &steps::Step::MachineWaiting,
+        &Cause::new(cause, "machine-waiting"),
+    )
+}
+
+pub(crate) fn end_machine_wait(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    cause: CauseStep,
+) -> Result<(), RunError> {
+    if !waits_for_a_machine(&ctx.ledger.read(run)?) {
+        return Ok(());
+    }
+    ctx.held()?;
+    ctx.write_step(
+        run,
+        &steps::Step::MachineWaitOver,
+        &Cause::new(cause, "machine-wait-over"),
+    )
+}
+
+pub(crate) fn excused_waits(events: &[RunEvent], now_ms: u64) -> Vec<(u64, u64)> {
+    let mut waits = server_error_waits(events, now_ms);
+    waits.extend(sandbox_waits(events, now_ms));
+    waits.extend(machine_waits(events, now_ms));
+    waits
+}
+
 pub(super) fn sandbox_waiting_since(events: &[RunEvent]) -> Option<u64> {
     read_sandbox_waits(events).open
 }
@@ -774,6 +854,11 @@ impl Step<'_, '_> {
             BuildStep::Abandoned,
             BuildStep::Ended,
         ))
+    }
+
+    fn at_work(&self) -> Result<BuildStep, RunError> {
+        end_machine_wait(self.ctx, self.run, CauseStep::Advance)?;
+        Ok(BuildStep::Running)
     }
 
     /// A session that waits for a person is stuck at once, with its question.
@@ -1347,8 +1432,7 @@ fn time_limit_at(
         return skipped("has a review round running, which the gate step finishes");
     }
     let mut excused = excused.to_vec();
-    excused.extend(server_error_waits(&events, now_ms));
-    excused.extend(sandbox_waits(&events, now_ms));
+    excused.extend(excused_waits(&events, now_ms));
     let worked = progress::worked_ms_at(&seen, now_ms, &excused);
     if worked <= ctx.config.limits.minutes.saturating_mul(60_000) {
         return Ok(LimitStep::Within);
@@ -5007,6 +5091,139 @@ mod tests {
     fn stopped(reason: &str) -> LimitStep {
         LimitStep::Stopped {
             reason: reason.into(),
+        }
+    }
+
+    mod machine_wait {
+        use super::*;
+
+        fn waits(steps: &[(u64, &str)], now: u64) -> Vec<(u64, u64)> {
+            let (rig, cell) = timed();
+            let run = run_id(1);
+            building(&rig, &run);
+            for (at, step) in steps {
+                stamp(&cell, at * MINUTE);
+                rig.step(&run, step);
+            }
+            machine_waits(&rig.events(&run), T0 + now * MINUTE)
+                .into_iter()
+                .map(|(from, to)| ((from - T0) / MINUTE, (to - T0) / MINUTE))
+                .collect()
+        }
+
+        #[test]
+        fn a_wait_runs_until_the_run_does_something_else() {
+            assert_eq!(waits(&[], 9), vec![]);
+            assert_eq!(waits(&[(2, "machine-waiting")], 9), vec![(2, 9)]);
+            assert_eq!(
+                waits(
+                    &[
+                        (2, "machine-waiting"),
+                        (5, "resume-requested 1 fac/8-1-r1"),
+                        (7, "machine-waiting"),
+                    ],
+                    9
+                ),
+                vec![(2, 5), (7, 9)]
+            );
+        }
+
+        #[test]
+        fn a_wait_that_is_over_excuses_no_more_time_until_the_next_one() {
+            assert_eq!(
+                waits(
+                    &[
+                        (2, "machine-waiting"),
+                        (4, "machine-wait-over"),
+                        (6, "machine-waiting"),
+                    ],
+                    9
+                ),
+                vec![(2, 4), (6, 9)]
+            );
+            assert_eq!(
+                waits(&[(2, "machine-waiting"), (4, "machine-wait-over")], 9),
+                vec![(2, 4)]
+            );
+        }
+
+        #[test]
+        fn the_minutes_after_a_wait_still_count() {
+            let (rig, run, cell) = timed_built();
+            let minutes = rig.config.limits.minutes;
+            stamp(&cell, MINUTE);
+            rig.step(&run, "machine-waiting");
+            clock_to(&cell, 50 * 60 * MINUTE);
+            assert_eq!(limit(&rig, &run, &cell), LimitStep::Within);
+            rig.step(&run, "resume-requested 1 fac/8-1-r1");
+            clock_to(&cell, (50 * 60 + minutes - 2) * MINUTE);
+            assert_eq!(limit(&rig, &run, &cell), LimitStep::Within);
+            clock_to(&cell, (50 * 60 + minutes) * MINUTE);
+            assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT));
+        }
+
+        fn a_gate_waits_for_a_machine() -> (Rig, RunId, Arc<AtomicU64>) {
+            let (rig, run, cell) = timed_built();
+            rig.step(&run, "turn-read 1");
+            rig.write(
+                &run,
+                Event::PrOpened {
+                    pr: 12,
+                    url: "https://github.com/rawphp/softfac/pull/12".into(),
+                },
+            );
+            stamp(&cell, MINUTE);
+            rig.step(&run, "machine-waiting");
+            (rig, run, cell)
+        }
+
+        fn times_over(rig: &Rig, run: &RunId) -> usize {
+            rig.events(run)
+                .iter()
+                .filter(|event| event.data["step"] == "machine-wait-over")
+                .count()
+        }
+
+        fn followed(rig: &Rig, run: &RunId) -> BuildStep {
+            advance(&rig.ctx(), run).unwrap()
+        }
+
+        #[test]
+        fn a_session_back_at_work_while_its_gate_waits_brings_the_time_limit_back() {
+            for (state, prompts) in [
+                (SessionState::Working, 2),
+                (SessionState::Starting, 2),
+                (SessionState::Stuck, 2),
+                (SessionState::Unreachable, 2),
+            ] {
+                let (mut rig, run, cell) = a_gate_waits_for_a_machine();
+                let minutes = rig.config.limits.minutes;
+                clock_to(&cell, 50 * 60 * MINUTE);
+                show(&mut rig, state, 1, prompts);
+                for _ in 0..2 {
+                    assert_eq!(followed(&rig, &run), BuildStep::Running, "{state:?}");
+                    assert_eq!(times_over(&rig, &run), 1, "{state:?}");
+                }
+                clock_to(&cell, (50 * 60 + minutes - 2) * MINUTE);
+                assert_eq!(limit(&rig, &run, &cell), LimitStep::Within, "{state:?}");
+                clock_to(&cell, (50 * 60 + minutes) * MINUTE);
+                assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT), "{state:?}");
+            }
+        }
+
+        #[test]
+        fn a_session_at_rest_leaves_its_gate_waiting() {
+            for state in [SessionState::Idle, SessionState::Unreachable] {
+                let (mut rig, run, cell) = a_gate_waits_for_a_machine();
+                clock_to(&cell, 50 * 60 * MINUTE);
+                show(&mut rig, state, 1, 1);
+                assert!(
+                    matches!(followed(&rig, &run), BuildStep::ReadyForGate { pr: 12, .. }),
+                    "{state:?}"
+                );
+                assert_eq!(times_over(&rig, &run), 0, "{state:?}");
+                assert_eq!(limit(&rig, &run, &cell), LimitStep::Within, "{state:?}");
+            }
         }
     }
 

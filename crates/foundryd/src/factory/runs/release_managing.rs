@@ -630,6 +630,7 @@ mod tests {
     fn with_no_machine_that_can_take_it_the_slot_is_given_back() {
         let desk = Desk::new();
         *desk.room.machine.borrow_mut() = Err(Refused {
+            allowed: crate::factory::placing::Allowed::default(),
             reasons: vec!["mac: old".into(), "vps: paused".into()],
             kept_for: Vec::new(),
             all_kept: false,

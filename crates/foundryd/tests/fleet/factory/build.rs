@@ -2391,3 +2391,60 @@ fn a_gate_terminal_holds_no_token_and_its_git_gets_none_from_the_machines_helper
         },
     );
 }
+
+mod allowed_machines {
+    use super::*;
+
+    #[test]
+    fn a_project_limited_to_one_machine_waits_while_it_is_paused_then_builds_and_gates_only_there()
+    {
+        isolated(
+            module_path!(),
+            "a_project_limited_to_one_machine_waits_while_it_is_paused_then_builds_and_gates_only_there",
+            || async {
+                let h = Harness::start(Options {
+                    builders: vec![1, 2],
+                    ..Options::default()
+                })
+                .await;
+                let only = h.fleet.daemons[2].id;
+                h.edit_settings(|settings| {
+                    settings.paused.insert(only);
+                    for factory in settings.project_factory.values_mut() {
+                        factory.machines = BTreeSet::from([only]);
+                    }
+                })
+                .await;
+                let name = h.fleet.daemons[0].settings().machine_name(only).to_owned();
+                h.github.pull(101, "fac/12-1", 12);
+                h.script(12, &builds_and_opens(101));
+                h.ready(12, "Make the widgets faster");
+
+                let waits = format!("waiting for an allowed machine: {name}: paused");
+                until(WAIT, "issue 12 waits for its paused machine", || {
+                    h.waiting_in_fleet(12).as_deref() == Some(waits.as_str())
+                })
+                .await;
+                assert_eq!(h.state(12), BTreeSet::from(["factory:ready".to_owned()]));
+                assert!(h.github.comments_on(12).is_empty());
+                assert!(h.workspaces_named("fac/12-1").is_empty());
+
+                h.edit_settings(|settings| {
+                    settings.paused.remove(&only);
+                })
+                .await;
+                h.reaches(12, "factory:pr-open").await;
+
+                for workspace in ["fac/12-1", "fac/12-1-g1"] {
+                    let made = h.workspaces_named(workspace);
+                    assert!(!made.is_empty(), "{workspace}");
+                    assert!(
+                        made.iter().all(|record| record.owner == only),
+                        "{workspace}: {made:?}"
+                    );
+                }
+                h.no_unknown_calls();
+            },
+        );
+    }
+}
