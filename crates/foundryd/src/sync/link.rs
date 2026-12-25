@@ -216,13 +216,7 @@ async fn round(
         delivery::took(inner, open.peer, opened.number);
     }
     if cursors.factory.own().sent() != sent {
-        delivery::handed(
-            inner,
-            open.peer,
-            sent,
-            cursors.factory.own().sent(),
-            cursors.factory.own().carried(),
-        );
+        delivery::handed(inner, open.peer, cursors.factory.own().sent());
     }
     match round {
         Sent::Closed => Next::Closed,
@@ -1303,11 +1297,13 @@ mod tests {
         use foundry_proto::factory::{
             FactoryBody, FactoryRecord, HostRun, HostRunBody, RunEvent, RunId, VimsRun,
         };
+        use foundry_proto::ids::ProjectId;
         use foundry_proto::messages::HOSTS_SINCE;
         use foundry_proto::settings::{Edit, EditId, Outcome, SharedSettings};
         use tokio::sync::mpsc;
 
         use super::*;
+        use crate::factory::status::{self, PassResults};
         use crate::store::{Applied, StoreError};
         use crate::sync::{BUFFER, Coordinates};
         use crate::test_log::Logged;
@@ -1414,6 +1410,20 @@ mod tests {
                 }
                 _ => Vec::new(),
             }
+        }
+
+        fn factory_messages(recv: &mut mpsc::Receiver<String>) -> Vec<Vec<u64>> {
+            let mut whole = Assembling::default();
+            std::iter::from_fn(|| recv.try_recv().ok())
+                .filter_map(|text| whole.take(text).unwrap())
+                .filter(|text| {
+                    matches!(
+                        serde_json::from_str(text),
+                        Ok(PeerMessage::FactoryRecords { .. })
+                    )
+                })
+                .map(|text| factory_versions(&text))
+                .collect()
         }
 
         fn is_p1(text: &str) -> bool {
@@ -1788,6 +1798,78 @@ mod tests {
             version
         }
 
+        fn write_status(node: &Node, project: ProjectId) -> u64 {
+            let mut store = node.store.lock().unwrap();
+            let version = store.own_next_factory_version().unwrap();
+            let record = FactoryRecord {
+                owner: node.id,
+                version,
+                body: FactoryBody::Status(status::build(PassResults::new(project))),
+            };
+            assert_eq!(
+                store.apply_factory(&record, node.id).unwrap(),
+                Applied::Stored
+            );
+            version
+        }
+
+        async fn named_while_one_record_is_replaced(takes_all: bool) {
+            let logged = Logged::default();
+            let _capture = logged.capture();
+            let (a, b) = pair();
+            let project = ProjectId::random();
+            let writing = a.clone();
+            let writer = tokio::spawn(async move {
+                let mut every = tokio::time::interval(Duration::from_secs(30));
+                loop {
+                    every.tick().await;
+                    write_status(&writing, project);
+                }
+            });
+            let stalled = Arc::new(AtomicBool::new(true));
+            let start = Instant::now();
+            let path = stalled.clone();
+            let links = drive(&a, &b, move |from, to| {
+                held_up(from, to, path.clone(), takes_all)
+            });
+            let running = a.peers.clone();
+            let watch = tokio::spawn(async move { running.run().await });
+            let peer = b.id.to_string();
+            let left_behind = || {
+                logged
+                    .warnings()
+                    .into_iter()
+                    .filter(|line| line.contains("undelivered") && line.contains(&peer))
+                    .collect::<Vec<_>>()
+            };
+
+            for (second, warnings) in [(55, 0), (90, 1), (145, 2)] {
+                tokio::time::sleep_until(start + Duration::from_secs(second)).await;
+                let named = left_behind();
+                assert_eq!(named.len(), warnings, "after {second} s: {named:?}");
+            }
+
+            stalled.store(false, Ordering::SeqCst);
+            writer.abort();
+            let newest = write_status(&a, project);
+            assert!(delivered(&a, &b, newest, Duration::from_secs(30)).await);
+            let by_then = left_behind().len();
+            tokio::time::sleep(Duration::from_secs(200)).await;
+            assert_eq!(left_behind().len(), by_then, "warned after it caught up");
+            links.abort();
+            watch.abort();
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_peer_whose_links_stop_taking_a_record_rewritten_every_30_s_is_named() {
+            named_while_one_record_is_replaced(false).await;
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_peer_whose_links_lose_a_record_rewritten_every_30_s_is_named() {
+            named_while_one_record_is_replaced(true).await;
+        }
+
         #[tokio::test(start_paused = true)]
         async fn a_record_its_link_does_not_carry_lends_no_age_to_one_lost_with_the_link() {
             let logged = Logged::default();
@@ -1825,7 +1907,7 @@ mod tests {
                     newest = write_events(&a, &["ok".to_owned()])[0];
                 }
                 inner.heard_from(b.id);
-                delivery::watch(inner, newest);
+                factory::watch(inner, newest).await.unwrap();
                 round(inner, &send, &open, &link, &mut cursors).await;
                 while let Ok(text) = recv.try_recv() {
                     carried.extend(factory_versions(&text));
@@ -1842,7 +1924,7 @@ mod tests {
             for (seconds, warnings) in [(55, 0), (5, 1)] {
                 for _ in 0..seconds {
                     inner.heard_from(b.id);
-                    delivery::watch(inner, newest);
+                    factory::watch(inner, newest).await.unwrap();
                     tokio::time::advance(TICK).await;
                 }
                 assert_eq!(left_behind(), warnings, "{:?}", logged.warnings());
@@ -1879,7 +1961,7 @@ mod tests {
                     newest = write_events(&a, &["ok".to_owned()])[0];
                 }
                 inner.heard_from(b.id);
-                delivery::watch(inner, newest);
+                factory::watch(inner, newest).await.unwrap();
                 if second >= 30 {
                     round(inner, &send, &open, &link, &mut cursors).await;
                 }
@@ -1896,7 +1978,7 @@ mod tests {
             let mut second = 32;
             while second < 120 && !logged.text().contains("undelivered") {
                 inner.heard_from(b.id);
-                delivery::watch(inner, newest);
+                factory::watch(inner, newest).await.unwrap();
                 tokio::time::advance(TICK).await;
                 second += 1;
             }
@@ -1935,21 +2017,52 @@ mod tests {
                 for _ in 0..3 {
                     round(inner, &send, &open, &link, &mut cursors).await;
                 }
-                let mut whole = Assembling::default();
                 waiting.push(
-                    std::iter::from_fn(|| recv.try_recv().ok())
-                        .filter_map(|text| whole.take(text).unwrap())
-                        .filter(|text| {
-                            matches!(
-                                serde_json::from_str(text),
-                                Ok(PeerMessage::FactoryRecords { .. })
-                            )
-                        })
-                        .map(|text| factory_versions(&text).len())
+                    factory_messages(&mut recv)
+                        .iter()
+                        .map(Vec::len)
                         .collect::<Vec<_>>(),
                 );
             }
             assert_eq!(waiting, [vec![BATCH], vec![1], vec![0], vec![]]);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_new_record_waits_for_the_end_of_a_catch_up_to_leave_the_queue() {
+            let (a, b) = pair();
+            let inner = &a.peers.inner;
+            let open = Open {
+                peer: b.id,
+                speak: PROTOCOL,
+                sent: 0,
+                factory_sent: 0,
+                newer_kinds: Some(NewerKinds {
+                    done: HOSTS_SINCE - 1,
+                    held: 0,
+                }),
+            };
+            let (send, mut recv) = mpsc::channel(BUFFER);
+            let link = inner.opened(b.id, open.speak, send.clone());
+            let mut cursors = Cursors {
+                sent: 0,
+                factory: Feed::new(open.factory_sent, open.newer_kinds, open.speak),
+                settings_sent: None,
+                warned: None,
+                behind: usize::MAX,
+            };
+            for _ in 0..3 {
+                round(inner, &send, &open, &link, &mut cursors).await;
+            }
+            assert!(!cursors.factory.resends(), "the catch-up has not ended");
+            let new = write_events(&a, &["ok".to_owned()]);
+            let mut queued = Vec::new();
+            for _ in 0..2 {
+                for _ in 0..3 {
+                    round(inner, &send, &open, &link, &mut cursors).await;
+                }
+                queued.push(factory_messages(&mut recv));
+            }
+            assert_eq!(queued, [vec![vec![]], vec![new]]);
         }
 
         #[tokio::test(start_paused = true)]
@@ -1990,7 +2103,7 @@ mod tests {
                     b_send.send(heartbeat.clone()).await.unwrap();
                     tokio::time::sleep(TICK).await;
                     while carried.try_recv().is_ok() {}
-                    delivery::watch(&a.peers.inner, newest);
+                    factory::watch(&a.peers.inner, newest).await.unwrap();
                 }
                 drop(b_send);
                 link.await.unwrap();

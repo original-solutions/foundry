@@ -63,11 +63,7 @@ pub(super) fn is_message(text: &str) -> bool {
 pub(super) async fn versions(inner: &Inner, carries: u16) -> BTreeMap<MachineId, u64> {
     match on_store(&inner.store, |store| store.factory_versions()).await {
         Ok(mut versions) => {
-            let held_back: Vec<&'static str> = HELD_BACK
-                .iter()
-                .filter(|&&(_, since)| since > carries)
-                .map(|&(kind, _)| kind)
-                .collect();
+            let held_back = held_back(carries);
             if held_back.is_empty() || !versions.contains_key(&inner.me) {
                 return versions;
             }
@@ -98,6 +94,34 @@ pub(super) async fn versions(inner: &Inner, carries: u16) -> BTreeMap<MachineId,
             BTreeMap::new()
         }
     }
+}
+
+fn held_back(carries: u16) -> Vec<&'static str> {
+    HELD_BACK
+        .iter()
+        .filter(|&&(_, since)| since > carries)
+        .map(|&(kind, _)| kind)
+        .collect()
+}
+
+pub(super) async fn watch(inner: &Inner, newest: u64) -> Result<(), StoreError> {
+    let me = inner.me;
+    let mut carried = BTreeMap::new();
+    for speak in delivery::protocols(inner) {
+        let held_back = held_back(speak);
+        let highest = if held_back.is_empty() {
+            newest
+        } else {
+            on_store(&inner.store, move |store| {
+                store.highest_factory_version_but(me, &held_back)
+            })
+            .await?
+            .unwrap_or(0)
+        };
+        carried.insert(speak, highest);
+    }
+    delivery::watch(inner, newest, &carried);
+    Ok(())
 }
 
 pub(super) const CATCH_UP_SINCE: u16 = HOSTS_SINCE;
@@ -258,7 +282,6 @@ pub(super) struct Cursor {
     sent: u64,
     /// The highest version read into `pending` so far, held back or not.
     read: u64,
-    carried: Vec<u64>,
     messages: u64,
     /// Records read above `sent`, in version order, that did not fit in the last message.
     pending: Vec<FactoryRecord>,
@@ -281,7 +304,6 @@ impl Cursor {
         Self {
             sent: held,
             read: held,
-            carried: Vec::new(),
             messages: 0,
             pending: Vec::new(),
             more: false,
@@ -292,10 +314,6 @@ impl Cursor {
 
     pub(super) fn sent(&self) -> u64 {
         self.sent
-    }
-
-    pub(super) fn carried(&self) -> &[u64] {
-        &self.carried
     }
 
     fn again(asked: NewerKinds, speak: u16) -> Self {
@@ -504,11 +522,6 @@ pub(super) async fn send_own(
     }
     if !records.is_empty() {
         cursor.messages += 1;
-        let before = cursor.carried.len().saturating_sub(1);
-        cursor.carried.drain(..before);
-        cursor
-            .carried
-            .extend(records.iter().map(|record| record.version));
     }
     cursor.sent = cursor.sent.max(newest);
     if cursor.waits() {
@@ -662,23 +675,23 @@ pub(super) async fn watch_own(inner: &Inner) {
         every.tick().await;
         let above = seen;
         let newest = on_store(&inner.store, move |store| newest_own(store, me, above)).await;
-        match newest {
+        let read = match newest {
             Ok(newest) => {
                 if seen.is_some_and(|seen| seen != newest) {
                     super::tell(&inner.factory_changed);
                 }
                 seen = Some(newest);
-                delivery::watch(inner, newest);
+                watch(inner, newest).await
             }
-            Err(error) => {
-                if warned.is_none_or(|at| at.elapsed() >= WARN_EVERY) {
-                    tracing::warn!(
-                        "sync: cannot read this machine's factory versions to tell of changes: \
-                         {error}"
-                    );
-                    warned = Some(Instant::now());
-                }
-            }
+            Err(error) => Err(error),
+        };
+        if let Err(error) = read
+            && warned.is_none_or(|at| at.elapsed() >= WARN_EVERY)
+        {
+            tracing::warn!(
+                "sync: cannot read this machine's factory versions to tell of changes: {error}"
+            );
+            warned = Some(Instant::now());
         }
     }
 }
@@ -1330,39 +1343,6 @@ mod tests {
             );
         }
         assert_eq!(sent_to(&peers, HOSTS_SINCE).await, (vec![1, 2, 3, 4], 4));
-    }
-
-    #[tokio::test]
-    async fn a_cursor_tells_the_last_record_read_from_the_last_one_the_link_carried() {
-        let (_data, peers) = holding_own(vec![event(1, 10), event(2, 10), host_run(3)]);
-        let (send, _recv) = tokio::sync::mpsc::channel::<String>(64);
-        for (speak, carried) in [(HOSTS_SINCE - 1, vec![1, 2]), (HOSTS_SINCE, vec![1, 2, 3])] {
-            let mut cursor = Cursor::new(0);
-            let peer = MachineId::random();
-            while send_own(&peers.inner, &send, peer, speak, &mut cursor, true).await == Sent::More
-            {
-            }
-            assert_eq!(
-                (cursor.sent(), cursor.carried()),
-                (3, carried.as_slice()),
-                "protocol {speak}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn a_cursor_keeps_the_last_version_before_its_last_message_and_that_messages_own() {
-        let records = (1..=3)
-            .map(|version| event(version, FACTORY_BATCH_BYTES))
-            .collect();
-        let (_data, peers) = holding_own(records);
-        let (send, _recv) = tokio::sync::mpsc::channel::<String>(1_024);
-        let mut cursor = Cursor::new(0);
-        let peer = MachineId::random();
-        for carried in [vec![1], vec![1, 2], vec![2, 3], vec![2, 3]] {
-            send_own(&peers.inner, &send, peer, PROTOCOL, &mut cursor, true).await;
-            assert_eq!(cursor.carried(), carried);
-        }
     }
 
     #[tokio::test]

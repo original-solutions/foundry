@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
 
 use foundry_proto::ids::MachineId;
@@ -34,11 +34,9 @@ struct CatchUp {
 pub(super) struct Delivery {
     speak: u16,
     said: u64,
-    held: u64,
     settled: u64,
     lapsed: u64,
     sent: u64,
-    carried: u64,
     newest: u64,
     seen: u64,
     waits: VecDeque<(u64, Instant)>,
@@ -60,31 +58,22 @@ impl Delivery {
         if self.speak != speak || said < self.said {
             self.speak = speak;
             self.sent = said;
-            self.carried = said;
             self.seen = 0;
             self.waits.clear();
             self.catch_up = None;
         }
-        let holds_all_carried = said >= self.carried;
         self.said = said;
-        self.held = if holds_all_carried {
-            said.max(self.sent)
-        } else {
-            said
-        };
-        self.carried = self.carried.max(said);
         self.sent = self.sent.max(said);
         self.settled = 0;
         self.lapsed = 0;
-        let held = self.held;
-        self.waits.retain(|&(version, _)| version > held);
+        self.waits.retain(|&(version, _)| version > said);
         for written in self.links.values_mut() {
             written.unsettled.clear();
         }
         self.links.insert(
             link,
             Written {
-                marked: held,
+                marked: said,
                 ..Written::default()
             },
         );
@@ -130,27 +119,12 @@ impl Delivery {
         catch_up.since.filter(|_| !taken)
     }
 
-    fn handed(&mut self, from: u64, sent: u64, carried: &[u64], now: Instant) {
-        self.see(sent, now);
+    fn handed(&mut self, sent: u64) {
         self.sent = self.sent.max(sent);
-        self.carried = carried.last().copied().unwrap_or(0).max(self.carried);
-        let mut above = self.held;
-        self.waits.retain_mut(|(version, _)| {
-            if *version > from && *version <= sent {
-                *version = carried
-                    .iter()
-                    .rfind(|&carried| *carried <= *version)
-                    .copied()
-                    .unwrap_or(0);
-            }
-            let waits = *version > above;
-            above = above.max(*version);
-            waits
-        });
     }
 
     fn see(&mut self, version: u64, now: Instant) {
-        if version > self.seen.max(self.held) {
+        if version > self.seen.max(self.said) {
             self.seen = version;
             self.waits.push_back((version, now));
         }
@@ -187,7 +161,7 @@ impl Delivery {
             .filter_map(|written| written.unsettled.back())
             .map(|&(version, _)| version)
             .chain(lapsed)
-            .fold(self.held.max(self.settled), u64::max)
+            .fold(self.said.max(self.settled), u64::max)
     }
 
     fn closed(&mut self, link: u64, now: Instant) {
@@ -210,10 +184,10 @@ impl Delivery {
         }
     }
 
-    fn newest_is(&mut self, newest: u64, online: bool, now: Instant) {
+    fn newest_is(&mut self, newest: u64, carried: u64, online: bool, now: Instant) {
         self.newest = newest;
         self.settle(now);
-        self.see(newest, now);
+        self.see(carried, now);
         if !online && let Some(&(version, _)) = self.waits.back() {
             self.waits.clear();
             self.waits.push_back((version, now));
@@ -309,9 +283,9 @@ pub(super) fn closed(inner: &Inner, peer: MachineId, link: u64) {
     }
 }
 
-pub(super) fn handed(inner: &Inner, peer: MachineId, from: u64, sent: u64, carried: &[u64]) {
+pub(super) fn handed(inner: &Inner, peer: MachineId, sent: u64) {
     if let Some(delivery) = lock(&inner.deliveries).get_mut(&peer) {
-        delivery.handed(from, sent, carried, Instant::now());
+        delivery.handed(sent);
     }
 }
 
@@ -321,13 +295,21 @@ pub(super) fn written(inner: &Inner, peer: MachineId, link: u64, version: u64) {
     }
 }
 
-pub(super) fn watch(inner: &Inner, newest: u64) {
+pub(super) fn protocols(inner: &Inner) -> BTreeSet<u16> {
+    lock(&inner.deliveries)
+        .values()
+        .map(|delivery| delivery.speak)
+        .collect()
+}
+
+pub(super) fn watch(inner: &Inner, newest: u64, carried: &BTreeMap<u16, u64>) {
     let now = Instant::now();
     let peers: Vec<MachineId> = lock(&inner.deliveries).keys().copied().collect();
     for peer in peers {
         let online = inner.hears(peer, now);
         let late = lock(&inner.deliveries).get_mut(&peer).and_then(|delivery| {
-            delivery.newest_is(newest, online, now);
+            let carried = carried.get(&delivery.speak).copied().unwrap_or(0);
+            delivery.newest_is(newest, carried, online, now);
             online.then(|| delivery.late(now)).flatten()
         });
         if let Some(late) = late {
@@ -376,6 +358,12 @@ mod tests {
         Duration::from_secs(n)
     }
 
+    impl Delivery {
+        fn writes(&mut self, newest: u64, online: bool, now: Instant) {
+            self.newest_is(newest, newest, online, now);
+        }
+    }
+
     fn ticks(
         delivery: &mut Delivery,
         start: Instant,
@@ -385,7 +373,7 @@ mod tests {
         during
             .filter_map(|n| {
                 let now = start + seconds(n);
-                delivery.newest_is(newest, true, now);
+                delivery.writes(newest, true, now);
                 delivery.late(now).map(|late| (n, late))
             })
             .collect()
@@ -396,8 +384,8 @@ mod tests {
         let start = Instant::now();
         let mut delivery = Delivery::default();
         delivery.opened(1, SPEAK, 5);
-        delivery.newest_is(10, true, start);
-        delivery.handed(5, 10, &[10], start);
+        delivery.writes(10, true, start);
+        delivery.handed(10);
         delivery.written(1, 10, start + seconds(1));
         assert_eq!(ticks(&mut delivery, start, 1..61, 10), []);
 
@@ -437,14 +425,16 @@ mod tests {
         let reopened = |speak| {
             let mut delivery = Delivery::default();
             delivery.opened(1, SPEAK, 5);
-            delivery.newest_is(10, true, start);
-            delivery.handed(5, 10, &[8], start);
+            delivery.newest_is(10, 8, true, start);
+            delivery.handed(10);
             delivery.closed(1, start);
             delivery.opened(2, speak, 8);
             delivery.opened(3, speak, 8);
-            ticks(&mut delivery, start, 3..100, 10)
-                .first()
-                .map(|(at, _)| *at)
+            let carried = if speak == SPEAK { 8 } else { 10 };
+            (3..100).find(|&at| {
+                delivery.newest_is(10, carried, true, start + seconds(at));
+                delivery.late(start + seconds(at)).is_some()
+            })
         };
         assert_eq!(reopened(SPEAK), None);
         assert_eq!(reopened(SPEAK + 1), Some(63));
@@ -456,7 +446,7 @@ mod tests {
         let mut delivery = Delivery::default();
         delivery.opened(1, SPEAK, 5);
         for n in 0..100 {
-            delivery.newest_is(10, false, start + seconds(n));
+            delivery.writes(10, false, start + seconds(n));
         }
 
         let late = ticks(&mut delivery, start, 100..170, 10);
@@ -519,15 +509,15 @@ mod tests {
         opened(inner, peer, older.number, SPEAK, 5, None);
         let newer = inner.opened(peer, SPEAK, send);
         opened(inner, peer, newer.number, SPEAK, 5, None);
-        watch(inner, 10);
-        handed(inner, peer, 5, 10, &[10]);
+        watch(inner, 10, &BTreeMap::from([(SPEAK, 10)]));
+        handed(inner, peer, 10);
         written(inner, peer, newer.number, 10);
         drop(newer);
 
         for _ in 0..61 {
             tokio::time::advance(seconds(1)).await;
             inner.heard_from(peer);
-            watch(inner, 10);
+            watch(inner, 10, &BTreeMap::from([(SPEAK, 10)]));
         }
 
         let warnings = logged.warnings();
@@ -547,8 +537,8 @@ mod tests {
         let start = Instant::now();
         let mut delivery = Delivery::default();
         delivery.opened(1, SPEAK, 5);
-        delivery.newest_is(10, true, start);
-        delivery.handed(5, 10, &[10], start);
+        delivery.writes(10, true, start);
+        delivery.handed(10);
         delivery.written(1, 10, start);
         delivery.opened(2, SPEAK, 5);
         delivery.written(1, 10, start + seconds(2));
@@ -565,7 +555,7 @@ mod tests {
             let mut delivery = Delivery::default();
             delivery.opened(1, SPEAK, 5);
             delivery.opened(2, SPEAK, 5);
-            delivery.handed(5, 10, &[10], start);
+            delivery.handed(10);
             delivery.written(1, 10, start);
             assert_eq!(ticks(&mut delivery, start, 0..closed, 10), []);
             delivery.closed(1, start + seconds(closed));
@@ -581,8 +571,8 @@ mod tests {
         for closed in 60..SETTLED_AFTER.as_secs() + 5 {
             let mut delivery = Delivery::default();
             delivery.opened(1, SPEAK, 5);
-            delivery.newest_is(10, true, start);
-            delivery.handed(5, 10, &[10], start);
+            delivery.writes(10, true, start);
+            delivery.handed(10);
             delivery.written(1, 10, start + seconds(1));
             assert_eq!(ticks(&mut delivery, start, 1..closed, 10), []);
 
@@ -598,8 +588,8 @@ mod tests {
         let start = Instant::now();
         let mut delivery = Delivery::default();
         delivery.opened(1, SPEAK, 5);
-        delivery.newest_is(10, true, start);
-        delivery.handed(5, 10, &[10], start);
+        delivery.writes(10, true, start);
+        delivery.handed(10);
         delivery.written(1, 10, start + seconds(1));
         delivery.closed(1, start + seconds(70));
 
@@ -618,8 +608,8 @@ mod tests {
         let start = Instant::now();
         let mut delivery = Delivery::default();
         delivery.opened(1, SPEAK, 5);
-        delivery.newest_is(10, true, start);
-        delivery.handed(5, 10, &[10], start);
+        delivery.writes(10, true, start);
+        delivery.handed(10);
         delivery.written(1, 10, start + seconds(1));
         assert_eq!(ticks(&mut delivery, start, 1..75, 10), []);
         delivery.closed(1, start + seconds(75));
@@ -641,8 +631,8 @@ mod tests {
         let start = Instant::now();
         let mut delivery = Delivery::default();
         delivery.opened(1, SPEAK, 5);
-        delivery.newest_is(10, true, start);
-        delivery.handed(5, 10, &[10], start);
+        delivery.writes(10, true, start);
+        delivery.handed(10);
         delivery.written(1, 10, start + seconds(1));
         let mut named = Vec::new();
         for (link, closes) in [(1, 120), (2, 240)] {
@@ -662,8 +652,8 @@ mod tests {
         let start = Instant::now();
         let mut delivery = Delivery::default();
         delivery.opened(1, SPEAK, 5);
-        delivery.newest_is(10, true, start);
-        delivery.handed(5, 10, &[10], start);
+        delivery.writes(10, true, start);
+        delivery.handed(10);
         delivery.written(1, 10, start + seconds(1));
         delivery.closed(1, start + seconds(30));
         delivery.opened(2, SPEAK, 5);
@@ -679,12 +669,12 @@ mod tests {
         let start = Instant::now();
         let mut delivery = Delivery::default();
         delivery.opened(1, SPEAK, 5);
-        delivery.newest_is(10, true, start);
-        delivery.handed(5, 10, &[8], start);
+        delivery.newest_is(10, 8, true, start);
+        delivery.handed(10);
         delivery.closed(1, start);
         delivery.opened(2, SPEAK, 8);
-        delivery.newest_is(12, true, start + seconds(50));
-        delivery.handed(8, 12, &[12], start + seconds(50));
+        delivery.writes(12, true, start + seconds(50));
+        delivery.handed(12);
         delivery.closed(2, start + seconds(61));
         delivery.opened(3, SPEAK, 8);
 
@@ -699,7 +689,7 @@ mod tests {
         let mut delivery = Delivery::default();
         delivery.opened(1, SPEAK, 0);
         for n in 1..=1_000 {
-            delivery.newest_is(n, true, start + seconds(n));
+            delivery.writes(n, true, start + seconds(n));
             assert!(
                 delivery.waits.len() <= 130,
                 "{} waits",
@@ -725,8 +715,8 @@ mod tests {
         for (quiet, every) in [(2, 1), (100, 1), (100, 7), (100, 30)] {
             let mut delivery = Delivery::default();
             delivery.opened(1, SPEAK, 5);
-            delivery.newest_is(10, true, start);
-            delivery.handed(5, 10, &[10], start);
+            delivery.writes(10, true, start);
+            delivery.handed(10);
             delivery.written(1, 10, start + seconds(1));
             let late: Vec<_> = (1..=2_000)
                 .filter_map(|n| {
@@ -736,7 +726,7 @@ mod tests {
                         (n - quiet) / every + 1
                     };
                     let now = start + seconds(n);
-                    delivery.newest_is(10 + written, true, now);
+                    delivery.writes(10 + written, true, now);
                     delivery.late(now).map(|late| (n, late.waited))
                 })
                 .collect();
@@ -756,7 +746,7 @@ mod tests {
                 let mut delivery = Delivery::default();
                 delivery.opened(1, SPEAK, 0);
                 for n in 0..=1_000 {
-                    delivery.newest_is(n / every + 1, true, start + seconds(n));
+                    delivery.writes(n / every + 1, true, start + seconds(n));
                 }
                 delivery.opened(2, SPEAK, held);
 
@@ -782,7 +772,7 @@ mod tests {
             let mut delivery = Delivery::default();
             delivery.opened(1, SPEAK, 0);
             for n in 0..held + 59 {
-                delivery.newest_is(n + 1, true, start + seconds(n));
+                delivery.writes(n + 1, true, start + seconds(n));
             }
             delivery.opened(2, SPEAK, held);
 
@@ -797,8 +787,8 @@ mod tests {
         let start = Instant::now();
         let mut delivery = Delivery::default();
         delivery.opened(1, SPEAK, 5);
-        delivery.newest_is(10, true, start);
-        delivery.handed(5, 10, &[10], start);
+        delivery.writes(10, true, start);
+        delivery.handed(10);
         delivery.written(1, 10, start + seconds(1));
         delivery.opened(2, SPEAK, 5);
         delivery.written(2, 10, start + seconds(3));
@@ -817,20 +807,15 @@ mod tests {
         #[test]
         fn one_passed_over_long_ago_lends_no_age_to_one_lost_as_its_link_closed() {
             let start = Instant::now();
-            for (offline, seen_first) in [(false, true), (false, false), (true, true)] {
+            for online in [true, false] {
                 let mut delivery = Delivery::default();
                 delivery.opened(1, SPEAK, 8);
-                if seen_first {
-                    delivery.newest_is(9, true, start);
-                }
-                delivery.handed(8, 9, &[], start);
+                delivery.newest_is(9, 8, true, start);
+                delivery.handed(9);
                 delivery.written(1, 9, start + seconds(1));
-                if offline {
-                    delivery.newest_is(9, false, start + seconds(1));
-                }
-                assert_eq!(ticks(&mut delivery, start, 2..7_200, 9), []);
-                delivery.newest_is(10, true, start + seconds(7_200));
-                delivery.handed(9, 10, &[10], start + seconds(7_200));
+                delivery.newest_is(9, 8, online, start + seconds(1));
+                delivery.writes(10, true, start + seconds(7_200));
+                delivery.handed(10);
                 delivery.written(1, 10, start + seconds(7_201));
                 delivery.closed(1, start + seconds(7_201));
 
@@ -847,10 +832,10 @@ mod tests {
             let late_from = |held| {
                 let mut delivery = Delivery::default();
                 delivery.opened(1, SPEAK, 5);
-                for (at, newest) in [(0, 6), (10, 7), (20, 8), (30, 9)] {
-                    delivery.newest_is(newest, true, start + seconds(at));
+                for (at, newest, carried) in [(0, 6, 6), (10, 7, 6), (20, 8, 6), (30, 9, 9)] {
+                    delivery.newest_is(newest, carried, true, start + seconds(at));
                 }
-                delivery.handed(5, 9, &[6, 9], start + seconds(31));
+                delivery.handed(9);
                 delivery.opened(2, SPEAK, held);
                 first_late(&mut delivery, start, 31, 9)
             };
@@ -865,11 +850,11 @@ mod tests {
                 let mut delivery = Delivery::default();
                 delivery.opened(1, SPEAK, 5);
                 for (at, newest) in [(0, 6), (10, 7), (20, 8), (30, 9)] {
-                    delivery.newest_is(newest, true, start + seconds(at));
+                    delivery.writes(newest, true, start + seconds(at));
                 }
-                delivery.handed(5, 6, &[6], start + seconds(31));
-                delivery.handed(6, 7, &[6, 7], start + seconds(32));
-                delivery.handed(7, 8, &[7, 8], start + seconds(33));
+                delivery.handed(6);
+                delivery.handed(7);
+                delivery.handed(8);
                 delivery.opened(2, SPEAK, held);
                 first_late(&mut delivery, start, 34, 9)
             };
@@ -882,17 +867,36 @@ mod tests {
             let late_from = |held| {
                 let mut delivery = Delivery::default();
                 delivery.opened(1, SPEAK, 5);
-                delivery.newest_is(10, true, start);
-                delivery.handed(5, 7, &[6, 7], start);
-                delivery.handed(7, 10, &[6, 7], start);
-                delivery.newest_is(12, true, start + seconds(50));
-                delivery.handed(10, 12, &[7, 12], start + seconds(50));
+                delivery.newest_is(10, 7, true, start);
+                delivery.handed(7);
+                delivery.handed(10);
+                delivery.writes(12, true, start + seconds(50));
+                delivery.handed(12);
                 delivery.opened(2, SPEAK, held);
                 first_late(&mut delivery, start, 51, 12)
             };
             assert_eq!(late_from(6), 60);
             assert_eq!(late_from(7), 110);
         }
+    }
+
+    #[test]
+    fn a_record_replaced_by_a_newer_one_waits_from_when_the_first_was_written() {
+        let start = Instant::now();
+        let mut delivery = Delivery::default();
+        for (link, version) in [(1, 10), (2, 11), (3, 12)] {
+            let now = start + seconds(30 * (link - 1));
+            delivery.opened(link, SPEAK, 5);
+            delivery.writes(version, true, now);
+            delivery.handed(version);
+            delivery.written(link, version, now);
+            delivery.closed(link, now + seconds(20));
+        }
+        delivery.opened(4, SPEAK, 5);
+
+        let late = delivery.late(start + seconds(81)).unwrap();
+
+        assert_eq!((late.waited, late.sent), (seconds(81), 12));
     }
 
     mod catch_ups_of_newer_kinds {
@@ -908,7 +912,7 @@ mod tests {
 
         fn waited(delivery: &mut Delivery, now: Instant) -> Option<Duration> {
             delivery.warned = None;
-            delivery.newest_is(9, true, now);
+            delivery.writes(9, true, now);
             delivery.late(now).map(|late| {
                 assert_eq!(late.again, Some(9));
                 late.waited
@@ -960,11 +964,33 @@ mod tests {
         }
 
         #[test]
+        fn one_asked_for_from_the_start_again_or_in_another_protocol_waits_from_then() {
+            let start = Instant::now();
+            for (speak, said) in [(SPEAK, 8), (SPEAK - 1, 9), (SPEAK + 1, 9)] {
+                let mut delivery = Delivery::default();
+                asks(&mut delivery, 1, Some(DONE), start);
+                delivery.took(1, start + seconds(1));
+                let again = start + seconds(300);
+                delivery.opened(2, speak, said);
+                delivery.asked(2, Some(DONE));
+                delivery.owes(true, again);
+                let late = ticks(&mut delivery, start, 300..361, said);
+                assert_eq!(
+                    late.iter()
+                        .map(|(at, late)| (*at, late.waited, late.again))
+                        .collect::<Vec<_>>(),
+                    [(360, seconds(60), Some(said))],
+                    "protocol {speak}, holding {said}"
+                );
+            }
+        }
+
+        #[test]
         fn time_a_peer_spends_offline_does_not_count_for_one() {
             let start = Instant::now();
             let mut delivery = Delivery::default();
             asks(&mut delivery, 1, Some(DONE), start);
-            delivery.newest_is(9, false, start + seconds(100));
+            delivery.writes(9, false, start + seconds(100));
             assert_eq!(waited(&mut delivery, start + seconds(159)), None);
             assert_eq!(
                 waited(&mut delivery, start + seconds(160)),
