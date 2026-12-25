@@ -657,8 +657,8 @@ impl Driver<'_, '_> {
         let Ok(machine) = self.room.place(
             ctx.view,
             self.shared,
-            &ctx.project.fleet_login,
-            placing::Need::Council,
+            placing::For::project(&ctx.project.fleet_login, self.shared, ctx.project.id),
+            placing::Need::Shadow,
             &shadow.run,
             &shadow.name,
         ) else {

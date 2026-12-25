@@ -7046,6 +7046,8 @@ mod tests {
                 | "LaunchResending"
                 | "LaunchEndingSessions"
                 | "SandboxWaiting"
+                | "MachineWaiting"
+                | "MachineWaitOver"
                 | "LaunchTaken"
                 | "LaunchResent" => {}
                 other => panic!("{other} has no reading here"),

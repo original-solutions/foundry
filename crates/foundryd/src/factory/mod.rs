@@ -1418,6 +1418,7 @@ fn run_project<H: Host + ?Sized>(
             .project_host
             .get(&watched.project)
             .filter(|host| host.on && watched.host.is_none())
+            .filter(|_| placing::allowed_machines(settings, watched.project).is_none())
             .map(ProjectHost::kind),
     }
 }
@@ -4383,6 +4384,31 @@ mod tests {
             let mut off = settings.clone();
             off.project_host.get_mut(&project(2)).unwrap().on = false;
             assert_eq!(run_project(&*fake_host(), two, &off).overflow, None);
+        }
+
+        mod allowed_machines {
+            use super::*;
+
+            #[test]
+            fn a_project_that_names_its_machines_does_not_overflow() {
+                let mut settings = project_two_on_both_switches(false);
+                let two = |settings: &SharedSettings| {
+                    let (watched, _) = watched_and_left_out(settings);
+                    let two = watched
+                        .iter()
+                        .find(|w| w.project == project(2))
+                        .expect("project 2 is watched");
+                    run_project(&*fake_host(), two, settings).overflow
+                };
+                assert_eq!(two(&settings), Some(foundry_proto::factory::HostKind::Vims));
+                settings
+                    .project_factory
+                    .get_mut(&project(2))
+                    .unwrap()
+                    .machines
+                    .insert(MachineId::random());
+                assert_eq!(two(&settings), None);
+            }
         }
 
         #[test]

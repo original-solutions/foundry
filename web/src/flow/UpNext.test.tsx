@@ -108,6 +108,31 @@ describe("Up next queue", () => {
     });
   });
 
+  describe("what an allowed machine keeps waiting", () => {
+    const said = "waiting for an allowed machine: mini: paused; studio: offline";
+    const reasonOf = (key: string) => article(key).querySelector("[data-ready-reason]")?.textContent;
+
+    it("is said on the Next card and on a Then row", () => {
+      show([entry(1, { reason: said }), entry(2, { reason: said })]);
+      expect(reasonOf("p1#1")).toBe(said);
+      expect(reasonOf("p1#2")).toBe(said);
+    });
+
+    it("is not said of an entry that waits only for a run slot", () => {
+      show([entry(1, { reason: "no run slot is free" }), entry(2, { reason: "no run slot is free" })]);
+      expect(reasonOf("p1#1")).toBeUndefined();
+      expect(reasonOf("p1#2")).toBeUndefined();
+    });
+
+    it("is not said under a group that already says why its entries wait", () => {
+      showGroup("postponed", true);
+      showGroup("waiting", true);
+      show([entry(1), entry(2, { postponed: true, reason: "labelled postponed" }), entry(3, { ...after(1), reason: "waits on #1" })]);
+      expect(reasonOf("p1#2")).toBeUndefined();
+      expect(reasonOf("p1#3")).toBeUndefined();
+    });
+  });
+
   it("carries when an entry is likely to start, on the Next card and on its row, and nothing where there is no estimate", () => {
     const starts = new Map([1, 2].map((n) => [`p1#${n}`, n * 4]));
     show(claimable(3), { starts });

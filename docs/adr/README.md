@@ -154,4 +154,5 @@
 - [152. A merged pull request holds its issue until an instructor edits the body](0152-a-merged-pull-request-holds-its-issue-until-an-instructor-edits-the-body.md)
 - [153. An unsure Director asks a person one question, and a line on the pull request answers it](0153-an-unsure-director-asks-a-person-one-question.md)
 - [154. The Release Manager's session is one per project, kept in the pass's memory and counted as no run](0154-the-release-managers-session-is-one-per-project-and-no-run.md)
-- [155. An answer given on the board is a record that is stored, posted, then resumed](0155-an-answer-given-on-the-board-is-a-record-that-is-stored-posted-then-resumed.md)
+- [155. A project names the machines that may build it, and what is placed decides whether the list applies](0155-a-project-names-the-machines-that-may-build-it.md)
+- [156. An answer given on the board is a record that is stored, posted, then resumed](0156-an-answer-given-on-the-board-is-a-record-that-is-stored-posted-then-resumed.md)

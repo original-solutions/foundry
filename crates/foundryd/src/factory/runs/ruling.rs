@@ -970,7 +970,7 @@ impl Arbiter<'_, '_> {
         let target = match room.place(
             self.ctx.view,
             shared,
-            &self.ctx.project.fleet_login,
+            placing::For::project(&self.ctx.project.fleet_login, shared, self.ctx.project.id),
             placing::Need::Arbiter,
             self.run,
             &gate::arbiter_name(self.run, k),
