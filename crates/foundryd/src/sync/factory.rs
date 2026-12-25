@@ -339,6 +339,22 @@ impl Feed {
         &self.own
     }
 
+    pub(super) fn resends(&self) -> bool {
+        self.again.is_some()
+    }
+
+    pub(super) async fn owes(&self, inner: &Inner) -> bool {
+        let Some(only) = self.again.as_ref().and_then(|again| again.only.clone()) else {
+            return false;
+        };
+        let me = inner.me;
+        on_store(&inner.store, move |store| {
+            store.factory_of_kinds_since(me, &only.kinds, 0, only.upto, 1)
+        })
+        .await
+        .map_or(true, |records| !records.is_empty())
+    }
+
     pub(super) fn messages(&self) -> u64 {
         self.own.messages + self.again.as_ref().map_or(0, |again| again.messages) + self.ended
     }

@@ -13,6 +13,21 @@ const SETTLED_AFTER: Duration =
 struct Written {
     marked: u64,
     unsettled: VecDeque<(u64, Instant)>,
+    again: Again,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Again {
+    #[default]
+    Unasked,
+    Owed,
+    Took(Instant),
+}
+
+struct CatchUp {
+    done: u16,
+    since: Option<Instant>,
+    lapsed: bool,
 }
 
 #[derive(Default)]
@@ -28,6 +43,7 @@ pub(super) struct Delivery {
     seen: u64,
     waits: VecDeque<(u64, Instant)>,
     links: BTreeMap<u64, Written>,
+    catch_up: Option<CatchUp>,
     warned: Option<Instant>,
 }
 
@@ -36,6 +52,7 @@ struct Late {
     waited: Duration,
     sent: u64,
     newest: u64,
+    again: Option<u64>,
 }
 
 impl Delivery {
@@ -46,6 +63,7 @@ impl Delivery {
             self.carried = said;
             self.seen = 0;
             self.waits.clear();
+            self.catch_up = None;
         }
         let holds_all_carried = said >= self.carried;
         self.said = said;
@@ -67,9 +85,49 @@ impl Delivery {
             link,
             Written {
                 marked: held,
-                unsettled: VecDeque::new(),
+                ..Written::default()
             },
         );
+    }
+
+    fn asked(&mut self, link: u64, done: Option<u16>) {
+        let before = self.catch_up.take();
+        self.catch_up = done.map(|done| CatchUp {
+            done,
+            since: before
+                .filter(|before| before.done == done)
+                .and_then(|before| before.since),
+            lapsed: false,
+        });
+        for (&number, written) in &mut self.links {
+            if number == link && done.is_some() {
+                written.again = Again::Owed;
+            } else if matches!(written.again, Again::Took(_)) {
+                written.again = Again::Unasked;
+            }
+        }
+    }
+
+    fn owes(&mut self, any: bool, now: Instant) {
+        if let Some(catch_up) = &mut self.catch_up {
+            catch_up.since = any.then(|| catch_up.since.unwrap_or(now));
+        }
+    }
+
+    fn took(&mut self, link: u64, now: Instant) {
+        if let Some(written) = self.links.get_mut(&link)
+            && written.again == Again::Owed
+        {
+            written.again = Again::Took(now);
+        }
+    }
+
+    fn catch_up_waits(&self) -> Option<Instant> {
+        let catch_up = self.catch_up.as_ref()?;
+        let mut links = self.links.values().map(|written| written.again);
+        let taken = links.clone().any(|again| matches!(again, Again::Took(_)))
+            || catch_up.lapsed && links.all(|again| again != Again::Owed);
+        catch_up.since.filter(|_| !taken)
     }
 
     fn handed(&mut self, from: u64, sent: u64, carried: &[u64], now: Instant) {
@@ -134,12 +192,21 @@ impl Delivery {
 
     fn closed(&mut self, link: u64, now: Instant) {
         self.settle(now);
-        let taken = self
-            .links
-            .remove(&link)
-            .and_then(|written| written.unsettled.back().copied());
-        if let Some((version, _)) = taken {
+        let Some(written) = self.links.remove(&link) else {
+            return;
+        };
+        if let Some(&(version, _)) = written.unsettled.back() {
             self.lapsed = self.lapsed.max(version);
+        }
+        if let Again::Took(at) = written.again
+            && let Some(catch_up) = &mut self.catch_up
+        {
+            catch_up.lapsed = true;
+            if now.duration_since(at) >= SETTLED_AFTER {
+                for other in self.links.values_mut() {
+                    other.again = Again::Unasked;
+                }
+            }
         }
     }
 
@@ -150,6 +217,9 @@ impl Delivery {
         if !online && let Some(&(version, _)) = self.waits.back() {
             self.waits.clear();
             self.waits.push_back((version, now));
+        }
+        if !online && let Some(catch_up) = &mut self.catch_up {
+            catch_up.since = catch_up.since.map(|_| now);
         }
         self.thin(now);
     }
@@ -173,11 +243,13 @@ impl Delivery {
 
     fn late(&mut self, now: Instant) -> Option<Late> {
         let presumed = self.presumed();
+        let catch_up = self.catch_up_waits();
         let since = self
             .waits
             .iter()
             .filter(|&&(version, _)| version > presumed)
             .map(|&(_, since)| since)
+            .chain(catch_up)
             .min()?;
         let waited = now.duration_since(since);
         if waited < WARN_EVERY
@@ -192,21 +264,42 @@ impl Delivery {
             waited,
             sent: self.sent,
             newest: self.newest,
+            again: catch_up.map(|_| self.said),
         })
     }
 }
 
-pub(super) fn opened(inner: &Inner, peer: MachineId, link: u64, speak: u16, held: u64) {
+pub(super) fn opened(
+    inner: &Inner,
+    peer: MachineId,
+    link: u64,
+    speak: u16,
+    held: u64,
+    asked: Option<u16>,
+) {
     let now = Instant::now();
     let online = inner.hears(peer, now);
     let late = {
         let mut deliveries = lock(&inner.deliveries);
         let delivery = deliveries.entry(peer).or_default();
         delivery.opened(link, speak, held);
+        delivery.asked(link, asked);
         online.then(|| delivery.late(now)).flatten()
     };
     if let Some(late) = late {
         warn(peer, &late);
+    }
+}
+
+pub(super) fn owes(inner: &Inner, peer: MachineId, any: bool) {
+    if let Some(delivery) = lock(&inner.deliveries).get_mut(&peer) {
+        delivery.owes(any, Instant::now());
+    }
+}
+
+pub(super) fn took(inner: &Inner, peer: MachineId, link: u64) {
+    if let Some(delivery) = lock(&inner.deliveries).get_mut(&peer) {
+        delivery.took(link, Instant::now());
     }
 }
 
@@ -244,9 +337,12 @@ pub(super) fn watch(inner: &Inner, newest: u64) {
 }
 
 fn warn(peer: MachineId, late: &Late) {
+    let again = late.again.map_or_else(String::new, |held| {
+        format!("; among them are records of kinds new to it, at or below version {held}")
+    });
     tracing::warn!(
         "sync: this machine's factory records have waited {} s undelivered to {peer}: the last \
-         version sent to it is {}, and this machine's newest is {}",
+         version sent to it is {}, and this machine's newest is {}{again}",
         late.waited.as_secs(),
         late.sent,
         late.newest
@@ -312,6 +408,7 @@ mod tests {
             waited: seconds(62),
             sent: 10,
             newest: 10,
+            again: None,
         };
         assert_eq!(delivery.late(start + seconds(62)), Some(late));
     }
@@ -419,9 +516,9 @@ mod tests {
         let (send, _recv) = tokio::sync::mpsc::channel(1);
         inner.heard_from(peer);
         let older = inner.opened(peer, SPEAK, send.clone());
-        opened(inner, peer, older.number, SPEAK, 5);
+        opened(inner, peer, older.number, SPEAK, 5, None);
         let newer = inner.opened(peer, SPEAK, send);
-        opened(inner, peer, newer.number, SPEAK, 5);
+        opened(inner, peer, newer.number, SPEAK, 5, None);
         watch(inner, 10);
         handed(inner, peer, 5, 10, &[10]);
         written(inner, peer, newer.number, 10);
@@ -795,6 +892,124 @@ mod tests {
             };
             assert_eq!(late_from(6), 60);
             assert_eq!(late_from(7), 110);
+        }
+    }
+
+    mod catch_ups_of_newer_kinds {
+        use super::*;
+
+        const DONE: u16 = 30;
+
+        fn asks(delivery: &mut Delivery, link: u64, done: Option<u16>, now: Instant) {
+            delivery.opened(link, SPEAK, 9);
+            delivery.asked(link, done);
+            delivery.owes(true, now);
+        }
+
+        fn waited(delivery: &mut Delivery, now: Instant) -> Option<Duration> {
+            delivery.warned = None;
+            delivery.newest_is(9, true, now);
+            delivery.late(now).map(|late| {
+                assert_eq!(late.again, Some(9));
+                late.waited
+            })
+        }
+
+        #[test]
+        fn one_taken_but_asked_for_again_waits_from_when_it_was_first_asked() {
+            let start = Instant::now();
+            let mut delivery = Delivery::default();
+            asks(&mut delivery, 1, Some(DONE), start);
+            assert_eq!(
+                waited(&mut delivery, start + seconds(70)),
+                Some(seconds(70))
+            );
+            delivery.took(1, start + seconds(71));
+            assert_eq!(waited(&mut delivery, start + seconds(80)), None);
+            delivery.closed(1, start + seconds(81));
+            assert_eq!(waited(&mut delivery, start + seconds(500)), None);
+
+            asks(&mut delivery, 2, Some(DONE), start + seconds(501));
+            assert_eq!(
+                waited(&mut delivery, start + seconds(502)),
+                Some(seconds(502))
+            );
+        }
+
+        #[test]
+        fn one_the_peer_no_longer_asks_for_waits_no_more() {
+            let start = Instant::now();
+            let mut delivery = Delivery::default();
+            asks(&mut delivery, 1, Some(DONE), start);
+            asks(&mut delivery, 2, None, start + seconds(30));
+            assert_eq!(waited(&mut delivery, start + seconds(100)), None);
+        }
+
+        #[test]
+        fn one_of_kinds_newer_still_waits_from_when_it_was_asked() {
+            let start = Instant::now();
+            let mut delivery = Delivery::default();
+            asks(&mut delivery, 1, Some(DONE), start);
+            delivery.took(1, start + seconds(1));
+            asks(&mut delivery, 2, Some(DONE + 1), start + seconds(300));
+            assert_eq!(waited(&mut delivery, start + seconds(359)), None);
+            assert_eq!(
+                waited(&mut delivery, start + seconds(360)),
+                Some(seconds(60))
+            );
+        }
+
+        #[test]
+        fn time_a_peer_spends_offline_does_not_count_for_one() {
+            let start = Instant::now();
+            let mut delivery = Delivery::default();
+            asks(&mut delivery, 1, Some(DONE), start);
+            delivery.newest_is(9, false, start + seconds(100));
+            assert_eq!(waited(&mut delivery, start + seconds(159)), None);
+            assert_eq!(
+                waited(&mut delivery, start + seconds(160)),
+                Some(seconds(60))
+            );
+        }
+
+        #[test]
+        fn one_with_no_record_to_send_is_not_late() {
+            let start = Instant::now();
+            let mut delivery = Delivery::default();
+            asks(&mut delivery, 1, Some(DONE), start);
+            delivery.owes(false, start);
+            assert_eq!(waited(&mut delivery, start + seconds(100)), None);
+        }
+
+        #[test]
+        fn one_a_closed_link_took_waits_again_while_another_link_owes_it() {
+            let start = Instant::now();
+            let late_after = |closes: u64| {
+                let mut delivery = Delivery::default();
+                asks(&mut delivery, 1, Some(DONE), start);
+                asks(&mut delivery, 2, Some(DONE), start);
+                delivery.took(2, start + seconds(1));
+                assert_eq!(waited(&mut delivery, start + seconds(closes)), None);
+                delivery.closed(2, start + seconds(closes));
+                let late = waited(&mut delivery, start + seconds(closes + 1));
+                delivery.took(1, start + seconds(closes + 2));
+                assert_eq!(waited(&mut delivery, start + seconds(closes + 3)), None);
+                late
+            };
+            assert_eq!(late_after(70), Some(seconds(71)));
+            assert_eq!(late_after(1 + SETTLED_AFTER.as_secs()), None);
+        }
+
+        #[test]
+        fn one_a_closed_link_took_stays_taken_when_no_other_link_owes_it() {
+            let start = Instant::now();
+            let mut delivery = Delivery::default();
+            asks(&mut delivery, 1, Some(DONE), start);
+            delivery.took(1, start + seconds(1));
+            asks(&mut delivery, 2, Some(DONE), start + seconds(2));
+            delivery.took(2, start + seconds(3));
+            delivery.closed(2, start + seconds(4));
+            assert_eq!(waited(&mut delivery, start + seconds(100)), None);
         }
     }
 }
