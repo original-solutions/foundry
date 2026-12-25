@@ -612,9 +612,13 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
             "{said:?}"
         );
         assert!(flow.rig.worker.review_starts().is_empty());
+        assert_eq!(step_count(&flow.rig, &flow.run, "machine-waiting"), 1);
+        assert!(!has_step(&flow.rig, &flow.run, "machine-wait-over"));
         hears(&mut flow, Vec::new());
         assert_eq!(flow.go(), GateStep::Running);
         assert_eq!(flow.rig.worker.review_starts().len(), 1);
+        assert_eq!(step_count(&flow.rig, &flow.run, "machine-waiting"), 1);
+        assert_eq!(step_count(&flow.rig, &flow.run, "machine-wait-over"), 1);
     }
 
     #[test]

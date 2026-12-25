@@ -33,6 +33,7 @@
 //!   fallback of the model: the session starts on the fleet's model and effort. A gate lock
 //!   file is a gate workspace that is running: a `gate_checkout` with no `gate_finished`.
 
+use super::building::open_machine_wait;
 use super::directing::{self, stop_label};
 use super::progress::{
     Seen, build_name, kept_workspace, read_progress, resumed_in_place, step_text,
@@ -1840,6 +1841,15 @@ fn find_build(
     Ok(find_workspace(ctx, &build_name(run), target, wanted))
 }
 
+fn build_target(seen: &Seen) -> Option<Target> {
+    seen.machine.as_deref()?.parse().ok()
+}
+
+pub(crate) fn waits_to_hear(ctx: &RunContext<'_>, seen: &Seen) -> bool {
+    seen.workspace.is_some()
+        && build_target(seen).is_some_and(|target| ctx.not_heard(target).is_some())
+}
+
 /// Where the run's build stands until its session starts: asks for the workspace, waits for its
 /// record and its setup, checks the text since the approval the run recorded, and starts the
 /// session.
@@ -1852,13 +1862,9 @@ fn build(
     at: &mut Progress,
 ) -> Result<StartStep, RunError> {
     let issue = run.issue();
-    let target = seen
-        .machine
-        .as_deref()
-        .and_then(|machine| machine.parse::<Target>().ok())
-        .ok_or_else(|| {
-            RunError::Invalid(format!("run {run} has no machine its build is asked of"))
-        })?;
+    let target = build_target(seen).ok_or_else(|| {
+        RunError::Invalid(format!("run {run} has no machine its build is asked of"))
+    })?;
     let name = build_name(run);
     let found = find_build(ctx, run, seen, target)?;
     let cause = Cause::new(CauseStep::Start, "launch-decided");
@@ -2025,6 +2031,7 @@ fn build(
         ));
     }
     if let Some(reason) = ctx.not_heard(target) {
+        open_machine_wait(ctx, run, CauseStep::Start)?;
         return Ok(StartStep::NeedsMachine { reason });
     }
     // `approval-rechecked` is the runner's name for its check of the text since the approval.

@@ -579,6 +579,14 @@ pub(crate) fn note_machine_wait(
     if refused.allowed == placing::Allowed::Any && !refused.unheard {
         return end_machine_wait(ctx, run, cause);
     }
+    open_machine_wait(ctx, run, cause)
+}
+
+pub(crate) fn open_machine_wait(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    cause: CauseStep,
+) -> Result<(), RunError> {
     if waits_for_a_machine(&ctx.ledger.read(run)?) {
         return Ok(());
     }

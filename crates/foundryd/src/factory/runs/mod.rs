@@ -497,10 +497,8 @@ impl<'a> RunContext<'a> {
     }
 
     pub(super) fn not_heard(&self, target: Target) -> Option<String> {
-        self.view
-            .held(target)
-            .is_some_and(|held| held.unheard.contains(&self.project.id))
-            .then(|| format!("{}: {}", self.target_name(target), placing::NOT_HEARD))
+        placing::has_not_heard(self.view.held(target), self.project.id)
+            .then(|| placing::not_heard(&self.target_name(target)))
     }
 
     /// The issue numbered `issue` as the pass's snapshot holds it: `None` with no snapshot, or

@@ -555,9 +555,13 @@ mod paused {
         waits_as(&flow, &not_heard());
         waits_as(&flow, &not_heard());
         assert!(flow.starts().is_empty());
+        assert_eq!(flow.count("machine-waiting"), 1);
+        assert!(!flow.has("machine-wait-over"));
         flow.gate_is(SessionState::Finished);
         assert_eq!(flow.go(), GateStep::Running);
         assert_eq!(flow.starts().len(), 1);
+        assert_eq!(flow.count("machine-waiting"), 1);
+        assert_eq!(flow.count("machine-wait-over"), 1);
         assert_eq!(flow.count("council-requested "), 1);
     }
 

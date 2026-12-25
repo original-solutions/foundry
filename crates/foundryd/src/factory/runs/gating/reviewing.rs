@@ -16,11 +16,13 @@ use crate::factory::council;
 use crate::factory::gate;
 use crate::factory::gate_spend;
 use crate::factory::github::{CouncilPoster, NoPoster};
+use crate::factory::ledger::events::CauseStep;
 use crate::factory::ledger::steps::Step;
 use crate::factory::ledger::steps::{CouncilEnd, CouncilKind, CouncilSeatEnd, SessionStuck};
 use crate::factory::messages::{self, Message, prepare_output_tail};
 use crate::factory::placing;
 use crate::factory::review::{self, Outcome, Saved, Stuck};
+use crate::factory::runs::building;
 use crate::factory::runs::progress::{PassRecord, parse_machine};
 use crate::factory::runs::stuck::StuckCode;
 use crate::factory::runs::{RunContext, RunError, Stop, workspace_id};
@@ -568,8 +570,10 @@ impl Gate<'_, '_> {
         self.read_council(&req, workspace, turn, log)
     }
 
-    fn council_waits(&self, machine: &str) -> Option<GateStep> {
-        let machine = parse_machine(machine)?;
+    fn council_waits(&self, machine: &str) -> Result<Option<GateStep>, RunError> {
+        let Some(machine) = parse_machine(machine) else {
+            return Ok(None);
+        };
         let paused = placing::paused(self.shared);
         let can_take = placing::could_take(
             self.ctx.view,
@@ -578,22 +582,26 @@ impl Gate<'_, '_> {
             placing::Need::Council,
         );
         if !can_take.contains(&machine) && paused.contains(&machine) {
-            return Some(GateStep::Waiting {
+            return Ok(Some(GateStep::Waiting {
                 reason: format!(
                     "{}{}: paused",
                     placing::MACHINES_PAUSED,
                     self.ctx.target_name(Target::Machine(machine))
                 ),
-            });
+            }));
         }
         self.waits_to_hear(machine)
     }
 
-    fn waits_to_hear(&self, machine: MachineId) -> Option<GateStep> {
-        let reason = self.ctx.not_heard(Target::Machine(machine))?;
-        Some(GateStep::Waiting {
+    pub(super) fn waits_to_hear(&self, machine: MachineId) -> Result<Option<GateStep>, RunError> {
+        let Some(reason) = self.ctx.not_heard(Target::Machine(machine)) else {
+            building::end_machine_wait(self.ctx, self.run, CauseStep::Gate)?;
+            return Ok(None);
+        };
+        building::open_machine_wait(self.ctx, self.run, CauseStep::Gate)?;
+        Ok(Some(GateStep::Waiting {
             reason: format!("waiting for its machine: {reason}"),
-        })
+        }))
     }
 
     fn council_on_record(&self) -> Result<council::Record, RunError> {
@@ -622,7 +630,7 @@ impl Gate<'_, '_> {
             return Ok(step);
         }
         if self.gate_machine_gone(gate_req).is_none()
-            && let Some(step) = self.council_waits(&gate_req.machine)
+            && let Some(step) = self.council_waits(&gate_req.machine)?
         {
             return Ok(step);
         }
@@ -687,7 +695,7 @@ impl Gate<'_, '_> {
         if let Some(reason) = self.gate_machine_gone(req) {
             return could_not(&reason);
         }
-        if let Some(step) = self.council_waits(&req.machine) {
+        if let Some(step) = self.council_waits(&req.machine)? {
             return Ok(step);
         }
         if self.round_left_in(req, log) {
@@ -749,7 +757,7 @@ impl Gate<'_, '_> {
         if let Some(reason) = self.gate_machine_gone(req) {
             return could_not(&reason);
         }
-        if let Some(step) = self.council_waits(&req.machine) {
+        if let Some(step) = self.council_waits(&req.machine)? {
             return Ok(step);
         }
         if self.ctx.reads().council_start_holds(
@@ -1167,8 +1175,8 @@ impl Gate<'_, '_> {
         if self.round_left_in(req, log) {
             return Ok(GateStep::Running);
         }
-        if let Some(step) =
-            parse_machine(&req.machine).and_then(|machine| self.waits_to_hear(machine))
+        if let Some(machine) = parse_machine(&req.machine)
+            && let Some(step) = self.waits_to_hear(machine)?
         {
             return Ok(step);
         }

@@ -110,6 +110,14 @@ pub struct InLine {
 
 pub const NOT_HEARD: &str = "has not heard from the coordinator for over 5 minutes";
 
+pub(crate) fn has_not_heard(held: Option<&MachineHeld>, project: ProjectId) -> bool {
+    held.is_some_and(|held| held.unheard.contains(&project))
+}
+
+pub(crate) fn not_heard(machine: &str) -> String {
+    format!("{machine}: {NOT_HEARD}")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct For<'a> {
     login: &'a str,
@@ -153,7 +161,7 @@ impl<'a> For<'a> {
         !matches!(need, Need::Gate | Need::Thread { .. })
             && self
                 .heard
-                .is_some_and(|project| held.is_some_and(|held| held.unheard.contains(&project)))
+                .is_some_and(|project| has_not_heard(held, project))
     }
 
     fn allowed(&self, need: Need) -> Option<&BTreeSet<MachineId>> {
@@ -665,10 +673,7 @@ fn pick(
                 format!("{}: {why}", settings.machine_name(machine)),
             );
         } else if online && who.unheard(view.held(target), need) {
-            refused.insert(
-                machine,
-                format!("{}: {NOT_HEARD}", settings.machine_name(machine)),
-            );
+            refused.insert(machine, not_heard(&settings.machine_name(machine)));
             held_back = true;
             unheard = true;
         } else if online

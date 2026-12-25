@@ -8,7 +8,9 @@ use super::stuck_runs_failed_starts_review_rounds_and_the_fleets_slots::{
 use super::*;
 use crate::factory::placing::{GateRoom, GateWait, Need, Refused};
 use crate::factory::runs::progress::release_manager_name;
+use foundry_proto::factory::RunActivity;
 use foundry_proto::messages::{RELEASE_MANAGER_SINCE, SANDBOX_SINCE};
+use std::sync::atomic::AtomicU64;
 
 const NOT_HEARD: &str = "builder: has not heard from the coordinator for over 5 minutes";
 
@@ -197,9 +199,21 @@ fn a_review_round_that_waits_for_its_machine_to_hear_holds_no_run_slot() {
     assert_eq!(claims[1..], vec![no_machine; 3]);
 }
 
-#[test]
-fn a_claimed_run_whose_machine_stops_hearing_names_it_and_starts_no_session() {
-    let mut rig = Rig::new();
+fn claimed_on_the_builder(unheard: &[ProjectId]) -> StoreView {
+    StoreView::builder()
+        .online(me())
+        .online(builder_machine())
+        .sample(sample(builder_machine(), 0))
+        .held(builder_machine(), holding(unheard))
+        .workspace(workspace_record(
+            builder_machine(),
+            rounds_workspace(),
+            "fac/5-1",
+        ))
+        .build()
+}
+
+fn claim_on_the_builder(rig: &mut Rig) -> RunId {
     rig.view = builder_unheard(&[]);
     rig.worker.inner.on_create(Ok(rounds_workspace()));
     rig.hub.ready(5);
@@ -207,44 +221,141 @@ fn a_claimed_run_whose_machine_stops_hearing_names_it_and_starts_no_session() {
     let [(run, _)] = &report.runs[..] else {
         panic!("{report:?}");
     };
-    rig.view = StoreView::builder()
-        .online(me())
-        .online(builder_machine())
-        .sample(sample(builder_machine(), 0))
-        .held(builder_machine(), holding(&[project_id()]))
-        .workspace(workspace_record(
-            builder_machine(),
-            rounds_workspace(),
-            "fac/5-1",
-        ))
-        .build();
+    run.clone()
+}
+
+fn count(rig: &Rig, run: &RunId, step: &str) -> usize {
+    steps_of(rig, run).iter().filter(|s| *s == step).count()
+}
+
+fn sessions_started(rig: &Rig) -> usize {
+    rig.worker
+        .inner
+        .calls()
+        .iter()
+        .filter(|call| matches!(call, Call::StartSession { .. }))
+        .count()
+}
+
+#[test]
+fn a_claimed_run_whose_machine_stops_hearing_names_it_and_starts_no_session() {
+    let mut rig = Rig::new();
+    let run = claim_on_the_builder(&mut rig);
+    rig.view = claimed_on_the_builder(&[project_id()]);
     for _ in 0..2 {
         let report = rig.pass();
         let waits = format!("the start waits for its machine: {NOT_HEARD}");
-        assert_eq!(said_of(&report, run), waits);
+        assert_eq!(said_of(&report, &run), waits);
         let notes: Vec<_> = rig.status().runs.into_iter().map(|run| run.note).collect();
         assert_eq!(notes, vec![Some(waits)]);
     }
+    assert_eq!(sessions_started(&rig), 0);
+}
+
+#[test]
+fn a_claimed_run_shows_on_its_card_that_it_waits_for_its_machine_to_hear() {
+    let mut rig = Rig::new();
+    let run = claim_on_the_builder(&mut rig);
+    let activity = |rig: &Rig| rig.status().runs[0].activity;
+    rig.view = claimed_on_the_builder(&[project_id()]);
+    for _ in 0..4 {
+        rig.pass();
+    }
+    assert_eq!(count(&rig, &run, "machine-waiting"), 1);
+    assert_eq!(count(&rig, &run, "machine-wait-over"), 0);
+    assert_eq!(activity(&rig), Some(RunActivity::WaitingOnMachine));
+
+    rig.view = claimed_on_the_builder(&[]);
+    rig.worker
+        .inner
+        .on_start_session(Ok(SessionId(uuid::Uuid::from_u128(0xf2))));
+    for _ in 0..3 {
+        rig.pass();
+    }
+    assert_eq!(sessions_started(&rig), 1);
+    assert_eq!(count(&rig, &run, "machine-waiting"), 1);
+    assert_eq!(count(&rig, &run, "machine-wait-over"), 1);
+    assert_ne!(activity(&rig), Some(RunActivity::WaitingOnMachine));
+}
+
+#[test]
+fn a_claimed_run_is_not_stopped_for_the_time_it_waits_for_its_machine_to_hear() {
+    let wall = Arc::new(AtomicU64::new(crate::wall::system_ms()));
+    let read = wall.clone();
+    let mut rig = Rig::new();
+    rig.ledger = rig
+        .ledger
+        .at(1)
+        .with_wall(Arc::new(move || read.load(Ordering::SeqCst)));
+    let run = claim_on_the_builder(&mut rig);
+    rig.view = claimed_on_the_builder(&[project_id()]);
+    let limit = 90 * 60_000;
+    for _ in 0..4 {
+        let said = said_of(&rig.pass(), &run);
+        assert_eq!(
+            said,
+            format!("the start waits for its machine: {NOT_HEARD}")
+        );
+        wall.fetch_add(limit, Ordering::SeqCst);
+    }
+    rig.view = claimed_on_the_builder(&[]);
+    rig.worker
+        .inner
+        .on_start_session(Ok(SessionId(uuid::Uuid::from_u128(0xf2))));
+    for _ in 0..3 {
+        rig.pass();
+    }
+    assert_eq!(sessions_started(&rig), 1);
+    assert!(
+        !steps_of(&rig, &run).iter().any(|s| s.starts_with("stuck")),
+        "{:?}",
+        steps_of(&rig, &run)
+    );
+}
+
+#[test]
+fn a_review_round_moved_off_a_machine_that_stops_hearing_leaves_no_workspace_there() {
+    let mut rig = Rig::new();
+    round_on_the_builder(&mut rig);
+    let archived = |rig: &Rig| {
+        rig.worker
+            .inner
+            .calls()
+            .iter()
+            .filter(|call| {
+                matches!(call, Call::Archive { workspace } if *workspace == rounds_workspace())
+            })
+            .count()
+    };
+    assert_eq!(archived(&rig), 0);
+    rig.view = made_on_the_builder(&[project_id()]);
+    pass_reviewed(&mut rig);
+    assert_eq!(archived(&rig), 1);
+}
+
+#[test]
+fn a_review_round_is_moved_off_a_machine_that_stops_hearing_and_cannot_be_reached() {
+    let mut rig = Rig::new();
+    let run = round_on_the_builder(&mut rig);
+    rig.view = made_on_the_builder(&[project_id()]);
+    rig.worker
+        .inner
+        .on_archive(Err(WorkerError::Unreachable("no route".into())));
+    let waits = said_of(&pass_reviewed(&mut rig), &run);
+    assert!(waits.starts_with("feedback: Waiting"), "{waits}");
+    assert!(waits.contains(NOT_HEARD), "{waits}");
 }
 
 #[test]
 fn a_review_round_whose_machine_stops_hearing_starts_no_session_until_it_hears() {
     let mut rig = Rig::new();
     let run = round_on_the_builder(&mut rig);
-    let started = |rig: &Rig| {
-        rig.worker
-            .inner
-            .calls()
-            .iter()
-            .filter(|call| matches!(call, Call::StartSession { .. }))
-            .count()
-    };
     rig.view = made_on_the_builder(&[project_id()]);
     for _ in 0..3 {
         let waits = said_of(&pass_reviewed(&mut rig), &run);
         assert!(waits.starts_with("feedback: Waiting"), "{waits}");
         assert!(waits.contains(NOT_HEARD), "{waits}");
-        assert_eq!(started(&rig), 0, "{waits}");
+        assert_eq!(sessions_started(&rig), 0, "{waits}");
     }
     rig.view = made_on_the_builder(&[]);
     rig.worker.inner.on_create(Ok(rounds_workspace()));
@@ -254,7 +365,7 @@ fn a_review_round_whose_machine_stops_hearing_starts_no_session_until_it_hears()
     for _ in 0..3 {
         pass_reviewed(&mut rig);
     }
-    assert_eq!(started(&rig), 1);
+    assert_eq!(sessions_started(&rig), 1);
 }
 
 fn room<'a>(book: &'a Book, project: ProjectId) -> Queueing<'a> {
@@ -363,9 +474,7 @@ mod a_worker_the_coordinator_s_records_stop_reaching {
     use crate::factory::held;
     use crate::factory::status::Freshness;
     use crate::wall::system_ms;
-    use foundry_proto::factory::RunActivity;
     use foundry_proto::settings::Project;
-    use std::sync::atomic::AtomicU64;
 
     const MINUTE_MS: u64 = 60_000;
     const HELD_BACK: Duration = Duration::from_secs(40 * 60);

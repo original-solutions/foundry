@@ -2973,6 +2973,9 @@ mod the_launch {
                 );
             }
             assert!(start_sessions(&rig).is_empty());
+            assert!(crate::factory::runs::building::waits_for_a_machine(
+                &rig.ledger.read(&run).unwrap()
+            ));
             hears(&mut rig, Vec::new());
             assert_eq!(pass(&rig, &run), StartStep::Started { session: session() });
             assert_eq!(start_sessions(&rig).len(), 1);

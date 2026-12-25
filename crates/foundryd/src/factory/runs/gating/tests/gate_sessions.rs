@@ -1679,6 +1679,87 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_retries_writes_and_
         ended_before_the_second_start(&rig);
     }
 
+    fn hears(rig: &mut Rig, run: &RunId, gate: (u32, SessionState), hears: bool) {
+        let mut held = super::gate_session_in_ci::gate_machine();
+        if !hears {
+            held.unheard = vec![project_id()];
+        }
+        rig.view =
+            super::gate_session_in_ci::built_at(run, SessionState::Idle, Some(gate), None, 1)
+                .held(machine(), held)
+                .build();
+    }
+
+    fn waits_to_hear(rig: &Rig, run: &RunId) {
+        for _ in 0..6 {
+            assert_eq!(
+                go(rig, run),
+                GateStep::Waiting {
+                    reason: format!(
+                        "waiting for its machine: {}: has not heard from the coordinator for over \
+                         5 minutes",
+                        machine()
+                    )
+                }
+            );
+        }
+        assert_eq!(step_count(rig, run, "machine-waiting"), 1);
+        assert!(!has_step(rig, run, "machine-wait-over"));
+        assert!(!has_step(rig, run, "gate-could-not-run"));
+        assert!(!has_step(rig, run, "gate-session-lost"));
+    }
+
+    #[test]
+    fn a_failed_session_is_not_started_again_until_its_machine_has_heard_from_the_coordinator() {
+        let (mut rig, run, _hub) = on();
+        placed(&mut rig, &run, 1);
+        hears(&mut rig, &run, (1, SessionState::Failed), false);
+        waits_to_hear(&rig, &run);
+        assert_eq!(starts(&rig).len(), 1);
+        assert!(!has_step(&rig, &run, "gate-session-retried"));
+
+        rig.worker.on_start_session(Ok(gsession(1)));
+        hears(&mut rig, &run, (1, SessionState::Failed), true);
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert_eq!(starts(&rig).len(), 2);
+        assert_eq!(step_count(&rig, &run, "gate-session-retried 1 1 1 "), 1);
+        assert_eq!(step_count(&rig, &run, "machine-wait-over"), 1);
+    }
+
+    #[test]
+    fn a_made_gate_starts_no_session_until_its_machine_has_heard_from_the_coordinator() {
+        let (mut rig, run, _hub) = on();
+        rig.worker.on_create(Ok(gate_ws(1)));
+        rig.worker
+            .on_start_session(Err(WorkerError::Unreachable("no route".into())));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert_eq!(starts(&rig).len(), 1);
+        let made = |hears: bool| {
+            let mut held = super::gate_session_in_ci::gate_machine();
+            if !hears {
+                held.unheard = vec![project_id()];
+            }
+            super::gate_session_in_ci::built_at(&run, SessionState::Idle, None, None, 1)
+                .held(machine(), held)
+                .workspace(workspace_record(
+                    machine(),
+                    gate_ws(1),
+                    &gate::name(&run, 1),
+                ))
+                .build()
+        };
+        rig.view = made(false);
+        waits_to_hear(&rig, &run);
+        assert_eq!(starts(&rig).len(), 1);
+
+        rig.worker.on_start_session(Ok(gsession(1)));
+        rig.view = made(true);
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert_eq!(starts(&rig).len(), 2);
+        assert_eq!(step_count(&rig, &run, "machine-wait-over"), 1);
+        assert!(!has_step(&rig, &run, "gate-session-retried"));
+    }
+
     #[test]
     fn a_turn_that_ends_with_no_receipt_file_is_retried_in_its_workspace_in_the_same_pass() {
         let (mut rig, run, _hub) = on();

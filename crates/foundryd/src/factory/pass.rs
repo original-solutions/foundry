@@ -2127,7 +2127,10 @@ impl<'a, 'w> Pass<'a, 'w> {
             let waiting = building::waits_for_a_machine(&k.events);
             let waited = holds_slot(&k.info) && waiting;
             let resumed = resume::advance(&ctx, run)?;
-            let goes_on = !matches!(resumed, ResumeStep::NeedsMachine(_));
+            let start_waits = matches!(state, None | Some(State::Triage))
+                && matches!(resumed, ResumeStep::Skipped { .. })
+                && start::waits_to_hear(&ctx, &k.seen);
+            let goes_on = !start_waits && !matches!(resumed, ResumeStep::NeedsMachine(_));
             if goes_on && waiting && building::waits_for_a_machine(&ctx.ledger.read(run)?) {
                 if waited && !self.take_run() {
                     return Ok(NO_SLOT_TO_RESUME.into());
