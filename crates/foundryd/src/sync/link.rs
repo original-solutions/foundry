@@ -316,6 +316,7 @@ async fn reading(
                 }
                 if assembling.skipping() && refused.is_some_and(|at| at.elapsed() >= RETRY_REFUSED)
                 {
+                    tracing::info!("sync: link to {peer} closed to ask again for what it refused");
                     return ASKS_AGAIN.to_owned();
                 }
                 continue;

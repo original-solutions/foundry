@@ -133,13 +133,13 @@ mod tests {
         assert!(messages.len() > 1);
         assert!(messages.iter().all(|m| m.len() <= WHOLE_UP_TO + 100));
         let mut assembling = Assembling::default();
-        let heartbeat = r#"{"type":"records","protocol":62,"records":[]}"#;
+        let heartbeat = format!(r#"{{"type":"records","protocol":{PIECES_SINCE},"records":[]}}"#);
         let (last, first) = messages.split_last().unwrap();
         for piece in first {
             assert_eq!(assembling.take(piece.clone()), Ok(None));
             assert_eq!(
-                assembling.take(heartbeat.to_owned()),
-                Ok(Some(heartbeat.to_owned()))
+                assembling.take(heartbeat.clone()),
+                Ok(Some(heartbeat.clone()))
             );
         }
         assert_eq!(assembling.take(last.clone()), Ok(Some(text)));
@@ -185,7 +185,8 @@ mod tests {
     #[tokio::test]
     async fn an_unreadable_piece_is_one_error_and_costs_only_its_own_message() {
         let mut assembling = Assembling::default();
-        let unreadable = format!(r#"{PIECE_STARTS},"protocol":62,"bytes":"0","last":false}}"#);
+        let unreadable =
+            format!(r#"{PIECE_STARTS},"protocol":{PIECES_SINCE},"bytes":"0","last":false}}"#);
 
         assert_eq!(assembling.take(piece(b"a", false)), Ok(None));
         assert!(assembling.take(unreadable.clone()).is_err());
