@@ -1932,6 +1932,51 @@ mod tests {
         }
 
         #[tokio::test(start_paused = true)]
+        async fn each_peer_is_late_only_for_the_records_its_own_protocol_carries() {
+            let logged = Logged::default();
+            let _capture = logged.capture();
+            let (a, b) = pair();
+            let inner = &a.peers.inner;
+            let (older, current) = (b.id, MachineId::random());
+            let held = write_events(&a, &["held".to_owned()])[0];
+            let (send, _recv) = mpsc::channel(BUFFER);
+            let mut links = Vec::new();
+            for (peer, speak) in [(older, HOSTS_SINCE - 1), (current, PROTOCOL)] {
+                let link = inner.opened(peer, speak, send.clone());
+                delivery::opened(inner, peer, link.number, speak, held, None);
+                links.push(link);
+            }
+            let named = |peer: MachineId| {
+                logged
+                    .warnings()
+                    .iter()
+                    .filter(|line| line.contains("undelivered") && line.contains(&peer.to_string()))
+                    .count()
+            };
+            let watched = async |newest: u64, seconds: usize| {
+                for _ in 0..seconds {
+                    inner.heard_from(older);
+                    inner.heard_from(current);
+                    factory::watch(inner, newest).await.unwrap();
+                    tokio::time::advance(TICK).await;
+                }
+                (named(older), named(current))
+            };
+
+            let host_run = write_host_run(&a, 2303);
+            assert_eq!(watched(host_run, 60).await, (0, 0), "under a minute");
+            assert_eq!(watched(host_run, 1).await, (0, 1), "a minute of a host run");
+
+            let event = write_events(&a, &["carried".to_owned()])[0];
+            assert_eq!(
+                watched(event, 60).await,
+                (0, 2),
+                "under a minute of an event"
+            );
+            assert_eq!(watched(event, 1).await, (1, 2), "a minute of an event");
+        }
+
+        #[tokio::test(start_paused = true)]
         async fn a_later_message_leaves_the_waits_of_the_one_before_it_as_they_were() {
             let logged = Logged::default();
             let _capture = logged.capture();
