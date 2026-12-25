@@ -11,6 +11,7 @@ use serde::de::DeserializeOwned;
 
 use super::gh::{invalid_argument, one_line, parse_error};
 use super::{Gh, OtherKind, TrackerError};
+use crate::factory::decision;
 use crate::factory::lifecycle::approval::{Approval, Refusal, TextCheck};
 use crate::factory::lifecycle::{State, depends_on};
 use crate::factory::text::{digits, is_commit_id};
@@ -2041,6 +2042,12 @@ pub fn review_state<G: Gh + ?Sized>(
 #[derive(serde::Deserialize)]
 struct Written {
     #[serde(default)]
+    id: Option<u64>,
+    #[serde(default)]
+    node_id: Option<String>,
+    #[serde(default)]
+    submitted_at: Option<String>,
+    #[serde(default)]
     user: Option<RestUser>,
     #[serde(default)]
     state: Option<String>,
@@ -2054,6 +2061,50 @@ impl Written {
     fn bare_approval(&self) -> bool {
         let body = self.body.as_deref().unwrap_or_default();
         self.state.as_deref() == Some("APPROVED") && body.trim().is_empty()
+    }
+
+    fn is_theirs(&self, instructors: &[String]) -> bool {
+        let login = self.user.as_ref().map(|user| user.login.as_str());
+        is_instructor(login, instructors) && !self.bare_approval()
+    }
+
+    fn carries_a_decision(&self) -> bool {
+        let body = self.body.as_deref().unwrap_or_default();
+        body.lines().any(|line| decision::is_marker(line.trim()))
+    }
+
+    fn word(
+        &self,
+        kind: &str,
+        place: &str,
+        edited: &HashMap<String, Option<String>>,
+    ) -> Result<Word, TrackerError> {
+        let missing = |what: &str| {
+            let expected = format!("{what} of what was written on {place}");
+            parse_error(&["api".to_string()], &expected)
+        };
+        let at = if kind == REVIEW {
+            let node = self.node_id.as_deref().ok_or_else(|| missing("the id"))?;
+            let last = edited.get(node).ok_or_else(|| missing("the edits"))?;
+            let pending = (self.state.as_deref() == Some(PENDING)).then_some("pending");
+            last.as_deref().or(self.submitted_at.as_deref()).or(pending)
+        } else {
+            self.updated_at.as_deref()
+        };
+        let at = at.ok_or_else(|| missing("the time"))?;
+        let id = self.id.ok_or_else(|| missing("the id"))?;
+        let who = self.user.as_ref().map_or(UNNAMED, |user| &user.login);
+        let did = if self.carries_a_decision() {
+            "posted a decision for a person on"
+        } else if kind == REVIEW {
+            "reviewed"
+        } else {
+            "commented on"
+        };
+        Ok(Word {
+            key: format!("{kind}:{id}@{at}"),
+            text: format!("{who} {did} {place}."),
+        })
     }
 }
 
@@ -2071,28 +2122,16 @@ pub fn instructor_wrote<G: Gh + ?Sized>(
     pr: u64,
     instructors: &[String],
 ) -> Result<InstructorWords, TrackerError> {
-    let rows = |path: String| -> Result<Vec<Written>, TrackerError> {
-        let args = ["api".to_string(), path, "--paginate".to_string()];
-        let mut rows: Vec<Written> = gh_pages(gh, &args, "JSON arrays of what was written")?;
-        for at in rows.iter().filter_map(|row| row.updated_at.as_deref()) {
-            require_utc_second(&args, "updated_at", at)?;
-        }
-        rows.retain(|row| {
-            let login = row.user.as_ref().map(|user| user.login.as_str());
-            is_instructor(login, instructors) && !row.bare_approval()
-        });
-        Ok(rows)
+    let theirs = |mut rows: Vec<Written>| {
+        rows.retain(|row| row.is_theirs(instructors));
+        rows
     };
-    for path in [
-        format!("repos/{repo}/pulls/{pr}/reviews?per_page=100"),
-        format!("repos/{repo}/pulls/{pr}/comments?per_page=100"),
-        format!("repos/{repo}/issues/{pr}/comments?per_page=100"),
-    ] {
-        if !rows(path)?.is_empty() {
+    for (_, path) in lists_of(repo, pr) {
+        if !theirs(written_rows(gh, path)?).is_empty() {
             return Ok(InstructorWords::Written);
         }
     }
-    let on_the_issue = rows(format!("repos/{repo}/issues/{issue}/comments?per_page=100"))?;
+    let on_the_issue = theirs(written_rows(gh, issue_list(repo, issue))?);
     let found = read_history(gh, repo, issue)?;
     let Some(ready) = first_ready(&found) else {
         return Ok(InstructorWords::ReadyNotShown);
@@ -2100,27 +2139,190 @@ pub fn instructor_wrote<G: Gh + ?Sized>(
     let commented = on_the_issue
         .iter()
         .any(|row| row.updated_at.as_deref().is_none_or(|at| at >= ready));
-    let theirs = |at: &str, who: Option<&Actor>| {
-        at >= ready && (who.is_none() || is_human_instructor(who, instructors))
-    };
-    let edited = found
-        .user_content_edits
-        .nodes
-        .iter()
-        .any(|edit| theirs(&edit.edited_at, edit.editor.as_ref()));
-    let renamed = found.timeline_items.nodes.iter().any(|event| match event {
-        TimelineNode::RenamedTitleEvent(rename) => {
-            theirs(&rename.created_at, rename.actor.as_ref())
-        }
-        _ => false,
-    });
+    let changed = !issue_changes(&found, ready, instructors).is_empty();
     Ok(
-        if commented || edited || renamed || !edits_whole_since(&found, ready) {
+        if commented || changed || !edits_whole_since(&found, ready) {
             InstructorWords::Written
         } else {
             InstructorWords::Nothing
         },
     )
+}
+
+const REVIEW: &str = "review";
+const INLINE: &str = "inline";
+const COMMENT: &str = "comment";
+const PENDING: &str = "PENDING";
+
+fn lists_of(repo: &str, pr: u64) -> [(&'static str, String); 3] {
+    [
+        (
+            REVIEW,
+            format!("repos/{repo}/pulls/{pr}/reviews?per_page=100"),
+        ),
+        (
+            INLINE,
+            format!("repos/{repo}/pulls/{pr}/comments?per_page=100"),
+        ),
+        (COMMENT, issue_list(repo, pr)),
+    ]
+}
+
+fn issue_list(repo: &str, issue: u64) -> String {
+    format!("repos/{repo}/issues/{issue}/comments?per_page=100")
+}
+
+fn written_rows<G: Gh + ?Sized>(gh: &G, path: String) -> Result<Vec<Written>, TrackerError> {
+    let args = ["api".to_string(), path, "--paginate".to_string()];
+    let rows: Vec<Written> = gh_pages(gh, &args, "JSON arrays of what was written")?;
+    for row in &rows {
+        for (name, at) in [
+            ("updated_at", &row.updated_at),
+            ("submitted_at", &row.submitted_at),
+        ] {
+            if let Some(at) = at {
+                require_utc_second(&args, name, at)?;
+            }
+        }
+    }
+    Ok(rows)
+}
+
+struct IssueChange<'a> {
+    renamed: bool,
+    at: &'a str,
+    who: Option<&'a Actor>,
+}
+
+fn issue_changes<'a>(
+    found: &'a ApprovalIssue,
+    since: &str,
+    instructors: &[String],
+) -> Vec<IssueChange<'a>> {
+    let edits = found.user_content_edits.nodes.iter().rev();
+    let edits = edits.map(|edit| IssueChange {
+        renamed: false,
+        at: &edit.edited_at,
+        who: edit.editor.as_ref(),
+    });
+    let renames = found.timeline_items.nodes.iter().filter_map(|event| {
+        let TimelineNode::RenamedTitleEvent(rename) = event else {
+            return None;
+        };
+        Some(IssueChange {
+            renamed: true,
+            at: &rename.created_at,
+            who: rename.actor.as_ref(),
+        })
+    });
+    edits
+        .chain(renames)
+        .filter(|change| {
+            change.at >= since
+                && (change.who.is_none() || is_human_instructor(change.who, instructors))
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Word {
+    pub key: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WordsRead {
+    pub words: Vec<Word>,
+    pub ready_shown: bool,
+}
+
+pub fn instructor_words<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    issue: u64,
+    pr: u64,
+    instructors: &[String],
+) -> Result<WordsRead, TrackerError> {
+    let mut words = Vec::new();
+    for (kind, path) in lists_of(repo, pr) {
+        let rows = counted(written_rows(gh, path)?, instructors);
+        let edited = if kind == REVIEW {
+            review_edits(gh, &rows)?
+        } else {
+            HashMap::new()
+        };
+        for row in &rows {
+            words.push(row.word(kind, "the pull request", &edited)?);
+        }
+    }
+    let on_the_issue = counted(written_rows(gh, issue_list(repo, issue))?, instructors);
+    let found = read_history(gh, repo, issue)?;
+    let ready = first_ready(&found);
+    let since = ready.unwrap_or_default();
+    let name = format!("issue #{issue}");
+    for row in &on_the_issue {
+        if row.updated_at.as_deref().is_none_or(|at| at >= since) {
+            words.push(row.word(COMMENT, &name, &HashMap::new())?);
+        }
+    }
+    let mut told: HashMap<String, u32> = HashMap::new();
+    for change in issue_changes(&found, since, instructors) {
+        let (kind, verb) = if change.renamed {
+            ("title", "renamed")
+        } else {
+            ("body", "edited")
+        };
+        let mut key = format!("{kind}:{issue}@{}", change.at);
+        let times = told.entry(key.clone()).or_default();
+        *times += 1;
+        if *times > 1 {
+            key.push_str(&format!("#{times}"));
+        }
+        let who = change.who.map_or(UNNAMED, |actor| &actor.login);
+        words.push(Word {
+            key,
+            text: format!("{who} {verb} {name}."),
+        });
+    }
+    if !edits_whole_since(&found, since) {
+        words.push(Word {
+            key: format!(
+                "edits:{issue}@{}#{}",
+                found.last_edited_at.as_deref().unwrap_or("unknown"),
+                found.user_content_edits.total_count
+            ),
+            text: format!("GitHub does not show every edit of {name}."),
+        });
+    }
+    Ok(WordsRead {
+        words,
+        ready_shown: ready.is_some(),
+    })
+}
+
+const UNNAMED: &str = "Somebody GitHub does not name";
+
+fn counted(mut rows: Vec<Written>, instructors: &[String]) -> Vec<Written> {
+    rows.retain(|row| row.is_theirs(instructors) || row.carries_a_decision());
+    rows
+}
+
+fn review_edits<G: Gh + ?Sized>(
+    gh: &G,
+    rows: &[Written],
+) -> Result<HashMap<String, Option<String>>, TrackerError> {
+    let ids: Vec<&str> = rows
+        .iter()
+        .filter_map(|row| row.node_id.as_deref())
+        .collect();
+    let mut edited = HashMap::new();
+    for (id, editors) in comment_editors(gh, &ids)? {
+        if let Some(at) = &editors.last_edited_at {
+            require_utc_second(&graphql_args(), "lastEditedAt", at)?;
+        }
+        edited.insert(id, editors.last_edited_at);
+    }
+    Ok(edited)
 }
 
 fn first_ready(issue: &ApprovalIssue) -> Option<&str> {
