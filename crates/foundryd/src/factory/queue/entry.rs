@@ -11,7 +11,7 @@ use crate::factory::github::{Tracker, TrackerError};
 use crate::factory::receipt::NeedsPerson;
 use crate::factory::runs::feedback;
 use crate::factory::runs::gating::{self, GatePass};
-use crate::factory::runs::merging::{self, Of, SettledByRuling};
+use crate::factory::runs::merging::{self, Of, SettledByRuling, read_or_fault};
 use crate::factory::text::{sanitize, sha256};
 
 #[cfg(test)]
@@ -69,6 +69,12 @@ pub struct Project {
     pub checks: Vec<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stopped {
+    pub why: String,
+    pub fault: Option<TrackerError>,
+}
+
 pub struct Asked<'a> {
     pub identity: &'a FactoryIdentity,
     pub repo: &'a str,
@@ -93,41 +99,62 @@ pub struct Facts {
     protected: Vec<String>,
     merge_problems: Vec<MergeNote>,
     rulings: Vec<SettledByRuling>,
+    fault: Option<TrackerError>,
 }
 
-pub fn project<G: Tracker + ?Sized>(tracker: &G, repo: &str) -> Result<Project, String> {
+impl Facts {
+    pub fn fault(&self) -> Option<&TrackerError> {
+        self.fault.as_ref()
+    }
+}
+
+pub fn project<G: Tracker + ?Sized>(tracker: &G, repo: &str) -> Result<Project, Stopped> {
     let branch = tracker
         .default_branch(repo)
-        .map_err(|_| unread("the default branch"))?;
+        .map_err(|fault| unanswered("the default branch", fault))?;
     let tip = tracker
         .branch_tip(repo, &branch)
-        .map_err(|_| unread("the default branch's tip"))?;
+        .map_err(|fault| unanswered("the default branch's tip", fault))?;
     let config = config::read_at(tracker, repo, &branch, &tip)
-        .ok()
-        .and_then(Result::ok)
-        .ok_or_else(|| unread("the default branch's `.dw/config.yml`"))?;
+        .map_err(|fault| unanswered("the default branch's `.dw/config.yml`", fault))?
+        .map_err(|why| stopped(shown(&why)))?;
     if config.autonomy_asked != Autonomy::Pr {
-        return Err(NOT_AUTONOMY_PR.to_owned());
+        return Err(stopped(NOT_AUTONOMY_PR));
     }
     let rules = tracker
         .branch_rules(repo, &branch)
-        .map_err(|_| unread("the default branch's rules"))?;
+        .map_err(|fault| unanswered("the default branch's rules", fault))?;
     let checks = merging::required_names(&rules, &config.required_checks);
     if checks.is_empty() {
-        return Err(plain(council::NO_REQUIRED_CHECK));
+        return Err(stopped(plain(council::NO_REQUIRED_CHECK)));
     }
-    let rulesets = merging::rulesets(tracker, repo, &rules, &mut None);
+    let mut fault = None;
+    let rulesets = merging::rulesets(tracker, repo, &rules, &mut fault);
     if let Some(why) = lacks(council::bypass_condition(rulesets.as_deref())) {
-        return Err(why);
+        return Err(Stopped { why, fault });
     }
     if merging::require_up_to_date(&rules) {
-        return Err(UP_TO_DATE_REQUIRED.to_owned());
+        return Err(stopped(UP_TO_DATE_REQUIRED));
     }
     Ok(Project {
         branch,
         config,
         checks,
     })
+}
+
+fn stopped(why: impl Into<String>) -> Stopped {
+    Stopped {
+        why: why.into(),
+        fault: None,
+    }
+}
+
+fn unanswered(what: &str, fault: TrackerError) -> Stopped {
+    Stopped {
+        why: unread(what),
+        fault: Some(fault),
+    }
 }
 
 pub fn read<G: Tracker + ?Sized>(tracker: &G, project: &Project, asked: &Asked<'_>) -> Facts {
@@ -140,6 +167,7 @@ pub fn read<G: Tracker + ?Sized>(tracker: &G, project: &Project, asked: &Asked<'
         .cloned()
         .collect();
     let pass = gating::gate_pass(&own, config.review);
+    let mut fault = None;
     let checks = pass.as_ref().and_then(|pass| {
         let of = Of {
             repo,
@@ -148,23 +176,24 @@ pub fn read<G: Tracker + ?Sized>(tracker: &G, project: &Project, asked: &Asked<'
             branch: &project.branch,
             within: true,
         };
-        merging::checks(tracker, &of, &project.checks, &mut None)
+        merging::checks(tracker, &of, &project.checks, &mut fault)
     });
     let files = pass
         .as_ref()
         .and_then(|pass| gating::reviewed_files(&own, pass.attempt, &pass.head));
-    let review = tracker.review_state(repo, pr).ok();
-    let words = tracker
-        .instructor_words(repo, run.issue(), pr, &config.instructors)
-        .ok();
-    let issue: Result<_, TrackerError> = tracker.issue(repo, run.issue());
-    let pull = tracker.pull_to_merge(repo, pr).ok();
+    let review = read_or_fault(tracker.review_state(repo, pr), &mut fault);
+    let words = read_or_fault(
+        tracker.instructor_words(repo, run.issue(), pr, &config.instructors),
+        &mut fault,
+    );
+    let issue = read_or_fault(tracker.issue(repo, run.issue()), &mut fault);
+    let pull = read_or_fault(tracker.pull_to_merge(repo, pr), &mut fault);
     Facts {
         standing: pull.as_ref().map_or_else(Standing::default, |pull| {
             merging::standing(pull, repo, Some(&project.branch), asked.identity)
         }),
         head: pull.map(|pull| pull.head_sha),
-        issue_closed: issue.ok().map(|issue| issue.closed),
+        issue_closed: issue.map(|issue| issue.closed),
         round_waiting: feedback::waiting(&own),
         pass,
         review: config.review,
@@ -174,13 +203,9 @@ pub fn read<G: Tracker + ?Sized>(tracker: &G, project: &Project, asked: &Asked<'
         words,
         files,
         protected: config.merge.protected.clone(),
-        merge_problems: config
-            .merge_notes
-            .iter()
-            .filter(|note| note.field != "factory.autonomy")
-            .cloned()
-            .collect(),
+        merge_problems: config.merge_notes.clone(),
         rulings: merging::rulings(asked.issue_events, pr),
+        fault,
     }
 }
 
@@ -314,13 +339,13 @@ fn criterion(needs: &NeedsPerson) -> Hold {
 fn ruling(settled: &SettledByRuling) -> Hold {
     let SettledByRuling {
         run,
-        round,
+        ruling,
         finding,
     } = settled;
     hold(
-        format!("ruling:{run}:{round}:{finding}"),
+        format!("ruling:{run}:{ruling}:{finding}"),
         format!(
-            "A ruling settled the finding {finding} in review round {round} of attempt {}.",
+            "Ruling {ruling} of attempt {} settled the finding {finding}.",
             run.attempt()
         ),
     )
@@ -340,16 +365,20 @@ fn words_holds(read: &WordsRead) -> Vec<Hold> {
 
 fn unread_holds(facts: &Facts, pass: &GatePass) -> Vec<Hold> {
     let mut holds = Vec::new();
-    if facts.review == Review::Off {
-        holds.push(hold(
+    match (facts.review, &facts.files) {
+        (Review::Off, _) => holds.push(hold(
             "review-off",
             "The project has `review: off`, so no review has read its diff.",
-        ));
-    } else if facts.files.is_none() {
-        holds.push(hold(
+        )),
+        (_, Some(_)) => {}
+        (Review::Council, None) => holds.push(hold(
             "unread:files",
             "The files its review read could not be read.",
-        ));
+        )),
+        (Review::ReviewGate | Review::Shadow, None) => holds.push(hold(
+            "unrecorded:files",
+            "Its review left no record of the files it read, so protected files were not checked.",
+        )),
     }
     if pass.needs_person.is_none() {
         holds.push(hold(
@@ -387,9 +416,14 @@ fn candidate_holds(facts: &Facts, candidate: Candidate<'_>) -> Vec<Hold> {
         .filter(|path| !reviewed.contains(path.as_str()))
         .filter(|path| council::is_protected_path(path, &facts.protected))
         .map(|path| {
+            let compared = if facts.files.is_some() {
+                ", which its own diff does not"
+            } else {
+                ""
+            };
             hold(
                 path_key(path),
-                format!("Merged with the default branch, it changes the protected file {path}, which its own diff does not."),
+                format!("Merged with the default branch, it changes the protected file {path}{compared}."),
             )
         })
         .collect();

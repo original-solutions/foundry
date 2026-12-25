@@ -529,7 +529,7 @@ fn ruled(events: &[RunEvent], pr: u64) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::factory) struct SettledByRuling {
     pub(in crate::factory) run: RunId,
-    pub(in crate::factory) round: u32,
+    pub(in crate::factory) ruling: u32,
     pub(in crate::factory) finding: String,
 }
 
@@ -546,10 +546,10 @@ pub(in crate::factory) fn rulings(events: &[RunEvent], pr: u64) -> Vec<SettledBy
         if !here {
             continue;
         }
-        for (round, finding) in events.iter().flat_map(ruling::settled_in) {
+        for (ruling, finding) in events.iter().flat_map(ruling::settled_in) {
             found.push(SettledByRuling {
                 run: run.clone(),
-                round,
+                ruling,
                 finding,
             });
         }
@@ -663,7 +663,10 @@ pub(in crate::factory) fn standing(
     }
 }
 
-fn read_or_fault<T>(read: Result<T, TrackerError>, fault: &mut Option<TrackerError>) -> Option<T> {
+pub(in crate::factory) fn read_or_fault<T>(
+    read: Result<T, TrackerError>,
+    fault: &mut Option<TrackerError>,
+) -> Option<T> {
     read.map_err(|error| {
         fault.get_or_insert(error);
     })
