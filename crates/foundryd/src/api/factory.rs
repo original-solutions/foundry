@@ -3598,8 +3598,6 @@ async fn project_factory(
             rules::field::DIRECTOR,
         ));
     }
-    // What a client on the previous release sends: the whole setting with `login` alone.
-    let login_only = edit.logins.is_none() && edit.login.is_some();
     let mut named: Vec<String> = Vec::new();
     for login in edit.logins.into_iter().flatten().chain(edit.login) {
         let login = login.trim();
@@ -3630,29 +3628,15 @@ async fn project_factory(
             rules::field::ON,
         )
     };
-    let held_on = settings
-        .project_factory
-        .get(&project)
-        .is_some_and(|factory| factory.on);
+    let held = settings.project_factory.get(&project).cloned();
+    let held = held.unwrap_or_default();
     let mut default_login = None;
     let logins = match named {
         named if !named.is_empty() => {
-            if edit.on && !held_on && !on_github_https(&held_project.repo) {
+            if edit.on && !held.on && !on_github_https(&held_project.repo) {
                 return Err(refused_url());
             }
-            // A `login`-only edit naming the stored first login keeps the stored list, so a
-            // client on the previous release that toggles the pause does not cut it to one.
-            let stored = settings
-                .project_factory
-                .get(&project)
-                .map(|factory| &factory.logins)
-                .filter(|stored| {
-                    login_only
-                        && stored
-                            .first()
-                            .is_some_and(|first| first.eq_ignore_ascii_case(&named[0]))
-                });
-            stored.cloned().unwrap_or(named)
+            named
         }
         _ if !edit.on => Vec::new(),
         _ => {
@@ -3663,7 +3647,7 @@ async fn project_factory(
             if let Some(answer) = view.at_coordinator(&headers, &path, &body).await? {
                 return Ok(answer);
             }
-            if held_on {
+            if held.on {
                 return Err(unprocessable_field(
                     format!(
                         "the factory of {:?} is on, and acts as its login: an edit of it names \
@@ -3707,24 +3691,29 @@ async fn project_factory(
             }
         }
     };
-    let held = settings.project_factory.get(&project);
-    let held_arbiter = held
-        .map(|factory| factory.arbiter.as_str())
-        .unwrap_or_default();
-    let held_director = held
-        .map(|factory| factory.director.as_str())
-        .unwrap_or_default();
-    let arbiter = held_arbiter.to_owned();
-    let director_changed = given_director.is_some_and(|director| director != held_director);
-    let director = given_director.unwrap_or(held_director).to_owned();
-    let logins_changed = held.is_none_or(|factory| {
-        factory.logins.len() != logins.len()
-            || factory
-                .logins
-                .iter()
-                .zip(&logins)
-                .any(|(held, given)| !held.eq_ignore_ascii_case(given))
-    });
+    let mut factory = ProjectFactory {
+        on: edit.on,
+        logins,
+        paused: edit.paused,
+        arbiter: held.arbiter.clone(),
+        director: given_director.unwrap_or_default().to_owned(),
+        priority: edit.priority.unwrap_or_default(),
+        merge_queue: edit.merge_queue.unwrap_or_default(),
+        release_manager: edit.release_manager.unwrap_or_default(),
+        machines: edit.machines.into_iter().flatten().collect(),
+        ..ProjectFactory::default()
+    };
+    fill_unnamed(&settings, &project, &mut factory, &keeps);
+    let queue = held.queue_with(&factory, &fields);
+    let mut factory = factory.with_queue(queue);
+    let (director, logins) = (&factory.director, &factory.logins);
+    let director_changed = *director != held.director;
+    let logins_changed = held.logins.len() != logins.len()
+        || held
+            .logins
+            .iter()
+            .zip(logins)
+            .any(|(held, given)| !held.eq_ignore_ascii_case(given));
     if !director.is_empty() {
         let refused = |reason: DirectorRefusal| {
             unprocessable_field(
@@ -3736,13 +3725,13 @@ async fn project_factory(
             )
         };
         if director_changed {
-            if let Some(reason) = director_refusal(&director, &logins, &[]) {
+            if let Some(reason) = director_refusal(director, logins, &[]) {
                 return Err(refused(reason));
             }
         } else if logins_changed
             && let Some(login) = logins
                 .iter()
-                .find(|login| login.eq_ignore_ascii_case(&director))
+                .find(|login| login.eq_ignore_ascii_case(director))
         {
             return Err(refused(DirectorRefusal::FactoryLogin(login.clone())));
         }
@@ -3764,20 +3753,13 @@ async fn project_factory(
                     rules::field::DIRECTOR,
                 ));
             };
-            if let Some(reason) = director_refusal(&director, &logins, &instructors) {
+            if let Some(reason) = director_refusal(director, logins, &instructors) {
                 return Err(refused(reason));
             }
         }
     }
-    let held_machines = held
-        .map(|factory| factory.machines.clone())
-        .unwrap_or_default();
-    let machines: BTreeSet<MachineId> = match edit.machines {
-        Some(given) => given.into_iter().collect(),
-        None => held_machines.clone(),
-    };
-    if let Some(unknown) = machines.iter().find(|machine| {
-        !held_machines.contains(machine) && !settings.machines.iter().any(|m| m.id == **machine)
+    if let Some(unknown) = factory.machines.iter().find(|machine| {
+        !held.machines.contains(machine) && !settings.machines.iter().any(|m| m.id == **machine)
     }) {
         return Err(unprocessable_field(
             format!(
@@ -3788,24 +3770,6 @@ async fn project_factory(
             rules::field::MACHINES,
         ));
     }
-    let mut factory = ProjectFactory {
-        on: edit.on,
-        logins,
-        paused: edit.paused,
-        arbiter,
-        director,
-        priority: edit
-            .priority
-            .unwrap_or_else(|| settings.priority_of(project)),
-        merge_queue: edit
-            .merge_queue
-            .unwrap_or_else(|| held.map(|factory| factory.merge_queue).unwrap_or_default()),
-        release_manager: edit
-            .release_manager
-            .unwrap_or_else(|| held.is_none_or(|factory| factory.release_manager)),
-        machines,
-        ..ProjectFactory::default()
-    };
     view.readable().await?;
     let stamp = view
         .edit(Edit::SetProjectFactory {
