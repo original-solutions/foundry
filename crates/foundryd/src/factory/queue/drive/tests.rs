@@ -58,6 +58,7 @@ struct Queue {
     shared: SharedSettings,
     now: Arc<AtomicU64>,
     generation: u64,
+    runs: AtomicU64,
 }
 
 impl Queue {
@@ -82,6 +83,7 @@ impl Queue {
             shared,
             now,
             generation: 1,
+            runs: AtomicU64::new(100),
         };
         queue.main_is_at(TIP);
         queue.main_says(TIP, "success");
@@ -132,7 +134,7 @@ impl Queue {
     fn run_said(&self, commit: &str, branch: &str, conclusion: &str) {
         let done = conclusion != "running";
         let status = if done { "completed" } else { "in_progress" };
-        let id = self.rig.fake.calls().len() as u64 + 100;
+        let id = self.runs.fetch_add(1, Ordering::SeqCst);
         self.rig.fake.put_ref_run(
             REPO,
             RefRun {
@@ -312,8 +314,30 @@ impl Queue {
             .collect()
     }
 
+    fn run(&self, pr: u64) -> RunId {
+        (1..6)
+            .rev()
+            .map(|attempt| run_of(pr, attempt))
+            .find(|run| !self.rig.events(run).is_empty())
+            .unwrap()
+    }
+
+    fn next_run(&self, pr: u64) -> RunId {
+        let last = self.run(pr);
+        self.ends(&last);
+        self.passed(pr, last.attempt() + 1)
+    }
+
+    fn fails_on_the_tip(&self, pr: u64) {
+        self.pass();
+        self.candidate_says(pr, "failure");
+        self.pass();
+        self.candidate_says(pr, "failure");
+        self.passes(2);
+    }
+
     fn steps(&self, pr: u64) -> Vec<String> {
-        self.steps_of(&run_of(pr, 1))
+        self.steps_of(&self.run(pr))
     }
 
     fn words(&self, pr: u64) -> Vec<String> {
@@ -328,14 +352,14 @@ impl Queue {
     }
 
     fn card(&self, board: &Board, pr: u64) -> RunQueue {
-        let card = board.runs.get(&run_of(pr, 1));
+        let card = board.runs.get(&self.run(pr));
         card.unwrap_or_else(|| panic!("#{pr} is not on {board:?}: {:?}", self.steps(pr)))
             .clone()
     }
 
     fn built(&self, pr: u64) -> Option<(u32, String, String, String)> {
         self.rig
-            .events(&run_of(pr, 1))
+            .events(&self.run(pr))
             .iter()
             .filter_map(Step::of)
             .filter_map(|step| match step {
@@ -385,7 +409,7 @@ impl Queue {
     }
 
     fn press(&self, pr: u64, waives: &[&str]) {
-        self.press_run(&run_of(pr, 1), pr, waives);
+        self.press_run(&self.run(pr), pr, waives);
     }
 
     fn press_run(&self, run: &RunId, pr: u64, waives: &[&str]) {
