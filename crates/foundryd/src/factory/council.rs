@@ -5,7 +5,6 @@ use foundry_proto::settings::CouncilLens;
 
 use crate::factory::github::read::is_instructor;
 use crate::factory::ledger::Ledger;
-use crate::factory::ledger::events::{Event, names};
 use crate::factory::ledger::read::CouncilHistory;
 use crate::factory::ledger::steps::{
     CouncilKind, CouncilSeatEnd, CouncilSettle, CouncilSite, PERSON_AT_FOUNDRY, RoundKind, Step,
@@ -596,16 +595,6 @@ pub struct Record {
     settled: Vec<Settle>,
 }
 
-fn step_of(event: &RunEvent) -> Option<Step> {
-    if event.event != names::STEP_CHANGED {
-        return None;
-    }
-    match Event::from_parts(&event.event, &event.data)? {
-        Event::StepChanged { step } => Some(Step::parse(&step)),
-        _ => None,
-    }
-}
-
 pub(super) fn site_of(site: Option<&CouncilSite>) -> Site {
     site.map_or(Site::None, |site| Site::At {
         path: site.path.clone(),
@@ -650,7 +639,7 @@ impl Record {
     pub fn of((events, settles): &CouncilHistory, pr: u64, kind: CouncilKind) -> Record {
         let mut record = Record::new(pr, kind);
         for event in events {
-            if let Some(step) = step_of(event) {
+            if let Some(step) = Step::of(event) {
                 record.fold(&step, event.ms);
             }
         }
@@ -788,7 +777,7 @@ pub fn open_at_stop((events, settles): &CouncilHistory, run: &RunId, pr: u64) ->
     let mut saved = Record::new(pr, CouncilKind::Review);
     let mut left_open_here = Vec::new();
     for event in events {
-        let Some(step) = step_of(event) else {
+        let Some(step) = Step::of(event) else {
             continue;
         };
         saved.fold(&step, event.ms);
@@ -984,7 +973,7 @@ pub fn reviews(
     Ok(ledger
         .issue_events(repo, issue)?
         .iter()
-        .filter_map(step_of)
+        .filter_map(Step::of)
         .filter_map(|step| match step {
             Step::CouncilSaved {
                 pr: of,
@@ -1001,7 +990,7 @@ pub fn reviews(
 
 pub fn marks(events: &[RunEvent]) -> Vec<Mark> {
     let mut marks: Vec<Mark> = Vec::new();
-    for step in events.iter().filter_map(step_of) {
+    for step in events.iter().filter_map(Step::of) {
         match step {
             Step::CouncilSaved {
                 kind: CouncilKind::Review,

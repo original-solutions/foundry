@@ -78,7 +78,7 @@ use std::time::Duration;
 use foundry_proto::away::{TrailEvent, TrailState};
 use foundry_proto::factory::{
     FactoryStatus, HeldUpKind, HostOptions, HostSession, HostSettings, IdentityKey, Keyboard,
-    ManualWorkspace, NotHolding, RunId, SessionTask, StuckCode,
+    ManualWorkspace, MergeQueue, NotHolding, RunId, SessionTask, StuckCode,
 };
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::EDITED_SEND_SINCE;
@@ -606,6 +606,13 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
             SettingKey::Director => "the Director setting".to_owned(),
             SettingKey::Council => "the council setting".to_owned(),
             SettingKey::Away => "the notification settings".to_owned(),
+            SettingKey::ProjectQueue(id) => {
+                let named = fleet.settings.projects.iter().find(|p| p.id == *id);
+                match named {
+                    Some(project) => format!("the merge queue of the project {}", project.name),
+                    None => "the merge queue of a project".to_owned(),
+                }
+            }
             SettingKey::Learning(id, _) => {
                 match fleet.settings.projects.iter().find(|p| p.id == *id) {
                     Some(project) => format!("a learning of the project {}", project.name),
@@ -1127,6 +1134,15 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
             }
             text
         }
+        Some(SettingValue::ProjectQueue(queue)) => format!(
+            "{}, Release Manager {}",
+            match queue.merge_queue {
+                MergeQueue::Off => "off",
+                MergeQueue::Press => "on press",
+                MergeQueue::Auto => "automatic",
+            },
+            if queue.release_manager { "on" } else { "off" }
+        ),
         Some(SettingValue::Host(HostSettings::Vims(vims))) => {
             crate::factory::vims::settings_text(vims)
         }
@@ -2825,6 +2841,78 @@ mod tests {
             );
             assert!(!name.contains(&world.peer.to_string()), "{name}");
         }
+    }
+
+    #[test]
+    fn an_overwritten_merge_queue_shows_what_was_kept_and_what_was_replaced() {
+        use foundry_proto::factory::{MergeQueue, ProjectQueue};
+
+        let mut world = World::new();
+        let (me, peer) = (world.me, world.peer);
+        let fleet = Fleet {
+            me,
+            records: Vec::new(),
+            settings: world.settings.clone(),
+            online: BTreeSet::new(),
+        };
+        let queued = |merge_queue, release_manager| {
+            value_text(
+                &fleet,
+                Some(&SettingValue::ProjectQueue(ProjectQueue {
+                    merge_queue,
+                    release_manager,
+                })),
+            )
+        };
+        assert_eq!(queued(MergeQueue::Off, true), "off, Release Manager on");
+        assert_eq!(
+            queued(MergeQueue::Press, true),
+            "on press, Release Manager on"
+        );
+        assert_eq!(
+            queued(MergeQueue::Auto, false),
+            "automatic, Release Manager off"
+        );
+
+        let project = Project {
+            id: ProjectId::random(),
+            name: "foundry".into(),
+            repo: "https://github.com/o/foundry.git".into(),
+        };
+        world.settings.projects.push(project.clone());
+        let key = SettingKey::ProjectQueue(project.id);
+        world.settings.overwritten.insert(
+            key.clone(),
+            Overwritten {
+                kept: Some(SettingValue::ProjectQueue(ProjectQueue {
+                    merge_queue: MergeQueue::Press,
+                    release_manager: true,
+                })),
+                lost: Some(SettingValue::ProjectQueue(ProjectQueue {
+                    merge_queue: MergeQueue::Auto,
+                    release_manager: false,
+                })),
+                lost_stamp: Stamp { seq: 2, by: peer },
+            },
+        );
+        let items = world.of(Kind::SettingOverwritten);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert!(items[0].id.ends_with(&format!(":{key}")), "{items:?}");
+        let what = &items[0].what;
+        assert!(
+            what.contains(
+                "edited the merge queue of the project foundry: kept on press, Release Manager \
+                 on; replaced automatic, Release Manager off"
+            ),
+            "{what}"
+        );
+
+        world.settings.projects.clear();
+        let what = &world.of(Kind::SettingOverwritten)[0].what;
+        assert!(
+            what.contains("edited the merge queue of a project: kept"),
+            "{what}"
+        );
     }
 
     #[test]
