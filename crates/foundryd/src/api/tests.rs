@@ -3547,6 +3547,7 @@ fn peer_session(owner: MachineId, version: u64, state: SessionState) -> AnyRecor
             run: None,
             origin: None,
             director_thread: false,
+            cut_off: false,
         },
     })
 }

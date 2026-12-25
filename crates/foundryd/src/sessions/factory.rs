@@ -1844,7 +1844,7 @@ impl Sessions {
                     .await
                     .unwrap_or_else(|error| Err(error.into()))
             } else {
-                self.inner.terminals.close(terminal).await
+                self.inner.close_cut_off(&live, terminal).await
             };
             match closed {
                 Ok(()) | Err(TerminalError::Gone(_) | TerminalError::Unknown(_)) => {}
@@ -1921,15 +1921,29 @@ impl Inner {
         }
     }
 
+    async fn close_cut_off(&self, live: &Live, terminal: TerminalId) -> Result<(), TerminalError> {
+        let running = self.runs(terminal).await && !live.body.lock().await.state.is_ended();
+        live.cut_off.store(running, Ordering::SeqCst);
+        let closed = self.terminals.close(terminal).await;
+        if closed.is_err() {
+            live.cut_off.store(false, Ordering::SeqCst);
+        }
+        closed
+    }
+
+    async fn runs(&self, terminal: TerminalId) -> bool {
+        matches!(
+            self.on_store(move |store| store.terminal(terminal)).await,
+            Ok(Some(record)) if !has_ended(&record)
+        )
+    }
+
     pub(super) async fn close_on_purpose(
         &self,
         live: &Live,
         terminal: TerminalId,
     ) -> Result<(), TerminalError> {
-        let running = matches!(
-            self.on_store(move |store| store.terminal(terminal)).await,
-            Ok(Some(record)) if !has_ended(&record)
-        );
+        let running = self.runs(terminal).await;
         if running {
             live.ending_on_purpose.fetch_add(1, Ordering::SeqCst);
         }

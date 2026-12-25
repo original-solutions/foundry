@@ -1301,6 +1301,7 @@ mod tests {
                 run: None,
                 origin: None,
                 director_thread: true,
+                cut_off: false,
             };
             let kept = ThreadSession {
                 kind: ThreadKind::Conversation,

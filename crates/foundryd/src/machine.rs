@@ -655,6 +655,7 @@ mod tests {
                 run: None,
                 origin: None,
                 director_thread: false,
+                cut_off: false,
             },
         });
         store.apply(&record, owner).unwrap();

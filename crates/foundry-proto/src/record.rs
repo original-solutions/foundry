@@ -91,6 +91,9 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
     pub director_thread: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub cut_off: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -355,6 +358,7 @@ pub(crate) mod tests {
                 run: None,
                 origin: None,
                 director_thread: false,
+                cut_off: false,
             },
         }
     }
@@ -946,6 +950,7 @@ pub(crate) mod tests {
                         run: None,
                         origin: None,
                         director_thread: false,
+                        cut_off: false,
                     },
                 }),
             ),
@@ -1170,6 +1175,7 @@ pub(crate) mod tests {
                     run: None,
                     origin: None,
                     director_thread: false,
+                    cut_off: false,
                 },
             }
         }

@@ -1194,6 +1194,7 @@ mod a_repo_whose_owner_has_capitals {
                 run: Some(run.clone()),
                 origin: None,
                 director_thread: false,
+                cut_off: false,
             };
             let record = AnyRecord::Session(Record {
                 owner: me,

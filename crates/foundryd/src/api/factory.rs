@@ -10007,6 +10007,7 @@ mod view_tests {
                 run: Some(run_id()),
                 origin: None,
                 director_thread: false,
+                cut_off: false,
             }
         }
 
@@ -15080,6 +15081,7 @@ mod the_owner_of_a_deleted_session {
                 run: None,
                 origin: None,
                 director_thread: false,
+                cut_off: false,
             },
         });
         api.store.lock().unwrap().apply(&deleted, owner).unwrap();
@@ -15242,6 +15244,7 @@ mod refusal_log {
                 run: None,
                 origin: None,
                 director_thread: false,
+                cut_off: false,
             },
         });
         store.apply(&record, me).unwrap();

@@ -2315,6 +2315,7 @@ mod tests {
                 run: None,
                 origin: None,
                 director_thread: false,
+                cut_off: false,
             };
             self.put_session(owner, body.clone(), false);
             body
@@ -6447,6 +6448,7 @@ mod tests {
             run: None,
             origin: None,
             director_thread: false,
+            cut_off: false,
         };
         world.put_session(me, session.clone(), false);
         assert_eq!(world.of(Kind::SetupFailed).len(), 1);
@@ -6946,6 +6948,7 @@ mod tests {
                 run: None,
                 origin: None,
                 director_thread: false,
+                cut_off: false,
             },
         });
         {
@@ -6993,6 +6996,7 @@ mod tests {
             run: None,
             origin: None,
             director_thread: false,
+            cut_off: false,
         };
         let record = AnyRecord::Session(Record {
             owner: me,
@@ -9899,6 +9903,7 @@ mod tests {
                     run: None,
                     origin: Some(Origin::Scheduled { schedule, slot }),
                     director_thread: false,
+                    cut_off: false,
                 },
             })
         }
