@@ -31,7 +31,11 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
         EditValue::Sets(value) => Some(Value::Setting(value)),
         EditValue::Removes => None,
     };
-    put(&mut next, &key, value, Stamp { seq, by: me });
+    let queue = queue_choice(held, edit);
+    let queue_alone = queue.is_some() && leaves_the_rest(held, edit);
+    if !queue_alone {
+        put(&mut next, &key, value, Stamp { seq, by: me });
+    }
     if matches!(
         (edit.value(), &key),
         (
@@ -53,36 +57,49 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
         *next.seen_mut(Family::Pause) = family_seen(held, Family::Pause);
         next.seen_mut(Family::Pause).insert(me, seq);
     }
-    if let Edit::SetProjectFactory {
-        project,
-        factory,
-        fields,
-    } = edit
-    {
-        let ours = held
-            .project_factory
-            .get(project)
-            .cloned()
-            .unwrap_or_default();
-        let queue = ours.queue_with(factory, fields);
-        if queue != ours.queue() {
-            put(
-                &mut next,
-                &StampKey::Setting(SettingKey::ProjectQueue(*project)),
-                Some(Value::Setting(SettingValue::ProjectQueue(queue))),
-                Stamp { seq, by: me },
-            );
-            *next.seen_mut(Family::Queue) = family_seen(held, Family::Queue);
-            next.seen_mut(Family::Queue).insert(me, seq);
-        }
+    if let Some((project, queue)) = queue {
+        put(
+            &mut next,
+            &StampKey::Setting(SettingKey::ProjectQueue(project)),
+            Some(Value::Setting(SettingValue::ProjectQueue(queue))),
+            Stamp { seq, by: me },
+        );
+        *next.seen_mut(Family::Queue) = family_seen(held, Family::Queue);
+        next.seen_mut(Family::Queue).insert(me, seq);
     }
     next.seen.insert(me, seq);
-    if let Some(family) = key.setting().family() {
+    if let Some(family) = key.setting().family().filter(|_| !queue_alone) {
         *next.seen_mut(family) = family_seen(held, family);
         next.seen_mut(family).insert(me, seq);
     }
     next.seq = seq;
     next
+}
+
+fn queue_choice(held: &SharedSettings, edit: &Edit) -> Option<(ProjectId, ProjectQueue)> {
+    let Edit::SetProjectFactory {
+        project,
+        factory,
+        fields,
+    } = edit
+    else {
+        return None;
+    };
+    let ours = held.project_factory.get(project);
+    let ours = ours.cloned().unwrap_or_default();
+    let queue = ours.queue_with(factory, fields);
+    (queue != ours.queue()).then_some((*project, queue))
+}
+
+fn leaves_the_rest(held: &SharedSettings, edit: &Edit) -> bool {
+    let Edit::SetProjectFactory {
+        project, factory, ..
+    } = edit
+    else {
+        return false;
+    };
+    let ours = held.project_factory.get(project);
+    ours.is_some_and(|ours| *ours == factory.clone().with_queue(ours.queue()))
 }
 
 fn limit_stamp(held: &SharedSettings, next: &Schedule, at: Stamp) -> Stamp {

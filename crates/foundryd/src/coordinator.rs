@@ -11378,11 +11378,15 @@ mod tests {
             let save = |held: &SharedSettings, factory: ProjectFactory| {
                 numbered(held, &chosen(factory), id(A))
             };
+            let last = |settings: &SharedSettings| Stamp {
+                seq: settings.seq,
+                by: id(A),
+            };
             let plain = save(&base(), unqueued());
             assert_eq!(queue_stamp(&plain), Stamp::NONE);
             let pressed = save(&plain, queued(MergeQueue::Press));
             let set = queue_stamp(&pressed);
-            assert_eq!(set, stamp_of(&pressed));
+            assert_eq!(set, last(&pressed));
             let toggled = save(&pressed, paused(queued(MergeQueue::Press)));
             assert_eq!(queue_stamp(&toggled), set);
             assert!(stamp_of(&toggled) > set);
@@ -11393,9 +11397,9 @@ mod tests {
                     ..queued(MergeQueue::Press)
                 },
             );
-            assert_eq!(queue_stamp(&managed), stamp_of(&managed));
+            assert_eq!(queue_stamp(&managed), last(&managed));
             let first = save(&base(), queued(MergeQueue::Auto));
-            assert_eq!(queue_stamp(&first), stamp_of(&first));
+            assert_eq!(queue_stamp(&first), last(&first));
         }
 
         #[test]
@@ -11534,7 +11538,7 @@ mod tests {
             ] {
                 let out = numbered(&held, &naming(&names, sent.clone()), id(B));
                 assert_eq!(queue_of(at(&out)), queue, "{names:?}");
-                let moved = queue_stamp(&out) == stamp_of(&out);
+                let moved = queue_stamp(&out).seq == out.seq;
                 assert_eq!(moved, queue != queue_of(at(&held)), "{names:?}");
             }
         }
