@@ -1697,30 +1697,43 @@ impl View {
     }
 
     async fn held_since(&self, keys: &[SettingKey], stamp: Stamp) -> Option<SharedSettings> {
-        let until = tokio::time::Instant::now() + COPY_WAIT;
-        loop {
-            let held = self.held_after_save().await?;
-            let stamps = keys
-                .iter()
-                .filter_map(|key| held.stamps.get(&StampKey::Setting(key.clone())));
-            if stamps.max().is_some_and(|at| *at >= stamp) {
-                return Some(held);
-            }
-            if tokio::time::Instant::now() >= until {
-                return None;
-            }
-            tokio::time::sleep(COPY_LOOK).await;
-        }
+        copy_since(&self.store, keys, stamp, COPY_WAIT).await
     }
 
     async fn held_after_save(&self) -> Option<SharedSettings> {
-        on_store(&self.store, |store| store.settings())
-            .await
-            .inspect_err(|error| {
-                tracing::warn!("a setting was saved, but not read back: {error}");
-            })
-            .ok()
+        settings_after_save(&self.store).await
     }
+}
+
+async fn copy_since(
+    store: &Arc<Mutex<Store>>,
+    keys: &[SettingKey],
+    stamp: Stamp,
+    within: std::time::Duration,
+) -> Option<SharedSettings> {
+    let until = tokio::time::Instant::now() + within;
+    loop {
+        let held = settings_after_save(store).await?;
+        let stamps = keys
+            .iter()
+            .filter_map(|key| held.stamps.get(&StampKey::Setting(key.clone())));
+        if stamps.max().is_some_and(|at| *at >= stamp) {
+            return Some(held);
+        }
+        if tokio::time::Instant::now() >= until {
+            return None;
+        }
+        tokio::time::sleep(COPY_LOOK).await;
+    }
+}
+
+async fn settings_after_save(store: &Arc<Mutex<Store>>) -> Option<SharedSettings> {
+    on_store(store, |store| store.settings())
+        .await
+        .inspect_err(|error| {
+            tracing::warn!("a setting was saved, but not read back: {error}");
+        })
+        .ok()
 }
 
 /// `value` as JSON, or the server error that says it could not be.
@@ -3849,6 +3862,70 @@ async fn project_host(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod the_copy_after_a_save {
+        use std::time::Duration;
+
+        use super::*;
+
+        const KEY: SettingKey = SettingKey::ProjectFactory(ProjectId(uuid::Uuid::from_u128(7)));
+        const LOOKED: Duration = Duration::from_millis(500);
+        const LONG: Duration = Duration::from_secs(60);
+
+        fn stamp(seq: u64) -> Stamp {
+            Stamp {
+                seq,
+                by: MachineId(uuid::Uuid::from_u128(1)),
+            }
+        }
+
+        fn copy_at(seq: u64) -> SharedSettings {
+            SharedSettings {
+                seq,
+                stamps: [(StampKey::Setting(KEY), stamp(seq))].into(),
+                ..SharedSettings::default()
+            }
+        }
+
+        fn store_in(dir: &tempfile::TempDir) -> Arc<Mutex<Store>> {
+            let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
+            assert!(store.apply_settings(copy_at(1)).unwrap());
+            Arc::new(Mutex::new(store))
+        }
+
+        #[tokio::test]
+        async fn a_wait_for_the_copy_reads_the_settings_again_only_when_the_store_changes() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = store_in(&dir);
+            let keys = [KEY];
+            let wait = copy_since(&store, &keys, stamp(2), LONG);
+            tokio::pin!(wait);
+            assert_eq!(tokio::time::timeout(LOOKED, &mut wait).await.ok(), None);
+
+            let unannounced = serde_json::to_string(&copy_at(2)).unwrap();
+            rusqlite::Connection::open(dir.path().join("foundry.db"))
+                .unwrap()
+                .execute("UPDATE settings SET seq = 2, settings = ?1", [&unannounced])
+                .unwrap();
+            assert_eq!(tokio::time::timeout(LOOKED, &mut wait).await.ok(), None);
+
+            assert!(lock(&store).apply_settings(copy_at(3)).unwrap());
+            let held = tokio::time::timeout(LONG / 2, wait).await.unwrap();
+            assert_eq!(held, Some(copy_at(3)));
+        }
+
+        #[tokio::test]
+        async fn a_wait_ends_at_its_limit_when_the_copy_that_came_is_an_older_one() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = store_in(&dir);
+            let keys = [KEY];
+            let wait = copy_since(&store, &keys, stamp(3), LOOKED * 2);
+            tokio::pin!(wait);
+            assert_eq!(tokio::time::timeout(LOOKED, &mut wait).await.ok(), None);
+            assert!(lock(&store).apply_settings(copy_at(2)).unwrap());
+            assert_eq!(wait.await, None);
+        }
+    }
 
     mod factory_build_session {
         use super::*;
