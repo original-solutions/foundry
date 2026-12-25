@@ -139,6 +139,8 @@ enum NotPosting {
     Later(String),
 }
 
+type Poster = Result<Arc<dyn DirectorPoster>, NotPosting>;
+
 impl NotPosting {
     fn why(self) -> String {
         match self {
@@ -173,7 +175,14 @@ impl Desk {
         if given.is_none() && !held.open {
             return Err(moved_on(run));
         }
-        self.shown(&held, run, given)
+        let settled = given.as_ref().is_some_and(|given| given.posted.is_some())
+            || self.answering.busy().contains(run);
+        let cannot_post = if settled {
+            None
+        } else {
+            self.cannot_post(&self.poster(&held))
+        };
+        self.shown(&held, run, given, cannot_post)
     }
 
     pub fn answer(&self, run: &RunId, given: &[GivenAnswer]) -> Result<OpenDecision, Refused> {
@@ -188,11 +197,8 @@ impl Desk {
             .map_err(|refused| Refused::Invalid(not_accepted(&refused)))?;
         let _busy = self.answering.take(run).ok_or_else(|| answered(run))?;
         let poster = self.poster(&held);
-        if let Err(NotPosting::Cannot(why)) = &poster {
-            return Ok(OpenDecision {
-                cannot_post: Some((self.hide)(why)),
-                ..self.shown(&held, run, None)?
-            });
+        if let Some(why) = self.cannot_post(&poster) {
+            return self.shown(&held, run, None, Some(why));
         }
         self.holding(&held, run)?;
         let record = held.answers.answer(run, accepted).map_err(|error| {
@@ -202,7 +208,7 @@ impl Desk {
                 self.failed(&error)
             }
         })?;
-        self.go_on(&held, run, record, Some(poster))
+        self.go_on(&held, run, record, poster)
     }
 
     pub fn retry(&self, run: &RunId) -> Result<OpenDecision, Refused> {
@@ -218,9 +224,13 @@ impl Desk {
             )));
         };
         if record.resumed {
-            return self.recorded(&held, run, Ok(record));
+            return self.recorded(&held, run, Ok(record), None);
         }
-        self.go_on(&held, run, record, None)
+        if record.posted.is_some() {
+            return self.finish(&held, run);
+        }
+        let poster = self.poster(&held);
+        self.go_on(&held, run, record, poster)
     }
 
     fn go_on(
@@ -228,35 +238,37 @@ impl Desk {
         held: &Held,
         run: &RunId,
         record: RunAnswerRecord,
-        poster: Option<Result<Arc<dyn DirectorPoster>, NotPosting>>,
+        poster: Poster,
     ) -> Result<OpenDecision, Refused> {
-        if record.posted.is_none() {
-            let posted = if held.open {
-                poster
-                    .unwrap_or_else(|| self.poster(held))
-                    .map_err(NotPosting::why)
-                    .and_then(|poster| self.post(held, run, &record, &*poster))
-            } else {
-                Err(format!(
-                    "run {run} went on without this answer, so nothing was posted"
-                ))
-            };
-            match posted {
-                Ok(url) => held
-                    .answers
-                    .posted(run, &url)
-                    .map_err(|error| self.failed(&error))?,
-                Err(why) => {
-                    let failed = held.answers.failed(run, AnswerPart::Post, &why);
-                    return self.recorded(held, run, failed);
-                }
-            };
-        }
+        let cannot_post = self.cannot_post(&poster);
+        let posted = if held.open {
+            poster
+                .map_err(NotPosting::why)
+                .and_then(|poster| self.post(held, run, &record, &*poster))
+        } else {
+            Err(format!(
+                "run {run} went on without this answer, so nothing was posted"
+            ))
+        };
+        match posted {
+            Ok(url) => held
+                .answers
+                .posted(run, &url)
+                .map_err(|error| self.failed(&error))?,
+            Err(why) => {
+                let failed = held.answers.failed(run, AnswerPart::Post, &why);
+                return self.recorded(held, run, failed, cannot_post);
+            }
+        };
+        self.finish(held, run)
+    }
+
+    fn finish(&self, held: &Held, run: &RunId) -> Result<OpenDecision, Refused> {
         let done = match self.resume(held, run) {
             Ok(()) => held.answers.resumed(run),
             Err(why) => held.answers.failed(run, AnswerPart::Resume, &why),
         };
-        self.recorded(held, run, done)
+        self.recorded(held, run, done, None)
     }
 
     fn recorded(
@@ -264,12 +276,10 @@ impl Desk {
         held: &Held,
         run: &RunId,
         written: Result<RunAnswerRecord, RunAnswerError>,
+        cannot_post: Option<String>,
     ) -> Result<OpenDecision, Refused> {
-        let mut shown = self.shown(
-            held,
-            run,
-            Some(written.map_err(|error| self.failed(&error))?),
-        )?;
+        let written = written.map_err(|error| self.failed(&error))?;
+        let mut shown = self.shown(held, run, Some(written), cannot_post)?;
         if let Some(given) = &mut shown.given {
             given.working = false;
         }
@@ -296,9 +306,12 @@ impl Desk {
             })
             .collect();
         let at = |id: u64| format!("{}#issuecomment-{id}", asked.url);
+        let lines = poster
+            .as_posted(&decision::answered_lines(&record.answers))
+            .map_err(|error| error.to_string())?;
         if let Some(same) = earlier
             .iter()
-            .find(|comment| decision::is_answered_with(&comment.body, &record.answers))
+            .find(|comment| decision::is_answered_with(&comment.body, &lines))
         {
             return Ok(at(same.id));
         }
@@ -354,7 +367,7 @@ impl Desk {
         }
     }
 
-    fn poster(&self, held: &Held) -> Result<Arc<dyn DirectorPoster>, NotPosting> {
+    fn poster(&self, held: &Held) -> Poster {
         let watched = &held.watched;
         if let Some(why) = self.behind().map_err(NotPosting::Later)? {
             return Err(NotPosting::Cannot(why));
@@ -381,9 +394,9 @@ impl Desk {
         })
     }
 
-    fn cannot_post(&self, held: &Held) -> Option<String> {
-        match self.poster(held) {
-            Err(NotPosting::Cannot(why)) => Some((self.hide)(&why)),
+    fn cannot_post(&self, poster: &Poster) -> Option<String> {
+        match poster {
+            Err(NotPosting::Cannot(why)) => Some((self.hide)(why)),
             Ok(_) | Err(NotPosting::Later(_)) => None,
         }
     }
@@ -489,6 +502,7 @@ impl Desk {
         held: &Held,
         run: &RunId,
         given: Option<RunAnswerRecord>,
+        cannot_post: Option<String>,
     ) -> Result<OpenDecision, Refused> {
         let asked = &held.asked;
         let number = |number: u64| {
@@ -508,7 +522,7 @@ impl Desk {
                 .collect(),
             decided: held.decided.clone(),
             report: filled(&asked.report),
-            cannot_post: if posted { None } else { self.cannot_post(held) },
+            cannot_post,
             given: given.map(|given| GivenDecision {
                 failed: given.failed.or_else(|| {
                     (!given.resumed && !working).then(|| AnswerFailure {

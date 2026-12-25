@@ -14738,6 +14738,71 @@ mod view_tests {
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_post_whose_reply_was_lost_is_found_by_its_words_as_github_shows_them() {
+            for named in ["a_rollback_to_protocol_59_is_refused", HEAD] {
+                let fleet = waiting().await;
+                fleet[0].hub.lose(Op::DirectorPost, 1);
+                let said = format!("Make {named} pass.");
+                let answers = json!({ "answers": [
+                    { "id": "F1", "kind": "settle", "text": "Keep the change as it is." },
+                    { "id": "F2", "kind": "fix", "text": said },
+                ] });
+                let (_, shown) = fleet[0].post(&path("answer"), Some(answers)).await;
+                assert_eq!(shown["given"]["failed"]["part"], "post", "{shown}");
+                let body = &fleet[0].hub.comments(REPO, PR)[0];
+                assert!(body.contains("fix F2: Make ••• pass."), "{body}");
+                let (_, shown) = retry(&fleet[0]).await;
+                assert_eq!(shown["given"]["resumed"], true, "{shown}");
+                assert_eq!(shown["given"]["answers"][1]["text"], said, "{shown}");
+                let marked = marked(&fleet[0]);
+                assert_eq!(marked.len(), 1, "{marked:?}");
+                let posted = shown["given"]["posted"].as_str().unwrap();
+                assert!(
+                    posted.ends_with(&format!("#issuecomment-{}", marked[0].1)),
+                    "{posted}"
+                );
+            }
+        }
+
+        fn config_reads(machine: &Served) -> usize {
+            machine
+                .hub
+                .calls()
+                .iter()
+                .filter(|(op, _)| *op == Op::FileAt)
+                .count()
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn one_press_works_out_once_who_may_post() {
+            let fleet = waiting().await;
+            fleet[0].hub.fail(Op::DirectorPost, 2);
+            let (_, shown) = go_on(&fleet[0]).await;
+            assert_eq!(shown["given"]["failed"]["part"], "post", "{shown}");
+            assert_eq!(config_reads(&fleet[0]), 1);
+            let (_, shown) = retry(&fleet[0]).await;
+            assert_eq!(shown["given"]["failed"]["part"], "post", "{shown}");
+            assert_eq!(config_reads(&fleet[0]), 2);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_look_while_the_answer_is_being_sent_does_not_ask_who_may_post() {
+            let fleet = waiting().await;
+            let (arrived, release) = fleet[0].hub.hold(Op::DirectorPost);
+            let (first, (before, looked, after)) = tokio::join!(go_on(&fleet[0]), async {
+                arrived.await.unwrap();
+                let before = config_reads(&fleet[0]);
+                let looked = show(&fleet[0]).await;
+                let after = config_reads(&fleet[0]);
+                release.send(()).unwrap();
+                (before, looked, after)
+            });
+            assert_eq!(looked.1["given"]["working"], true, "{}", looked.1);
+            assert_eq!(after, before);
+            assert_eq!(first.1["given"]["resumed"], true, "{}", first.1);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn a_marked_comment_of_the_director_with_other_words_is_not_this_answers_post() {
             let fleet = waiting().await;
             let other = [GivenAnswer {

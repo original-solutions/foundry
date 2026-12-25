@@ -1077,6 +1077,7 @@ impl DirectorPoster for FakeDirector {
     }
 
     fn post_comment(&self, repo: &str, issue: u64, text: &str) -> Result<String, TrackerError> {
+        let body = self.as_posted(text)?;
         self.call(Op::DirectorPost, format!("{issue} {text}"), || {
             let mut hub = self.lock();
             hub.repo(repo)?;
@@ -1090,14 +1091,14 @@ impl DirectorPoster for FakeDirector {
                 .push(IssueComment {
                     id,
                     author: Some(self.login.clone()),
-                    body: text.to_owned(),
+                    body: body.clone(),
                     created_at: stamp(id),
                 });
             hub.director_calls.push(DirectorCall::Post {
                 login: self.login.clone(),
                 repo: repo.to_owned(),
                 issue,
-                text: text.to_owned(),
+                text: body,
             });
             Ok(format!(
                 "{}#issuecomment-{id}",

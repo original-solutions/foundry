@@ -460,7 +460,16 @@ describe("answering_the_director", () => {
       await screen.findByRole("alert");
       press("Copy fix f3: <instruction>");
       expect(await screen.findByText("Copied")).toBeDefined();
+      expect(screen.getByRole("button", { name: "Copied fix f3: <instruction>" })).toBeDefined();
       expect(writeText.mock.calls).toEqual([["fix f3: <instruction>"]]);
+    });
+
+    it("names the button for a copy that failed", async () => {
+      vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: async () => Promise.reject(new Error("refused")) } });
+      await show(ROLLBACK, { [read(ROLLBACK)]: says({ ...ROLLBACK.told, cannot_post: WHY }) });
+      await screen.findByRole("alert");
+      press("Copy fix f3: <instruction>");
+      expect((await screen.findByRole("button", { name: "Could not copy fix f3: <instruction>" })).textContent).toBe("Could not copy");
     });
   });
 

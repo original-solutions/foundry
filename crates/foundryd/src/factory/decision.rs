@@ -346,12 +346,16 @@ pub fn accept(given: &[GivenAnswer], questions: &[Question]) -> Result<Vec<Given
 }
 
 pub fn answered_comment(run: &RunId, answers: &[GivenAnswer]) -> String {
-    let lines: Vec<String> = answers.iter().map(answered_line).collect();
     format!(
         "A person answered the Director's question on the Foundry board.\n\n{}\n\n{NOT_EDITED}\n\n{}",
-        lines.join("\n"),
+        answered_lines(answers),
         marker(run)
     )
+}
+
+pub fn answered_lines(answers: &[GivenAnswer]) -> String {
+    let lines: Vec<String> = answers.iter().map(answered_line).collect();
+    lines.join("\n")
 }
 
 fn answered_line(answer: &GivenAnswer) -> String {
@@ -366,11 +370,10 @@ pub fn is_answered_comment(run: &RunId, body: &str) -> bool {
     last_line(body) == Some(marker(run).as_str())
 }
 
-pub fn is_answered_with(body: &str, answers: &[GivenAnswer]) -> bool {
-    answers.iter().all(|answer| {
-        let line = answered_line(answer);
-        body.lines().any(|said| said.trim_end() == line.trim_end())
-    })
+pub fn is_answered_with(body: &str, lines: &str) -> bool {
+    lines
+        .lines()
+        .all(|line| body.lines().any(|said| said.trim_end() == line.trim_end()))
 }
 
 pub fn lines_to_paste(question: &Question) -> Vec<String> {
@@ -1121,17 +1124,23 @@ mod tests {
             let second = given("f2", AnswerKind::Fix, "Widen it.");
             let both = [first.clone(), second.clone()];
             let body = answered_comment(&run(), &both);
-            assert!(is_answered_with(&body, &both));
-            assert!(is_answered_with(&body.replace('\n', "\r\n"), &both));
+            assert!(is_answered_with(&body, &answered_lines(&both)));
+            assert!(is_answered_with(
+                &body.replace('\n', "\r\n"),
+                &answered_lines(&both)
+            ));
             for other in [
                 given("f2", AnswerKind::Settle, "Widen it."),
                 given("f2", AnswerKind::Fix, "Widen"),
                 given("f3", AnswerKind::Fix, "Widen it."),
             ] {
-                assert!(!is_answered_with(&body, &[first.clone(), other]));
+                assert!(!is_answered_with(
+                    &body,
+                    &answered_lines(&[first.clone(), other])
+                ));
             }
             let less = answered_comment(&run(), &[first]);
-            assert!(!is_answered_with(&less, &both));
+            assert!(!is_answered_with(&less, &answered_lines(&both)));
         }
 
         #[test]

@@ -321,6 +321,7 @@ When the Director cannot tell whether a disputed review finding needs a change, 
 - If somebody else answered first, the card says so, and nothing more is posted.
 - If Foundry cannot post, because the project names no **Director** login or the login's token is not set, the card says why and gives the lines to paste instead.
 - If the card cannot read the question, for example while the acting coordinator runs an older Foundry, it says so and shows what the Director asked. The factory's comment on the issue gives the lines to paste.
+- If the factory is off, no machine is known to coordinate, or the run no longer waits for an answer, the card shows only that reason and **Read it again**.
 - The card's own **Retry** is not there while a question is open. **Resume** still is: it continues the build session without an answer. The session's own page has no **Retry** then either, and links the card.
 
 You can also answer on GitHub alone. The factory's comment on the issue opens with the question, lists two to four choices, links the pull request, and gives one line to paste for each choice.

@@ -106,11 +106,12 @@ function Choices({ question, pick, disabled, onPick }: { question: OpenQuestion;
 
 function Line({ line }: { line: string }) {
   const { said, copy } = useCopied(line);
+  const does = said === "copied" ? "Copied" : said === "failed" ? "Could not copy" : "Copy";
   return (
     <li className="flex items-start gap-1.5">
       <code className="block min-w-0 flex-1 rounded border border-(--flow-border) bg-(--flow-bg) px-2 py-1 font-flow-mono text-[11px] break-words whitespace-pre-wrap select-all">{line}</code>
-      <button type="button" aria-label={`Copy ${line}`} title="Copy" onClick={copy} className="flex min-h-6 shrink-0 cursor-pointer items-center gap-1 rounded px-1 text-[11px] text-(--flow-muted) hover:text-(--flow-text) max-md:min-h-10 max-md:min-w-10 max-md:justify-center">
-        {said === undefined ? <LucideCopy className="size-3" /> : <span className={said === "copied" ? "text-(--flow-ok)" : "text-(--flow-err)"}>{said === "copied" ? "Copied" : "Could not copy"}</span>}
+      <button type="button" aria-label={`${does} ${line}`} title={does} onClick={copy} className="flex min-h-6 shrink-0 cursor-pointer items-center gap-1 rounded px-1 text-[11px] text-(--flow-muted) hover:text-(--flow-text) max-md:min-h-10 max-md:min-w-10 max-md:justify-center">
+        {said === undefined ? <LucideCopy className="size-3" /> : <span className={said === "copied" ? "text-(--flow-ok)" : "text-(--flow-err)"}>{does}</span>}
       </button>
     </li>
   );
