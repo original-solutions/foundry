@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use foundry_proto::factory::{PoolMode, Provider};
+use foundry_proto::factory::{PoolMode, ProjectFactory, Provider};
 use foundry_proto::ids::{LessonId, MachineId, ProjectId, ScheduleId, SkillId};
 use foundry_proto::messages::{
-    AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE, RE_ADDS_SINCE, SCHEDULE_EFFORT_SINCE,
+    ALLOWED_MACHINES_SINCE, AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE, RE_ADDS_SINCE,
+    SCHEDULE_EFFORT_SINCE,
 };
 use foundry_proto::settings::{
     CouncilSettings, DirectorSettings, Edit, EditId, EditValue, Family, Overwritten,
@@ -11,8 +12,6 @@ use foundry_proto::settings::{
     StampKey,
 };
 use serde::Serialize;
-
-use super::edit_rules::held_director;
 
 pub(super) const NUMBERED_KEPT: u64 = 128;
 
@@ -103,7 +102,7 @@ pub(super) fn with_copy_among(
     mut copy: SharedSettings,
     speaks: &BTreeMap<MachineId, u16>,
 ) -> (SharedSettings, BTreeSet<SettingKey>) {
-    let mut refused = BTreeSet::new();
+    let mut refused: BTreeSet<SettingKey> = BTreeSet::new();
     for family in Family::ALL {
         if speak < family.since() {
             keep_family(held, &mut copy, family);
@@ -113,7 +112,28 @@ pub(super) fn with_copy_among(
         keep_pool(held, &mut copy);
     }
     if speak < DIRECTOR_SETTINGS_SINCE {
-        refused = keep_directors(held, &mut copy, speaks);
+        refused.extend(keep_in_factories(
+            held,
+            &mut copy,
+            speaks,
+            DIRECTOR_SETTINGS_SINCE,
+            false,
+            |theirs, ours| theirs.director.clone_from(&ours.director),
+        ));
+    }
+    if speak < ALLOWED_MACHINES_SINCE {
+        let none_held = held
+            .project_factory
+            .values()
+            .all(|factory| factory.machines.is_empty());
+        refused.extend(keep_in_factories(
+            held,
+            &mut copy,
+            speaks,
+            ALLOWED_MACHINES_SINCE,
+            none_held,
+            |theirs, ours| theirs.machines.clone_from(&ours.machines),
+        ));
     }
     if speak < RE_ADDS_SINCE {
         keep_returned(held, &mut copy);
@@ -125,7 +145,25 @@ pub(super) fn with_copy_among(
         keep_schedule_limits(held, &mut copy);
     }
     keep_keys(held, &mut copy);
-    (merge(held, &copy), refused)
+    let mut merged = merge(held, &copy);
+    if speak >= ALLOWED_MACHINES_SINCE {
+        restore_machines(&mut merged, held);
+        restore_machines(&mut merged, &copy);
+    }
+    (merged, refused)
+}
+
+fn restore_machines(merged: &mut SharedSettings, side: &SharedSettings) {
+    for (project, factory) in &side.project_factory {
+        let key = StampKey::Setting(SettingKey::ProjectFactory(*project));
+        let same_change = stamp(merged, &key) == stamp(side, &key);
+        if let Some(kept) = merged.project_factory.get_mut(project)
+            && same_change
+            && kept.machines.is_empty()
+        {
+            kept.machines.clone_from(&factory.machines);
+        }
+    }
 }
 
 fn take_limit(to: &mut Schedule, from: &Schedule) {
@@ -253,10 +291,13 @@ fn keep_pool(held: &SharedSettings, copy: &mut SharedSettings) {
     }
 }
 
-fn keep_directors(
+fn keep_in_factories(
     held: &SharedSettings,
     copy: &mut SharedSettings,
     speaks: &BTreeMap<MachineId, u16>,
+    since: u16,
+    unheard_is_older: bool,
+    keep: impl Fn(&mut ProjectFactory, &ProjectFactory),
 ) -> BTreeSet<SettingKey> {
     let held_at = |project: &ProjectId| {
         stamp(
@@ -265,17 +306,21 @@ fn keep_directors(
         )
     };
     let held_seen = family_seen(held, Family::Factory);
-    let director_known = |by: &MachineId, seq: u64| {
+    let field_known = |by: &MachineId, seq: u64| {
         speaks
             .get(by)
-            .is_some_and(|speak| *speak < DIRECTOR_SETTINGS_SINCE)
+            .map_or(unheard_is_older, |speak| *speak < since)
             || held_seen.get(by).is_some_and(|held| *held >= seq)
     };
     let copy_seen = family_seen(copy, Family::Factory);
-    let covered = copy_seen.iter().all(|(by, seq)| director_known(by, *seq));
+    let covered = copy_seen.iter().all(|(by, seq)| field_known(by, *seq));
     let kept = |project: &ProjectId, at: Stamp| {
-        (at <= held_at(project) || (covered && director_known(&at.by, at.seq)))
-            .then(|| held_director(held, project).to_owned())
+        (at <= held_at(project) || (covered && field_known(&at.by, at.seq))).then(|| {
+            held.project_factory
+                .get(project)
+                .cloned()
+                .unwrap_or_default()
+        })
     };
     let mut refused = BTreeSet::new();
     let stamps = copy.stamps.clone();
@@ -287,7 +332,7 @@ fn keep_directors(
     };
     for (project, theirs) in &mut copy.project_factory {
         match kept(project, at(project)) {
-            Some(director) => theirs.director = director,
+            Some(ours) => keep(theirs, &ours),
             None => {
                 refused.insert(SettingKey::ProjectFactory(*project));
             }
@@ -314,13 +359,13 @@ fn keep_directors(
                 kept(project, lost_stamp),
             ),
         ] {
-            let director = match ours {
-                Some(Some(SettingValue::ProjectFactory(ours))) => Some(ours.director.clone()),
+            let ours = match ours {
+                Some(Some(SettingValue::ProjectFactory(ours))) => Some(ours.clone()),
                 _ => guess,
             };
-            match (theirs, director) {
-                (Some(SettingValue::ProjectFactory(theirs)), Some(director)) => {
-                    theirs.director = director;
+            match (theirs, ours) {
+                (Some(SettingValue::ProjectFactory(theirs)), Some(ours)) => {
+                    keep(theirs, &ours);
                 }
                 (Some(SettingValue::ProjectFactory(_)), None) => {
                     refused.insert(key.clone());
@@ -337,7 +382,7 @@ fn keep_directors(
             .iter()
             .filter(|(key, stamp)| {
                 key.setting().family() == Some(Family::Factory)
-                    && !director_known(&stamp.by, stamp.seq)
+                    && !field_known(&stamp.by, stamp.seq)
             })
             .map(|(key, _)| key.setting().clone()),
     );
@@ -362,7 +407,7 @@ fn keep_directors(
     }
     let mut seen: BTreeMap<MachineId, u64> = copy_seen
         .into_iter()
-        .filter(|(by, seq)| director_known(by, *seq))
+        .filter(|(by, seq)| field_known(by, *seq))
         .collect();
     for (by, low) in &lowest {
         if let Some(seq) = seen.get_mut(by) {

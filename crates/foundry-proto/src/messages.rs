@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = RELEASE_MANAGER_SINCE;
+pub const PROTOCOL: u16 = ALLOWED_MACHINES_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -104,6 +104,7 @@ pub const SUITE_ELSEWHERE_SINCE: u16 = 55;
 pub const RULING_UNSEEN_SINCE: u16 = 56;
 pub const DIRECTOR_QUESTION_SINCE: u16 = 57;
 pub const RELEASE_MANAGER_SINCE: u16 = 58;
+pub const ALLOWED_MACHINES_SINCE: u16 = 59;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -2028,5 +2029,16 @@ mod release_manager_tests {
      {
         assert_eq!(RELEASE_MANAGER_SINCE, DIRECTOR_QUESTION_SINCE + 1);
         const { assert!(PROTOCOL >= RELEASE_MANAGER_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod allowed_machines_tests {
+    use super::*;
+
+    #[test]
+    fn the_allowed_machines_of_a_project_are_the_newest_thing_this_build_speaks() {
+        assert_eq!(ALLOWED_MACHINES_SINCE, RELEASE_MANAGER_SINCE + 1);
+        const { assert!(PROTOCOL >= ALLOWED_MACHINES_SINCE) };
     }
 }

@@ -716,4 +716,235 @@ mod a_busy_fleet_makes_the_gate_wait {
             assert!(!has_step(&rig, &run, "gate-could-not-run "));
         }
     }
+    mod allowed_machines {
+        use super::*;
+        use foundry_proto::factory::ProjectFactory;
+        use foundry_proto::settings::SharedSettings;
+        use std::sync::Arc;
+
+        const NONE_LEFT: &str =
+            "no allowed machine is left in the fleet: choose one in Settings → Projects";
+
+        fn mini() -> MachineId {
+            MachineId(uuid::Uuid::from_u128(0x4d))
+        }
+
+        fn only_on(machines: &[MachineId]) -> SharedSettings {
+            let mut settings = shared();
+            settings.machines.push(Machine {
+                id: mini(),
+                name: "mini".into(),
+                address: String::new(),
+                key: Hex::default(),
+            });
+            settings
+                .limits
+                .insert(mini(), settings.limits[&machine()].clone());
+            settings.project_factory.insert(
+                project_id(),
+                ProjectFactory {
+                    machines: machines.iter().copied().collect(),
+                    ..ProjectFactory::default()
+                },
+            );
+            settings
+        }
+
+        fn both_free() -> StoreView {
+            fleet(gate_machine(), 0, 0.1, ROOM, true)
+                .sample(sample(mini(), 3))
+                .held(mini(), gate_machine())
+                .speaks(mini(), SANDBOX_SINCE)
+                .online(mini())
+                .build()
+        }
+
+        fn step_with(rig: &Rig, run: &RunId, settings: &SharedSettings) -> GateStep {
+            advance(
+                &rig.ctx(),
+                run,
+                settings,
+                &mut open_slots(),
+                &crate::factory::placing::Alone,
+            )
+            .unwrap()
+        }
+
+        fn created_at(rig: &Rig) -> Vec<Target> {
+            calls(rig)
+                .into_iter()
+                .filter_map(|call| match call {
+                    Call::Create { target, .. } => Some(target),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        #[test]
+        fn a_gate_session_is_made_on_the_allowed_machine_though_another_is_freer() {
+            let (mut rig, run, _hub) = on();
+            rig.view = both_free();
+            rig.worker.on_create(Ok(gate_ws(1)));
+            rig.worker.on_start_session(Ok(gsession(1)));
+            step_with(&rig, &run, &only_on(&[mini()]));
+            assert_eq!(created_at(&rig), vec![Target::Machine(mini())]);
+        }
+
+        #[test]
+        fn a_local_gate_is_made_on_the_allowed_machine_though_another_is_freer() {
+            let (mut rig, run, _hub) = built();
+            rig.view = both_free();
+            rig.worker.on_create(Ok(gate_ws(1)));
+            step_with(&rig, &run, &only_on(&[mini()]));
+            assert_eq!(created_at(&rig), vec![Target::Machine(mini())]);
+        }
+
+        #[test]
+        fn a_gate_waits_naming_its_offline_allowed_machine_and_counts_no_failure() {
+            for (mut rig, run, _hub) in [on(), built()] {
+                rig.view = fleet(gate_machine(), 0, 0.1, ROOM, true).build();
+                for _ in 0..4 {
+                    waits(
+                        step_with(&rig, &run, &only_on(&[mini()])),
+                        "waiting for an allowed machine: mini: offline",
+                    );
+                }
+                nothing_was_counted_or_placed(&rig, &run);
+            }
+        }
+
+        #[test]
+        fn a_gate_waits_when_no_allowed_machine_is_left_in_the_fleet() {
+            for (mut rig, run, _hub) in [on(), built()] {
+                rig.view = both_free();
+                let mut settings = only_on(&[mini()]);
+                settings.machines.retain(|m| m.id != mini());
+                waits(step_with(&rig, &run, &settings), NONE_LEFT);
+                nothing_was_counted_or_placed(&rig, &run);
+            }
+        }
+
+        #[test]
+        fn the_hours_a_gate_waits_for_its_allowed_machine_are_left_out_of_the_time_limit() {
+            use crate::factory::runs::building::{LimitStep, time_limit};
+            for (mut rig, run, _hub) in [on(), built()] {
+                let began = rig.events(&run).last().unwrap().ms;
+                assert!(crate::wall::system_ms() - began > 100 * 60 * 60 * 1000);
+                rig.ledger = rig.ledger.at(1).with_wall(Arc::new(move || began));
+                rig.view = both_free();
+                let mut settings = only_on(&[mini()]);
+                settings.paused.insert(mini());
+                for _ in 0..2 {
+                    waits(
+                        step_with(&rig, &run, &settings),
+                        "waiting for an allowed machine: mini: paused",
+                    );
+                    assert_eq!(
+                        time_limit(&rig.ctx(), &run, &[]).unwrap(),
+                        LimitStep::Within
+                    );
+                }
+                nothing_was_counted_or_placed(&rig, &run);
+                let markers = rig
+                    .events(&run)
+                    .iter()
+                    .filter(|event| event.data["step"] == "machine-waiting")
+                    .count();
+                assert_eq!(markers, 1);
+                settings.paused.clear();
+                rig.worker.on_create(Ok(gate_ws(1)));
+                rig.worker.on_start_session(Ok(gsession(1)));
+                step_with(&rig, &run, &settings);
+                assert_eq!(created_at(&rig), vec![Target::Machine(mini())]);
+            }
+        }
+
+        fn over(rig: &Rig, run: &RunId) -> Vec<u64> {
+            rig.events(run)
+                .iter()
+                .filter(|event| event.data["step"] == "machine-wait-over")
+                .map(|event| event.ms)
+                .collect()
+        }
+
+        fn the_wait_stops_excusing_time(change: impl Fn(&mut SharedSettings), gates_free: u32) {
+            use crate::factory::runs::building::excused_waits;
+            for (mut rig, run, _hub) in [on(), built()] {
+                rig.view = both_free();
+                let mut settings = only_on(&[mini()]);
+                settings.paused.insert(mini());
+                waits(
+                    step_with(&rig, &run, &settings),
+                    "waiting for an allowed machine: mini: paused",
+                );
+                assert!(over(&rig, &run).is_empty());
+                change(&mut settings);
+                for _ in 0..2 {
+                    let step = advance(
+                        &rig.ctx(),
+                        &run,
+                        &settings,
+                        &mut Slots {
+                            runs_free: 1,
+                            gates_free,
+                        },
+                        &crate::factory::placing::Alone,
+                    )
+                    .unwrap();
+                    assert!(
+                        matches!(step, GateStep::Waiting { .. } | GateStep::Queued),
+                        "{step:?}"
+                    );
+                    let ended = over(&rig, &run);
+                    assert_eq!(ended.len(), 1, "{step:?}");
+                    let excused = excused_waits(&rig.events(&run), ended[0] + 1_000_000);
+                    assert!(excused.iter().all(|(_, to)| *to <= ended[0]), "{excused:?}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_list_cleared_while_a_gate_waits_brings_the_time_limit_back() {
+            the_wait_stops_excusing_time(
+                |settings| {
+                    settings.project_factory.clear();
+                    let every = settings.machines.iter().map(|m| m.id).collect::<Vec<_>>();
+                    settings.paused.extend(every);
+                },
+                1,
+            );
+        }
+
+        #[test]
+        fn a_gate_that_waits_for_a_gate_slot_no_longer_waits_for_its_allowed_machine() {
+            the_wait_stops_excusing_time(|_| {}, 0);
+        }
+
+        #[test]
+        fn a_session_that_goes_back_to_work_ends_its_gates_wait() {
+            for (mut rig, run, _hub) in [on(), built()] {
+                rig.view = both_free();
+                let mut settings = only_on(&[mini()]);
+                settings.paused.insert(mini());
+                waits(
+                    step_with(&rig, &run, &settings),
+                    "waiting for an allowed machine: mini: paused",
+                );
+                assert!(over(&rig, &run).is_empty());
+                show(&mut rig, &run, SessionState::Working, 1, &[]);
+                for _ in 0..2 {
+                    assert_eq!(step_with(&rig, &run, &settings), GateStep::NotReady);
+                    assert_eq!(over(&rig, &run).len(), 1);
+                }
+                rig.view = both_free();
+                waits(
+                    step_with(&rig, &run, &settings),
+                    "waiting for an allowed machine: mini: paused",
+                );
+                assert!(crate::factory::runs::building::waits_for_a_machine(
+                    &rig.events(&run)
+                ));
+            }
+        }
+    }
 }
