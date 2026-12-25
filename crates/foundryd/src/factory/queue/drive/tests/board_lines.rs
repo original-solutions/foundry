@@ -95,6 +95,21 @@ fn a_moved_tip_starts_a_stopped_queue_again() {
 }
 
 #[test]
+fn a_moved_tip_leaves_no_stop_of_the_old_one_in_the_record() {
+    let queue = stopped_queue();
+    let kept = || {
+        let records = queue.rig.ledger.queue_records();
+        let stops = records.stops(project_id(), |_| true).unwrap();
+        stops.into_iter().map(|stop| stop.tip).collect::<Vec<_>>()
+    };
+    assert_eq!(kept(), [TIP]);
+    queue.main_is_at(MOVED);
+    queue.main_says(MOVED, "success");
+    queue.pass();
+    assert_eq!(kept(), Vec::<String>::new());
+}
+
+#[test]
 fn a_check_cancelled_twice_stops_the_queue_at_once() {
     let queue = Queue::with(&[12]);
     queue.pass();

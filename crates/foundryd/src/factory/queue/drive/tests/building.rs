@@ -124,6 +124,26 @@ fn a_build_that_stopped_part_way_is_made_again_under_the_next_number() {
 }
 
 #[test]
+fn a_branch_that_is_there_already_is_never_built_on() {
+    for left in [candidate::build_branch(12, 1), candidate::branch(12, 1)] {
+        let queue = Queue::with(&[12]);
+        let made = queue
+            .rig
+            .ctx()
+            .tracker()
+            .unwrap()
+            .create_queue_ref(REPO, &left, TIP)
+            .unwrap();
+        assert_eq!(made, crate::factory::github::QueueRef::Made);
+        queue.try_pass().unwrap();
+        assert_eq!(queue.built(12), None, "{left}");
+        queue.passes(2);
+        assert_eq!(queue.built(12).unwrap().0, 2, "{left}");
+        assert_eq!(queue.refs(), [candidate::branch(12, 2)], "{left}");
+    }
+}
+
+#[test]
 fn a_number_is_never_used_twice_over_restarts_new_heads_and_runs() {
     let mut queue = Queue::with(&[12]);
     queue.pass();
