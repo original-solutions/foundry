@@ -11853,7 +11853,7 @@ mod tests {
             );
             let at_c = numbered(
                 &once_updated(&start, at_b.clone()),
-                &chosen(paused(queued(MergeQueue::Auto))),
+                &chosen(queued(MergeQueue::Auto)),
                 id(C),
             );
             for lost in [
@@ -11903,6 +11903,69 @@ mod tests {
                     item_queues(&out),
                     [(MergeQueue::Auto, false), (MergeQueue::Off, false)]
                 );
+            }
+        }
+
+        #[test]
+        fn an_item_that_lost_only_a_queue_names_the_save_that_chose_the_queue_it_shows() {
+            const C: u128 = 3;
+            let start = in_queue();
+            let at_a = numbered(&start, &chosen(queued(MergeQueue::Auto)), id(A));
+            let saves = |by: u128, first: &Edit, last: &Edit| {
+                numbered(&numbered(&start, first, id(by)), last, id(by))
+            };
+            let at_b = saves(
+                B,
+                &chosen(queued(MergeQueue::Off)),
+                &edit_of(queued(MergeQueue::Off)),
+            );
+            let at_c = saves(C, &edit_of(queued(MergeQueue::Press)), &chosen(unqueued()));
+            assert!(at(&at_b).queue_stamp < stamp_of(&at_a));
+            assert!(stamp_of(&at_a) < stamp_of(&at_c));
+            assert!(stamp_of(&at_c) < stamp_of(&at_b));
+            for out in among([&at_a, &at_b, &at_c]) {
+                assert_eq!(
+                    item_queues(&out),
+                    [(MergeQueue::Off, true), (MergeQueue::Auto, false)]
+                );
+                assert_eq!(lost_of(&out).1, stamp_of(&at_a));
+            }
+        }
+
+        #[test]
+        fn a_pause_made_twice_still_shows_the_save_it_replaced_beside_a_later_lost_queue() {
+            const C: u128 = 3;
+            let start = in_queue();
+            let at_a = numbered(&start, &chosen(queued(MergeQueue::Auto)), id(A));
+            let saves = |by: u128, edits: &[Edit]| {
+                edits
+                    .iter()
+                    .fold(start.clone(), |held, edit| numbered(&held, edit, id(by)))
+            };
+            let same = edit_of(queued(MergeQueue::Press));
+            let pause = edit_of(paused(unqueued()));
+            let one = once_updated(&saves(B, &[same.clone(), pause.clone()]), at_a.clone());
+            assert!(!lost_of(&one).0.paused);
+            let choice = chosen(queued(MergeQueue::Off));
+            let met = once_updated(&saves(C, &[same.clone(), same, choice]), at_a.clone());
+            let other = numbered(&met, &pause, id(C));
+            for out in [
+                once_updated(&one, other.clone()),
+                once_updated(&other, one.clone()),
+            ] {
+                assert!(at(&out).paused);
+                assert_eq!(
+                    item_queues(&out),
+                    [(MergeQueue::Off, false), (MergeQueue::Auto, false)]
+                );
+                let (lost, stamp) = lost_of(&out);
+                assert!(!lost.paused);
+                assert_eq!(stamp, stamp_of(&at_a));
+                let item = &out.overwritten[&SettingKey::ProjectFactory(portal().id)];
+                let Some(SettingValue::ProjectFactory(kept)) = &item.kept else {
+                    panic!("{item:?}");
+                };
+                assert!(kept.paused);
             }
         }
 
@@ -11957,7 +12020,10 @@ mod tests {
             let back = numbered(&in_queue(), &chosen(unqueued()), id(A));
             assert_eq!(queue_of(at(&back)), (MergeQueue::Off, true));
             assert_eq!(at(&back).queue_stamp, stamp_of(&back));
-            for held in [in_queue(), back] {
+            let mut unstamped = in_queue();
+            let factory = unstamped.project_factory.get_mut(&portal().id).unwrap();
+            factory.queue_stamp = Stamp::NONE;
+            for held in [in_queue(), back, unstamped] {
                 let (out, refused) = unheard(&held);
                 assert_eq!(
                     refused,

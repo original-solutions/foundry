@@ -704,7 +704,47 @@ fn show_queue(settings: &SharedSettings, project: &ProjectId, items: &mut [&mut 
         if let Some(lost) = factory_of(&mut item.lost) {
             keep_queue(lost, latest);
         }
+        if only_queue_lost(item) && latest.queue_stamp != Stamp::NONE {
+            item.lost_stamp = latest.queue_stamp;
+        }
     }
+}
+
+fn only_queue_lost(item: &Overwritten) -> bool {
+    let (Some(SettingValue::ProjectFactory(kept)), Some(SettingValue::ProjectFactory(lost))) =
+        (&item.kept, &item.lost)
+    else {
+        return false;
+    };
+    let mut lost = lost.clone();
+    keep_queue(&mut lost, kept);
+    lost == *kept
+}
+
+fn join_queue_item(
+    (a, sa): (&Overwritten, Stamp),
+    (b, sb): (&Overwritten, Stamp),
+) -> Option<(Overwritten, Stamp)> {
+    let whole = match (only_queue_lost(a), only_queue_lost(b)) {
+        (false, true) => a,
+        (true, false) => b,
+        _ => return None,
+    };
+    let later = if (sa, a.lost_stamp) >= (sb, b.lost_stamp) {
+        a
+    } else {
+        b
+    };
+    let joined = Overwritten {
+        kept: later.kept.clone(),
+        ..whole.clone()
+    };
+    let joined = if only_queue_lost(&joined) {
+        whole.clone()
+    } else {
+        joined
+    };
+    Some((joined, sa.max(sb)))
 }
 
 fn show_queues(settings: &mut SharedSettings) {
@@ -742,12 +782,25 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         None => (&a.seen, &b.seen),
     };
     for key in keys(a).union(&keys(b)) {
-        let (sa, sb) = (stamp(a, key), stamp(b, key));
+        let (mut sa, mut sb) = (stamp(a, key), stamp(b, key));
         let (mut va, mut vb) = (get(a, key), get(b, key));
+        let (seen_a, seen_b) = seen(key.setting());
         if let StampKey::Overwritten(SettingKey::ProjectFactory(project)) = key
-            && let (Some(Value::Item(a)), Some(Value::Item(b))) = (&mut va, &mut vb)
+            && let (Some(Value::Item(ia)), Some(Value::Item(ib))) = (&mut va, &mut vb)
         {
-            show_queue(&out, project, &mut [a, b]);
+            show_queue(&out, project, &mut [ia, ib]);
+            let had =
+                |seen, item: &Overwritten, at| covers(seen, at) && covers(seen, item.lost_stamp);
+            let dismissed = if only_queue_lost(ia) {
+                had(seen_a, ib, sb)
+            } else {
+                had(seen_b, ia, sa)
+            };
+            if !dismissed && let Some((joined, at)) = join_queue_item((ia, sa), (ib, sb)) {
+                (sa, sb) = (at, at);
+                *ia = joined.clone();
+                *ib = joined;
+            }
         }
         let (ra, rb) = match key {
             StampKey::Setting(SettingKey::Machine(id) | SettingKey::Paused(id)) => {
@@ -787,7 +840,6 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         } else {
             pooled(lost, pool)
         };
-        let (seen_a, seen_b) = seen(key.setting());
         let (seen_held, seen_lost) = if a_holds {
             (seen_a, seen_b)
         } else {
@@ -872,17 +924,24 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         }
         put(&mut out, key, held, stamp);
     }
-    for (setting, mut item, stamp) in conflicts {
+    for (setting, mut item, mut stamp) in conflicts {
+        let mut joined = false;
         if let SettingKey::ProjectFactory(project) = &setting
             && let Some(mut held) = out.overwritten.remove(&setting)
         {
             show_queue(&out, project, &mut [&mut held, &mut item]);
+            let at = self::stamp(&out, &StampKey::Overwritten(setting.clone()));
+            if let Some(join) = join_queue_item((&held, at), (&item, stamp)) {
+                (item, stamp) = join;
+                joined = true;
+            }
             out.overwritten.insert(setting.clone(), held);
         }
         let held_lost = out.overwritten.get(&setting).map(|i| i.lost_stamp);
         let key = StampKey::Overwritten(setting);
         let held = self::stamp(&out, &key);
         let replaces = match held_lost {
+            _ if joined => true,
             None => true,
             Some(held_lost) => (stamp, item.lost_stamp) > (held, held_lost),
         };
