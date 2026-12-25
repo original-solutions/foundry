@@ -2031,7 +2031,12 @@ impl Log {
             | Step::QueueBuilt { .. }
             | Step::QueueResult { .. }
             | Step::QueueLeft { .. }
-            | Step::QueueSentBack { .. } => {}
+            | Step::QueueSentBack { .. }
+            | Step::QueueWindow { .. }
+            | Step::QueueUnbuilt { .. }
+            | Step::QueueSteppedOut { .. }
+            | Step::QueueHeld { .. }
+            | Step::QueueCleared { .. } => {}
             Step::RulingGateRequested {
                 attempt,
                 k,

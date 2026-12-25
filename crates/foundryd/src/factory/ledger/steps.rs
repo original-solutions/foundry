@@ -190,6 +190,122 @@ impl fmt::Display for QueueSentBack {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueueFailure {
+    pub tree: String,
+    pub checks: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QueueUnbuilt {
+    Conflict,
+    Nothing,
+    Refused { words: String },
+}
+
+impl QueueUnbuilt {
+    fn parse(text: &str) -> Option<QueueUnbuilt> {
+        match (text, text.split_once(' ')) {
+            ("conflict", _) => Some(QueueUnbuilt::Conflict),
+            ("nothing", _) => Some(QueueUnbuilt::Nothing),
+            (_, Some(("refused", said))) => Some(QueueUnbuilt::Refused {
+                words: words(said)?,
+            }),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for QueueUnbuilt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            QueueUnbuilt::Conflict => f.write_str("conflict"),
+            QueueUnbuilt::Nothing => f.write_str("nothing"),
+            QueueUnbuilt::Refused { words } => write!(f, "refused {words}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QueueSteppedOut {
+    Failed { checks: Vec<String> },
+    Beside { pull: u64 },
+    TipRed { checks: Vec<String> },
+}
+
+impl QueueSteppedOut {
+    fn parse(text: &str) -> Option<QueueSteppedOut> {
+        match text.split_once(' ')? {
+            ("failed", checks) => Some(QueueSteppedOut::Failed {
+                checks: check_names(checks)?,
+            }),
+            ("beside", pull) => Some(QueueSteppedOut::Beside {
+                pull: canonical::<u64>(pull).filter(|pull| *pull > 0)?,
+            }),
+            ("tip-red", checks) => Some(QueueSteppedOut::TipRed {
+                checks: check_names(checks)?,
+            }),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for QueueSteppedOut {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            QueueSteppedOut::Failed { checks } => write!(f, "failed {}", check_names_text(checks)),
+            QueueSteppedOut::Beside { pull } => write!(f, "beside {pull}"),
+            QueueSteppedOut::TipRed { checks } => {
+                write!(f, "tip-red {}", check_names_text(checks))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueueHeldKind {
+    SentBackTwice,
+    NothingToMerge,
+    BuildRefused,
+    MergeRefused,
+    AnswerLost,
+    NoLanding,
+}
+
+impl QueueHeldKind {
+    const ALL: [QueueHeldKind; 6] = [
+        QueueHeldKind::SentBackTwice,
+        QueueHeldKind::NothingToMerge,
+        QueueHeldKind::BuildRefused,
+        QueueHeldKind::MergeRefused,
+        QueueHeldKind::AnswerLost,
+        QueueHeldKind::NoLanding,
+    ];
+
+    fn parse(text: &str) -> Option<QueueHeldKind> {
+        QueueHeldKind::ALL
+            .into_iter()
+            .find(|kind| kind.as_str() == text)
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            QueueHeldKind::SentBackTwice => "sent-back-twice",
+            QueueHeldKind::NothingToMerge => "nothing-to-merge",
+            QueueHeldKind::BuildRefused => "build-refused",
+            QueueHeldKind::MergeRefused => "merge-refused",
+            QueueHeldKind::AnswerLost => "answer-lost",
+            QueueHeldKind::NoLanding => "no-landing",
+        }
+    }
+}
+
+impl fmt::Display for QueueHeldKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 impl CouncilKind {
     fn parse(text: &str) -> Option<CouncilKind> {
         match text {
@@ -708,6 +824,34 @@ pub enum Step {
     QueueSentBack {
         head: String,
         why: QueueSentBack,
+    },
+    QueueWindow {
+        head: String,
+        k: u32,
+        entered: u64,
+        on: String,
+        misses: u32,
+        failed: Option<QueueFailure>,
+    },
+    QueueUnbuilt {
+        head: String,
+        k: u32,
+        why: QueueUnbuilt,
+    },
+    QueueSteppedOut {
+        head: String,
+        k: u32,
+        why: QueueSteppedOut,
+    },
+    QueueHeld {
+        head: String,
+        k: u32,
+        kind: QueueHeldKind,
+        words: String,
+    },
+    QueueCleared {
+        head: String,
+        k: u32,
     },
     RulingUnseen {
         k: u32,
@@ -1874,6 +2018,61 @@ fn parse_gate(text: &str) -> Option<Step> {
                 why: QueueSentBack::parse(why)?,
             })
         }
+        ("queue-window", Some(rest)) => {
+            let (window, failed) = match rest.splitn(7, ' ').collect::<Vec<_>>()[..] {
+                [head, k, entered, on, misses] => ([head, k, entered, on, misses], None),
+                [head, k, entered, on, misses, tree, checks] => (
+                    [head, k, entered, on, misses],
+                    Some(QueueFailure {
+                        tree: commit(tree)?,
+                        checks: check_names(checks)?,
+                    }),
+                ),
+                _ => return None,
+            };
+            let [head, k, entered, on, misses] = window;
+            Some(Step::QueueWindow {
+                head: commit(head)?,
+                k: queue_build(k)?,
+                entered: canonical(entered)?,
+                on: commit(on)?,
+                misses: canonical(misses)?,
+                failed,
+            })
+        }
+        ("queue-unbuilt", Some(rest)) => {
+            let (head, k, why) = queue_candidate(rest)?;
+            Some(Step::QueueUnbuilt {
+                head,
+                k,
+                why: QueueUnbuilt::parse(why)?,
+            })
+        }
+        ("queue-stepped-out", Some(rest)) => {
+            let (head, k, why) = queue_candidate(rest)?;
+            Some(Step::QueueSteppedOut {
+                head,
+                k,
+                why: QueueSteppedOut::parse(why)?,
+            })
+        }
+        ("queue-held", Some(rest)) => {
+            let (head, k, held) = queue_candidate(rest)?;
+            let (kind, text) = held.split_once(' ')?;
+            Some(Step::QueueHeld {
+                head,
+                k,
+                kind: QueueHeldKind::parse(kind)?,
+                words: words(text)?,
+            })
+        }
+        ("queue-cleared", Some(rest)) => {
+            let (head, k) = rest.split_once(' ')?;
+            Some(Step::QueueCleared {
+                head: commit(head)?,
+                k: queue_build(k)?,
+            })
+        }
         ("council-saved", Some(rest)) => {
             let part: Vec<&str> = rest.splitn(6, ' ').collect();
             let [pr, kind, review, head, base, json] = part[..] else {
@@ -1957,6 +2156,21 @@ fn words(text: &str) -> Option<String> {
 
 fn queue_build(text: &str) -> Option<u32> {
     canonical::<u32>(text).filter(|k| *k > 0)
+}
+
+fn queue_candidate(text: &str) -> Option<(String, u32, &str)> {
+    let (head, rest) = text.split_once(' ')?;
+    let (k, rest) = rest.split_once(' ')?;
+    Some((commit(head)?, queue_build(k)?, rest))
+}
+
+fn check_names(text: &str) -> Option<Vec<String>> {
+    let names: Vec<String> = serde_json::from_str(text).ok()?;
+    (!names.is_empty() && check_names_text(&names) == text).then_some(names)
+}
+
+fn check_names_text(names: &[String]) -> String {
+    serde_json::to_string(names).expect("a list of names is JSON")
 }
 
 fn commit(text: &str) -> Option<String> {
@@ -2504,6 +2718,33 @@ impl fmt::Display for Step {
             }
             Step::QueueLeft { head, why } => write!(f, "queue-left {head} {why}"),
             Step::QueueSentBack { head, why } => write!(f, "queue-sent-back {head} {why}"),
+            Step::QueueWindow {
+                head,
+                k,
+                entered,
+                on,
+                misses,
+                failed,
+            } => {
+                write!(f, "queue-window {head} {k} {entered} {on} {misses}")?;
+                match failed {
+                    Some(failed) => {
+                        write!(f, " {} {}", failed.tree, check_names_text(&failed.checks))
+                    }
+                    None => Ok(()),
+                }
+            }
+            Step::QueueUnbuilt { head, k, why } => write!(f, "queue-unbuilt {head} {k} {why}"),
+            Step::QueueSteppedOut { head, k, why } => {
+                write!(f, "queue-stepped-out {head} {k} {why}")
+            }
+            Step::QueueHeld {
+                head,
+                k,
+                kind,
+                words,
+            } => write!(f, "queue-held {head} {k} {kind} {words}"),
+            Step::QueueCleared { head, k } => write!(f, "queue-cleared {head} {k}"),
             Step::Unknown(text) => f.write_str(text),
         }
     }
