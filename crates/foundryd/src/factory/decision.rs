@@ -1109,6 +1109,15 @@ mod tests {
         }
 
         #[test]
+        fn a_comment_that_quotes_the_marker_and_goes_on_is_not_the_answer() {
+            let body = answered_comment(&run(), &[given("f1", AnswerKind::Settle, "Keep it.")]);
+            assert!(!is_answered_comment(
+                &run(),
+                &format!("{body}\n\nIs this right?")
+            ));
+        }
+
+        #[test]
         fn an_answer_pings_no_one_and_forges_no_marker() {
             let body = answered_comment(
                 &run(),

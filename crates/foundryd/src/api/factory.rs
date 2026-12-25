@@ -12567,6 +12567,9 @@ mod view_tests {
         use crate::factory::ledger::steps::Step;
         use crate::factory::runs::{Stop, StuckCode, StuckStop, recorded_reason};
         use crate::factory::worker::{LeaseLost, Lost};
+        use foundry_proto::factory::GivenAnswer;
+        use foundry_proto::messages::RUN_ANSWER_SINCE;
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
         const HEAD: &str = "89abcdef0123456789abcdef0123456789abcdef";
         const APPROVED: &str = "2026-12-01T00:00:00Z";
@@ -13202,20 +13205,7 @@ mod view_tests {
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn a_run_a_later_attempt_replaced_takes_no_answer() {
             let fleet = waiting().await;
-            let later = RunId::new(REPO, ISSUE, 2).unwrap();
-            fleet[0]
-                .ledger(3)
-                .write(
-                    &later,
-                    &Event::StepChanged {
-                        step: Step::Approved {
-                            at: APPROVED.into(),
-                        }
-                        .to_string(),
-                    },
-                    &Cause::new(CauseStep::Gate, "test"),
-                )
-                .unwrap();
+            replaced(&fleet[0]);
             for (status, answer) in [show(&fleet[0]).await, go_on(&fleet[0]).await] {
                 assert_eq!(status, 409, "{answer}");
                 assert_eq!(
@@ -13227,6 +13217,218 @@ mod view_tests {
                 );
             }
             assert!(!stored(&fleet[0]));
+        }
+
+        fn answer_stored(machine: &Served) {
+            let given = |id: &str, kind, text: &str| GivenAnswer {
+                id: id.into(),
+                kind,
+                text: text.into(),
+            };
+            machine
+                .ledger(3)
+                .run_answers()
+                .answer(
+                    &run_id(),
+                    vec![
+                        given("F1", AnswerKind::Settle, "Keep it."),
+                        given("F2", AnswerKind::Fix, "Add it."),
+                    ],
+                )
+                .unwrap();
+        }
+
+        fn post_recorded(machine: &Served) {
+            machine
+                .ledger(3)
+                .run_answers()
+                .posted(&run_id(), "https://github.com/a/b/pull/12#issuecomment-1")
+                .unwrap();
+        }
+
+        fn replaced(machine: &Served) {
+            let later = RunId::new(REPO, ISSUE, 2).unwrap();
+            let step = Step::Approved {
+                at: APPROVED.into(),
+            }
+            .to_string();
+            machine
+                .ledger(3)
+                .write(
+                    &later,
+                    &Event::StepChanged { step },
+                    &Cause::new(CauseStep::Gate, "test"),
+                )
+                .unwrap();
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_recorded_post_is_never_made_again_even_when_its_comment_is_gone() {
+            let fleet = waiting().await;
+            answer_stored(&fleet[0]);
+            post_recorded(&fleet[0]);
+            assert!(fleet[0].hub.comments_on(REPO, PR).is_empty());
+            let (_, shown) = retry(&fleet[0]).await;
+            assert_eq!(shown["given"]["resumed"], true, "{shown}");
+            assert!(posts(&fleet[0]).is_empty());
+            assert_eq!(resumes(&fleet[0]), 1);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_stored_answer_of_a_run_that_went_on_is_not_posted() {
+            let fleet = waiting().await;
+            answer_stored(&fleet[0]);
+            replaced(&fleet[0]);
+            let (_, shown) = retry(&fleet[0]).await;
+            assert_eq!(
+                shown["given"]["failed"],
+                json!({
+                    "part": "post",
+                    "reason": format!(
+                        "run {} went on without this answer, so nothing was posted",
+                        run_id()
+                    ),
+                }),
+                "{shown}"
+            );
+            assert!(posts(&fleet[0]).is_empty());
+            assert_eq!(resumes(&fleet[0]), 0);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_posted_answer_of_a_run_that_went_on_counts_as_resumed_and_moves_no_label() {
+            let fleet = waiting().await;
+            answer_stored(&fleet[0]);
+            post_recorded(&fleet[0]);
+            replaced(&fleet[0]);
+            let (_, shown) = retry(&fleet[0]).await;
+            assert_eq!(shown["given"]["resumed"], true, "{shown}");
+            assert_eq!(resumes(&fleet[0]), 0);
+            assert!(!is_ready(&fleet[0]));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn only_the_directors_own_comment_with_the_marker_counts_as_the_post() {
+            let given = [GivenAnswer {
+                id: "F1".into(),
+                kind: AnswerKind::Settle,
+                text: "Keep it.".into(),
+            }];
+            let marked = decision::answered_comment(&run_id(), &given);
+            for (author, body) in [
+                ("a-stranger", marked.as_str()),
+                (DIRECTOR, "settle F9: No."),
+            ] {
+                let fleet = waiting().await;
+                fleet[0].hub.add_comment(REPO, PR, Some(author), body);
+                let (_, shown) = go_on(&fleet[0]).await;
+                assert_eq!(shown["given"]["resumed"], true, "{author}: {shown}");
+                assert_eq!(posts(&fleet[0]).len(), 1, "{author}");
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_machine_too_old_to_keep_an_answer_stops_it_before_it_is_stored() {
+            let fleet = waiting().await;
+            let other = MachineId::random();
+            {
+                let mut store = fleet[0].store.lock().unwrap();
+                let mut settings = store.settings().unwrap();
+                settings.seq += 1;
+                settings.machines.push(foundry_proto::settings::Machine {
+                    id: other,
+                    name: "machine-behind".into(),
+                    address: "100.64.0.9".into(),
+                    key: Default::default(),
+                });
+                assert!(store.apply_settings(settings).unwrap());
+            }
+            let speaks = |protocol| {
+                fleet[0]
+                    .store
+                    .lock()
+                    .unwrap()
+                    .note_factory_link(other, protocol)
+                    .unwrap();
+            };
+            speaks(RUN_ANSWER_SINCE - 1);
+            let why = format!(
+                "machine machine-behind speaks protocol {}, below {RUN_ANSWER_SINCE}, so an answer \
+                 given here could be lost: update that machine",
+                RUN_ANSWER_SINCE - 1
+            );
+            let (_, shown) = show(&fleet[0]).await;
+            assert_eq!(shown["cannot_post"], why, "{shown}");
+            let (_, shown) = go_on(&fleet[0]).await;
+            assert_eq!(shown["cannot_post"], why, "{shown}");
+            assert!(!stored(&fleet[0]));
+            assert!(posts(&fleet[0]).is_empty());
+            speaks(RUN_ANSWER_SINCE);
+            let (_, shown) = go_on(&fleet[0]).await;
+            assert_eq!(shown["given"]["resumed"], true, "{shown}");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_posted_answer_never_asks_for_a_line_to_paste() {
+            let fleet = waiting().await;
+            fleet[0].hub.fail(Op::RetryStuck, 1);
+            go_on(&fleet[0]).await;
+            fleet[0].hub.set_director(None);
+            let (_, shown) = show(&fleet[0]).await;
+            assert_eq!(shown["given"]["failed"]["part"], "resume", "{shown}");
+            assert_eq!(shown.get("cannot_post"), None, "{shown}");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_director_login_the_config_names_an_instructor_posts_nothing() {
+            let fleet = waiting().await;
+            fleet[0].hub.put_file(
+                REPO,
+                ".dw/config.yml",
+                HEAD,
+                "factory:\n  instructors: [softfac-bot, para-director]\n  base: main\n  \
+                 provision: []\n  gate: [cargo test]\n  limits: { minutes: 90, gate_retries: 2 }\n  \
+                 autonomy: pr\n",
+            );
+            let (_, shown) = go_on(&fleet[0]).await;
+            assert!(shown["cannot_post"].is_string(), "{shown}");
+            assert!(!stored(&fleet[0]));
+            assert!(posts(&fleet[0]).is_empty());
+        }
+
+        struct HeldFor(AtomicUsize);
+
+        impl Guard for HeldFor {
+            fn check(&self) -> Result<u64, LeaseLost> {
+                let left = |left: usize| left.checked_sub(1);
+                match self.0.try_update(Ordering::SeqCst, Ordering::SeqCst, left) {
+                    Ok(_) => Ok(3),
+                    Err(_) => Lost.check(),
+                }
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_lease_lost_at_any_step_stops_the_answer_before_that_steps_write() {
+            for (checks, status, part, posted, resumed) in [
+                (2, 409, Value::Null, 0, 0),
+                (3, 200, json!("post"), 0, 0),
+                (4, 200, json!("post"), 0, 0),
+                (5, 200, json!("resume"), 1, 0),
+                (6, 200, Value::Null, 1, 1),
+            ] {
+                let fleet = waiting().await;
+                fleet[0].hold(
+                    LeaseState::Held { generation: 3 },
+                    Arc::new(HeldFor(AtomicUsize::new(checks))),
+                );
+                let (answered, shown) = go_on(&fleet[0]).await;
+                assert_eq!(answered, status, "{checks}: {shown}");
+                assert_eq!(shown["given"]["failed"]["part"], part, "{checks}: {shown}");
+                assert_eq!(stored(&fleet[0]), status == 200, "{checks}");
+                assert_eq!(posts(&fleet[0]).len(), posted, "{checks}");
+                assert_eq!(resumes(&fleet[0]), resumed, "{checks}");
+            }
         }
 
         struct NeverHeld;
@@ -13250,35 +13452,13 @@ mod view_tests {
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn an_answer_cut_off_by_a_restart_is_shown_as_failed_with_the_part_left() {
             let fleet = waiting().await;
-            fleet[0]
-                .ledger(3)
-                .run_answers()
-                .answer(
-                    &run_id(),
-                    vec![
-                        foundry_proto::factory::GivenAnswer {
-                            id: "F1".into(),
-                            kind: AnswerKind::Settle,
-                            text: "Keep it.".into(),
-                        },
-                        foundry_proto::factory::GivenAnswer {
-                            id: "F2".into(),
-                            kind: AnswerKind::Fix,
-                            text: "Add it.".into(),
-                        },
-                    ],
-                )
-                .unwrap();
+            answer_stored(&fleet[0]);
             let (_, shown) = show(&fleet[0]).await;
             assert_eq!(
                 shown["given"]["failed"],
                 json!({ "part": "post", "reason": "Foundry stopped before it finished" })
             );
-            fleet[0]
-                .ledger(3)
-                .run_answers()
-                .posted(&run_id(), "https://github.com/a/b/pull/12#issuecomment-1")
-                .unwrap();
+            post_recorded(&fleet[0]);
             let (_, shown) = show(&fleet[0]).await;
             assert_eq!(shown["given"]["failed"]["part"], "resume", "{shown}");
         }

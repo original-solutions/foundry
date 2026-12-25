@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, renderHook, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AttentionItem } from "../attention/attention";
@@ -6,7 +6,7 @@ import type { GivenDecision, OpenDecision } from "../generated/rest";
 import { Shell, type ShellValue } from "../pages";
 import { heldUp, ME } from "../test-fixtures";
 import { fakeDaemon, FakeSocket, json, renderApp, type Routes, withFleet } from "../test-utils";
-import { forgetPicks } from "./decisionDraft";
+import { forgetPicks, OTHER, pickAnswer, usePicks } from "./decisionDraft";
 import { DecisionPart } from "./DecisionPart";
 import { FlowCard } from "./FlowCard";
 import { FlowPeek } from "./FlowPeek";
@@ -149,6 +149,18 @@ describe("answering_the_director", () => {
     expect((inside("peek").getByRole("textbox", { name: "Other answer for f3" }) as HTMLTextAreaElement).value).toBe("Accept it.");
   });
 
+  it("keeps no draft of an answer the daemon has stored, and leaves another run's alone", async () => {
+    await show(ROLLBACK, { [send(ROLLBACK)]: says(given(ROLLBACK, { resumed: true })) });
+    await question();
+    const other = { at: OTHER, text: "Not yet." } as const;
+    act(() => pickAnswer(RULES.run, "f6", other));
+    press("The documented rollback restriction is accepted.");
+    const { result } = renderHook(() => [usePicks(ROLLBACK.run), usePicks(RULES.run)]);
+    expect(Object.keys(result.current[0])).toEqual(["f3"]);
+    press("Continue");
+    await waitFor(() => expect(result.current).toEqual([{}, { f6: other }]));
+  });
+
   describe("what it shows", () => {
     it.each(RECORDED.map((at) => [at.issue, at] as const))("puts the whole question of #%i on one screen", async (_, at) => {
       await show(at);
@@ -242,6 +254,15 @@ describe("answering_the_director", () => {
       expect(button("Continue").disabled).toBe(false);
       press("Continue");
       await waitFor(() => expect(posts(daemon, RULES)).toEqual([{ answers: [{ id: "f6", kind, text: "Keep one of the two." }] }]));
+    });
+
+    it("Other takes no blank answer, whatever it does to the finding", async () => {
+      await show(RULES);
+      await question();
+      press("Other");
+      fireEvent.click(screen.getByRole("radio", { name: "It settles the finding" }));
+      type("Other answer for f6", "   ");
+      expect(button("Continue").disabled).toBe(true);
     });
 
     it("keep Continue disabled until every open question has an answer", async () => {
