@@ -195,6 +195,7 @@ A card has 12 px padding, radius 8, a `flow-card` fill and a `flow-border` strok
    - A 12 px loader in `flow-accent-text` turns once per second before the text. For `checks`, a 12 px GitHub mark (Primer's `mark-github` octicon) in `flow-muted` comes before the loader, and the row links to `{pr_url}/checks` in a new tab, underlined on hover only. It is plain text when the run has no `pr_url`.
    - The text is Inter 12 in `flow-muted`. Right-aligned comes the age of `activity_since` in `flow-dim`, left out when `activity_since` is absent.
    - The row is a `status`, named by its text and its age, such as `Waiting for GitHub checks, 4m`.
+   - Under a `waiting_on_machine` row the card shows `LiveRun.note`, which names each machine the run waits for and why, such as `builder: has not heard from the coordinator for over 5 minutes`. It is Inter 12 in `flow-muted`, wraps, and is left out when the run has no note.
 
    | `activity` | Text |
    |------------|------|
@@ -206,6 +207,7 @@ A card has 12 px padding, radius 8, a `flow-card` fill and a `flow-border` strok
    | `reviewing` | `Reviewing the pull request` |
    | `sending_back` | `Sending findings back to the build` |
    | `finishing` | `Marking the pull request ready` |
+   | `waiting_on_machine` | `Waiting for machine` |
    | `building`, `unknown` | no row |
 
 6. **Meta** (left out on Need you cards).
