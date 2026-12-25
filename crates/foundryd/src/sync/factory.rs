@@ -46,8 +46,8 @@ use foundry_proto::messages::{
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
 
-use super::pieces;
 use super::{BATCH, Inner, TICK, WARN_EVERY, lock, on_store};
+use super::{delivery, pieces};
 #[cfg(test)]
 use crate::store::Applied;
 use crate::store::factory::ToStore;
@@ -220,6 +220,7 @@ pub(super) struct Cursor {
     sent: u64,
     /// The highest version read into `pending` so far, held back or not.
     read: u64,
+    carried: u64,
     /// Records read above `sent`, in version order, that did not fit in the last message.
     pending: Vec<FactoryRecord>,
     /// Whether the batch `pending` came from was full, so more may wait above it.
@@ -234,10 +235,19 @@ impl Cursor {
         Self {
             sent: held,
             read: held,
+            carried: 0,
             pending: Vec::new(),
             more: false,
             warned: None,
         }
+    }
+
+    pub(super) fn sent(&self) -> u64 {
+        self.sent
+    }
+
+    pub(super) fn carried(&self) -> u64 {
+        self.carried
     }
 }
 
@@ -248,18 +258,18 @@ pub(super) enum Sent {
     Closed,
     /// Every factory record of this machine's that could be read has been sent.
     Done,
-    /// More wait: the next round should come as soon as the link's queue is empty, not a
-    /// [`TICK`] later.
+    /// More wait: the next round should come as soon as the message just sent has left the
+    /// link's queue, not a [`TICK`] later.
     More,
 }
 
 /// Sends one message of this machine's factory records above the cursor to `peer`, on a link
 /// in protocol `speak`: as many as fit in [`FACTORY_BATCH_BYTES`], from a batch of at most
 /// [`BATCH`] read and kept on the cursor until all of it is sent. One message a round, and only
-/// when the link's queue was empty as the round began (`room`), so a long catch-up leaves room
+/// when the last one has left the link's queue (`room`), so a long catch-up leaves room
 /// for the link's settings, its check of the machine list and P1's records, and none of them
 /// waits behind more than one factory message. It says [`Sent::More`] while more wait, so the
-/// round comes again once the queue is empty. Nothing goes when nothing is new: the P1 heartbeat keeps the link alive. A record
+/// round comes again once that message has left. Nothing goes when nothing is new: the P1 heartbeat keeps the link alive. A record
 /// of a kind the link's protocol does not carry ([`FactoryBody::since`]) is not sent, and the
 /// cursor moves past it, so a batch of only such records sends no message.
 ///
@@ -337,6 +347,9 @@ pub(super) async fn send_own(
     };
     if !records.is_empty() && !pieces::send(send, speak, text).await {
         return Sent::Closed;
+    }
+    if let Some(last) = records.last() {
+        cursor.carried = last.version;
     }
     cursor.sent = cursor.sent.max(newest);
     if cursor.more || !cursor.pending.is_empty() {
@@ -496,6 +509,7 @@ pub(super) async fn watch_own(inner: &Inner) {
                     super::tell(&inner.factory_changed);
                 }
                 seen = Some(newest);
+                delivery::watch(inner, newest);
             }
             Err(error) => {
                 if warned.is_none_or(|at| at.elapsed() >= WARN_EVERY) {

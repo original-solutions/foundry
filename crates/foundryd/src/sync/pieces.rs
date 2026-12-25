@@ -24,14 +24,18 @@ pub(super) async fn deflate(
 }
 
 pub(super) async fn send(send: &Sender<String>, speak: u16, text: String) -> bool {
+    send_counted(send, speak, text).await.is_some()
+}
+
+pub(super) async fn send_counted(send: &Sender<String>, speak: u16, text: String) -> Option<usize> {
     if speak < PIECES_SINCE || text.len() <= WHOLE_UP_TO {
-        return send_text(send, text).await;
+        return send_text(send, text).await.then_some(1);
     }
     let deflated = match deflate(text).await {
         Ok(deflated) => deflated,
         Err(error) => {
             tracing::warn!("sync: a message could not be deflated, so its link closes: {error}");
-            return false;
+            return None;
         }
     };
     let count = deflated.len().div_ceil(PIECE_BYTES);
@@ -42,10 +46,10 @@ pub(super) async fn send(send: &Sender<String>, speak: u16, text: String) -> boo
             last: n + 1 == count,
         };
         if !send_message(send, &message).await {
-            return false;
+            return None;
         }
     }
-    true
+    Some(count)
 }
 
 #[derive(Default)]

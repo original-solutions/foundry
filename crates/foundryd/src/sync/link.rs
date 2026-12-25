@@ -38,7 +38,9 @@ use tokio::time::{Instant, timeout, timeout_at};
 
 use super::factory::{self, Cursor, Sent};
 use super::pieces::{self, Assembling};
-use super::{BATCH, Conn, Inner, OFFLINE_AFTER, RETRY_REFUSED, TICK, WARN_EVERY, on_store};
+use super::{
+    BATCH, Conn, Inner, OFFLINE_AFTER, Opened, RETRY_REFUSED, TICK, WARN_EVERY, delivery, on_store,
+};
 use crate::store::factory::Arrived;
 
 /// Runs a link until it closes, the peer is silent for [`OFFLINE_AFTER`], the peer is not (or
@@ -58,12 +60,19 @@ pub(super) async fn run(
         Ok(opened) => opened,
         Err(why) => return why,
     };
-    let _opened = inner.opened(open.peer, open.speak, send.clone());
+    let opened = inner.opened(open.peer, open.speak, send.clone());
+    delivery::opened(
+        inner,
+        open.peer,
+        opened.number,
+        open.speak,
+        open.factory_sent,
+    );
     // The link counts as open before this waits on the store: a peer that has this machine's
     // hello may be sent to at once, and an edit sent before then would find no link.
     factory::spoke(inner, open.peer, open.speak).await;
     tokio::select! {
-        why = sending(inner, &send, &open) => why,
+        why = sending(inner, &send, &open, &opened) => why,
         why = reading(inner, &mut recv, open.peer, open.speak, catching) => why,
     }
 }
@@ -78,28 +87,28 @@ const ASKS_AGAIN: &str = "the link closed to ask again for the records this mach
 /// itself) or stops taking them. Changed settings go first in each round, so a peer just removed
 /// from the list is sent the copy that removed it before its link closes, and holds its own
 /// removal. New factory records go last, on a link that carries them, one message a round and
-/// only into an empty queue; while more of them wait, the next round starts as soon as the
-/// writer has taken everything queued.
+/// only once the last one has left the queue, whatever else is queued behind it; while more of
+/// them wait, the next round starts as soon as it has.
 ///
 /// The settings go once before the first tick, so no heartbeat precedes them. A round that
 /// is still running when a tick passes, because it waits on the store or on anything else, is
 /// covered by a heartbeat on that tick ([`beat`]), so a slow round never makes this machine
 /// look offline.
-async fn sending(inner: &Inner, send: &Sender<String>, open: &Open) -> String {
+async fn sending(inner: &Inner, send: &Sender<String>, open: &Open, opened: &Opened<'_>) -> String {
     let mut cursors = Cursors {
         sent: open.sent,
         factory_sent: Cursor::new(open.factory_sent),
         settings_sent: None,
         warned: None,
+        behind: usize::MAX,
     };
-    if !send_settings(inner, send, open, &mut cursors.settings_sent).await {
+    if !send_settings(inner, send, open, &mut cursors).await {
         return CLOSED.to_owned();
     }
     let mut every = tokio::time::interval(TICK);
     loop {
         every.tick().await;
-        let room = empty(send);
-        let round = round(inner, send, open, &mut cursors, room);
+        let round = round(inner, send, open, opened, &mut cursors);
         tokio::pin!(round);
         let next = loop {
             tokio::select! {
@@ -130,6 +139,13 @@ struct Cursors {
     settings_sent: Option<u64>,
     /// When the warning about an unreadable record of this machine's own last went out.
     warned: Option<Instant>,
+    behind: usize,
+}
+
+impl Cursors {
+    fn queued(&mut self, messages: usize) {
+        self.behind = self.behind.saturating_add(messages);
+    }
 }
 
 /// What follows a round.
@@ -145,26 +161,30 @@ enum Next {
 }
 
 /// One round of [`sending`]: the changed settings, the check that the peer is still linked with,
-/// this machine's new records, then its new factory records. `room` is whether the writer had
-/// taken everything queued when the round began.
+/// this machine's new records, then its new factory records.
 async fn round(
     inner: &Inner,
     send: &Sender<String>,
     open: &Open,
+    opened: &Opened<'_>,
     cursors: &mut Cursors,
-    room: bool,
 ) -> Next {
-    if !send_settings(inner, send, open, &mut cursors.settings_sent).await {
+    if !send_settings(inner, send, open, cursors).await {
         return Next::Closed;
     }
     if !links_with(inner, open.peer).await {
         tracing::info!("sync: {} left the machine list; link closed", open.peer);
         return Next::Left;
     }
-    if !send_own(inner, send, open, &mut cursors.sent, &mut cursors.warned).await {
+    if !send_own(inner, send, open, cursors).await {
         return Next::Closed;
     }
-    match factory::send_own(
+    let room = at_most(send, cursors.behind);
+    let (sent, carried) = (cursors.factory_sent.sent(), cursors.factory_sent.carried());
+    if room {
+        delivery::written(inner, open.peer, opened.number, sent);
+    }
+    let round = factory::send_own(
         inner,
         send,
         open.peer,
@@ -172,10 +192,21 @@ async fn round(
         &mut cursors.factory_sent,
         room,
     )
-    .await
-    {
+    .await;
+    if cursors.factory_sent.carried() != carried {
+        cursors.behind = 0;
+    }
+    if cursors.factory_sent.sent() != sent {
+        delivery::handed(
+            inner,
+            open.peer,
+            cursors.factory_sent.sent(),
+            cursors.factory_sent.carried(),
+        );
+    }
+    match round {
         Sent::Closed => Next::Closed,
-        Sent::More if drained(send).await => Next::Now,
+        Sent::More if drained(send, cursors.behind).await => Next::Now,
         Sent::More | Sent::Done => Next::Tick,
     }
 }
@@ -194,22 +225,22 @@ fn beat(send: &Sender<String>, open: &Open) -> bool {
     )
 }
 
-/// Whether this end's writer has taken everything queued on `send`. It may still be writing
-/// the last message it took.
-fn empty(send: &Sender<String>) -> bool {
-    send.capacity() == send.max_capacity()
+/// Whether this end's writer has taken all but the last `behind` messages queued on `send`. It
+/// may still be writing the last message it took.
+fn at_most(send: &Sender<String>, behind: usize) -> bool {
+    send.max_capacity() - send.capacity() <= behind
 }
 
-/// Waits until this end's writer has taken everything queued on `send` ([`empty`]), for at most
-/// a [`TICK`], and says whether it did.
-async fn drained(send: &Sender<String>) -> bool {
+/// Waits until this end's writer has taken all but the last `behind` messages queued on `send`
+/// ([`at_most`]), for at most a [`TICK`], and says whether it did.
+async fn drained(send: &Sender<String>, behind: usize) -> bool {
     let start = Instant::now();
     let mut step = 0u32;
     loop {
         if send.is_closed() {
             return false;
         }
-        if empty(send) {
+        if at_most(send, behind) {
             return true;
         }
         if start.elapsed() >= TICK {
@@ -233,18 +264,18 @@ async fn drained(send: &Sender<String>) -> bool {
 const DRAIN_POLL: Duration = Duration::from_millis(10);
 
 /// Sends the shared settings this machine holds when a coordinator is set and their `seq` is not
-/// the one last sent on this link (`last`), and says whether the link is still open. The copy is
+/// the one last sent on this link, and says whether the link is still open. The copy is
 /// the one for the link's protocol ([`foundry_proto::settings::SharedSettings::for_protocol`]).
 async fn send_settings(
     inner: &Inner,
     send: &Sender<String>,
     open: &Open,
-    last: &mut Option<u64>,
+    cursors: &mut Cursors,
 ) -> bool {
     if inner.coordinator().is_none() {
         return true;
     }
-    let prev = *last;
+    let prev = cursors.settings_sent;
     let settings = match on_store(&inner.store, move |store| store.settings_since(prev)).await {
         Ok(Some(settings)) => settings,
         Ok(None) => return true,
@@ -258,10 +289,11 @@ async fn send_settings(
         protocol: open.speak,
         settings: Box::new(settings.for_protocol(open.speak)),
     };
-    if !send_in_pieces(send, open.speak, &message).await {
+    let Some(queued) = send_in_pieces(send, open.speak, &message).await else {
         return false;
-    }
-    *last = Some(seq);
+    };
+    cursors.queued(queued);
+    cursors.settings_sent = Some(seq);
     true
 }
 
@@ -424,8 +456,8 @@ fn refuse_factory(peer: MachineId, error: &str) -> Instant {
     Instant::now()
 }
 
-/// Sends this machine's records above `sent`, reading and sending one message of at most
-/// [`BATCH`] at a time and moving `sent` past each one sent, and says whether the link is
+/// Sends this machine's records above the link's cursor, reading and sending one message of at most
+/// [`BATCH`] at a time and moving the cursor past each one sent, and says whether the link is
 /// still open. When nothing was sent, it sends one empty message, the heartbeat, so a read
 /// error never makes this machine look offline. While a round waits, [`sending`] sends the
 /// heartbeat itself.
@@ -439,12 +471,11 @@ async fn send_own(
     inner: &Inner,
     send: &Sender<String>,
     open: &Open,
-    sent: &mut u64,
-    warned: &mut Option<Instant>,
+    cursors: &mut Cursors,
 ) -> bool {
     let mut sent_any = false;
     loop {
-        let (me, above) = (inner.me, *sent);
+        let (me, above) = (inner.me, cursors.sent);
         let batch = match on_store(&inner.store, move |store| {
             store.since_limited(me, above, BATCH)
         })
@@ -452,13 +483,13 @@ async fn send_own(
         {
             Ok(batch) => batch,
             Err(error) => {
-                if warned.is_none_or(|at| at.elapsed() >= WARN_EVERY) {
+                if cursors.warned.is_none_or(|at| at.elapsed() >= WARN_EVERY) {
                     tracing::warn!(
                         "sync: this machine's records above version {above} cannot be read, \
                          so {} is not sent them: {error}",
                         open.peer
                     );
-                    *warned = Some(Instant::now());
+                    cursors.warned = Some(Instant::now());
                 }
                 break;
             }
@@ -467,16 +498,22 @@ async fn send_own(
             break;
         };
         let full = batch.len() == BATCH;
-        if !send_in_pieces(send, open.speak, &records_message(open, batch)).await {
+        let message = records_message(open, batch);
+        let Some(queued) = send_in_pieces(send, open.speak, &message).await else {
             return false;
-        }
-        *sent = newest;
+        };
+        cursors.queued(queued);
+        cursors.sent = newest;
         sent_any = true;
         if !full {
             break;
         }
     }
-    sent_any || send_message(send, &records_message(open, Vec::new())).await
+    if sent_any {
+        return true;
+    }
+    cursors.queued(1);
+    send_message(send, &records_message(open, Vec::new())).await
 }
 
 fn records_message(open: &Open, records: Vec<AnyRecord>) -> PeerMessage {
@@ -681,10 +718,14 @@ pub(super) async fn send_message(send: &Sender<String>, message: &impl Serialize
     }
 }
 
-async fn send_in_pieces(send: &Sender<String>, speak: u16, message: &impl Serialize) -> bool {
+async fn send_in_pieces(
+    send: &Sender<String>,
+    speak: u16,
+    message: &impl Serialize,
+) -> Option<usize> {
     match written(message) {
-        Some(text) => pieces::send(send, speak, text).await,
-        None => true,
+        Some(text) => pieces::send_counted(send, speak, text).await,
+        None => Some(0),
     }
 }
 
@@ -1526,6 +1567,7 @@ mod tests {
             takes_all: bool,
         ) {
             let mut taken = 0;
+            let mut lost = false;
             while let Some(text) = from.recv().await {
                 taken += 1;
                 while taken > 1 && !takes_all && stalled.load(Ordering::SeqCst) {
@@ -1534,7 +1576,8 @@ mod tests {
                     }
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
-                if taken > 1 && stalled.load(Ordering::SeqCst) {
+                lost |= taken > 1 && stalled.load(Ordering::SeqCst);
+                if lost {
                     if to.is_closed() {
                         return;
                     }
@@ -1905,7 +1948,7 @@ mod perf_drain {
             recv
         });
         let start = Instant::now();
-        assert!(drained(&send).await);
+        assert!(drained(&send, 0).await);
         let elapsed = start.elapsed();
         let _recv = popper.await.unwrap();
         assert!(
@@ -1924,7 +1967,7 @@ mod perf_drain {
             recv
         });
         let start = Instant::now();
-        assert!(drained(&send).await);
+        assert!(drained(&send, 0).await);
         let elapsed = start.elapsed();
         let _recv = popper.await.unwrap();
         assert!(
@@ -1938,7 +1981,7 @@ mod perf_drain {
         let (send, _recv) = tokio::sync::mpsc::channel::<String>(4);
         send.send("batch".to_owned()).await.unwrap();
         let start = Instant::now();
-        assert!(!drained(&send).await);
+        assert!(!drained(&send, 0).await);
         let elapsed = start.elapsed();
         assert!(
             elapsed >= TICK && elapsed < TICK + DRAIN_POLL,
