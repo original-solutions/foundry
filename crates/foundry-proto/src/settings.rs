@@ -1568,6 +1568,24 @@ pub struct Overwritten {
     pub lost_stamp: Stamp,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct KeptFactory {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub machines: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub director: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub priority: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub logins: bool,
+}
+
+impl KeptFactory {
+    fn is_none(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Edit {
@@ -1606,6 +1624,8 @@ pub enum Edit {
         factory: ProjectFactory,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         fields: Vec<String>,
+        #[serde(default, skip_serializing_if = "KeptFactory::is_none")]
+        keeps: KeptFactory,
     },
     SetHost {
         settings: HostSettings,
@@ -1723,12 +1743,14 @@ impl Edit {
                 project,
                 mut factory,
                 fields,
+                keeps,
             } if protocol < crate::messages::LOGINS_SINCE => {
                 factory.legacy_login = true;
                 Self::SetProjectFactory {
                     project,
                     factory,
                     fields,
+                    keeps,
                 }
             }
             other => other,
@@ -3753,6 +3775,7 @@ pub(crate) mod tests {
                     project,
                     factory: project_factory(),
                     fields: Vec::new(),
+                    keeps: KeptFactory::default(),
                 },
                 StampKey::Setting(SettingKey::ProjectFactory(project)),
                 EditValue::Sets(SettingValue::ProjectFactory(project_factory())),
@@ -3772,6 +3795,7 @@ pub(crate) mod tests {
                 project,
                 factory: project_factory(),
                 fields: Vec::new(),
+                keeps: KeptFactory::default()
             }
         );
         parse_error::<Edit>(r#"{"kind":"set_factory","settings":{"poll_seconds":5}}"#);
@@ -3862,6 +3886,7 @@ pub(crate) mod tests {
             project,
             factory: sent.clone(),
             fields: names.iter().map(|name| (*name).to_owned()).collect(),
+            keeps: KeptFactory::default(),
         };
         let named = edit(&["merge_queue"]);
         assert_round_trip(&named);
@@ -9547,6 +9572,55 @@ pub(crate) mod tests {
                 pub size: u64,
                 pub files: u32,
             }
+        }
+    }
+
+    #[test]
+    fn a_save_says_which_settings_it_keeps_and_one_that_says_nothing_keeps_none() {
+        let saves = |keeps| Edit::SetProjectFactory {
+            project: ProjectId::random(),
+            factory: project_factory(),
+            fields: Vec::new(),
+            keeps,
+        };
+        let plain = saves(KeptFactory::default());
+        let written = serde_json::to_value(&plain).unwrap();
+        assert!(written.get("keeps").is_none(), "{written}");
+        assert_eq!(serde_json::from_value::<Edit>(written).unwrap(), plain);
+        for (keeps, said) in [
+            (
+                KeptFactory {
+                    machines: true,
+                    ..KeptFactory::default()
+                },
+                serde_json::json!({"machines": true}),
+            ),
+            (
+                KeptFactory {
+                    director: true,
+                    ..KeptFactory::default()
+                },
+                serde_json::json!({"director": true}),
+            ),
+            (
+                KeptFactory {
+                    priority: true,
+                    ..KeptFactory::default()
+                },
+                serde_json::json!({"priority": true}),
+            ),
+            (
+                KeptFactory {
+                    logins: true,
+                    ..KeptFactory::default()
+                },
+                serde_json::json!({"logins": true}),
+            ),
+        ] {
+            let edit = saves(keeps);
+            let written = serde_json::to_value(&edit).unwrap();
+            assert_eq!(written["keeps"], said);
+            assert_eq!(serde_json::from_value::<Edit>(written).unwrap(), edit);
         }
     }
 }
