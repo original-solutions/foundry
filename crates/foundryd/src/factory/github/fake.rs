@@ -535,6 +535,7 @@ struct Repo {
     merges: BTreeMap<u64, (Actor, String)>,
     merged_at: BTreeMap<u64, String>,
     refusals: BTreeMap<u64, String>,
+    queue_ref_refusal: Option<String>,
     labels: Vec<String>,
     label_writes: u64,
     commits: BTreeMap<String, CommitShape>,
@@ -1393,6 +1394,10 @@ impl FakeGitHub {
         self.edit(repo, |at| {
             at.refusals.insert(pr, message.to_owned());
         });
+    }
+
+    pub fn refuse_queue_ref(&self, repo: &str, message: &str) {
+        self.edit(repo, |at| at.queue_ref_refusal = Some(message.to_owned()));
     }
 
     pub fn merge_at(&self, repo: &str, pr: u64, branch: &str, at: &str) {
@@ -2556,6 +2561,9 @@ impl Tracker for FakeGitHub {
         queue_branch(branch)?;
         full_id(sha)?;
         self.write(Op::CreateQueueRef, format!("{branch} {sha}"), repo, |at| {
+            if let Some(message) = at.queue_ref_refusal.take() {
+                return Ok(QueueRef::Refused { message });
+            }
             if at.tips.contains_key(branch) {
                 return Ok(QueueRef::Exists);
             }

@@ -1,0 +1,422 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use foundry_proto::factory::{ProjectFactory, RunId, RunQueue, RunQueueState};
+use serde_json::json;
+
+use super::*;
+use crate::factory::config::Review;
+use crate::factory::github::Tracker;
+use crate::factory::github::fake::{FakeIssue, FakePull, Op, approval_history};
+use crate::factory::github::read::{
+    BranchRules, ChangedFile, ChecksRule, RefJob, RefRun, RulesetView, RunPull, WorkflowRun,
+};
+use crate::factory::github::{CheckState, CheckStatus};
+use crate::factory::ledger::events::{Event, Outcome};
+use crate::factory::lifecycle::state::State;
+use crate::factory::runs::testing::{LABELED_AT, LOGIN, REPO, Rig, clocked, project_id};
+use crate::factory::worker::AlwaysHeld;
+
+mod board_lines;
+mod building;
+mod cleaning;
+mod holds;
+mod joining;
+mod restarting;
+mod sending_back;
+
+const TIP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const MOVED: &str = "cccccccccccccccccccccccccccccccccccccccc";
+const T0: u64 = 1_900_000_000_000;
+const MINUTE: u64 = 60_000;
+const RULESET: u64 = 7;
+const COUNCIL: &str = r#"{"seats":[{"lens":"correctness","model":"opus","effort":"high","ready":true,"win":"high","risk":"low"},{"lens":"shipping_risk","model":"opus","effort":"high","ready":true,"win":"high","risk":"low"},{"lens":"intent","model":"opus","effort":"high","ready":true,"win":"high","risk":"low"}],"clean":true,"diff_facts":"3a3130303634342031303036343420313131313131312032323232323232204d007372632f6c69622e727300330931097372632f6c69622e727300"}"#;
+const CONFIG: &str = "factory:\n  instructors: [tom]\n  base: main\n  provision: []\n  gate: [cargo test]\n  limits: { minutes: 90, gate_retries: 2 }\n  autonomy: pr\n  review: council\n  gate_in_ci: true\n  required_checks: [lint]\n";
+
+fn me() -> MachineId {
+    MachineId(uuid::Uuid::from_u128(1))
+}
+
+fn head(pr: u64) -> String {
+    format!("{pr:b<40}")
+}
+
+fn lint(pr: u64) -> String {
+    format!("https://github.com/{REPO}/actions/runs/{pr}/job/1")
+}
+
+fn issue_of(pr: u64) -> u64 {
+    pr - 4
+}
+
+fn run_of(pr: u64, attempt: u32) -> RunId {
+    RunId::new(REPO, issue_of(pr), attempt).unwrap()
+}
+
+struct Queue {
+    rig: Rig,
+    shared: SharedSettings,
+    now: Arc<AtomicU64>,
+    generation: u64,
+}
+
+impl Queue {
+    fn new() -> Self {
+        let mut rig = Rig::on_fake();
+        let now = clocked(&mut rig);
+        now.store(T0, Ordering::SeqCst);
+        rig.config.review = Review::Council;
+        rig.config.gate_in_ci = true;
+        rig.config.required_checks = vec!["lint".into()];
+        rig.settings.project.merge_queue = MergeQueue::Auto;
+        let mut shared = SharedSettings::default();
+        shared.project_factory.insert(
+            project_id(),
+            ProjectFactory {
+                on: true,
+                ..ProjectFactory::default()
+            },
+        );
+        let queue = Self {
+            rig,
+            shared,
+            now,
+            generation: 1,
+        };
+        queue.main_is_at(TIP);
+        queue.main_says(TIP, "success");
+        queue.rig.fake.put_branch_rules(
+            REPO,
+            "main",
+            BranchRules {
+                rulesets: vec![RULESET],
+                checks: vec![ChecksRule {
+                    ruleset: RULESET,
+                    contexts: vec!["lint".into()],
+                    strict: false,
+                }],
+            },
+        );
+        queue.rig.fake.put_ruleset(
+            REPO,
+            RULESET,
+            RulesetView {
+                name: "main".into(),
+                current_user_can_bypass: Some("never".into()),
+            },
+        );
+        queue
+    }
+
+    fn with(pulls: &[u64]) -> Self {
+        let queue = Self::new();
+        for pull in pulls {
+            queue.ready(*pull);
+        }
+        queue
+    }
+
+    fn main_is_at(&self, tip: &str) {
+        self.rig.fake.set_tip(REPO, "main", tip);
+        self.config_at(tip, CONFIG);
+    }
+
+    fn config_at(&self, tip: &str, text: &str) {
+        self.rig.fake.put_file(REPO, ".dw/config.yml", tip, text);
+    }
+
+    fn main_says(&self, commit: &str, conclusion: &str) {
+        self.run_said(commit, "main", conclusion);
+    }
+
+    fn run_said(&self, commit: &str, branch: &str, conclusion: &str) {
+        let done = conclusion != "running";
+        let status = if done { "completed" } else { "in_progress" };
+        let id = self.rig.fake.calls().len() as u64 + 100;
+        self.rig.fake.put_ref_run(
+            REPO,
+            RefRun {
+                id,
+                workflow_id: 1,
+                event: "push".into(),
+                head_sha: commit.into(),
+                head_branch: Some(branch.into()),
+                same_repo: true,
+                status: status.into(),
+                html_url: run_url(branch),
+            },
+            vec![RefJob {
+                name: "lint".into(),
+                status: status.into(),
+                conclusion: done.then(|| conclusion.to_owned()),
+            }],
+        );
+    }
+
+    fn ready(&self, pr: u64) -> RunId {
+        self.opened(pr);
+        self.passed(pr, 1)
+    }
+
+    fn opened(&self, pr: u64) {
+        let branch = format!("fac/{}-1", issue_of(pr));
+        let fake = &self.rig.fake;
+        fake.put_issue(
+            REPO,
+            issue_of(pr),
+            FakeIssue {
+                title: "Make it faster".into(),
+                body: "Do the thing.".into(),
+                author: Some("tom".into()),
+                labels: vec!["factory:pr-open".into()],
+                history: approval_history(LABELED_AT, "tom", &[]),
+                ..FakeIssue::default()
+            },
+        );
+        let mut pull = FakePull::new(pr, &branch, &head(pr));
+        pull.pull.is_draft = false;
+        pull.closes = vec![issue_of(pr)];
+        pull.files = vec![ChangedFile {
+            filename: "src/lib.rs".into(),
+            previous_filename: None,
+        }];
+        fake.put_pull(REPO, pull);
+        self.head_says(pr, CheckState::Passed);
+        fake.put_workflow_run(
+            REPO,
+            &lint(pr),
+            WorkflowRun {
+                event: "pull_request".into(),
+                head_sha: head(pr),
+                pulls: vec![RunPull {
+                    number: pr,
+                    base_ref: "main".into(),
+                }],
+                head_branch: Some(branch),
+                head_repo: Some(REPO.into()),
+            },
+        );
+    }
+
+    fn head_says(&self, pr: u64, state: CheckState) {
+        self.rig.fake.put_actions_checks(
+            REPO,
+            &head(pr),
+            vec![CheckStatus {
+                name: "lint".into(),
+                state,
+                conclusion: String::new(),
+                url: Some(lint(pr)),
+            }],
+        );
+    }
+
+    fn passed(&self, pr: u64, attempt: u32) -> RunId {
+        let run = run_of(pr, attempt);
+        let head = head(pr);
+        let branch = format!("fac/{}-1", issue_of(pr));
+        let step = |text: String| self.rig.step(&run, &text);
+        step(format!("approved {LABELED_AT}"));
+        self.told(
+            &run,
+            "claimed",
+            json!({"github_user": LOGIN, "machine": "00000000-0000-0000-0000-000000000002"}),
+        );
+        self.rig.moved(&run, State::Ready, State::Triage);
+        step("workspace-created 00000000-0000-0000-0000-000000000a11".into());
+        self.told(
+            &run,
+            "session_launched",
+            json!({
+                "base": "main", "branch": branch, "model": "opus", "model_instance": null,
+                "model_options": null, "resumed_from": null,
+                "thread_id": "00000000-0000-0000-0000-0000000005e5", "title": "Make it faster",
+                "worktree": "00000000-0000-0000-0000-000000000a11",
+            }),
+        );
+        self.rig.moved(&run, State::Triage, State::Building);
+        self.told(
+            &run,
+            "pr_opened",
+            json!({"pr": pr, "url": format!("https://github.com/{REPO}/pull/{pr}")}),
+        );
+        step("turn-read 1".into());
+        step(format!("ci-waiting 1 {head} 1 0 main"));
+        step(format!(
+            "gate-session-requested 1 1 {head} main 00000000-0000-0000-0000-000000000002 [\"It works.\"]"
+        ));
+        step("gate-created 1 00000000-0000-0000-0000-000000000b01".into());
+        step("gate-session-started 1 00000000-0000-0000-0000-0000000006e1".into());
+        step("gate-receipt-passed 1".into());
+        self.told(&run, "gate_command", json!({"attempt": 1, "command": "required check lint", "duration_ms": 0, "exit_code": 0}));
+        self.told(&run, "gate_finished", json!({"attempt": 1, "total_ms": 0}));
+        step(format!("gate-passed {head} 2"));
+        step(format!(
+            "council-requested 1 2 {head} 00000000-0000-0000-0000-000000000002 00000000-0000-0000-0000-000000000b01 1"
+        ));
+        step(format!("council-base 2 {TIP}"));
+        step("council-started 2".into());
+        step(format!("council-ended 2 {COUNCIL}"));
+        step(format!(
+            r#"council-saved {pr} review 1 {head} {TIP} {{"clean":true,"open":[],"closed":[],"settled":[]}}"#
+        ));
+        step("council-posted 2 1".into());
+        step("gate-ready-marked 1".into());
+        step("build-session-ended".into());
+        self.rig.moved(&run, State::Building, State::PrOpen);
+        run
+    }
+
+    fn told(&self, run: &RunId, name: &str, data: serde_json::Value) {
+        let event = Event::from_parts(name, &data).unwrap_or_else(|| panic!("{name}: {data}"));
+        self.rig.write(run, event);
+    }
+
+    fn ends(&self, run: &RunId) {
+        self.rig.write(
+            run,
+            Event::Finished {
+                outcome: Outcome::Stuck,
+                total_ms: 0,
+                gate_attempts: 0,
+                review_cycles: None,
+                pr_url: None,
+                pr_end: None,
+            },
+        );
+    }
+
+    fn try_pass(&self) -> Result<Board, RunError> {
+        drive(&self.rig.ctx(), &self.shared, me())
+    }
+
+    fn pass(&self) -> Board {
+        let board = self.try_pass().unwrap();
+        assert_eq!(self.faults(), BTreeMap::new());
+        board
+    }
+
+    fn faults(&self) -> BTreeMap<String, String> {
+        self.rig.reads.lock().unwrap().queue.faults.clone()
+    }
+
+    fn passes(&self, count: usize) -> Board {
+        (0..count).map(|_| self.pass()).last().unwrap()
+    }
+
+    fn steps_of(&self, run: &RunId) -> Vec<String> {
+        self.rig
+            .steps(run)
+            .into_iter()
+            .filter(|step| step.starts_with("queue-"))
+            .collect()
+    }
+
+    fn steps(&self, pr: u64) -> Vec<String> {
+        self.steps_of(&run_of(pr, 1))
+    }
+
+    fn words(&self, pr: u64) -> Vec<String> {
+        self.steps(pr)
+            .iter()
+            .map(|step| step.split(' ').next().unwrap().to_owned())
+            .collect()
+    }
+
+    fn last_step(&self, pr: u64) -> String {
+        self.steps(pr).pop().unwrap_or_default()
+    }
+
+    fn card(&self, board: &Board, pr: u64) -> RunQueue {
+        let card = board.runs.get(&run_of(pr, 1));
+        card.unwrap_or_else(|| panic!("#{pr} is not on {board:?}: {:?}", self.steps(pr)))
+            .clone()
+    }
+
+    fn built(&self, pr: u64) -> Option<(u32, String, String, String)> {
+        self.rig
+            .events(&run_of(pr, 1))
+            .iter()
+            .filter_map(Step::of)
+            .filter_map(|step| match step {
+                Step::QueueBuilt {
+                    k,
+                    commit,
+                    tree,
+                    on,
+                    ..
+                } => Some((k, commit, tree, on)),
+                _ => None,
+            })
+            .last()
+    }
+
+    fn candidate_says(&self, pr: u64, conclusion: &str) -> String {
+        let (k, commit, ..) = self
+            .built(pr)
+            .unwrap_or_else(|| panic!("#{pr} has no candidate: {:?}", self.steps(pr)));
+        self.run_said(&commit, &candidate::branch(pr, k), conclusion);
+        commit
+    }
+
+    fn calls(&self, op: Op) -> Vec<String> {
+        self.rig
+            .fake
+            .calls()
+            .into_iter()
+            .filter(|(known, _)| *known == op)
+            .map(|(_, line)| line)
+            .collect()
+    }
+
+    fn refs(&self) -> Vec<String> {
+        self.rig.ctx().tracker().unwrap().queue_refs(REPO).unwrap()
+    }
+
+    fn later(&self, ms: u64) {
+        self.now.fetch_add(ms, Ordering::SeqCst);
+    }
+
+    fn restart(&mut self) {
+        self.generation += 1;
+        self.rig.ledger = self.rig.ledger.at(self.generation);
+        self.rig.guard = Box::new(AlwaysHeld(self.generation));
+        self.rig.reads = Arc::default();
+    }
+
+    fn press(&self, pr: u64, waives: &[&str]) {
+        self.press_run(&run_of(pr, 1), pr, waives);
+    }
+
+    fn press_run(&self, run: &RunId, pr: u64, waives: &[&str]) {
+        let records = self.rig.ledger.queue_records();
+        let waives = waives.iter().map(|key| (*key).to_owned()).collect();
+        let press = records.press(run.clone(), head(pr), waives).unwrap();
+        records.add(project_id(), press).unwrap();
+    }
+
+    fn merges_at_its_candidate(&self, pr: u64) -> String {
+        use crate::factory::github::SquashMerge;
+        let merged = self
+            .rig
+            .fake
+            .squash_merge(REPO, pr, &head(pr), "m")
+            .unwrap();
+        let SquashMerge::Merged { sha } = merged else {
+            panic!("{merged:?}")
+        };
+        self.config_at(&sha, CONFIG);
+        sha
+    }
+}
+
+fn run_url(branch: &str) -> String {
+    format!(
+        "https://github.com/{REPO}/actions/runs/{}",
+        branch.replace('/', "-")
+    )
+}
+
+fn keys(card: &RunQueue) -> Vec<&str> {
+    card.holds.iter().map(|hold| hold.key.as_str()).collect()
+}
