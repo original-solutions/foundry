@@ -10,10 +10,10 @@ use futures::future::BoxFuture;
 use tokio::process::Command;
 
 use super::jobs::Jobs;
-use crate::factory::file_read::{Plain, WHOLE, plain_file, read_plain};
 use crate::factory::messages::{Message, review_session_again, review_session_first};
 use crate::factory::worker::{ReviewRead, ReviewStart, ReviewState};
 use crate::lock::lock;
+use crate::plain_file::{Plain, WHOLE, plain_file, read_plain};
 use crate::secrets::redact;
 use crate::session_keys::Refusal;
 use crate::sessions::factory::{GateStart, SendRefused};
@@ -551,7 +551,13 @@ async fn run(job: Job) {
     if result.is_some() {
         return job.set(Phase::Done);
     }
-    let pinned = Pinned::read(&worktree).await;
+    let pinned = match Pinned::read(&worktree).await {
+        Ok(pinned) => pinned,
+        Err(error) => {
+            tracing::warn!(%workspace, %error, "a review round's request or state cannot be read");
+            return job.ends(Phase::Lost, "the round's request or state cannot be read");
+        }
+    };
     job.set(Phase::Reviewing);
     let report = format!("{REVIEW_OUT}/report.md");
     let first = review_session_first(&report);
@@ -620,7 +626,7 @@ async fn run(job: Job) {
         Ok(None) => return job.ends(Phase::Lost, &exited("review", None)),
         Ok(Some(_)) => {}
     }
-    if Pinned::read(&worktree).await != pinned {
+    if !Pinned::read(&worktree).await.is_ok_and(|now| now == pinned) {
         let why = "the review session changed the round's request or state";
         tracing::warn!(%workspace, "{why}");
         return job.ends(Phase::Lost, why);
@@ -772,10 +778,18 @@ struct Pinned {
 }
 
 impl Pinned {
-    async fn read(worktree: &Path) -> Self {
-        Pinned {
-            request: read_plain(worktree, REVIEW_REQUEST, WHOLE).await.ok(),
-            state: read_plain(worktree, REVIEW_STATE, WHOLE).await.ok(),
+    async fn read(worktree: &Path) -> std::io::Result<Self> {
+        Ok(Pinned {
+            request: Self::one(worktree, REVIEW_REQUEST).await?,
+            state: Self::one(worktree, REVIEW_STATE).await?,
+        })
+    }
+
+    async fn one(worktree: &Path, path: &str) -> std::io::Result<Option<Plain>> {
+        match read_plain(worktree, path, WHOLE).await {
+            Ok(plain) => Ok(Some(plain)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
         }
     }
 }
@@ -1325,6 +1339,61 @@ mod tests {
         rig.release();
         rig.until(HEAD, ReviewState::Lost).await;
         assert_eq!(rig.log().len(), 2);
+    }
+
+    mod a_link_in_place_of_the_rounds_files {
+        use super::*;
+
+        fn link(rig: &Rig, path: &str) {
+            let inside = rig.host.worktree.join(path);
+            let outside = rig.dir.path().join("outside.json");
+            std::fs::copy(&inside, &outside).unwrap();
+            std::fs::remove_file(&inside).unwrap();
+            std::os::unix::fs::symlink(&outside, &inside).unwrap();
+        }
+
+        fn files(rig: &Rig) {
+            rig.write(REVIEW_REQUEST, "{\"head\":\"a\"}");
+            rig.write(REVIEW_STATE, "{\"round\":1}");
+        }
+
+        #[tokio::test]
+        async fn put_there_by_the_session_with_the_same_bytes_is_lost_with_no_post() {
+            for path in [REVIEW_REQUEST, REVIEW_STATE] {
+                let rig = Rig::new(0);
+                files(&rig);
+                rig.begin(HEAD, 1);
+                rig.until_reviewing().await;
+                link(&rig, path);
+                rig.release();
+                rig.until(HEAD, ReviewState::Lost).await;
+                assert_eq!(rig.log().len(), 2, "{path}");
+            }
+        }
+
+        #[tokio::test]
+        async fn there_before_the_session_starts_is_lost_with_no_session() {
+            for path in [REVIEW_REQUEST, REVIEW_STATE] {
+                let rig = Rig::new(0);
+                files(&rig);
+                link(&rig, path);
+                rig.begin(HEAD, 1);
+                rig.until(HEAD, ReviewState::Lost).await;
+                assert!(rig.host.started.lock().unwrap().is_empty(), "{path}");
+                assert_eq!(rig.log(), [rig.line("prepare", TOKEN)], "{path}");
+            }
+        }
+
+        #[tokio::test]
+        async fn files_the_session_leaves_alone_are_posted() {
+            let rig = Rig::new(0);
+            files(&rig);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            rig.release();
+            rig.until(HEAD, ReviewState::Done).await;
+            assert_eq!(rig.log().len(), 3);
+        }
     }
 
     #[tokio::test]

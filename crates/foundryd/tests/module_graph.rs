@@ -2787,12 +2787,13 @@ mod session_file_owners {
             "api/factory.rs",
             "api/review_round.rs",
             "api/session_job.rs",
+            "workspaces/review.rs",
         ];
         for path in readers {
             for shape in [["fs", "::", "read"], ["fs", "::", "read_to_string"]] {
                 assert!(
                     !files_with(&shape).contains_key(path),
-                    "{path}: read a worktree's file with file_read::read_plain"
+                    "{path}: read a worktree's file with plain_file::read_plain or plain_file::plain_file"
                 );
             }
         }
@@ -2837,15 +2838,15 @@ mod session_file_owners {
     }
 
     #[test]
-    fn only_file_read_opens_a_worktrees_file_without_following_a_link() {
+    fn only_plain_file_opens_a_worktrees_file_without_following_a_link() {
         let namers: BTreeSet<String> = production_files()
             .into_keys()
             .filter(|path| names(path, "O_NOFOLLOW"))
             .collect();
         assert_eq!(
             namers,
-            set(&["factory/file_read.rs", "workspaces/writable.rs"]),
-            "read it with file_read::plain_file; writable.rs only opens folders it is about to delete"
+            set(&["plain_file.rs", "workspaces/writable.rs"]),
+            "read it with plain_file::plain_file; writable.rs only opens folders it is about to delete"
         );
         assert!(
             !names("workspaces/writable.rs", "read_to_end"),

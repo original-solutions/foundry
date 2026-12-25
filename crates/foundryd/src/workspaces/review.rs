@@ -11,6 +11,7 @@ use std::thread;
 use std::time::Duration;
 
 use foundryd::clock::{self, Clock};
+use foundryd::plain_file::{WHOLE, plain_file};
 use foundryd::process::{drain, kill_group};
 use foundryd::workspaces::review_result::{
     COMMIT_LINE, EXIT_LINE, FINDING_LINE, LAST_LINE, ReviewExit, STATE_LINE,
@@ -411,7 +412,7 @@ fn run_mode(
             return u8::from(ReviewExit::WriteFailed);
         }
     }
-    let request = match read_request(&dir.join(request)) {
+    let request = match read_request(dir, request) {
         Ok(request) => request,
         Err(why) => {
             eprintln!("foundryd review-round: {why}");
@@ -473,8 +474,24 @@ fn run_mode(
     code
 }
 
-fn read_request(path: &Path) -> Result<Request, String> {
-    let bytes = fs::read(path).map_err(|error| format!("the request cannot be read: {error}"))?;
+fn read_whole(dir: &Path, path: &Path) -> io::Result<Vec<u8>> {
+    let path = dir.join(path);
+    let (folder, relative) = match path.strip_prefix(dir) {
+        Ok(relative) => (dir, relative),
+        Err(_) => (
+            path.parent().unwrap_or(dir),
+            Path::new(path.file_name().unwrap_or_default()),
+        ),
+    };
+    let relative = relative
+        .to_str()
+        .ok_or_else(|| io::Error::other("its path is not UTF-8"))?;
+    Ok(plain_file(folder, relative, WHOLE)?.head)
+}
+
+fn read_request(dir: &Path, path: &Path) -> Result<Request, String> {
+    let bytes =
+        read_whole(dir, path).map_err(|error| format!("the request cannot be read: {error}"))?;
     let request: Request = serde_json::from_slice(&bytes)
         .map_err(|error| format!("the request does not parse: {error}"))?;
     if !foundryd::workspaces::is_commit_id(&request.head) {
@@ -704,10 +721,12 @@ impl Round<'_> {
     }
 
     fn posting(&self) -> Result<Ended, u8> {
-        let text = fs::read_to_string(self.dir.join(REVIEWED)).map_err(|error| {
-            eprintln!("foundryd review-round: the reviewed file cannot be read: {error}");
-            u8::from(ReviewExit::NotStarted)
-        })?;
+        let text = read_whole(self.dir, Path::new(REVIEWED))
+            .and_then(|bytes| String::from_utf8(bytes).map_err(io::Error::other))
+            .map_err(|error| {
+                eprintln!("foundryd review-round: the reviewed file cannot be read: {error}");
+                u8::from(ReviewExit::NotStarted)
+            })?;
         let reviewed = parse_reviewed(&text, &self.request.head).ok_or_else(|| {
             eprintln!("foundryd review-round: the reviewed file is not for this head");
             u8::from(ReviewExit::NotStarted)
@@ -777,7 +796,7 @@ impl Round<'_> {
     }
 
     fn saved_state(&self) -> Result<Option<State>, u8> {
-        let bytes = fs::read(self.dir.join(STATE)).map_err(|error| {
+        let bytes = read_whole(self.dir, Path::new(STATE)).map_err(|error| {
             eprintln!("foundryd review-round: the state file cannot be read: {error}");
             u8::from(ReviewExit::StateFailed)
         })?;
@@ -1070,7 +1089,7 @@ impl Round<'_> {
             eprintln!("foundryd review-round: review exited {code:?}");
             return Err(u8::from(ReviewExit::ReviewFailed));
         }
-        read_verdict_file(&verdict)
+        read_verdict_file(self.dir, &verdict)
     }
 
     fn read_verdict(&self) -> Result<Verdict, u8> {
@@ -1080,7 +1099,7 @@ impl Round<'_> {
                 eprintln!("foundryd review-round: the output folder cannot be read: {error}");
                 u8::from(ReviewExit::ReviewFailed)
             })?;
-        read_verdict_file(&path)
+        read_verdict_file(self.dir, &path)
     }
 
     fn post(&self) -> Result<(String, bool), u8> {
@@ -1224,8 +1243,8 @@ fn parse_state(stdout: &[u8]) -> Result<Option<State>, u8> {
     })
 }
 
-fn read_verdict_file(path: &Path) -> Result<Verdict, u8> {
-    let bytes = fs::read(path).map_err(|error| {
+fn read_verdict_file(dir: &Path, path: &Path) -> Result<Verdict, u8> {
+    let bytes = read_whole(dir, path).map_err(|error| {
         eprintln!("foundryd review-round: review wrote no verdict: {error}");
         u8::from(ReviewExit::ReviewFailed)
     })?;
@@ -2290,7 +2309,7 @@ exit 0
                     request[field] = json!(value);
                     let path = f.ws.join("check.json");
                     fs::write(&path, request.to_string()).unwrap();
-                    assert_eq!(read_request(&path).is_ok(), ok, "{field} {value}");
+                    assert_eq!(read_request(&f.ws, &path).is_ok(), ok, "{field} {value}");
                     assert_eq!(foundryd::workspaces::is_commit_id(value), ok, "{value}");
                 }
             }
@@ -5373,6 +5392,38 @@ exit 0
             );
             assert!(f.ws.join(".factory/review-result.txt").exists());
             assert!(!tree.join(".factory").exists());
+        }
+
+        #[test]
+        fn a_link_in_place_of_a_file_the_post_step_reads_is_not_followed() {
+            for (name, want) in [
+                (".factory/review-request.json", ReviewExit::NotStarted),
+                (".factory/review-reviewed.txt", ReviewExit::NotStarted),
+                (".factory/review-state.json", ReviewExit::StateFailed),
+                (".factory/review-out/verdict.json", ReviewExit::ReviewFailed),
+            ] {
+                let f = fixture();
+                f.done();
+                let tree = tree(&f);
+                let request = with_base(&f, &base(&f));
+                assert_eq!(go(&f, Mode::Prepare, &request, Some(&tree)).0, 0);
+                assert_eq!(go(&f, Mode::Review, &request, Some(&tree)).0, 0);
+                let inside = f.ws.join(name);
+                let outside = f.stub.join("outside");
+                fs::copy(&inside, &outside).unwrap();
+                fs::remove_file(&inside).unwrap();
+                std::os::unix::fs::symlink(&outside, &inside).unwrap();
+                let code = run_mode(
+                    Mode::Post,
+                    Path::new(".factory/review-request.json"),
+                    &f.ws,
+                    Some(&tree),
+                    &f.tools(),
+                    &mut Vec::new(),
+                );
+                assert_eq!(code, u8::from(want), "{name}");
+                assert!(!f.subs().contains(&"post".to_string()), "{name}");
+            }
         }
 
         fn sees_the_true_diff(tamper: impl Fn(&Fixture)) {

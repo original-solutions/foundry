@@ -9,8 +9,8 @@ use futures::future::BoxFuture;
 use serde::de::DeserializeOwned;
 
 use super::jobs::Jobs;
-use crate::factory::file_read::{WHOLE, read_plain};
 use crate::factory::messages::Message;
+use crate::plain_file::{WHOLE, read_plain};
 use crate::secrets::redact;
 use crate::sessions::factory::ArbiterStart;
 use crate::sessions::{SessionError, Sessions};

@@ -165,9 +165,7 @@ use super::{
 use crate::coordinator::{Coordinator, CoordinatorError};
 use crate::factory::config::{self, DirectorRefusal, director_refusal};
 use crate::factory::council;
-use crate::factory::file_read::{
-    Git, ReadError, WHOLE, file_read, is_missing_or_a_link, read_plain,
-};
+use crate::factory::file_read::{Git, ReadError, file_read};
 use crate::factory::fleet::{Carrier, NOT_ROUTED, NotSent, Reach, TAIL_LIMIT};
 use crate::factory::github::write::create_label_if_missing;
 use crate::factory::github::{FactoryIdentity, Hiding, PullSummary, Tracker, TrackerError};
@@ -193,6 +191,7 @@ use crate::factory::worker::{
 };
 use crate::factory::{ActingCoordinator, Answering, Leased, Leases, github_repo, status};
 use crate::git_auth::{GITHUB_WEB, NoToken, github_page};
+use crate::plain_file::{WHOLE, is_missing_or_a_link, read_plain};
 use crate::secrets::{self, Secrets, redact};
 use crate::sessions::FactoryResumed;
 use crate::sessions::SessionError;
