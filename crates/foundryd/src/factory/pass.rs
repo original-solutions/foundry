@@ -706,6 +706,12 @@ pub fn run(world: &World<'_>, memo: &mut Memo) -> PassReport {
 pub fn fail(world: &World<'_>, memo: &mut Memo, error: String) -> PassReport {
     let pass = next_pass(world, memo);
     memo.tell(None);
+    if release_managing::holding(&memo.asked) > 0 {
+        forget_asked_if_over(world, memo);
+        if release_managing::holding(&memo.asked) == 0 {
+            world.book.give_gate(world.book.ticket(world.project.id));
+        }
+    }
     failed(world, memo, PassReport::default(), pass, error.into())
 }
 

@@ -100,6 +100,7 @@ pub fn holding(asked: &Mutex<Option<Asked>>) -> u32 {
 
 enum Reading {
     Running,
+    Silent,
     Unseen,
     Lost,
     Ended(Answer),
@@ -223,19 +224,24 @@ impl Asker<'_> {
             .release_manager_state(asked.workspace, &asked.commit)
         {
             Ok(read) => self.reading(&asked, read),
-            Err(WorkerError::Unreachable(_) | WorkerError::NotRouted(_)) => Reading::Running,
+            Err(WorkerError::Unreachable(_) | WorkerError::NotRouted(_)) => Reading::Silent,
             Err(error) => {
                 self.warn("the Release Manager was not read", &error.to_string());
                 Reading::Unseen
             }
         };
+        let mut asked = asked;
         let unread = match reading {
             Reading::Ended(answer) => {
                 self.end(&asked)?;
                 return Ok(answer);
             }
             Reading::Lost => return self.send_again(asked),
-            Reading::Running => 0,
+            Reading::Running => {
+                asked.unsent = None;
+                0
+            }
+            Reading::Silent => 0,
             Reading::Unseen => asked.unread + 1,
         };
         if unread >= UNSEEN_PASSES {
@@ -769,6 +775,51 @@ mod tests {
         assert_eq!(desk.follow(), Answer::NoAnswer(LOST.into()));
         assert_eq!(desk.worker.release_manager_starts().len(), 2);
         desk.ended();
+    }
+
+    #[test]
+    fn a_start_seen_running_is_never_sent_again() {
+        let desk = undelivered();
+        desk.worker
+            .on_release_manager_state(Err(WorkerError::Unreachable("no route".into())));
+        assert_eq!(desk.follow(), Answer::Running);
+        assert!(
+            desk.asked
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .unsent
+                .is_some()
+        );
+        desk.reads(ReleaseManagerState::Running);
+        assert_eq!(desk.follow(), Answer::Running);
+        desk.reads(ReleaseManagerState::Lost);
+        assert_eq!(desk.follow(), Answer::NoAnswer(LOST.into()));
+        assert_eq!(desk.worker.release_manager_starts().len(), 1);
+        desk.ended();
+    }
+
+    #[test]
+    fn a_second_start_whose_answer_was_lost_is_followed_and_not_sent_a_third_time() {
+        for (state, answer) in [
+            (
+                answered(),
+                Answer::Order(vec![placed(9, "small"), placed(12, "large")]),
+            ),
+            (ReleaseManagerState::Lost, Answer::NoAnswer(LOST.into())),
+        ] {
+            let desk = undelivered();
+            desk.worker
+                .on_start_release_manager(Err(WorkerError::Unreachable("timed out".into())));
+            desk.reads(ReleaseManagerState::Lost);
+            assert_eq!(desk.follow(), Answer::Running);
+            assert_eq!(desk.free(), 0);
+            desk.reads(state);
+            assert_eq!(desk.follow(), answer);
+            assert_eq!(desk.worker.release_manager_starts().len(), 2);
+            desk.ended();
+        }
     }
 
     #[test]

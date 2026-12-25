@@ -9810,6 +9810,14 @@ mod director {
             }
 
             fn gate_slot_after(lose: impl FnOnce(&mut Rig)) -> (bool, PassReport) {
+                let (free, report, _) = gate_slot_after_a(run, lose);
+                (free, report)
+            }
+
+            fn gate_slot_after_a(
+                pass: impl FnOnce(&World<'_>, &mut Memo) -> PassReport,
+                lose: impl FnOnce(&mut Rig),
+            ) -> (bool, PassReport, Rig) {
                 let mut rig = Rig::new();
                 let workspace = there(&mut rig);
                 ask(&rig, workspace);
@@ -9818,8 +9826,8 @@ mod director {
                 assert!(!rig.book.take_gate(other, 1, None));
                 rig.clock.advance(SNAPSHOT_EVERY);
                 lose(&mut rig);
-                let report = rig.pass();
-                (rig.book.take_gate(other, 1, None), report)
+                let report = rig.with_world(pass);
+                (rig.book.take_gate(other, 1, None), report, rig)
             }
 
             #[test]
@@ -9884,9 +9892,46 @@ mod director {
 
             #[test]
             fn a_pass_that_fails_and_still_holds_the_lease_keeps_the_slot() {
-                let (free, report) = gate_slot_after(|rig| rig.hub.fail("factory:ready", 1));
+                for call in ["factory:ready", "git/ref/heads/main"] {
+                    let (free, report) = gate_slot_after(|rig| rig.hub.fail(call, 1));
+                    assert!(report.failed.is_some(), "{call}: {report:?}");
+                    assert!(!free, "{call}");
+                }
+            }
+
+            #[test]
+            fn a_pass_that_never_began_frees_the_slot_once_its_time_or_the_lease_is_over() {
+                let never_began = |world: &World<'_>, memo: &mut Memo| {
+                    crate::factory::pass::fail(world, memo, "no store".into())
+                };
+                let (free, report, _) = gate_slot_after_a(never_began, |_| {});
                 assert!(report.failed.is_some(), "{report:?}");
                 assert!(!free);
+                let (free, _, _) = gate_slot_after_a(never_began, |rig| past_its_time(rig));
+                assert!(free);
+                let (free, _, _) = gate_slot_after_a(never_began, |rig| rig.guard = Box::new(Lost));
+                assert!(free);
+            }
+
+            #[test]
+            fn a_config_that_does_not_load_as_the_lease_is_lost_frees_the_slot_and_ends_nothing() {
+                let (free, report, rig) = gate_slot_after_a(run, |rig| {
+                    rig.hub.lock().config = format!("{CONFIG}  autonomy: nonsense\n");
+                    rig.hub.lock().head = SHA2.into();
+                    rig.guard_for(1);
+                });
+                assert!(report.lease_lost, "{report:?}");
+                assert_eq!(report.failed, None);
+                assert!(free);
+                let calls = rig.worker.inner.calls();
+                assert!(
+                    !calls
+                        .iter()
+                        .any(|call| matches!(call, Call::Archive { .. })),
+                    "{calls:?}"
+                );
+                assert!(!rig.status().holds);
+                assert_eq!(rig.status().idle, None);
             }
 
             fn past_its_time(rig: &Rig) {
