@@ -2102,15 +2102,18 @@ impl<'a, 'w> Pass<'a, 'w> {
         // flight, which is not read while the session may be at work, does not hide it.
         let resume_has_it = gate_holds && resume::takes_from_the_gate(&ctx, &k.events);
         if gating::gate_running(&k.events) && !resume_has_it {
-            let unmade = !gating::gate_holds_slot(&k.events);
-            if (unmade || gating::gate_session_running(&k.events) || k.seen.working_since.is_some())
+            let slotless = !gating::gate_holds_slot(&k.events);
+            if (slotless
+                || gating::gate_session_running(&k.events)
+                || k.seen.working_since.is_some())
                 && let Some(said) = self.time_limit(&ctx, k)?
             {
                 return Ok(said);
             }
             // Its slot is already counted: a gate in flight is polled, not placed. A gate at a
-            // host not yet made holds none, so the pass takes one for it to be made with.
-            return self.gate(&ctx, run, unmade, None);
+            // host not yet made holds none, so the pass takes one for it to be made with, and so
+            // does one that waits for its machine to hear, to start its session with.
+            return self.gate(&ctx, run, slotless, None);
         }
         if let Some(said) = self.stop_by_hand(&ctx, k)? {
             return Ok(said);

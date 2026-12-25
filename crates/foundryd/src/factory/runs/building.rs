@@ -590,12 +590,16 @@ pub(crate) fn open_machine_wait(
     if waits_for_a_machine(&ctx.ledger.read(run)?) {
         return Ok(());
     }
+    write_machine_wait(ctx, run, &Cause::new(cause, "machine-waiting"))
+}
+
+pub(super) fn write_machine_wait(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    cause: &Cause,
+) -> Result<(), RunError> {
     ctx.held()?;
-    ctx.write_step(
-        run,
-        &steps::Step::MachineWaiting,
-        &Cause::new(cause, "machine-waiting"),
-    )
+    ctx.write_step(run, &steps::Step::MachineWaiting, cause)
 }
 
 pub(crate) fn end_machine_wait(
@@ -606,12 +610,16 @@ pub(crate) fn end_machine_wait(
     if !waits_for_a_machine(&ctx.ledger.read(run)?) {
         return Ok(());
     }
+    write_machine_wait_over(ctx, run, &Cause::new(cause, "machine-wait-over"))
+}
+
+pub(super) fn write_machine_wait_over(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    cause: &Cause,
+) -> Result<(), RunError> {
     ctx.held()?;
-    ctx.write_step(
-        run,
-        &steps::Step::MachineWaitOver,
-        &Cause::new(cause, "machine-wait-over"),
-    )
+    ctx.write_step(run, &steps::Step::MachineWaitOver, cause)
 }
 
 pub(crate) fn excused_waits(events: &[RunEvent], now_ms: u64) -> Vec<(u64, u64)> {

@@ -1,7 +1,7 @@
 use super::{
     ARCHIVE_TRIES, Archive, GATE_CUT_OFF, Gate, GateStep, Kind, LEFT_GONE, LEFT_UNREACHABLE, Log,
-    Mode, Req, ReqKind, SavedRound, end_call, end_session_in, end_surfacing_refusal_in, live,
-    session_shown, stop_council_in,
+    Mode, Req, ReqKind, SavedRound, WAITS_TO_HEAR, end_call, end_session_in,
+    end_surfacing_refusal_in, live, session_shown, stop_council_in, waiting_to_hear,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -598,7 +598,11 @@ impl Gate<'_, '_> {
             building::end_machine_wait(self.ctx, self.run, CauseStep::Gate)?;
             return Ok(None);
         };
-        building::open_machine_wait(self.ctx, self.run, CauseStep::Gate)?;
+        let events = self.ctx.ledger.read(self.run)?;
+        if !waiting_to_hear(&events) || !building::waits_for_a_machine(&events) {
+            building::end_machine_wait(self.ctx, self.run, CauseStep::Gate)?;
+            building::write_machine_wait(self.ctx, self.run, &self.cause(WAITS_TO_HEAR))?;
+        }
         Ok(Some(GateStep::Waiting {
             reason: format!("waiting for its machine: {reason}"),
         }))

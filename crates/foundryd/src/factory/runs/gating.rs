@@ -343,6 +343,7 @@ use foundry_proto::messages::CREATE_LOGIN_SINCE;
 use foundry_proto::settings::{CouncilLens, SharedSettings};
 use foundry_proto::state::{SessionState, TerminalState};
 
+use super::activity::{aside, read_machine_waits};
 use super::binding;
 use super::building::finish_posted_questions;
 use super::progress::{
@@ -494,7 +495,13 @@ pub fn advance(
         }
         Closing::OwnMerge(_) | Closing::Open => {}
     }
-    gate.pass(&events, slots)
+    let free = slots.gates_free;
+    let step = gate.pass(&events, slots)?;
+    let held = gate_holds_slot(&events) || slots.gates_free < free;
+    if held && gate_waits_to_hear(&ctx.ledger.read(run)?) {
+        slots.gates_free += 1;
+    }
+    Ok(step)
 }
 
 /// Whether `events` show a gate in flight, which holds one of the fleet's gate slots: placed
@@ -773,12 +780,43 @@ pub fn review_running(events: &[RunEvent]) -> bool {
 /// ([`gate_running`]) that is made, or that was placed on a machine of the fleet. A gate placed
 /// at a host holds none while it waits for room or for its build workspace's pause, before its
 /// workspace is made (P2c, V9: a slot is held by a step whose workspace exists): it takes one
-/// when it is made.
+/// when it is made. A gate that waits for its machine to hear from the coordinator holds none
+/// either: it takes one again before its session starts.
 pub fn gate_holds_slot(events: &[RunEvent]) -> bool {
-    Log::read(events).in_flight().any(|(_, req)| {
-        req.created.is_some() || !matches!(req.machine.parse::<Target>(), Ok(Target::Host(_)))
-    })
+    !waiting_to_hear(events)
+        && Log::read(events).in_flight().any(|(_, req)| {
+            req.created.is_some() || !matches!(req.machine.parse::<Target>(), Ok(Target::Host(_)))
+        })
 }
+
+fn gate_waits_to_hear(events: &[RunEvent]) -> bool {
+    waiting_to_hear(events) && gate_running(events)
+}
+
+fn waiting_to_hear(events: &[RunEvent]) -> bool {
+    events
+        .iter()
+        .rev()
+        .filter_map(|event| Some((event, cause_of(event)?)))
+        .filter(|(_, cause)| cause.step == CauseStep::Gate)
+        .find_map(|(event, cause)| match cause.reason.as_str() {
+            WAITS_TO_HEAR => Some(true),
+            HEARS_AGAIN => Some(false),
+            _ => {
+                let step = step_text(event).map(|text| Step::parse(&text));
+                (!step.as_ref().is_some_and(aside)).then_some(false)
+            }
+        })
+        .unwrap_or(false)
+}
+
+fn cause_of(event: &RunEvent) -> Option<Cause> {
+    serde_json::from_value(event.cause.clone()?).ok()
+}
+
+const WAITS_TO_HEAR: &str = "gate-waits-to-hear";
+
+const HEARS_AGAIN: &str = "gate-hears-again";
 
 pub fn gate_retries_used(events: &[RunEvent], attempt: u32) -> u32 {
     u32::try_from(Log::read(events).tally(attempt).gate_retries).unwrap_or(u32::MAX)
@@ -2918,6 +2956,9 @@ impl Gate<'_, '_> {
             Some(State::Building) => {}
             _ => return Ok(GateStep::NotReady),
         }
+        if let Some(step) = self.slot_once_heard(&log, slots)? {
+            return Ok(step);
+        }
         let pass = seen
             .pass
             .clone()
@@ -2982,6 +3023,44 @@ impl Gate<'_, '_> {
                 self.attempt(&seen, &log, slots, turn)
             }
         }
+    }
+
+    fn slot_once_heard(&self, log: &Log, slots: &mut Slots) -> Result<Option<GateStep>, RunError> {
+        let events = self.ctx.ledger.read(self.run)?;
+        if !waiting_to_hear(&events) {
+            return Ok(None);
+        }
+        let Some((kind, req)) = log.in_flight().last() else {
+            return Ok(None);
+        };
+        let unheard = |(_, req): (ReqKind, &Req)| {
+            req.machine
+                .parse()
+                .is_ok_and(|target| self.ctx.not_heard(target).is_some())
+        };
+        if log.in_flight().any(unheard) {
+            return Ok(None);
+        }
+        if slots.gates_free == 0 {
+            self.room.wait(placing::GateWait {
+                run: self.run,
+                attempt: req.attempt,
+                need: match kind {
+                    ReqKind::Gate => placing::Need::Gate,
+                    ReqKind::Review => self.session_need(),
+                },
+                room: false,
+                login: &self.ctx.project.fleet_login,
+                since: read_machine_waits(&events).open,
+                now: self.ctx.ledger.now_ms(),
+            });
+            return Ok(Some(GateStep::Waiting {
+                reason: NO_GATE_SLOT.into(),
+            }));
+        }
+        slots.gates_free -= 1;
+        super::building::write_machine_wait_over(self.ctx, self.run, &self.cause(HEARS_AGAIN))?;
+        Ok(None)
     }
 
     // ----- placing and reading a gate -----

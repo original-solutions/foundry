@@ -565,6 +565,50 @@ mod paused {
         assert_eq!(flow.count("council-requested "), 1);
     }
 
+    fn go_with(flow: &Flow, gates_free: u32) -> (GateStep, u32) {
+        let mut slots = Slots {
+            gates_free,
+            ..open_slots()
+        };
+        let step = advance(
+            &flow.rig.ctx(),
+            &flow.run,
+            &flow.settings,
+            &mut slots,
+            &crate::factory::placing::Alone,
+        )
+        .unwrap();
+        (step, slots.gates_free)
+    }
+
+    #[test]
+    fn a_council_that_waits_for_its_machine_to_hear_holds_no_gate_slot_until_it_starts() {
+        let mut flow = begin(Review::Council);
+        flow.requested();
+        assert!(gate_holds_slot(&flow.rig.events(&flow.run)));
+        stops_hearing(&mut flow);
+        for (free, left) in [(0, 1), (0, 0), (1, 1)] {
+            let (step, after) = go_with(&flow, free);
+            assert!(matches!(step, GateStep::Waiting { .. }), "{step:?}");
+            assert_eq!(after, left);
+            assert!(!gate_holds_slot(&flow.rig.events(&flow.run)));
+        }
+        flow.gate_is(SessionState::Finished);
+        let (step, after) = go_with(&flow, 0);
+        assert_eq!(
+            step,
+            GateStep::Waiting {
+                reason: NO_GATE_SLOT.into()
+            }
+        );
+        assert_eq!(after, 0);
+        assert!(flow.starts().is_empty());
+        assert_eq!(go_with(&flow, 1), (GateStep::Running, 0));
+        assert_eq!(flow.starts().len(), 1);
+        assert!(gate_holds_slot(&flow.rig.events(&flow.run)));
+        flow.unspent();
+    }
+
     fn resumes_from(
         mut flow: Flow,
         because: &str,
