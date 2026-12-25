@@ -7729,6 +7729,7 @@ mod the_launch {
             pr: Option<u64>,
             reason: &'a str,
             interrupted: Option<(bool, Option<&'a str>)>,
+            launched_again: &'a [&'a str],
             sandbox_waiting: bool,
             stop: Option<Stop>,
             questions: bool,
@@ -7747,23 +7748,26 @@ mod the_launch {
             let end = Cause::new(CauseStep::Watch, e.reason);
             rig.step(&run, &format!("approved {LABELED_AT}"));
             rig.moved(&run, State::Ready, State::Triage);
-            rig.write(
-                &run,
-                Event::SessionLaunched {
-                    thread_id: session().to_string(),
-                    worktree: Some(ws_id().to_string()),
-                    branch: e.launched.map(Into::into),
-                    model_instance: None,
-                    model: None,
-                    model_options: None,
-                    resumed_from: e.resumed_from.as_ref().map(|(run, branch)| ResumedFrom {
-                        run: run.to_string(),
-                        branch: (*branch).into(),
-                    }),
-                    base: None,
-                    title: None,
-                },
-            );
+            let launched = |branch: Option<&str>, from: Option<&(RunId, &str)>| {
+                rig.write(
+                    &run,
+                    Event::SessionLaunched {
+                        thread_id: session().to_string(),
+                        worktree: Some(ws_id().to_string()),
+                        branch: branch.map(Into::into),
+                        model_instance: None,
+                        model: None,
+                        model_options: None,
+                        resumed_from: from.map(|(run, branch)| ResumedFrom {
+                            run: run.to_string(),
+                            branch: (*branch).into(),
+                        }),
+                        base: None,
+                        title: None,
+                    },
+                );
+            };
+            launched(e.launched, e.resumed_from.as_ref());
             rig.moved(&run, State::Triage, State::Building);
             if let Some(pr) = e.pr {
                 rig.write(&run, Event::PrOpened { pr, url: url(pr) });
@@ -7780,6 +7784,9 @@ mod the_launch {
                         ended_in_pass: 2,
                     },
                 );
+            }
+            for branch in e.launched_again {
+                launched(Some(branch), None);
             }
             if e.sandbox_waiting {
                 rig.step(&run, "sandbox-waiting");
@@ -7868,7 +7875,8 @@ mod the_launch {
         }
 
         #[test]
-        fn starts_from_base_after_a_run_whose_interruption_was_resumed_in_its_own_thread() {
+        fn continues_from_its_branch_after_a_run_whose_interruption_was_resumed_in_its_own_thread()
+        {
             let rig = rig_for_second_attempt();
             earlier(
                 &rig,
@@ -7885,8 +7893,8 @@ mod the_launch {
             rig.sim.add_branch("fac/old");
             let run = next(&rig);
             pass(&rig, &run);
-            plain(&rig);
-            assert!(lookups(&rig).is_empty());
+            assert_eq!(first_create(&rig).checkout, on_branch("fac/8-1"));
+            assert_eq!(lookups(&rig), vec!["fac/8-1"]);
         }
 
         #[test]
@@ -8242,6 +8250,232 @@ mod the_launch {
                 let run = next(&rig);
                 pass(&rig, &run);
                 plain(&rig);
+            }
+        }
+
+        mod after_a_session_that_ended_badly {
+            use super::*;
+
+            fn ended_badly<'a>(
+                launched: Option<&'a str>,
+                launched_again: &'a [&'a str],
+            ) -> Earlier<'a> {
+                Earlier {
+                    launched,
+                    interrupted: (!launched_again.is_empty()).then_some((false, None)),
+                    launched_again,
+                    reason: StuckCode::SessionEndedBadly.as_str(),
+                    ..Earlier::default()
+                }
+            }
+
+            fn first_message(rig: &mut Rig, run: &RunId) -> String {
+                show_second(rig, "fac/8-2");
+                pass(rig, run);
+                match &start_sessions(rig)[..] {
+                    [Call::StartSession { first, .. }] => first.body.clone().unwrap(),
+                    other => panic!("{other:?}"),
+                }
+            }
+
+            #[test]
+            fn continues_from_the_branch_it_pushed_and_the_first_message_names_it() {
+                let mut rig = rig_for_second_attempt();
+                earlier(&rig, 1, &ended_badly(Some("fac/8-1"), &[]));
+                rig.sim.add_branch("fac/8-1");
+                let run = next(&rig);
+                pass(&rig, &run);
+                assert_eq!(first_create(&rig).checkout, on_branch("fac/8-1"));
+                let first = first_message(&mut rig, &run);
+                assert!(
+                    first.contains(&format!(
+                        "A previous attempt of this issue ({}) stopped when its session ended before it reported a result.",
+                        run_id(1)
+                    )),
+                    "{first}"
+                );
+                assert!(first.contains("`git push origin HEAD:fac/8-1`"), "{first}");
+            }
+
+            #[test]
+            fn of_a_run_resumed_twice_uses_the_newest_sessions_branch() {
+                let rig = rig_for_second_attempt();
+                let again = ["fac/8-1-r1", "fac/8-1-r2"];
+                earlier(&rig, 1, &ended_badly(Some("fac/8-1"), &again));
+                for branch in ["fac/8-1", "fac/8-1-r1", "fac/8-1-r2"] {
+                    rig.sim.add_branch(branch);
+                }
+                let run = next(&rig);
+                pass(&rig, &run);
+                assert_eq!(first_create(&rig).checkout, on_branch("fac/8-1-r2"));
+                assert_eq!(lookups(&rig), vec!["fac/8-1-r2"]);
+            }
+
+            #[test]
+            fn of_a_run_resumed_twice_passes_over_the_sessions_that_pushed_nothing() {
+                let rig = rig_for_second_attempt();
+                let again = ["fac/8-1-r1", "fac/8-1-r2"];
+                earlier(&rig, 1, &ended_badly(Some("fac/8-1"), &again));
+                rig.sim.add_branch("fac/8-1");
+                let run = next(&rig);
+                pass(&rig, &run);
+                assert_eq!(first_create(&rig).checkout, on_branch("fac/8-1"));
+                assert_eq!(lookups(&rig), vec!["fac/8-1-r2", "fac/8-1-r1", "fac/8-1"]);
+            }
+
+            #[test]
+            fn tries_the_branch_the_run_itself_resumed_from_last() {
+                let rig = rig_for_second_attempt();
+                earlier(&rig, 1, &time_limited(Some("fac/8-1"), None));
+                earlier(
+                    &rig,
+                    2,
+                    &Earlier {
+                        resumed_from: Some((run_id(1), "fac/8-1")),
+                        ..ended_badly(Some("fac/8-2"), &["fac/8-2-r1"])
+                    },
+                );
+                rig.sim.add_branch("fac/8-1");
+                let run = next(&rig);
+                assert_eq!(run, run_id(3));
+                pass(&rig, &run);
+                assert_eq!(first_create(&rig).checkout, on_branch("fac/8-1"));
+                assert_eq!(lookups(&rig), vec!["fac/8-2-r1", "fac/8-2", "fac/8-1"]);
+            }
+
+            #[test]
+            fn reads_the_branch_from_the_stuck_line_when_no_launch_line_has_one() {
+                let rig = rig_for_second_attempt();
+                earlier(
+                    &rig,
+                    1,
+                    &Earlier {
+                        recorded: Some("fac/8-1"),
+                        ..ended_badly(None, &[])
+                    },
+                );
+                rig.sim.add_branch("fac/8-1");
+                let run = next(&rig);
+                pass(&rig, &run);
+                assert_eq!(first_create(&rig).checkout, on_branch("fac/8-1"));
+            }
+
+            #[test]
+            fn of_a_run_relaunched_after_an_interruption_uses_the_newest_sessions_branch() {
+                let mut rig = rig_for_second_attempt();
+                earlier(
+                    &rig,
+                    1,
+                    &Earlier {
+                        interrupted: Some((true, Some("fac/8-1"))),
+                        ..ended_badly(Some("fac/8-1"), &["fac/8-1-r1"])
+                    },
+                );
+                rig.sim.add_branch("fac/8-1");
+                rig.sim.add_branch("fac/8-1-r1");
+                let run = next(&rig);
+                pass(&rig, &run);
+                assert_eq!(first_create(&rig).checkout, on_branch("fac/8-1-r1"));
+                let first = first_message(&mut rig, &run);
+                assert!(first.contains("its session ended before"), "{first}");
+            }
+
+            #[test]
+            fn starts_from_base_when_none_of_its_branches_is_on_origin() {
+                let rig = rig_for_second_attempt();
+                earlier(
+                    &rig,
+                    1,
+                    &Earlier {
+                        resumed_from: Some((run_id(1), "fac/old")),
+                        ..ended_badly(Some("fac/8-1"), &["fac/8-1-r1"])
+                    },
+                );
+                let run = next(&rig);
+                pass(&rig, &run);
+                plain(&rig);
+                assert_eq!(lookups(&rig), vec!["fac/8-1-r1", "fac/8-1", "fac/old"]);
+            }
+
+            #[test]
+            fn continues_the_open_pull_request_before_its_branch() {
+                let rig = rig_for_second_attempt();
+                earlier(
+                    &rig,
+                    1,
+                    &Earlier {
+                        pr: Some(12),
+                        ..ended_badly(Some("fac/8-1"), &["fac/8-1-r1"])
+                    },
+                );
+                rig.sim.add_branch("fac/8-1-r1");
+                open_pull(&rig, 12, "fac/8-1");
+                let run = next(&rig);
+                pass(&rig, &run);
+                assert_eq!(first_create(&rig).checkout, on_branch("fac/8-1"));
+                assert!(lookups(&rig).is_empty());
+            }
+
+            #[test]
+            fn starts_from_base_when_the_issue_text_changed_since_the_earlier_approval() {
+                let rig = rig_for_second_attempt();
+                earlier(&rig, 1, &ended_badly(Some("fac/8-1"), &[]));
+                rig.sim.add_branch("fac/8-1");
+                rig.sim.set_approval(approval_answer(
+                    "2026-10-04T12:00:00Z",
+                    "tom",
+                    &[("2026-10-04T11:00:00Z", "tom")],
+                ));
+                let run = next(&rig);
+                pass(&rig, &run);
+                plain(&rig);
+                assert!(lookups(&rig).is_empty());
+            }
+
+            #[test]
+            fn starts_from_base_when_the_run_asked_questions() {
+                let rig = rig_for_second_attempt();
+                earlier(
+                    &rig,
+                    1,
+                    &Earlier {
+                        questions: true,
+                        ..ended_badly(Some("fac/8-1"), &["fac/8-1-r1"])
+                    },
+                );
+                rig.sim.add_branch("fac/8-1");
+                rig.sim.add_branch("fac/8-1-r1");
+                let run = next(&rig);
+                pass(&rig, &run);
+                plain(&rig);
+                assert!(lookups(&rig).is_empty());
+            }
+
+            #[test]
+            fn keeps_its_words_when_the_launch_is_asked_for_again() {
+                let mut rig = rig_for_second_attempt();
+                earlier(&rig, 1, &ended_badly(Some("fac/8-1"), &["fac/8-1-r1"]));
+                rig.sim.add_branch("fac/8-1-r1");
+                let run = next(&rig);
+                pass(&rig, &run);
+                let first = first_message(&mut rig, &run);
+                super::super::the_launch_asked_for_again::show_session(
+                    &mut rig,
+                    SessionState::Idle,
+                    None,
+                );
+                rig.worker.on_send(Ok(0));
+                assert_eq!(pass(&rig, &run), StartStep::Resent { session: session() });
+                match &super::super::the_launch_asked_for_again::sends(&rig)[..] {
+                    [Call::Send { message, .. }] => {
+                        assert_eq!(message.body.as_deref(), Some(first.as_str()));
+                        assert!(
+                            first.contains("`git push origin HEAD:fac/8-1-r1`"),
+                            "{first}"
+                        );
+                    }
+                    other => panic!("{other:?}"),
+                }
             }
         }
 
