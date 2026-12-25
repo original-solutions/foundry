@@ -11829,6 +11829,171 @@ mod tests {
             }
         }
 
+        fn lost_of(settings: &SharedSettings) -> (&ProjectFactory, Stamp) {
+            let item = &settings.overwritten[&SettingKey::ProjectFactory(portal().id)];
+            let Some(SettingValue::ProjectFactory(lost)) = &item.lost else {
+                panic!("{item:?}");
+            };
+            (lost, item.lost_stamp)
+        }
+
+        fn other_logins(mut from: ProjectFactory) -> ProjectFactory {
+            from.logins = ["other".to_owned()].into();
+            from
+        }
+
+        #[test]
+        fn a_queue_lost_after_another_setting_was_keeps_that_setting_on_the_overwritten_item() {
+            const C: u128 = 3;
+            let start = in_queue();
+            let at_b = numbered(
+                &numbered(&start, &edit_of(unqueued()), id(B)),
+                &edit_of(paused(unqueued())),
+                id(B),
+            );
+            let at_c = numbered(
+                &once_updated(&start, at_b.clone()),
+                &chosen(paused(queued(MergeQueue::Auto))),
+                id(C),
+            );
+            for lost in [
+                other_logins(queued(MergeQueue::Off)),
+                off(queued(MergeQueue::Off)),
+            ] {
+                let at_a = numbered(&start, &chosen(lost.clone()), id(A));
+                let outs = among([&at_a, &at_b, &at_c]);
+                for out in &outs {
+                    assert_eq!(queue_of(at(out)), (MergeQueue::Auto, false));
+                    let (shown, stamp) = lost_of(out);
+                    assert_eq!(
+                        shown,
+                        &ProjectFactory {
+                            queue_stamp: stamp_of(&at_a),
+                            ..lost.clone()
+                        }
+                    );
+                    assert_eq!(stamp, stamp_of(&at_a));
+                    assert!(same_settings(out, &outs[0]), "{out:?}\n{:?}", outs[0]);
+                }
+            }
+        }
+
+        #[test]
+        fn a_setting_lost_at_the_same_number_as_a_queue_is_the_one_the_overwritten_item_shows() {
+            const C: u128 = 3;
+            let start = in_queue();
+            let at_a = numbered(&start, &chosen(queued(MergeQueue::Off)), id(A));
+            let at_b = numbered(
+                &start,
+                &edit_of(other_logins(queued(MergeQueue::Press))),
+                id(B),
+            );
+            let at_c = numbered(
+                &numbered(&start, &edit_of(unqueued()), id(C)),
+                &chosen(queued(MergeQueue::Auto)),
+                id(C),
+            );
+            assert!(stamp_of(&at_b) < stamp_of(&at_a));
+            assert!(stamp_of(&at_a) < stamp_of(&at_c));
+            for out in among([&at_a, &at_b, &at_c]) {
+                let (shown, stamp) = lost_of(&out);
+                assert_eq!(shown.logins, other_logins(unqueued()).logins);
+                assert_eq!(stamp, stamp_of(&at_b));
+                assert_eq!(
+                    item_queues(&out),
+                    [(MergeQueue::Auto, false), (MergeQueue::Off, false)]
+                );
+            }
+        }
+
+        #[test]
+        fn a_queue_lost_shows_after_the_item_it_joins_is_dismissed_and_brings_that_item_back_nowhere()
+         {
+            const C: u128 = 3;
+            let key = SettingKey::ProjectFactory(portal().id);
+            let start = in_queue();
+            let at_a = numbered(
+                &start,
+                &chosen(other_logins(queued(MergeQueue::Off))),
+                id(A),
+            );
+            let mut at_b = start.clone();
+            for save in [unqueued(), paused(unqueued())] {
+                at_b = numbered(&at_b, &edit_of(save), id(B));
+            }
+            let mut at_c = once_updated(&start, at_b.clone());
+            for merge_queue in [MergeQueue::Auto, MergeQueue::Press, MergeQueue::Auto] {
+                at_c = numbered(&at_c, &chosen(paused(queued(merge_queue))), id(C));
+            }
+            let met = once_updated(&at_a, at_b);
+            assert_eq!(lost_of(&met).0.logins, at(&at_a).logins);
+            let dismissed = numbered(&met, &Edit::Dismiss { setting: key }, id(A));
+            assert_eq!(dismissed.overwritten, BTreeMap::new());
+            let shown = [(MergeQueue::Auto, false), (MergeQueue::Off, false)];
+            let later = once_updated(&dismissed, at_c.clone());
+            for out in [
+                later.clone(),
+                once_updated(&later, met.clone()),
+                once_updated(&met, later.clone()),
+            ] {
+                assert_eq!(item_queues(&out), shown);
+                assert_eq!(lost_of(&out).0.logins, at(&out).logins);
+            }
+            let joined = once_updated(&met, at_c);
+            for out in [
+                once_updated(&joined, dismissed.clone()),
+                once_updated(&dismissed, joined.clone()),
+            ] {
+                assert_eq!(item_queues(&out), shown);
+            }
+        }
+
+        #[test]
+        fn a_machine_holding_a_queue_setting_refuses_a_change_whose_author_it_never_heard() {
+            let unheard = |held: &SharedSettings| {
+                let at_a = numbered(held, &chosen(paused(queued(MergeQueue::Auto))), id(A));
+                with_copy_among(held, BEFORE_QUEUE, as_older(&at_a), &BTreeMap::new())
+            };
+            let back = numbered(&in_queue(), &chosen(unqueued()), id(A));
+            assert_eq!(queue_of(at(&back)), (MergeQueue::Off, true));
+            assert_eq!(at(&back).queue_stamp, stamp_of(&back));
+            for held in [in_queue(), back] {
+                let (out, refused) = unheard(&held);
+                assert_eq!(
+                    refused,
+                    BTreeSet::from([SettingKey::ProjectFactory(portal().id)])
+                );
+                assert_eq!(at(&out), at(&held));
+                assert_eq!(stamp_of(&out), stamp_of(&held));
+            }
+            let plain = numbered(&base(), &edit_of(unqueued()), id(A));
+            let (out, refused) = unheard(&plain);
+            assert_eq!(refused, BTreeSet::new());
+            assert_eq!(at(&out), &paused(unqueued()));
+            assert!(stamp_of(&out) > stamp_of(&plain));
+        }
+
+        #[test]
+        fn a_queue_choice_lost_on_the_way_to_a_machine_holding_none_shows_nowhere_once_replaced() {
+            const C: u128 = 3;
+            let plain = numbered(&base(), &edit_of(unqueued()), id(A));
+            let at_a = numbered(&plain, &chosen(queued(MergeQueue::Auto)), id(A));
+            let (at_c, refused) =
+                with_copy_among(&plain, BEFORE_QUEUE, as_older(&at_a), &BTreeMap::new());
+            assert_eq!(refused, BTreeSet::new());
+            assert_eq!(queue_of(at(&at_c)), (MergeQueue::Off, true));
+            let later = numbered(&at_c, &chosen(queued(MergeQueue::Press)), id(C));
+            for (held, queue) in [(at_c, MergeQueue::Auto), (later, MergeQueue::Press)] {
+                for out in [
+                    once_updated(&held, at_a.clone()),
+                    once_updated(&at_a, held.clone()),
+                ] {
+                    assert_eq!(queue_of(at(&out)), (queue, false));
+                    assert_eq!(out.overwritten, BTreeMap::new());
+                }
+            }
+        }
+
         #[test]
         fn a_later_save_from_an_updated_machine_that_turns_the_queue_off_turns_it_off() {
             let ours = in_queue();

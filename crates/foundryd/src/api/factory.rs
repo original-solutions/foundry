@@ -12274,6 +12274,7 @@ mod view_tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         use foundry_proto::factory::{MergeQueue, QueuePress, QueueRecord};
+        use foundry_proto::settings::{SettingKey, Stamp, StampKey};
 
         use super::*;
         use crate::factory::github::FakePull;
@@ -13037,6 +13038,48 @@ mod view_tests {
             let kept = factory_of(alone).unwrap();
             assert_eq!(kept.merge_queue, MergeQueue::Auto);
             assert!(!kept.release_manager);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_pause_sent_from_a_copy_behind_the_acting_machines_keeps_the_acting_machines_queue()
+         {
+            let fleet = machines(2).await;
+            let (acting, behind) = (&fleet[0], &fleet[1]);
+            until(|| behind.peers.online().contains(&acting.me)).await;
+            assert_eq!(behind.coordinator.acting().await.unwrap(), acting.me);
+            let mut newer = acting.settings();
+            newer.seq += 1;
+            let at = Stamp {
+                seq: newer.seq,
+                by: acting.me,
+            };
+            newer.stamps.insert(
+                StampKey::Setting(SettingKey::ProjectFactory(project_id())),
+                at,
+            );
+            let chosen = ProjectFactory {
+                release_manager: false,
+                queue_stamp: at,
+                ..queued(MergeQueue::Auto).unwrap()
+            };
+            newer.project_factory.insert(project_id(), chosen.clone());
+            assert!(acting.store.lock().unwrap().apply_settings(newer).unwrap());
+            assert_eq!(factory_of(behind), queued(MergeQueue::Press));
+
+            let (status, answer) = behind
+                .post(
+                    &project_path(),
+                    Some(json!({ "on": true, "paused": true, "logins": chosen.logins })),
+                )
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            let kept = Some(ProjectFactory {
+                paused: true,
+                ..chosen
+            });
+            for machine in &fleet {
+                until(|| factory_of(machine) == kept).await;
+            }
         }
     }
 
