@@ -17,6 +17,7 @@ use foundry_proto::factory::{RunEvent, RunId};
 use serde::{Deserialize, Serialize};
 
 const BEFORE_ANY_COMMENT: &str = "1970-01-01T00:00:00Z";
+const FROM_FOUNDRY: &str = "the Foundry board";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Answered {
@@ -96,7 +97,7 @@ pub(super) fn hold(ctx: &RunContext<'_>, issue: u64) -> Result<Hold, RunError> {
         return Ok(Hold::Free);
     }
     let stuck = stuck_at(ctx, issue, &seen)?;
-    let answers = given(ctx, stuck.as_ref(), &asked)?;
+    let answers = given(ctx, &run, stuck.as_ref(), &asked)?;
     let unanswered = decision::open(&asked.questions, &answers);
     ctx.held()?;
     if !unanswered.is_empty() {
@@ -138,6 +139,7 @@ pub(super) fn hold(ctx: &RunContext<'_>, issue: u64) -> Result<Hold, RunError> {
 
 fn given(
     ctx: &RunContext<'_>,
+    run: &RunId,
     stuck: Option<&StuckAt>,
     asked: &Asked,
 ) -> Result<Vec<Answer>, RunError> {
@@ -145,16 +147,39 @@ fn given(
     let feedback =
         ctx.tracker()?
             .pr_feedback(ctx.repo(), asked.pr, since, since, &ctx.config.instructors)?;
-    let comments: Vec<(&str, &str)> = feedback
+    let mut comments: Vec<(&str, &str)> = feedback
         .iter()
         .filter(|item| item.kind == FeedbackKind::PrComment)
         .map(|item| (item.author.as_str(), item.body.as_str()))
         .collect();
+    let given = ctx.ledger.run_answers().read(run)?;
+    let from_foundry = given.as_ref().and_then(|given| {
+        let at = comment_id(given.posted.as_deref()?)?;
+        let lines: Vec<String> = given.answers.iter().map(decision::line_of).collect();
+        Some((at, lines.join("\n")))
+    });
+    let director = match ctx.settings.project.director.as_str() {
+        "" => FROM_FOUNDRY,
+        login => login,
+    };
+    if let Some((at, lines)) = &from_foundry {
+        let before = feedback
+            .iter()
+            .filter(|item| item.kind == FeedbackKind::PrComment)
+            .take_while(|item| comment_id(&item.id).is_none_or(|id| id < *at))
+            .count();
+        comments.insert(before, (director, lines));
+    }
     let mut answers = decision::answers(&comments, &asked.questions);
     for answer in &mut answers {
         answer.text = ctx.hide(&answer.text);
     }
     Ok(answers)
+}
+
+fn comment_id(named: &str) -> Option<u64> {
+    let digits = named.rsplit(|c: char| !c.is_ascii_digit()).next()?;
+    digits.parse().ok()
 }
 
 fn pull(ctx: &RunContext<'_>, asked: &Asked) -> Result<Option<PullRequest>, RunError> {

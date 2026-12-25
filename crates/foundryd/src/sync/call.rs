@@ -44,8 +44,8 @@ use foundry_proto::messages::{
     ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, COUNCIL_SETTLE_SINCE, Call, DIRECTOR_CALLS_SINCE,
     DIRECTOR_SAVE_SINCE, DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE, FACTORY_CONFIG_SINCE,
     FACTORY_RESUME_SINCE, FORGET_SINCE, HOSTS_SINCE, ISSUE_SEARCH_SINCE, MACHINE_SETTINGS_SINCE,
-    MIN_PROTOCOL, PROTOCOL, PULL_READ_SINCE, PeerMessage, RESUME_COMMENTS_SINCE, SETTLE_SINCE,
-    STORAGE_SINCE, UPDATES_SINCE,
+    MIN_PROTOCOL, PROTOCOL, PULL_READ_SINCE, PeerMessage, RESUME_COMMENTS_SINCE, RUN_ANSWER_SINCE,
+    SETTLE_SINCE, STORAGE_SINCE, UPDATES_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -140,6 +140,7 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         ["", "api", "machines", _, "director", "work"] => DIRECTOR_THREAD_SINCE,
         ["", "api", "factory", "runs", _, "settle"] => COUNCIL_SETTLE_SINCE,
         ["", "api", "factory", "runs", _, "pull"] => PULL_READ_SINCE,
+        ["", "api", "factory", "runs", _, "decision" | "answer"] => RUN_ANSWER_SINCE,
         ["", "api", "machines", _, "director-thread", _] => DIRECTOR_CALLS_SINCE,
         [
             "",
@@ -897,6 +898,21 @@ mod tests {
             for other in ["stop", "merge", "findings"] {
                 assert_eq!(needs(&format!("{run}/{other}"), b"{}"), MIN_PROTOCOL);
             }
+        }
+    }
+
+    mod run_answers {
+        use foundry_proto::messages::RUN_ANSWER_SINCE;
+
+        use super::*;
+
+        #[test]
+        fn a_runs_question_and_its_answer_need_the_constant() {
+            let run = "/api/factory/runs/rawphp__softfac__8__1";
+            for part in ["decision", "answer"] {
+                assert_eq!(needs(&format!("{run}/{part}"), b"{}"), RUN_ANSWER_SINCE);
+            }
+            assert_eq!(needs(&format!("{run}/stop"), b"{}"), MIN_PROTOCOL);
         }
     }
 

@@ -41,6 +41,7 @@ use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
     ACCOUNTS_SINCE, AWAY_SINCE, COUNCIL_SETTLE_SINCE, DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE,
     FACTORY_RESUME_SINCE, HOST_SESSIONS_SINCE, HOSTS_SINCE, PROTOCOL, PeerMessage,
+    RUN_ANSWER_SINCE,
 };
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
@@ -118,7 +119,7 @@ pub(super) async fn versions(
 
 pub(super) const CATCH_UP_SINCE: u16 = HOSTS_SINCE;
 
-const HELD_BACK: [(&str, u16); 14] = [
+const HELD_BACK: [(&str, u16); 15] = [
     ("host_run", CATCH_UP_SINCE),
     ("host_session", HOST_SESSIONS_SINCE),
     ("host_workspace", HOST_SESSIONS_SINCE),
@@ -133,6 +134,7 @@ const HELD_BACK: [(&str, u16); 14] = [
     ("director_reply", DIRECTOR_THREAD_SINCE),
     ("director_summary", DIRECTOR_THREAD_SINCE),
     ("director_saved", DIRECTOR_THREAD_SINCE),
+    ("run_answer", RUN_ANSWER_SINCE),
 ];
 
 fn owed(speak: u16) -> Option<u16> {
@@ -1387,6 +1389,7 @@ mod tests {
                 super::away::schedule_event(7).body,
                 super::away::away_post(8).body,
                 super::settle_from_foundry::settle(MachineId::random(), 9).body,
+                super::run_answers::answer(MachineId::random(), 10).body,
             ];
             let thread = super::director_thread::thread(MachineId::random(), 7);
             samples.extend(thread.into_iter().map(|record| record.body));
@@ -1945,6 +1948,52 @@ mod tests {
             .unwrap();
             assert!(stored(&peers, owner).is_empty());
             assert_eq!(stored(&peers, peer).len(), 1);
+        }
+    }
+
+    mod run_answers {
+        use foundry_proto::factory::{RunAnswerRecord, RunId};
+
+        use super::*;
+
+        pub(super) fn answer(owner: MachineId, version: u64) -> FactoryRecord {
+            FactoryRecord {
+                owner,
+                version,
+                body: FactoryBody::RunAnswer(RunAnswerRecord {
+                    run: RunId::new("acme/app", 7, 1).unwrap(),
+                    generation: 1,
+                    answers: Vec::new(),
+                    posted: None,
+                    resumed: false,
+                    failed: None,
+                }),
+            }
+        }
+
+        fn peers(
+            records: impl FnOnce(MachineId) -> Vec<FactoryRecord>,
+        ) -> (tempfile::TempDir, Peers) {
+            let data = tempfile::tempdir().unwrap();
+            let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+            let me = MachineId::random();
+            for record in records(me) {
+                assert_eq!(store.apply_factory(&record, me).unwrap(), Applied::Stored);
+            }
+            let peers = Peers::new(me, Arc::new(Mutex::new(store)), Arc::new(NoDial));
+            (data, peers)
+        }
+
+        fn by(owner: MachineId, record: FactoryRecord) -> FactoryRecord {
+            FactoryRecord { owner, ..record }
+        }
+
+        #[tokio::test]
+        async fn a_link_below_the_constant_is_sent_no_answer_and_its_cursor_moves_past() {
+            let (_data, peers) =
+                peers(|me| vec![by(me, event(1, 10)), answer(me, 2), by(me, event(3, 10))]);
+            assert_eq!(sent_to(&peers, RUN_ANSWER_SINCE - 1).await, (vec![1, 3], 3));
+            assert_eq!(sent_to(&peers, RUN_ANSWER_SINCE).await, (vec![1, 2, 3], 3));
         }
     }
 

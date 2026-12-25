@@ -343,7 +343,8 @@ fn target(path: &str) -> Option<Target> {
             "factory",
             "runs",
             run,
-            "stop" | "merge" | "pull" | "resolve-conflicts" | "resume" | "settle",
+            "stop" | "merge" | "pull" | "resolve-conflicts" | "resume" | "settle" | "decision"
+            | "answer",
         ] => {
             run.parse::<foundry_proto::factory::RunId>().ok()?;
             Some(Target::View)
@@ -1173,6 +1174,22 @@ mod tests {
             "/api/factory/room/more".to_owned(),
         ] {
             assert!(!carries(&path), "{path}");
+        }
+    }
+
+    mod run_answers {
+        use super::*;
+
+        #[test]
+        fn a_question_and_its_answer_are_taken_from_a_peer_and_carried_by_their_handlers() {
+            for part in ["decision", "answer"] {
+                let path = format!("/api/factory/runs/rawphp__softfac__8__1/{part}");
+                assert!(carries(&path), "{path}");
+                assert!(matches!(target(&path), Some(Target::View)));
+                assert!(worker(&path).is_none());
+                assert!(!carries(&format!("{path}/more")));
+                assert!(!carries(&format!("/api/factory/runs/not-a-run/{part}")));
+            }
         }
     }
 

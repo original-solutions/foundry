@@ -1754,6 +1754,8 @@ impl Arbiter<'_, '_> {
         rulings: &[arbiter::Ruling],
         questions: Vec<Question>,
     ) -> Result<bool, RunError> {
+        let ids: Vec<String> = rulings.iter().map(|ruling| ruling.id.clone()).collect();
+        let said = self.ctx.hide(&self.said()?.unwrap_or_default());
         let asked = decision::Asked {
             k: ask.k,
             head: ask.head.clone(),
@@ -1761,6 +1763,8 @@ impl Arbiter<'_, '_> {
             url: self.url.clone(),
             questions: decision::complete(questions, rulings),
             decided: decision::decided(rulings),
+            about: decision::about(rulings, &self.findings(&ids)?, &said),
+            report: decision::report(&said),
         };
         if asked.questions.is_empty() {
             return Ok(false);

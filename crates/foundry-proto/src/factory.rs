@@ -469,6 +469,8 @@ pub enum FactoryBody {
     DirectorSaved(DirectorSaved),
     #[serde(rename = "council_settle")]
     CouncilSettle(CouncilSettleRecord),
+    #[serde(rename = "run_answer")]
+    RunAnswer(RunAnswerRecord),
 }
 
 impl FactoryBody {
@@ -492,6 +494,7 @@ impl FactoryBody {
             Self::DirectorSummary(_) => "director_summary",
             Self::DirectorSaved(_) => "director_saved",
             Self::CouncilSettle(_) => "council_settle",
+            Self::RunAnswer(_) => "run_answer",
         }
     }
 
@@ -509,6 +512,7 @@ impl FactoryBody {
             | Self::DirectorSummary(_)
             | Self::DirectorSaved(_) => crate::messages::DIRECTOR_THREAD_SINCE,
             Self::CouncilSettle(_) => crate::messages::COUNCIL_SETTLE_SINCE,
+            Self::RunAnswer(_) => crate::messages::RUN_ANSWER_SINCE,
             Self::RunEvent(_) | Self::Status(_) | Self::Held(_) | Self::Turn(_) => {
                 crate::messages::MIN_PROTOCOL
             }
@@ -534,7 +538,8 @@ impl FactoryBody {
             | Self::ResumeAsk(_)
             | Self::ScheduleEvent(_)
             | Self::AwayPost(_)
-            | Self::CouncilSettle(_) => None,
+            | Self::CouncilSettle(_)
+            | Self::RunAnswer(_) => None,
         }
     }
 }
@@ -582,6 +587,7 @@ impl FactoryRecord {
             FactoryBody::CouncilSettle(settle) => {
                 format!("{}/{}/{}", settle.run, settle.finding, self.owner)
             }
+            FactoryBody::RunAnswer(answer) => format!("{}/{}", answer.run, answer.generation),
         };
         FactoryKey {
             kind: self.body.kind(),
@@ -702,6 +708,50 @@ pub struct CouncilSettleRecord {
     pub finding: String,
     pub reason: String,
     pub ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunAnswerRecord {
+    pub run: RunId,
+    pub generation: u64,
+    pub answers: Vec<GivenAnswer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub posted: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resumed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<AnswerFailure>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct GivenAnswer {
+    pub id: String,
+    pub kind: AnswerKind,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum AnswerKind {
+    Settle,
+    Fix,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct AnswerFailure {
+    pub part: AnswerPart,
+    pub reason: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum AnswerPart {
+    Post,
+    Resume,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -3375,6 +3425,11 @@ pub(crate) mod tests {
                 version: 13,
                 body: FactoryBody::CouncilSettle(settle_from_foundry::settle()),
             },
+            FactoryRecord {
+                owner,
+                version: 14,
+                body: FactoryBody::RunAnswer(run_answers::given()),
+            },
         ]
     }
 
@@ -4062,6 +4117,7 @@ pub(crate) mod tests {
             "schedule_event",
             "away_post",
             "council_settle",
+            "run_answer",
         ];
         assert_eq!(records().len(), kinds.len());
         for (record, kind) in records().into_iter().zip(kinds) {
@@ -5356,6 +5412,7 @@ pub(crate) mod tests {
                     crate::messages::AWAY_SINCE
                 }
                 FactoryBody::CouncilSettle(_) => crate::messages::COUNCIL_SETTLE_SINCE,
+                FactoryBody::RunAnswer(_) => crate::messages::RUN_ANSWER_SINCE,
                 _ => MIN_PROTOCOL,
             };
             assert_eq!(record.body.since(), needs, "{}", record.body.kind());
@@ -8052,6 +8109,79 @@ pub(crate) mod tests {
             let json = serde_json::to_string(&ask()).unwrap();
             parse_error::<ResumeAsk>(&json.replace(r#""starting""#, r#""pondering""#));
             parse_error::<ResumeAsk>(&json.replace(r#""card""#, r#""pigeon""#));
+        }
+    }
+
+    mod run_answers {
+        use super::super::*;
+        use crate::ids::MachineId;
+        use crate::{assert_round_trip, parse_error};
+
+        pub(super) fn given() -> RunAnswerRecord {
+            RunAnswerRecord {
+                run: RunId::new("original-solutions/foundry", 2098, 3).unwrap(),
+                generation: 4,
+                answers: vec![GivenAnswer {
+                    id: "f3".into(),
+                    kind: AnswerKind::Settle,
+                    text: "The documented restriction is accepted.".into(),
+                }],
+                posted: None,
+                resumed: false,
+                failed: None,
+            }
+        }
+
+        #[test]
+        fn a_stored_answer_is_keyed_by_its_run_and_generation() {
+            let record = FactoryRecord {
+                owner: MachineId::random(),
+                version: 6,
+                body: FactoryBody::RunAnswer(given()),
+            };
+            assert_eq!(record.key().kind, "run_answer");
+            assert_eq!(record.key().id, "original-solutions__foundry__2098__3/4");
+            assert_eq!(record.body.since(), crate::messages::RUN_ANSWER_SINCE);
+            assert_round_trip(&record);
+        }
+
+        #[test]
+        fn a_new_answer_names_only_its_answers_until_it_is_posted() {
+            assert_eq!(
+                serde_json::to_value(given()).unwrap(),
+                serde_json::json!({
+                    "run": "original-solutions__foundry__2098__3",
+                    "generation": 4,
+                    "answers": [{
+                        "id": "f3",
+                        "kind": "settle",
+                        "text": "The documented restriction is accepted.",
+                    }],
+                })
+            );
+        }
+
+        #[test]
+        fn an_answer_says_what_was_posted_and_which_part_failed() {
+            let answer = RunAnswerRecord {
+                posted: Some(
+                    "https://github.com/original-solutions/foundry/pull/2117#issuecomment-9".into(),
+                ),
+                failed: Some(AnswerFailure {
+                    part: AnswerPart::Resume,
+                    reason: "GitHub did not answer".into(),
+                }),
+                ..given()
+            };
+            assert_round_trip(&answer);
+            let json = serde_json::to_string(&answer).unwrap();
+            assert!(json.contains(r#""part":"resume""#), "{json}");
+            parse_error::<RunAnswerRecord>(&json.replace(r#""resume""#, r#""guess""#));
+            let later = json.replacen('{', r#"{"asked_by":"someone","#, 1);
+            assert_eq!(
+                serde_json::from_str::<RunAnswerRecord>(&later).unwrap(),
+                answer
+            );
         }
     }
 

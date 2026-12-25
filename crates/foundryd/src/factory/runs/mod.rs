@@ -5664,6 +5664,7 @@ mod tests {
                         ],
                     }],
                     decided: Vec::new(),
+                    ..Asked::default()
                 }
             }
 
