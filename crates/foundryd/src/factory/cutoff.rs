@@ -477,14 +477,14 @@ mod tests {
         })
     }
 
-    fn holder_that_breaks_off(socket: &Path) -> tokio::task::JoinHandle<()> {
+    fn holder_that_answers_nonsense(socket: &Path) -> tokio::task::JoinHandle<()> {
         let listener = tokio::net::UnixListener::bind(socket).unwrap();
         tokio::spawn(async move {
             loop {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 tokio::spawn(async move {
                     let _ = foundry_holder::protocol::read_request(&mut stream).await;
-                    let _ = stream.write_all(&[0; 2]).await;
+                    let _ = stream.write_all(&[0; 4]).await;
                 });
             }
         })
@@ -523,7 +523,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_close_the_holder_may_have_taken_keeps_the_session_cut_off() {
-        assert!(ended_after_a_close_that_failed(holder_that_breaks_off).await);
+        assert!(ended_after_a_close_that_failed(holder_that_answers_nonsense).await);
     }
 
     #[tokio::test]
