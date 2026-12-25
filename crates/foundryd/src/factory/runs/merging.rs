@@ -12,9 +12,11 @@ use super::stop::PR_EVERY;
 use super::{MergeLook, RunContext, RunError, feedback, ruling, shadow};
 use crate::factory::config::{self, Autonomy, ProjectConfig};
 use crate::factory::council::{
-    self, Decision, MergeFacts, Mergeable, RequiredCheck, Ruleset, decide,
+    self, Decision, MergeFacts, Mergeable, RequiredCheck, Ruleset, Standing, decide,
 };
-use crate::factory::github::read::{self, CheckState, CheckStatus, PullHead, PullToMerge};
+use crate::factory::github::read::{
+    self, BranchRules, CheckState, CheckStatus, FactoryIdentity, PullHead, PullToMerge,
+};
 use crate::factory::github::write::SquashMerge;
 use crate::factory::github::{InstructorWords, Tracker, TrackerError};
 use crate::factory::ledger::LedgerError;
@@ -431,6 +433,9 @@ impl Merging<'_> {
         let machine = read_progress(self.events).machine;
         let pull = ctx.tracker()?.pull_to_merge(repo, self.pr).ok();
         let pull = pull.as_ref();
+        let stands = pull.map_or_else(Standing::default, |pull| {
+            standing(pull, repo, default.as_deref(), &ctx.project.identity())
+        });
         let pauses = self.pauses()?;
         Ok(Some(MergeFacts {
             clean_pass: Some(pass.end.clean),
@@ -442,23 +447,11 @@ impl Merging<'_> {
             diff_facts: config.as_ref().and_then(|_| self.diff_facts()),
             protected: protected(config.as_ref()),
             max_lines: config.as_ref().map_or(0, |config| config.merge.max_lines),
-            own: pull.map(|pull| {
-                pull.author.as_ref().is_some_and(|author| {
-                    ctx.project
-                        .identity()
-                        .is_factory(&author.login, author.typename.as_deref())
-                })
-            }),
-            open: pull.map(|pull| pull.open),
-            draft: pull.map(|pull| pull.draft),
-            same_repo: pull.map(|pull| {
-                pull.head_repo
-                    .as_deref()
-                    .is_some_and(|head| head.eq_ignore_ascii_case(repo))
-            }),
-            targets_default: pull
-                .zip(default.as_deref())
-                .map(|(pull, branch)| pull.base_ref == branch),
+            own: stands.own,
+            open: stands.open,
+            draft: stands.draft,
+            same_repo: stands.same_repo,
+            targets_default: stands.targets_default,
             base_is_tip: tip.map(|tip| tip.eq_ignore_ascii_case(&pass.base)),
             rules_require_checks_and_up_to_date: proof.rules_require,
             rulesets: proof.rulesets,
@@ -530,18 +523,38 @@ pub(super) fn mergeable(read: read::Mergeable, passes: u32) -> Mergeable {
 }
 
 fn ruled(events: &[RunEvent], pr: u64) -> bool {
+    !rulings(events, pr).is_empty()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::factory) struct SettledByRuling {
+    pub(in crate::factory) run: RunId,
+    pub(in crate::factory) round: u32,
+    pub(in crate::factory) finding: String,
+}
+
+pub(in crate::factory) fn rulings(events: &[RunEvent], pr: u64) -> Vec<SettledByRuling> {
     let mut runs: BTreeMap<&RunId, Vec<RunEvent>> = BTreeMap::new();
     for event in events {
         runs.entry(&event.run).or_default().push(event.clone());
     }
-    runs.values().any(|events| {
-        let seen = read_progress(events);
+    let mut found = Vec::new();
+    for (run, events) in runs {
+        let seen = read_progress(&events);
         let here =
             seen.last_pr.as_ref().is_some_and(|pull| pull.pr == pr) || seen.opened.contains(&pr);
-        here && events
-            .iter()
-            .any(|event| ruling::arbiter_settled(std::slice::from_ref(event), 0) > 0)
-    })
+        if !here {
+            continue;
+        }
+        for (round, finding) in events.iter().flat_map(ruling::settled_in) {
+            found.push(SettledByRuling {
+                run: run.clone(),
+                round,
+                finding,
+            });
+        }
+    }
+    found
 }
 
 #[derive(Debug, Default)]
@@ -571,15 +584,7 @@ pub(super) fn evidence<G: Tracker + ?Sized>(
             ..Evidence::default()
         };
     };
-    let mut told = BTreeSet::new();
-    let names: Vec<String> = rules
-        .checks
-        .iter()
-        .flat_map(|rule| &rule.contexts)
-        .chain(required)
-        .filter(|name| told.insert(name.as_str()))
-        .cloned()
-        .collect();
+    let names = required_names(&rules, required);
     let of = Of {
         repo,
         pr,
@@ -587,32 +592,74 @@ pub(super) fn evidence<G: Tracker + ?Sized>(
         branch,
         within,
     };
-    let checks = if names.is_empty() {
-        Some(Vec::new())
-    } else {
-        checks(tracker, &of, &names, &mut fault)
-    };
-    let rulesets = rules
+    let checks = checks(tracker, &of, &names, &mut fault);
+    let rulesets = rulesets(tracker, repo, &rules, &mut fault);
+    Evidence {
+        checks,
+        rules_require: Some(require_up_to_date(&rules)),
+        rulesets,
+        fault,
+    }
+}
+
+pub(in crate::factory) fn required_names(rules: &BranchRules, required: &[String]) -> Vec<String> {
+    let mut told = BTreeSet::new();
+    rules
+        .checks
+        .iter()
+        .flat_map(|rule| &rule.contexts)
+        .chain(required)
+        .filter(|name| told.insert(name.as_str()))
+        .cloned()
+        .collect()
+}
+
+pub(in crate::factory) fn require_up_to_date(rules: &BranchRules) -> bool {
+    rules
+        .checks
+        .iter()
+        .any(|rule| rule.strict && !rule.contexts.is_empty())
+}
+
+pub(in crate::factory) fn rulesets<G: Tracker + ?Sized>(
+    tracker: &G,
+    repo: &str,
+    rules: &BranchRules,
+    fault: &mut Option<TrackerError>,
+) -> Option<Vec<Ruleset>> {
+    rules
         .rulesets
         .iter()
         .map(|id| {
-            let view = read_or_fault(tracker.ruleset(repo, *id), &mut fault)?;
+            let view = read_or_fault(tracker.ruleset(repo, *id), fault)?;
             Some(Ruleset {
                 name: view.name,
                 current_user_can_bypass: view.current_user_can_bypass,
             })
         })
-        .collect();
-    Evidence {
-        checks,
-        rules_require: Some(
-            rules
-                .checks
-                .iter()
-                .any(|rule| rule.strict && !rule.contexts.is_empty()),
-        ),
-        rulesets,
-        fault,
+        .collect()
+}
+
+pub(in crate::factory) fn standing(
+    pull: &PullToMerge,
+    repo: &str,
+    default: Option<&str>,
+    identity: &FactoryIdentity,
+) -> Standing {
+    let own = pull
+        .author
+        .as_ref()
+        .is_some_and(|author| identity.is_factory(&author.login, author.typename.as_deref()));
+    let same_repo = pull
+        .head_repo
+        .as_deref()
+        .is_some_and(|head| head.eq_ignore_ascii_case(repo));
+    Standing {
+        own: Some(own),
+        open: Some(pull.open),
+        draft: Some(pull.draft),
+        same_repo: Some(same_repo),
+        targets_default: default.map(|branch| pull.base_ref == branch),
     }
 }
 
@@ -623,20 +670,23 @@ fn read_or_fault<T>(read: Result<T, TrackerError>, fault: &mut Option<TrackerErr
     .ok()
 }
 
-struct Of<'a> {
-    repo: &'a str,
-    pr: u64,
-    head: &'a str,
-    branch: &'a str,
-    within: bool,
+pub(in crate::factory) struct Of<'a> {
+    pub(in crate::factory) repo: &'a str,
+    pub(in crate::factory) pr: u64,
+    pub(in crate::factory) head: &'a str,
+    pub(in crate::factory) branch: &'a str,
+    pub(in crate::factory) within: bool,
 }
 
-fn checks<G: Tracker + ?Sized>(
+pub(in crate::factory) fn checks<G: Tracker + ?Sized>(
     tracker: &G,
     of: &Of<'_>,
     names: &[String],
     fault: &mut Option<TrackerError>,
 ) -> Option<Vec<RequiredCheck>> {
+    if names.is_empty() {
+        return Some(Vec::new());
+    }
     let found = read_or_fault(tracker.actions_checks(of.repo, of.head, names), fault)?;
     let from = read_or_fault(tracker.pull_head(of.repo, of.pr), fault);
     let red = found.iter().any(|check| check.state == CheckState::Failed);
