@@ -157,6 +157,27 @@ mod tests {
         assert_eq!(sent(PIECES_SINCE - 1, &large).await, [large]);
     }
 
+    #[tokio::test]
+    async fn it_counts_the_messages_it_queued_not_the_ones_the_text_would_fill() {
+        let compressible = "the same words again and again ".repeat(1_000);
+        let small = varied(WHOLE_UP_TO);
+        let large = varied(100_000);
+        for (speak, text, queued) in [
+            (PIECES_SINCE, &small, Some(1)),
+            (PIECES_SINCE, &compressible, Some(1)),
+            (PIECES_SINCE, &large, None),
+            (PIECES_SINCE - 1, &large, Some(1)),
+        ] {
+            let (to, from) = tokio::sync::mpsc::channel(1024);
+
+            let counted = send_counted(&to, speak, text.clone()).await;
+
+            assert_eq!(counted, Some(from.len()));
+            assert!(queued.is_none_or(|queued| queued == from.len()));
+            assert!(queued.is_some() || from.len() > 1);
+        }
+    }
+
     fn piece(bytes: &[u8], last: bool) -> String {
         serde_json::to_string(&PeerMessage::Piece {
             protocol: PIECES_SINCE,

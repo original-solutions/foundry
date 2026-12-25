@@ -1275,11 +1275,12 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         use foundry_proto::factory::{FactoryBody, FactoryRecord, RunEvent, RunId};
+        use foundry_proto::settings::{Edit, EditId, Outcome, SharedSettings};
         use tokio::sync::mpsc;
 
         use super::*;
-        use crate::store::Applied;
-        use crate::sync::BUFFER;
+        use crate::store::{Applied, StoreError};
+        use crate::sync::{BUFFER, Coordinates};
         use crate::test_log::Logged;
 
         const OUTPUT: &str = "what-the-gate-printed";
@@ -1387,6 +1388,10 @@ mod tests {
                 serde_json::from_str(text),
                 Ok(PeerMessage::Records { records, .. }) if !records.is_empty()
             )
+        }
+
+        fn is_settings(text: &str) -> bool {
+            matches!(serde_json::from_str(text), Ok(PeerMessage::Settings { .. }))
         }
 
         fn drive<F>(
@@ -1501,14 +1506,17 @@ mod tests {
             assert_eq!(*carried.lock().unwrap(), versions);
         }
 
-        #[tokio::test(start_paused = true)]
-        async fn the_queue_never_holds_more_than_one_factory_message_counting_its_pieces_as_one() {
-            let (a, b) = pair();
-            let versions = write_events(&a, &vec![varied(8_000); 100]);
-            let newest = *versions.last().unwrap();
+        #[derive(Debug, Default)]
+        struct Queued {
+            factory: usize,
+            p1_after: Vec<usize>,
+            settings_after: Vec<usize>,
+        }
+
+        async fn queues_on_a_slow_path(a: &Arc<Node>, b: &Arc<Node>, newest: u64) -> Vec<Queued> {
             let queues = Arc::new(Mutex::new(Vec::new()));
             let seen = queues.clone();
-            let links = drive(&a, &b, move |mut from, to| {
+            let links = drive(a, b, move |mut from, to| {
                 let seen = seen.clone();
                 async move {
                     let mut whole = Assembling::default();
@@ -1518,21 +1526,23 @@ mod tests {
                         while let Ok(text) = from.try_recv() {
                             waiting.push(text);
                         }
-                        let (mut factory, mut p1_after) = (0, 0);
+                        let mut queued = Queued::default();
                         for text in &waiting {
-                            match whole.take(text.clone()).unwrap() {
-                                Some(message) if !factory_versions(&message).is_empty() => {
-                                    factory += 1;
-                                    unfinished = false;
-                                }
-                                Some(message) if factory > 0 && is_p1(&message) => p1_after += 1,
-                                Some(_) => {}
-                                None => unfinished = true,
+                            let Some(message) = whole.take(text.clone()).unwrap() else {
+                                unfinished = true;
+                                continue;
+                            };
+                            unfinished = false;
+                            if !factory_versions(&message).is_empty() {
+                                queued.factory += 1;
+                            } else if queued.factory > 0 && is_p1(&message) {
+                                queued.p1_after.push(message.len());
+                            } else if queued.factory > 0 && is_settings(&message) {
+                                queued.settings_after.push(message.len());
                             }
                         }
-                        seen.lock()
-                            .unwrap()
-                            .push((factory + usize::from(unfinished), p1_after));
+                        queued.factory += usize::from(unfinished);
+                        seen.lock().unwrap().push(queued);
                         for text in waiting {
                             if to.send(text).await.is_err() {
                                 return;
@@ -1542,21 +1552,90 @@ mod tests {
                     }
                 }
             });
-            let p1 = writing_p1(&a);
 
-            let arrived = delivered(&a, &b, newest, Duration::from_secs(120)).await;
+            let arrived = delivered(a, b, newest, Duration::from_secs(120)).await;
 
-            p1.abort();
             links.abort();
-            assert!(arrived, "the peer holds {} of {newest}", held(&b, a.id));
-            let queues = queues.lock().unwrap();
+            assert!(arrived, "the peer holds {} of {newest}", held(b, a.id));
+            let queues = std::mem::take(&mut *queues.lock().unwrap());
             assert!(
-                queues.iter().all(|&(factory, _)| factory <= 1),
+                queues.iter().all(|queued| queued.factory <= 1),
                 "a queue held more than one factory message: {queues:?}"
             );
+            queues
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn the_queue_never_holds_more_than_one_factory_message_counting_its_pieces_as_one() {
+            let (a, b) = pair();
+            let versions = write_events(&a, &vec![varied(8_000); 100]);
+            let p1 = writing_p1(&a);
+
+            let queues = queues_on_a_slow_path(&a, &b, *versions.last().unwrap()).await;
+
+            p1.abort();
             assert!(
-                queues.iter().any(|&(_, p1_after)| p1_after > 1),
+                queues.iter().any(|queued| queued.p1_after.len() > 1),
                 "no P1 record was ever queued behind a factory message: {queues:?}"
+            );
+        }
+
+        struct TakesNothing;
+
+        impl Coordinates for TakesNothing {
+            fn take_settings(
+                &self,
+                _: MachineId,
+                _: u16,
+                _: SharedSettings,
+            ) -> BoxFuture<'_, Result<(), StoreError>> {
+                Box::pin(async { Ok(()) })
+            }
+
+            fn take_edit(self: Arc<Self>, _: MachineId, _: Option<EditId>, _: Edit) {}
+
+            fn take_answer(&self, _: EditId, _: Outcome) {}
+        }
+
+        fn change_settings(node: &Node) {
+            let mut store = node.store.lock().unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            for machine in &mut settings.machines {
+                machine.name = "a machine with a long name ".repeat(200);
+            }
+            store.apply_settings(settings).unwrap();
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn large_p1_batches_and_settings_changes_let_no_second_factory_message_in_early() {
+            let (a, b) = pair();
+            let coordinator: Arc<dyn Coordinates> = Arc::new(TakesNothing);
+            a.peers.coordinate(coordinator.clone());
+            let versions = write_events(&a, &vec![varied(8_000); 100]);
+            let node = a.clone();
+            let writing = tokio::spawn(async move {
+                let mut every = tokio::time::interval(TICK);
+                loop {
+                    every.tick().await;
+                    for _ in 0..30 {
+                        workspace_record(&mut node.store.lock().unwrap(), node.id);
+                    }
+                    change_settings(&node);
+                }
+            });
+
+            let queues = queues_on_a_slow_path(&a, &b, *versions.last().unwrap()).await;
+
+            writing.abort();
+            let large = |sizes: &[usize]| sizes.iter().any(|&size| size > 4_096);
+            assert!(
+                queues.iter().any(|queued| large(&queued.p1_after)),
+                "no large P1 message was queued behind a factory message: {queues:?}"
+            );
+            assert!(
+                queues.iter().any(|queued| large(&queued.settings_after)),
+                "no large settings message was queued behind a factory message: {queues:?}"
             );
         }
 
@@ -1681,6 +1760,35 @@ mod tests {
             assert!(delivered(&a, &b, newest, Duration::from_secs(5)).await);
             links.abort();
             watch.abort();
+            assert!(
+                !logged.text().contains("undelivered"),
+                "{:?}",
+                logged.warnings()
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_peer_whose_links_close_after_they_delivered_everything_is_never_named() {
+            let logged = Logged::default();
+            let _capture = logged.capture();
+            let (a, b) = pair();
+            let newest = write_events(&a, &["ok".to_owned()])[0];
+            let links = drive(&a, &b, |mut from, to| async move {
+                let closes = Instant::now() + Duration::from_secs(75);
+                while let Ok(Some(text)) = timeout_at(closes, from.recv()).await {
+                    if to.send(text).await.is_err() {
+                        return;
+                    }
+                }
+            });
+            let running = a.peers.clone();
+            let watch = tokio::spawn(async move { running.run().await });
+
+            tokio::time::sleep(Duration::from_secs(200)).await;
+
+            links.abort();
+            watch.abort();
+            assert_eq!(held(&b, a.id), newest);
             assert!(
                 !logged.text().contains("undelivered"),
                 "{:?}",

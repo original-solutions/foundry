@@ -93,6 +93,11 @@ impl Delivery {
         self.waits.retain(|&(version, _)| version > held);
     }
 
+    fn closed(&mut self, link: u64, now: Instant) {
+        self.settle(now);
+        self.links.remove(&link);
+    }
+
     fn newest_is(&mut self, newest: u64, online: bool, now: Instant) {
         self.newest = newest;
         self.settle(now);
@@ -161,8 +166,7 @@ pub(super) fn opened(inner: &Inner, peer: MachineId, link: u64, speak: u16, held
 
 pub(super) fn closed(inner: &Inner, peer: MachineId, link: u64) {
     if let Some(delivery) = lock(&inner.deliveries).get_mut(&peer) {
-        delivery.settle(Instant::now());
-        delivery.links.remove(&link);
+        delivery.closed(link, Instant::now());
     }
 }
 
@@ -255,8 +259,7 @@ mod tests {
         delivery.written(1, 10, start + seconds(1));
         assert_eq!(ticks(&mut delivery, start, 1..61, 10), []);
 
-        delivery.settle(start + seconds(61));
-        delivery.links.remove(&1);
+        delivery.closed(1, start + seconds(61));
         delivery.opened(2, SPEAK, 5);
 
         let late = Late {
@@ -293,7 +296,7 @@ mod tests {
             delivery.opened(1, SPEAK, 5);
             delivery.newest_is(10, true, start);
             delivery.handed(10, 8);
-            delivery.links.remove(&1);
+            delivery.closed(1, start);
             delivery.opened(2, speak, 8);
             delivery.opened(3, speak, 8);
             ticks(&mut delivery, start, 3..100, 10)
@@ -418,15 +421,97 @@ mod tests {
         let late_after = |closed: u64| {
             let mut delivery = Delivery::default();
             delivery.opened(1, SPEAK, 5);
+            delivery.opened(2, SPEAK, 5);
             delivery.handed(10, 10);
             delivery.written(1, 10, start);
             assert_eq!(ticks(&mut delivery, start, 0..closed, 10), []);
-            delivery.settle(start + seconds(closed));
-            delivery.links.remove(&1);
+            delivery.closed(1, start + seconds(closed));
             ticks(&mut delivery, start, closed..closed + 5, 10).len()
         };
         assert_eq!(late_after(SETTLED_AFTER.as_secs() - 1), 1);
         assert_eq!(late_after(SETTLED_AFTER.as_secs()), 0);
+    }
+
+    #[test]
+    fn a_peer_that_took_every_record_is_not_late_between_its_link_and_the_next() {
+        let start = Instant::now();
+        for closed in 60..SETTLED_AFTER.as_secs() + 5 {
+            let mut delivery = Delivery::default();
+            delivery.opened(1, SPEAK, 5);
+            delivery.newest_is(10, true, start);
+            delivery.handed(10, 10);
+            delivery.written(1, 10, start + seconds(1));
+            assert_eq!(ticks(&mut delivery, start, 1..closed, 10), []);
+
+            delivery.closed(1, start + seconds(closed));
+
+            let late = ticks(&mut delivery, start, closed..closed + 10, 10);
+            assert_eq!(late, [], "its link closed after {closed} s");
+        }
+    }
+
+    #[test]
+    fn a_record_written_after_the_last_link_closed_still_waits() {
+        let start = Instant::now();
+        let mut delivery = Delivery::default();
+        delivery.opened(1, SPEAK, 5);
+        delivery.newest_is(10, true, start);
+        delivery.handed(10, 10);
+        delivery.written(1, 10, start + seconds(1));
+        delivery.closed(1, start + seconds(70));
+
+        let late = ticks(&mut delivery, start, 70..135, 11);
+
+        assert_eq!(
+            late.iter()
+                .map(|(at, late)| (*at, late.waited))
+                .collect::<Vec<_>>(),
+            [(130, seconds(60))]
+        );
+    }
+
+    #[test]
+    fn a_peer_that_asks_from_the_start_again_is_not_late_for_what_it_had_taken() {
+        let start = Instant::now();
+        let mut delivery = Delivery::default();
+        delivery.opened(1, SPEAK, 5);
+        delivery.newest_is(10, true, start);
+        delivery.handed(10, 10);
+        delivery.written(1, 10, start + seconds(1));
+        assert_eq!(ticks(&mut delivery, start, 1..75, 10), []);
+        delivery.closed(1, start + seconds(75));
+
+        delivery.opened(2, SPEAK, 0);
+
+        assert_eq!(delivery.late(start + seconds(75)), None);
+        let late = ticks(&mut delivery, start, 75..140, 10);
+        assert_eq!(
+            late.iter()
+                .map(|(at, late)| (*at, late.sent))
+                .collect::<Vec<_>>(),
+            [(135, 0)]
+        );
+    }
+
+    #[test]
+    fn a_peer_that_refuses_records_long_after_a_link_took_them_is_late_at_each_redial() {
+        let start = Instant::now();
+        let mut delivery = Delivery::default();
+        delivery.opened(1, SPEAK, 5);
+        delivery.newest_is(10, true, start);
+        delivery.handed(10, 10);
+        delivery.written(1, 10, start + seconds(1));
+        let mut named = Vec::new();
+        for (link, closes) in [(1, 120), (2, 240)] {
+            assert_eq!(ticks(&mut delivery, start, closes - 118..closes, 10), []);
+            delivery.closed(link, start + seconds(closes));
+            assert_eq!(ticks(&mut delivery, start, closes..closes + 1, 10), []);
+            delivery.opened(link + 1, SPEAK, 5);
+            let now = start + seconds(closes + 1);
+            named.extend(delivery.late(now).map(|late| late.waited));
+            delivery.written(link + 1, 10, now);
+        }
+        assert_eq!(named, [seconds(121), seconds(241)]);
     }
 
     #[test]
