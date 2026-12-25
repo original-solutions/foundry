@@ -148,7 +148,7 @@ use foundry_proto::factory::{
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::COUNCIL_SETTLE_SINCE;
 use foundry_proto::settings::{
-    CouncilLens, EFFORTS, Edit, SettingKey, SharedSettings, Stamp, StampKey, is_effort,
+    CouncilLens, EFFORTS, Edit, KeptQueue, SettingKey, SharedSettings, Stamp, StampKey, is_effort,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -3164,6 +3164,10 @@ async fn project_factory(
             }
         }
     }
+    let keeps = KeptQueue {
+        merge_queue: edit.merge_queue.is_none(),
+        release_manager: edit.release_manager.is_none(),
+    };
     let factory = ProjectFactory {
         on: edit.on,
         logins,
@@ -3185,6 +3189,7 @@ async fn project_factory(
     view.edit(Edit::SetProjectFactory {
         project,
         factory: factory.clone(),
+        keeps,
     })
     .await?;
     // A login is no secret, but it is hidden like any string while the store reads, and is given in
@@ -11157,16 +11162,29 @@ mod view_tests {
                 }
             }
 
+            #[derive(PartialEq)]
+            enum At {
+                ConfigRead,
+                Merge,
+                UnsentMerge,
+            }
+
             struct Meanwhile {
                 hub: Arc<FakeGitHub>,
+                at: At,
                 happens: Box<dyn Fn() + Send + Sync>,
             }
 
-            fn meanwhile(machine: &Served, happens: impl Fn() + Send + Sync + 'static) {
+            fn while_at(machine: &Served, at: At, happens: impl Fn() + Send + Sync + 'static) {
                 *machine.tracker.lock().unwrap() = Some(Arc::new(Meanwhile {
                     hub: machine.hub.clone(),
+                    at,
                     happens: Box::new(happens),
                 }));
+            }
+
+            fn meanwhile(machine: &Served, happens: impl Fn() + Send + Sync + 'static) {
+                while_at(machine, At::Merge, happens);
             }
 
             impl Meanwhile {
@@ -11176,7 +11194,7 @@ mod view_tests {
             }
 
             impl Tracker for Meanwhile {
-                crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merged_hold, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, ref_checks);
+                crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merged_hold, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, ref_checks);
 
                 fn retry_stuck(
                     &self,
@@ -11187,6 +11205,13 @@ mod view_tests {
                     Tracker::retry_stuck(self.hub(), repo, issue, approved_at)
                 }
 
+                fn default_branch(&self, repo: &str) -> Result<String, TrackerError> {
+                    if self.at == At::ConfigRead {
+                        (self.happens)();
+                    }
+                    Tracker::default_branch(self.hub(), repo)
+                }
+
                 fn merge_pull_request(
                     &self,
                     repo: &str,
@@ -11195,7 +11220,60 @@ mod view_tests {
                     may_send: &mut dyn FnMut() -> bool,
                 ) -> Result<bool, TrackerError> {
                     (self.happens)();
+                    if self.at == At::UnsentMerge {
+                        return Ok(false);
+                    }
                     Tracker::merge_pull_request(self.hub(), repo, pull, sha, may_send)
+                }
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_merge_the_tracker_did_not_send_is_never_answered_as_merged() {
+                let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                let holder = &fleet[0];
+                held(holder, 3);
+                ready_run(holder, 3, Some(HEAD));
+                pull_at(holder, HEAD);
+                while_at(holder, At::UnsentMerge, || {});
+                assert!(factory_of(holder).unwrap().merge_queue.is_off());
+                let (status, answer) = holder.post(&merge_path(), None).await;
+                assert_eq!(status, 409, "{answer}");
+                assert_ne!(answer["merged"], true, "{answer}");
+                assert_eq!(holder.hub.writes(), []);
+                assert!(!merged(holder));
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_save_keeps_the_queue_changed_while_it_reads_github_unless_it_names_the_queue()
+             {
+                for (named, stored) in [(None, MergeQueue::Auto), (Some("off"), MergeQueue::Off)] {
+                    let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                    let alone = &fleet[0];
+                    alone.hub.set_tip(REPO, "main", HEAD);
+                    let config = "factory:\n  instructors: [tomkaczocha]\n  base: main\n  \
+                                  provision: [cargo fetch]\n  gate:\n    - cargo test\n  \
+                                  limits: { minutes: 90, gate_retries: 2 }\n  autonomy: pr\n";
+                    alone.hub.put_file(REPO, ".dw/config.yml", HEAD, config);
+                    let store = alone.store.clone();
+                    while_at(alone, At::ConfigRead, move || {
+                        queued_in(&store, project_id(), MergeQueue::Auto);
+                    });
+                    let mut body = json!({
+                        "on": true, "paused": false, "priority": "high",
+                        "director": "foundry-director",
+                        "logins": ["softfac-bot"],
+                    });
+                    if let Some(named) = named {
+                        body["merge_queue"] = json!(named);
+                    }
+                    let (status, answer) = alone.post(&project_path(), Some(body)).await;
+                    assert_eq!(status, 200, "{answer}");
+                    until(|| {
+                        factory_of(alone).is_some_and(|factory| {
+                            factory.priority == Priority::High && factory.merge_queue == stored
+                        })
+                    })
+                    .await;
                 }
             }
 

@@ -1758,7 +1758,7 @@ mod legacy_login_tests {
     use crate::assert_round_trip;
     use crate::factory::ProjectFactory;
     use crate::ids::ProjectId;
-    use crate::settings::{Overwritten, SettingKey, SettingValue, Stamp};
+    use crate::settings::{KeptQueue, Overwritten, SettingKey, SettingValue, Stamp};
 
     fn factory_of(logins: &[&str]) -> ProjectFactory {
         ProjectFactory {
@@ -1779,6 +1779,7 @@ mod legacy_login_tests {
                 kept: Some(SettingValue::ProjectFactory(factory.clone())),
                 lost: Some(SettingValue::ProjectFactory(factory.clone())),
                 lost_stamp: Stamp { seq: 1, by: mac },
+                queue_known: false,
             },
         );
         PeerMessage::Settings {
@@ -1794,6 +1795,7 @@ mod legacy_login_tests {
             edit: Edit::SetProjectFactory {
                 project: ProjectId::random(),
                 factory: factory.clone(),
+                keeps: KeptQueue::default(),
             }
             .for_protocol(protocol),
         }
@@ -1938,7 +1940,11 @@ mod legacy_login_tests {
         let edit = serde_json::to_value(PeerMessage::Edit {
             protocol: LOGINS_SINCE - 1,
             id: None,
-            edit: Edit::SetProjectFactory { project, factory },
+            edit: Edit::SetProjectFactory {
+                project,
+                factory,
+                keeps: KeptQueue::default(),
+            },
         })
         .unwrap();
         assert!(edit["edit"]["factory"].get("login").is_none());
@@ -1953,7 +1959,11 @@ mod legacy_login_tests {
         let copy = shared.for_protocol(LOGINS_SINCE - 1);
         assert!(copy.project_factory[&project].legacy_login);
         assert!(!shared.project_factory[&project].legacy_login);
-        let edit = Edit::SetProjectFactory { project, factory };
+        let edit = Edit::SetProjectFactory {
+            project,
+            factory,
+            keeps: KeptQueue::default(),
+        };
         let marked = |edit: Edit| match edit {
             Edit::SetProjectFactory { factory, .. } => factory.legacy_login,
             other => panic!("not a project factory edit: {other:?}"),

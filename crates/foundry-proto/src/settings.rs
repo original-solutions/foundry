@@ -986,6 +986,9 @@ impl SharedSettings {
         if protocol < crate::messages::MERGE_QUEUE_SETTINGS_SINCE {
             copy.queue_stamps.clear();
             copy.queue_seen.clear();
+            for item in copy.overwritten.values_mut() {
+                item.queue_known = false;
+            }
         }
         if protocol < crate::messages::RE_ADDS_SINCE {
             for held in copy.accounts.providers.values_mut() {
@@ -1562,6 +1565,28 @@ pub struct Overwritten {
     pub kept: Option<SettingValue>,
     pub lost: Option<SettingValue>,
     pub lost_stamp: Stamp,
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub queue_known: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct KeptQueue {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub merge_queue: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub release_manager: bool,
+}
+
+impl KeptQueue {
+    pub const BOTH: Self = Self {
+        merge_queue: true,
+        release_manager: true,
+    };
+
+    fn is_neither(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1600,6 +1625,8 @@ pub enum Edit {
     SetProjectFactory {
         project: ProjectId,
         factory: ProjectFactory,
+        #[serde(default, skip_serializing_if = "KeptQueue::is_neither")]
+        keeps: KeptQueue,
     },
     SetHost {
         settings: HostSettings,
@@ -1716,9 +1743,14 @@ impl Edit {
             Self::SetProjectFactory {
                 project,
                 mut factory,
+                keeps,
             } if protocol < crate::messages::LOGINS_SINCE => {
                 factory.legacy_login = true;
-                Self::SetProjectFactory { project, factory }
+                Self::SetProjectFactory {
+                    project,
+                    factory,
+                    keeps,
+                }
             }
             other => other,
         }
@@ -2538,6 +2570,7 @@ pub(crate) mod tests {
                         kept: None,
                         lost: None,
                         lost_stamp: Stamp { seq: 1, by: mac },
+                        queue_known: false,
                     },
                 );
             }
@@ -2884,6 +2917,7 @@ pub(crate) mod tests {
                         min_free_disk: Bytes(1),
                     })),
                     lost_stamp: Stamp { seq: 40, by: vps },
+                    queue_known: false,
                 },
             )]
             .into(),
@@ -3095,6 +3129,7 @@ pub(crate) mod tests {
                 kept: Some(SettingValue::Priority(vec![id])),
                 lost: None,
                 lost_stamp: Stamp { seq: 3, by: id },
+                queue_known: false
             }
         );
     }
@@ -3487,6 +3522,7 @@ pub(crate) mod tests {
                 kept: Some(SettingValue::Factory(factory_settings())),
                 lost: Some(SettingValue::Factory(FactorySettings::default())),
                 lost_stamp: Stamp { seq: 42, by: mac },
+                queue_known: false,
             },
         );
         settings.overwritten.insert(
@@ -3495,6 +3531,7 @@ pub(crate) mod tests {
                 kept: None,
                 lost: Some(SettingValue::ProjectFactory(project_factory())),
                 lost_stamp: Stamp { seq: 41, by: mac },
+                queue_known: false,
             },
         );
         settings.seq = 46;
@@ -3720,6 +3757,7 @@ pub(crate) mod tests {
                 Edit::SetProjectFactory {
                     project,
                     factory: project_factory(),
+                    keeps: KeptQueue::default(),
                 },
                 StampKey::Setting(SettingKey::ProjectFactory(project)),
                 EditValue::Sets(SettingValue::ProjectFactory(project_factory())),
@@ -3738,6 +3776,7 @@ pub(crate) mod tests {
             Edit::SetProjectFactory {
                 project,
                 factory: project_factory(),
+                keeps: KeptQueue::default()
             }
         );
         parse_error::<Edit>(r#"{"kind":"set_factory","settings":{"poll_seconds":5}}"#);
@@ -3844,6 +3883,7 @@ pub(crate) mod tests {
                     VimsSettings::default(),
                 ))),
                 lost_stamp: Stamp { seq: 40, by: vps },
+                queue_known: false,
             },
         );
         settings.overwritten.insert(
@@ -3852,6 +3892,7 @@ pub(crate) mod tests {
                 kept: None,
                 lost: Some(SettingValue::ProjectHost(project_host())),
                 lost_stamp: Stamp { seq: 39, by: vps },
+                queue_known: false,
             },
         );
         *settings.host_seen = [(mac, 50), (vps, 40)].into();
@@ -4191,6 +4232,7 @@ pub(crate) mod tests {
                     ..held
                 })),
                 lost_stamp: Stamp { seq: 51, by: vps },
+                queue_known: false,
             },
         );
         *settings.schedule_seen = [(mac, 53), (vps, 51)].into();
@@ -4979,6 +5021,7 @@ pub(crate) mod tests {
                     ..held
                 })),
                 lost_stamp: Stamp { seq: 53, by: vps },
+                queue_known: false,
             },
         );
         *settings.skill_seen = [(mac, 55), (vps, 53)].into();
@@ -6102,6 +6145,7 @@ pub(crate) mod tests {
                     ..held
                 })),
                 lost_stamp: Stamp { seq: 55, by: vps },
+                queue_known: false,
             },
         );
         *settings.lesson_seen = [(mac, 57), (vps, 55)].into();
@@ -6175,6 +6219,7 @@ pub(crate) mod tests {
                         seq: seq - 1,
                         by: vps,
                     },
+                    queue_known: false,
                 },
             );
         }
@@ -6289,6 +6334,7 @@ pub(crate) mod tests {
                         kept: None,
                         lost: None,
                         lost_stamp: Stamp { seq: 1, by },
+                        queue_known: false,
                     },
                 );
             }
@@ -6851,6 +6897,7 @@ pub(crate) mod tests {
                     DisputedFindingMode::Rule,
                 ))),
                 lost_stamp: Stamp { seq: 65, by: vps },
+                queue_known: false,
             },
         );
         *settings.director_seen = [(mac, 67), (vps, 66)].into();
@@ -7628,6 +7675,7 @@ pub(crate) mod tests {
                         text: "the other side".into(),
                     })),
                     lost_stamp: Stamp { seq: 67, by: vps },
+                    queue_known: false,
                 },
             );
             *settings.learning_seen = [(mac, 69), (vps, 67)].into();
@@ -7829,6 +7877,7 @@ pub(crate) mod tests {
                     kept: Some(SettingValue::Paused),
                     lost: None,
                     lost_stamp: Stamp { seq: 69, by: vps },
+                    queue_known: false,
                 },
             );
             *settings.pause_seen = [(mac, 71), (vps, 69)].into();
@@ -8026,6 +8075,7 @@ pub(crate) mod tests {
                     kept: Some(SettingValue::Council(council_set())),
                     lost: Some(SettingValue::Council(CouncilSettings::default())),
                     lost_stamp: Stamp { seq: 71, by: vps },
+                    queue_known: false,
                 },
             );
             *settings.council_seen = [(mac, 73), (vps, 71)].into();
@@ -8296,6 +8346,7 @@ pub(crate) mod tests {
                     kept: Some(SettingValue::Away(away_set())),
                     lost: None,
                     lost_stamp: Stamp { seq: 73, by: vps },
+                    queue_known: false,
                 },
             );
             *settings.away_seen = [(mac, 75), (vps, 73)].into();
@@ -8596,6 +8647,68 @@ pub(crate) mod tests {
             settings.queue_stamps.insert(project, Stamp { seq: 43, by });
             settings.queue_seen.insert(by, 43);
             settings
+        }
+
+        #[test]
+        fn an_item_that_knows_its_queue_says_so_only_to_a_peer_at_merge_queue_settings_since() {
+            let mut settings = stamped();
+            let key = SettingKey::ProjectFactory(settings.projects[0].id);
+            let item = Overwritten {
+                kept: Some(SettingValue::ProjectFactory(project_factory())),
+                lost: None,
+                lost_stamp: Stamp::NONE,
+                queue_known: true,
+            };
+            settings.overwritten.insert(key.clone(), item.clone());
+            let written = serde_json::to_value(&item).unwrap();
+            assert_eq!(written["queue_known"], true);
+            let read = |json| serde_json::from_value::<Overwritten>(json).unwrap();
+            assert_eq!(read(written), item);
+            let same = settings.for_protocol(MERGE_QUEUE_SETTINGS_SINCE);
+            assert_eq!(same.overwritten[&key], item);
+            let copy = settings.for_protocol(MERGE_QUEUE_SETTINGS_SINCE - 1);
+            assert!(!copy.overwritten[&key].queue_known);
+            let written = serde_json::to_value(&copy.overwritten[&key]).unwrap();
+            assert!(written.get("queue_known").is_none(), "{written}");
+            assert!(!read(written).queue_known);
+        }
+
+        #[test]
+        fn a_save_says_which_queue_settings_it_keeps_and_one_that_says_nothing_keeps_none() {
+            let saves = |keeps| Edit::SetProjectFactory {
+                project: ProjectId::random(),
+                factory: project_factory(),
+                keeps,
+            };
+            let plain = saves(KeptQueue::default());
+            let written = serde_json::to_value(&plain).unwrap();
+            assert!(written.get("keeps").is_none(), "{written}");
+            assert_eq!(serde_json::from_value::<Edit>(written).unwrap(), plain);
+            for (keeps, said) in [
+                (
+                    KeptQueue::BOTH,
+                    serde_json::json!({"merge_queue": true, "release_manager": true}),
+                ),
+                (
+                    KeptQueue {
+                        merge_queue: true,
+                        release_manager: false,
+                    },
+                    serde_json::json!({"merge_queue": true}),
+                ),
+                (
+                    KeptQueue {
+                        merge_queue: false,
+                        release_manager: true,
+                    },
+                    serde_json::json!({"release_manager": true}),
+                ),
+            ] {
+                let edit = saves(keeps);
+                let written = serde_json::to_value(&edit).unwrap();
+                assert_eq!(written["keeps"], said);
+                assert_eq!(serde_json::from_value::<Edit>(written).unwrap(), edit);
+            }
         }
 
         fn unstamped(settings: &SharedSettings) -> SharedSettings {

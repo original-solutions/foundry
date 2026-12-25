@@ -11,8 +11,8 @@ use foundry_proto::messages::{
     SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE, SCHEDULES_SINCE,
 };
 use foundry_proto::settings::{
-    CODEX_KEYS, Edit, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Project, ProviderAccounts,
-    Schedule, SettingKey, SharedSettings, StampKey, learning_text, skill_name_ok,
+    CODEX_KEYS, Edit, KeptQueue, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Project,
+    ProviderAccounts, Schedule, SettingKey, SharedSettings, StampKey, learning_text, skill_name_ok,
 };
 use foundry_proto::units::EpochMs;
 
@@ -36,7 +36,6 @@ pub(super) fn breaks(
             if let Err(refusal) = keep_director(held, &mut kept, speaks) {
                 return Ok(Verdict::Breaks(refusal));
             }
-            keep_merge_queue(held, &mut kept, speaks);
             keep_schedule_effort(&mut kept, speaks);
             Some(kept)
         }
@@ -475,7 +474,10 @@ pub(super) fn keep_director(
     if speaks >= DIRECTOR_SETTINGS_SINCE {
         return Ok(());
     }
-    if let Edit::SetProjectFactory { project, factory } = edit {
+    if let Edit::SetProjectFactory {
+        project, factory, ..
+    } = edit
+    {
         factory.director = held_director(held, project).to_owned();
         if let Some(refusal) = kept_director_refusal(factory, speaks) {
             return Err(refusal);
@@ -484,12 +486,24 @@ pub(super) fn keep_director(
     Ok(())
 }
 
-pub(super) fn keep_merge_queue(held: &SharedSettings, edit: &mut Edit, speaks: u16) {
-    if speaks >= MERGE_QUEUE_SETTINGS_SINCE {
+pub(super) fn keep_merge_queue(held: &SharedSettings, edit: &mut Edit, speaks: Option<u16>) {
+    let Edit::SetProjectFactory {
+        project,
+        factory,
+        keeps,
+    } = edit
+    else {
         return;
+    };
+    if speaks.is_some_and(|speaks| speaks < MERGE_QUEUE_SETTINGS_SINCE) {
+        *keeps = KeptQueue::BOTH;
     }
-    if let Edit::SetProjectFactory { project, factory } = edit {
-        held_queue(held, project).put_in(factory);
+    let holds = held_queue(held, project);
+    if keeps.merge_queue {
+        factory.merge_queue = holds.merge_queue;
+    }
+    if keeps.release_manager {
+        factory.release_manager = holds.release_manager;
     }
 }
 
@@ -962,7 +976,10 @@ fn host_refusal(
     held: &SharedSettings,
     edit: &Edit,
 ) -> Result<Option<Refusal>, StoreError> {
-    if let Edit::SetProjectFactory { project, factory } = edit {
+    if let Edit::SetProjectFactory {
+        project, factory, ..
+    } = edit
+    {
         return factory_refusal(store, held, *project, factory);
     }
     let why = match edit {
