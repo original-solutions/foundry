@@ -1,10 +1,11 @@
 use foundry_proto::factory::RunId;
 
+use super::board;
 use super::members::Member;
-use super::rules::{Failure, Landed, Landing};
+use super::rules::{Failure, Hold, Landed, Landing};
 use crate::factory::github::{QueueMerge, QueueRef, QueueRefGone, TreeCommit};
 use crate::factory::ledger::events::{Cause, CauseStep};
-use crate::factory::ledger::steps::{QueueFailure, QueueHeldKind, QueueUnbuilt, Step};
+use crate::factory::ledger::steps::{QueueFailure, QueueUnbuilt, Step};
 use crate::factory::runs::{RunContext, RunError};
 
 const SAID_AT_MOST: usize = 300;
@@ -145,6 +146,7 @@ pub(super) struct Landings<'a> {
     pub(super) k: u32,
     pub(super) tip: &'a str,
     pub(super) waited_ms: u64,
+    pub(super) branch: &'a str,
 }
 
 pub(super) fn ask_landing(
@@ -166,16 +168,19 @@ pub(super) fn ask_landing(
             ctx.reads().queue.landings.insert(key, landing);
             Ok(())
         }
-        Err(words) => write(
-            ctx,
-            &member.run,
-            &Step::QueueHeld {
-                head: asked.head.to_owned(),
-                k: asked.k,
-                kind: QueueHeldKind::BuildRefused,
-                words: format!("GitHub refused to build its candidate: {words}"),
-            },
-        ),
+        Err(words) => {
+            let (kind, words) = board::held(&Hold::BuildRefused(words), asked.branch);
+            write(
+                ctx,
+                &member.run,
+                &Step::QueueHeld {
+                    head: asked.head.to_owned(),
+                    k: asked.k,
+                    kind,
+                    words,
+                },
+            )
+        }
     }
 }
 

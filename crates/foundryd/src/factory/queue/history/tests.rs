@@ -389,6 +389,9 @@ fn the_past_of_two_runs_adds_up() {
     first.add(&second);
     assert_eq!((first.built, first.sent_back, first.made.len()), (4, 2, 2));
     assert_eq!(first.passed, BTreeSet::from([2]));
-    assert_eq!(first.merged.as_deref(), Some(TIP));
+    assert_eq!(
+        first.merged.as_ref().map(|(_, sha)| sha.as_str()),
+        Some(TIP)
+    );
     assert_eq!(first.left_over().count(), 2);
 }

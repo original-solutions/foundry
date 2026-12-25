@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{QueueRecord, RunEvent, RunId, RunQueue};
 
-use super::history::{self, Now, Past};
+use super::entry::{Facts, Project};
+use super::history::{self, Made, Now, Past};
 use super::rules::{Built, Check, CheckState, Content, Landing, Merged, Place, Pull};
 use crate::factory::config::ProjectConfig;
 use crate::factory::github::read::{CommitShape, Comparison};
@@ -25,6 +26,32 @@ pub struct Queues {
     pub(super) cleared: BTreeMap<u64, BTreeSet<u32>>,
     pub(super) shown: BTreeMap<RunId, RunQueue>,
     pub(super) faults: BTreeMap<String, String>,
+    pub(super) failing: BTreeMap<u64, Failing>,
+    pub(super) facts: BTreeMap<RunId, KeptFacts>,
+    pub(super) branch: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Failing {
+    pub(super) head: String,
+    pub(super) since_ms: u64,
+    pub(super) last_ms: u64,
+    pub(super) times: u32,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct KeptFacts {
+    pub(super) of: FactsOf,
+    pub(super) read_ms: u64,
+    pub(super) facts: Facts,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct FactsOf {
+    pub(super) project: Project,
+    pub(super) head: String,
+    pub(super) events: usize,
+    pub(super) issue_updated: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -42,6 +69,7 @@ pub(super) struct Member {
     pub(super) events: Vec<RunEvent>,
     pub(super) past: Past,
     pub(super) now: Now,
+    pub(super) blocks: u32,
     older: Past,
 }
 
@@ -51,6 +79,7 @@ impl Member {
         pull: u64,
         events: Vec<RunEvent>,
         older: Past,
+        blocks: u32,
         config: &ProjectConfig,
     ) -> Member {
         let history = history::read(&events);
@@ -64,6 +93,7 @@ impl Member {
             events,
             past,
             now: history.now,
+            blocks,
             older,
         }
     }
@@ -79,6 +109,7 @@ impl Member {
             self.pull,
             events,
             self.older.clone(),
+            self.blocks,
             config,
         );
         Ok(())
@@ -136,7 +167,11 @@ pub(super) struct Gathered {
     pub(super) ended: BTreeMap<u64, Past>,
 }
 
-pub(super) fn gather(ctx: &RunContext<'_>, config: &ProjectConfig) -> Result<Gathered, RunError> {
+pub(super) fn gather(
+    ctx: &RunContext<'_>,
+    config: &ProjectConfig,
+    blocks: &BTreeMap<u64, u32>,
+) -> Result<Gathered, RunError> {
     let live: Vec<RunId> = ctx
         .ledger
         .runs(ctx.repo())?
@@ -188,7 +223,8 @@ pub(super) fn gather(ctx: &RunContext<'_>, config: &ProjectConfig) -> Result<Gat
             continue;
         };
         let older = ended.remove(&pull).unwrap_or_default();
-        members.push(Member::read(run, pull, events, older, config));
+        let blocks = blocks.get(&run.issue()).copied().unwrap_or_default();
+        members.push(Member::read(run, pull, events, older, blocks, config));
     }
     Ok(Gathered { members, ended })
 }
@@ -207,25 +243,30 @@ pub(super) fn state_of(check: &RefCheck) -> Check {
     }
 }
 
-fn blocks(ctx: &RunContext<'_>, issue: u64) -> u32 {
-    let Some(snapshot) = ctx.snapshot.as_deref() else {
-        return 0;
-    };
-    let waiting = snapshot
-        .issues
+pub(super) fn blocked(ctx: &RunContext<'_>) -> BTreeMap<u64, u32> {
+    let mut blocked = BTreeMap::new();
+    for other in ctx
+        .snapshot
+        .as_deref()
         .iter()
-        .filter(|other| other.number != issue)
-        .filter(|other| {
-            depends_on::blockers(&other.body).iter().any(|blocker| {
-                blocker.number == issue
+        .flat_map(|snapshot| &snapshot.issues)
+    {
+        let blockers: BTreeSet<u64> = depends_on::blockers(&other.body)
+            .into_iter()
+            .filter(|blocker| {
+                blocker.number != other.number
                     && blocker
                         .repo
                         .as_deref()
                         .is_none_or(|repo| repo.eq_ignore_ascii_case(ctx.repo()))
             })
-        })
-        .count();
-    u32::try_from(waiting).unwrap_or(u32::MAX)
+            .map(|blocker| blocker.number)
+            .collect();
+        for issue in blockers {
+            *blocked.entry(issue).or_default() += 1;
+        }
+    }
+    blocked
 }
 
 fn same_tree(past: &Past, content: &Content) -> Vec<Content> {
@@ -269,7 +310,7 @@ pub(super) fn pulls(
                 number: member.pull,
                 issue: member.run.issue(),
                 head,
-                blocks: blocks(ctx, member.run.issue()),
+                blocks: member.blocks,
                 ready_ms: member.ready_ms,
                 marked: record
                     .and_then(|record| record.next.iter().position(|run| *run == member.run))
@@ -300,29 +341,41 @@ pub(super) fn first_seen(ctx: &RunContext<'_>, commit: &str) -> u64 {
         .or_insert(now)
 }
 
-pub(super) fn merged<'a>(
-    pasts: impl Iterator<Item = (u64, &'a Past)>,
-    tip: &str,
-    shape: &CommitShape,
-) -> Option<Merged> {
+pub(super) fn merged(pasts: &[(u64, &Past)], tip: &str, shape: &CommitShape) -> Option<Merged> {
     let [parent] = shape.parents.as_slice() else {
         return None;
     };
+    let passed = |past: &Past, made: &Made| past.passed.contains(&made.k);
+    let recorded = pasts.iter().find_map(|(pull, past)| {
+        let (head, _) = past.merged.as_ref().filter(|(_, sha)| sha == tip)?;
+        let made = past.last_made(head).filter(|made| passed(past, made))?;
+        Some((*pull, *past, made))
+    });
+    let (pull, past, made) = recorded.or_else(|| {
+        pasts
+            .iter()
+            .flat_map(|(pull, past)| past.made.iter().map(move |made| (*pull, *past, made)))
+            .rfind(|(_, past, made)| {
+                made.on == *parent && made.content.tree == shape.tree && passed(past, made)
+            })
+    })?;
+    Some(Merged {
+        pull,
+        onto: made.on.clone(),
+        parent: parent.clone(),
+        landed: Content {
+            commit: tip.to_owned(),
+            tree: shape.tree.clone(),
+        },
+        candidate: made.content.clone(),
+        earlier: same_tree(past, &made.content),
+    })
+}
+
+pub(super) fn tree_of<'a>(pasts: &[(u64, &'a Past)], commit: &str) -> Option<&'a str> {
     pasts
-        .flat_map(|(pull, past)| past.made.iter().map(move |made| (pull, past, made)))
-        .filter(|(_, past, made)| {
-            made.on == *parent && made.content.tree == shape.tree && past.passed.contains(&made.k)
-        })
-        .last()
-        .map(|(pull, past, made)| Merged {
-            pull,
-            onto: made.on.clone(),
-            parent: parent.clone(),
-            landed: Content {
-                commit: tip.to_owned(),
-                tree: shape.tree.clone(),
-            },
-            candidate: made.content.clone(),
-            earlier: same_tree(past, &made.content),
-        })
+        .iter()
+        .flat_map(|(_, past)| &past.made)
+        .find(|made| made.content.commit == commit)
+        .map(|made| made.content.tree.as_str())
 }

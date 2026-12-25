@@ -51,7 +51,7 @@ pub struct Past {
     pub joins: u32,
     pub put_aside: Option<PutAside>,
     pub sent_back_twice: Option<PutAside>,
-    pub merged: Option<String>,
+    pub merged: Option<(String, String)>,
 }
 
 impl Past {
@@ -271,7 +271,7 @@ impl History {
             Step::QueueCleared { k, .. } => {
                 past.cleared.insert(k);
             }
-            Step::MergeRecorded { sha, .. } => past.merged = Some(sha),
+            Step::MergeRecorded { head, sha, .. } => past.merged = Some((head, sha)),
             _ => {}
         }
     }

@@ -1,7 +1,7 @@
 use super::*;
 use crate::factory::github::fake::FakeMerge;
 
-const NEVER_RAN: &str = "Stopped: lint did not run on a foundry-queue/ branch.";
+pub(super) const NEVER_RAN: &str = "Stopped: lint did not run on a foundry-queue/ branch.";
 
 fn line(board: &Board) -> (&str, bool) {
     let line = board.line.as_ref().unwrap();
@@ -12,7 +12,7 @@ fn limit(queue: &Queue) -> u64 {
     queue.rig.config.limits.checks_minutes
 }
 
-fn stopped_queue() -> Queue {
+pub(super) fn stopped_queue() -> Queue {
     let queue = Queue::with(&[12]);
     queue.pass();
     queue.later(limit(&queue) * MINUTE);
@@ -252,4 +252,40 @@ fn each_pause_stops_building_and_keeps_places_presses_and_candidates() {
         assert_eq!((queue.built(12), queue.built(13)), built, "{which}");
         assert!(queue.built(14).is_some(), "{which}");
     }
+}
+
+#[test]
+fn a_new_coordinator_times_a_check_from_its_own_first_look() {
+    let mut queue = Queue::with(&[12]);
+    queue.pass();
+    queue.later(limit(&queue) * MINUTE * 2);
+    queue.restart();
+    queue.pass();
+    assert!(!queue.words(12).contains(&"queue-result".to_owned()));
+    assert_eq!(queue.built(12).unwrap().0, 1);
+    queue.later(limit(&queue) * MINUTE);
+    queue.passes(2);
+    assert_eq!(queue.built(12).unwrap().0, 2, "{:?}", queue.steps(12));
+}
+
+#[test]
+fn a_stop_for_content_nobody_tested_outlives_a_moved_tip_until_try_again() {
+    let queue = Queue::with(&[12]);
+    queue.pass();
+    let records = queue.rig.ledger.queue_records();
+    let stop = QueueStop {
+        why: QueueStopWhy::OtherContent {
+            pull: 12,
+            commit: TIP.into(),
+        },
+        tip: TIP.into(),
+        tried_again: false,
+    };
+    records.stop(project_id(), stop).unwrap();
+    queue.main_is_at(MOVED);
+    queue.main_says(MOVED, "success");
+    let said = "Stopped: #12 landed with content that was not tested.";
+    assert_eq!(line(&queue.passes(3)), (said, true));
+    records.ask_try_again(project_id()).unwrap();
+    assert_eq!(queue.pass().line, None);
 }

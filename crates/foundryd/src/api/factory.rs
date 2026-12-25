@@ -170,6 +170,7 @@ use crate::factory::fleet::{Carrier, NOT_ROUTED, NotSent, Reach, TAIL_LIMIT};
 use crate::factory::github::write::create_label_if_missing;
 use crate::factory::github::{FactoryIdentity, Hiding, PullSummary, Tracker, TrackerError};
 use crate::factory::ledger::Ledger;
+use crate::factory::ledger::events::CauseStep;
 use crate::factory::ledger::steps::CouncilKind;
 use crate::factory::lifecycle::State as LifecycleState;
 use crate::factory::messages::{BODY_LIMIT, LINE_LIMIT, Message};
@@ -3242,7 +3243,9 @@ async fn resolve_conflicts_here(
     generation: u64,
 ) -> Result<Response, ApiError> {
     let ledger = ledger_here(view, generation);
-    let asked = blocking(move || ask_to_resolve_conflicts(&ledger, &*guard, &run)).await?;
+    let asked =
+        blocking(move || ask_to_resolve_conflicts(&ledger, &*guard, &run, CauseStep::Operator))
+            .await?;
     match asked {
         Ok(ConflictsAsk::Recorded | ConflictsAsk::Already) => {
             view.answer_made(serde_json::json!({ "asked": true })).await

@@ -18,13 +18,19 @@ use crate::factory::lifecycle::state::State;
 use crate::factory::runs::testing::{LABELED_AT, LOGIN, REPO, Rig, clocked, project_id};
 use crate::factory::worker::AlwaysHeld;
 
+mod asking;
 mod board_lines;
 mod building;
 mod cleaning;
+mod failing;
 mod holds;
 mod joining;
+mod landed_untested;
+mod landing;
+mod order;
 mod restarting;
 mod sending_back;
+mod turning_off;
 
 const TIP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const MOVED: &str = "cccccccccccccccccccccccccccccccccccccccc";
@@ -413,6 +419,13 @@ impl Queue {
 
     fn later(&self, ms: u64) {
         self.now.fetch_add(ms, Ordering::SeqCst);
+    }
+
+    fn main_carries(&self, pr: u64) -> String {
+        let landed = self.merges_at_its_candidate(pr);
+        self.main_says(&landed, "success");
+        self.ends(&run_of(pr, 1));
+        landed
     }
 
     fn restart(&mut self) {

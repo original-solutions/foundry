@@ -163,3 +163,21 @@ fn a_send_back_whose_round_was_not_asked_is_asked_on_the_next_pass() {
         .count();
     assert_eq!(asked, 1, "{steps:?}");
 }
+
+#[test]
+fn a_round_the_queue_asks_for_names_the_pass_as_its_cause() {
+    let queue = Queue::with(&[12]);
+    queue
+        .rig
+        .fake
+        .put_merge(REPO, TIP, &head(12), FakeMerge::Conflict);
+    queue.passes(2);
+    let events = queue.rig.events(&run_of(12, 1));
+    let causes: Vec<&str> = events
+        .iter()
+        .filter_map(|event| event.cause.as_ref())
+        .filter(|cause| cause["reason"] == "resolve-conflicts")
+        .filter_map(|cause| cause["step"].as_str())
+        .collect();
+    assert_eq!(causes, ["pass"], "{:?}", queue.steps(12));
+}

@@ -8,8 +8,8 @@ pub const SENDS_BACK: u32 = 2;
 
 const MINUTE_MS: u64 = 60_000;
 const STARVED_MS: u64 = 4 * 60 * MINUTE_MS;
-const LANDING_MS: u64 = 10 * MINUTE_MS;
-const BETWEEN_ASKS_MS: u64 = 2 * MINUTE_MS;
+pub(super) const LANDING_MS: u64 = 10 * MINUTE_MS;
+pub(super) const BETWEEN_ASKS_MS: u64 = 2 * MINUTE_MS;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {

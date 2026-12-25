@@ -8,16 +8,19 @@ use foundry_proto::settings::SharedSettings;
 
 use super::board::{self, Board};
 use super::candidate::{self, Asked as Building, Landings};
-use super::entry::{self, Answer, Asked, Candidate, Mode, Press, Project};
+use super::entry::{self, Answer, Asked, Candidate, Facts, Mode, Press, Project};
 use super::history::{Made, Past};
-use super::members::{self, Gathered, Member};
-use super::rules::{self, Action, Fault, Notice, Pauses, Snapshot, StepOut, Stop, Stopped, Tip};
+use super::members::{self, FactsOf, Failing, Gathered, KeptFacts, Member};
+use super::rules::{
+    self, Action, BETWEEN_ASKS_MS, Fault, LANDING_MS, Notice, Pauses, Place, Snapshot, StepOut,
+    Stop, Stopped, Tip,
+};
 use crate::factory::github::read::CommitShape;
 use crate::factory::github::{RefCheck, RefCheckState, TrackerError};
+use crate::factory::ledger::events::CauseStep;
 use crate::factory::ledger::steps::{
-    QueueJoinedBy, QueueResult, QueueSentBack, QueueSteppedOut, Step,
+    QueueJoinedBy, QueueResult, QueueSentBack, QueueSteppedOut, QueueUnbuilt, Step,
 };
-use crate::factory::placing;
 use crate::factory::queue_records::{OUT_LABEL, QueueError, TAKEN_OUT};
 use crate::factory::runs::{RunContext, RunError, feedback, merging};
 
@@ -26,6 +29,9 @@ mod tests;
 
 const TAKEN_OUT_WORDS: &str = "It was taken out of the queue.";
 const TAKEN_OUT_WHY: &str = "it was taken out of the queue";
+const TURNED_OFF_WHY: &str = "the queue was turned off";
+const NOT_ANSWERED: &str = "Waiting for GitHub to answer";
+const NOT_FINISHED: &str = "Waiting: the last pass could not finish";
 const MINUTE_MS: u64 = 60_000;
 
 pub fn drive(
@@ -33,19 +39,13 @@ pub fn drive(
     shared: &SharedSettings,
     me: MachineId,
 ) -> Result<Board, RunError> {
-    let mode = match ctx.settings.project.merge_queue {
-        MergeQueue::Press => Mode::Press,
-        MergeQueue::Auto => Mode::Auto,
-        MergeQueue::Off => return Ok(Board::default()),
-    };
-    let driver = Driver {
-        ctx,
-        shared,
-        me,
-        mode,
-    };
+    let driver = Driver { ctx, shared, me };
     let mut board = Board::default();
-    let done = driver.go(&mut board);
+    let done = match ctx.settings.project.merge_queue {
+        MergeQueue::Press => driver.go(Mode::Press, &mut board),
+        MergeQueue::Auto => driver.go(Mode::Auto, &mut board),
+        MergeQueue::Off => driver.close(),
+    };
     driver.settled("queue", done)?;
     Ok(board)
 }
@@ -54,18 +54,68 @@ struct Driver<'a, 'b> {
     ctx: &'a RunContext<'b>,
     shared: &'a SharedSettings,
     me: MachineId,
-    mode: Mode,
 }
 
 type Checks = BTreeMap<u64, Vec<RefCheck>>;
 
 impl Driver<'_, '_> {
-    fn go(&self, board: &mut Board) -> Result<(), RunError> {
+    fn close(&self) -> Result<(), RunError> {
+        self.ctx.held()?;
+        let mut gathered = members::gather(self.ctx, self.ctx.config, &BTreeMap::new())?;
+        for member in &mut gathered.members {
+            let left = self.leave(member, TURNED_OFF_WHY);
+            self.settled(&format!("#{} left", member.pull), left)?;
+        }
+        self.clean(&mut gathered)
+    }
+
+    fn go(&self, mode: Mode, board: &mut Board) -> Result<(), RunError> {
         self.ctx.held()?;
         let records = self.ctx.ledger.queue_records();
-        let record = records.adopt(self.ctx.project.id).map_err(refused)?;
-        let record = record.as_ref();
-        let mut gathered = members::gather(self.ctx, self.ctx.config)?;
+        let record = match records.adopt(self.ctx.project.id) {
+            Ok(record) => record,
+            Err(error) => {
+                board.line = Some(board::says(NOT_FINISHED));
+                return Err(refused(error));
+            }
+        };
+        let done = self.turn(mode, board, record.as_ref());
+        if let Err(error) = &done {
+            board.line = Some(self.stands(record.as_ref(), error));
+        }
+        done
+    }
+
+    fn stands(&self, record: Option<&QueueRecord>, error: &RunError) -> QueueLine {
+        self.stop_kept(record).unwrap_or_else(|| {
+            board::says(match error {
+                RunError::Tracker(_) => NOT_ANSWERED,
+                _ => NOT_FINISHED,
+            })
+        })
+    }
+
+    fn stop_kept(&self, record: Option<&QueueRecord>) -> Option<QueueLine> {
+        let stopped = record
+            .into_iter()
+            .flat_map(|record| record.stops.iter().cloned())
+            .filter(|stop| !stop.tried_again)
+            .filter_map(stop_held)
+            .map(|stopped| Notice::Stopped(stopped.why))
+            .next()?;
+        let branch = self.ctx.reads().queue.branch.clone();
+        let branch = branch.as_deref().unwrap_or("the default branch");
+        board::line(&[stopped], branch)
+    }
+
+    fn turn(
+        &self,
+        mode: Mode,
+        board: &mut Board,
+        record: Option<&QueueRecord>,
+    ) -> Result<(), RunError> {
+        let blocks = members::blocked(self.ctx);
+        let mut gathered = members::gather(self.ctx, self.ctx.config, &blocks)?;
         self.show(board, &gathered.members, record);
         let pauses = self.pauses();
         if pauses != Pauses::default() {
@@ -75,14 +125,16 @@ impl Driver<'_, '_> {
         let project = match entry::project(self.ctx.tracker()?, self.ctx.repo()) {
             Ok(project) => {
                 self.settled("project", Ok(()))?;
+                self.ctx.reads().queue.branch = Some(project.branch.clone());
                 project
             }
             Err(stopped) => {
+                let kept = stopped.fault.as_ref().and_then(|_| self.stop_kept(record));
                 let told = stopped.fault.map_or(Ok(()), |fault| Err(fault.into()));
                 self.settled("project", told)?;
                 self.project_stopped(&gathered.members, &stopped.why);
                 self.show(board, &gathered.members, record);
-                board.line = Some(board::says(stopped.why));
+                board.line = kept.or_else(|| Some(board::says(stopped.why)));
                 return Ok(());
             }
         };
@@ -91,7 +143,7 @@ impl Driver<'_, '_> {
             .tracker()?
             .branch_tip(self.ctx.repo(), &project.branch)?;
         for member in &mut gathered.members {
-            let judged = self.judge(&project, record, member);
+            let judged = self.judge(&project, record, mode, member);
             self.settled(&format!("#{} judged", member.pull), judged)?;
         }
         self.show(board, &gathered.members, record);
@@ -103,16 +155,22 @@ impl Driver<'_, '_> {
     }
 
     fn pauses(&self) -> Pauses {
-        let stored = self
-            .shared
-            .factory
-            .as_ref()
-            .is_some_and(|fleet| fleet.paused);
+        let pauses = merging::pauses(self.ctx, self.shared, self.me);
         Pauses {
-            factory: self.ctx.settings.fleet.paused || stored,
-            project: !merging::switch_on(self.shared, self.ctx.project.id),
-            machine: placing::paused(self.shared).contains(&self.me),
+            factory: pauses.factory,
+            project: !pauses.switch_on,
+            machine: pauses.machine,
         }
+    }
+
+    fn ask_a_round(&self, member: &Member) -> Result<(), RunError> {
+        feedback::ask_to_resolve_conflicts(
+            self.ctx.ledger,
+            self.ctx.calls.guard(),
+            &member.run,
+            CauseStep::Pass,
+        )
+        .map(drop)
     }
 
     fn show(&self, board: &mut Board, members: &[Member], record: Option<&QueueRecord>) {
@@ -160,19 +218,21 @@ impl Driver<'_, '_> {
         &self,
         project: &Project,
         record: Option<&QueueRecord>,
+        mode: Mode,
         member: &mut Member,
     ) -> Result<(), RunError> {
         if feedback::sent_back_unasked(&member.events) {
-            feedback::ask_to_resolve_conflicts(
-                self.ctx.ledger,
-                self.ctx.calls.guard(),
-                &member.run,
-            )?;
+            self.ask_a_round(member)?;
             member.read_again(self.ctx, self.ctx.config)?;
         }
         let Some(head) = member.head.clone() else {
             return self.leave(member, entry::NOT_AT_PR_OPEN);
         };
+        if feedback::waiting(&member.events) {
+            self.leave(member, entry::ROUND_WAITING)?;
+            self.shows(member, board::out(&head, entry::ROUND_WAITING.to_owned()));
+            return Ok(());
+        }
         let repo = self.ctx.repo();
         if self
             .ctx
@@ -198,27 +258,24 @@ impl Driver<'_, '_> {
                 head: press.head.clone(),
                 waives: press.waives.clone(),
             });
-        let issue_events = self.ctx.ledger.issue_events(repo, member.run.issue())?;
-        let facts = entry::read(
-            self.ctx.tracker()?,
-            project,
-            &Asked {
-                identity: &self.ctx.project.identity(),
-                repo,
-                pr: member.pull,
-                run: &member.run,
-                issue_events: &issue_events,
-            },
-        );
+        let tested = self.tested(member, &head)?;
+        let answers = |facts: &Facts| {
+            let answer = entry::judge(facts, mode, press.as_ref(), tested.as_candidate());
+            self.with_put_aside(member, &head, press.as_ref(), answer)
+        };
+        let (mut facts, kept) = self.facts(project, member, &head, true)?;
+        let mut answer = answers(&facts);
+        if kept && answer == Answer::In && member.joined_under() != Some(head.as_str()) {
+            (facts, _) = self.facts(project, member, &head, false)?;
+            answer = answers(&facts);
+        }
         if let Some(fault) = facts.fault()
             && member.joined()
             && passing(fault)
         {
             return Err(fault.clone().into());
         }
-        let tested = self.tested(member, &head)?;
-        let answer = entry::judge(&facts, self.mode, press.as_ref(), tested.as_candidate());
-        match self.with_put_aside(member, &head, press.as_ref(), answer) {
+        match answer {
             Answer::In => {
                 if member.joined_under() != Some(head.as_str()) {
                     let by = match press {
@@ -251,6 +308,60 @@ impl Driver<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    fn facts(
+        &self,
+        project: &Project,
+        member: &Member,
+        head: &str,
+        may_keep: bool,
+    ) -> Result<(Facts, bool), RunError> {
+        let repo = self.ctx.repo();
+        let issue = member.run.issue();
+        let issue_events = self.ctx.ledger.issue_events(repo, issue)?;
+        let snapped = self.ctx.snapped(issue);
+        let of = FactsOf {
+            project: project.clone(),
+            head: head.to_owned(),
+            events: issue_events.len(),
+            issue_updated: snapped.map(|issue| issue.updated_at.clone()),
+        };
+        let now_ms = self.ctx.ledger.now_ms();
+        if may_keep && !member.windowed() {
+            let reads = self.ctx.reads();
+            let kept = reads.queue.facts.get(&member.run).filter(|kept| {
+                kept.of == of && now_ms.saturating_sub(kept.read_ms) < BETWEEN_ASKS_MS
+            });
+            if let Some(kept) = kept {
+                return Ok((kept.facts.clone(), true));
+            }
+        }
+        let facts = entry::read(
+            self.ctx.tracker()?,
+            project,
+            &Asked {
+                identity: &self.ctx.project.identity(),
+                repo,
+                pr: member.pull,
+                run: &member.run,
+                issue_events: &issue_events,
+                issue_open: snapped.is_some(),
+            },
+        );
+        let mut reads = self.ctx.reads();
+        if facts.fault().is_some() {
+            reads.queue.facts.remove(&member.run);
+        } else {
+            let kept = KeptFacts {
+                of,
+                read_ms: now_ms,
+                facts: facts.clone(),
+            };
+            reads.queue.facts.insert(member.run.clone(), kept);
+        }
+        drop(reads);
+        Ok((facts, false))
     }
 
     fn with_put_aside(
@@ -321,7 +432,7 @@ impl Driver<'_, '_> {
         gathered: &mut Gathered,
     ) -> Result<Option<QueueLine>, RunError> {
         let on_tip = self.checks_on(&commit, &project.branch, &project.checks)?;
-        let checks = self.answers(project, &mut gathered.members)?;
+        let (checks, unread) = self.answers(project, &mut gathered.members)?;
         let records = self.ctx.ledger.queue_records();
         self.ctx.held()?;
         let stops = records
@@ -330,12 +441,16 @@ impl Driver<'_, '_> {
                     || (!stop.tried_again && matches!(stop.why, QueueStopWhy::OtherContent { .. }))
             })
             .map_err(refused)?;
+        let merged = self.merged(&commit, gathered)?;
+        let mut pulls = members::pulls(self.ctx, &gathered.members, record, &checks);
+        pulls
+            .retain(|pull| !(matches!(pull.place, Place::Out(_)) && unread.contains(&pull.number)));
         let decision = rules::decide(&Snapshot {
             now_ms: self.ctx.ledger.now_ms(),
             checks_minutes: project.config.limits.checks_minutes,
             required: project.checks.clone(),
-            merged: self.merged(&commit, gathered)?,
-            pulls: members::pulls(self.ctx, &gathered.members, record, &checks),
+            merged,
+            pulls,
             order: None,
             stops: stops.into_iter().filter_map(stop_held).collect(),
             pauses: Pauses::default(),
@@ -377,7 +492,8 @@ impl Driver<'_, '_> {
             member.read_again(self.ctx, self.ctx.config)?;
         }
         self.forget(&commit, &gathered.members);
-        Ok(board::line(&notices, &project.branch))
+        let line = board::line(&notices, &project.branch);
+        Ok(line.or_else(|| (!unread.is_empty()).then(|| board::says(NOT_ANSWERED))))
     }
 
     fn act(
@@ -397,8 +513,7 @@ impl Driver<'_, '_> {
                 failed,
                 misses,
                 ..
-            } => candidate::build(
-                self.ctx,
+            } => self.build(
                 member,
                 Building {
                     entered,
@@ -423,6 +538,7 @@ impl Driver<'_, '_> {
                     k: build,
                     tip: &tip,
                     waited_ms,
+                    branch: &project.branch,
                 },
             ),
             Action::StepOut { why, .. } => write(&Step::QueueSteppedOut {
@@ -448,11 +564,7 @@ impl Driver<'_, '_> {
                     head: head.clone(),
                     why,
                 })?;
-                feedback::ask_to_resolve_conflicts(
-                    self.ctx.ledger,
-                    self.ctx.calls.guard(),
-                    &member.run,
-                )?;
+                self.ask_a_round(member)?;
                 self.shows(member, board::out(&head, entry::ROUND_WAITING));
                 Ok(())
             }
@@ -467,6 +579,56 @@ impl Driver<'_, '_> {
             }
             Action::Merge { .. } | Action::Stop(_) => Ok(()),
         }
+    }
+
+    fn build(&self, member: &Member, asked: Building<'_>) -> Result<(), RunError> {
+        let (head, k) = (asked.head.to_owned(), asked.k);
+        let now_ms = self.ctx.ledger.now_ms();
+        let failing = self
+            .ctx
+            .reads()
+            .queue
+            .failing
+            .get(&member.pull)
+            .filter(|failing| failing.head == head)
+            .cloned();
+        if let Some(failing) = &failing
+            && failing.times > 1
+            && now_ms.saturating_sub(failing.last_ms) < BETWEEN_ASKS_MS
+        {
+            return Ok(());
+        }
+        let error = match candidate::build(self.ctx, member, asked) {
+            Ok(()) => {
+                self.ctx.reads().queue.failing.remove(&member.pull);
+                return Ok(());
+            }
+            Err(error @ RunError::LeaseLost(_)) => return Err(error),
+            Err(error) => error,
+        };
+        let failing = Failing {
+            since_ms: failing.as_ref().map_or(now_ms, |failing| failing.since_ms),
+            last_ms: now_ms,
+            times: failing.as_ref().map_or(1, |failing| failing.times + 1),
+            head: head.clone(),
+        };
+        if now_ms.saturating_sub(failing.since_ms) >= LANDING_MS {
+            candidate::write(
+                self.ctx,
+                &member.run,
+                &Step::QueueUnbuilt {
+                    head,
+                    k,
+                    why: QueueUnbuilt::Refused {
+                        words: candidate::said(self.ctx, &error.to_string()),
+                    },
+                },
+            )?;
+            self.ctx.reads().queue.failing.remove(&member.pull);
+        } else {
+            self.ctx.reads().queue.failing.insert(member.pull, failing);
+        }
+        Err(error)
     }
 
     fn checks_on(
@@ -500,8 +662,13 @@ impl Driver<'_, '_> {
         Ok(checks)
     }
 
-    fn answers(&self, project: &Project, members: &mut [Member]) -> Result<Checks, RunError> {
+    fn answers(
+        &self,
+        project: &Project,
+        members: &mut [Member],
+    ) -> Result<(Checks, BTreeSet<u64>), RunError> {
         let mut every = Checks::new();
+        let mut unread = BTreeSet::new();
         for member in members {
             let Some((k, _, content)) = member.made() else {
                 continue;
@@ -519,6 +686,7 @@ impl Driver<'_, '_> {
                 }
                 Err(error) => {
                     self.settled(&about, Err(error))?;
+                    unread.insert(member.pull);
                     every.insert(
                         member.pull,
                         project.checks.iter().map(|name| not_read(name)).collect(),
@@ -526,7 +694,7 @@ impl Driver<'_, '_> {
                 }
             }
         }
-        Ok(every)
+        Ok((every, unread))
     }
 
     fn write_result(
@@ -568,13 +736,21 @@ impl Driver<'_, '_> {
                     .iter()
                     .map(|member| (member.pull, &member.past)),
             )
-            .filter(|(_, past)| !past.passed.is_empty())
             .collect();
-        if pasts.is_empty() {
+        if pasts.iter().all(|(_, past)| past.passed.is_empty()) {
             return Ok(None);
         }
         let shape = self.shape(tip)?;
-        Ok(members::merged(pasts.into_iter(), tip, &shape))
+        let Some(mut merged) = members::merged(&pasts, tip, &shape) else {
+            return Ok(None);
+        };
+        if merged.onto != merged.parent
+            && let Some(tree) = members::tree_of(&pasts, &merged.onto)
+            && self.shape(&merged.parent)?.tree == tree
+        {
+            merged.onto.clone_from(&merged.parent);
+        }
+        Ok(Some(merged))
     }
 
     fn shape(&self, commit: &str) -> Result<CommitShape, RunError> {
@@ -607,6 +783,8 @@ impl Driver<'_, '_> {
         }
         let mut reads = self.ctx.reads();
         let queue = &mut reads.queue;
+        let parents = queue.shapes.get(tip).map(|shape| shape.parents.clone());
+        commits.extend(parents.into_iter().flatten());
         queue.seen.retain(|commit, _| commits.contains(commit));
         queue.shapes.retain(|commit, _| commits.contains(commit));
         queue
@@ -614,6 +792,9 @@ impl Driver<'_, '_> {
             .retain(|commit, _| last.contains(commit.as_str()));
         queue.passed.retain(|commit, _| commits.contains(commit));
         queue.landings.retain(|key, _| built.contains(key));
+        queue
+            .facts
+            .retain(|run, _| members.iter().any(|member| member.run == *run));
         queue
             .shown
             .retain(|run, _| members.iter().any(|member| member.run == *run));
@@ -673,20 +854,25 @@ impl Driver<'_, '_> {
             .collect();
         for (member, left) in gathered.members.iter_mut().zip(live) {
             for (k, head) in left {
-                self.delete(&there, member.pull, k)?;
-                self.write(member, &Step::QueueCleared { head, k })?;
+                let gone = self
+                    .delete(&there, member.pull, k)
+                    .and_then(|()| self.write(member, &Step::QueueCleared { head, k }));
+                self.settled(&candidate::branch(member.pull, k), gone)?;
             }
         }
         for (pull, left) in over {
             for (k, _) in left {
-                self.delete(&there, pull, k)?;
-                self.ctx
-                    .reads()
-                    .queue
-                    .cleared
-                    .entry(pull)
-                    .or_default()
-                    .insert(k);
+                let gone = self.delete(&there, pull, k);
+                if gone.is_ok() {
+                    self.ctx
+                        .reads()
+                        .queue
+                        .cleared
+                        .entry(pull)
+                        .or_default()
+                        .insert(k);
+                }
+                self.settled(&candidate::branch(pull, k), gone)?;
             }
         }
         Ok(())

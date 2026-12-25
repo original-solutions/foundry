@@ -224,12 +224,7 @@ impl<'a> Merging<'a> {
 
     fn pauses(&self) -> Result<Pauses, RunError> {
         let shared = (self.settings)()?;
-        let stored = shared.factory.as_ref().is_some_and(|fleet| fleet.paused);
-        Ok(Pauses {
-            factory: self.ctx.settings.fleet.paused || stored,
-            switch_on: switch_on(&shared, self.ctx.project.id),
-            machine: placing::paused(&shared).contains(&self.me),
-        })
+        Ok(pauses(self.ctx, &shared, self.me))
     }
 
     fn feedback(&self) -> Result<Option<Next>, RunError> {
@@ -538,10 +533,23 @@ enum Written {
     Closed,
 }
 
-struct Pauses {
-    factory: bool,
-    switch_on: bool,
-    machine: bool,
+pub(in crate::factory) struct Pauses {
+    pub(in crate::factory) factory: bool,
+    pub(in crate::factory) switch_on: bool,
+    pub(in crate::factory) machine: bool,
+}
+
+pub(in crate::factory) fn pauses(
+    ctx: &RunContext<'_>,
+    shared: &SharedSettings,
+    me: MachineId,
+) -> Pauses {
+    let stored = shared.factory.as_ref().is_some_and(|fleet| fleet.paused);
+    Pauses {
+        factory: ctx.settings.fleet.paused || stored,
+        switch_on: switch_on(shared, ctx.project.id),
+        machine: placing::paused(shared).contains(&me),
+    }
 }
 
 impl Pauses {

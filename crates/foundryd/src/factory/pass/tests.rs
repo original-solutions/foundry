@@ -6002,7 +6002,8 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
         let run = reviewed_pr_open(&mut rig, 8);
         rig.hub.lock().mergeable.insert(12, "CONFLICTING".into());
         assert_eq!(
-            ask_to_resolve_conflicts(&rig.ledger, rig.guard.as_ref(), &run).unwrap(),
+            ask_to_resolve_conflicts(&rig.ledger, rig.guard.as_ref(), &run, CauseStep::Operator)
+                .unwrap(),
             ConflictsAsk::Recorded
         );
         let report = pass_with(&mut rig, false);

@@ -336,6 +336,7 @@ pub fn ask_to_resolve_conflicts(
     ledger: &Ledger,
     guard: &dyn Guard,
     run: &RunId,
+    by: CauseStep,
 ) -> Result<ConflictsAsk, RunError> {
     let events = ledger.read(run)?;
     if events.is_empty() {
@@ -361,7 +362,7 @@ pub fn ask_to_resolve_conflicts(
         &Event::StepChanged {
             step: Step::ConflictsAsked.to_string(),
         },
-        &Cause::new(CauseStep::Operator, CONFLICTS_ITEM),
+        &Cause::new(by, CONFLICTS_ITEM),
     )?;
     Ok(ConflictsAsk::Recorded)
 }
@@ -4267,8 +4268,13 @@ mod tests {
         use crate::factory::worker::Lost;
 
         fn ask(world: &World) -> ConflictsAsk {
-            ask_to_resolve_conflicts(&world.rig.ledger, world.rig.guard.as_ref(), &world.run)
-                .unwrap()
+            ask_to_resolve_conflicts(
+                &world.rig.ledger,
+                world.rig.guard.as_ref(),
+                &world.run,
+                CauseStep::Operator,
+            )
+            .unwrap()
         }
 
         fn on_base(base: &str) -> World {
@@ -4401,12 +4407,18 @@ mod tests {
         fn a_request_for_a_run_with_no_ledger_or_its_lease_lost_writes_nothing() {
             let world = World::new();
             let none = RunId::new(REPO, 99, 1).unwrap();
-            let asked =
-                ask_to_resolve_conflicts(&world.rig.ledger, world.rig.guard.as_ref(), &none);
+            let asked = ask_to_resolve_conflicts(
+                &world.rig.ledger,
+                world.rig.guard.as_ref(),
+                &none,
+                CauseStep::Operator,
+            );
             assert_eq!(asked.unwrap(), ConflictsAsk::NotWaiting);
             assert!(world.rig.events(&none).is_empty());
             let count = world.count();
-            let error = ask_to_resolve_conflicts(&world.rig.ledger, &Lost, &world.run).unwrap_err();
+            let error =
+                ask_to_resolve_conflicts(&world.rig.ledger, &Lost, &world.run, CauseStep::Operator)
+                    .unwrap_err();
             assert!(matches!(error, RunError::LeaseLost(_)), "{error}");
             assert_eq!(world.count(), count);
         }
