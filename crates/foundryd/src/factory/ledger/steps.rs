@@ -3807,8 +3807,18 @@ mod tests {
                     (
                         back(QueueSentBack::Checks {
                             names: "web tests".into(),
+                            run: None,
                         }),
                         format!("queue-sent-back {HEAD} checks web tests"),
+                    ),
+                    (
+                        back(QueueSentBack::Checks {
+                            names: "web tests, lint".into(),
+                            run: Some("https://github.com/o/r/actions/runs/7".into()),
+                        }),
+                        format!(
+                            "queue-sent-back {HEAD} checks https://github.com/o/r/actions/runs/7 web tests, lint"
+                        ),
                     ),
                 ];
                 for (step, text) in steps {
@@ -6941,6 +6951,10 @@ pub(crate) mod queue_forms {
         (
             "QueueSentBack",
             "queue-sent-back 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 checks rust",
+        ),
+        (
+            "QueueSentBack",
+            "queue-sent-back 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 checks https://github.com/o/r/actions/runs/7 rust",
         ),
         (
             "QueueWindow",

@@ -4150,6 +4150,88 @@ mod tests {
         }
     }
 
+    mod sent_back_by_the_queue {
+        use super::*;
+
+        const HEAD: &str = "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567";
+        const LINK: &str = "https://github.com/o/r/actions/runs/7";
+
+        fn sent_back(world: &World, why: &str) {
+            world
+                .rig
+                .step(&world.run, &format!("queue-sent-back {HEAD} {why}"));
+            world.rig.step(&world.run, "resolve-conflicts-asked");
+        }
+
+        fn told(world: &World) -> String {
+            assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
+            let decisions = world.decisions();
+            let last = decisions.last().unwrap();
+            assert_eq!(last["items"], json!(["resolve-conflicts"]));
+            last["message"].as_str().unwrap().to_owned()
+        }
+
+        #[test]
+        fn the_session_is_told_the_checks_the_run_and_to_merge_the_default_branch_first() {
+            let world = World::new();
+            sent_back(&world, &format!("checks {LINK} rust, web tests"));
+            let message = told(&world);
+            let merge = message
+                .find("git fetch origin main && git merge origin/main")
+                .unwrap_or_else(|| panic!("no merge in {message}"));
+            let fix = message
+                .find("Then make them pass")
+                .unwrap_or_else(|| panic!("no fix in {message}"));
+            assert!(merge < fix, "{message}");
+            assert!(message.contains("rust, web tests"), "{message}");
+            assert!(message.contains(LINK), "{message}");
+            assert!(
+                !message.contains("conflicts with its base branch"),
+                "{message}"
+            );
+        }
+
+        #[test]
+        fn a_step_with_no_link_names_the_checks_and_links_nothing() {
+            let world = World::new();
+            sent_back(&world, "checks rust");
+            let message = told(&world);
+            assert!(message.contains("failed on it: rust."), "{message}");
+            assert!(!message.contains("Its run"), "{message}");
+        }
+
+        #[test]
+        fn a_conflict_gets_the_words_of_a_press_on_resolve_conflicts() {
+            let world = World::new();
+            sent_back(&world, "conflict");
+            let message = told(&world);
+            assert!(
+                message.contains(&messages::resolve_conflicts_text("main")),
+                "{message}"
+            );
+        }
+
+        #[test]
+        fn a_later_press_does_not_repeat_the_checks_an_earlier_round_was_told() {
+            let world = World::new();
+            world
+                .rig
+                .step(&world.run, &format!("queue-sent-back {HEAD} checks rust"));
+            world.rig.write(
+                &world.run,
+                Event::FeedbackRelaunching {
+                    n: 1,
+                    branch: BRANCH.into(),
+                    items: vec!["resolve-conflicts".into()],
+                    message: "earlier".into(),
+                },
+            );
+            world.rig.step(&world.run, "resolve-conflicts-asked");
+            let events = world.rig.ledger.read(&world.run).unwrap();
+            assert_eq!(why_asked(&events), None);
+        }
+    }
+
     mod resolve_conflicts {
         use super::*;
         use crate::factory::ledger::events::Outcome;
