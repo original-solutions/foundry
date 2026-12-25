@@ -744,6 +744,35 @@ describe("factoryRuns", () => {
   });
 });
 
+describe("the Release Manager's session", () => {
+  const shown = (records: AnyRecord[]) => fleet(records, settings()).flatMap((m) => m.workspaces);
+  const asked = [workspace(ME, "w1", "fac/release-manager"), session(ME, "s1", "w1", "t1", "working"), terminal(ME, "t1", "w1")];
+
+  it("reads as Release Manager", () => {
+    expect(shown(asked).map((w) => w.name)).toEqual(["Release Manager"]);
+  });
+
+  it("reads as Release Manager once it has ended", () => {
+    const ended = [workspace(ME, "w1", "fac/release-manager", { deleted: true }), { ...session(ME, "s1", "w1", "t1", "finished") }, terminal(ME, "t1", "w1", "exited", { deleted: true })];
+    for (const r of ended) if (r.kind === "session") r.body.conversation = "c1";
+    expect(settledSessions(ended, 1_800_000_000_000).map((s) => [s.name, s.workspace, s.run])).toEqual([["Release Manager", "Release Manager", undefined]]);
+  });
+
+  it("leaves every other workspace its own name", () => {
+    const names = ["fac/12-1", "fac/12-1-director", "fac/release-manager-2", "release-manager"];
+    expect(shown(names.map((name, i) => workspace(ME, `w${i}`, name))).map((w) => w.name).sort()).toEqual([...names].sort());
+  });
+
+  it("is no build session, whether or not the project has live runs", () => {
+    const lives: Record<string, string[]>[] = [{}, { o__r__12__1: ["w2"] }];
+    for (const live of lives) {
+      const [marked] = withFactory(fleet(asked, settings()), factoryStatus("p1", live)).flatMap((m) => m.workspaces);
+      expect(marked.factory).toBeUndefined();
+      expect(builtByFactory(marked.factory)).toBe(false);
+    }
+  });
+});
+
 describe("a gate workspace's terminal", () => {
   const named = (name: string, extra: AnyRecord[] = []) => fleet([sample(ME, 1), workspace(ME, "w1", name), terminal(ME, "t1", "w1"), ...extra], settings());
 

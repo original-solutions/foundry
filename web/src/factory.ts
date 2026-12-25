@@ -88,6 +88,12 @@ export function namesRun(name: string): boolean {
   return RUN_NAME.test(name);
 }
 
+const RELEASE_MANAGER_WORKSPACE = "fac/release-manager";
+
+export function workspaceName(name: string): string {
+  return name === RELEASE_MANAGER_WORKSPACE ? "Release Manager" : name;
+}
+
 const GATE_WORKSPACE = /^(fac\/\d+-\d+)-g(\d+)$/;
 
 export function gateWorkspace(name: string): { run: string; gate: number } | undefined {

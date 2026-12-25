@@ -186,7 +186,8 @@ use crate::factory::vims::rules;
 use crate::factory::worker::{
     CouncilFindingHeld, CouncilFindingState, CouncilReviewRead, CouncilReviewStart,
     CouncilSeatStart, DirectorRead, DirectorStart, DirectorState, FactoryFile, FileRead, Guard,
-    ReviewRead, ReviewStart, RulingRead, RulingStart, RulingState, RulingStop, RulingStopRead,
+    ReleaseManagerRead, ReleaseManagerStart, ReleaseManagerState, ReviewRead, ReviewStart,
+    RulingRead, RulingStart, RulingState, RulingStop, RulingStopRead,
 };
 use crate::factory::{ActingCoordinator, Answering, Leased, Leases, github_repo, status};
 use crate::git_auth::{GITHUB_WEB, NoToken, github_page};
@@ -211,7 +212,10 @@ pub fn router() -> Router<Api> {
 /// [`here`].
 fn worker() -> Router<Api> {
     let mut router = Router::new();
-    for path in carry::WORKER_ROUTES {
+    for path in carry::WORKER_ROUTES
+        .into_iter()
+        .chain(carry::RELEASE_MANAGER_ROUTES)
+    {
         router = router.route(path, post(serve).fallback(no_route));
     }
     router.route_layer(middleware::from_fn(only_carried))
@@ -240,6 +244,9 @@ async fn here(api: &Api, worker: Worker, body: Bytes) -> Response {
         Worker::ArbiterStop(id) => arbiter_stop(api, id).await,
         Worker::Director(id) => director(api, id, &body).await,
         Worker::DirectorState(id) => director_state(api, id, &body).await,
+        Worker::ReleaseManager(id) => release_manager(api, id, &body).await,
+        Worker::ReleaseManagerState(id) => release_manager_state(api, id, &body).await,
+        Worker::ReleaseManagerStop(id) => release_manager_stop(api, id).await,
         Worker::Council(id) => council(api, id, &body).await,
         Worker::CouncilState(id) => council_state(api, id, &body).await,
         Worker::CouncilStop(id) => council_stop(api, id).await,
@@ -1042,6 +1049,67 @@ async fn director_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Resp
         }
     }
     hidden_state(api, read, "the director").await
+}
+
+const RELEASE_MANAGER_FIELDS: &str = "project, effort, head, waiting and testing";
+
+async fn release_manager(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
+    let ask: ReleaseManagerStart = read_fields(body, RELEASE_MANAGER_FIELDS)?;
+    one_word("an effort", &ask.effort)?;
+    if !is_commit_id(&ask.head) {
+        return Err(unprocessable("head is not a commit sha".to_owned()));
+    }
+    if ask.waiting.is_empty() {
+        return Err(unprocessable("no pull request is waiting".to_owned()));
+    }
+    owned_here(api, id).await?;
+    if !api.release_managers.has(id, &ask.head) {
+        api.release_managers.begin(id, ask);
+    }
+    Ok(StatusCode::ACCEPTED.into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReleaseManagerStateAsk {
+    commit: String,
+}
+
+async fn release_manager_state(
+    api: &Api,
+    id: WorkspaceId,
+    body: &Bytes,
+) -> Result<Response, ApiError> {
+    let ask: ReleaseManagerStateAsk = read_fields(body, "commit")?;
+    if !is_commit_id(&ask.commit) {
+        return Err(unprocessable("commit is not a commit sha".to_owned()));
+    }
+    let running = api.release_managers.running(id, &ask.commit);
+    let found = result_in_worktree(api, id, FactoryFile::ReleaseManagerResult, &ask.commit).await?;
+    let mut read = ReleaseManagerRead::from(if running {
+        ReleaseManagerState::Running
+    } else {
+        ReleaseManagerState::Lost
+    });
+    if let Some(found) = found {
+        read.head = found.head;
+        read.status = found.status;
+        if !running
+            && let Some(result) = found
+                .text
+                .and_then(|text| super::release_manager::read_result(&text, &ask.commit))
+        {
+            read.state = ReleaseManagerState::Done { result };
+        }
+    }
+    hidden_state(api, read, "the release manager").await
+}
+
+async fn release_manager_stop(api: &Api, id: WorkspaceId) -> Result<Response, ApiError> {
+    owned_here(api, id).await?;
+    api.release_managers.stop(id);
+    api.sessions.end_factory(id).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 const COUNCIL_FIELDS: &str = "project, repo, pull_request, run, review, base, head, \
@@ -5051,7 +5119,8 @@ mod director {
 
     use super::arbiter::{HEAD, a_repo_in, answer, held, owned};
     use super::*;
-    use crate::api::director::{DirectorHost, Directors, Files, Unprepared};
+    use crate::api::director::{Director, Directors, Files};
+    use crate::api::session_job::{SessionHost, Unprepared};
     use crate::factory::worker::{DirectorCitation, DirectorRead, DirectorResult, DirectorState};
 
     const RESULT: &str = crate::factory::worker::FactoryFile::DirectorResult.path();
@@ -5062,7 +5131,7 @@ mod director {
         prepared: AtomicUsize,
     }
 
-    impl DirectorHost for Arc<Waits> {
+    impl SessionHost<Director> for Arc<Waits> {
         fn prepare(
             &self,
             _: WorkspaceId,
@@ -13013,5 +13082,194 @@ mod council_review_routes {
             serde_json::from_str::<Value>(&said).unwrap()["state"],
             "lost"
         );
+    }
+}
+
+#[cfg(test)]
+mod release_manager {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::http::StatusCode;
+
+    use super::arbiter::{HEAD, a_repo_in, answer, owned};
+    use super::*;
+    use crate::api::release_manager::{Files, ReleaseManager, ReleaseManagers};
+    use crate::api::session_job::{SessionHost, Unprepared};
+    use crate::factory::release_manager::Placed;
+    use crate::factory::worker::ReleaseManagerResult;
+
+    const RESULT: &str = FactoryFile::ReleaseManagerResult.path();
+    const TOKEN: &str = "ghs_releaseManagerRouteToken0123456789abcd";
+
+    #[derive(Default)]
+    struct Waits {
+        prepared: AtomicUsize,
+    }
+
+    impl SessionHost<ReleaseManager> for Arc<Waits> {
+        fn prepare(
+            &self,
+            _: WorkspaceId,
+            _: Files,
+        ) -> futures::future::BoxFuture<'static, Result<std::path::PathBuf, Unprepared>> {
+            self.prepared.fetch_add(1, Ordering::SeqCst);
+            Box::pin(futures::future::pending())
+        }
+
+        fn start(
+            &self,
+            _: WorkspaceId,
+            _: crate::sessions::factory::ArbiterStart,
+            _: crate::factory::messages::Message,
+            _: Arc<std::sync::atomic::AtomicBool>,
+        ) -> futures::future::BoxFuture<'static, Result<SessionId, String>> {
+            Box::pin(futures::future::pending())
+        }
+
+        fn look(
+            &self,
+            _: SessionId,
+        ) -> futures::future::BoxFuture<'static, crate::api::arbiter::Look> {
+            Box::pin(futures::future::pending())
+        }
+
+        fn transcript(&self, _: SessionId) -> Option<String> {
+            None
+        }
+
+        fn end(&self, _: WorkspaceId) -> futures::future::BoxFuture<'static, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    fn waiting(api: &mut Api) -> Arc<Waits> {
+        let waits = Arc::new(Waits::default());
+        api.release_managers = ReleaseManagers::new(Arc::new(waits.clone()));
+        waits
+    }
+
+    fn start(change: impl FnOnce(&mut Value)) -> Bytes {
+        let mut body = serde_json::json!({
+            "project": uuid::Uuid::from_u128(5).to_string(),
+            "effort": "high",
+            "head": HEAD,
+            "waiting": [{
+                "number": 7,
+                "title": "feat: a",
+                "kind": "feat",
+                "issue_title": "a",
+                "paths": [{ "path": "src/a.rs", "added": 1, "removed": 0 }],
+                "blocks": [],
+                "waited_minutes": 3,
+            }],
+        });
+        change(&mut body);
+        Bytes::from(body.to_string())
+    }
+
+    fn state(commit: &str) -> Bytes {
+        Bytes::from(serde_json::json!({ "commit": commit }).to_string())
+    }
+
+    fn read(said: &str) -> ReleaseManagerRead {
+        serde_json::from_str(said).unwrap_or_else(|e| panic!("{e}: {said}"))
+    }
+
+    #[tokio::test]
+    async fn a_start_sent_twice_is_202_both_times_and_begins_one_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut api, id) = owned(dir.path());
+        let waits = waiting(&mut api);
+        for _ in 0..2 {
+            let (status, said) = answer(&api, Worker::ReleaseManager(id), start(|_| {})).await;
+            assert_eq!(status, StatusCode::ACCEPTED, "{said}");
+            tokio::task::yield_now().await;
+        }
+        assert!(api.release_managers.has(id, HEAD));
+        assert_eq!(waits.prepared.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_start_or_a_stop_for_a_workspace_this_machine_does_not_own_is_404() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut api, _) = owned(dir.path());
+        waiting(&mut api);
+        let id = WorkspaceId::random();
+        let (status, said) = answer(&api, Worker::ReleaseManager(id), start(|_| {})).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{said}");
+        assert!(!api.release_managers.has(id, HEAD));
+        let (status, said) = answer(&api, Worker::ReleaseManagerStop(id), Bytes::new()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{said}");
+    }
+
+    #[tokio::test]
+    async fn a_bad_start_is_422_begins_nothing_and_never_quotes_a_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut api, id) = owned(dir.path());
+        waiting(&mut api);
+        type Change = Box<dyn Fn(&mut Value)>;
+        let bad: Vec<Change> = vec![
+            Box::new(|body| body["head"] = "abc123".into()),
+            Box::new(|body| body["effort"] = "two words".into()),
+            Box::new(|body| body["waiting"] = serde_json::json!([])),
+            Box::new(|body| body["token"] = TOKEN.into()),
+        ];
+        for (i, change) in bad.into_iter().enumerate() {
+            let (status, said) = answer(&api, Worker::ReleaseManager(id), start(change)).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{i}: {said}");
+            assert!(!said.contains(TOKEN), "{said}");
+        }
+        assert!(!api.release_managers.has(id, HEAD));
+    }
+
+    #[tokio::test]
+    async fn a_begun_job_is_running_until_it_is_stopped_and_then_it_is_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut api, id) = owned(dir.path());
+        waiting(&mut api);
+        let (_, head) = a_repo_in(&api, id).await;
+        answer(
+            &api,
+            Worker::ReleaseManager(id),
+            start(|body| body["head"] = head.clone().into()),
+        )
+        .await;
+        let (status, said) = answer(&api, Worker::ReleaseManagerState(id), state(&head)).await;
+        assert_eq!(status, StatusCode::OK, "{said}");
+        assert_eq!(read(&said).state, ReleaseManagerState::Running);
+        assert_eq!(read(&said).head, head);
+
+        let (status, said) = answer(&api, Worker::ReleaseManagerStop(id), Bytes::new()).await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT, "{said}");
+        let (_, said) = answer(&api, Worker::ReleaseManagerState(id), state(&head)).await;
+        assert_eq!(read(&said).state, ReleaseManagerState::Lost);
+    }
+
+    #[tokio::test]
+    async fn a_result_in_the_worktree_is_read_with_the_worktrees_head_and_a_bad_commit_is_422() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut api, id) = owned(dir.path());
+        waiting(&mut api);
+        let (worktree, head) = a_repo_in(&api, id).await;
+        let result = ReleaseManagerResult::Order {
+            order: vec![Placed {
+                number: 7,
+                why: "it is alone".into(),
+            }],
+        };
+        std::fs::create_dir_all(worktree.join(".factory")).unwrap();
+        std::fs::write(
+            worktree.join(RESULT),
+            format!("head {head}\n{}\n", serde_json::to_string(&result).unwrap()),
+        )
+        .unwrap();
+        let (status, said) = answer(&api, Worker::ReleaseManagerState(id), state(&head)).await;
+        assert_eq!(status, StatusCode::OK, "{said}");
+        assert_eq!(read(&said).state, ReleaseManagerState::Done { result });
+        assert_eq!(read(&said).head, head);
+
+        let (status, said) = answer(&api, Worker::ReleaseManagerState(id), state("abc")).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
     }
 }
