@@ -23,7 +23,7 @@ use super::read::{
     PullToMerge, RefAsked, RefCheck, RefJob, RefRun, ReviewState, RulesetView, SnapshotIssue,
     Timeline, TimelineNode, WordsRead, WorkflowRun, edited_since, factory_state, full_id,
     is_instructor, judge_approval, judge_claimed_approval, judge_merged_hold, plain_label,
-    text_changes_since, timeline_reaches,
+    text_changes_since, timeline_reaches, words_of_the_issue,
 };
 use super::write::{
     IssueComment, OwnComment, QueueMerge, QueueRef, QueueRefGone, Retried, SquashMerge, TreeCommit,
@@ -2218,11 +2218,18 @@ impl Tracker for FakeGitHub {
     ) -> Result<WordsRead, TrackerError> {
         let line = format!("{issue} {pr} {}", joined(instructors));
         self.read(Op::InstructorWords, line, repo, |at| {
-            let none = || WordsRead {
-                words: Vec::new(),
-                ready_shown: true,
-            };
-            Ok(at.words_on.get(&pr).cloned().unwrap_or_else(none))
+            if let Some(words) = at.words_on.get(&pr) {
+                return Ok(words.clone());
+            }
+            let history = at.issues.get(&issue).map(|known| &known.history);
+            let scripted = history.filter(|history| history.timeline_items.total_count > 0);
+            Ok(scripted.map_or_else(
+                || WordsRead {
+                    words: Vec::new(),
+                    ready_shown: true,
+                },
+                |history| words_of_the_issue(history, issue, instructors),
+            ))
         })
     }
 

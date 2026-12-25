@@ -2257,16 +2257,28 @@ pub fn instructor_words<G: Gh + ?Sized>(
     }
     let on_the_issue = counted(written_rows(gh, issue_list(repo, issue))?, instructors);
     let found = read_history(gh, repo, issue)?;
-    let ready = first_ready(&found);
-    let since = ready.unwrap_or_default();
-    let name = format!("issue #{issue}");
+    let since = first_ready(&found).unwrap_or_default();
+    let name = issue_name(issue);
     for row in &on_the_issue {
         if row.updated_at.as_deref().is_none_or(|at| at >= since) {
             words.push(row.word(COMMENT, &name, &HashMap::new())?);
         }
     }
+    let changed = words_of_the_issue(&found, issue, instructors);
+    words.extend(changed.words);
+    Ok(WordsRead {
+        words,
+        ready_shown: changed.ready_shown,
+    })
+}
+
+pub fn words_of_the_issue(found: &ApprovalIssue, issue: u64, instructors: &[String]) -> WordsRead {
+    let ready = first_ready(found);
+    let since = ready.unwrap_or_default();
+    let name = issue_name(issue);
+    let mut words = Vec::new();
     let mut told: HashMap<String, u32> = HashMap::new();
-    for change in issue_changes(&found, since, instructors) {
+    for change in issue_changes(found, since, instructors) {
         let (kind, verb) = if change.renamed {
             ("title", "renamed")
         } else {
@@ -2284,7 +2296,7 @@ pub fn instructor_words<G: Gh + ?Sized>(
             text: format!("{who} {verb} {name}."),
         });
     }
-    if !edits_whole_since(&found, since) {
+    if !edits_whole_since(found, since) {
         words.push(Word {
             key: format!(
                 "edits:{issue}@{}#{}",
@@ -2294,10 +2306,14 @@ pub fn instructor_words<G: Gh + ?Sized>(
             text: format!("GitHub does not show every edit of {name}."),
         });
     }
-    Ok(WordsRead {
+    WordsRead {
         words,
         ready_shown: ready.is_some(),
-    })
+    }
+}
+
+fn issue_name(issue: u64) -> String {
+    format!("issue #{issue}")
 }
 
 const UNNAMED: &str = "Somebody GitHub does not name";
@@ -13897,6 +13913,21 @@ mod tests {
             let mut calls: Vec<Vec<String>> = LISTS.iter().map(|path| list_call(path)).collect();
             calls.push(approval_call());
             assert_eq!(fake.calls(), calls);
+        }
+
+        #[test]
+        fn an_edit_between_two_readies_is_a_word_on_the_issues_next_pull_request() {
+            let mut events = vec![
+                ready_on(READY_AT, "tom"),
+                ready_off("2026-10-04T10:30:00Z", bot("foundry")),
+                ready_on(LATER, "tom"),
+            ];
+            for _ in 0..2 {
+                let edits = [e(BEFORE, "tom"), e(AFTER, "tom")];
+                let fake = scripted(&[], history(&events, &edits));
+                assert_eq!(keys(&fake), [format!("body:6@{AFTER}")]);
+                events.reverse();
+            }
         }
 
         #[test]
