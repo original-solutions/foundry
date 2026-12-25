@@ -588,7 +588,11 @@ fn read_machine_waits(events: &[RunEvent]) -> MachineWaits {
 }
 
 pub(crate) fn waits_for_a_machine(events: &[RunEvent]) -> bool {
-    read_machine_waits(events).open.is_some()
+    machine_wait_since(events).is_some()
+}
+
+pub(crate) fn machine_wait_since(events: &[RunEvent]) -> Option<u64> {
+    read_machine_waits(events).open
 }
 
 fn machine_waits(events: &[RunEvent], now_ms: u64) -> Vec<(u64, u64)> {

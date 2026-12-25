@@ -203,8 +203,8 @@ use std::time::Duration;
 use foundry_proto::factory::{
     ActingAs, DirectorState, DirectorStop, FactoryBody, FactoryStatus, FinishedRun, ForeignClaim,
     GateInfraDetail, HeldResume, HeldResumeState, HeldUp, HeldUpKind, HostKind, IssueRef, LiveRun,
-    NotHolding, ResumeState, RunEvent, RunId, RunOnHost, RunOutcome, StuckCode, TurnMode, Waiting,
-    WaitingDirector,
+    NotHolding, ResumeState, RunActivity, RunEvent, RunId, RunOnHost, RunOutcome, StuckCode,
+    TurnMode, Waiting, WaitingDirector,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::{NeedsInfoMode, SharedSettings, StuckRetryMode};
@@ -2927,7 +2927,10 @@ impl<'a, 'w> Pass<'a, 'w> {
                             waits_on: place.and_then(|place| place.waits_on),
                         }
                     });
-                    let (activity, activity_since) = super::runs::activity::activity_now(&k.events);
+                    let (activity, activity_since) = match building::machine_wait_since(&k.events) {
+                        Some(since) => (Some(RunActivity::WaitingOnMachine), Some(since)),
+                        None => super::runs::activity::activity_now(&k.events),
+                    };
                     let ruling = super::runs::activity::ruling_now(&k.events);
                     let decision = super::runs::activity::decision_now(&k.events);
                     let used = gating::gate_retries_used(
