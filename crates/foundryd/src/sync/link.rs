@@ -1875,6 +1875,7 @@ mod tests {
             let logged = Logged::default();
             let _capture = logged.capture();
             let (a, b) = pair();
+            let mut known = factory::Carried::default();
             let inner = &a.peers.inner;
             let open = Open {
                 peer: b.id,
@@ -1907,7 +1908,7 @@ mod tests {
                     newest = write_events(&a, &["ok".to_owned()])[0];
                 }
                 inner.heard_from(b.id);
-                factory::watch(inner, newest).await.unwrap();
+                factory::watch(inner, newest, &mut known).await.unwrap();
                 round(inner, &send, &open, &link, &mut cursors).await;
                 while let Ok(text) = recv.try_recv() {
                     carried.extend(factory_versions(&text));
@@ -1924,7 +1925,7 @@ mod tests {
             for (seconds, warnings) in [(55, 0), (5, 1)] {
                 for _ in 0..seconds {
                     inner.heard_from(b.id);
-                    factory::watch(inner, newest).await.unwrap();
+                    factory::watch(inner, newest, &mut known).await.unwrap();
                     tokio::time::advance(TICK).await;
                 }
                 assert_eq!(left_behind(), warnings, "{:?}", logged.warnings());
@@ -1936,6 +1937,7 @@ mod tests {
             let logged = Logged::default();
             let _capture = logged.capture();
             let (a, b) = pair();
+            let mut known = factory::Carried::default();
             let inner = &a.peers.inner;
             let (older, current) = (b.id, MachineId::random());
             let held = write_events(&a, &["held".to_owned()])[0];
@@ -1953,11 +1955,11 @@ mod tests {
                     .filter(|line| line.contains("undelivered") && line.contains(&peer.to_string()))
                     .count()
             };
-            let watched = async |newest: u64, seconds: usize| {
+            let mut watched = async |newest: u64, seconds: usize| {
                 for _ in 0..seconds {
                     inner.heard_from(older);
                     inner.heard_from(current);
-                    factory::watch(inner, newest).await.unwrap();
+                    factory::watch(inner, newest, &mut known).await.unwrap();
                     tokio::time::advance(TICK).await;
                 }
                 (named(older), named(current))
@@ -1981,6 +1983,7 @@ mod tests {
             let logged = Logged::default();
             let _capture = logged.capture();
             let (a, b) = pair();
+            let mut known = factory::Carried::default();
             let inner = &a.peers.inner;
             let open = Open {
                 peer: b.id,
@@ -2006,7 +2009,7 @@ mod tests {
                     newest = write_events(&a, &["ok".to_owned()])[0];
                 }
                 inner.heard_from(b.id);
-                factory::watch(inner, newest).await.unwrap();
+                factory::watch(inner, newest, &mut known).await.unwrap();
                 if second >= 30 {
                     round(inner, &send, &open, &link, &mut cursors).await;
                 }
@@ -2023,7 +2026,7 @@ mod tests {
             let mut second = 32;
             while second < 120 && !logged.text().contains("undelivered") {
                 inner.heard_from(b.id);
-                factory::watch(inner, newest).await.unwrap();
+                factory::watch(inner, newest, &mut known).await.unwrap();
                 tokio::time::advance(TICK).await;
                 second += 1;
             }
@@ -2115,6 +2118,7 @@ mod tests {
             let logged = Logged::default();
             let _capture = logged.capture();
             let (a, b) = pair();
+            let mut known = factory::Carried::default();
             let newest = *write_events(&a, &vec!["ok".to_owned(); 3]).last().unwrap();
             let hello = serde_json::to_string(&PeerMessage::Hello {
                 protocol: PROTOCOL,
@@ -2148,7 +2152,9 @@ mod tests {
                     b_send.send(heartbeat.clone()).await.unwrap();
                     tokio::time::sleep(TICK).await;
                     while carried.try_recv().is_ok() {}
-                    factory::watch(&a.peers.inner, newest).await.unwrap();
+                    factory::watch(&a.peers.inner, newest, &mut known)
+                        .await
+                        .unwrap();
                 }
                 drop(b_send);
                 link.await.unwrap();

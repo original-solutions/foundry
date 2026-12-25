@@ -104,10 +104,26 @@ fn held_back(carries: u16) -> Vec<&'static str> {
         .collect()
 }
 
-pub(super) async fn watch(inner: &Inner, newest: u64) -> Result<(), StoreError> {
+#[derive(Default)]
+pub(super) struct Carried {
+    newest: u64,
+    by_protocol: BTreeMap<u16, u64>,
+}
+
+pub(super) async fn watch(
+    inner: &Inner,
+    newest: u64,
+    carried: &mut Carried,
+) -> Result<(), StoreError> {
     let me = inner.me;
-    let mut carried = BTreeMap::new();
-    for speak in delivery::protocols(inner) {
+    if carried.newest != newest {
+        carried.newest = newest;
+        carried.by_protocol.clear();
+    }
+    for speak in delivery::online_protocols(inner) {
+        if carried.by_protocol.contains_key(&speak) {
+            continue;
+        }
         let held_back = held_back(speak);
         let highest = if held_back.is_empty() {
             newest
@@ -118,9 +134,9 @@ pub(super) async fn watch(inner: &Inner, newest: u64) -> Result<(), StoreError> 
             .await?
             .unwrap_or(0)
         };
-        carried.insert(speak, highest);
+        carried.by_protocol.insert(speak, highest);
     }
-    delivery::watch(inner, newest, &carried);
+    delivery::watch(inner, newest, &carried.by_protocol);
     Ok(())
 }
 
@@ -669,6 +685,7 @@ pub(super) async fn take<R: ToStore + Send + 'static>(
 pub(super) async fn watch_own(inner: &Inner) {
     let me = inner.me;
     let mut seen: Option<u64> = None;
+    let mut carried = Carried::default();
     let mut warned: Option<Instant> = None;
     let mut every = tokio::time::interval(TICK);
     loop {
@@ -681,7 +698,7 @@ pub(super) async fn watch_own(inner: &Inner) {
                     super::tell(&inner.factory_changed);
                 }
                 seen = Some(newest);
-                watch(inner, newest).await
+                watch(inner, newest, &mut carried).await
             }
             Err(error) => Err(error),
         };
@@ -2214,6 +2231,61 @@ mod tests {
                 peers(|me| vec![by(me, event(1, 10)), answer(me, 2), by(me, event(3, 10))]);
             assert_eq!(sent_to(&peers, RUN_ANSWER_SINCE - 1).await, (vec![1, 3], 3));
             assert_eq!(sent_to(&peers, RUN_ANSWER_SINCE).await, (vec![1, 2, 3], 3));
+        }
+    }
+
+    mod carried_versions {
+        use futures::FutureExt as _;
+
+        use super::*;
+        use crate::sync::OFFLINE_AFTER;
+
+        fn reads_the_store(peers: &Peers, newest: u64, carried: &mut Carried) -> bool {
+            let _held = lock(&peers.inner.store);
+            watch(&peers.inner, newest, carried)
+                .now_or_never()
+                .is_none()
+        }
+
+        #[tokio::test]
+        async fn each_protocol_is_read_again_only_after_a_new_record() {
+            let (_data, peers) = holding_own(vec![event(1, 8)]);
+            let inner = &peers.inner;
+            let (send, _recv) = tokio::sync::mpsc::channel(1);
+            let mut carried = Carried::default();
+            let mut links = Vec::new();
+            for speak in [HOSTS_SINCE - 1, HOSTS_SINCE] {
+                let peer = MachineId::random();
+                inner.heard_from(peer);
+                let link = inner.opened(peer, speak, send.clone());
+                delivery::opened(inner, peer, link.number, speak, 1, None);
+                links.push(link);
+
+                assert!(reads_the_store(&peers, 1, &mut carried), "{speak} is new");
+                watch(inner, 1, &mut carried).await.unwrap();
+                assert!(!reads_the_store(&peers, 1, &mut carried), "nothing is new");
+            }
+
+            assert!(reads_the_store(&peers, 2, &mut carried), "a record is new");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn an_offline_peers_protocol_is_not_read_until_it_is_back() {
+            let (_data, peers) = holding_own(vec![event(1, 8)]);
+            let inner = &peers.inner;
+            let (send, _recv) = tokio::sync::mpsc::channel(1);
+            let mut carried = Carried::default();
+            let peer = MachineId::random();
+            inner.heard_from(peer);
+            let link = inner.opened(peer, HOSTS_SINCE - 1, send);
+            delivery::opened(inner, peer, link.number, HOSTS_SINCE - 1, 0, None);
+            drop(link);
+
+            tokio::time::advance(OFFLINE_AFTER).await;
+            assert!(!reads_the_store(&peers, 1, &mut carried), "offline");
+
+            inner.heard_from(peer);
+            assert!(reads_the_store(&peers, 1, &mut carried), "back");
         }
     }
 

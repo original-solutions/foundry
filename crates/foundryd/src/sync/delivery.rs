@@ -295,10 +295,16 @@ pub(super) fn written(inner: &Inner, peer: MachineId, link: u64, version: u64) {
     }
 }
 
-pub(super) fn protocols(inner: &Inner) -> BTreeSet<u16> {
-    lock(&inner.deliveries)
-        .values()
-        .map(|delivery| delivery.speak)
+pub(super) fn online_protocols(inner: &Inner) -> BTreeSet<u16> {
+    let now = Instant::now();
+    let speaks: Vec<(MachineId, u16)> = lock(&inner.deliveries)
+        .iter()
+        .map(|(&peer, delivery)| (peer, delivery.speak))
+        .collect();
+    speaks
+        .into_iter()
+        .filter(|&(peer, _)| inner.hears(peer, now))
+        .map(|(_, speak)| speak)
         .collect()
 }
 
