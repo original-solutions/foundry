@@ -103,7 +103,8 @@ pub const COUNCIL_MERGE_SINCE: u16 = 54;
 pub const SUITE_ELSEWHERE_SINCE: u16 = 55;
 pub const RULING_UNSEEN_SINCE: u16 = 56;
 pub const DIRECTOR_QUESTION_SINCE: u16 = 57;
-pub const MERGE_QUEUE_SETTINGS_SINCE: u16 = 58;
+pub const RELEASE_MANAGER_SINCE: u16 = 58;
+pub const MERGE_QUEUE_SETTINGS_SINCE: u16 = 59;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -2030,12 +2031,24 @@ mod director_question_tests {
 }
 
 #[cfg(test)]
+mod release_manager_tests {
+    use super::*;
+
+    #[test]
+    fn a_release_manager_session_needs_the_protocol_after_a_directors_question_and_this_build_speaks_it()
+     {
+        assert_eq!(RELEASE_MANAGER_SINCE, DIRECTOR_QUESTION_SINCE + 1);
+        const { assert!(PROTOCOL >= RELEASE_MANAGER_SINCE) };
+    }
+}
+
+#[cfg(test)]
 mod merge_queue_settings_tests {
     use super::*;
 
     #[test]
     fn a_projects_merge_queue_settings_are_the_newest_thing_this_build_speaks() {
-        assert_eq!(MERGE_QUEUE_SETTINGS_SINCE, DIRECTOR_QUESTION_SINCE + 1);
+        assert_eq!(MERGE_QUEUE_SETTINGS_SINCE, RELEASE_MANAGER_SINCE + 1);
         const { assert!(PROTOCOL >= MERGE_QUEUE_SETTINGS_SINCE) };
     }
 }

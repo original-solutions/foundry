@@ -6989,8 +6989,8 @@ mod arbiter_host {
 mod director_host {
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use super::super::director::{Director, DirectorHost as _, Files};
-    use super::super::session_job::Look;
+    use super::super::director::{Director, Files};
+    use super::super::session_job::{Look, SessionHost as _};
     use super::*;
 
     type LiveHost = super::super::session_job::LiveHost<Director>;
