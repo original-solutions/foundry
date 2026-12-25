@@ -2362,6 +2362,9 @@ pub struct MachineHeld {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub sandbox_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<ProjectId>>"))]
+    pub unheard: Vec<ProjectId>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -3507,6 +3510,7 @@ pub(crate) mod tests {
             claude: None,
             hub: None,
             skipped: Vec::new(),
+            unheard: Vec::new(),
         }
     }
 
@@ -4322,6 +4326,7 @@ pub(crate) mod tests {
                 claude: None,
                 hub: None,
                 skipped: Vec::new(),
+                unheard: Vec::new(),
             }
         );
     }
@@ -4434,6 +4439,28 @@ pub(crate) mod tests {
                     version: Some("2.2.0".into())
                 })
             );
+        }
+    }
+
+    mod not_heard_from_the_coordinator {
+        use super::*;
+
+        #[test]
+        fn a_held_record_without_the_list_parses_with_none_unheard() {
+            let held: MachineHeld = serde_json::from_str(r#"{"logins":[],"skill":true}"#).unwrap();
+            assert!(held.unheard.is_empty());
+        }
+
+        #[test]
+        fn the_list_is_left_out_when_empty_and_round_trips_when_set() {
+            let json = serde_json::to_value(MachineHeld::default()).unwrap();
+            assert!(json.get("unheard").is_none(), "{json}");
+            let held = MachineHeld {
+                unheard: vec![ProjectId::random()],
+                ..MachineHeld::default()
+            };
+            let json = serde_json::to_string(&held).unwrap();
+            assert_eq!(serde_json::from_str::<MachineHeld>(&json).unwrap(), held);
         }
     }
 

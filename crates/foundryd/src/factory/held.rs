@@ -24,10 +24,12 @@ use foundry_proto::factory::{
     AgentCan, AgentHeld, ClaudeCode, FactoryBody, GatewayKeys, GatewayUrlSource, HostKind,
     KeysMode, MachineHeld, Provider, SessionKeys,
 };
-use foundry_proto::ids::MachineId;
+use foundry_proto::ids::{MachineId, ProjectId};
 
 use crate::clock::Clock;
 use crate::codex_models::{self, CODEX_READ_HOME, CodexRead};
+use crate::factory::cutoff::CUT_OFF_AFTER;
+use crate::factory::status::Freshness;
 use crate::file_stamp::FileStamp;
 use crate::process::ran;
 use crate::sandbox::{CREDENTIALS_REASON, SANDBOX_REASON, SandboxCheck};
@@ -57,6 +59,8 @@ pub const CHECK_EVERY: Duration = Duration::from_secs(5);
 /// That older build is one from before `default` and `gateway`: once no fleet can hold one, the
 /// rewrite can go. A peer at protocol 7 or above, which #376 brings, has both fields.
 pub const REWRITE_EVERY: Duration = Duration::from_secs(10 * 60);
+
+pub const UNHEARD_AFTER: Duration = Duration::from_secs(CUT_OFF_AFTER.as_secs() / 2);
 
 /// How often the clock is read while waiting. It only paces the reads: the wait is measured on
 /// the clock.
@@ -337,6 +341,7 @@ pub(crate) async fn run(
     claude: Vec<String>,
     codex: Vec<String>,
     data: PathBuf,
+    freshness: Arc<Freshness>,
 ) {
     let home = std::env::var_os("HOME");
     let skill = crate::skills::hub::path(home.clone());
@@ -359,6 +364,7 @@ pub(crate) async fn run(
         codex,
         Some(data),
         crate::clock::system(),
+        Some(freshness),
     )
     .await;
 }
@@ -384,6 +390,7 @@ pub(crate) async fn run_with(
     codex: Vec<String>,
     data: Option<PathBuf>,
     clock: Arc<dyn Clock>,
+    freshness: Option<Arc<Freshness>>,
 ) {
     let mut written: Option<MachineHeld> = None;
     let mut codex = CodexWatch::new(codex, data.as_deref());
@@ -472,6 +479,7 @@ pub(crate) async fn run_with(
             search.clone(),
         );
         let epoch = reader.pool_epoch();
+        let freshness = freshness.clone();
         match tokio::task::spawn_blocking(move || {
             let review = link.zip(probed).map(|(link, probed)| {
                 probed.and_then(|probed| {
@@ -499,6 +507,7 @@ pub(crate) async fn run_with(
                 last,
                 Some(claude_code),
                 agents,
+                freshness.as_deref(),
             );
             let found = commands.map(|command| binary_of(&command, path.as_deref()));
             (review, held, found)
@@ -605,6 +614,7 @@ fn check(
     last: Option<MachineHeld>,
     claude: Option<ClaudeCode>,
     agents: Vec<AgentHeld>,
+    freshness: Option<&Freshness>,
 ) -> Result<MachineHeld, HeldError> {
     let logins = secrets::github_logins(secrets)?;
     let gateway = crate::gateway::url_from(install.map(str::to_owned), Some(secrets))?;
@@ -632,6 +642,14 @@ fn check(
             .is_some_and(|listing| listing.has(crate::skills::hub::FACTORY_BUILD));
         let writes_lessons = switch.as_deref().is_some_and(crate::lessons::writes_here);
         (listing, seen.note(has), writes_lessons)
+    };
+    let unheard = match freshness {
+        Some(freshness) => unheard(
+            &store.lock().unwrap_or_else(PoisonError::into_inner),
+            me,
+            freshness,
+        )?,
+        None => Vec::new(),
     };
     let held = MachineHeld {
         agents,
@@ -686,6 +704,7 @@ fn check(
             .map(|names| names.iter().any(|name| name == secrets::NOTIFY_WEBHOOK)),
         session_keys,
         claude,
+        unheard,
     };
     if last.as_ref() == Some(&held) {
         return Ok(held);
@@ -698,6 +717,25 @@ fn check(
         Applied::Stored => Ok(held),
         other => Err(HeldError::NotStored(other)),
     }
+}
+
+fn unheard(
+    store: &Store,
+    me: MachineId,
+    freshness: &Freshness,
+) -> Result<Vec<ProjectId>, StoreError> {
+    let listed = store.held(me)?.map(|held| held.unheard).unwrap_or_default();
+    let settings = store.settings_shared()?;
+    let mut unheard: Vec<ProjectId> = crate::attention::factory_on(&settings)
+        .map(|project| project.id)
+        .filter(|project| {
+            let never = freshness.since_heard(*project).is_none();
+            (never && listed.contains(project))
+                || freshness.since_holding(*project) >= UNHEARD_AFTER
+        })
+        .collect();
+    unheard.sort_unstable();
+    Ok(unheard)
 }
 
 fn probe(review: &ReviewCheck, clock: &dyn Clock) -> Result<PathBuf, String> {
@@ -1074,6 +1112,7 @@ mod tests {
             codex,
             Some(dir.path().to_path_buf()),
             clock.clone(),
+            None,
         ));
         let rig = Rig {
             dir,
@@ -1153,6 +1192,7 @@ mod tests {
                 }),
                 hub: None,
                 skipped: Vec::new(),
+                unheard: Vec::new(),
                 notify_webhook: Some(false),
             })
         );
@@ -1450,6 +1490,7 @@ mod tests {
             None,
             None,
             Vec::new(),
+            None,
         )
         .unwrap();
         let version = version_of(&store, me);
@@ -1468,6 +1509,7 @@ mod tests {
             Some(first.clone()),
             None,
             Vec::new(),
+            None,
         )
         .unwrap();
         assert_eq!(again, first);
@@ -1524,6 +1566,7 @@ mod tests {
             None,
             None,
             Vec::new(),
+            None,
         )
         .unwrap();
 
@@ -1578,6 +1621,7 @@ mod tests {
             None,
             None,
             Vec::new(),
+            None,
         )
         .unwrap();
 
@@ -1604,6 +1648,7 @@ mod tests {
             None,
             None,
             Vec::new(),
+            None,
         )
         .unwrap();
         assert_eq!(first.default.as_deref(), Some("octocat"));
@@ -1627,6 +1672,7 @@ mod tests {
                 Some(first.clone()),
                 None,
                 Vec::new(),
+                None,
             )
             .is_err()
         );
@@ -1657,6 +1703,7 @@ mod tests {
                 None,
                 None,
                 Vec::new(),
+                None,
             )
             .is_err()
         );
@@ -1681,6 +1728,7 @@ mod tests {
             None,
             None,
             Vec::new(),
+            None,
         )
         .unwrap();
         assert_eq!(first.logins, ["octocat"]);
@@ -1702,6 +1750,7 @@ mod tests {
             Some(first),
             None,
             Vec::new(),
+            None,
         )
         .unwrap();
         assert!(second.logins.is_empty());
@@ -1801,6 +1850,7 @@ mod tests {
             Vec::new(),
             None,
             clock.clone(),
+            None,
         ));
         let rig = Rig {
             dir,
@@ -1890,6 +1940,7 @@ mod tests {
             None,
             None,
             Vec::new(),
+            None,
         );
 
         assert!(matches!(result, Err(HeldError::NotStored(_))), "{result:?}");
@@ -2259,6 +2310,163 @@ mod tests {
         }
     }
 
+    mod not_heard_from_the_coordinator {
+        use foundry_proto::factory::{FactoryStatus, ProjectFactory};
+        use foundry_proto::ids::ProjectId;
+        use foundry_proto::settings::{Project, SharedSettings};
+
+        use super::*;
+        use crate::factory::status::{Freshness, PassResults, build};
+
+        const MINUTE: Duration = Duration::from_secs(60);
+
+        struct Worker {
+            _dir: tempfile::TempDir,
+            store: Mutex<Store>,
+            secrets: FileSecrets,
+            me: MachineId,
+            clock: Arc<FakeClock>,
+            freshness: Freshness,
+            on: ProjectId,
+        }
+
+        fn worker() -> Worker {
+            let (dir, store, secrets, me) = rig_without_a_task();
+            let (on, off) = (ProjectId::random(), ProjectId::random());
+            let mut settings = SharedSettings {
+                seq: 9,
+                projects: [on, off]
+                    .map(|id| Project {
+                        id,
+                        name: "foundry".into(),
+                        repo: "https://github.com/o/foundry.git".into(),
+                    })
+                    .into(),
+                ..SharedSettings::default()
+            };
+            settings.project_factory.insert(
+                on,
+                ProjectFactory {
+                    on: true,
+                    ..ProjectFactory::default()
+                },
+            );
+            assert!(store.lock().unwrap().apply_settings(settings).unwrap());
+            let clock = Arc::new(FakeClock::new());
+            let freshness = Freshness::new(clock.clone());
+            Worker {
+                _dir: dir,
+                store,
+                secrets,
+                me,
+                clock,
+                freshness,
+                on,
+            }
+        }
+
+        impl Worker {
+            fn unheard(&self) -> Vec<ProjectId> {
+                let last = self.store.lock().unwrap().held(self.me).unwrap();
+                check(
+                    &self.store,
+                    self.me,
+                    &self.secrets,
+                    &Mutex::default(),
+                    false,
+                    Ok(()),
+                    None,
+                    KeysMode::Static,
+                    |_| None,
+                    None,
+                    last,
+                    None,
+                    Vec::new(),
+                    Some(&self.freshness),
+                )
+                .unwrap();
+                let held = self.store.lock().unwrap().held(self.me).unwrap();
+                held.unwrap().unheard
+            }
+
+            fn status(&self, generation: u64, pass: u64) -> FactoryStatus {
+                build(PassResults {
+                    generation,
+                    pass,
+                    ..PassResults::new(self.on)
+                })
+            }
+
+            fn restarted(&mut self) {
+                self.freshness = Freshness::new(self.clock.clone());
+            }
+        }
+
+        #[test]
+        fn a_project_is_listed_well_before_the_cut_off_would_end_its_sessions() {
+            assert!(UNHEARD_AFTER < crate::factory::cutoff::CUT_OFF_AFTER);
+            let worker = worker();
+            worker.freshness.received(&worker.status(1, 1));
+            worker.clock.advance(UNHEARD_AFTER - Duration::from_secs(1));
+            assert_eq!(worker.unheard(), []);
+
+            worker.clock.advance(Duration::from_secs(1));
+
+            assert_eq!(worker.unheard(), [worker.on]);
+        }
+
+        #[test]
+        fn the_first_new_holding_status_takes_it_off_the_list_and_an_old_one_does_not() {
+            let worker = worker();
+            worker.freshness.received(&worker.status(1, 1));
+            worker.clock.advance(40 * MINUTE);
+            assert_eq!(worker.unheard(), [worker.on]);
+            worker.freshness.received(&worker.status(1, 1));
+            assert_eq!(worker.unheard(), [worker.on]);
+
+            worker.freshness.received(&worker.status(1, 2));
+
+            assert_eq!(worker.unheard(), []);
+        }
+
+        #[test]
+        fn holding_the_lease_itself_takes_it_off_the_list() {
+            let worker = worker();
+            worker.clock.advance(40 * MINUTE);
+            assert_eq!(worker.unheard(), [worker.on]);
+
+            worker.freshness.held(worker.on);
+
+            assert_eq!(worker.unheard(), []);
+        }
+
+        #[test]
+        fn a_daemon_started_again_while_not_heard_keeps_it_on_the_list_until_it_hears() {
+            let mut worker = worker();
+            worker.clock.advance(40 * MINUTE);
+            assert_eq!(worker.unheard(), [worker.on]);
+
+            worker.restarted();
+            assert_eq!(worker.unheard(), [worker.on]);
+            worker.freshness.received(&worker.status(1, 1));
+
+            assert_eq!(worker.unheard(), []);
+        }
+
+        #[test]
+        fn a_daemon_started_again_after_hearing_waits_the_whole_time_before_it_lists() {
+            let mut worker = worker();
+            worker.freshness.received(&worker.status(1, 1));
+            assert_eq!(worker.unheard(), []);
+
+            worker.restarted();
+            assert_eq!(worker.unheard(), []);
+            worker.clock.advance(UNHEARD_AFTER);
+
+            assert_eq!(worker.unheard(), [worker.on]);
+        }
+    }
+
     mod gateway_url {
         use super::*;
         use crate::secrets::{GATEWAY_URL, MemorySecrets};
@@ -2283,6 +2491,7 @@ mod tests {
                 None,
                 None,
                 Vec::new(),
+                None,
             )
             .unwrap()
             .gateway
@@ -2335,6 +2544,7 @@ mod tests {
                     None,
                     None,
                     Vec::new(),
+                    None,
                 )
                 .unwrap();
                 let json = serde_json::to_string(&held).unwrap();
@@ -2392,6 +2602,7 @@ mod tests {
                 None,
                 None,
                 Vec::new(),
+                None,
             )
             .unwrap()
             .session_keys
@@ -2531,6 +2742,7 @@ mod tests {
                 Vec::new(),
                 None,
                 clock.clone(),
+                None,
             ));
             let refused = || {
                 let store = store.lock().unwrap_or_else(PoisonError::into_inner);
@@ -2572,6 +2784,7 @@ mod tests {
                 Vec::new(),
                 None,
                 Arc::new(FakeClock::new()),
+                None,
             ));
             let read = || {
                 store
@@ -3448,6 +3661,7 @@ mod tests {
                 None,
                 None,
                 Vec::new(),
+                None,
             )
             .unwrap()
         }
@@ -3601,6 +3815,7 @@ mod tests {
                     Vec::new(),
                     None,
                     self.clock.clone(),
+                    None,
                 )));
                 wait_for(|| self.reported().is_some()).await;
             }
@@ -3684,6 +3899,7 @@ mod tests {
                 None,
                 None,
                 Vec::new(),
+                None,
             )
             .unwrap()
             .gateway
@@ -3761,6 +3977,7 @@ mod tests {
                     None,
                     None,
                     Vec::new(),
+                    None,
                 )
                 .unwrap();
                 assert_eq!(held.gateway, None, "{key}");
@@ -4365,6 +4582,7 @@ mod tests {
                 None,
                 None,
                 Vec::new(),
+                None,
             )
             .unwrap()
         }

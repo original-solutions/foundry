@@ -297,12 +297,13 @@ impl Freshness {
     /// How long it is since this machine held `project`'s lease or heard from its holder. A
     /// project never held nor heard counts from when this was made.
     pub fn since_holding(&self, project: ProjectId) -> Duration {
-        let at = self
-            .projects()
-            .get(&project)
-            .and_then(|heard| heard.at)
-            .unwrap_or(self.made);
-        self.clock.now().saturating_sub(at)
+        self.since_heard(project)
+            .unwrap_or_else(|| self.clock.now().saturating_sub(self.made))
+    }
+
+    pub fn since_heard(&self, project: ProjectId) -> Option<Duration> {
+        let at = self.projects().get(&project).and_then(|heard| heard.at)?;
+        Some(self.clock.now().saturating_sub(at))
     }
 
     fn projects(&self) -> MutexGuard<'_, BTreeMap<ProjectId, Heard>> {
@@ -555,6 +556,22 @@ mod tests {
 
         clock.advance(MINUTE);
         assert_eq!(freshness.since_holding(project), 10 * MINUTE);
+    }
+
+    #[test]
+    fn since_heard_is_none_until_the_lease_is_held_or_its_holder_heard() {
+        let project = ProjectId::random();
+        let (clock, freshness) = freshness();
+        clock.advance(3 * MINUTE);
+        freshness.received(&no_token(project));
+        assert_eq!(freshness.since_heard(project), None);
+
+        freshness.received(&holding(project, 5, 1));
+        clock.advance(MINUTE);
+
+        assert_eq!(freshness.since_heard(project), Some(MINUTE));
+        freshness.held(project);
+        assert_eq!(freshness.since_heard(project), Some(Duration::ZERO));
     }
 
     #[test]

@@ -934,6 +934,7 @@ fn holds(login: &str) -> foundry_proto::factory::MachineHeld {
         claude: None,
         hub: None,
         skipped: Vec::new(),
+        unheard: Vec::new(),
     }
 }
 

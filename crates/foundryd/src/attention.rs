@@ -253,7 +253,7 @@ struct OnProject<'a> {
 }
 
 /// Each project of `settings` whose factory is on.
-fn factory_on(settings: &SharedSettings) -> impl Iterator<Item = &Project> {
+pub(crate) fn factory_on(settings: &SharedSettings) -> impl Iterator<Item = &Project> {
     settings.projects.iter().filter(|project| {
         settings
             .project_factory
