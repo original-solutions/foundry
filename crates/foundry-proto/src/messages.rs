@@ -104,7 +104,8 @@ pub const SUITE_ELSEWHERE_SINCE: u16 = 55;
 pub const RULING_UNSEEN_SINCE: u16 = 56;
 pub const DIRECTOR_QUESTION_SINCE: u16 = 57;
 pub const RELEASE_MANAGER_SINCE: u16 = 58;
-pub const QUEUE_RECORD_SINCE: u16 = 59;
+pub const ALLOWED_MACHINES_SINCE: u16 = 59;
+pub const QUEUE_RECORD_SINCE: u16 = 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -2042,12 +2043,23 @@ mod release_manager_tests {
 }
 
 #[cfg(test)]
+mod allowed_machines_tests {
+    use super::*;
+
+    #[test]
+    fn the_allowed_machines_of_a_project_are_the_newest_thing_this_build_speaks() {
+        assert_eq!(ALLOWED_MACHINES_SINCE, RELEASE_MANAGER_SINCE + 1);
+        const { assert!(PROTOCOL >= ALLOWED_MACHINES_SINCE) };
+    }
+}
+
+#[cfg(test)]
 mod queue_record_tests {
     use super::*;
 
     #[test]
     fn a_queue_record_is_the_newest_thing_this_build_speaks() {
-        assert_eq!(QUEUE_RECORD_SINCE, RELEASE_MANAGER_SINCE + 1);
+        assert_eq!(QUEUE_RECORD_SINCE, ALLOWED_MACHINES_SINCE + 1);
         const { assert!(PROTOCOL >= QUEUE_RECORD_SINCE) };
     }
 }

@@ -161,6 +161,16 @@ function Progress({ card, typical, still }: { card: Placed; typical: number | un
   );
 }
 
+export function ReadyReason({ card }: { card: Placed }) {
+  const reason = card.ready?.reason;
+  if (!reason || reason === NO_RUN_SLOT) return null;
+  return (
+    <p data-ready-reason className="text-xs leading-[17px] break-words text-(--flow-muted)">
+      {reason}
+    </p>
+  );
+}
+
 export function Head({ card, projects, machines, peek = false }: { card: Placed; projects: Project[]; machines: MachineView[]; peek?: boolean }) {
   const face = projectChip(card.project, projects);
   const issue = issueOf(card, projects);
@@ -426,11 +436,7 @@ export function FlowCard({
           <h3 title={title} className="line-clamp-5 break-words text-[13px] leading-[18px] font-normal text-(--flow-text)">
             {title}
           </h3>
-          {card.ready?.reason && card.ready.reason !== NO_RUN_SLOT && (
-            <p data-ready-reason className="text-xs leading-[17px] break-words text-(--flow-muted)">
-              {card.ready.reason}
-            </p>
-          )}
+          <ReadyReason card={card} />
           {need && card.run?.held && <RunMessage kind={card.run.held} text={need.reason} clamp={clamps} tight={clamps && need.reason.length <= WHOLE_REASON_AFTER && longerThanClamp(need.reason)} />}
           {need && !card.run?.held && (
             <p data-reason className={`text-xs leading-[17px] break-words ${clamps ? "line-clamp-8 " : ""}${TONE[need.tone]}`}>

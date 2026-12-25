@@ -1718,6 +1718,8 @@ impl Log {
             | Step::LaunchResending { .. }
             | Step::LaunchEndingSessions
             | Step::SandboxWaiting
+            | Step::MachineWaiting
+            | Step::MachineWaitOver
             | Step::LaunchTaken { .. }
             | Step::LaunchResent { .. }
             | Step::WorkspaceRequested { .. }
@@ -2535,6 +2537,9 @@ impl Gate<'_, '_> {
         need: placing::Need,
         room: bool,
     ) -> Result<placing::InLine, RunError> {
+        if !room {
+            super::building::end_machine_wait(self.ctx, self.run, CauseStep::Gate)?;
+        }
         let kind = match need {
             placing::Need::Gate => QueuedKind::Gate,
             placing::Need::Council => QueuedKind::Council,
@@ -2572,17 +2577,19 @@ impl Gate<'_, '_> {
         refused: &placing::Refused,
     ) -> Result<GateStep, RunError> {
         let line = self.queue(log, attempt, need, true)?;
+        super::building::note_machine_wait(self.ctx, self.run, CauseStep::Gate, refused)?;
+        let why = refused.of_allowed_machines().unwrap_or_else(|| {
+            let head = if refused.paused {
+                placing::MACHINES_PAUSED
+            } else {
+                "no machine can take the gate: "
+            };
+            format!("{head}{}", refused.reasons.join("; "))
+        });
         Ok(GateStep::Waiting {
             reason: format!(
-                "waiting for room, {} of {} in the gate queue; {}{}",
-                line.place,
-                line.of,
-                if refused.paused {
-                    placing::MACHINES_PAUSED
-                } else {
-                    "no machine can take the gate: "
-                },
-                refused.reasons.join("; ")
+                "waiting for room, {} of {} in the gate queue; {why}",
+                line.place, line.of
             ),
         })
     }
@@ -2592,7 +2599,11 @@ impl Gate<'_, '_> {
             .place(
                 self.ctx.view,
                 self.shared,
-                &self.ctx.project.fleet_login,
+                placing::For::project(
+                    &self.ctx.project.fleet_login,
+                    self.shared,
+                    self.ctx.project.id,
+                ),
                 need,
                 self.run,
                 name,
@@ -2896,6 +2907,9 @@ impl Gate<'_, '_> {
                     (seen, log)
                 };
                 if busy(state, &seen, shown) || turn.is_none() || !seen.pr_reported {
+                    if busy(state, &seen, shown) {
+                        super::building::end_machine_wait(self.ctx, self.run, CauseStep::Gate)?;
+                    }
                     return Ok(GateStep::NotReady);
                 }
                 if let Some(step) = self.after_ruling(&seen, &log, slots)? {
@@ -3022,7 +3036,7 @@ impl Gate<'_, '_> {
         ) {
             Ok(target) => target,
             Err(refused) => {
-                if refused.busy || refused.paused {
+                if refused.waits() {
                     return self.waiting_for_room(log, attempt, placing::Need::Gate, &refused);
                 }
                 let reason = format!(
@@ -3177,7 +3191,7 @@ impl Gate<'_, '_> {
         let k = log.max_k + 1;
         let target = match self.place_on(self.session_need(), &gate::name(self.run, k)) {
             Ok(target) => target,
-            Err(refused) if refused.busy || refused.paused => {
+            Err(refused) if refused.waits() => {
                 return self
                     .waiting_for_room(log, attempt, self.session_need(), &refused)
                     .map(Some);

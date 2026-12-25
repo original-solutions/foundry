@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use foundry_proto::factory::{PoolMode, ProjectFactory, Provider};
 use foundry_proto::ids::{LessonId, MachineId, ProjectId, ScheduleId, SkillId};
 use foundry_proto::messages::{
-    AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE, QUEUE_RECORD_SINCE, RE_ADDS_SINCE,
-    SCHEDULE_EFFORT_SINCE,
+    ALLOWED_MACHINES_SINCE, AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE, QUEUE_RECORD_SINCE,
+    RE_ADDS_SINCE, SCHEDULE_EFFORT_SINCE,
 };
 use foundry_proto::settings::{
     CouncilSettings, DirectorSettings, Edit, EditId, EditValue, Family, Overwritten,
@@ -137,7 +137,7 @@ pub(super) fn with_copy_among(
     mut copy: SharedSettings,
     speaks: &BTreeMap<MachineId, u16>,
 ) -> (SharedSettings, BTreeSet<SettingKey>) {
-    let mut refused = BTreeSet::new();
+    let mut refused: BTreeSet<SettingKey> = BTreeSet::new();
     for family in Family::ALL {
         if speak < family.since() {
             keep_family(held, &mut copy, family);
@@ -147,13 +147,43 @@ pub(super) fn with_copy_among(
         keep_pool(held, &mut copy);
     }
     if speak < DIRECTOR_SETTINGS_SINCE {
-        let since = DIRECTOR_SETTINGS_SINCE;
-        refused = keep_project_fields(held, &mut copy, speaks, since, |theirs, ours| {
-            theirs.director.clone_from(&ours.director);
-            keep_queue(theirs, ours);
-        });
-    } else if speak < QUEUE_RECORD_SINCE {
-        refused = keep_project_fields(held, &mut copy, speaks, QUEUE_RECORD_SINCE, keep_queue);
+        refused.extend(keep_in_factories(
+            held,
+            &mut copy,
+            speaks,
+            DIRECTOR_SETTINGS_SINCE,
+            false,
+            |theirs, ours| theirs.director.clone_from(&ours.director),
+        ));
+    }
+    if speak < ALLOWED_MACHINES_SINCE {
+        let none_held = held
+            .project_factory
+            .values()
+            .all(|factory| factory.machines.is_empty());
+        refused.extend(keep_in_factories(
+            held,
+            &mut copy,
+            speaks,
+            ALLOWED_MACHINES_SINCE,
+            none_held,
+            |theirs, ours| theirs.machines.clone_from(&ours.machines),
+        ));
+    }
+    if speak < QUEUE_RECORD_SINCE {
+        let unset = ProjectFactory::default();
+        let none_held = held
+            .project_factory
+            .values()
+            .all(|factory| factory.queue_stamp == Stamp::NONE && same_queue(factory, &unset));
+        refused.extend(keep_in_factories(
+            held,
+            &mut copy,
+            speaks,
+            QUEUE_RECORD_SINCE,
+            none_held,
+            keep_queue,
+        ));
     }
     if speak < RE_ADDS_SINCE {
         keep_returned(held, &mut copy);
@@ -165,7 +195,25 @@ pub(super) fn with_copy_among(
         keep_schedule_limits(held, &mut copy);
     }
     keep_keys(held, &mut copy);
-    (merge(held, &copy), refused)
+    let mut merged = merge(held, &copy);
+    if speak >= ALLOWED_MACHINES_SINCE {
+        restore_machines(&mut merged, held);
+        restore_machines(&mut merged, &copy);
+    }
+    (merged, refused)
+}
+
+fn restore_machines(merged: &mut SharedSettings, side: &SharedSettings) {
+    for (project, factory) in &side.project_factory {
+        let key = StampKey::Setting(SettingKey::ProjectFactory(*project));
+        let same_change = stamp(merged, &key) == stamp(side, &key);
+        if let Some(kept) = merged.project_factory.get_mut(project)
+            && same_change
+            && kept.machines.is_empty()
+        {
+            kept.machines.clone_from(&factory.machines);
+        }
+    }
 }
 
 fn take_limit(to: &mut Schedule, from: &Schedule) {
@@ -299,12 +347,13 @@ fn keep_queue(theirs: &mut ProjectFactory, ours: &ProjectFactory) {
     theirs.queue_stamp = ours.queue_stamp;
 }
 
-fn keep_project_fields(
+fn keep_in_factories(
     held: &SharedSettings,
     copy: &mut SharedSettings,
     speaks: &BTreeMap<MachineId, u16>,
     since: u16,
-    keep: fn(&mut ProjectFactory, &ProjectFactory),
+    unheard_is_older: bool,
+    keep: impl Fn(&mut ProjectFactory, &ProjectFactory),
 ) -> BTreeSet<SettingKey> {
     let held_at = |project: &ProjectId| {
         stamp(
@@ -313,14 +362,16 @@ fn keep_project_fields(
         )
     };
     let held_seen = family_seen(held, Family::Factory);
-    let known_from = |by: &MachineId, seq: u64| {
-        speaks.get(by).is_some_and(|speak| *speak < since)
+    let field_known = |by: &MachineId, seq: u64| {
+        speaks
+            .get(by)
+            .map_or(unheard_is_older, |speak| *speak < since)
             || held_seen.get(by).is_some_and(|held| *held >= seq)
     };
     let copy_seen = family_seen(copy, Family::Factory);
-    let covered = copy_seen.iter().all(|(by, seq)| known_from(by, *seq));
+    let covered = copy_seen.iter().all(|(by, seq)| field_known(by, *seq));
     let kept = |project: &ProjectId, at: Stamp| {
-        (at <= held_at(project) || (covered && known_from(&at.by, at.seq))).then(|| {
+        (at <= held_at(project) || (covered && field_known(&at.by, at.seq))).then(|| {
             held.project_factory
                 .get(project)
                 .cloned()
@@ -389,7 +440,8 @@ fn keep_project_fields(
         stamps
             .iter()
             .filter(|(key, stamp)| {
-                key.setting().family() == Some(Family::Factory) && !known_from(&stamp.by, stamp.seq)
+                key.setting().family() == Some(Family::Factory)
+                    && !field_known(&stamp.by, stamp.seq)
             })
             .map(|(key, _)| key.setting().clone()),
     );
@@ -414,7 +466,7 @@ fn keep_project_fields(
     }
     let mut seen: BTreeMap<MachineId, u64> = copy_seen
         .into_iter()
-        .filter(|(by, seq)| known_from(by, *seq))
+        .filter(|(by, seq)| field_known(by, *seq))
         .collect();
     for (by, low) in &lowest {
         if let Some(seq) = seen.get_mut(by) {
