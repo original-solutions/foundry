@@ -689,7 +689,8 @@ pub(super) async fn watch_own(inner: &Inner) {
             && warned.is_none_or(|at| at.elapsed() >= WARN_EVERY)
         {
             tracing::warn!(
-                "sync: cannot read this machine's factory versions to tell of changes: {error}"
+                "sync: cannot read this machine's factory versions, to tell of changes or to name \
+                 the peers left behind: {error}"
             );
             warned = Some(Instant::now());
         }
