@@ -695,6 +695,23 @@ mod a_machine_that_stops_hearing_the_coordinator_before_its_resume_session {
     }
 
     #[test]
+    fn after_the_launch_was_sent_is_asked_again_in_the_same_workspace() {
+        let (mut rig, run) = at_the_start(&[]);
+        rig.worker
+            .on_start_session(Err(WorkerError::Unreachable("timed out".into())));
+        advance(&rig.ctx(), &run).unwrap_err();
+        rig.view = placed_and_made(&[project_id()]);
+        assert_eq!(
+            resumed(&mut rig, &run),
+            ResumeStep::Started {
+                resumes: 1,
+                session: resumed_session()
+            }
+        );
+        assert_eq!(start_calls(&rig).len(), 2);
+    }
+
+    #[test]
     fn is_still_recorded_as_started_when_its_session_already_runs() {
         let (mut rig, run) = at_the_start(&[]);
         rig.worker
@@ -5349,6 +5366,24 @@ mod a_turn_probe_that_keeps_failing {
         assert_eq!(rig.worker.calls(), vec![probe(1), probe(1), probe(1)]);
         assert!(is_skipped(&pass(&rig, &run)));
         assert_eq!(rig.worker.calls().len(), 3);
+    }
+
+    #[test]
+    fn in_a_session_its_worker_cut_off_goes_stuck_for_a_person_past_the_limit() {
+        let (mut rig, run) = failed_with_turns_unasked();
+        rig.view = StoreView::builder()
+            .online(m1())
+            .online(m2())
+            .workspace(workspace_record(m1(), old(), "w"))
+            .session(
+                session_record(m1(), session(), old(), SessionState::Failed)
+                    .with(|body| body.cut_off = true),
+            )
+            .turn(turn_of(session(), old(), 1, 32))
+            .build();
+        fails(&rig, &run);
+        minutes(&rig, 15);
+        goes_stuck(&rig, &run);
     }
 
     #[test]
