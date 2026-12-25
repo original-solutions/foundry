@@ -8361,6 +8361,26 @@ mod the_launch {
             }
 
             #[test]
+            fn asks_origin_once_for_each_branch_its_launch_lines_name_and_for_no_other() {
+                let rig = rig_for_second_attempt();
+                earlier(&rig, 1, &time_limited(Some("fac/8-1"), None));
+                earlier(
+                    &rig,
+                    2,
+                    &Earlier {
+                        recorded: Some("fac/own"),
+                        resumed_from: Some((run_id(1), "fac/8-1")),
+                        ..ended_badly(Some("fac/8-1"), &["fac/8-2-r1"])
+                    },
+                );
+                rig.sim.add_branch("fac/own");
+                let run = next(&rig);
+                pass(&rig, &run);
+                plain(&rig);
+                assert_eq!(lookups(&rig), vec!["fac/8-2-r1", "fac/8-1"]);
+            }
+
+            #[test]
             fn of_a_run_relaunched_after_an_interruption_uses_the_newest_sessions_branch() {
                 let mut rig = rig_for_second_attempt();
                 earlier(
