@@ -561,6 +561,40 @@ pub(super) fn council_pass(events: &[RunEvent]) -> Option<CouncilPass> {
     })
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::factory) struct GatePass {
+    pub(in crate::factory) attempt: u32,
+    pub(in crate::factory) head: String,
+    pub(in crate::factory) reviewed: bool,
+    pub(in crate::factory) needs_person: Option<Vec<receipt::NeedsPerson>>,
+}
+
+pub(in crate::factory) fn gate_pass(
+    events: &[RunEvent],
+    review: config::Review,
+) -> Option<GatePass> {
+    let seen = read_progress(events);
+    let pass = seen.pass.filter(|_| seen.state == Some(State::PrOpen))?;
+    let log = Log::read(events);
+    let reviewed = match review {
+        config::Review::Off => false,
+        config::Review::ReviewGate | config::Review::Shadow => {
+            log.passed_review(pass.attempt, &pass.sha).is_some()
+        }
+        config::Review::Council => log.council_passed(pass.attempt, &pass.sha),
+    };
+    let needs_person = log
+        .passing_receipt(pass.attempt, &pass.sha)
+        .filter(|req| !req.needs_person_unread)
+        .map(|req| req.needs_person.clone());
+    Some(GatePass {
+        attempt: pass.attempt,
+        head: pass.sha,
+        reviewed,
+        needs_person,
+    })
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GateWork {
     pub machine: Option<MachineId>,

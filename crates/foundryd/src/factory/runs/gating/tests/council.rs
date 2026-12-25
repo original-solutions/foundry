@@ -90,8 +90,19 @@ pub(super) fn publish(rig: &mut Rig, head: &str) {
 }
 
 pub(in crate::factory::runs) fn begin(review: Review) -> Flow {
+    begin_attempt(Rig::on_fake(), 1, review)
+}
+
+pub(super) fn begin_attempt(rig: Rig, attempt: u32, review: Review) -> Flow {
     let (mut rig, run, hub) = on_in(
-        built_on(Rig::on_fake()),
+        built_claimed_for(
+            rig,
+            run_id(attempt),
+            &machine().to_string(),
+            Some(BRANCH),
+            None,
+            Some("main"),
+        ),
         gate_machine(),
         foundry_proto::messages::SANDBOX_SINCE,
     );

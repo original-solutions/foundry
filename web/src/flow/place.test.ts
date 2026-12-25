@@ -159,7 +159,7 @@ describe("card identity", () => {
   });
 
   it("titles the Release Manager's card by its name and puts it on no run", () => {
-    const board = build({ records: [workspace(ME, "w1", "fac/release-manager"), session(ME, "s-w1", "w1", "t-w1", "working")], statuses: runs(liveRun({ run: RUN })) });
+    const board = build({ records: [workspace(ME, "w1", "fac/release-manager", { branch: "" }), session(ME, "s-w1", "w1", "t-w1", "working")], statuses: runs(liveRun({ run: RUN })) });
     const found = card(board, "w1");
     expect(found).toMatchObject({ kind: "manual", title: "Release Manager" });
     expect(found.run).toBeUndefined();
