@@ -726,16 +726,16 @@ pub(super) fn unheard(
 ) -> Result<Vec<ProjectId>, StoreError> {
     let listed = store.held(me)?.map(|held| held.unheard).unwrap_or_default();
     let settings = store.settings_shared()?;
-    let mut unheard: Vec<ProjectId> = factory_on(&settings)
-        .map(|project| project.id)
-        .filter(|project| {
+    let on = factory_on(&settings).map(|project| project.id).collect();
+    Ok(freshness
+        .since_holding_while_on(&on)
+        .into_iter()
+        .filter(|(project, since)| {
             let never = freshness.since_heard(*project).is_none();
-            (never && listed.contains(project))
-                || freshness.since_holding(*project) >= UNHEARD_AFTER
+            (never && listed.contains(project)) || *since >= UNHEARD_AFTER
         })
-        .collect();
-    unheard.sort_unstable();
-    Ok(unheard)
+        .map(|(project, _)| project)
+        .collect())
 }
 
 fn probe(review: &ReviewCheck, clock: &dyn Clock) -> Result<PathBuf, String> {
@@ -2366,6 +2366,8 @@ mod tests {
             let settings = one_of_two_factories_on(on);
             assert!(rig.store.lock().unwrap().apply_settings(settings).unwrap());
 
+            pass(&rig, CHECK_EVERY).await;
+            let_a_check_run();
             pass(&rig, UNHEARD_AFTER).await;
             let second = version_after(&rig, first).await;
             assert_eq!(held(&rig).unwrap().unheard, [on]);
@@ -2387,7 +2389,7 @@ mod tests {
             assert!(store.lock().unwrap().apply_settings(settings).unwrap());
             let clock = Arc::new(FakeClock::new());
             let freshness = Freshness::new(clock.clone());
-            Worker {
+            let worker = Worker {
                 _dir: dir,
                 store,
                 secrets,
@@ -2395,7 +2397,9 @@ mod tests {
                 clock,
                 freshness,
                 on,
-            }
+            };
+            assert_eq!(worker.unheard(), []);
+            worker
         }
 
         impl Worker {
@@ -2428,6 +2432,14 @@ mod tests {
                     pass,
                     ..PassResults::new(self.on)
                 })
+            }
+
+            fn turns_the_factory(&self, on: bool) {
+                let mut store = self.store.lock().unwrap();
+                let mut settings = (*store.settings_shared().unwrap()).clone();
+                settings.seq += 1;
+                settings.project_factory.get_mut(&self.on).unwrap().on = on;
+                assert!(store.apply_settings(settings).unwrap());
             }
 
             fn restarted(&mut self) {
@@ -2471,6 +2483,39 @@ mod tests {
             worker.freshness.held(worker.on);
 
             assert_eq!(worker.unheard(), []);
+        }
+
+        #[test]
+        fn a_project_whose_factory_is_turned_on_is_listed_only_after_the_whole_time() {
+            let worker = worker();
+            worker.freshness.received(&worker.status(1, 1));
+            for _ in 0..2 {
+                worker.turns_the_factory(false);
+                worker.clock.advance(40 * MINUTE);
+                assert_eq!(worker.unheard(), []);
+
+                worker.turns_the_factory(true);
+                assert_eq!(worker.unheard(), []);
+                worker.clock.advance(UNHEARD_AFTER - Duration::from_secs(1));
+                assert_eq!(worker.unheard(), []);
+                worker.clock.advance(Duration::from_secs(1));
+                assert_eq!(worker.unheard(), [worker.on]);
+            }
+        }
+
+        #[test]
+        fn a_project_never_heard_of_is_listed_only_after_its_factory_was_on_the_whole_time() {
+            let mut worker = worker();
+            worker.turns_the_factory(false);
+            assert_eq!(worker.unheard(), []);
+            worker.restarted();
+            worker.clock.advance(40 * MINUTE);
+
+            worker.turns_the_factory(true);
+            assert_eq!(worker.unheard(), []);
+            worker.clock.advance(UNHEARD_AFTER);
+
+            assert_eq!(worker.unheard(), [worker.on]);
         }
 
         #[test]

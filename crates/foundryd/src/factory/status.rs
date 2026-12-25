@@ -252,6 +252,7 @@ pub struct Freshness {
     /// The clock's reading when this was made: a project never held nor heard counts from it.
     made: Duration,
     projects: Mutex<BTreeMap<ProjectId, Heard>>,
+    factories: Mutex<BTreeMap<ProjectId, Duration>>,
 }
 
 /// What [`Freshness`] knows of one project.
@@ -273,6 +274,7 @@ impl Freshness {
             clock,
             made,
             projects: Mutex::new(BTreeMap::new()),
+            factories: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -315,6 +317,25 @@ impl Freshness {
     pub fn since_heard(&self, project: ProjectId) -> Option<Duration> {
         let at = self.projects().get(&project).and_then(|heard| heard.at)?;
         Some(self.clock.now().saturating_sub(at))
+    }
+
+    pub(super) fn since_holding_while_on(
+        &self,
+        on: &BTreeSet<ProjectId>,
+    ) -> BTreeMap<ProjectId, Duration> {
+        let now = self.clock.now();
+        let mut factories = self
+            .factories
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        factories.retain(|project, _| on.contains(project));
+        on.iter()
+            .map(|project| {
+                let first = *factories.entry(*project).or_insert(now);
+                let since = self.since_holding(*project).min(now.saturating_sub(first));
+                (*project, since)
+            })
+            .collect()
     }
 
     fn projects(&self) -> MutexGuard<'_, BTreeMap<ProjectId, Heard>> {
