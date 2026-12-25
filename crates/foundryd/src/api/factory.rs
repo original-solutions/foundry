@@ -1711,20 +1711,20 @@ async fn copy_since(
     stamp: Stamp,
     within: std::time::Duration,
 ) -> Option<SharedSettings> {
-    let until = tokio::time::Instant::now() + within;
-    loop {
-        let held = settings_after_save(store).await?;
-        let stamps = keys
-            .iter()
-            .filter_map(|key| held.stamps.get(&StampKey::Setting(key.clone())));
-        if stamps.max().is_some_and(|at| *at >= stamp) {
-            return Some(held);
+    let mut changes = lock(store).changes();
+    let look = async {
+        loop {
+            let held = settings_after_save(store).await?;
+            let stamps = keys
+                .iter()
+                .filter_map(|key| held.stamps.get(&StampKey::Setting(key.clone())));
+            if stamps.max().is_some_and(|at| *at >= stamp) {
+                return Some(held);
+            }
+            changes.changed().await.ok()?;
         }
-        if tokio::time::Instant::now() >= until {
-            return None;
-        }
-        tokio::time::sleep(COPY_LOOK).await;
-    }
+    };
+    tokio::time::timeout(within, look).await.ok().flatten()
 }
 
 async fn settings_after_save(store: &Arc<Mutex<Store>>) -> Option<SharedSettings> {
@@ -1837,7 +1837,6 @@ async fn run_events(
 const TAKE_OVER_TRIES: u32 = 240;
 const TAKE_OVER_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
 const COPY_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
-const COPY_LOOK: std::time::Duration = std::time::Duration::from_millis(50);
 const TAKE_OVER_UNSETTLED: &str =
     "a message to the session has not settled yet; try Take over again";
 
