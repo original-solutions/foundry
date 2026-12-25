@@ -490,8 +490,8 @@ mod tests {
         })
     }
 
-    async fn ended_after_a_close_that_failed(
-        holder: impl Fn(&Path) -> tokio::task::JoinHandle<()>,
+    async fn ended_after_closes_that_failed(
+        holders: &[fn(&Path) -> tokio::task::JoinHandle<()>],
     ) -> bool {
         let f = Fx::new().await;
         let session = f
@@ -503,13 +503,15 @@ mod tests {
         let aside = socket.with_extension("aside");
         let paused = HolderStopped::of(f.terminal(session));
         std::fs::rename(&socket, &aside).unwrap();
-        let holder = holder(&socket);
         f.clock.advance(CUT_OFF_AFTER);
-        assert_eq!(cutoff.tick().await, []);
-        assert!(!f.ended(session));
+        for holder in holders {
+            let holder = holder(&socket);
+            assert_eq!(cutoff.tick().await, []);
+            assert!(!f.ended(session));
+            holder.abort();
+            std::fs::remove_file(&socket).unwrap();
+        }
 
-        holder.abort();
-        std::fs::remove_file(&socket).unwrap();
         std::fs::rename(&aside, &socket).unwrap();
         drop(paused);
         let mut stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
@@ -523,12 +525,19 @@ mod tests {
 
     #[tokio::test]
     async fn a_close_the_holder_may_have_taken_keeps_the_session_cut_off() {
-        assert!(ended_after_a_close_that_failed(holder_that_answers_nonsense).await);
+        assert!(ended_after_closes_that_failed(&[holder_that_answers_nonsense]).await);
     }
 
     #[tokio::test]
     async fn a_close_the_holder_refused_leaves_the_session_not_cut_off() {
-        assert!(!ended_after_a_close_that_failed(refusing_holder).await);
+        assert!(!ended_after_closes_that_failed(&[refusing_holder]).await);
+    }
+
+    #[tokio::test]
+    async fn a_refused_close_after_one_the_holder_may_have_taken_keeps_the_session_cut_off() {
+        assert!(
+            ended_after_closes_that_failed(&[holder_that_answers_nonsense, refusing_holder]).await
+        );
     }
 
     #[tokio::test]
