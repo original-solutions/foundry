@@ -903,6 +903,44 @@ mod lesson_setting {
         }
 
         #[tokio::test(start_paused = true)]
+        async fn a_link_that_refused_a_message_takes_settings_whose_pieces_cross_its_end() {
+            let peer = MachineId::random();
+            let fleet = Fleet::start_coordinated_with(1, &[peer]);
+            let daemon = &fleet.daemons[0];
+            let to = drained(raw_link(daemon, peer).await);
+            say(&to, &settings_message(daemon.settings())).await;
+            until(WAIT, "the peer is online", || {
+                daemon.peers.online().contains(&peer)
+            })
+            .await;
+            to.send("not a message".to_owned()).await.unwrap();
+            let refused = Instant::now();
+            let mut theirs = daemon.settings();
+            theirs.seq += 5;
+            theirs.projects.push(project(8, "in pieces"));
+            theirs.stamps.insert(
+                StampKey::Setting(SettingKey::Project(project(8, "").id)),
+                Stamp {
+                    seq: theirs.seq,
+                    by: peer,
+                },
+            );
+            theirs.seen.insert(peer, theirs.seq);
+
+            let beat = beating(to.clone());
+            tokio::time::sleep(RETRY_REFUSED - Duration::from_millis(1_500)).await;
+            beat.abort();
+            for piece in in_pieces(&settings_message(theirs), 5) {
+                say(&to, &piece).await;
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+
+            assert!(refused.elapsed() > RETRY_REFUSED);
+            holds_project(daemon, 8, Duration::from_secs(2)).await;
+            until(Duration::from_secs(2), "the link closes", || to.is_closed()).await;
+        }
+
+        #[tokio::test(start_paused = true)]
         async fn pieces_show_a_machine_online_only_after_its_settings_and_only_until_it_is_refused()
         {
             let peer = MachineId::random();
