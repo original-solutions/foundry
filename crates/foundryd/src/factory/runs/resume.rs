@@ -330,6 +330,11 @@ use crate::workspaces::{Checkout, FactoryTag, Setup};
 /// The public reason of a run whose session's machine stayed unreachable.
 pub const MACHINE_UNREACHABLE: &str = "the session's machine has been unreachable for 15 minutes";
 
+pub const CUT_OFF: &str = "the worker had not heard from the coordinator for 10 minutes, so it \
+     ended the session";
+
+const SESSION_CUT_OFF: &str = "session-cut-off";
+
 pub const CLAIM_BRANCH_KEPT: &str = "every allowed machine still keeps this claim's branch in an \
      archived workspace, so the claim cannot be made there again: set factory:ready to claim the \
      issue afresh";
@@ -723,6 +728,17 @@ impl Ended {
                 Stop::new(gate_failure_unsent(what, *attempt)),
             ),
         }
+    }
+
+    fn cut_off(&self) -> (StuckCode, Stop) {
+        let (_, Stop { session_text, .. }) = self.stop();
+        (
+            StuckCode::SessionEndedBadly,
+            Stop {
+                session_text,
+                ..Stop::new(CUT_OFF)
+            },
+        )
     }
 }
 
@@ -2051,8 +2067,30 @@ fn resumes_this_round(events: &[RunEvent]) -> u64 {
         .map_or(0, |at| at + 1);
     events[round..]
         .iter()
-        .filter(|event| resume_interrupted(event))
+        .filter(|event| resume_interrupted(event) && !interrupted_by_a_cut_off(event))
         .count() as u64
+}
+
+fn interrupted_by_a_cut_off(event: &RunEvent) -> bool {
+    event
+        .cause
+        .as_ref()
+        .is_some_and(|cause| cause["reason"] == SESSION_CUT_OFF)
+}
+
+fn was_cut_off(ctx: &RunContext<'_>, seen: &Seen, ended: &Ended) -> Result<bool, RunError> {
+    let Some(thread) = &seen.thread_id else {
+        return Ok(false);
+    };
+    let unreadable = matches!(ended, Ended::TurnUnreadable(_));
+    Ok(!unreadable && ctx.view.session_cut_off(session_id(thread)?))
+}
+
+fn after_a_cut_off(cut_off: bool, reason: &str) -> String {
+    match cut_off {
+        true => format!("{CUT_OFF}, and {reason}"),
+        false => reason.to_owned(),
+    }
 }
 
 /// The first pass: the cap, the branch, the decision, and the archive of the earlier workspace.
@@ -2076,7 +2114,11 @@ fn decide(
         .as_ref()
         .map_or(0, |interruption| interruption.resumes);
     let used = resumes_this_round(events);
-    let (code, stop) = ended.stop();
+    let cut_off = was_cut_off(ctx, seen, ended)?;
+    let (code, stop) = match cut_off {
+        true => ended.cut_off(),
+        false => ended.stop(),
+    };
     // The machine is gone: nothing can be asked of it, and it ends its own sessions.
     if *ended == Ended::Unreachable {
         at.worktree = None;
@@ -2089,13 +2131,13 @@ fn decide(
         at.worktree = None;
         return stuck(ctx, run, at, code, stop);
     }
-    if used >= ctx.config.limits.interruption_resumes {
+    if !cut_off && used >= ctx.config.limits.interruption_resumes {
         return stuck(ctx, run, at, code, stop);
     }
     // A resume starts a session, which the approval must stand behind.
     if seen.approved_at.is_none() {
         let stop = Stop {
-            reason: CANNOT_CONFIRM.into(),
+            reason: after_a_cut_off(cut_off, CANNOT_CONFIRM),
             detail: Some(recorded_reason(&stop)),
             ..Stop::default()
         };
@@ -2105,7 +2147,7 @@ fn decide(
         Branch::Use(branch) => branch,
         Branch::Refused => {
             let stop = Stop {
-                reason: LAUNCH_FAILED.into(),
+                reason: after_a_cut_off(cut_off, LAUNCH_FAILED),
                 detail: Some(BRANCH_REFUSED.into()),
                 ..Stop::default()
             };
@@ -2124,7 +2166,13 @@ fn decide(
             t3_error: None,
             ended_in_pass: 0,
         },
-        &Cause::new(CauseStep::Advance, "session-interrupted"),
+        &Cause::new(
+            CauseStep::Advance,
+            match cut_off {
+                true => SESSION_CUT_OFF,
+                false => "session-interrupted",
+            },
+        ),
     )?;
     let old = old_workspace(seen)?;
     archive_old(ctx, run, RoundKind::Resume, old, k, Records::Both)?;

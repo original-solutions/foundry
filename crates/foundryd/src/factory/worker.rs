@@ -1158,6 +1158,11 @@ pub trait FleetView: Send + Sync {
         None
     }
 
+    fn session_cut_off(&self, session: SessionId) -> bool {
+        let _ = session;
+        false
+    }
+
     /// Whether `target` has been heard from.
     fn online(&self, target: Target) -> bool;
 
@@ -1246,6 +1251,12 @@ impl FleetView for StoreView {
 
     fn session_turn(&self, session: SessionId) -> Option<&SessionTurn> {
         self.turns.get(&session)
+    }
+
+    fn session_cut_off(&self, session: SessionId) -> bool {
+        self.sessions
+            .iter()
+            .any(|r| !r.deleted && r.body.id == session && r.body.cut_off)
     }
 
     /// A [`Target::Host`] reads as offline: this source knows machines only, by id.
@@ -1745,6 +1756,10 @@ impl FleetView for HostedView<'_> {
         self.host
             .and_then(|(_, host)| host.session_refused(session))
             .or_else(|| self.fleet.session_refused(session))
+    }
+
+    fn session_cut_off(&self, session: SessionId) -> bool {
+        self.fleet.session_cut_off(session)
     }
 
     fn online(&self, target: Target) -> bool {
@@ -4879,21 +4894,6 @@ mod tests {
     }
 
     #[test]
-    fn a_hosted_view_asks_the_host_for_its_sessions_first_and_the_fleet_for_the_rest() {
-        let fleet = StoreView::builder()
-            .online(machine(1))
-            .session(session_record(
-                machine(1),
-                SessionId(id(40)),
-                WorkspaceId(id(6)),
-                SessionState::Working,
-            ))
-            .build();
-        let host = SessionSource::new();
-        let hosted = HostedView {
-            fleet: &fleet,
-            host: Some((VIMS, &host)),
-    #[test]
     fn a_view_says_which_sessions_their_worker_cut_off() {
         let cut_off = session_record(
             machine(1),
@@ -4925,6 +4925,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_hosted_view_asks_the_host_for_its_sessions_first_and_the_fleet_for_the_rest() {
+        let fleet = StoreView::builder()
+            .online(machine(1))
+            .session(session_record(
+                machine(1),
+                SessionId(id(40)),
+                WorkspaceId(id(6)),
+                SessionState::Working,
+            ))
+            .build();
+        let host = SessionSource::new();
+        let hosted = HostedView {
+            fleet: &fleet,
+            host: Some((VIMS, &host)),
         };
         assert_eq!(
             hosted.session_state(SessionId(id(77))),
