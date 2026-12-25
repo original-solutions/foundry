@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = RUN_ANSWER_SINCE;
+pub const PROTOCOL: u16 = PIECES_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -107,6 +107,7 @@ pub const RELEASE_MANAGER_SINCE: u16 = 58;
 pub const ALLOWED_MACHINES_SINCE: u16 = 59;
 pub const QUEUE_RECORD_SINCE: u16 = 60;
 pub const RUN_ANSWER_SINCE: u16 = 61;
+pub const PIECES_SINCE: u16 = 62;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -160,6 +161,11 @@ pub enum PeerMessageOf<R> {
         protocol: u16,
         records: Vec<R>,
     },
+    Piece {
+        protocol: u16,
+        bytes: Hex,
+        last: bool,
+    },
 }
 
 pub type PeerMessage = PeerMessageOf<FactoryRecord>;
@@ -190,7 +196,8 @@ impl<R> PeerMessageOf<R> {
             | Self::Edit { protocol, .. }
             | Self::Answer { protocol, .. }
             | Self::Call { protocol, .. }
-            | Self::FactoryRecords { protocol, .. } => *protocol,
+            | Self::FactoryRecords { protocol, .. }
+            | Self::Piece { protocol, .. } => *protocol,
         }
     }
 }
@@ -1558,6 +1565,16 @@ mod tests {
                 },
             ),
             (
+                format!(
+                    r#"{{"type":"piece","protocol":{PIECES_SINCE},"bytes":"0aff","last":true}}"#
+                ),
+                PeerMessage::Piece {
+                    protocol: PIECES_SINCE,
+                    bytes: Hex::of(&[0x0a, 0xff]),
+                    last: true,
+                },
+            ),
+            (
                 format!(r#"{{"type":"records","protocol":1,"records":[{sample}]}}"#),
                 PeerMessage::Records {
                     protocol: 1,
@@ -2076,5 +2093,16 @@ mod run_answer_tests {
     fn an_answer_given_in_foundry_is_the_newest_thing_this_build_speaks() {
         assert_eq!(RUN_ANSWER_SINCE, QUEUE_RECORD_SINCE + 1);
         const { assert!(PROTOCOL >= RUN_ANSWER_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod piece_tests {
+    use super::*;
+
+    #[test]
+    fn a_message_in_pieces_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(PIECES_SINCE, RUN_ANSWER_SINCE + 1);
+        const { assert!(PROTOCOL >= PIECES_SINCE) };
     }
 }
