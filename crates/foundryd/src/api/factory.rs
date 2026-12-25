@@ -1629,6 +1629,11 @@ impl View {
             .unwrap_or_else(|_| secrets::HIDDEN_UNREADABLE.to_owned())
     }
 
+    fn ledger_hide(&self) -> crate::factory::ledger::Hide {
+        let secrets = self.secrets.clone();
+        Arc::new(move |text: &str| secrets::hide_known(text, &*secrets))
+    }
+
     /// Where an edit that needs the acting coordinator's own secret store is made: on that
     /// machine. `None` there. On any other, the acting coordinator's answer to the request,
     /// `path` with `body`, carried there; a request carried here is `503`, never carried on.
@@ -2107,12 +2112,11 @@ fn answer_desk(view: &View, run: &RunId) -> Result<Option<answering::Desk>, ApiE
             "this machine cannot answer a run".to_owned(),
         ));
     };
-    let secrets = view.secrets.clone();
     Ok(Some(answering::Desk {
         me: view.peers.me(),
         store: view.store.clone(),
         leases: view.leases.clone(),
-        hide: Arc::new(move |text: &str| secrets::hide_known(text, &*secrets)),
+        hide: view.ledger_hide(),
         answering,
     }))
 }
@@ -2374,9 +2378,7 @@ async fn resume_here(
     generation: u64,
     message: Option<String>,
 ) -> Result<Response, ApiError> {
-    let secrets = view.secrets.clone();
-    let hide: crate::factory::ledger::Hide =
-        Arc::new(move |text: &str| secrets::hide_known(text, &*secrets));
+    let hide = view.ledger_hide();
     let me = view.peers.me();
     let hider = hide.clone();
     let ledger = Ledger::new(view.store.clone(), me, generation, hide);

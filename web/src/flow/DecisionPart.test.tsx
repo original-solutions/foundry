@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AttentionItem } from "../attention/attention";
 import type { GivenDecision, OpenDecision } from "../generated/rest";
 import { Shell, type ShellValue } from "../pages";
+import shared from "../recorded_decision_cases.json?raw";
 import { heldUp, ME } from "../test-fixtures";
 import { fakeDaemon, FakeSocket, json, renderApp, type Routes, withFleet } from "../test-utils";
 import { forgetPicks, OTHER, pickAnswer, usePicks } from "./decisionDraft";
@@ -12,7 +13,6 @@ import { FlowCard } from "./FlowCard";
 import { FlowPeek } from "./FlowPeek";
 import { NeedView } from "./NeedView";
 import type { FlowBoard, FlowCard as Placed } from "./place";
-import { RECORDED, type RecordedDecision } from "./recordedDecisions";
 
 const NOW = 1_800_000_000_000;
 
@@ -26,6 +26,14 @@ const shell: ShellValue = {
   notify: { notify: { cards: true, desktop: false, away: true }, desktop: "ask", onChoose: () => {} },
 };
 
+interface RecordedDecision {
+  issue: number;
+  run: string;
+  title: string;
+  told: OpenDecision;
+}
+
+const RECORDED: RecordedDecision[] = (JSON.parse(shared) as { cases: RecordedDecision[] }).cases;
 const [ROLLBACK, RELEASE, INSTALL, RULES] = RECORDED;
 const read = (at: RecordedDecision) => `POST /api/factory/runs/${at.run}/decision`;
 const send = (at: RecordedDecision) => `POST /api/factory/runs/${at.run}/answer`;
