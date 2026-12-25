@@ -141,6 +141,52 @@ fn a_review_round_waits_for_a_machine_that_has_heard() {
     }
 }
 
+#[test]
+fn a_review_round_whose_machine_stops_hearing_starts_no_session_until_it_hears() {
+    let mut rig = Rig::new();
+    let run = reviewed_pr_open(&mut rig, 8);
+    let made = WorkspaceId(uuid::Uuid::from_u128(0xf1));
+    let made_on_the_builder = |unheard: &[ProjectId]| {
+        StoreView::builder()
+            .online(me())
+            .online(builder_machine())
+            .sample(sample(builder_machine(), 0))
+            .held(builder_machine(), holding(unheard))
+            .workspace(workspace_record(builder_machine(), made, "fac/8-1-f1"))
+            .build()
+    };
+    let started = |rig: &Rig| {
+        rig.worker
+            .inner
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, Call::StartSession { .. }))
+            .count()
+    };
+    rig.view = builder_unheard(&[]);
+    rig.worker.inner.on_create(Ok(made));
+    while targets(&rig).is_empty() {
+        let said = said_of(&pass_reviewed(&mut rig), &run);
+        assert!(said.starts_with("feedback: "), "{said}");
+    }
+    rig.view = made_on_the_builder(&[project_id()]);
+    for _ in 0..3 {
+        let waits = said_of(&pass_reviewed(&mut rig), &run);
+        assert!(waits.starts_with("feedback: Waiting"), "{waits}");
+        assert!(waits.contains(NOT_HEARD), "{waits}");
+        assert_eq!(started(&rig), 0, "{waits}");
+    }
+    rig.view = made_on_the_builder(&[]);
+    rig.worker.inner.on_create(Ok(made));
+    rig.worker
+        .inner
+        .on_start_session(Ok(SessionId(uuid::Uuid::from_u128(0xf2))));
+    for _ in 0..3 {
+        pass_reviewed(&mut rig);
+    }
+    assert_eq!(started(&rig), 1);
+}
+
 fn room<'a>(book: &'a Book, project: ProjectId) -> Queueing<'a> {
     let ticket = book.ticket(project);
     assert!(book.begin(ticket, Held::default()));

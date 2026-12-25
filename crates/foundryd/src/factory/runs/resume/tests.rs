@@ -633,6 +633,99 @@ mod a_session_its_worker_cut_off {
     }
 }
 
+mod a_machine_that_stops_hearing_the_coordinator_before_its_resume_session {
+    use super::*;
+    use foundry_proto::factory::MachineHeld;
+    use foundry_proto::ids::ProjectId;
+
+    fn placed_and_made(unheard: &[ProjectId]) -> StoreView {
+        with_resume_workspace("fac/8-1-r1", None)
+            .held(
+                m2(),
+                MachineHeld {
+                    unheard: unheard.to_vec(),
+                    ..Default::default()
+                },
+            )
+            .build()
+    }
+
+    fn at_the_start(unheard: &[ProjectId]) -> (Rig, RunId) {
+        let (mut rig, run) = archived_and_waiting_for_a_machine();
+        resume_workspace_made(&mut rig, &run);
+        rig.view = placed_and_made(unheard);
+        (rig, run)
+    }
+
+    #[test]
+    fn starts_none_and_starts_one_in_the_same_workspace_once_it_hears() {
+        let (mut rig, run) = at_the_start(&[project_id()]);
+        for _ in 0..3 {
+            assert_eq!(
+                pass(&rig, &run),
+                ResumeStep::NeedsMachine(Placing::Resume { resumes: 1 })
+            );
+        }
+        assert!(start_calls(&rig).is_empty());
+        rig.view = placed_and_made(&[]);
+        rig.worker.on_create(Ok(fresh()));
+        assert_eq!(
+            placed_on(&rig, &run, m2()),
+            ResumeStep::Waiting(Wait::Workspace)
+        );
+        assert_eq!(
+            resumed(&mut rig, &run),
+            ResumeStep::Started {
+                resumes: 1,
+                session: resumed_session()
+            }
+        );
+        assert_eq!(start_calls(&rig).len(), 1);
+        assert_eq!(interruptions(&rig, &run).len(), 1);
+    }
+
+    #[test]
+    fn of_another_project_starts_it() {
+        let other = ProjectId(uuid::Uuid::from_u128(0x99));
+        let (mut rig, run) = at_the_start(&[other]);
+        assert!(matches!(
+            resumed(&mut rig, &run),
+            ResumeStep::Started { .. }
+        ));
+    }
+
+    #[test]
+    fn is_still_recorded_as_started_when_its_session_already_runs() {
+        let (mut rig, run) = at_the_start(&[]);
+        rig.worker
+            .on_start_session(Err(WorkerError::Unreachable("timed out".into())));
+        advance(&rig.ctx(), &run).unwrap_err();
+        rig.view = with_resume_workspace("fac/8-1-r1", None)
+            .held(
+                m2(),
+                MachineHeld {
+                    unheard: vec![project_id()],
+                    ..Default::default()
+                },
+            )
+            .session(session_record(
+                m2(),
+                resumed_session(),
+                fresh(),
+                SessionState::Working,
+            ))
+            .turn(turn_of(resumed_session(), fresh(), 0, 1))
+            .build();
+        assert_eq!(
+            pass(&rig, &run),
+            ResumeStep::Started {
+                resumes: 1,
+                session: resumed_session()
+            }
+        );
+    }
+}
+
 mod interrupted_the_cap {
     use super::*;
 
