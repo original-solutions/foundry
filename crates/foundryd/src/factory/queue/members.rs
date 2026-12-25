@@ -1,0 +1,327 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use foundry_proto::factory::{QueueRecord, RunEvent, RunId, RunQueue};
+
+use super::history::{self, Now, Past};
+use super::rules::{Built, Check, CheckState, Content, Landing, Merged, Place, Pull};
+use crate::factory::config::ProjectConfig;
+use crate::factory::github::read::{CommitShape, Comparison};
+use crate::factory::github::{RefCheck, RefCheckState};
+use crate::factory::ledger::events::{Event, names};
+use crate::factory::lifecycle::depends_on;
+use crate::factory::lifecycle::state::State;
+use crate::factory::runs::gating;
+use crate::factory::runs::progress::read_progress;
+use crate::factory::runs::{RunContext, RunError};
+
+#[derive(Debug, Default)]
+pub struct Queues {
+    pub(super) ended: BTreeMap<RunId, Ended>,
+    pub(super) seen: BTreeMap<String, u64>,
+    pub(super) shapes: BTreeMap<String, CommitShape>,
+    pub(super) compared: BTreeMap<String, Comparison>,
+    pub(super) passed: BTreeMap<String, Vec<RefCheck>>,
+    pub(super) landings: BTreeMap<(u64, u32), Landing>,
+    pub(super) cleared: BTreeMap<u64, BTreeSet<u32>>,
+    pub(super) shown: BTreeMap<RunId, RunQueue>,
+    pub(super) faults: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Ended {
+    pub(super) pull: Option<u64>,
+    pub(super) past: Past,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Member {
+    pub(super) run: RunId,
+    pub(super) pull: u64,
+    pub(super) head: Option<String>,
+    pub(super) ready_ms: u64,
+    pub(super) events: Vec<RunEvent>,
+    pub(super) past: Past,
+    pub(super) now: Now,
+    older: Past,
+}
+
+impl Member {
+    fn read(
+        run: RunId,
+        pull: u64,
+        events: Vec<RunEvent>,
+        older: Past,
+        config: &ProjectConfig,
+    ) -> Member {
+        let history = history::read(&events);
+        let mut past = older.clone();
+        past.add(&history.past);
+        Member {
+            run,
+            pull,
+            head: gating::gate_pass(&events, config.review).map(|pass| pass.head),
+            ready_ms: ready_since(&events),
+            events,
+            past,
+            now: history.now,
+            older,
+        }
+    }
+
+    pub(super) fn read_again(
+        &mut self,
+        ctx: &RunContext<'_>,
+        config: &ProjectConfig,
+    ) -> Result<(), RunError> {
+        let events = ctx.ledger.read(&self.run)?;
+        *self = Member::read(
+            self.run.clone(),
+            self.pull,
+            events,
+            self.older.clone(),
+            config,
+        );
+        Ok(())
+    }
+
+    pub(super) fn joined(&self) -> bool {
+        self.now.joined.is_some()
+    }
+
+    pub(super) fn joined_under(&self) -> Option<&str> {
+        self.now.joined.as_ref().map(|(head, _)| head.as_str())
+    }
+
+    pub(super) fn at(&self) -> u32 {
+        self.now
+            .candidate
+            .as_ref()
+            .map_or(self.past.built, |candidate| candidate.build)
+    }
+
+    pub(super) fn made(&self) -> Option<(u32, &str, &Content)> {
+        let candidate = self.now.candidate.as_ref()?;
+        match &candidate.result {
+            Built::Made(content) if self.joined_under() == Some(candidate.head.as_str()) => {
+                Some((candidate.build, candidate.on.as_str(), content))
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn windowed(&self) -> bool {
+        matches!(self.now.place, Place::Window { .. })
+    }
+}
+
+fn ready_since(events: &[RunEvent]) -> u64 {
+    events
+        .iter()
+        .rev()
+        .find(|event| {
+            event.event == names::STATE_CHANGED
+                && matches!(
+                    Event::from_parts(&event.event, &event.data),
+                    Some(Event::StateChanged {
+                        to: State::PrOpen,
+                        ..
+                    })
+                )
+        })
+        .map_or(0, |event| event.ms)
+}
+
+pub(super) struct Gathered {
+    pub(super) members: Vec<Member>,
+    pub(super) ended: BTreeMap<u64, Past>,
+}
+
+pub(super) fn gather(ctx: &RunContext<'_>, config: &ProjectConfig) -> Result<Gathered, RunError> {
+    let live: Vec<RunId> = ctx
+        .ledger
+        .runs(ctx.repo())?
+        .into_iter()
+        .filter(|info| !info.unreadable)
+        .map(|info| info.id)
+        .collect();
+    let every = ctx.ledger.lock().runs_of(ctx.repo())?;
+    let over = ctx
+        .ledger
+        .lock()
+        .runs_with_event(ctx.repo(), names::FINISHED)?;
+    let mut ended: BTreeMap<u64, Vec<(RunId, Past)>> = BTreeMap::new();
+    for run in every.into_iter().filter(|run| over.contains(run)) {
+        let kept = ctx.reads().queue.ended.get(&run).cloned();
+        let was = match kept {
+            Some(was) => was,
+            None => {
+                let events = ctx.ledger.read(&run)?;
+                let was = Ended {
+                    pull: read_progress(&events).last_pr.map(|pull| pull.pr),
+                    past: history::read(&events).past,
+                };
+                ctx.reads().queue.ended.insert(run.clone(), was.clone());
+                was
+            }
+        };
+        if let Some(pull) = was.pull {
+            ended.entry(pull).or_default().push((run, was.past));
+        }
+    }
+    let mut ended: BTreeMap<u64, Past> = ended
+        .into_iter()
+        .map(|(pull, mut runs)| {
+            runs.sort_by_key(|(run, _)| run.attempt());
+            let mut whole = Past::default();
+            for (_, past) in &runs {
+                whole.add(past);
+            }
+            (pull, whole)
+        })
+        .collect();
+    let mut members = Vec::new();
+    for run in live {
+        let events = ctx.ledger.read(&run)?;
+        let seen = read_progress(&events);
+        let Some(pull) = seen.last_pr.map(|pull| pull.pr) else {
+            continue;
+        };
+        let older = ended.remove(&pull).unwrap_or_default();
+        members.push(Member::read(run, pull, events, older, config));
+    }
+    Ok(Gathered { members, ended })
+}
+
+pub(super) fn state_of(check: &RefCheck) -> Check {
+    Check {
+        name: check.name.clone(),
+        state: match check.state {
+            RefCheckState::NoRun => CheckState::NoRun,
+            RefCheckState::Missing => CheckState::Missing,
+            RefCheckState::Passed => CheckState::Passed,
+            RefCheckState::Pending => CheckState::Pending,
+            RefCheckState::Interrupted => CheckState::Cancelled,
+            RefCheckState::Failed => CheckState::Failed,
+        },
+    }
+}
+
+fn blocks(ctx: &RunContext<'_>, issue: u64) -> u32 {
+    let Some(snapshot) = ctx.snapshot.as_deref() else {
+        return 0;
+    };
+    let waiting = snapshot
+        .issues
+        .iter()
+        .filter(|other| other.number != issue)
+        .filter(|other| {
+            depends_on::blockers(&other.body).iter().any(|blocker| {
+                blocker.number == issue
+                    && blocker
+                        .repo
+                        .as_deref()
+                        .is_none_or(|repo| repo.eq_ignore_ascii_case(ctx.repo()))
+            })
+        })
+        .count();
+    u32::try_from(waiting).unwrap_or(u32::MAX)
+}
+
+fn same_tree(past: &Past, content: &Content) -> Vec<Content> {
+    past.made
+        .iter()
+        .map(|made| &made.content)
+        .filter(|made| made.tree == content.tree && made.commit != content.commit)
+        .cloned()
+        .collect()
+}
+
+pub(super) fn pulls(
+    ctx: &RunContext<'_>,
+    members: &[Member],
+    record: Option<&QueueRecord>,
+    checks: &BTreeMap<u64, Vec<RefCheck>>,
+) -> Vec<Pull> {
+    members
+        .iter()
+        .filter_map(|member| {
+            let head = member.joined_under()?.to_owned();
+            let mut candidate = member.now.candidate.clone();
+            let mut earlier = Vec::new();
+            if let Some(candidate) = &mut candidate {
+                candidate.landing = ctx
+                    .reads()
+                    .queue
+                    .landings
+                    .get(&(member.pull, candidate.build))
+                    .cloned();
+                if let Built::Made(content) = &candidate.result {
+                    earlier = same_tree(&member.past, content);
+                    candidate.built_ms = built_ms(ctx, member, &content.commit);
+                    candidate.checks = checks
+                        .get(&member.pull)
+                        .map(|checks| checks.iter().map(state_of).collect())
+                        .unwrap_or_default();
+                }
+            }
+            Some(Pull {
+                number: member.pull,
+                issue: member.run.issue(),
+                head,
+                blocks: blocks(ctx, member.run.issue()),
+                ready_ms: member.ready_ms,
+                marked: record
+                    .and_then(|record| record.next.iter().position(|run| *run == member.run))
+                    .and_then(|at| u64::try_from(at).ok()),
+                sent_back: member.past.sent_back,
+                place: member.now.place.clone(),
+                built: member.past.built,
+                candidate,
+                earlier,
+            })
+        })
+        .collect()
+}
+
+pub(super) fn built_ms(ctx: &RunContext<'_>, member: &Member, commit: &str) -> u64 {
+    match member.now.built_at {
+        Some(built) if built.generation == ctx.ledger.generation() => built.ms,
+        _ => first_seen(ctx, commit),
+    }
+}
+
+pub(super) fn first_seen(ctx: &RunContext<'_>, commit: &str) -> u64 {
+    let now = ctx.ledger.now_ms();
+    *ctx.reads()
+        .queue
+        .seen
+        .entry(commit.to_owned())
+        .or_insert(now)
+}
+
+pub(super) fn merged<'a>(
+    pasts: impl Iterator<Item = (u64, &'a Past)>,
+    tip: &str,
+    shape: &CommitShape,
+) -> Option<Merged> {
+    let [parent] = shape.parents.as_slice() else {
+        return None;
+    };
+    pasts
+        .flat_map(|(pull, past)| past.made.iter().map(move |made| (pull, past, made)))
+        .filter(|(_, past, made)| {
+            made.on == *parent && made.content.tree == shape.tree && past.passed.contains(&made.k)
+        })
+        .last()
+        .map(|(pull, past, made)| Merged {
+            pull,
+            onto: made.on.clone(),
+            parent: parent.clone(),
+            landed: Content {
+                commit: tip.to_owned(),
+                tree: shape.tree.clone(),
+            },
+            candidate: made.content.clone(),
+            earlier: same_tree(past, &made.content),
+        })
+}

@@ -31,6 +31,10 @@ impl PutAside {
     pub fn key(&self) -> String {
         format!("{}:{}", self.kind, self.k)
     }
+
+    pub fn stands(&self, head: &str) -> bool {
+        self.kind == QueueHeldKind::SentBackTwice || self.head == head
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

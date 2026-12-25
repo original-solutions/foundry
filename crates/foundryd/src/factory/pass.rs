@@ -222,6 +222,7 @@ use super::lifecycle::State;
 use super::messages;
 use super::placing::{self, Reserved, Slots};
 use super::pressure;
+use super::queue::{board::Board, drive};
 use super::resume_asks;
 use super::runs::building::{self, BuildStep, LimitStep};
 use super::runs::directing::{self, Checks, Director, Drafter, Room, Rounds};
@@ -906,6 +907,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         ledger: &ledger,
         settings: &settings,
         results,
+        queue: Board::default(),
         report,
         memo,
         titles: BTreeMap::new(),
@@ -1230,6 +1232,7 @@ struct Pass<'a, 'w> {
     ledger: &'a Ledger,
     settings: &'a RunSettings,
     results: PassResults,
+    queue: Board,
     report: PassReport,
     memo: &'a mut Memo,
     /// Each issue's title, from the listings read.
@@ -1828,6 +1831,15 @@ impl<'a, 'w> Pass<'a, 'w> {
         };
         if let Err(error) = shadow::drive(&self.ctx(self.config), world.shared, &room, world.me) {
             ending(error)?;
+        }
+        match drive::drive(&self.ctx(self.config), world.shared, world.me) {
+            Ok(mut board) => {
+                self.results.queue = board.line.take();
+                self.queue = board;
+            }
+            Err(error) => {
+                ending(error)?;
+            }
         }
         self.host_idle();
 
@@ -2994,8 +3006,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                                     .merge_blocked(&run)
                             })
                             .flatten(),
+                        queue: self.queue.runs.remove(&run),
                         run,
-                        queue: None,
                     });
                 }
             }

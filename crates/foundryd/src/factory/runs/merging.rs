@@ -503,7 +503,7 @@ impl Pauses {
     }
 }
 
-pub(super) fn switch_on(shared: &SharedSettings, project: ProjectId) -> bool {
+pub(in crate::factory) fn switch_on(shared: &SharedSettings, project: ProjectId) -> bool {
     shared
         .project_factory
         .get(&project)

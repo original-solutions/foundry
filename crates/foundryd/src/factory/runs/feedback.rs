@@ -388,6 +388,10 @@ fn why_asked(events: &[RunEvent]) -> Option<QueueSentBack> {
         })
 }
 
+pub(in crate::factory) fn sent_back_unasked(events: &[RunEvent]) -> bool {
+    why_asked(events).is_some() && !conflicts_pending(events)
+}
+
 fn conflicts_pending(events: &[RunEvent]) -> bool {
     let asked = events.iter().rposition(|event| {
         step_text(event).is_some_and(|text| Step::parse(&text) == Step::ConflictsAsked)
