@@ -33,9 +33,11 @@ use super::director_thread::sessions::{
 use super::held::SANDBOX_REFUSED;
 use super::messages::Message;
 use super::pass::Book;
+use super::release_manager::Placed;
 use super::worker::{
     CouncilReviewRead, CouncilReviewStart, CreateWorkspace, DirectorCitation, DirectorRead,
-    DirectorResult, DirectorStart, DirectorState, FactoryFile, FileRead, ResumeRefused, Resumed,
+    DirectorResult, DirectorStart, DirectorState, FactoryFile, FileRead, ReleaseManagerRead,
+    ReleaseManagerResult, ReleaseManagerStart, ReleaseManagerState, ResumeRefused, Resumed,
     ReviewRead, ReviewStart, RulingRead, RulingStart, RulingStop, RulingStopRead, StoreView,
     Target, Worker, WorkerError, fleet_machine,
 };
@@ -661,6 +663,67 @@ fn director_state_read(answer: &Answer) -> Result<DirectorRead, WorkerError> {
     Ok(DirectorRead { state, ..read })
 }
 
+fn release_manager_start_request(workspace: WorkspaceId, start: &ReleaseManagerStart) -> Request {
+    Request {
+        path: format!("/api/workspaces/{workspace}/factory/release-manager"),
+        body: Some(serde_json::to_value(start).unwrap_or_default()),
+    }
+}
+
+fn release_manager_state_request(workspace: WorkspaceId, commit: &str) -> Request {
+    Request {
+        path: format!("/api/workspaces/{workspace}/factory/release-manager/state"),
+        body: Some(serde_json::json!({ "commit": commit })),
+    }
+}
+
+fn release_manager_stop_request(workspace: WorkspaceId) -> Request {
+    Request {
+        path: format!("/api/workspaces/{workspace}/factory/release-manager/stop"),
+        body: None,
+    }
+}
+
+fn release_manager_answered(answer: &Answer) -> Result<(), WorkerError> {
+    if success(answer) {
+        Ok(())
+    } else {
+        Err(WorkerError::Failed(reason(answer)))
+    }
+}
+
+fn release_manager_state_read(answer: &Answer) -> Result<ReleaseManagerRead, WorkerError> {
+    if !success(answer) {
+        return Err(WorkerError::Failed(reason(answer)));
+    }
+    let read = serde_json::from_slice::<ReleaseManagerRead>(&answer.body).map_err(|e| {
+        WorkerError::Failed(format!(
+            "the machine's answer is not a release manager state: {e}"
+        ))
+    })?;
+    let state = match read.state {
+        ReleaseManagerState::Done { result } => ReleaseManagerState::Done {
+            result: match result {
+                ReleaseManagerResult::Order { order } => ReleaseManagerResult::Order {
+                    order: order
+                        .into_iter()
+                        .map(|placed| Placed {
+                            why: redact(&placed.why),
+                            ..placed
+                        })
+                        .collect(),
+                },
+                ReleaseManagerResult::NoAnswer { why } => {
+                    ReleaseManagerResult::NoAnswer { why: redact(&why) }
+                }
+                ReleaseManagerResult::Unknown => ReleaseManagerResult::Unknown,
+            },
+        },
+        other => other,
+    };
+    Ok(ReleaseManagerRead { state, ..read })
+}
+
 const REVIEW_WHY_CHARS: usize = 200;
 
 fn review_state_read(answer: &Answer) -> Result<ReviewRead, WorkerError> {
@@ -971,6 +1034,29 @@ impl Worker for FleetWorker {
     ) -> Result<DirectorRead, WorkerError> {
         let answer = self.answered(director_state_request(workspace, run, commit))?;
         director_state_read(&answer)
+    }
+
+    fn start_release_manager(
+        &self,
+        workspace: WorkspaceId,
+        start: ReleaseManagerStart,
+    ) -> Result<(), WorkerError> {
+        let answer = self.answered(release_manager_start_request(workspace, &start))?;
+        release_manager_answered(&answer)
+    }
+
+    fn release_manager_state(
+        &self,
+        workspace: WorkspaceId,
+        commit: &str,
+    ) -> Result<ReleaseManagerRead, WorkerError> {
+        let answer = self.answered(release_manager_state_request(workspace, commit))?;
+        release_manager_state_read(&answer)
+    }
+
+    fn stop_release_manager(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
+        let answer = self.answered(release_manager_stop_request(workspace))?;
+        release_manager_answered(&answer)
     }
 
     fn start_gate_session(
@@ -2495,6 +2581,107 @@ mod tests {
             let shown = format!("{:?}", council_state_read(&answer(200, &done)).unwrap());
             assert!(!shown.contains("ghs_secret0123"), "{shown}");
             assert!(shown.contains("c1"), "{shown}");
+        }
+    }
+
+    mod release_manager {
+        use super::*;
+        use crate::factory::release_manager::Candidate;
+        use crate::factory::worker::{ReleaseManagerResult, ReleaseManagerState};
+
+        const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+
+        #[test]
+        fn each_call_is_its_own_route_and_a_start_carries_no_token() {
+            let id = uuid::Uuid::from_u128(0x59);
+            let start = ReleaseManagerStart {
+                project: foundry_proto::ids::ProjectId(uuid::Uuid::from_u128(5)),
+                effort: "high".into(),
+                head: HEAD.into(),
+                waiting: vec![Candidate {
+                    number: 7,
+                    title: "feat: a".into(),
+                    ..Candidate::default()
+                }],
+                testing: vec![Candidate {
+                    number: 6,
+                    title: "feat: b".into(),
+                    ..Candidate::default()
+                }],
+            };
+            let request = release_manager_start_request(WorkspaceId(id), &start);
+            assert_eq!(
+                request.path,
+                format!("/api/workspaces/{id}/factory/release-manager")
+            );
+            let body = request.body.unwrap();
+            let mut keys: Vec<&String> = body.as_object().unwrap().keys().collect();
+            keys.sort();
+            assert_eq!(keys, ["effort", "head", "project", "testing", "waiting"]);
+            assert_eq!(
+                serde_json::from_value::<ReleaseManagerStart>(body).unwrap(),
+                start
+            );
+            assert_eq!(
+                release_manager_state_request(WorkspaceId(id), HEAD),
+                Request {
+                    path: format!("/api/workspaces/{id}/factory/release-manager/state"),
+                    body: Some(serde_json::json!({ "commit": HEAD })),
+                }
+            );
+            assert_eq!(
+                release_manager_stop_request(WorkspaceId(id)),
+                Request {
+                    path: format!("/api/workspaces/{id}/factory/release-manager/stop"),
+                    body: None,
+                }
+            );
+        }
+
+        #[test]
+        fn a_started_or_stopped_session_is_a_2xx_and_any_other_answer_is_the_owners_words() {
+            assert_eq!(release_manager_answered(&answer(202, "")), Ok(()));
+            assert_eq!(
+                release_manager_answered(&answer(404, r#"{"error":"no workspace here"}"#)),
+                Err(WorkerError::Failed("no workspace here".into()))
+            );
+        }
+
+        #[test]
+        fn each_state_is_read_a_reasons_secret_is_hidden_and_an_unreadable_one_is_a_failure() {
+            assert_eq!(
+                release_manager_state_read(&answer(200, r#"{"state":"lost"}"#)),
+                Ok(ReleaseManagerRead::from(ReleaseManagerState::Lost))
+            );
+            let body = serde_json::json!({
+                "state": "done",
+                "result": {"kind": "order", "order": [
+                    {"number": 7, "why": "see https://bot:pw0123secret@github.com/a/b"},
+                ]},
+                "head": HEAD,
+            })
+            .to_string();
+            let read = release_manager_state_read(&answer(200, &body)).unwrap();
+            let ReleaseManagerState::Done {
+                result: ReleaseManagerResult::Order { order },
+            } = &read.state
+            else {
+                panic!("{read:?}");
+            };
+            let [Placed { number: 7, why }] = order.as_slice() else {
+                panic!("{order:?}");
+            };
+            assert!(why.starts_with("see "), "{why}");
+            assert!(!why.contains("pw0123secret"), "{why}");
+            assert_eq!(read.head, HEAD);
+            assert_eq!(
+                release_manager_state_read(&answer(503, r#"{"error":"it is starting"}"#)),
+                Err(WorkerError::Failed("it is starting".into()))
+            );
+            assert!(matches!(
+                release_manager_state_read(&answer(200, "[]")),
+                Err(WorkerError::Failed(_))
+            ));
         }
     }
 

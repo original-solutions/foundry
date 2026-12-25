@@ -28,7 +28,8 @@ use foundry_proto::factory::{FactorySettings, MachineHeld, RunId};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
     ARBITER_SINCE, COUNCIL_REVIEW_SINCE, CREATE_LOGIN_SINCE, DIRECTOR_CALLS_SINCE, DIRECTOR_SINCE,
-    DIRECTOR_THREAD_SINCE, GATE_SESSION_SINCE, REVIEW_SESSION_SINCE, SANDBOX_SINCE,
+    DIRECTOR_THREAD_SINCE, GATE_SESSION_SINCE, RELEASE_MANAGER_SINCE, REVIEW_SESSION_SINCE,
+    SANDBOX_SINCE,
 };
 use foundry_proto::record::{MachineSample, Record};
 use foundry_proto::settings::{Limits, SharedSettings};
@@ -350,6 +351,7 @@ pub enum Need {
     GateSession,
     Arbiter,
     Director,
+    ReleaseManager,
     Council,
     Thread { slot: bool },
 }
@@ -411,6 +413,7 @@ fn place_avoiding(
                 Need::GateSession
                     | Need::Arbiter
                     | Need::Director
+                    | Need::ReleaseManager
                     | Need::Council
                     | Need::Thread { .. }
             ) || limits.max_sessions > 0
@@ -729,6 +732,11 @@ fn not_held(
         ),
         Need::Arbiter => why.extend(below(speaks, ARBITER_SINCE, "ARBITER_SINCE")),
         Need::Director => why.extend(below(speaks, DIRECTOR_SINCE, "DIRECTOR_SINCE")),
+        Need::ReleaseManager => why.extend(below(
+            speaks,
+            RELEASE_MANAGER_SINCE,
+            "RELEASE_MANAGER_SINCE",
+        )),
         Need::Council => why.extend(
             below(speaks, GATE_SESSION_SINCE, "GATE_SESSION_SINCE")
                 .or_else(|| below(speaks, CREATE_LOGIN_SINCE, "CREATE_LOGIN_SINCE"))
@@ -3506,6 +3514,131 @@ mod tests {
                 could_take(&hosted, &BTreeSet::new(), LOGIN, Need::Director),
                 vec![mac]
             );
+        }
+    }
+
+    mod release_manager {
+        use super::*;
+        use crate::factory::worker::{HostSource, HostedView};
+        use foundry_proto::factory::HostKind;
+        use foundry_proto::ids::{ProjectId, TerminalId};
+        use foundry_proto::messages::{RELEASE_MANAGER_SINCE, SANDBOX_SINCE};
+        use foundry_proto::record::Workspace;
+        use foundry_proto::state::TerminalState;
+        use std::time::Duration;
+
+        fn plain() -> MachineHeld {
+            holds(&[LOGIN], false)
+        }
+
+        fn one(machine: MachineId, sessions: u32, held: MachineHeld, speaks: u16) -> StoreView {
+            StoreView::builder()
+                .sample(sample(machine, sessions, 0.1))
+                .held(machine, held)
+                .online(machine)
+                .speaks(machine, speaks)
+                .build()
+        }
+
+        fn picked(
+            view: &dyn FleetView,
+            settings: &SharedSettings,
+            here: u32,
+        ) -> Result<MachineId, Vec<String>> {
+            place_check(
+                view,
+                settings,
+                LOGIN,
+                Need::ReleaseManager,
+                &|_| here,
+                &ForGates::default(),
+            )
+            .map_err(|refused| refused.reasons)
+        }
+
+        struct VimsHost;
+
+        impl HostSource for VimsHost {
+            fn workspaces_named(&self, _: ProjectId, _: &str) -> Vec<&Record<Workspace>> {
+                Vec::new()
+            }
+            fn terminal(&self, _: TerminalId) -> Option<(TerminalState, Option<i32>)> {
+                None
+            }
+            fn online(&self) -> bool {
+                true
+            }
+            fn unreachable_for(&self) -> Duration {
+                Duration::ZERO
+            }
+        }
+
+        #[test]
+        fn a_machine_below_its_protocol_is_not_asked() {
+            let (mac, _, settings) = two();
+            let old = RELEASE_MANAGER_SINCE - 1;
+            assert!(old >= SANDBOX_SINCE);
+            let view = one(mac, 0, plain(), old);
+            assert_eq!(
+                picked(&view, &settings, 0),
+                Err(vec![format!(
+                    "mac: speaks protocol {old}, below RELEASE_MANAGER_SINCE"
+                )])
+            );
+            assert!(could_take(&view, &BTreeSet::new(), LOGIN, Need::ReleaseManager).is_empty());
+            let current = one(mac, 0, plain(), RELEASE_MANAGER_SINCE);
+            assert_eq!(picked(&current, &settings, 0), Ok(mac));
+            assert_eq!(
+                could_take(&current, &BTreeSet::new(), LOGIN, Need::ReleaseManager),
+                vec![mac]
+            );
+        }
+
+        #[test]
+        fn a_paused_machine_takes_none_and_a_full_one_does() {
+            let (mac, _, mut settings) = two();
+            settings.limits.get_mut(&mac).unwrap().max_sessions = 1;
+            for (sessions, here) in [(1, 0), (1, 2), (4, 0)] {
+                let view = one(mac, sessions, plain(), RELEASE_MANAGER_SINCE);
+                assert_eq!(
+                    picked(&view, &settings, here),
+                    Ok(mac),
+                    "{sessions} sessions, {here} placed"
+                );
+            }
+            let paused = paused(settings, mac);
+            let view = one(mac, 0, plain(), RELEASE_MANAGER_SINCE);
+            assert!(picked(&view, &paused, 0).is_err());
+        }
+
+        #[test]
+        fn a_machine_without_the_project_logins_token_is_not_chosen() {
+            let (mac, _, settings) = two();
+            let held = holds(&["someone-else"], true);
+            assert_eq!(
+                picked(&one(mac, 0, held, RELEASE_MANAGER_SINCE), &settings, 0),
+                Err(vec!["mac: no token for rawphp".to_owned()])
+            );
+        }
+
+        #[test]
+        fn a_vims_host_is_never_chosen() {
+            let (mac, _, settings) = two();
+            let host = VimsHost;
+            let empty = StoreView::builder().build();
+            let fleet = one(mac, 0, plain(), RELEASE_MANAGER_SINCE);
+            for (fleet, chosen) in [(&empty, None), (&fleet, Some(mac))] {
+                let hosted = HostedView {
+                    fleet,
+                    host: Some((HostKind::Vims, &host)),
+                };
+                assert!(hosted.online(Target::Host(HostKind::Vims)));
+                assert_eq!(picked(&hosted, &settings, 0).ok(), chosen);
+                assert_eq!(
+                    could_take(&hosted, &BTreeSet::new(), LOGIN, Need::ReleaseManager),
+                    Vec::from_iter(chosen)
+                );
+            }
         }
     }
 

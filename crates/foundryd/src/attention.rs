@@ -98,6 +98,7 @@ use crate::factory::messages::{
 };
 use crate::factory::runs::building::SESSION_WAITING;
 use crate::factory::runs::directing::NO_TEXT_TO_EDIT;
+use crate::factory::runs::progress::shown_name;
 use crate::factory::status::{Freshness, SPENT_UNTIL, believed};
 use crate::lock::lock;
 use crate::machine::{Over, over_limits};
@@ -388,7 +389,8 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
     let workspace_name = |id| {
         workspaces
             .get(&id)
-            .map_or_else(|| "a workspace".to_owned(), |w| w.body.name.clone())
+            .map_or("a workspace", |w| shown_name(&w.body.name))
+            .to_owned()
     };
     let closed = |id| terminals.get(&id).is_some_and(|(deleted, _)| *deleted);
     let exit = |id| match terminals.get(&id).and_then(|(_, t)| t.exit_code) {
@@ -3681,6 +3683,51 @@ mod tests {
                 ),
                 "{what}"
             );
+        }
+    }
+
+    mod release_manager {
+        use super::*;
+
+        fn asks_in(name: &str) -> Vec<String> {
+            let mut world = World::new();
+            let session = world.session(world.me, SessionState::WaitingForYou);
+            let body = Workspace {
+                id: session.workspace,
+                project: ProjectId::random(),
+                name: name.to_owned(),
+                branch: String::new(),
+                base: "main".into(),
+                setup: None,
+            };
+            let record = world.record(world.me, false, body);
+            world.put(AnyRecord::Workspace(record));
+            world
+                .of(Kind::SessionWaiting)
+                .into_iter()
+                .map(|item| item.what)
+                .collect()
+        }
+
+        #[test]
+        fn a_waiting_session_reads_as_release_manager() {
+            let name = crate::factory::runs::progress::release_manager_name();
+            assert_eq!(
+                asks_in(&name),
+                ["A session in Release Manager on this-mac is waiting for you"]
+            );
+        }
+
+        #[test]
+        fn another_workspace_keeps_its_own_name() {
+            for name in ["fac/12-1", "release-manager"] {
+                assert_eq!(
+                    asks_in(name),
+                    [format!(
+                        "A session in {name} on this-mac is waiting for you"
+                    )]
+                );
+            }
         }
     }
 

@@ -2,6 +2,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use foundry_proto::ids::{SessionId, WorkspaceId};
 use futures::future::BoxFuture;
@@ -50,6 +51,28 @@ pub(crate) trait Kind: Send + Sync + 'static {
         start: ArbiterStart,
         first: Message,
     ) -> impl Future<Output = Result<SessionId, SessionError>> + Send;
+}
+
+pub(crate) trait SessionHost<K: Kind>: Send + Sync + 'static {
+    fn prepare(
+        &self,
+        workspace: WorkspaceId,
+        files: K::Files,
+    ) -> BoxFuture<'static, Result<PathBuf, Unprepared>>;
+
+    fn start(
+        &self,
+        workspace: WorkspaceId,
+        start: ArbiterStart,
+        first: Message,
+        stopped: Arc<AtomicBool>,
+    ) -> BoxFuture<'static, Result<SessionId, String>>;
+
+    fn look(&self, session: SessionId) -> BoxFuture<'static, Look>;
+
+    fn transcript(&self, session: SessionId) -> Option<String>;
+
+    fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()>;
 }
 
 pub(crate) struct LiveHost<K> {
@@ -181,6 +204,128 @@ impl<K: Kind> LiveHost<K> {
                 tracing::warn!(%workspace, error = %redact(&error.to_string()), "{}", K::NOT_ENDED);
             }
         })
+    }
+}
+
+impl<K: Kind> SessionHost<K> for LiveHost<K> {
+    fn prepare(
+        &self,
+        workspace: WorkspaceId,
+        files: K::Files,
+    ) -> BoxFuture<'static, Result<PathBuf, Unprepared>> {
+        self.prepare_files(workspace, files)
+    }
+
+    fn start(
+        &self,
+        workspace: WorkspaceId,
+        start: ArbiterStart,
+        first: Message,
+        stopped: Arc<AtomicBool>,
+    ) -> BoxFuture<'static, Result<SessionId, String>> {
+        self.open_session(workspace, start, first, stopped)
+    }
+
+    fn look(&self, session: SessionId) -> BoxFuture<'static, Look> {
+        self.look_session(session)
+    }
+
+    fn transcript(&self, session: SessionId) -> Option<String> {
+        self.transcript_of(session)
+    }
+
+    fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()> {
+        self.end_sessions(workspace)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Heard {
+    NotStarted(String),
+    TimedOut,
+    NoLastMessage,
+    Said {
+        message: String,
+        transcript: Option<String>,
+    },
+}
+
+pub(super) struct Reader<K: Kind> {
+    pub(super) host: Arc<dyn SessionHost<K>>,
+    pub(super) workspace: WorkspaceId,
+    pub(super) look_every: Duration,
+    pub(super) limit: Duration,
+    pub(super) stopped: Arc<AtomicBool>,
+}
+
+impl<K: Kind> Reader<K> {
+    pub(super) fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
+    }
+
+    pub(super) async fn hear(&self, start: ArbiterStart, first: Message) -> Heard {
+        let ending = Ending {
+            host: self.host.clone(),
+            workspace: self.workspace,
+            ended: false,
+        };
+        let session = match self
+            .host
+            .start(self.workspace, start, first, self.stopped.clone())
+            .await
+        {
+            Ok(session) => session,
+            Err(why) => {
+                ending.skip();
+                return Heard::NotStarted(why);
+            }
+        };
+        let looked = tokio::time::timeout(self.limit, self.watch(session)).await;
+        let transcript = self.host.transcript(session);
+        ending.end().await;
+        match looked {
+            Err(_) => Heard::TimedOut,
+            Ok(Look::Ended(message)) if !message.trim().is_empty() => Heard::Said {
+                message,
+                transcript,
+            },
+            Ok(_) => Heard::NoLastMessage,
+        }
+    }
+
+    async fn watch(&self, session: SessionId) -> Look {
+        loop {
+            tokio::time::sleep(self.look_every).await;
+            match self.host.look(session).await {
+                Look::Running => {}
+                ended => return ended,
+            }
+        }
+    }
+}
+
+struct Ending<K: Kind> {
+    host: Arc<dyn SessionHost<K>>,
+    workspace: WorkspaceId,
+    ended: bool,
+}
+
+impl<K: Kind> Ending<K> {
+    fn skip(mut self) {
+        self.ended = true;
+    }
+
+    async fn end(mut self) {
+        self.ended = true;
+        let _ = tokio::spawn(self.host.end(self.workspace)).await;
+    }
+}
+
+impl<K: Kind> Drop for Ending<K> {
+    fn drop(&mut self) {
+        if !self.ended {
+            tokio::spawn(self.host.end(self.workspace));
+        }
     }
 }
 
