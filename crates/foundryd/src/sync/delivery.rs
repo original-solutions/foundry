@@ -532,6 +532,42 @@ mod tests {
     }
 
     #[test]
+    fn what_a_hello_denies_stays_denied_when_its_link_closes_too() {
+        let start = Instant::now();
+        let mut delivery = Delivery::default();
+        delivery.opened(1, SPEAK, 5);
+        delivery.newest_is(10, true, start);
+        delivery.handed(10, 10);
+        delivery.written(1, 10, start + seconds(1));
+        delivery.closed(1, start + seconds(30));
+        delivery.opened(2, SPEAK, 5);
+        delivery.closed(2, start + seconds(31));
+
+        let late = ticks(&mut delivery, start, 31..70, 10);
+
+        assert_eq!(late.iter().map(|(at, _)| *at).collect::<Vec<_>>(), [60]);
+    }
+
+    #[test]
+    fn records_its_protocol_does_not_carry_lend_no_age_to_the_next_ones() {
+        let start = Instant::now();
+        let mut delivery = Delivery::default();
+        delivery.opened(1, SPEAK, 5);
+        delivery.newest_is(10, true, start);
+        delivery.handed(10, 8);
+        delivery.closed(1, start);
+        delivery.opened(2, SPEAK, 8);
+        delivery.newest_is(12, true, start + seconds(50));
+        delivery.handed(12, 12);
+        delivery.closed(2, start + seconds(61));
+        delivery.opened(3, SPEAK, 8);
+
+        let late = ticks(&mut delivery, start, 61..120, 12);
+
+        assert_eq!(late.iter().map(|(at, _)| *at).collect::<Vec<_>>(), [110]);
+    }
+
+    #[test]
     fn steady_writing_keeps_a_bounded_list_that_still_knows_the_oldest_wait() {
         let start = Instant::now();
         let mut delivery = Delivery::default();
