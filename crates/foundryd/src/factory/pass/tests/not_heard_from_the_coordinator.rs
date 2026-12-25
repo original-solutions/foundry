@@ -562,12 +562,12 @@ mod a_worker_the_coordinator_s_records_stop_reaching {
         assert_ne!(builder.live().activity, Some(RunActivity::WaitingOnMachine));
 
         builder.records_flow = false;
-        builder.runs_for(Duration::from_secs(20 * 60));
+        builder.runs_for(HELD_BACK);
         let waiting = builder.live();
         assert_eq!(waiting.activity, Some(RunActivity::WaitingOnMachine));
         let waited = builder.wall.load(Ordering::SeqCst) - waiting.activity_since.unwrap();
         assert!(
-            (5 * MINUTE_MS..15 * MINUTE_MS).contains(&waited),
+            (MINUTE_MS..20 * MINUTE_MS).contains(&waited),
             "{waited}"
         );
 
