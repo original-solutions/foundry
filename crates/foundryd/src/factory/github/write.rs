@@ -19,6 +19,7 @@ use super::read::{
     is_safe_branch_name, pull_request,
 };
 use super::{Commenting, Gh, OtherKind, TextCheck, Tracker, TrackerError};
+use crate::factory::decision;
 use crate::factory::lifecycle::State;
 use crate::factory::text;
 use crate::factory::worker::Target;
@@ -323,7 +324,8 @@ pub fn own_among(comments: &[IssueComment], identity: &FactoryIdentity) -> Vec<O
 
 pub fn marked(comment: &IssueComment) -> Option<OwnComment> {
     let body = as_posted_body(&comment.body);
-    body.ends_with(MARKER).then(|| OwnComment {
+    let ours = body.ends_with(MARKER) || body.lines().last().is_some_and(decision::is_marker);
+    ours.then(|| OwnComment {
         id: comment.id,
         body,
         created_at: comment.created_at.clone(),
@@ -642,6 +644,17 @@ pub fn post_comment_if<G: Commenting + ?Sized>(
     }
     gh.create_issue_comment(repo, issue, &CommentBody(with_marker(&hidden, MARKER)))
         .map(|()| true)
+}
+
+pub fn post_decision<G: Commenting + ?Sized>(
+    gh: &G,
+    repo: &str,
+    issue: u64,
+    run: &RunId,
+    body: &str,
+) -> Result<(), TrackerError> {
+    let body = CommentBody(comment_body(gh, body, &decision::marker(run)));
+    gh.create_issue_comment(repo, issue, &body)
 }
 
 /// Posts a comment on pull request `pr`, hidden, ending with [`MARKER`].
@@ -2035,6 +2048,31 @@ mod tests {
         );
         assert_eq!(MARKER, "<!-- softfac -->");
         assert_eq!(STATUS_MARKER, "<!-- softfac:status -->");
+    }
+
+    mod a_decision {
+        use super::*;
+
+        fn run() -> RunId {
+            RunId::new(REPO, 6, 2).unwrap()
+        }
+
+        #[test]
+        fn is_posted_with_its_own_marker_last_and_not_the_common_one() {
+            let fake = FakeTracker::answering([Answer::ok("")]);
+            post_decision(&plain(&fake), REPO, 6, &run(), "Which?").unwrap();
+            assert_eq!(
+                fake.calls(),
+                vec![comment_call("6", "Which?\n\n<!-- foundry-decision 6-2 -->")]
+            );
+        }
+
+        #[test]
+        fn an_ordinary_comment_never_carries_its_marker() {
+            let fake = FakeTracker::answering([Answer::ok("")]);
+            plain(&fake).post_comment(REPO, 6, "hello").unwrap();
+            assert!(!fake.calls()[0].concat().contains("foundry-decision"));
+        }
     }
 
     #[test]

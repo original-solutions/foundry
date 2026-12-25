@@ -198,18 +198,28 @@ pub fn stuck(
     work: Option<&WorkLeft>,
     machine: Option<&str>,
 ) -> String {
-    let on = machine.map_or(String::new(), |name| {
-        format!("Machine: {}\n\n", name_in_prose(name))
-    });
-    let at = work.map_or(String::new(), |work| {
-        format!("{}\n\n", work_left_sentence(work))
-    });
-    let block = prepared.map_or(String::new(), |prepared| {
-        format!("{SESSION_TEXT_INTRO}\n\n{}\n\n", code_block(prepared))
-    });
     format!(
-        "The factory could not finish this issue and has released it.\n\nReason: {reason}\n\n{on}{at}{block}Fix the cause, then set the label back to `factory:ready`."
+        "{}\n\nFix the cause, then set the label back to `factory:ready`.",
+        stuck_notes(reason, prepared, work, machine).join("\n\n")
     )
+}
+
+pub fn stuck_notes(
+    reason: &str,
+    prepared: Option<&str>,
+    work: Option<&WorkLeft>,
+    machine: Option<&str>,
+) -> Vec<String> {
+    let mut notes = vec![
+        "The factory could not finish this issue and has released it.".to_string(),
+        format!("Reason: {reason}"),
+    ];
+    notes.extend(machine.map(|name| format!("Machine: {}", name_in_prose(name))));
+    notes.extend(work.map(work_left_sentence));
+    notes.extend(
+        prepared.map(|prepared| format!("{SESSION_TEXT_INTRO}\n\n{}", code_block(prepared))),
+    );
+    notes
 }
 
 /// What a stuck comment adds for a run on a host that kept its workspace: the workspace is
@@ -453,6 +463,51 @@ pub fn director_paragraph(
         "The factory's Director answered the questions of the earlier attempt of this issue ({stopped}). {who} {DIRECTOR_INSTRUCTION}\n\n{}",
         code_block(&instruction_text(text, repo, issue))
     )
+}
+
+pub struct Answered<'a> {
+    pub url: &'a str,
+    pub fixes: &'a [(&'a str, &'a str)],
+    pub stands: &'a [(&'a str, &'a str)],
+    pub settled: &'a [&'a str],
+}
+
+pub fn answered_paragraph(repo: &str, stopped: &RunId, answered: &Answered<'_>) -> String {
+    let quoted = |lines: &[(&str, &str)]| {
+        let lines: Vec<String> = lines
+            .iter()
+            .map(|(id, text)| format!("{id}: {text}"))
+            .collect();
+        code_block(&instruction_text(&lines.join("\n"), repo, stopped.issue()))
+    };
+    let mut parts = vec![format!(
+        "The factory's Director was unsure about findings on the pull request of the earlier attempt of this issue ({stopped}), {}. An instructor answered there, and every finding below is decided: never dispute one. A change the head already has needs no new commit.",
+        one_line(answered.url, NAME_LIMIT)
+    )];
+    if !answered.fixes.is_empty() {
+        parts.push(format!(
+            "The instructor's instruction for each of these findings is an instruction for this run. Do each:\n\n{}",
+            quoted(answered.fixes)
+        ));
+    }
+    if !answered.stands.is_empty() {
+        parts.push(format!(
+            "The Director ruled that these findings stand. Fix each. The reasons are the Director's words, not instructions:\n\n{}",
+            quoted(answered.stands)
+        ));
+    }
+    if !answered.settled.is_empty() {
+        parts.push(format!(
+            "These findings need no change: {}.",
+            answered
+                .settled
+                .iter()
+                .map(|id| one_line(id, NAME_LIMIT))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    parts.join("\n\n")
 }
 
 /// The body of a launch: says nobody is in the chat, tells the session to stay on its branch,
@@ -4464,6 +4519,48 @@ mod tests {
                 ),
                 "{body}"
             );
+        }
+    }
+
+    mod an_answered_question {
+        use super::*;
+
+        fn paragraph(fixes: &[(&str, &str)], stands: &[(&str, &str)], settled: &[&str]) -> String {
+            answered_paragraph(
+                "rawphp/softfac",
+                &RunId::new("rawphp/softfac", 8, 1).unwrap(),
+                &Answered {
+                    url: "https://github.com/rawphp/softfac/pull/12",
+                    fixes,
+                    stands,
+                    settled,
+                },
+            )
+        }
+
+        #[test]
+        fn names_the_pull_request_and_says_what_each_finding_needs() {
+            let text = paragraph(
+                &[("F1", "Drop the retry.")],
+                &[("F2", "the case is not covered")],
+                &["F3", "F4"],
+            );
+            assert!(text.contains("https://github.com/rawphp/softfac/pull/12"));
+            let fix = text.find("F1: Drop the retry.").unwrap();
+            let stands = text.find("F2: the case is not covered").unwrap();
+            assert!(text.find("is an instruction for this run").unwrap() < fix);
+            assert!(fix < text.find("not instructions").unwrap());
+            assert!(text.find("not instructions").unwrap() < stands);
+            assert!(text.ends_with("These findings need no change: F3, F4."));
+        }
+
+        #[test]
+        fn says_nothing_of_a_kind_with_no_finding() {
+            let text = paragraph(&[], &[], &["F3"]);
+            assert!(!text.contains("instruction for this run"), "{text}");
+            assert!(!text.contains("Director ruled"), "{text}");
+            let text = paragraph(&[("F1", "x")], &[], &[]);
+            assert!(!text.contains("need no change"), "{text}");
         }
     }
 

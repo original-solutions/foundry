@@ -2764,7 +2764,7 @@ mod session_file_owners {
                 .into_keys()
                 .collect::<BTreeSet<_>>(),
             set(&["api/session_job.rs"]),
-            "write a job's result with session_job::first_lines and read it with names_head or json_result"
+            "write a job's result with session_job::first_lines or head_line, and read it with names_head or json_result"
         );
     }
 

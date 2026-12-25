@@ -38,6 +38,8 @@ pub mod feedback;
 pub mod gating;
 pub mod merging;
 pub mod progress;
+pub mod question;
+pub mod release_managing;
 pub mod resume;
 pub mod resumed;
 mod round;
@@ -60,6 +62,7 @@ use foundry_proto::messages::SUITE_ELSEWHERE_SINCE;
 use foundry_proto::settings::{DirectorSettings, Machine};
 
 use super::config::ProjectConfig;
+use super::decision;
 use super::github::read::factory_state;
 use super::github::{
     self, Commenting, FactoryIdentity, IssueDetail, IssueSnapshot, MARKER, OwnComment, PullRequest,
@@ -587,6 +590,13 @@ impl<'a> RunContext<'a> {
             .post_comment(self.repo(), issue, body)?)
     }
 
+    pub fn post_decision(&self, issue: u64, run: &RunId, body: &str) -> Result<(), RunError> {
+        Ok(self
+            .calls
+            .tracker()?
+            .post_decision(self.repo(), issue, run, body)?)
+    }
+
     /// The issue's status comment, written or edited.
     pub fn upsert_status(&self, issue: u64, body: &str) -> Result<(), RunError> {
         Ok(self.calls.tracker()?.upsert_status_comment(
@@ -927,35 +937,41 @@ pub fn apply_actions(
                         })
                     });
                     let machine = progress::stuck_machine(&at.seen).map(|m| ctx.target_name(m));
-                    let body = match &at.stop {
-                        None => messages::stuck(
-                            "the factory stopped this run",
-                            None,
-                            None,
-                            machine.as_deref(),
-                        ),
-                        Some(stop) => messages::stuck(
-                            &stop.reason,
-                            stop.session_text.as_deref(),
-                            work.as_ref(),
-                            machine.as_deref(),
-                        ),
+                    let asked =
+                        question::asked_of(ctx, &at.run, &StuckCode::from(cause.reason.as_str()))?;
+                    let (why, said) = match &at.stop {
+                        None => ("the factory stopped this run", None),
+                        Some(stop) => (stop.reason.as_str(), stop.session_text.as_deref()),
                     };
                     // A run claimed at a host keeps its stopped workspace for a while (P2c, V7).
                     let host = Target::claimed_host(at.machine.as_deref());
-                    let body = match host {
-                        Some(kind) if at.worktree.is_some() => format!(
-                            "{body}\n\n{}",
-                            messages::kept_on_host(kind, stop::HOST_KEPT_FOR)
-                        ),
-                        _ => body,
-                    };
+                    let kept = host
+                        .filter(|_| at.worktree.is_some())
+                        .map(|kind| messages::kept_on_host(kind, stop::HOST_KEPT_FOR));
                     // The intent is found: the post may have landed, with text this pass no
                     // longer holds (the session's), so a newer comment of ours that opens as a
                     // stuck comment does is taken as it.
-                    if !at.seen.resume_by_comment {
+                    if asked.is_none() && !at.seen.resume_by_comment {
                         ctx.write_step(&at.run, &Step::ResumeByComment, cause)?;
                     }
+                    let post = || match &asked {
+                        Some(asked) => {
+                            let mut notes =
+                                messages::stuck_notes(why, said, work.as_ref(), machine.as_deref());
+                            notes.extend(kept.clone());
+                            let body = decision::comment(asked, &notes);
+                            ctx.post_decision(issue, &at.run, &body)
+                        }
+                        None => {
+                            let body =
+                                messages::stuck(why, said, work.as_ref(), machine.as_deref());
+                            let body = match &kept {
+                                Some(kept) => format!("{body}\n\n{kept}"),
+                                None => body,
+                            };
+                            ctx.post_comment(issue, &body)
+                        }
+                    };
                     match at.seen.stuck_commenting {
                         None => {
                             let above = newest_own_id(ctx, issue)?;
@@ -964,12 +980,18 @@ pub fn apply_actions(
                                 &Step::StuckCommenting { above: Some(above) },
                                 cause,
                             )?;
-                            ctx.post_comment(issue, &body)?;
+                            post()?;
                         }
                         Some(above) => {
-                            let own = own_comments(ctx, issue)?;
-                            if github::newest_opening(own, STUCK_HEADER, above).is_none() {
-                                ctx.post_comment(issue, &body)?;
+                            let landed = match &asked {
+                                Some(_) => decision_above(ctx, issue, &at.run, above)?,
+                                None => {
+                                    let own = own_comments(ctx, issue)?;
+                                    github::newest_opening(own, STUCK_HEADER, above).is_some()
+                                }
+                            };
+                            if !landed {
+                                post()?;
                             }
                         }
                     }
@@ -1397,6 +1419,18 @@ fn post_once(
         }
     }
     ctx.post_comment(issue, body)
+}
+
+fn decision_above(
+    ctx: &RunContext<'_>,
+    issue: u64,
+    run: &RunId,
+    above: u64,
+) -> Result<bool, RunError> {
+    let marker = decision::marker(run);
+    Ok(own_comments(ctx, issue)?
+        .iter()
+        .any(|own| own.id > above && own.body.lines().last() == Some(marker.as_str())))
 }
 
 /// The first line of every stuck comment, as [`messages::stuck`] opens it.
@@ -2160,6 +2194,7 @@ pub(crate) mod testing {
         closed: bool,
         /// The comments in the order GitHub lists them: id, author, body.
         comments: Vec<(u64, String, String)>,
+        reviews: Vec<(u64, String, String)>,
         next_comment: u64,
         approval: String,
         pulls: BTreeMap<u64, SimPull>,
@@ -2223,6 +2258,7 @@ pub(crate) mod testing {
                     assignees: vec![],
                     closed: false,
                     comments: vec![],
+                    reviews: vec![],
                     next_comment: 100,
                     approval: approval_answer(LABELED_AT, "tom", &[]),
                     pulls: BTreeMap::new(),
@@ -2366,6 +2402,15 @@ pub(crate) mod testing {
                 .comments
                 .push((id, author.to_string(), body.to_string()));
             id
+        }
+
+        pub fn review_as(&self, author: &str, body: &str) {
+            let mut state = self.lock();
+            let id = state.next_comment;
+            state.next_comment += 1;
+            state
+                .reviews
+                .push((id, author.to_string(), body.to_string()));
         }
 
         pub fn edit_comment(&self, id: u64, body: &str) {
@@ -2562,6 +2607,39 @@ pub(crate) mod testing {
                     Ok(json!({"data": {"repository": {"issue": {"closedByPullRequestsReferences": {
                         "nodes": state.closing.clone(),
                     }}}}})
+                    .to_string())
+                }
+                (Some("api"), Some("graphql")) if joined.contains("reviews(last: 50)") => {
+                    let comments: Vec<Value> = state
+                        .comments
+                        .iter()
+                        .map(|(id, author, body)| json!({
+                            "fullDatabaseId": id.to_string(),
+                            "body": body,
+                            "createdAt": created_at(*id),
+                            "author": {"__typename": "User", "login": author},
+                            "lastEditedAt": null,
+                            "editor": null,
+                        }))
+                        .collect();
+                    let reviews: Vec<Value> = state
+                        .reviews
+                        .iter()
+                        .map(|(id, author, body)| json!({
+                            "fullDatabaseId": id.to_string(),
+                            "state": "COMMENTED",
+                            "body": body,
+                            "submittedAt": created_at(*id),
+                            "author": {"__typename": "User", "login": author},
+                            "lastEditedAt": null,
+                            "editor": null,
+                            "comments": {"nodes": []},
+                        }))
+                        .collect();
+                    Ok(json!({"data": {"repository": {"pullRequest": {
+                        "reviews": {"nodes": reviews},
+                        "comments": {"nodes": comments},
+                    }}}})
                     .to_string())
                 }
                 (Some("api"), Some("graphql")) if joined.contains("mergedAt") => {
@@ -5562,6 +5640,82 @@ mod tests {
                 .filter(|c| c.contains("Reason: the session said stuck"))
                 .count();
             assert_eq!(posted, 1);
+        }
+
+        mod a_decision_comment {
+            use super::*;
+            use crate::factory::decision::{self, Asked, Choice, ChoiceKind, Question};
+
+            fn asked() -> Asked {
+                let choice = |kind, text: &str| Choice {
+                    kind,
+                    text: text.into(),
+                };
+                Asked {
+                    k: 1,
+                    head: "0123456789abcdef0123456789abcdef01234567".into(),
+                    pr: 12,
+                    url: "https://github.com/o/r/pull/12".into(),
+                    questions: vec![Question {
+                        id: "F1".into(),
+                        text: "Should an empty name be kept?".into(),
+                        choices: vec![
+                            choice(ChoiceKind::Settle, "Keep it empty."),
+                            choice(ChoiceKind::Fix, "Refuse an empty name."),
+                        ],
+                    }],
+                    decided: Vec::new(),
+                }
+            }
+
+            fn posted_after(before: impl Fn(&Rig, &RunId)) -> usize {
+                let rig = Rig::new();
+                let run = run_id(1);
+                building(&rig, &run);
+                let kept = serde_json::to_string(&asked()).unwrap();
+                rig.step(&run, &format!("director-asked {kept}"));
+                rig.step(&run, "stuck-commenting 0");
+                before(&rig, &run);
+                let mut at = progress(&rig, &run, State::Building);
+                let _ = go_stuck(
+                    &rig.ctx(),
+                    ISSUE,
+                    &mut at,
+                    StuckCode::ArbiterUnsure,
+                    stuck_stop(),
+                    None,
+                )
+                .unwrap();
+                let marker = decision::marker(&run);
+                let comments = rig.sim.comments();
+                comments.iter().filter(|c| c.contains(&marker)).count()
+            }
+
+            fn decision_of(rig: &Rig, run: &RunId) {
+                let body = decision::comment(&asked(), &[]);
+                rig.tracker.post_decision(REPO, ISSUE, run, &body).unwrap();
+            }
+
+            #[test]
+            fn that_did_not_land_is_posted() {
+                assert_eq!(posted_after(|_, _| {}), 1);
+            }
+
+            #[test]
+            fn that_landed_is_not_posted_again() {
+                assert_eq!(posted_after(decision_of), 1);
+            }
+
+            #[test]
+            fn under_a_later_comment_of_the_factory_is_not_posted_again() {
+                let posted = posted_after(|rig, run| {
+                    decision_of(rig, run);
+                    rig.tracker
+                        .post_comment(REPO, ISSUE, "A comment was dropped.")
+                        .unwrap();
+                });
+                assert_eq!(posted, 1);
+            }
         }
 
         #[test]

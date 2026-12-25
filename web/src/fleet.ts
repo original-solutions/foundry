@@ -1,7 +1,7 @@
 import type { AnyRecord, Capabilities, FactoryStatus, HeldUp, HostSession, MachineStatus, ManualWorkspace, RunParts, MachineHeld, ProjectFactory, Briefs, Limits, MachineSample, SessionState, SharedSettings, Step, TerminalState, UiMessage } from "./api";
 import type { AccountRecord } from "./generated/wire";
 import { STUCK_AFTER_SECONDS } from "./generated/limits";
-import { atBuildingStep, gateWorkspace, inReview, issueUrl, parseRun, runParts, runWorkspace } from "./factory";
+import { atBuildingStep, gateWorkspace, inReview, issueUrl, parseRun, runParts, runWorkspace, workspaceName } from "./factory";
 import { busy, needsYou, sessionEnded, sessionLabel, sessionGlyph, terminalLabel, terminalGlyph, urgency, type Glyph } from "./labels";
 import { modelName } from "./modelName";
 
@@ -255,7 +255,7 @@ function allSettled(records: AnyRecord[]): SettledRecord[] {
   const workspaces = new Map<string, { name: string; deleted: boolean; project: string }>();
   for (const r of records) {
     if (r.kind === "terminal" && r.deleted) closed.add(r.body.id);
-    if (r.kind === "workspace") workspaces.set(r.body.id, { name: r.body.name, deleted: r.deleted, project: r.body.project });
+    if (r.kind === "workspace") workspaces.set(r.body.id, { name: workspaceName(r.body.name), deleted: r.deleted, project: r.body.project });
   }
   const found: SettledRecord[] = [];
   for (const r of records) {
@@ -434,7 +434,7 @@ export function fleet(
           }
           list.push({
             id: r.body.id,
-            name: r.body.name,
+            name: workspaceName(r.body.name),
             branch: r.body.branch === "" ? null : r.body.branch,
             base: r.body.base,
             project: projectNames.get(r.body.project) ?? r.body.project,

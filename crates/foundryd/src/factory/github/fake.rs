@@ -2694,6 +2694,18 @@ impl Commenting for FakeGitHub {
         })
     }
 
+    fn post_decision(
+        &self,
+        repo: &str,
+        issue: u64,
+        run: &RunId,
+        body: &str,
+    ) -> Result<(), TrackerError> {
+        self.call(Op::PostComment, format!("{issue} {body}"), || {
+            self.quietly(|| super::write::post_decision(self, repo, issue, run, body))
+        })
+    }
+
     fn comment_on_pr(&self, repo: &str, pr: u64, body: &str) -> Result<(), TrackerError> {
         self.call(Op::CommentOnPr, format!("{pr} {body}"), || {
             self.quietly(|| super::write::comment_on_pr(self, repo, pr, body))

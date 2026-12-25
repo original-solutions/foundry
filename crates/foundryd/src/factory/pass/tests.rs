@@ -9751,6 +9751,146 @@ mod director {
             workspace
         }
 
+        mod release_manager {
+            use super::*;
+            use crate::factory::runs::progress::release_manager_name;
+            use crate::factory::runs::release_managing::Asked;
+
+            fn there(rig: &mut Rig) -> WorkspaceId {
+                let workspace = WorkspaceId::random();
+                let mut record =
+                    workspace_record(builder_machine(), workspace, &release_manager_name());
+                record.body.branch = String::new();
+                rig.view = fleet_for(Some(SANDBOX_SINCE), vec![record], None);
+                workspace
+            }
+
+            fn gates(rig: &Rig) -> u32 {
+                rig.book.lock().held[&project_id()].gates
+            }
+
+            #[test]
+            fn one_a_restarted_coordinator_left_is_ended_and_holds_no_slot() {
+                let mut rig = Rig::new();
+                let workspace = there(&mut rig);
+                let report = rig.pass();
+                assert_eq!(report.failed, None);
+                let calls = rig.worker.inner.calls();
+                assert!(
+                    calls.contains(&Call::EndSessions { workspace }),
+                    "{calls:?}"
+                );
+                assert_eq!(archives_of(&rig, workspace), 1);
+                assert_eq!(gates(&rig), 0);
+            }
+
+            #[test]
+            fn the_one_that_is_asked_is_kept_and_holds_a_gate_slot() {
+                let mut rig = Rig::new();
+                let workspace = there(&mut rig);
+                *rig.memo.asked.lock().unwrap() = Some(Asked {
+                    machine: builder_machine(),
+                    workspace,
+                    commit: String::new(),
+                    waiting: vec![5],
+                    since: Duration::ZERO,
+                    unread: 0,
+                });
+                let report = rig.pass();
+                assert_eq!(report.failed, None);
+                assert_eq!(archives_of(&rig, workspace), 0);
+                assert_eq!(gates(&rig), 1);
+                assert!(rig.memo.shadows_made().contains(&release_manager_name()));
+            }
+
+            fn gate_slot_after(lose: impl FnOnce(&mut Rig)) -> (bool, PassReport) {
+                let mut rig = Rig::new();
+                let workspace = there(&mut rig);
+                *rig.memo.asked.lock().unwrap() = Some(Asked {
+                    machine: builder_machine(),
+                    workspace,
+                    commit: String::new(),
+                    waiting: vec![5],
+                    since: Duration::ZERO,
+                    unread: 0,
+                });
+                rig.pass();
+                let other = rig.book.ticket(other_project());
+                assert!(!rig.book.take_gate(other, 1, None));
+                rig.clock.advance(SNAPSHOT_EVERY);
+                lose(&mut rig);
+                let report = rig.pass();
+                (rig.book.take_gate(other, 1, None), report)
+            }
+
+            #[test]
+            fn a_pass_without_the_lease_token_frees_the_slot_of_the_one_asked() {
+                let (free, _) = gate_slot_after(|rig| rig.lease = LeaseState::NoToken);
+                assert!(free);
+            }
+
+            #[test]
+            fn a_pass_whose_guard_fails_frees_the_slot_of_the_one_asked() {
+                let (free, report) = gate_slot_after(|rig| rig.guard = Box::new(Lost));
+                assert_eq!(report.failed, None);
+                assert!(free);
+            }
+
+            #[test]
+            fn a_pass_whose_guard_fails_and_whose_config_is_not_read_frees_the_slot() {
+                let (free, report) = gate_slot_after(|rig| {
+                    rig.guard = Box::new(Lost);
+                    rig.hub.fail("git/ref/heads/main", 1);
+                });
+                assert!(report.failed.is_some(), "{report:?}");
+                assert!(free);
+            }
+
+            #[test]
+            fn a_pass_that_loses_the_lease_part_way_frees_the_slot_of_the_one_asked() {
+                let (free, report) = gate_slot_after(|rig| {
+                    rig.hub.ready(5);
+                    rig.guard_for(1);
+                });
+                assert!(report.lease_lost, "{report:?}");
+                assert_eq!(report.failed, None);
+                assert!(free);
+            }
+
+            #[test]
+            fn a_pass_that_fails_once_the_lease_is_lost_frees_the_slot_of_the_one_asked() {
+                let (free, report) = gate_slot_after(|rig| {
+                    rig.guard_for(1);
+                    rig.hub.fail("factory:ready", 1);
+                });
+                assert!(report.failed.is_some(), "{report:?}");
+                assert!(free);
+            }
+
+            #[test]
+            fn a_pass_that_panics_once_the_lease_is_lost_frees_the_slot_of_the_one_asked() {
+                let (free, report) = gate_slot_after(|rig| {
+                    super::super::a_pass_that_panics::panicking(rig);
+                    rig.guard = Box::new(Lost);
+                });
+                assert!(
+                    report
+                        .failed
+                        .as_ref()
+                        .is_some_and(|failed| failed.to_string().contains("panicked")),
+                    "{report:?}"
+                );
+                assert!(free);
+            }
+
+            #[test]
+            fn a_pass_that_fails_and_still_holds_the_lease_keeps_the_slot() {
+                let (free, report) = gate_slot_after(|rig| rig.hub.fail("factory:ready", 1));
+                assert!(report.failed.is_some(), "{report:?}");
+                assert!(!free);
+            }
+        }
+
         #[test]
         fn a_second_director_workspace_left_behind_after_the_first_was_archived_is_archived_too() {
             let mut rig = Rig::new();
@@ -15147,16 +15287,27 @@ mod the_held_up_runs_of_the_status {
         reason: &str,
     ) -> RunId {
         let run = rig.run_in(issue, attempt, State::Building);
+        finish_held_up(rig, &run, to, reason, &[]);
+        run
+    }
+
+    fn finish_held_up(rig: &Rig, run: &RunId, to: State, reason: &str, told: &[&str]) {
         let cause = Cause::new(CauseStep::Start, "test");
-        rig.ledger
-            .write(
-                &run,
-                &Event::StepChanged {
-                    step: format!("workspace-created {}", workspace_of(issue, attempt)),
-                },
-                &cause,
-            )
-            .unwrap();
+        let created = format!(
+            "workspace-created {}",
+            workspace_of(run.issue(), run.attempt())
+        );
+        for step in [created.as_str()].iter().chain(told) {
+            rig.ledger
+                .write(
+                    run,
+                    &Event::StepChanged {
+                        step: (*step).into(),
+                    },
+                    &cause,
+                )
+                .unwrap();
+        }
         let (said, outcome) = if to == State::Stuck {
             let said = Event::Stuck {
                 reason: reason.into(),
@@ -15185,9 +15336,53 @@ mod the_held_up_runs_of_the_status {
                 pr_end: None,
             },
         ] {
-            rig.ledger.write(&run, &event, &cause).unwrap();
+            rig.ledger.write(run, &event, &cause).unwrap();
         }
-        run
+    }
+
+    mod the_directors_question {
+        use super::*;
+
+        const ASKED: &str = r#"director-asked {"k":1,"head":"cb6b77800000000000000000000000000000000a","pr":12,"url":"https://github.com/o/r/pull/12","questions":[{"id":"F2","text":"Keep it?","choices":[{"kind":"settle","text":"Keep it."},{"kind":"fix","text":"Drop it."}]}],"decided":[{"id":"F1","stands":true,"reason":"no test"}]}"#;
+
+        #[test]
+        fn is_on_the_held_up_run_that_stopped_on_it() {
+            let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:stuck"]);
+            let run = rig.run_in(5, 1, State::Building);
+            finish_held_up(&rig, &run, State::Stuck, "unsure", &[ASKED]);
+            rig.pass();
+            let held = rig.status().held_up;
+            assert_eq!(held.len(), 1, "{held:?}");
+            let decision = held[0].decision.as_ref().unwrap();
+            assert_eq!(decision.pr_url, "https://github.com/o/r/pull/12");
+            assert_eq!(decision.questions[0].question, "Keep it?");
+            assert_eq!(decision.questions[0].choices.len(), 2);
+            assert_eq!(decision.decided[0].ruling, "stands");
+        }
+
+        #[test]
+        fn is_on_the_live_run_its_answer_started() {
+            let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:building"]);
+            let run = rig.run_in(5, 2, State::Building);
+            let asked = ASKED.trim_start_matches("director-asked ");
+            let step = format!(
+                r#"director-answered {{"run":"o__r__5__1","asked":{asked},"answers":[{{"id":"F2","kind":"fix","text":"Drop it.","by":"tom"}}]}}"#
+            );
+            rig.ledger
+                .write(
+                    &run,
+                    &Event::StepChanged { step },
+                    &Cause::new(CauseStep::Start, "test"),
+                )
+                .unwrap();
+            rig.pass();
+            let status = rig.status();
+            let live = status.runs.iter().find(|live| live.run == run).unwrap();
+            let answer = live.decision.as_ref().unwrap().questions[0].answer.as_ref();
+            assert_eq!(answer.unwrap().text, "Drop it.");
+        }
     }
 
     #[test]
@@ -15213,6 +15408,7 @@ mod the_held_up_runs_of_the_status {
                 held_since: said_at(&rig, &run, "stuck"),
                 title: Some("Issue 5".into()),
                 resume: None,
+                decision: None,
             }]
         );
     }
@@ -15240,6 +15436,7 @@ mod the_held_up_runs_of_the_status {
                 held_since: said_at(&rig, &run, "questions_posted"),
                 title: Some("Issue 5".into()),
                 resume: None,
+                decision: None,
             }]
         );
     }
@@ -15270,6 +15467,7 @@ mod the_held_up_runs_of_the_status {
                 held_since: None,
                 title: Some("Issue 5".into()),
                 resume: None,
+                decision: None,
             }]
         );
     }
@@ -16054,6 +16252,7 @@ mod the_held_up_runs_of_the_status {
                 held_since: said_at(&rig, &run, "stuck"),
                 title: Some("Issue 300".into()),
                 resume: None,
+                decision: None,
             }]
         );
     }
@@ -21533,6 +21732,174 @@ mod gate_queue {
             refused.reasons,
             vec!["builder: kept for a waiting gate".to_owned()]
         );
+    }
+
+    mod release_manager {
+        use super::*;
+        use crate::factory::runs::progress::release_manager_name;
+        use crate::factory::runs::release_managing::Room as _;
+        use foundry_proto::messages::{PROTOCOL, RELEASE_MANAGER_SINCE};
+
+        fn place(book: &Book, ticket: Ticket, view: &StoreView) -> Result<MachineId, Refused> {
+            Queueing {
+                book,
+                ticket,
+                pass: 1,
+            }
+            .place_alone(
+                view,
+                &settings(1),
+                LOGIN,
+                Need::ReleaseManager,
+                &release_manager_name(),
+            )
+        }
+
+        fn asked() -> Held {
+            Held {
+                shadows: [release_manager_name()].into(),
+                ..Held::default()
+            }
+        }
+
+        #[test]
+        fn one_that_is_placed_is_held_until_it_is_asked_no_more() {
+            let book = Book::default();
+            let a = begun(&book, project_id());
+            let view = one_machine(0);
+            assert_eq!(place(&book, a, &view), Ok(builder_machine()));
+            assert_eq!(on_builder(&book, &view), Some(1));
+            book.finish(a, asked());
+            assert_eq!(on_builder(&book, &view), Some(1));
+            assert!(book.begin(a, asked()));
+            assert_eq!(on_builder(&book, &view), Some(1));
+            book.finish(a, Held::default());
+            assert_eq!(on_builder(&book, &view), None);
+        }
+
+        #[test]
+        fn one_that_is_placed_again_is_held_once() {
+            let book = Book::default();
+            let a = begun(&book, project_id());
+            let view = one_machine(0);
+            place(&book, a, &view).unwrap();
+            place(&book, a, &view).unwrap();
+            assert_eq!(on_builder(&book, &view), Some(1));
+        }
+
+        #[test]
+        fn it_takes_no_machine_kept_for_a_waiting_gate() {
+            let book = Book::default();
+            let a = begun(&book, project_id());
+            wait(&book, a, &gate(5), Need::GateSession, true, 100);
+            assert_eq!(
+                place(&book, a, &one_machine(0)).unwrap_err().reasons,
+                ["builder: kept for a waiting gate"]
+            );
+        }
+
+        fn two_machines(builder: u16, reviewer: u16) -> StoreView {
+            [(builder_machine(), builder), (reviewer_machine(), reviewer)]
+                .into_iter()
+                .fold(
+                    StoreView::builder().online(me()),
+                    |view, (machine, speaks)| {
+                        view.online(machine)
+                            .sample(sample(machine, 0))
+                            .held(machine, holding(true))
+                            .speaks(machine, speaks)
+                    },
+                )
+                .build()
+        }
+
+        fn held_on(book: &Book, view: &StoreView, machine: MachineId) -> u32 {
+            book.lock()
+                .counted(view)
+                .get(&machine)
+                .copied()
+                .unwrap_or(0)
+        }
+
+        fn beside_a_claim() -> (Book, Ticket, StoreView, MachineId, MachineId) {
+            let book = Book::default();
+            let a = begun(&book, project_id());
+            let view = two_machines(PROTOCOL, PROTOCOL);
+            let its = place(&book, a, &view).unwrap();
+            let Target::Machine(claims) = claim(&book, a, &view).unwrap() else {
+                panic!("the claim is on no machine");
+            };
+            assert_ne!(its, claims);
+            (book, a, view, its, claims)
+        }
+
+        #[test]
+        fn a_claim_that_is_made_takes_its_own_hold_and_not_this_one() {
+            let (book, a, view, its, claims) = beside_a_claim();
+            book.claimed(a, &gate(7));
+            book.unclaimed(a);
+            assert_eq!(held_on(&book, &view, its), 1);
+            assert_eq!(held_on(&book, &view, claims), 1);
+        }
+
+        #[test]
+        fn a_claim_that_is_not_made_drops_its_own_hold_and_not_this_one() {
+            let (book, a, view, its, claims) = beside_a_claim();
+            book.unclaimed(a);
+            assert_eq!(held_on(&book, &view, its), 1);
+            assert_eq!(held_on(&book, &view, claims), 0);
+        }
+
+        fn room(book: &Book, ticket: Ticket) -> ReleaseRoom<'_> {
+            ReleaseRoom {
+                book,
+                ticket,
+                pass: 1,
+                max_gates: 1,
+            }
+        }
+
+        #[test]
+        fn its_room_takes_no_slot_another_project_holds_and_gives_back_its_own() {
+            let book = Book::default();
+            let a = room(&book, begun(&book, project_id()));
+            let b = room(&book, begun(&book, other_project()));
+            assert!(b.take());
+            assert!(!a.take());
+            b.give();
+            assert!(a.take());
+            assert!(!b.take());
+            a.give();
+            assert!(b.take());
+        }
+
+        #[test]
+        fn its_room_places_it_on_a_machine_that_knows_it_and_holds_it_there() {
+            let book = Book::default();
+            let a = room(&book, begun(&book, project_id()));
+            let name = release_manager_name();
+            let old = RELEASE_MANAGER_SINCE - 1;
+            let refused = a
+                .place(&two_machines(old, old), &settings(1), LOGIN, &name)
+                .unwrap_err();
+            assert!(
+                refused.reasons.contains(&format!(
+                    "builder: speaks protocol {old}, below RELEASE_MANAGER_SINCE"
+                )),
+                "{refused:?}"
+            );
+            for (builder, reviewer, picked) in [
+                (RELEASE_MANAGER_SINCE, old, builder_machine()),
+                (old, RELEASE_MANAGER_SINCE, reviewer_machine()),
+            ] {
+                let view = two_machines(builder, reviewer);
+                assert_eq!(a.place(&view, &settings(1), LOGIN, &name), Ok(picked));
+                assert_eq!(held_on(&book, &view, picked), 1);
+            }
+            let view = two_machines(PROTOCOL, PROTOCOL);
+            assert_eq!(held_on(&book, &view, builder_machine()), 0);
+            assert_eq!(book.lock().holds[&project_id()].len(), 1);
+        }
     }
 
     #[test]

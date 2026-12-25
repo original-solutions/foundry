@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = RULING_UNSEEN_SINCE;
+pub const PROTOCOL: u16 = RELEASE_MANAGER_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -102,6 +102,8 @@ pub const AGENT_PROVIDERS_SINCE: u16 = 53;
 pub const COUNCIL_MERGE_SINCE: u16 = 54;
 pub const SUITE_ELSEWHERE_SINCE: u16 = 55;
 pub const RULING_UNSEEN_SINCE: u16 = 56;
+pub const DIRECTOR_QUESTION_SINCE: u16 = 57;
+pub const RELEASE_MANAGER_SINCE: u16 = 58;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -2003,5 +2005,28 @@ mod ruling_unseen_tests {
     fn a_ruling_start_that_says_what_the_review_saw_is_the_newest_thing_this_build_speaks() {
         assert_eq!(RULING_UNSEEN_SINCE, SUITE_ELSEWHERE_SINCE + 1);
         const { assert!(PROTOCOL >= RULING_UNSEEN_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod director_question_tests {
+    use super::*;
+
+    #[test]
+    fn a_directors_question_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(DIRECTOR_QUESTION_SINCE, RULING_UNSEEN_SINCE + 1);
+        const { assert!(PROTOCOL >= DIRECTOR_QUESTION_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod release_manager_tests {
+    use super::*;
+
+    #[test]
+    fn a_release_manager_session_needs_the_protocol_after_a_directors_question_and_this_build_speaks_it()
+     {
+        assert_eq!(RELEASE_MANAGER_SINCE, DIRECTOR_QUESTION_SINCE + 1);
+        const { assert!(PROTOCOL >= RELEASE_MANAGER_SINCE) };
     }
 }

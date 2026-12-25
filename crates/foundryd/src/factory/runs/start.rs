@@ -37,6 +37,7 @@ use super::directing::{self, stop_label};
 use super::progress::{
     Seen, build_name, kept_workspace, read_progress, resumed_in_place, step_text,
 };
+use super::question::{self, Hold};
 use super::round::{
     FirstSend, SetupEnd, create_workspace, factory_session, model_of, send_first, setup_end,
     start_first, stuck_step, untouched,
@@ -202,6 +203,11 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
             },
         };
     let applied_by = (!labeled_by.is_empty()).then_some(labeled_by.as_str());
+    let answered = match question::hold(ctx, issue)? {
+        Hold::Free => None,
+        Hold::Waits(outcome) => return Ok(outcome),
+        Hold::Answered(step) => Some(step),
+    };
     ctx.held()?;
     let run = RunId::new(repo, issue, ctx.ledger.next_attempt(repo, issue)?)
         .map_err(RunError::Invalid)?;
@@ -227,6 +233,13 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
             &run,
             &Step::DirectorAccepted { run: stopped },
             &Cause::new(CauseStep::Start, "director-accepted"),
+        )?;
+    }
+    if let Some(answered) = &answered {
+        ctx.write_step(
+            &run,
+            answered,
+            &Cause::new(CauseStep::Start, "director-answered"),
         )?;
     }
     ctx.record(
@@ -463,7 +476,11 @@ fn put_back(
     })
 }
 
-fn stopped_run(ctx: &RunContext<'_>, issue: u64, next: u32) -> Result<Option<RunId>, RunError> {
+pub(super) fn stopped_run(
+    ctx: &RunContext<'_>,
+    issue: u64,
+    next: u32,
+) -> Result<Option<RunId>, RunError> {
     for attempt in (1..next).rev() {
         let run = RunId::new(ctx.repo(), issue, attempt).map_err(RunError::Invalid)?;
         if read_progress(&ctx.ledger.read(&run)?).state.is_some() {
@@ -1412,14 +1429,26 @@ fn launch_message(
         run.issue(),
         login,
         from.as_ref(),
-        director_paragraph(ctx, &events)?.as_deref(),
+        paragraphs(ctx, run, &events)?.as_deref(),
         named,
         BODY_PATH,
     );
     Ok(messages::reviewed(first, ctx.config.review_gate))
 }
 
-pub(super) fn director_paragraph(
+pub(super) fn paragraphs(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+) -> Result<Option<String>, RunError> {
+    let told: Vec<String> = director_paragraph(ctx, events)?
+        .into_iter()
+        .chain(question::answered_paragraph(ctx, run)?)
+        .collect();
+    Ok((!told.is_empty()).then(|| told.join("\n\n")))
+}
+
+fn director_paragraph(
     ctx: &RunContext<'_>,
     events: &[RunEvent],
 ) -> Result<Option<String>, RunError> {

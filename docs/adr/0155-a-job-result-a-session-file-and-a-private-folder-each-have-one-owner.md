@@ -1,4 +1,4 @@
-# 154. A job's result file, a file a session can replace and a private folder each have one owner
+# 155. A job's result file, a file a session can replace and a private folder each have one owner
 
 Status: accepted, 2026-12-25
 
@@ -6,7 +6,7 @@ Status: accepted, 2026-12-25
 
 Three rules about files were each written out in several modules:
 
-- An arbiter, Director or council job leaves its result in the worktree under a `head` line and a `run` line, and a reader refuses a result of another commit. The Director's and the council's also refuse one of another run; the arbiter's takes a result with no run line, as older ones have none. Each job spelled the lines, the check that the file is plain, and the rename into place.
+- An arbiter, Director or council job leaves its result in the worktree under a `head` line and a `run` line, and a reader refuses a result of another commit. The Release Manager's has the `head` line only, since it has no run. The Director's and the council's also refuse one of another run; the arbiter's takes a result with no run line, as older ones have none. Each job spelled the lines, the check that the file is plain, and the rename into place.
 - A session can replace any file in its worktree with a link. The review round and the factory's file read each walked the path and refused a link.
 - A folder that can hold a token, a prompt or a screenshot is open to this user only. Ten modules each spelled the mode.
 
@@ -21,7 +21,7 @@ A change to one copy would leave the others as they were, and no test would say 
 
 ## Code
 
-- `crates/foundryd/src/api/session_job.rs`: `first_lines`, `names_head`, `json_result`, `holds_result`, `put_result`, `look_at`, `watch`
+- `crates/foundryd/src/api/session_job.rs`: `head_line`, `first_lines`, `names_head`, `json_result`, `holds_result`, `put_result`, `look_at`, `watch`
 - `crates/foundryd/src/factory/file_read.rs`: `plain_file`
 - `crates/foundryd/src/private_folder.rs`: `make`, `make_new`, `close_to_others`
 - `crates/foundryd/tests/module_graph.rs`: `session_file_owners`
