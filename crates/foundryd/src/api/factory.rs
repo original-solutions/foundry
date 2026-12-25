@@ -14832,16 +14832,21 @@ mod view_tests {
             fleet[0].hub.fail(Op::DirectorPost, 1);
             go_on(&fleet[0]).await;
             fleet[0].hub.set_director(None);
-            let (_, shown) = show(&fleet[0]).await;
-            assert!(shown["cannot_post"].is_string(), "{shown}");
-            assert_eq!(
-                shown["given"]["lines"],
-                json!([
-                    "settle F1: Keep the change as it is.",
-                    "fix F2: Add the slow test."
-                ]),
-                "{shown}"
-            );
+            for (status, shown) in [show(&fleet[0]).await, retry(&fleet[0]).await] {
+                assert_eq!(status, 200, "{shown}");
+                assert!(shown["cannot_post"].is_string(), "{shown}");
+                assert_eq!(shown["given"]["failed"]["part"], "post", "{shown}");
+                assert_eq!(
+                    shown["given"]["lines"],
+                    json!([
+                        "settle F1: Keep the change as it is.",
+                        "fix F2: Add the slow test."
+                    ]),
+                    "{shown}"
+                );
+                assert!(posts(&fleet[0]).is_empty());
+                assert_eq!(resumes(&fleet[0]), 0);
+            }
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
