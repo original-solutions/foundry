@@ -298,6 +298,59 @@ fn a_cleared_candidate_is_not_left_over_and_a_result_is_known() {
 }
 
 #[test]
+fn a_candidate_whose_landing_was_not_settled_is_left_over_again() {
+    let cleared = || Step::QueueCleared {
+        head: HEAD.into(),
+        k: 1,
+    };
+    let waits = || {
+        let failed = QueueSteppedOut::Failed {
+            checks: vec!["lint".into()],
+        };
+        vec![
+            joined(HEAD),
+            window(1),
+            building(1),
+            built(1),
+            Step::QueueSteppedOut {
+                head: HEAD.into(),
+                k: 1,
+                why: failed,
+            },
+            cleared(),
+        ]
+    };
+    let left = |more: Vec<Step>| {
+        let steps: Vec<Step> = waits().into_iter().chain(more).collect();
+        told(&steps).past.left_over().count()
+    };
+    assert_eq!(left(vec![]), 0);
+    let held = || Step::QueueHeld {
+        head: HEAD.into(),
+        k: 1,
+        kind: QueueHeldKind::NoLanding,
+        words: "w".into(),
+    };
+    let went = Step::QueueLeft {
+        head: HEAD.into(),
+        why: "closed".into(),
+    };
+    let sent = Step::QueueSentBack {
+        head: HEAD.into(),
+        why: QueueSentBack::Conflict,
+    };
+    assert_eq!(left(vec![held()]), 1);
+    assert_eq!(left(vec![held(), cleared()]), 0);
+    assert_eq!(left(vec![went]), 1);
+    assert_eq!(left(vec![window(2)]), 1);
+    assert_eq!(left(vec![joined(NEXT)]), 1);
+    assert_eq!(left(vec![sent]), 0);
+    let mut ended = told(&waits()).past;
+    ended.add(&told(&[joined(HEAD)]).past);
+    assert_eq!(ended.left_over().count(), 1);
+}
+
+#[test]
 fn the_past_of_two_runs_adds_up() {
     let sent = Step::QueueSentBack {
         head: HEAD.into(),

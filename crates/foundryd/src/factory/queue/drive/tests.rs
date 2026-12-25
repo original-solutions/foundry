@@ -394,7 +394,7 @@ impl Queue {
     }
 
     fn refs(&self) -> Vec<String> {
-        self.rig.ctx().tracker().unwrap().queue_refs(REPO).unwrap()
+        self.rig.fake.queue_refs(REPO).unwrap()
     }
 
     fn later(&self, ms: u64) {
