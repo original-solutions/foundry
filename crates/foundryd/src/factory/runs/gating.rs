@@ -777,11 +777,10 @@ pub fn review_running(events: &[RunEvent]) -> bool {
 }
 
 /// Whether `events` show a gate that holds one of the fleet's gate slots: one in flight
-/// ([`gate_running`]) that is made, or that was placed on a machine of the fleet. A gate placed
-/// at a host holds none while it waits for room or for its build workspace's pause, before its
-/// workspace is made (P2c, V9: a slot is held by a step whose workspace exists): it takes one
-/// when it is made. A gate that waits for its machine to hear from the coordinator holds none
-/// either: it takes one again before its session starts.
+/// ([`gate_running`]) that is made, or that was placed on a machine of the fleet. A gate at a host
+/// holds none until its workspace is made (P2c, V9: a slot is held by a step whose workspace
+/// exists), and one that waits for its machine to hear from the coordinator holds none until its
+/// session is to start.
 pub fn gate_holds_slot(events: &[RunEvent]) -> bool {
     !waiting_to_hear(events)
         && Log::read(events).in_flight().any(|(_, req)| {

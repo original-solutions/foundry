@@ -2110,9 +2110,8 @@ impl<'a, 'w> Pass<'a, 'w> {
             {
                 return Ok(said);
             }
-            // Its slot is already counted: a gate in flight is polled, not placed. A gate at a
-            // host not yet made holds none, so the pass takes one for it to be made with, and so
-            // does one that waits for its machine to hear, to start its session with.
+            // A gate in flight is polled, its slot already counted. One at a host not yet made, or
+            // one that waits for its machine to hear, holds none, so the pass takes one for it.
             return self.gate(&ctx, run, slotless, None);
         }
         if let Some(said) = self.stop_by_hand(&ctx, k)? {
