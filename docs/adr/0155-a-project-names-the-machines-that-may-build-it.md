@@ -1,4 +1,4 @@
-# 154. A project names the machines that may build it, and what is placed decides whether the list applies
+# 155. A project names the machines that may build it, and what is placed decides whether the list applies
 
 Status: accepted, 2026-12-24
 
@@ -9,7 +9,7 @@ Placement knew a machine's logins, skills, load and disk, and nothing about what
 ## Decision
 
 - `ProjectFactory.machines` is a set of machine ids. Empty is `Any machine`. There is no separate "any" value, so a copy without the field reads as today.
-- What is placed decides whether the list applies, in one place, `Need::keeps_to_allowed_machines`. A run, a gate and a gate session keep to it. **Resume** on a stuck run, by the card or by a comment, places nothing: it starts the next attempt on the machine that holds the stuck session, whatever the list says, because the session's work is only there. **Retry** places the run again and keeps to the list. A shadow council, a ruling, the Director and its conversation do not. A review session is not placed: it starts in the gate's workspace, so it is on the gate's machine.
+- What is placed decides whether the list applies, in one place, `Need::keeps_to_allowed_machines`. A run, a gate and a gate session keep to it. **Resume** on a stuck run, by the card or by a comment, places nothing: it starts the next attempt on the machine that holds the stuck session, whatever the list says, because the session's work is only there. **Retry** places the run again and keeps to the list. A shadow council, a ruling, the Director and its conversation, and the Release Manager do not. A review session is not placed: it starts in the gate's workspace, so it is on the gate's machine.
 - A caller that has a project passes it with `For::project` and leaves the choice to `Need`. `For::any` is left for the two calls with no project, the Director and its conversation, and for the check that the machine of a council already placed is paused.
 - `Need::Council` keeps to it too. With `review: council` that need places the gate workspace, and its first occupant is the gate session (`docs/specs/gate-session.md`, G1). `Need::Shadow` is its own need because a shadow council has a workspace with no gate session in it.
 - The list is stored as the person gave it. A machine that leaves the fleet stays on it, and placement crosses the list with the fleet each time. So a list whose machines all left allows none, and is never taken for `Any machine`.

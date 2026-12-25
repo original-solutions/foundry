@@ -229,8 +229,10 @@ use super::runs::feedback::{self, FeedbackStep};
 use super::runs::gating::{self, GateStep};
 use super::runs::merging;
 use super::runs::progress::{
-    Seen, build_name, read_placement, read_progress, session_of, stuck_machine, workspaces_of,
+    Seen, build_name, read_placement, read_progress, release_manager_name, session_of,
+    stuck_machine, workspaces_of,
 };
+use super::runs::release_managing;
 use super::runs::resume::{self, ResumeStep};
 use super::runs::resumed;
 use super::runs::ruling;
@@ -398,6 +400,38 @@ impl Room for DraftRoom<'_> {
     }
 }
 
+struct ReleaseRoom<'a> {
+    book: &'a Book,
+    ticket: Ticket,
+    pass: u64,
+    max_gates: u32,
+}
+
+impl release_managing::Room for ReleaseRoom<'_> {
+    fn take(&self) -> bool {
+        self.book.take_gate(self.ticket, self.max_gates, None)
+    }
+
+    fn give(&self) {
+        self.book.give_gate(self.ticket);
+    }
+
+    fn place(
+        &self,
+        view: &dyn FleetView,
+        shared: &SharedSettings,
+        login: &str,
+        name: &str,
+    ) -> Result<MachineId, placing::Refused> {
+        let room = Queueing {
+            book: self.book,
+            ticket: self.ticket,
+            pass: self.pass,
+        };
+        room.place_alone(view, shared, login, placing::Need::ReleaseManager, name)
+    }
+}
+
 pub type IssuesRead = Arc<Mutex<Option<Arc<IssueSnapshot>>>>;
 
 /// What one project's passes keep from one to the next.
@@ -427,6 +461,7 @@ pub struct Memo {
     sweep_after: Option<RunId>,
     unseen: Mutex<BTreeMap<RunId, u32>>,
     resent: Mutex<BTreeSet<RunId>>,
+    asked: Mutex<Option<release_managing::Asked>>,
     /// The runs seen finished, by run id: a finished run's summary never changes, so its
     /// events are read once. `None` for one this build cannot show.
     finished: BTreeMap<RunId, Option<Done>>,
@@ -470,6 +505,10 @@ impl BlockerRead {
 }
 
 impl Memo {
+    fn forget_asked(&self) {
+        *self.asked.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
     pub fn telling(issues: IssuesRead) -> Self {
         Self {
             issues,
@@ -641,6 +680,7 @@ pub fn run(world: &World<'_>, memo: &mut Memo) -> PassReport {
             // A step that ran before the panic may have recorded a run that holds a slot: the
             // book is set from the ledger, as after any failed pass. A ledger that cannot be
             // read leaves it to the next pass.
+            forget_asked_without_lease(world, memo);
             finish_from_ledger(world, memo, ticket);
             // The panic's own text is left out: it may quote what a call answered.
             failed(
@@ -664,7 +704,7 @@ pub fn fail(world: &World<'_>, memo: &mut Memo, error: String) -> PassReport {
 }
 
 fn finish_from_ledger(world: &World<'_>, memo: &Memo, ticket: Ticket) {
-    let drafting = directing::count_drafting(&directing::records_read(
+    let drafting = memo.sessions(&directing::records_read(
         &world.ledger.director_records(),
         &world.project.repo,
     ));
@@ -709,12 +749,23 @@ fn refresh_book(world: &World<'_>, memo: &Memo, ticket: Ticket, pass: u64) {
     world.book.prune(ticket, pass);
 }
 
+fn forget_asked_without_lease(world: &World<'_>, memo: &Memo) {
+    if world.guard.check().is_err() {
+        memo.forget_asked();
+    }
+}
+
+fn let_go(world: &World<'_>, memo: &Memo, ticket: Ticket, pass: u64) {
+    memo.forget_asked();
+    world.book.stop_waiting(ticket);
+    refresh_book(world, memo, ticket, pass);
+}
+
 fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> PassReport {
     let mut report = PassReport::default();
     let project = world.project.id;
     if matches!(world.lease, LeaseState::NoToken) {
-        world.book.stop_waiting(ticket);
-        refresh_book(world, memo, ticket, pass);
+        let_go(world, memo, ticket, pass);
         let why = NotHolding::NoToken {
             login: world.project.fleet_login.clone(),
         };
@@ -730,9 +781,9 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
     let config = match read_config(world, memo) {
         Ok(config) => config,
         Err(error) => {
-            if world.guard.check().is_ok()
-                && let Some(host) = world.worker.host()
-            {
+            if world.guard.check().is_err() {
+                let_go(world, memo, ticket, pass);
+            } else if let Some(host) = world.worker.host() {
                 host.tidy();
             }
             return failed(world, memo, report, pass, error);
@@ -743,8 +794,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         // Only the passes that hold the lease count toward the idle reason.
         memo.failures = 0;
         memo.failed = None;
-        world.book.stop_waiting(ticket);
-        refresh_book(world, memo, ticket, pass);
+        let_go(world, memo, ticket, pass);
         not_holding(world, &mut report, pass);
         return report;
     };
@@ -823,10 +873,11 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
             // What the pass placed stays held as its ledger shows it, and a session it launched
             // is noted, so the hold ends once a sample shows it even if no pass of this project
             // begins again here.
+            one.memo.forget_asked();
             finish_book(
                 world,
                 ticket,
-                directing::count_drafting(&one.drafts.borrow()),
+                one.memo.sessions(&one.drafts.borrow()),
                 known_of(one.ledger, &world.project.repo),
                 one.memo.shadows_made(),
             );
@@ -839,10 +890,11 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         Err(Ended::Failed(error)) => {
             // A step that failed may have recorded a run that holds a slot: the book is set
             // from the ledger before the next pass, so that no other project's pass claims it.
+            forget_asked_without_lease(world, one.memo);
             finish_book(
                 world,
                 ticket,
-                directing::count_drafting(&one.drafts.borrow()),
+                one.memo.sessions(&one.drafts.borrow()),
                 known_of(one.ledger, &world.project.repo),
                 one.memo.shadows_made(),
             );
@@ -854,11 +906,20 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
 
 impl Memo {
     fn shadows_made(&self) -> BTreeSet<String> {
-        self.reads
+        let mut made = self
+            .reads
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .shadows
-            .made()
+            .made();
+        if release_managing::holding(&self.asked) > 0 {
+            made.insert(release_manager_name());
+        }
+        made
+    }
+
+    fn sessions(&self, drafts: &[StoredDirector]) -> u32 {
+        directing::count_drafting(drafts).saturating_add(release_managing::holding(&self.asked))
     }
 }
 
@@ -1390,7 +1451,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             self.world.project.id,
             Some(self.world.view),
             Some(self.world.worker),
-            directing::count_drafting(&self.drafts.borrow()),
+            self.memo.sessions(&self.drafts.borrow()),
             resume_asks::count_starting(self.world.ledger, &self.world.project.repo)?,
             self.memo.shadows_made(),
         );
@@ -1528,7 +1589,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             world.project.id,
             Some(world.view),
             Some(world.worker),
-            directing::count_drafting(&self.drafts.borrow()),
+            self.memo.sessions(&self.drafts.borrow()),
             resume_asks::count_starting(self.world.ledger, &self.world.project.repo)?,
             self.memo.shadows_made(),
         );
@@ -1710,7 +1771,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 world.project.id,
                 Some(world.view),
                 Some(world.worker),
-                directing::count_drafting(&self.drafts.borrow()),
+                self.memo.sessions(&self.drafts.borrow()),
                 resume_asks::count_starting(self.world.ledger, &self.world.project.repo)?,
                 self.memo.shadows_made(),
             ),
@@ -3160,6 +3221,25 @@ impl<'a, 'w> Pass<'a, 'w> {
         }
         drafter.unvisited(&visited).map_err(|_| Ended::Lost)?;
         drafter.cleanup().map_err(|_| Ended::Lost)?;
+        release_managing::Asker {
+            project: world.project,
+            guard: world.guard,
+            tracker: world.tracker,
+            worker: world.worker,
+            view: world.view,
+            shared: world.shared,
+            clock: world.clock,
+            effort: self.settings.fleet.effort.clone(),
+            room: &ReleaseRoom {
+                book: world.book,
+                ticket: self.ticket,
+                pass: self.results.pass,
+                max_gates: self.settings.fleet.max_gates,
+            },
+            asked: &self.memo.asked,
+        }
+        .sweep()
+        .map_err(|_| Ended::Lost)?;
         let mut done: Vec<&Done> = self.memo.finished.values().flatten().collect();
         // Newest first by where the `finished` event stands, then by run id for a tie.
         done.sort_by(|a, b| (&b.at, &b.run.run).cmp(&(&a.at, &a.run.run)));
