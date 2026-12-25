@@ -175,6 +175,9 @@ pub(super) enum Worker {
     CouncilStop(WorkspaceId),
     Director(WorkspaceId),
     DirectorState(WorkspaceId),
+    ReleaseManager(WorkspaceId),
+    ReleaseManagerState(WorkspaceId),
+    ReleaseManagerStop(WorkspaceId),
     /// A message to a factory session.
     Message(SessionId),
     /// A read of a factory session's turn.
@@ -215,6 +218,12 @@ pub(super) const WORKER_ROUTES: [&str; 23] = [
     "/api/machines/{id}/director-thread/send",
     "/api/machines/{id}/director-thread/read",
     "/api/machines/{id}/director-thread/end",
+];
+
+pub(super) const RELEASE_MANAGER_ROUTES: [&str; 3] = [
+    "/api/workspaces/{id}/factory/release-manager",
+    "/api/workspaces/{id}/factory/release-manager/state",
+    "/api/workspaces/{id}/factory/release-manager/stop",
 ];
 
 /// Whether a `POST` to `path` is a route a carried call may name: one this layer carries, a
@@ -323,6 +332,15 @@ fn target(path: &str) -> Option<Target> {
         ))),
         ["workspaces", id, "factory", "director", "state"] => Some(Target::Worker(
             Worker::DirectorState(WorkspaceId(id.parse().ok()?)),
+        )),
+        ["workspaces", id, "factory", "release-manager"] => Some(Target::Worker(
+            Worker::ReleaseManager(WorkspaceId(id.parse().ok()?)),
+        )),
+        ["workspaces", id, "factory", "release-manager", "state"] => Some(Target::Worker(
+            Worker::ReleaseManagerState(WorkspaceId(id.parse().ok()?)),
+        )),
+        ["workspaces", id, "factory", "release-manager", "stop"] => Some(Target::Worker(
+            Worker::ReleaseManagerStop(WorkspaceId(id.parse().ok()?)),
         )),
         ["sessions", id, "factory", "message"] => {
             Some(Target::Worker(Worker::Message(SessionId(id.parse().ok()?))))
@@ -665,7 +683,10 @@ pub(super) async fn worker_owner(
         | Worker::CouncilState(id)
         | Worker::CouncilStop(id)
         | Worker::Director(id)
-        | Worker::DirectorState(id) => on_store(&api.store, move |store| store.workspace(id))
+        | Worker::DirectorState(id)
+        | Worker::ReleaseManager(id)
+        | Worker::ReleaseManagerState(id)
+        | Worker::ReleaseManagerStop(id) => on_store(&api.store, move |store| store.workspace(id))
             .await?
             .map(|record| (record.owner, record.deleted)),
         // A deleted session record names no owner, as it never did: the call is refused until
@@ -2896,6 +2917,43 @@ mod tests {
                 format!("/api/workspaces/{id}/factory/director/state/more"),
                 format!("/api/workspaces/{id}/factory/director/more"),
                 format!("/api/workspaces/{id}/factory/director?token=x"),
+            ] {
+                assert!(!carries(&path), "{path}");
+            }
+        }
+    }
+
+    mod release_manager {
+        use super::super::*;
+
+        #[test]
+        fn each_release_manager_route_is_read_as_its_own_worker_and_carried_only_by_the_factory() {
+            let id = uuid::Uuid::new_v4();
+            let read = RELEASE_MANAGER_ROUTES.map(|route| {
+                let path = route.replace("{id}", &id.to_string());
+                assert!(carries(&path), "{path} is taken from a peer");
+                assert!(!WORKER_ROUTES.contains(&route), "{route} is mounted twice");
+                worker(&path)
+            });
+            let w = WorkspaceId(id);
+            assert_eq!(
+                read,
+                [
+                    Some(Worker::ReleaseManager(w)),
+                    Some(Worker::ReleaseManagerState(w)),
+                    Some(Worker::ReleaseManagerStop(w)),
+                ]
+            );
+        }
+
+        #[test]
+        fn a_release_manager_path_with_a_bad_id_or_more_parts_is_no_route() {
+            let id = uuid::Uuid::new_v4();
+            for path in [
+                "/api/workspaces/not-an-id/factory/release-manager".to_owned(),
+                format!("/api/workspaces/{id}/factory/release-manager/more"),
+                format!("/api/workspaces/{id}/factory/release-manager/state/more"),
+                format!("/api/workspaces/{id}/factory/release-manager/stop/more"),
             ] {
                 assert!(!carries(&path), "{path}");
             }
