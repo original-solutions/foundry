@@ -1149,6 +1149,10 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
             if factory.paused {
                 text.push_str(", claims paused");
             }
+            if let Some(allowed) = factory.allowed_machines() {
+                let names: Vec<String> = allowed.iter().map(|id| fleet.name(*id)).collect();
+                text.push_str(&format!(", allowed machines {}", names.join(", ")));
+            }
             text
         }
         Some(SettingValue::Host(HostSettings::Vims(vims))) => {
@@ -2818,6 +2822,40 @@ mod tests {
             "{}",
             order.what
         );
+    }
+
+    mod overwritten_allowed_machines {
+        use foundry_proto::factory::ProjectFactory;
+
+        use super::*;
+
+        #[test]
+        fn a_lost_list_is_read_by_the_machines_names() {
+            let world = World::new();
+            let fleet = Fleet {
+                me: world.me,
+                records: Vec::new(),
+                settings: world.settings.clone(),
+                online: BTreeSet::new(),
+            };
+            let listed = |machines: BTreeSet<MachineId>| {
+                value_text(
+                    &fleet,
+                    Some(&SettingValue::ProjectFactory(ProjectFactory {
+                        on: true,
+                        machines,
+                        ..Default::default()
+                    })),
+                )
+            };
+            assert_eq!(listed(BTreeSet::new()), "on");
+            let name = fleet.name(world.peer);
+            assert_eq!(
+                listed([world.peer].into()),
+                format!("on, allowed machines {name}")
+            );
+            assert!(!name.contains(&world.peer.to_string()), "{name}");
+        }
     }
 
     #[test]

@@ -29,6 +29,7 @@ const keyOn = (id: string) => `${id}:on`;
 const keyLogins = (id: string) => `${id}:logins`;
 const keyPriority = (id: string) => `${id}:priority`;
 const keyDirector = (id: string) => `${id}:director`;
+const keyMachines = (id: string) => `${id}:machines`;
 const keyMergeQueue = (id: string) => `${id}:merge_queue`;
 const keyReleaseManager = (id: string) => `${id}:release_manager`;
 const keyVims = (id: string) => `${id}:vims`;
@@ -43,7 +44,7 @@ interface ProjectRefusal extends Refusal {
 }
 
 const queueKeys = (id: string) => [keyMergeQueue(id), keyReleaseManager(id)];
-const factoryKeys = (id: string) => [keyOn(id), keyLogins(id), keyPriority(id), keyDirector(id), ...queueKeys(id)];
+const factoryKeys = (id: string) => [keyOn(id), keyLogins(id), keyPriority(id), keyDirector(id), keyMachines(id), ...queueKeys(id)];
 const hostKeys = (id: string) => [keyVims(id), keyTemplate(id), keyGate(id)];
 
 interface HostView {
@@ -62,6 +63,7 @@ const HELP = {
     "The factory claims issues as the first of these logins the coordinator holds a token for; the others stand in. Where the repo owner's GitHub App is installed on the repo, the factory's own GitHub calls go through the App. Separate logins with commas or spaces. Blank takes the coordinator's default.",
   director:
     "Only for rulings on review-gate findings: the GitHub login the Director posts them under. Answers and retries need no login. It needs write access to the repo. It must not be one of the project's GitHub logins or an instructor.",
+  machines: "Only these machines build this project and run its gate. When none of them can take an issue, it waits, and it does not overflow to Vims. A run already going keeps its machine.",
 };
 const PRIORITY_LINE = "Priority: a free machine goes to the project furthest below its share. High takes about twice Normal's share, and Low about half.";
 
@@ -82,6 +84,26 @@ const MERGE_QUEUES: { value: MergeQueue; label: string }[] = [
   { value: "auto", label: "Automatic" },
 ];
 
+const joinIds = (ids: string[]) => [...ids].sort().join(" ");
+const splitIds = (value: boolean | string | undefined) => (typeof value === "string" ? value.split(" ").filter((id) => id !== "") : []);
+
+type AllowedChoice = { id: string; label: string };
+
+function allowedChoices(machines: MachineView[], ids: string[], name: (id: string) => string): AllowedChoice[] {
+  const listed = machines.filter((m) => m.listed);
+  const left = [...new Set(ids)].filter((id) => !listed.some((m) => m.id === id));
+  return [...listed.map((m) => ({ id: m.id, label: m.name })), ...left.map((id) => ({ id, label: `${name(id)} (no longer in the fleet)` }))];
+}
+
+function allowedLine(machines: MachineView[], value: boolean | string | undefined, name: (id: string) => string): string {
+  const ids = splitIds(value);
+  if (ids.length === 0) return "Any machine";
+  return allowedChoices(machines, ids, name)
+    .filter((choice) => ids.includes(choice.id))
+    .map((choice) => choice.label)
+    .join(", ");
+}
+
 function flat(id: string, f: ProjectFactory): Values {
   return {
     [keyOn(id)]: factoryReads(f),
@@ -90,6 +112,7 @@ function flat(id: string, f: ProjectFactory): Values {
     [keyDirector(id)]: f.director ?? "",
     [keyMergeQueue(id)]: f.merge_queue ?? "off",
     [keyReleaseManager(id)]: f.release_manager ?? true,
+    [keyMachines(id)]: joinIds(f.machines ?? []),
   };
 }
 
@@ -97,13 +120,14 @@ function flatHost(id: string, h: HostView): Values {
   return { [keyVims(id)]: overflowReads(h) || (h.on ? "paused" : false), [keyTemplate(id)]: h.template, [keyGate(id)]: h.gate_template };
 }
 
-function fieldsOf(projects: Project[], vimsIds: Set<string>): Field<Values>[] {
+function fieldsOf(projects: Project[], vimsIds: Set<string>, allowed: (value: boolean | string) => string): Field<Values>[] {
   const onOff = (v: boolean | string) => (v ? "on" : "off");
   return projects.flatMap((p) => [
     { key: keyOn(p.id), label: `${p.name} factory`, show: onOff },
     { key: keyLogins(p.id), label: `${p.name} logins`, show: (v: boolean | string) => (v === "" ? "(none)" : String(v)) },
     { key: keyDirector(p.id), label: `${p.name} director`, show: (v: boolean | string) => (v === "" ? "(none)" : String(v)) },
     { key: keyPriority(p.id), label: `${p.name} priority`, show: (v: boolean | string) => PRIORITIES.find((o) => o.value === v)?.label ?? String(v) },
+    { key: keyMachines(p.id), label: `${p.name} allowed machines`, show: allowed },
     { key: keyMergeQueue(p.id), label: `${p.name} merge queue`, show: (v: boolean | string) => MERGE_QUEUES.find((o) => o.value === v)?.label ?? String(v) },
     { key: keyReleaseManager(p.id), label: `${p.name} Release Manager orders the queue`, show: onOff },
     ...(vimsIds.has(p.id)
@@ -291,7 +315,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
     return kept && stillKept(kept, held) ? kept.value : held;
   };
 
-  const fields = fieldsOf(projects, vimsIds);
+  const fields = fieldsOf(projects, vimsIds, (value) => allowedLine(machines, value, nameOf));
   const now: Values = {};
   for (const p of projects) {
     const saved = savedOf(p.id);
@@ -356,15 +380,16 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
               ...(changes.some((c) => c.key === keyDirector(p.id)) ? { director: String(values[keyDirector(p.id)]).trim() } : {}),
               ...(touched([keyMergeQueue(p.id)]) ? { merge_queue: String(values[keyMergeQueue(p.id)]) as MergeQueue } : {}),
               ...(touched([keyReleaseManager(p.id)]) ? { release_manager: values[keyReleaseManager(p.id)] === true } : {}),
+              ...(changes.some((c) => c.key === keyMachines(p.id)) ? { machines: splitIds(values[keyMachines(p.id)]) } : {}),
             },
             changes.some((c) => c.key === keyPriority(p.id)) ? (String(values[keyPriority(p.id)]) as Priority) : undefined,
-            { priority: String(now[keyPriority(p.id)]) as Priority, director: String(now[keyDirector(p.id)]), merge_queue: String(now[keyMergeQueue(p.id)]) as MergeQueue },
+            { priority: String(now[keyPriority(p.id)]) as Priority, director: String(now[keyDirector(p.id)]), merge_queue: String(now[keyMergeQueue(p.id)]) as MergeQueue, machines: splitIds(now[keyMachines(p.id)]) },
           );
           return true;
         } catch (e) {
           const field = factoryRefusalField(e instanceof ApiError ? e.field : undefined);
           const edited = factoryKeys(p.id).filter((key) => key in sent);
-          const key = field ? { logins: keyLogins, on: keyOn, paused: keyOn, priority: keyPriority, director: keyDirector, merge_queue: keyMergeQueue, release_manager: keyReleaseManager }[field](p.id) : edited.includes(keyLogins(p.id)) ? keyLogins(p.id) : (edited[0] ?? keyOn(p.id));
+          const key = field ? { logins: keyLogins, on: keyOn, paused: keyOn, priority: keyPriority, director: keyDirector, merge_queue: keyMergeQueue, release_manager: keyReleaseManager, machines: keyMachines }[field](p.id) : edited.includes(keyLogins(p.id)) ? keyLogins(p.id) : (edited[0] ?? keyOn(p.id));
           outcome.refusal = { key, message: e instanceof Error ? e.message : "The factory setting was not saved." };
           return false;
         }
@@ -494,7 +519,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
                     </td>
                   );
                 };
-                const inside = [...hostKeys(p.id), ...queueKeys(p.id)];
+                const inside = [keyMachines(p.id), ...hostKeys(p.id), ...queueKeys(p.id)];
                 const forced = inside.some((key) => isChanged(key) || isStale(key)) || note?.vimsLogin === true || (note?.key !== undefined && inside.includes(note.key));
                 const isOpen = forced || open.has(p.id);
                 const on = Boolean(values[keyOn(p.id)]);
@@ -632,6 +657,33 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
                       </td>
                     </tr>
                     {isOpen && <ChildRows status={status} machines={machines} name={nameOf} />}
+                    {isOpen && saved && (
+                      <tr className="bg-neutral-900/70">
+                        <td colSpan={7} className="px-3 pb-3">
+                          <Row
+                            label="Allowed machines"
+                            help={HELP.machines}
+                            changed={isChanged(keyMachines(p.id))}
+                            stale={isStale(keyMachines(p.id))}
+                            note={
+                              <>
+                                {noteFor(keyMachines(p.id))}
+                                <LockedReason reason={factoryReason} />
+                              </>
+                            }
+                          >
+                            <AllowedMachines
+                              label={`Allowed machines for ${p.name}`}
+                              choices={allowedChoices(machines, [...splitIds(now[keyMachines(p.id)]), ...splitIds(values[keyMachines(p.id)])], nameOf)}
+                              chosen={splitIds(values[keyMachines(p.id)])}
+                              line={allowedLine(machines, values[keyMachines(p.id)], nameOf)}
+                              disabled={!factoryAccess.editable}
+                              onChange={(ids) => set(p.id, keyMachines(p.id), joinIds(ids))}
+                            />
+                          </Row>
+                        </td>
+                      </tr>
+                    )}
                     {isOpen && saved && savedHost && (
                       <tr className="bg-neutral-900/70">
                         <td colSpan={7} className="px-3 pb-3">
@@ -735,6 +787,30 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
       )}
       <ReviewBar changes={changes} onSave={save} onDiscard={discard} stale={stale} onLook={look} />
     </>
+  );
+}
+
+function AllowedMachines({ label, choices, chosen, line, disabled, onChange }: { label: string; choices: AllowedChoice[]; chosen: string[]; line: string; disabled: boolean; onChange: (ids: string[]) => void }) {
+  return (
+    <div>
+      <p data-testid="allowed-machines" className="text-sm break-words text-neutral-200">
+        {line}
+      </p>
+      <div role="group" aria-label={label} className="mt-2 flex flex-wrap gap-x-4 gap-y-1.5">
+        {choices.map((choice) => (
+          <label key={choice.id} className="flex min-w-0 items-center gap-1.5 text-xs text-neutral-300">
+            <input
+              type="checkbox"
+              checked={chosen.includes(choice.id)}
+              disabled={disabled}
+              onChange={(e) => onChange(e.target.checked ? [...chosen, choice.id] : chosen.filter((id) => id !== choice.id))}
+              className="accent-(--set-accent)"
+            />
+            <span className="min-w-0 break-words">{choice.label}</span>
+          </label>
+        ))}
+      </div>
+    </div>
   );
 }
 

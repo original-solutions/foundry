@@ -33,6 +33,7 @@ pub mod field {
     pub const LOGINS: &str = "logins";
     pub const DIRECTOR: &str = "director";
     pub const MERGE_QUEUE: &str = "merge_queue";
+    pub const MACHINES: &str = "machines";
     /// A project's host pause switch.
     pub const PAUSED: &str = "paused";
     /// A project's build template.

@@ -670,6 +670,112 @@ describe("SettingsProjects", () => {
     });
   });
 
+  describe("allowed machines", () => {
+    const fleetOf = [machine("m1", "mini"), machine("m2", "studio", "offline"), machine("m3", "tower")];
+    const limited = (ids: string[]) => ({ ...both, p1: { ...both.p1, machines: ids } });
+    const group = (name: string) => within(block(name)).getByRole("group", { name: `Allowed machines for ${name}` });
+    const boxes = (name: string) => within(group(name)).getAllByRole<HTMLInputElement>("checkbox");
+    const box = (name: string, label: string) => within(group(name)).getByRole<HTMLInputElement>("checkbox", { name: label });
+    const chosen = (name: string) => within(block(name)).getByTestId("allowed-machines").textContent;
+    const labels = (name: string) => boxes(name).map((b) => b.closest("label")!.textContent);
+
+    it("lists every machine of the fleet, offline ones included, and reads Any machine when none is chosen", async () => {
+      await show({ factory: both, machines: [...fleetOf, { ...machine("m4", "gone"), listed: false }] });
+      openRuns("demo");
+      expect(within(block("demo")).getByText("Allowed machines")).toBeDefined();
+      expect(within(block("demo")).getByText("Only these machines build this project and run its gate. When none of them can take an issue, it waits, and it does not overflow to Vims. A run already going keeps its machine.")).toBeDefined();
+      expect(labels("demo")).toEqual(["mini", "studio", "tower"]);
+      expect(boxes("demo").some((b) => b.checked)).toBe(false);
+      expect(chosen("demo")).toBe("Any machine");
+      expect(bar()).toBeNull();
+    });
+
+    it("shows the machines chosen, for a repo on GitHub and one that is not", async () => {
+      await show({ factory: { ...limited(["m3", "m1"]), p2: { ...both.p2, machines: ["m2"] } }, machines: fleetOf });
+      openRuns("demo");
+      openRuns("foundry");
+      expect(chosen("demo")).toBe("mini, tower");
+      expect([box("demo", "mini").checked, box("demo", "studio").checked, box("demo", "tower").checked]).toEqual([true, false, true]);
+      expect(chosen("foundry")).toBe("studio");
+      expect(bar()).toBeNull();
+    });
+
+    it("waits in the bar by the machines' names, keeps the project open, and leaves the bar when put back", async () => {
+      await show({ factory: both, machines: fleetOf });
+      openRuns("demo");
+      fireEvent.click(box("demo", "tower"));
+      fireEvent.click(box("demo", "mini"));
+      expect(bar()!.textContent).toContain("1 change");
+      expect(within(bar()!).getByLabelText("demo allowed machines").textContent).toContain("Any machine → mini, tower");
+      expect(group("demo").closest("[data-row]")!.hasAttribute("data-changed")).toBe(true);
+      expect(within(block("demo")).getByRole<HTMLButtonElement>("button", { name: "Runs for demo" }).disabled).toBe(true);
+      fireEvent.click(box("demo", "mini"));
+      fireEvent.click(box("demo", "tower"));
+      expect(bar()).toBeNull();
+    });
+
+    it("sends the list only when it changed, and an emptied one as no list", async () => {
+      const calls = mockFetch(
+        json(200, { factory: { ...both.p1, machines: ["m1"] } }),
+        json(200, { factory: { ...both.p1, machines: ["m1"], paused: true } }),
+        json(200, { factory: { ...both.p1, paused: true } }),
+      );
+      await show({ factory: both, machines: fleetOf });
+      openRuns("demo");
+      fireEvent.click(box("demo", "mini"));
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(posts(calls)).toHaveLength(1));
+      expect(calls[0].body).toEqual({ on: true, paused: false, logins: ["bot"], machines: ["m1"] });
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(chosen("demo")).toBe("mini");
+      act(() => setGiven({ factory: limited(["m1"]) }));
+
+      flip("demo");
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(posts(calls)).toHaveLength(2));
+      expect("machines" in (posts(calls)[1] as unknown as { body: object }).body).toBe(false);
+      act(() => setGiven({ factory: { ...both, p1: { ...both.p1, machines: ["m1"], paused: true } } }));
+      await waitFor(() => expect(bar()).toBeNull());
+
+      fireEvent.click(box("demo", "mini"));
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(posts(calls)).toHaveLength(3));
+      expect(posts(calls)[2]).toMatchObject({ body: { on: true, paused: true, logins: ["bot"], machines: [] } });
+    });
+
+    it("keeps a machine that left the fleet in the list until it is unticked, and never reads it as Any machine", async () => {
+      await show({ factory: limited(["gone-id"]), machines: fleetOf });
+      openRuns("demo");
+      expect(chosen("demo")).toBe("gone-id (no longer in the fleet)");
+      expect(labels("demo")).toEqual(["mini", "studio", "tower", "gone-id (no longer in the fleet)"]);
+      fireEvent.click(box("demo", "gone-id (no longer in the fleet)"));
+      expect(chosen("demo")).toBe("Any machine");
+      expect(within(bar()!).getByLabelText("demo allowed machines").textContent).toContain("gone-id (no longer in the fleet) → Any machine");
+      expect(labels("demo")).toHaveLength(4);
+    });
+
+    it("shows a refusal that names the machines beside them, not the logins, and keeps the edit", async () => {
+      const refusal = "no machine studio is in the fleet";
+      mockFetch(json(422, { error: refusal, field: "machines" }));
+      await show({ factory: both, machines: fleetOf });
+      openRuns("demo");
+      fireEvent.click(box("demo", "studio"));
+      type("GitHub logins for demo", "bot, ops");
+      fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
+      const message = await within(block("demo")).findByText(refusal);
+      expect(group("demo").closest("[data-row]")!.contains(message)).toBe(true);
+      expect(box("demo", "studio").checked).toBe(true);
+    });
+
+    it("says when the list changed elsewhere since it was edited", async () => {
+      await show({ factory: both, machines: fleetOf });
+      openRuns("demo");
+      fireEvent.click(box("demo", "mini"));
+      act(() => setGiven({ factory: limited(["m3"]) }));
+      expect(await within(block("demo")).findByText("This changed elsewhere, to tower, since you edited it.")).toBeDefined();
+    });
+  });
+
   describe("leaving", () => {
     function WayOut() {
       const path = useRouterState({ select: (s) => s.location.pathname });
@@ -1590,6 +1696,19 @@ describe("SettingsProjects setting access", () => {
     flip("demo");
     type("GitHub logins for demo", "other");
     type("Director login for demo", "director-bot");
+    expect(bar()).toBeNull();
+    expect(posts(calls)).toEqual([]);
+  });
+
+  it("disables the allowed machines with the reason beside them, and a tick sends nothing", async () => {
+    const calls = await behind(MIN_PROTOCOL - 1);
+    openRuns("demo");
+    const group = within(block("demo")).getByRole("group", { name: "Allowed machines for demo" });
+    const boxes = within(group).getAllByRole("checkbox") as HTMLInputElement[];
+    expect(boxes.length).toBeGreaterThan(0);
+    expect(boxes.every((box) => box.disabled)).toBe(true);
+    expect(within(group.closest("tr")!).getByText(factoryReason)).toBeDefined();
+    fireEvent.click(boxes[0]!);
     expect(bar()).toBeNull();
     expect(posts(calls)).toEqual([]);
   });

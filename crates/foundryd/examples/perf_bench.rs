@@ -344,6 +344,7 @@ fn build_heavy_fleet(
                     director: String::new(),
                     merge_queue: MergeQueue::Off,
                     release_manager: true,
+                    machines: Default::default(),
                     legacy_login: false,
                 },
             );
@@ -1340,6 +1341,7 @@ async fn bench_s4_workspace_create(scale: usize) -> BenchResult {
             director: String::new(),
             merge_queue: MergeQueue::Off,
             release_manager: true,
+            machines: Default::default(),
             legacy_login: false,
         },
     );

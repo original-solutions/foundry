@@ -1877,6 +1877,7 @@ stuck_codes! {
     ThreadGone => "thread-gone",
     SessionEndedBadly => "session-ended-badly",
     MachineUnreachable => "machine-unreachable",
+    ClaimBranchKept => "claim-branch-kept",
     ResumeApprovalUnconfirmed => "resume-approval-unconfirmed",
     TurnUnreadable => "turn-unreadable",
     SessionFailedAtLaunch => "session-failed-at-launch",
@@ -2523,6 +2524,7 @@ pub struct ProjectFactory {
     pub director: String,
     pub merge_queue: MergeQueue,
     pub release_manager: bool,
+    pub machines: BTreeSet<MachineId>,
     pub legacy_login: bool,
 }
 
@@ -2543,6 +2545,7 @@ impl PartialEq for ProjectFactory {
             director,
             merge_queue,
             release_manager,
+            machines,
             legacy_login: _,
         } = self;
         *on == other.on
@@ -2553,12 +2556,17 @@ impl PartialEq for ProjectFactory {
             && *director == other.director
             && *merge_queue == other.merge_queue
             && *release_manager == other.release_manager
+            && *machines == other.machines
     }
 }
 
 impl ProjectFactory {
     pub fn first_login(&self) -> &str {
         self.logins.first().map_or("", String::as_str)
+    }
+
+    pub fn allowed_machines(&self) -> Option<&BTreeSet<MachineId>> {
+        Some(&self.machines).filter(|machines| !machines.is_empty())
     }
 }
 
@@ -2575,6 +2583,7 @@ struct ProjectFactoryRead {
     #[serde(deserialize_with = "known_merge_queue")]
     merge_queue: MergeQueue,
     release_manager: bool,
+    machines: BTreeSet<MachineId>,
 }
 
 impl Default for ProjectFactoryRead {
@@ -2589,6 +2598,7 @@ impl Default for ProjectFactoryRead {
             director: String::new(),
             merge_queue: MergeQueue::default(),
             release_manager: true,
+            machines: BTreeSet::new(),
         }
     }
 }
@@ -2619,6 +2629,13 @@ struct ProjectFactoryWrite<'a> {
     #[serde(skip_serializing_if = "Clone::clone")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
     release_manager: bool,
+    #[serde(skip_serializing_if = "is_any_machine")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<MachineId>>"))]
+    machines: &'a BTreeSet<MachineId>,
+}
+
+fn is_any_machine(machines: &&BTreeSet<MachineId>) -> bool {
+    machines.is_empty()
 }
 
 impl<'de> Deserialize<'de> for ProjectFactory {
@@ -2643,6 +2660,7 @@ impl From<ProjectFactoryRead> for ProjectFactory {
             director: read.director,
             merge_queue: read.merge_queue,
             release_manager: read.release_manager,
+            machines: read.machines,
             legacy_login: false,
         }
     }
@@ -2669,6 +2687,7 @@ impl Serialize for ProjectFactory {
             director: &self.director,
             merge_queue: self.merge_queue,
             release_manager: self.release_manager,
+            machines: &self.machines,
         }
         .serialize(serializer)
     }
@@ -5092,6 +5111,7 @@ pub(crate) mod tests {
             director: String::new(),
             merge_queue: MergeQueue::Off,
             release_manager: true,
+            machines: BTreeSet::new(),
             legacy_login: false,
         };
         assert_eq!(setting.with_legacy_login(), setting);
@@ -5109,6 +5129,7 @@ pub(crate) mod tests {
             director: String::new(),
             merge_queue: MergeQueue::Off,
             release_manager: true,
+            machines: BTreeSet::new(),
             legacy_login: false,
         };
         let changed = [
@@ -5353,6 +5374,54 @@ pub(crate) mod tests {
             };
             assert_ne!(other, setting);
             assert_ne!(other.with_legacy_login(), setting);
+        }
+    }
+
+    mod allowed_machines {
+        use super::*;
+
+        fn limited(machines: &[u128]) -> ProjectFactory {
+            ProjectFactory {
+                on: true,
+                logins: vec!["softfac-bot".into()],
+                machines: machines
+                    .iter()
+                    .map(|id| MachineId(uuid::Uuid::from_u128(*id)))
+                    .collect(),
+                ..ProjectFactory::default()
+            }
+        }
+
+        #[test]
+        fn a_project_setting_carries_its_allowed_machines_and_reads_them_back() {
+            let setting = limited(&[1, 2]);
+            let json = serde_json::to_value(&setting).unwrap();
+            assert_eq!(
+                json["machines"],
+                serde_json::json!([
+                    "00000000-0000-0000-0000-000000000001",
+                    "00000000-0000-0000-0000-000000000002"
+                ])
+            );
+            assert_round_trip(&setting);
+        }
+
+        #[test]
+        fn a_project_setting_for_any_machine_writes_no_field_and_reads_an_absent_one_as_any() {
+            let json = serde_json::to_value(limited(&[])).unwrap();
+            assert!(json.get("machines").is_none(), "{json}");
+            let read: ProjectFactory = serde_json::from_str(
+                r#"{"on":true,"logins":["softfac-bot"],"paused":false,"priority":"normal"}"#,
+            )
+            .unwrap();
+            assert!(read.machines.is_empty());
+            assert_eq!(read, limited(&[]));
+        }
+
+        #[test]
+        fn a_project_setting_differing_only_in_its_allowed_machines_is_unequal() {
+            assert_ne!(limited(&[1]), limited(&[]));
+            assert_ne!(limited(&[1]).with_legacy_login(), limited(&[2]));
         }
     }
 

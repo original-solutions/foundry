@@ -140,6 +140,31 @@ describe("saveProjectFactory and the merge queue", () => {
   });
 });
 
+describe("saveProjectFactory and the allowed machines", () => {
+  const edit = { on: true, logins: ["bot"], paused: false };
+  const answer = { on: true, logins: ["bot"], login: "bot", paused: false };
+  const unreadable = () => json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: false } });
+
+  it("sends the machines only when they are given, an empty list included", async () => {
+    const calls = mockFetch(json(200, { factory: { ...answer, machines: ["m1"] } }), json(200, { factory: answer }), json(200, { factory: answer }));
+    expect((await saveProjectFactory("p1", { ...edit, machines: ["m1"] })).machines).toEqual(["m1"]);
+    await saveProjectFactory("p1", { ...edit, machines: [] });
+    await saveProjectFactory("p1", edit);
+    expect(calls.map((c) => c.body)).toEqual([{ ...edit, machines: ["m1"] }, { ...edit, machines: [] }, edit]);
+  });
+
+  it("keeps the machines sent, else the ones held, when the answer is unreadable", async () => {
+    mockFetch(unreadable(), unreadable(), unreadable());
+    expect((await saveProjectFactory("p1", { ...edit, machines: ["m2"] }, undefined, { machines: ["m1"] })).machines).toEqual(["m2"]);
+    expect((await saveProjectFactory("p1", { ...edit, machines: [] }, undefined, { machines: ["m1"] })).machines).toEqual([]);
+    expect((await saveProjectFactory("p1", edit, undefined, { machines: ["m1"] })).machines).toEqual(["m1"]);
+  });
+
+  it("maps a refusal naming the machines to the machines field", () => {
+    expect(factoryRefusalField("machines")).toBe("machines");
+  });
+});
+
 describe("saveProjectFactory and the director login", () => {
   const unreadable = () => json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: false, director: "•••" } });
 
