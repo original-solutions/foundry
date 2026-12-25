@@ -2,7 +2,6 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 use foundry_proto::factory::HubSkill;
@@ -92,7 +91,7 @@ pub fn see(data_dir: &Path, listed: Listed) -> io::Result<Seen> {
 pub fn stage(data_dir: &Path, hub: &Path) -> io::Result<PathBuf> {
     let stage = data_dir.join(STAGE);
     let config = stage.join(".claude");
-    private_dir(&config)?;
+    crate::private_folder::make(&config)?;
     let link = config.join("skills");
     if fs::read_link(&link).ok().as_deref() != Some(hub) {
         let tmp = config.join(format!(".skills.{}.tmp", uuid::Uuid::new_v4()));
@@ -106,13 +105,6 @@ pub fn stage(data_dir: &Path, hub: &Path) -> io::Result<PathBuf> {
         }
     }
     fs::canonicalize(&stage)
-}
-
-fn private_dir(dir: &Path) -> io::Result<()> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -29,8 +29,8 @@ use super::receipt::{NeedsPerson, Reason, Rejection};
 use super::review::Saved;
 use super::text::{code_block, code_span, command_line, sanitize, short_sha, tail};
 use super::worker::Target;
-use crate::sessions::message::tail_bytes;
 pub use crate::sessions::message::{BODY_LIMIT, LINE_LIMIT, Message};
+use crate::tail::tail_bytes;
 use foundry_proto::factory::{HostKind, ResumeFailure, RunId};
 use foundry_proto::ids::SessionId;
 use foundry_proto::settings::{Machine, machine_name};
@@ -41,11 +41,7 @@ pub const OUTPUT_TAIL_LIMIT: usize = 20_000;
 
 /// The first `max` bytes of `text` at most, cut on a character boundary.
 fn head_bytes(text: &str, max: usize) -> &str {
-    let mut at = max.min(text.len());
-    while !text.is_char_boundary(at) {
-        at -= 1;
-    }
-    &text[..at]
+    &text[..text.floor_char_boundary(max)]
 }
 
 /// A name or a path as part of a typed line: anything that could break the line is a space.

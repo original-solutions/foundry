@@ -565,11 +565,7 @@ pub fn cut_notes(notes: &str) -> &str {
     if notes.len() <= NOTES_LIMIT {
         return notes;
     }
-    let mut at = NOTES_LIMIT;
-    while !notes.is_char_boundary(at) {
-        at -= 1;
-    }
-    &notes[..at]
+    &notes[..notes.floor_char_boundary(NOTES_LIMIT)]
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

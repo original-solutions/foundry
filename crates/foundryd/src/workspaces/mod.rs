@@ -720,11 +720,7 @@ pub fn stderr_tail(text: &str) -> String {
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
         .join(" / ");
-    let mut from = said.len().saturating_sub(STDERR_TAIL);
-    while !said.is_char_boundary(from) {
-        from += 1;
-    }
-    said[from..].to_owned()
+    crate::tail::tail_bytes(&said, STDERR_TAIL).to_owned()
 }
 
 /// Whether `sha` is a full object id: 40 or 64 lower case hex digits.
@@ -776,11 +772,7 @@ pub fn safe_branch(name: &str) -> String {
         }
         branch.push(c);
     }
-    let mut end = branch.len().min(BRANCH_AT_MOST);
-    while !branch.is_char_boundary(end) {
-        end -= 1;
-    }
-    branch.truncate(end);
+    branch.truncate(branch.floor_char_boundary(BRANCH_AT_MOST));
     let mut branch = branch.trim_matches(['-', '.']).to_owned();
     if let Some(stem) = branch.strip_suffix(".lock") {
         branch = format!("{stem}-lock");

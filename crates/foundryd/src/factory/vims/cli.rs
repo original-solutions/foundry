@@ -167,12 +167,9 @@ fn opened(data: &Value) -> &Value {
 
 /// The end of `text`, at most [`QUOTED`] bytes, on one line.
 fn quoted(text: &str) -> String {
-    let mut start = text.len().saturating_sub(QUOTED);
-    while !text.is_char_boundary(start) {
-        start += 1;
-    }
-    let cut = if start > 0 { "…" } else { "" };
-    format!("{cut}{}", one_line(&text[start..]))
+    let kept = crate::tail::tail_bytes(text, QUOTED);
+    let cut = if kept.len() < text.len() { "…" } else { "" };
+    format!("{cut}{}", one_line(kept))
 }
 
 /// The JSON object `text` answers: all of it, or its last line, or, when `any_line`, its last

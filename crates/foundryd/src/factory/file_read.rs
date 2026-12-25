@@ -1,7 +1,9 @@
+use std::path::Path;
 use std::time::Duration;
 
 use crate::factory::receipt;
 use crate::factory::worker::{FactoryFile, FileRead};
+use crate::plain_file::plain_file;
 
 const RECEIPT_CAP: usize = 256 * 1024;
 const TEXT_CAP: u64 = 1024 * 1024;
@@ -31,18 +33,14 @@ impl Git {
         }
     }
 
-    async fn run(
-        &self,
-        worktree: &std::path::Path,
-        args: &[&str],
-    ) -> Result<std::process::Output, ReadError> {
+    async fn run(&self, worktree: &Path, args: &[&str]) -> Result<std::process::Output, ReadError> {
         self.run_with(worktree, args, std::process::Stdio::null())
             .await
     }
 
     async fn run_with(
         &self,
-        worktree: &std::path::Path,
+        worktree: &Path,
         args: &[&str],
         stdin: std::process::Stdio,
     ) -> Result<std::process::Output, ReadError> {
@@ -56,7 +54,7 @@ impl Git {
         }
     }
 
-    async fn out(&self, worktree: &std::path::Path, args: &[&str]) -> Result<String, ReadError> {
+    async fn out(&self, worktree: &Path, args: &[&str]) -> Result<String, ReadError> {
         let out = self.run(worktree, args).await?;
         if !out.status.success() {
             return Err(ReadError::Failed("a git call failed"));
@@ -67,7 +65,7 @@ impl Git {
 
 pub(crate) async fn file_read(
     git: &Git,
-    worktree: &std::path::Path,
+    worktree: &Path,
     file: FactoryFile,
     commit: &str,
     cap: usize,
@@ -79,7 +77,7 @@ pub(crate) async fn file_read(
 
 async fn read_at(
     git: &Git,
-    worktree: &std::path::Path,
+    worktree: &Path,
     file: FactoryFile,
     commit: &str,
     cap: usize,
@@ -168,7 +166,7 @@ async fn read_at(
 
 async fn blob_texts(
     git: &Git,
-    worktree: &std::path::Path,
+    worktree: &Path,
     blobs: &[(String, String)],
 ) -> Result<Vec<String>, ReadError> {
     use std::io::Write;
@@ -255,41 +253,9 @@ fn tree_blobs(listed: &str) -> Vec<(String, String, u64)> {
         .collect()
 }
 
-fn file_text(worktree: &std::path::Path, file: FactoryFile) -> Option<String> {
-    use nix::fcntl::{OFlag, open, openat};
-    use nix::sys::stat::{Mode, SFlag, fstat};
-    use std::io::Read;
-
-    let (dir, name) = file.path().split_once('/')?;
-    let root = open(
-        worktree,
-        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
-        Mode::empty(),
-    )
-    .ok()?;
-    let factory = openat(
-        &root,
-        dir,
-        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
-        Mode::empty(),
-    )
-    .ok()?;
-    let handle = openat(
-        &factory,
-        name,
-        OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC,
-        Mode::empty(),
-    )
-    .ok()?;
-    if fstat(&handle).ok()?.st_mode & SFlag::S_IFMT.bits() != SFlag::S_IFREG.bits() {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    std::fs::File::from(handle)
-        .take(RECEIPT_CAP as u64 + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+fn file_text(worktree: &Path, file: FactoryFile) -> Option<String> {
+    let plain = plain_file(worktree, file.path(), RECEIPT_CAP as u64 + 1).ok()?;
+    Some(String::from_utf8_lossy(&plain.head).into_owned())
 }
 
 fn plain_path(path: &str) -> bool {
@@ -316,8 +282,6 @@ fn status_paths(porcelain: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use tempfile::TempDir;
 
     use super::*;

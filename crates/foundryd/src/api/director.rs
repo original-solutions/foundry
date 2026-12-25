@@ -5,10 +5,9 @@ use std::time::Duration;
 
 use foundry_proto::ids::{SessionId, WorkspaceId};
 
-use super::arbiter::names_head;
 use super::session_job::{
-    self, Heard, Kind, Reader, Running, SessionHost, plain_factory, remove_stale, write_new,
-    write_result,
+    self, Heard, Kind, Reader, Running, SessionHost, first_lines, holds_result, plain_factory,
+    remove_stale, write_new, write_result,
 };
 use crate::factory::director::{self, Citation, Comment, Learning, Outcome, PullRequest, Request};
 use crate::factory::messages::Message;
@@ -70,30 +69,14 @@ pub(crate) async fn write_files(worktree: &Path, files: &Files) -> Result<(), St
 }
 
 async fn held(worktree: &Path, head: &str, run: &str) -> bool {
-    let path = worktree.join(RESULT_PATH);
-    let plain = tokio::fs::symlink_metadata(&path)
-        .await
-        .is_ok_and(|found| found.file_type().is_file());
-    plain
-        && tokio::fs::read_to_string(&path)
-            .await
-            .is_ok_and(|text| read_result(&text, run, head).is_some())
-}
-
-fn first_lines(head: &str, run: &str) -> String {
-    format!("head {head}\nrun {run}\n")
+    holds_result(worktree, RESULT_PATH, |text| {
+        read_result(text, run, head).is_some()
+    })
+    .await
 }
 
 pub(crate) fn read_result(text: &str, run: &str, head: &str) -> Option<DirectorResult> {
-    if !names_head(text, head) {
-        return None;
-    }
-    let mut lines = text.splitn(3, '\n');
-    lines.next()?;
-    if lines.next()?.strip_prefix("run ")? != run {
-        return None;
-    }
-    serde_json::from_str(lines.next()?).ok()
+    session_job::json_result(text, run, head)
 }
 
 pub(crate) fn director_run(run: &str) -> bool {
