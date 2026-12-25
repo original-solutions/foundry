@@ -236,10 +236,12 @@ fn ruled_text(ruled: Ruled) -> &'static str {
     }
 }
 
-fn aside(step: &Step) -> bool {
+pub(super) fn aside(step: &Step) -> bool {
     matches!(
         step,
-        Step::ForwardWait { .. }
+        Step::MachineWaiting
+            | Step::MachineWaitOver
+            | Step::ForwardWait { .. }
             | Step::ForwardWaitCancelled { .. }
             | Step::CommentRefused { .. }
             | Step::CommentDropped { .. }
@@ -377,6 +379,8 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::StuckStop { .. }
         | Step::StuckDetail { .. }
         | Step::QuestionsCommenting { .. }
+        | Step::MachineWaiting
+        | Step::MachineWaitOver
         | Step::ForwardWait { .. }
         | Step::ForwardWaitCancelled { .. }
         | Step::CommentRefused { .. }
@@ -640,6 +644,8 @@ mod truthful_activities {
     fn side_effects() -> Vec<Step> {
         let at = "2026-12-02T09:10:00Z".to_owned();
         vec![
+            Step::MachineWaiting,
+            Step::MachineWaitOver,
             Step::ForwardWait { k: 2 },
             Step::ForwardWaitCancelled { k: 2 },
             Step::CommentRefused {

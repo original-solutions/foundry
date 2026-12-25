@@ -7,7 +7,7 @@ import { about, type Ahead } from "./ahead";
 import { type Group, groupsOf } from "./BlockedView";
 import { CardMenu, type LabelChoices, LabelMenuButton, useCardActs } from "./CardMenu";
 import { ChangeFlag } from "./ChangeFlag";
-import { Head, INNER } from "./FlowCard";
+import { Head, INNER, ReadyReason } from "./FlowCard";
 import { changeLabels, type LabelAsk, type LabelChange, useLabels } from "./labels";
 import { BUTTON, look } from "./look";
 import { type FlowCard, topBlocker, unlocks, upNextGroups } from "./place";
@@ -194,6 +194,7 @@ function Row({ card, place, shared }: { card: FlowCard; place?: number; shared: 
         {high && <span className={`text-[11px] text-(--flow-dim) ${starts === undefined ? "" : GIVES_WAY}`}>high</span>}
       </div>
       <h3 className="text-xs leading-4 font-normal break-words text-(--flow-text)">{titleOf(card)}</h3>
+      {place !== undefined && <ReadyReason card={card} />}
     </Entry>
   );
 }
@@ -229,6 +230,7 @@ function Next({ card, shared }: { card: FlowCard; shared: Shared }) {
         <Unlocks count={shared.counts.get(card.key)} />
       </div>
       <h3 className="text-sm leading-[19px] font-semibold break-words text-(--flow-text)">{titleOf(card)}</h3>
+      <ReadyReason card={card} />
       <div data-meta className="flex items-baseline gap-2 text-[11px] text-(--flow-dim)">
         {choices === undefined ? meta : <LabelMenuButton choices={choices}>{meta}</LabelMenuButton>}
         <StartsIn left={shared.starts.get(card.key)} words />

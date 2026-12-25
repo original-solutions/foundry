@@ -574,7 +574,7 @@ impl Gate<'_, '_> {
         let can_take = placing::could_take(
             self.ctx.view,
             &paused,
-            &self.ctx.project.fleet_login,
+            placing::For::any(&self.ctx.project.fleet_login),
             placing::Need::Council,
         );
         if can_take.contains(&machine) {

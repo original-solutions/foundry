@@ -6550,6 +6550,71 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         assert!(!has_step(&flow.rig, &flow.run, "gate-could-not-run "));
                     }
 
+                    #[test]
+                    fn a_ruled_gate_waits_for_an_allowed_machine_while_another_is_free() {
+                        let mut flow = arbitrated();
+                        wrong(&mut flow);
+                        let mini = MachineId(uuid::Uuid::from_u128(0x4d));
+                        let mut settings = shared();
+                        settings.machines.push(Machine {
+                            id: mini,
+                            name: "mini".into(),
+                            address: String::new(),
+                            key: Hex::default(),
+                        });
+                        settings.project_factory.insert(
+                            project_id(),
+                            foundry_proto::factory::ProjectFactory {
+                                machines: [mini].into(),
+                                ..Default::default()
+                            },
+                        );
+                        let held =
+                            super::super::super::super::super::gate_session_in_ci::gate_machine();
+                        flow.rig.view = StoreView::builder()
+                            .online(builder())
+                            .online(machine())
+                            .sample(sample(builder(), 0))
+                            .sample(sample(machine(), 0))
+                            .held(builder(), held.clone())
+                            .speaks(builder(), foundry_proto::messages::REVIEW_SESSION_SINCE)
+                            .held(machine(), held)
+                            .speaks(machine(), foundry_proto::messages::SANDBOX_SINCE)
+                            .session(session_record(
+                                builder(),
+                                session(),
+                                workspace(),
+                                SessionState::Idle,
+                            ))
+                            .turn(SessionTurn {
+                                session: session(),
+                                workspace: workspace(),
+                                project: project_id(),
+                                turn: 2,
+                                prompts: 2,
+                                question: false,
+                            })
+                            .build();
+                        let step = advance(
+                            &flow.rig.ctx(),
+                            &flow.run,
+                            &settings,
+                            &mut open_slots(),
+                            &Alone,
+                        )
+                        .unwrap();
+                        let GateStep::Waiting { reason } = step else {
+                            panic!("{step:?} {:?}", flow.rig.steps(&flow.run));
+                        };
+                        assert_eq!(
+                            reason,
+                            "waiting for room, 1 of 1 in the gate queue; waiting for an allowed machine: mini: offline"
+                        );
+                        no_ruled_gate(&flow);
+                        assert!(!has_step(&flow.rig, &flow.run, "review-could-not-run "));
+                        assert!(!has_step(&flow.rig, &flow.run, "gate-could-not-run "));
+                    }
+
                     fn no_gate_machine(flow: &mut Flow) {
                         flow.rig.view = StoreView::builder()
                             .online(builder())

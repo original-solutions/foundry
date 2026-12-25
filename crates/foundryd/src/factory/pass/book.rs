@@ -234,13 +234,15 @@ impl Queueing<'_> {
         let on = state.counted(view);
         let kept = state.for_gates(
             view,
+            settings,
             &settings.paused,
             Some(self.ticket.project),
             None,
             need,
         );
         let count = |machine| on.get(&machine).copied().unwrap_or(0);
-        let picked = placing::place_check(view, settings, login, need, &count, &kept)?;
+        let who = placing::For::project(login, settings, self.ticket.project);
+        let picked = placing::place_check(view, settings, who, need, &count, &kept)?;
         if state.current(self.ticket) {
             let holds = state.holds.entry(self.ticket.project).or_default();
             holds.retain(|hold| hold.run.is_some() || hold.gate.as_deref() != Some(name));
@@ -315,7 +317,7 @@ impl placing::GateRoom for Queueing<'_> {
         &self,
         view: &dyn FleetView,
         settings: &SharedSettings,
-        login: &str,
+        who: placing::For<'_>,
         need: placing::Need,
         run: &RunId,
         name: &str,
@@ -336,6 +338,7 @@ impl placing::GateRoom for Queueing<'_> {
         }
         let kept = state.for_gates(
             view,
+            settings,
             &settings.paused,
             Some(self.ticket.project),
             (!shadow).then_some(run),
@@ -344,7 +347,7 @@ impl placing::GateRoom for Queueing<'_> {
         let picked = placing::place_check(
             view,
             settings,
-            login,
+            who,
             need,
             &|machine| on.get(&machine).copied().unwrap_or(0),
             &kept,
@@ -388,6 +391,7 @@ fn reviews(need: placing::Need) -> bool {
             | placing::Need::Director
             | placing::Need::ReleaseManager
             | placing::Need::Council
+            | placing::Need::Shadow
             | placing::Need::Thread { .. }
     )
 }
@@ -422,6 +426,7 @@ impl placing::Shares for Booking<'_> {
     fn choose(
         &self,
         view: &dyn FleetView,
+        settings: &SharedSettings,
         hold: bool,
         choose: &mut dyn FnMut(&placing::Count<'_>, &placing::ForGates) -> Option<MachineId>,
     ) {
@@ -430,6 +435,7 @@ impl placing::Shares for Booking<'_> {
         let for_gates = if self.step.is_none() {
             state.for_gates(
                 view,
+                settings,
                 &BTreeSet::new(),
                 Some(self.ticket.project),
                 None,
@@ -506,6 +512,7 @@ impl BookState {
     fn for_gates(
         &self,
         view: &dyn FleetView,
+        settings: &SharedSettings,
         paused: &BTreeSet<MachineId>,
         viewer: Option<ProjectId>,
         before: Option<&RunId>,
@@ -525,7 +532,8 @@ impl BookState {
                 continue;
             }
             gates += 1;
-            machines.extend(placing::could_take(view, paused, &entry.login, entry.need));
+            let who = placing::For::project(&entry.login, settings, entry.project);
+            machines.extend(placing::could_take(view, paused, who, entry.need));
         }
         placing::ForGates { machines, gates }
     }
@@ -824,7 +832,7 @@ impl Book {
         &self,
         ticket: Ticket,
         shared: &SharedSettings,
-    ) -> Vec<(String, String)> {
+    ) -> Vec<placing::Kept> {
         let state = self.lock();
         if !state.current(ticket) {
             return Vec::new();
@@ -841,7 +849,13 @@ impl Book {
                     .is_some_and(|(pass, count)| *pass == mark.pass && *count >= 2);
                 !expired && stronger(&state.claimant(**project, shared), &own)
             })
-            .map(|(_, mark)| (mark.login.clone(), mark.name.clone()))
+            .map(|(project, mark)| placing::Kept {
+                login: mark.login.clone(),
+                name: mark.name.clone(),
+                machines: placing::allowed_machines(shared, *project)
+                    .cloned()
+                    .unwrap_or_default(),
+            })
             .collect()
     }
 
@@ -904,7 +918,7 @@ impl Book {
         let mut state = self.lock();
         let on = state.counted(view);
         let need = placing::Need::Thread { slot };
-        let kept = state.for_gates(view, &settings.paused, None, None, need);
+        let kept = state.for_gates(view, settings, &settings.paused, None, None, need);
         let machine = placing::place_thread(
             view,
             settings,
