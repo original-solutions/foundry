@@ -285,3 +285,268 @@ fn a_waiting_gate_session_keeps_no_machine_that_has_not_heard_of_its_project() {
         Ok(builder_machine())
     );
 }
+
+mod a_worker_the_coordinator_s_records_stop_reaching {
+    use super::super::following_a_building_run::building_with_report;
+    use super::*;
+    use crate::factory::cutoff::{CUT_OFF_AFTER, TICK};
+    use crate::factory::held;
+    use crate::factory::status::Freshness;
+    use crate::wall::system_ms;
+    use foundry_proto::settings::Project;
+    use std::sync::atomic::AtomicU64;
+
+    const MINUTE_MS: u64 = 60_000;
+    const HELD_BACK: Duration = Duration::from_secs(40 * 60);
+
+    struct Made {
+        workspace: WorkspaceId,
+        name: String,
+        archived: bool,
+        session: Option<(SessionId, SessionState)>,
+    }
+
+    struct Builder {
+        rig: Rig,
+        run: RunId,
+        wall: Arc<AtomicU64>,
+        _dir: tempfile::TempDir,
+        store: Arc<Mutex<Store>>,
+        freshness: Freshness,
+        records_flow: bool,
+        running_since: Option<Duration>,
+        made: Vec<Made>,
+        calls_seen: usize,
+        started: Vec<SessionId>,
+        cut_off: Vec<SessionId>,
+    }
+
+    fn workspace(n: u128) -> WorkspaceId {
+        WorkspaceId(uuid::Uuid::from_u128(n))
+    }
+
+    fn session(n: u128) -> SessionId {
+        SessionId(uuid::Uuid::from_u128(n))
+    }
+
+    fn running(state: SessionState) -> bool {
+        matches!(state, SessionState::Working | SessionState::Idle)
+    }
+
+    fn builder() -> Builder {
+        let wall = Arc::new(AtomicU64::new(system_ms() - 70 * MINUTE_MS));
+        let read = wall.clone();
+        let mut rig = Rig::new();
+        rig.ledger = rig
+            .ledger
+            .at(1)
+            .with_wall(Arc::new(move || read.load(Ordering::SeqCst)));
+        let run = building_with_report(&mut rig);
+        rig.ledger
+            .write(
+                &run,
+                &Event::SessionLaunched {
+                    thread_id: session(0x56).to_string(),
+                    worktree: Some(workspace(0x55).to_string()),
+                    branch: Some("fac/5-1".into()),
+                    model_instance: None,
+                    model: None,
+                    model_options: None,
+                    resumed_from: None,
+                    base: Some("main".into()),
+                    title: Some("Issue 5".into()),
+                },
+                &Cause::new(CauseStep::Start, "test"),
+            )
+            .unwrap();
+        for n in [0xa0_u128, 0xb0] {
+            rig.worker.inner.on_create(Ok(workspace(n + 5)));
+            rig.worker.inner.on_start_session(Ok(session(n + 6)));
+        }
+        let (dir, store) = open_store();
+        let mut settings = SharedSettings {
+            seq: 9,
+            projects: vec![Project {
+                id: project_id(),
+                name: "foundry".into(),
+                repo: format!("https://github.com/{REPO}.git"),
+            }],
+            ..SharedSettings::default()
+        };
+        settings.project_factory.insert(
+            project_id(),
+            ProjectFactory {
+                on: true,
+                ..ProjectFactory::default()
+            },
+        );
+        assert!(store.lock().unwrap().apply_settings(settings).unwrap());
+        let freshness = Freshness::new(rig.clock.clone());
+        Builder {
+            rig,
+            run,
+            wall,
+            _dir: dir,
+            store,
+            freshness,
+            records_flow: true,
+            running_since: None,
+            made: vec![Made {
+                workspace: workspace(0x55),
+                name: "fac/5-1".into(),
+                archived: false,
+                session: Some((session(0x56), SessionState::Working)),
+            }],
+            calls_seen: 0,
+            started: Vec::new(),
+            cut_off: Vec::new(),
+        }
+    }
+
+    impl Builder {
+        fn runs_for(&mut self, time: Duration) {
+            for _ in 0..time.as_secs() / TICK.as_secs() {
+                self.tick();
+            }
+        }
+
+        fn tick(&mut self) {
+            self.rig.clock.advance(TICK);
+            self.wall
+                .fetch_add(TICK.as_millis() as u64, Ordering::SeqCst);
+            self.end_what_is_cut_off();
+            let unheard = self.says_what_it_has_not_heard();
+            self.show(&unheard);
+            let report = self.rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            if self.records_flow {
+                self.freshness.received(&self.rig.status());
+            }
+            self.do_what_was_asked();
+        }
+
+        fn end_what_is_cut_off(&mut self) {
+            let now = self.rig.clock.now();
+            let mut live: Vec<&mut (SessionId, SessionState)> = self
+                .made
+                .iter_mut()
+                .filter(|made| !made.archived)
+                .filter_map(|made| made.session.as_mut())
+                .filter(|(_, state)| running(*state))
+                .collect();
+            if live.is_empty() {
+                self.running_since = None;
+                return;
+            }
+            let since = *self.running_since.get_or_insert(now);
+            let quiet = self.freshness.since_holding(project_id()).min(now - since);
+            if quiet < CUT_OFF_AFTER {
+                return;
+            }
+            for (id, state) in &mut live {
+                *state = SessionState::Failed;
+                self.cut_off.push(*id);
+            }
+        }
+
+        fn says_what_it_has_not_heard(&self) -> Vec<ProjectId> {
+            let mut store = self.store.lock().unwrap();
+            let unheard = held::unheard(&store, builder_machine(), &self.freshness).unwrap();
+            store
+                .write_own_factory(builder_machine(), FactoryBody::Held(holding(&unheard)))
+                .unwrap();
+            unheard
+        }
+
+        fn show(&mut self, unheard: &[ProjectId]) {
+            let mut view = StoreView::builder()
+                .online(me())
+                .online(builder_machine())
+                .sample(sample(builder_machine(), 0))
+                .held(builder_machine(), holding(unheard));
+            for made in &self.made {
+                let record = workspace_record(builder_machine(), made.workspace, &made.name);
+                view = view.workspace(if made.archived { record.gone() } else { record });
+                if let Some((id, state)) = made.session {
+                    let mut record =
+                        session_record(builder_machine(), id, made.workspace, state).at(2);
+                    record.body.cut_off = self.cut_off.contains(&id);
+                    view = view.session(record);
+                }
+            }
+            self.rig.view = view.build();
+        }
+
+        fn do_what_was_asked(&mut self) {
+            let calls = self.rig.worker.inner.calls();
+            for call in &calls[self.calls_seen..] {
+                match call {
+                    Call::Create { request, .. } => {
+                        let n = 0xa5 + 0x10 * (self.made.len() as u128 - 1);
+                        self.made.push(Made {
+                            workspace: workspace(n),
+                            name: request.name.clone(),
+                            archived: false,
+                            session: None,
+                        });
+                    }
+                    Call::StartSession { workspace, .. } => {
+                        let id = session(0xa6 + 0x10 * self.started.len() as u128);
+                        let made = self
+                            .made
+                            .iter_mut()
+                            .find(|made| made.workspace == *workspace)
+                            .expect("a workspace this worker made");
+                        made.session = Some((id, SessionState::Working));
+                        self.started.push(id);
+                    }
+                    Call::Archive { workspace } => {
+                        for made in &mut self.made {
+                            made.archived |= made.workspace == *workspace;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            self.calls_seen = calls.len();
+        }
+
+        fn is_building(&self) -> bool {
+            let steps = steps_of(&self.rig, &self.run);
+            self.rig.hub.labels(5) == ["factory:building"]
+                && !steps.iter().any(|step| step.starts_with("stuck"))
+        }
+
+        fn note(&self) -> Option<String> {
+            self.rig
+                .status()
+                .runs
+                .into_iter()
+                .find(|live| live.run == self.run)
+                .and_then(|live| live.note)
+        }
+    }
+
+    #[test]
+    fn for_40_minutes_the_run_stays_building_and_gets_one_session_once_they_flow() {
+        let mut builder = builder();
+        builder.runs_for(Duration::from_secs(5 * 60));
+        assert!(builder.cut_off.is_empty(), "{:?}", builder.cut_off);
+
+        builder.records_flow = false;
+        builder.runs_for(HELD_BACK);
+        assert_eq!(builder.cut_off, [session(0x56)]);
+        assert!(builder.started.is_empty(), "{:?}", builder.started);
+        assert!(builder.is_building());
+        assert_eq!(
+            builder.note(),
+            Some(format!("the resume waits for a machine: {NOT_HEARD}"))
+        );
+
+        builder.records_flow = true;
+        builder.runs_for(Duration::from_secs(20 * 60));
+        assert_eq!(builder.started, [session(0xa6)]);
+        assert_eq!(builder.cut_off, [session(0x56)]);
+        assert!(builder.is_building());
+    }
+}

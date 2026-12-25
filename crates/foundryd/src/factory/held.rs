@@ -719,7 +719,7 @@ fn check(
     }
 }
 
-fn unheard(
+pub(super) fn unheard(
     store: &Store,
     me: MachineId,
     freshness: &Freshness,
