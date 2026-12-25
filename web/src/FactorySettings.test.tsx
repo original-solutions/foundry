@@ -440,6 +440,36 @@ describe("ProjectFactoryControls and the director login", () => {
   });
 });
 
+describe("ProjectFactoryControls and the merge queue", () => {
+  it("keeps the queue the project holds, and leaves it out of the request, through a chain of unreadable answers", async () => {
+    const project = { id: "p1", name: "demo", repo: "https://github.com/acme/demo.git" };
+    const start: ProjectFactory = { on: false, logins: ["bot"], login: "bot", paused: false, priority: "normal", merge_queue: "auto" };
+    const a1: ProjectFactory = { ...start, on: true };
+    const a2: ProjectFactory = { ...a1, paused: true };
+    const hold: { set: (f: ProjectFactory) => void } = { set: () => {} };
+    function Harness() {
+      const [f, setF] = useState(start);
+      hold.set = setF;
+      return <ProjectFactoryControls project={project} factory={f} />;
+    }
+    const toggle = () => screen.getByRole("switch", { name: "Factory for demo" }) as HTMLInputElement;
+    const unreadable = (f: ProjectFactory) => json(200, { unreadable: true, factory: { ...f, logins: ["•••"], login: "•••", priority: "•••", merge_queue: "•••" } });
+    const calls = mockFetch(unreadable(a1), unreadable(a2));
+    await renderApp(<Harness />);
+    fireEvent.click(toggle());
+    await waitFor(() => expect(toggle().checked).toBe(true));
+    await waitFor(() => expect(toggle().disabled).toBe(false));
+    fireEvent.click(toggle());
+    await waitFor(() => expect(toggle().checked).toBe(false));
+    act(() => hold.set(a1));
+    expect(toggle().checked).toBe(false);
+    expect(calls.map((call) => call.body)).toEqual([
+      { on: true, paused: false, logins: ["bot"] },
+      { on: true, paused: true, logins: ["bot"] },
+    ]);
+  });
+});
+
 describe("ProjectFactoryControls, one Factory switch with no pause", () => {
   const project = { id: "p1", name: "demo", repo: "https://github.com/acme/demo.git" };
   const toggle = () => screen.getByRole("switch", { name: "Factory for demo" });

@@ -1761,7 +1761,7 @@ mod legacy_login_tests {
     use crate::assert_round_trip;
     use crate::factory::ProjectFactory;
     use crate::ids::ProjectId;
-    use crate::settings::{Overwritten, SettingKey, SettingValue, Stamp};
+    use crate::settings::{KeptFactory, Overwritten, SettingKey, SettingValue, Stamp};
 
     fn factory_of(logins: &[&str]) -> ProjectFactory {
         ProjectFactory {
@@ -1798,6 +1798,7 @@ mod legacy_login_tests {
                 project: ProjectId::random(),
                 factory: factory.clone(),
                 fields: Vec::new(),
+                keeps: KeptFactory::default(),
             }
             .for_protocol(protocol),
         }
@@ -1946,6 +1947,7 @@ mod legacy_login_tests {
                 project,
                 factory,
                 fields: Vec::new(),
+                keeps: KeptFactory::default(),
             },
         })
         .unwrap();
@@ -1965,6 +1967,7 @@ mod legacy_login_tests {
             project,
             factory,
             fields: Vec::new(),
+            keeps: KeptFactory::default(),
         };
         let marked = |edit: Edit| match edit {
             Edit::SetProjectFactory { factory, .. } => factory.legacy_login,

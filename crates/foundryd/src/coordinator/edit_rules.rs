@@ -11,12 +11,12 @@ use foundry_proto::messages::{
     RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE, SCHEDULES_SINCE,
 };
 use foundry_proto::settings::{
-    CODEX_KEYS, Edit, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Project, ProviderAccounts,
-    Schedule, SettingKey, SharedSettings, StampKey, learning_text, skill_name_ok,
+    CODEX_KEYS, Edit, KeptFactory, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Project,
+    ProviderAccounts, Schedule, SettingKey, SharedSettings, StampKey, learning_text, skill_name_ok,
 };
 use foundry_proto::units::EpochMs;
 
-use crate::factory::config::{DirectorRefusal, director_refusal};
+use crate::factory::config::DirectorRefusal;
 use crate::factory::github_repo;
 use crate::factory::ledger::events::names::FINISHED;
 use crate::factory::vims::rules::{self, Refusal, VimsAsk, field};
@@ -33,10 +33,6 @@ pub(super) fn breaks(
     let kept = match facts.sender_speaks {
         Some(speaks) => {
             let mut kept = edit.clone();
-            keep_machines(held, &mut kept, speaks);
-            if let Err(refusal) = keep_director(held, &mut kept, speaks) {
-                return Ok(Verdict::Breaks(refusal));
-            }
             keep_schedule_effort(&mut kept, speaks);
             Some(kept)
         }
@@ -477,54 +473,92 @@ pub(super) fn keep_schedule_effort(edit: &mut Edit, speaks: u16) {
     }
 }
 
-pub(super) fn keep_machines(held: &SharedSettings, edit: &mut Edit, speaks: u16) {
-    if speaks >= ALLOWED_MACHINES_SINCE {
-        return;
-    }
-    if let Edit::SetProjectFactory {
-        project, factory, ..
-    } = edit
-    {
-        factory.machines = held_machines(held, project).cloned().unwrap_or_default();
-    }
-}
-
-pub(super) fn keep_director(
+pub(super) fn keep_unnamed(
     held: &SharedSettings,
     edit: &mut Edit,
-    speaks: u16,
+    speaks: Option<u16>,
 ) -> Result<(), Refusal> {
-    if speaks >= DIRECTOR_SETTINGS_SINCE {
+    let Edit::SetProjectFactory {
+        project,
+        factory,
+        keeps,
+        ..
+    } = edit
+    else {
+        return Ok(());
+    };
+    if let Some(speaks) = speaks {
+        keeps.machines |= speaks < ALLOWED_MACHINES_SINCE;
+        keeps.director |= speaks < DIRECTOR_SETTINGS_SINCE;
+    }
+    fill_unnamed(held, project, factory, keeps);
+    if !keeps.director && !keeps.logins {
         return Ok(());
     }
-    if let Edit::SetProjectFactory {
-        project, factory, ..
-    } = edit
-    {
-        factory.director = held_director(held, project).to_owned();
-        if let Some(refusal) = kept_director_refusal(factory, speaks) {
-            return Err(refusal);
-        }
+    match new_login_is_director(held, project, factory) {
+        Some(login) => Err(kept_clash(login, keeps, speaks)),
+        None => Ok(()),
     }
-    Ok(())
 }
 
-fn kept_director_refusal(factory: &ProjectFactory, speaks: u16) -> Option<Refusal> {
-    if factory.director.is_empty() {
-        return None;
+pub(crate) fn fill_unnamed(
+    held: &SharedSettings,
+    project: &ProjectId,
+    factory: &mut ProjectFactory,
+    keeps: &KeptFactory,
+) {
+    if keeps.machines {
+        factory.machines = held_machines(held, project).cloned().unwrap_or_default();
     }
-    let refusal = director_refusal(&factory.director, &factory.logins, &[])?;
-    if !matches!(refusal, DirectorRefusal::FactoryLogin(_)) {
-        return None;
+    if keeps.priority {
+        factory.priority = held.priority_of(*project);
     }
-    Some(Refusal::of(
-        format!(
-            "keeps the project's Director login, as the machine that sent the edit speaks \
-             protocol {speaks} and a Director login needs protocol {DIRECTOR_SETTINGS_SINCE}, so the edit \
-             was not made: {refusal}"
+    if keeps.director {
+        factory.director = held_director(held, project).to_owned();
+    }
+    if keeps.logins {
+        let named = factory.logins.first();
+        let held_logins = held.project_factory.get(project).map(|held| &held.logins);
+        let starts_the_same = |logins: &&Vec<String>| {
+            logins
+                .first()
+                .zip(named)
+                .is_some_and(|(held, named)| held.eq_ignore_ascii_case(named))
+        };
+        match held_logins.filter(starts_the_same) {
+            Some(logins) => factory.logins = logins.clone(),
+            None => factory.logins.truncate(1),
+        }
+    }
+}
+
+fn new_login_is_director<'a>(
+    held: &SharedSettings,
+    project: &ProjectId,
+    factory: &'a ProjectFactory,
+) -> Option<&'a str> {
+    let is_director = |login: &&String| login.eq_ignore_ascii_case(&factory.director);
+    let login = factory.logins.iter().find(is_director)?;
+    let clash_held = held.project_factory.get(project).is_some_and(|held| {
+        is_director(&&held.director) && held.logins.iter().any(|login| is_director(&login))
+    });
+    (!clash_held).then_some(login)
+}
+
+fn kept_clash(login: &str, keeps: &KeptFactory, speaks: Option<u16>) -> Refusal {
+    let kept = match speaks.filter(|speaks| *speaks < DIRECTOR_SETTINGS_SINCE) {
+        Some(speaks) => format!(
+            "the project's Director login, as the machine that sent the edit speaks protocol \
+             {speaks} and a Director login needs protocol {DIRECTOR_SETTINGS_SINCE}"
         ),
+        None if keeps.director => "the project's Director login".to_owned(),
+        None => "the project's factory logins".to_owned(),
+    };
+    let refusal = DirectorRefusal::FactoryLogin(login.to_owned());
+    Refusal::of(
+        format!("keeps {kept}, so the edit was not made: {refusal}"),
         Some(field::DIRECTOR),
-    ))
+    )
 }
 
 pub(super) fn passed_on_refusal_of(

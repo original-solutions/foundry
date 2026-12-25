@@ -584,8 +584,8 @@ macro_rules! forward_tracker {
         }
     };
     (@ $to:ident merge_pull_request) => {
-        fn merge_pull_request(&self, repo: &str, pr: u64, sha: &str) -> ::std::result::Result<(), $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::merge_pull_request(self.$to(), repo, pr, sha)
+        fn merge_pull_request(&self, repo: &str, pr: u64, sha: &str, may_send: &mut dyn FnMut() -> bool) -> ::std::result::Result<bool, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::merge_pull_request(self.$to(), repo, pr, sha, may_send)
         }
     };
     (@ $to:ident put_file) => {
@@ -958,7 +958,13 @@ pub trait Tracker: Send + Sync {
     /// done.
     fn mark_pr_draft(&self, repo: &str, pr: u64) -> Result<(), TrackerError>;
 
-    fn merge_pull_request(&self, repo: &str, pr: u64, sha: &str) -> Result<(), TrackerError>;
+    fn merge_pull_request(
+        &self,
+        repo: &str,
+        pr: u64,
+        sha: &str,
+        may_send: &mut dyn FnMut() -> bool,
+    ) -> Result<bool, TrackerError>;
 
     fn put_file(
         &self,
@@ -1376,8 +1382,14 @@ impl<T: Gh> Tracker for T {
         write::mark_pr_draft(self, repo, pr)
     }
 
-    fn merge_pull_request(&self, repo: &str, pr: u64, sha: &str) -> Result<(), TrackerError> {
-        write::merge_pull_request(self, repo, pr, sha)
+    fn merge_pull_request(
+        &self,
+        repo: &str,
+        pr: u64,
+        sha: &str,
+        may_send: &mut dyn FnMut() -> bool,
+    ) -> Result<bool, TrackerError> {
+        write::merge_pull_request(self, repo, pr, sha, may_send)
     }
 
     fn put_file(

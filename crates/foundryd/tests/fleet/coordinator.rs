@@ -17,8 +17,8 @@ use foundry_proto::messages::{
 };
 use foundry_proto::record::AnyRecord;
 use foundry_proto::settings::{
-    Edit, EditId, Hour, Lesson, Limits, Minute, Outcome, Overwritten, Project, Schedule,
-    SettingKey, SettingValue, SharedSettings, Stamp, StampKey, When,
+    Edit, EditId, Hour, KeptFactory, Lesson, Limits, Minute, Outcome, Overwritten, Project,
+    Schedule, SettingKey, SettingValue, SharedSettings, Stamp, StampKey, When,
 };
 use foundry_proto::state::TerminalState;
 use foundry_proto::units::{Bytes, EpochMs};
@@ -2872,6 +2872,7 @@ fn set_project_factory(n: u128, login: &str) -> Edit {
             ..Default::default()
         },
         fields: Vec::new(),
+        keeps: KeptFactory::default(),
     }
 }
 
@@ -3975,6 +3976,7 @@ mod overflow {
                 ..ProjectFactory::default()
             },
             fields: Vec::new(),
+            keeps: KeptFactory::default(),
         };
         let vims_on = Edit::SetProjectHost {
             project: project(1, "").id,

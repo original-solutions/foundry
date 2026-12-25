@@ -954,11 +954,15 @@ pub fn merge_pull_request<G: Gh + ?Sized>(
     repo: &str,
     pr: u64,
     sha: &str,
-) -> Result<(), TrackerError> {
+    may_send: &mut dyn FnMut() -> bool,
+) -> Result<bool, TrackerError> {
     if !text::is_commit_id(sha) {
         return Err(invalid_argument(sha, "a full commit id"));
     }
     let body = squash_message(gh, repo, pr)?;
+    if !may_send() {
+        return Ok(false);
+    }
     let mut args = repo_args(&["pr", "merge", &pr.to_string()], repo);
     args.extend([
         "--squash".to_owned(),
@@ -968,10 +972,10 @@ pub fn merge_pull_request<G: Gh + ?Sized>(
         body,
     ]);
     let Err(original) = call(gh, &args) else {
-        return Ok(());
+        return Ok(true);
     };
     match pull_request(gh, repo, pr) {
-        Ok(Some(pull)) if pull.merged => Ok(()),
+        Ok(Some(pull)) if pull.merged => Ok(true),
         _ => Err(original),
     }
 }
@@ -3918,7 +3922,7 @@ mod merge_from_the_board {
     #[test]
     fn merge_pull_request_squash_merges_pinned_to_the_commit() {
         let fake = FakeTracker::answering([Answer::ok(one_commit()), Answer::ok("")]);
-        fake.merge_pull_request(REPO, 9, SHA).unwrap();
+        fake.merge_pull_request(REPO, 9, SHA, &mut || true).unwrap();
         assert_eq!(fake.calls(), vec![commits_call(), merge_call()]);
     }
 
@@ -3931,7 +3935,7 @@ mod merge_from_the_board {
             ])),
             Answer::ok(""),
         ]);
-        fake.merge_pull_request(REPO, 9, SHA).unwrap();
+        fake.merge_pull_request(REPO, 9, SHA, &mut || true).unwrap();
         let calls = fake.calls();
         assert_eq!(calls.len(), 2, "{calls:?}");
         assert_eq!(calls[0], commits_call());
@@ -3944,10 +3948,24 @@ mod merge_from_the_board {
     }
 
     #[test]
+    fn merge_pull_request_asks_whether_it_still_may_after_the_commits_and_sends_nothing_when_it_may_not()
+     {
+        let fake = FakeTracker::answering([Answer::ok(one_commit())]);
+        let mut asked_after = Vec::new();
+        let sent = fake.merge_pull_request(REPO, 9, SHA, &mut || {
+            asked_after.push(fake.calls());
+            false
+        });
+        assert!(!sent.unwrap());
+        assert_eq!(asked_after, [vec![commits_call()]]);
+        assert_eq!(fake.calls(), vec![commits_call()]);
+    }
+
+    #[test]
     fn merge_pull_request_reads_every_page_of_commits() {
         let pages = format!("{}\n{}", commits_reply(&["one"]), commits_reply(&["two\n"]));
         let fake = FakeTracker::answering([Answer::ok(pages), Answer::ok("")]);
-        fake.merge_pull_request(REPO, 9, SHA).unwrap();
+        fake.merge_pull_request(REPO, 9, SHA, &mut || true).unwrap();
         let calls = fake.calls();
         assert_eq!(calls[1].last().map(String::as_str), Some("* one\n\n* two"));
     }
@@ -3955,12 +3973,16 @@ mod merge_from_the_board {
     #[test]
     fn merge_pull_request_whose_commits_cannot_be_read_is_that_error_and_no_merge() {
         let fake = FakeTracker::answering([Answer::fail(1, "HTTP 502: Bad Gateway")]);
-        let error = fake.merge_pull_request(REPO, 9, SHA).unwrap_err();
+        let error = fake
+            .merge_pull_request(REPO, 9, SHA, &mut || true)
+            .unwrap_err();
         assert!(error.to_string().contains("Bad Gateway"), "{error}");
         assert_eq!(fake.calls(), vec![commits_call()]);
 
         let garbled = FakeTracker::answering([Answer::ok("not json")]);
-        let error = garbled.merge_pull_request(REPO, 9, SHA).unwrap_err();
+        let error = garbled
+            .merge_pull_request(REPO, 9, SHA, &mut || true)
+            .unwrap_err();
         assert!(
             matches!(
                 error,
@@ -3978,7 +4000,9 @@ mod merge_from_the_board {
     fn merge_pull_request_refuses_what_is_no_full_commit_id_before_any_call() {
         for sha in ["", "0123456", "not-a-commit", "--help"] {
             let fake = FakeTracker::answering([]);
-            let error = fake.merge_pull_request(REPO, 9, sha).unwrap_err();
+            let error = fake
+                .merge_pull_request(REPO, 9, sha, &mut || true)
+                .unwrap_err();
             assert!(
                 matches!(
                     error,
@@ -4000,7 +4024,7 @@ mod merge_from_the_board {
             Answer::fail(1, "X Pull request rawphp/softfac#9 was already merged\n"),
             Answer::ok(pr_view("MERGED")),
         ]);
-        fake.merge_pull_request(REPO, 9, SHA).unwrap();
+        fake.merge_pull_request(REPO, 9, SHA, &mut || true).unwrap();
         assert_eq!(
             fake.calls(),
             vec![commits_call(), merge_call(), pr_view_call()]
@@ -4015,7 +4039,9 @@ mod merge_from_the_board {
             Answer::fail(1, moved),
             Answer::ok(pr_view("OPEN")),
         ]);
-        let error = fake.merge_pull_request(REPO, 9, SHA).unwrap_err();
+        let error = fake
+            .merge_pull_request(REPO, 9, SHA, &mut || true)
+            .unwrap_err();
         assert!(
             error.to_string().contains("Head branch was modified"),
             "{error}"
@@ -4030,7 +4056,9 @@ mod merge_from_the_board {
             Answer::fail(1, moved),
             Answer::fail(1, "HTTP 502: Bad Gateway"),
         ]);
-        let error = unread.merge_pull_request(REPO, 9, SHA).unwrap_err();
+        let error = unread
+            .merge_pull_request(REPO, 9, SHA, &mut || true)
+            .unwrap_err();
         assert!(
             error.to_string().contains("Head branch was modified"),
             "{error}"
@@ -4041,7 +4069,11 @@ mod merge_from_the_board {
             Answer::fail(1, moved),
             Answer::ok(pr_view("CLOSED")),
         ]);
-        assert!(closed.merge_pull_request(REPO, 9, SHA).is_err());
+        assert!(
+            closed
+                .merge_pull_request(REPO, 9, SHA, &mut || true)
+                .is_err()
+        );
     }
 
     #[test]
@@ -4062,7 +4094,7 @@ mod merge_from_the_board {
         let many: Vec<String> = (1..=250).map(|n| format!("commit {n}")).collect();
         let reply = commits_reply(&many.iter().map(String::as_str).collect::<Vec<_>>());
         let fake = FakeTracker::answering([Answer::ok(reply), Answer::ok("")]);
-        fake.merge_pull_request(REPO, 9, SHA).unwrap();
+        fake.merge_pull_request(REPO, 9, SHA, &mut || true).unwrap();
         let calls = fake.calls();
         let body = calls[1].last().unwrap();
         assert!(body.ends_with(super::TRUNCATED_NOTE), "{body}");
