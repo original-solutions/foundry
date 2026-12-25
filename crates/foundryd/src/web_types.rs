@@ -23,6 +23,7 @@ use crate::api::schedules::Create;
 use crate::api::search::{FoundIssue, IssueSearch, SkippedProject};
 use crate::api::shares::Share;
 use crate::api::{Blockers, Chosen, MachineList, Made, Resumed, Start, Waiting};
+use crate::factory::runs::answering::OpenDecision;
 use crate::placement::{Listed, Preview};
 use crate::sessions::brief::{Brief, Mark};
 use crate::usage::Usage;
@@ -86,6 +87,7 @@ fn collected(cfg: &Config) -> Collect<'_> {
     collect.visit::<Written<ProjectFactorySaved>>();
     collect.visit::<MergeQueueGate>();
     collect.visit::<RunFindings>();
+    collect.visit::<OpenDecision>();
     collect.visit::<ReadyPull>();
     collect.visit::<MachineList>();
     collect.visit::<Made>();

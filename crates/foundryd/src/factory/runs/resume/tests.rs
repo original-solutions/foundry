@@ -7598,6 +7598,7 @@ mod director {
                 url: "https://github.com/original-solutions/foundry/pull/12".into(),
                 questions: vec![],
                 decided: vec![],
+                ..Default::default()
             },
             answers: vec![Answer {
                 id: "F1".into(),

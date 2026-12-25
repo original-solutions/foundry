@@ -12,6 +12,7 @@ import { CopyLink } from "./CopyLink";
 import { button, Modal, primaryButton } from "../Modal";
 import { GithubMark, LucideFactory, LucideGitMerge, LucideGitPullRequestArrow, LucideLoader } from "./icons";
 import { BUTTON, look } from "./look";
+import { DecisionPart } from "./DecisionPart";
 import { AlertHead, DirectorBlock, NeedActions } from "./NeedYou";
 import { forgetNow, settled, useForgetRefused } from "./forgetRefused";
 import { toggleProject, useFlowFilter } from "./filter";
@@ -449,6 +450,7 @@ export function FlowCard({
             </button>
           )}
           {card.column === "need" && <DirectorBlock card={card} />}
+          {card.column === "need" && <DecisionPart card={card} />}
           {card.kind !== "alert" && (card.terminals.length > 0 || card.ended) && (
             <ul className="flex flex-col border-t border-(--flow-border) pt-1.5">
               {card.terminals

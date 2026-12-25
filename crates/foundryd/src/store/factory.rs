@@ -22,7 +22,7 @@ use foundry_proto::director_thread::{
 use foundry_proto::factory::{
     AccountRecord, CouncilSettleRecord, DirectorRecord, FactoryBody, FactoryRecord, FactoryStatus,
     HostRun, HostRunBody, HostSession, MachineHeld, ManualWorkspace, QueueRecord, ResumeAsk,
-    RunEvent, RunId, SessionTurn,
+    RunAnswerRecord, RunEvent, RunId, SessionTurn,
 };
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, SessionId, WorkspaceId};
 use foundry_proto::record::AnyRecord;
@@ -66,6 +66,13 @@ pub struct StoredResumeAsk {
     pub owner: MachineId,
     pub version: u64,
     pub record: ResumeAsk,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredRunAnswer {
+    pub owner: MachineId,
+    pub version: u64,
+    pub record: RunAnswerRecord,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1445,6 +1452,41 @@ impl Store {
         Ok(held.pop())
     }
 
+    pub fn run_answer(&self, run: &RunId) -> Result<Option<StoredRunAnswer>, StoreError> {
+        let (from, to) = range(&run.to_string());
+        let mut query = self.db.read(
+            "SELECT id, owner, version, record FROM factory_records
+             WHERE kind = 'run_answer' AND id >= ?1 AND id < ?2",
+        )?;
+        let rows = query.query_map(params![from, to], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                parse_machine(1, &row.get::<_, String>(1)?)?,
+                from_sql(row.get::<_, i64>(2)?),
+                row.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut newest: Option<StoredRunAnswer> = None;
+        for row in rows {
+            let (id, owner, version, json) = row?;
+            let record = match decode_row("run_answer", &id, &json)? {
+                FactoryBody::RunAnswer(record) => record,
+                other => return Err(wrong_kind_of("run_answer", &id, &other)),
+            };
+            if newest
+                .as_ref()
+                .is_none_or(|held| record.generation > held.record.generation)
+            {
+                newest = Some(StoredRunAnswer {
+                    owner,
+                    version,
+                    record,
+                });
+            }
+        }
+        Ok(newest)
+    }
+
     pub fn resume_asks(&self, repo: &str) -> Result<Vec<StoredResumeAsk>, StoreError> {
         let Some((repo, from, to)) = run_key_range(repo) else {
             return Ok(Vec::new());
@@ -2669,7 +2711,8 @@ fn apply_factory_in_tx(
         | FactoryBody::HostSession(HostSession { generation, .. })
         | FactoryBody::Director(DirectorRecord { generation, .. })
         | FactoryBody::ResumeAsk(ResumeAsk { generation, .. })
-        | FactoryBody::Queue(QueueRecord { generation, .. }) => {
+        | FactoryBody::Queue(QueueRecord { generation, .. })
+        | FactoryBody::RunAnswer(RunAnswerRecord { generation, .. }) => {
             to_sql("generation", *generation)?;
         }
         FactoryBody::DirectorEvent(DirectorEvent { place, .. })
@@ -6703,5 +6746,68 @@ mod hand_off {
         assert!(!store.proposal_saved(&summary, 0).unwrap());
         assert!(!store.proposal_saved(&summary, 10).unwrap());
         assert!(!store.proposal_saved(&place(3, 2), 1).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod run_answers {
+    use foundry_proto::factory::{
+        AnswerKind, FactoryBody, FactoryRecord, GivenAnswer, RunAnswerRecord, RunId,
+    };
+    use foundry_proto::ids::MachineId;
+
+    use crate::store::{Applied, Store};
+
+    fn answer(attempt: u32, generation: u64, text: &str) -> RunAnswerRecord {
+        RunAnswerRecord {
+            run: RunId::new("acme/app", 7, attempt).unwrap(),
+            generation,
+            answers: vec![GivenAnswer {
+                id: "f1".into(),
+                kind: AnswerKind::Settle,
+                text: text.into(),
+            }],
+            logins: Vec::new(),
+            posted: None,
+            resumed: false,
+            failed: None,
+        }
+    }
+
+    #[test]
+    fn a_runs_answer_is_the_one_of_its_highest_generation_and_no_other_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
+        let stuck = RunId::new("acme/app", 7, 1).unwrap();
+        assert_eq!(store.run_answer(&stuck).unwrap(), None);
+        for (version, record) in [
+            (3, answer(1, 10, "newest")),
+            (9, answer(1, 9, "older")),
+            (5, answer(11, 12, "another attempt")),
+        ] {
+            let owner = MachineId::random();
+            let record = FactoryRecord {
+                owner,
+                version,
+                body: FactoryBody::RunAnswer(record),
+            };
+            assert_eq!(
+                store.apply_factory(&record, owner).unwrap(),
+                Applied::Stored
+            );
+        }
+        let read = store.run_answer(&stuck).unwrap().unwrap();
+        assert_eq!((read.version, read.record), (3, answer(1, 10, "newest")));
+    }
+
+    #[test]
+    fn an_answer_whose_generation_sqlite_cannot_hold_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
+        let written = store.write_own_factory(
+            MachineId::random(),
+            FactoryBody::RunAnswer(answer(1, u64::MAX, "too high")),
+        );
+        assert!(written.is_err());
     }
 }

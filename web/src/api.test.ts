@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, resumeRun, type Skill, type SkillId, HIDDEN_BEFORE_FLAG, archiveWorkspace, saveFactorySettings, setIssueLabels, post, closeTerminal, searchIssues, createWorkspace, installUpdate, listMachines, sendFile, sendWorkspaceFile, digest, sessionBriefs, sessionTrail, thisMachine, unsettleSession, forgetSession, workspaceChanges, workspaceCommit, workspaceShipping } from "./api";
+import { answerDecision, ApiError, openDecision, resumeRun, type Skill, type SkillId, HIDDEN_BEFORE_FLAG, archiveWorkspace, saveFactorySettings, setIssueLabels, post, closeTerminal, searchIssues, createWorkspace, installUpdate, listMachines, sendFile, sendWorkspaceFile, digest, sessionBriefs, sessionTrail, thisMachine, unsettleSession, forgetSession, workspaceChanges, workspaceCommit, workspaceShipping } from "./api";
 import { json, mockFetch } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -545,5 +545,39 @@ describe("unattended work", () => {
   it("gives back the daemon's reason when the digest cannot be read", async () => {
     answer(json(503, { error: "the store is busy" }));
     await expect(digest(5)).rejects.toThrow("the store is busy");
+  });
+});
+
+describe("the Director's open question", () => {
+  const told = { issue: 7, issue_url: "https://github.com/acme/app/issues/7", pr: 9, pr_url: "https://github.com/acme/app/pull/9", questions: [], decided: [] };
+  const answers = [{ id: "f3", kind: "settle" as const, text: "Accepted." }];
+
+  it("is read from the run's decision route", async () => {
+    const calls = mockFetch(json(200, told));
+    expect(await openDecision("p/1")).toEqual(told);
+    expect(calls).toEqual([{ url: "/api/factory/runs/p%2F1/decision", method: "POST", body: {} }]);
+  });
+
+  it.each([
+    ["the answers", answers, { answers }],
+    ["nothing on a Retry", undefined, {}],
+  ])("is answered with %s", async (_, sent, body) => {
+    const calls = mockFetch(json(200, told));
+    expect(await answerDecision("r1", sent)).toEqual(told);
+    expect(calls).toEqual([{ url: "/api/factory/runs/r1/answer", method: "POST", body }]);
+  });
+
+  it("is read again when the answer came back hidden, and is not sent again", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => json(200, (urls.push(url), url.endsWith("/answer")) ? { ...told, unreadable: true } : told)));
+    expect(await answerDecision("r1", answers)).toEqual(told);
+    expect(urls).toEqual(["/api/factory/runs/r1/answer", "/api/factory/runs/r1/decision"]);
+  });
+
+  it("gives back the daemon's reason when another person answered first", async () => {
+    answer(json(409, { error: "the question of run r1 is already answered, so nothing more was posted" }));
+    const error = await answerDecision("r1", answers).catch((e: unknown) => e);
+    expect((error as ApiError).status).toBe(409);
+    expect((error as ApiError).message).toBe("the question of run r1 is already answered, so nothing more was posted");
   });
 });

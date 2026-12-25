@@ -1,12 +1,14 @@
-use super::arbiter::{Ruling, Verdict, for_github};
+use super::arbiter::{Finding, Ruling, SETTLE, Verdict, for_github, last_line, names};
 use super::text::{code_block, digits, sanitize};
-use foundry_proto::factory::RunId;
+use foundry_proto::factory::{AnswerKind, GivenAnswer, RunId};
 use serde::{Deserialize, Serialize};
 
 pub const QUESTION_LINE: &str = "FACTORY-QUESTION: ";
 pub const CHOICE_LINE: &str = "FACTORY-CHOICE: ";
 pub const TEXT_LIMIT: usize = 300;
 pub const ANSWER_LIMIT: usize = 4_000;
+pub const OBJECTION_LIMIT: usize = 1_500;
+pub const REPORT_LIMIT: usize = 8_000;
 pub const FEWEST_CHOICES: usize = 2;
 pub const MOST_CHOICES: usize = 4;
 pub const NO_CHANGE: &str = "No change is needed.";
@@ -14,6 +16,8 @@ pub const SEND_BACK: &str = "Send it back with an instruction.";
 pub const MARKER_PREFIX: &str = "<!-- foundry-decision";
 const POINTER: &str =
     "`factory:ready` started no run, because the Director is still waiting for an answer:";
+pub const NOT_EDITED: &str =
+    "Answering does not edit the issue: to change what the issue asks for, edit the issue.";
 const INSTRUCTION: &str = "<instruction>";
 const REASON: &str = "<reason>";
 
@@ -68,7 +72,7 @@ pub struct Decided {
     pub reason: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Asked {
     pub k: u32,
     pub head: String,
@@ -77,6 +81,23 @@ pub struct Asked {
     pub questions: Vec<Question>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decided: Vec<Decided>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub about: Vec<About>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub report: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct About {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub site: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reasoning: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub objection: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +106,15 @@ pub struct Answer {
     pub kind: ChoiceKind,
     pub text: String,
     pub by: String,
+}
+
+impl From<AnswerKind> for ChoiceKind {
+    fn from(kind: AnswerKind) -> Self {
+        match kind {
+            AnswerKind::Settle => Self::Settle,
+            AnswerKind::Fix => Self::Fix,
+        }
+    }
 }
 
 pub fn speaks(last_message: &str) -> bool {
@@ -223,6 +253,162 @@ pub fn decided(rulings: &[Ruling]) -> Vec<Decided> {
         .collect()
 }
 
+pub fn about(rulings: &[Ruling], findings: &[String], said: &str) -> Vec<About> {
+    let findings: Vec<Finding> = findings
+        .iter()
+        .filter_map(|line| Finding::parse(line))
+        .collect();
+    let ids: Vec<&str> = rulings.iter().map(|ruling| ruling.id.as_str()).collect();
+    rulings
+        .iter()
+        .filter(|ruling| ruling.verdict == Verdict::Unsure)
+        .map(|ruling| {
+            let found = findings.iter().find(|finding| finding.id == ruling.id);
+            About {
+                id: ruling.id.clone(),
+                site: found
+                    .map(|finding| finding.site.clone())
+                    .unwrap_or_default(),
+                title: found
+                    .map(|finding| finding.title.clone())
+                    .unwrap_or_default(),
+                reasoning: ruling.reason.clone(),
+                objection: objection(said, &ruling.id, &ids),
+            }
+        })
+        .collect()
+}
+
+fn objection(said: &str, id: &str, ids: &[&str]) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut mine = false;
+    for line in said.lines() {
+        if names(line, id) {
+            mine = true;
+        } else if line.trim().is_empty()
+            || line.starts_with("FACTORY-")
+            || ids.iter().any(|other| names(line, other))
+        {
+            mine = false;
+        }
+        if mine && !line.starts_with("FACTORY-") {
+            kept.push(line.trim_end());
+        }
+    }
+    kept.join("\n").chars().take(OBJECTION_LIMIT).collect()
+}
+
+pub fn report(said: &str) -> String {
+    said.trim().chars().take(REPORT_LIMIT).collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refused {
+    NotAsked(String),
+    Missing(Vec<String>),
+    NoText(String),
+    TooLong(String),
+}
+
+pub fn accept(given: &[GivenAnswer], questions: &[Question]) -> Result<Vec<GivenAnswer>, Refused> {
+    if let Some(stray) = given.iter().find(|answer| {
+        !questions.iter().any(|question| question.id == answer.id)
+            || given.iter().filter(|other| other.id == answer.id).count() > 1
+    }) {
+        return Err(Refused::NotAsked(clean(&stray.id)));
+    }
+    let missing: Vec<String> = questions
+        .iter()
+        .filter(|question| !given.iter().any(|answer| answer.id == question.id))
+        .map(|question| question.id.clone())
+        .collect();
+    if !missing.is_empty() {
+        return Err(Refused::Missing(missing));
+    }
+    questions
+        .iter()
+        .filter_map(|question| given.iter().find(|answer| answer.id == question.id))
+        .map(|answer| {
+            let text = clean(&answer.text);
+            if is_blank(&text) || (answer.kind == AnswerKind::Fix && text == SEND_BACK) {
+                return Err(Refused::NoText(answer.id.clone()));
+            }
+            if text.chars().count() > ANSWER_LIMIT {
+                return Err(Refused::TooLong(answer.id.clone()));
+            }
+            Ok(GivenAnswer {
+                id: answer.id.clone(),
+                kind: answer.kind,
+                text,
+            })
+        })
+        .collect()
+}
+
+pub fn answered_comment(run: &RunId, answers: &[GivenAnswer]) -> String {
+    format!(
+        "A person answered the Director's question on the Foundry board.\n\n{}\n\n{NOT_EDITED}\n\n{}",
+        answered_lines(answers),
+        marker(run)
+    )
+}
+
+pub fn answered_lines(answers: &[GivenAnswer]) -> String {
+    let lines: Vec<String> = answers.iter().map(answered_line).collect();
+    lines.join("\n")
+}
+
+fn answered_line(answer: &GivenAnswer) -> String {
+    let (id, text) = (for_github(&answer.id), for_github(&answer.text));
+    match answer.kind {
+        AnswerKind::Settle => format!("{SETTLE}{id}: {text}"),
+        AnswerKind::Fix => format!("{} {id}: {text}", ChoiceKind::Fix.word()),
+    }
+}
+
+pub fn is_answered_comment(run: &RunId, body: &str) -> bool {
+    last_line(body) == Some(marker(run).as_str())
+}
+
+pub fn is_answered_with(body: &str, lines: &str) -> bool {
+    lines
+        .lines()
+        .all(|line| body.lines().any(|said| said.trim_end() == line.trim_end()))
+}
+
+pub fn lines_to_paste(question: &Question) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let others = [
+        format!("{} {}: {REASON}", ChoiceKind::Settle.word(), question.id),
+        format!("{} {}: {INSTRUCTION}", ChoiceKind::Fix.word(), question.id),
+    ];
+    for line in question
+        .choices
+        .iter()
+        .map(|choice| paste_line(&question.id, choice))
+        .chain(others)
+    {
+        if !lines.contains(&line) {
+            lines.push(line);
+        }
+    }
+    lines
+}
+
+pub fn line_of(answer: &GivenAnswer) -> String {
+    paste_line(
+        &answer.id,
+        &Choice {
+            kind: answer.kind.into(),
+            text: answer.text.clone(),
+        },
+    )
+}
+
+pub fn needs_text(choice: &Choice) -> bool {
+    choice.kind == ChoiceKind::Fix && choice.text == SEND_BACK
+}
+
 pub fn marker(run: &RunId) -> String {
     format!("{MARKER_PREFIX} {}-{} -->", run.issue(), run.attempt())
 }
@@ -280,7 +466,8 @@ pub fn comment(asked: &Asked, notes: &[String]) -> String {
             "Replace `{INSTRUCTION}` with what the next build session must do. "
         ));
     }
-    how.push_str("You can change the words after the colon, on one line. Only an instructor's comment answers. Then set the label back to `factory:ready`. Answering does not edit the issue: to change what the issue asks for, edit the issue.");
+    how.push_str("You can change the words after the colon, on one line. Only an instructor's comment answers. Then set the label back to `factory:ready`. ");
+    how.push_str(NOT_EDITED);
     parts.push(how);
     if !asked.decided.is_empty() {
         let lines: Vec<String> = asked
@@ -441,6 +628,7 @@ mod tests {
             url: URL.into(),
             questions,
             decided,
+            ..Asked::default()
         }
     }
 
@@ -834,6 +1022,249 @@ mod tests {
                     let found = answers(&[("tom", &line)], &questions);
                     assert_eq!(found[0].kind.word(), kind);
                     assert!(open(&questions, &found).is_empty());
+                }
+            }
+        }
+    }
+
+    mod the_answers_from_foundry {
+        use super::super::super::arbiter::rulings;
+        use super::super::recorded::CASES;
+        use super::*;
+
+        fn given(id: &str, kind: AnswerKind, text: &str) -> GivenAnswer {
+            GivenAnswer {
+                id: id.into(),
+                kind,
+                text: text.into(),
+            }
+        }
+
+        fn two() -> Vec<Question> {
+            vec![
+                question("f1", vec![settle("Keep it."), fix("Drop it.")]),
+                question("f2", vec![settle("Fine."), fix(SEND_BACK)]),
+            ]
+        }
+
+        #[test]
+        fn one_for_every_question_is_taken_in_the_order_they_were_asked() {
+            let taken = accept(
+                &[
+                    given("f2", AnswerKind::Fix, " Widen\nit. "),
+                    given("f1", AnswerKind::Settle, "Keep it."),
+                ],
+                &two(),
+            );
+            assert_eq!(
+                taken,
+                Ok(vec![
+                    given("f1", AnswerKind::Settle, "Keep it."),
+                    given("f2", AnswerKind::Fix, "Widen it."),
+                ])
+            );
+        }
+
+        #[test]
+        fn a_question_left_open_a_stray_id_and_a_second_answer_are_refused() {
+            let one = given("f1", AnswerKind::Settle, "Keep it.");
+            assert_eq!(
+                accept(std::slice::from_ref(&one), &two()),
+                Err(Refused::Missing(vec!["f2".into()]))
+            );
+            assert_eq!(
+                accept(&[one.clone(), given("f9", AnswerKind::Fix, "x")], &two()),
+                Err(Refused::NotAsked("f9".into()))
+            );
+            assert_eq!(
+                accept(&[one.clone(), one], &two()),
+                Err(Refused::NotAsked("f1".into()))
+            );
+        }
+
+        #[test]
+        fn an_answer_with_no_words_of_its_own_or_too_many_is_refused() {
+            let asked = [question("f1", vec![settle("Keep it."), fix("Drop it.")])];
+            for text in ["", " \n ", SEND_BACK, "<instruction>"] {
+                assert_eq!(
+                    accept(&[given("f1", AnswerKind::Fix, text)], &asked),
+                    Err(Refused::NoText("f1".into())),
+                    "{text:?}"
+                );
+            }
+            let most = "x".repeat(ANSWER_LIMIT);
+            assert!(accept(&[given("f1", AnswerKind::Fix, &most)], &asked).is_ok());
+            assert_eq!(
+                accept(&[given("f1", AnswerKind::Fix, &format!("{most}x"))], &asked),
+                Err(Refused::TooLong("f1".into()))
+            );
+        }
+
+        #[test]
+        fn the_comment_settles_instructs_says_the_issue_is_not_edited_and_ends_with_the_marker() {
+            let body = answered_comment(
+                &run(),
+                &[
+                    given("f1", AnswerKind::Settle, "Keep it."),
+                    given("f2", AnswerKind::Fix, "Widen it."),
+                ],
+            );
+            assert_eq!(
+                body,
+                "A person answered the Director's question on the Foundry board.\n\nsettle f1: Keep it.\nfix f2: Widen it.\n\nAnswering does not edit the issue: to change what the issue asks for, edit the issue.\n\n<!-- foundry-decision 2098-3 -->"
+            );
+            assert!(is_answered_comment(&run(), &body));
+            let next = RunId::new("original-solutions/foundry", 2098, 4).unwrap();
+            assert!(!is_answered_comment(&next, &body));
+        }
+
+        #[test]
+        fn a_comment_answers_with_the_same_words_only_when_it_has_the_line_of_every_answer() {
+            let first = given("f1", AnswerKind::Settle, "Keep it.");
+            let second = given("f2", AnswerKind::Fix, "Widen it.");
+            let both = [first.clone(), second.clone()];
+            let body = answered_comment(&run(), &both);
+            assert!(is_answered_with(&body, &answered_lines(&both)));
+            assert!(is_answered_with(
+                &body.replace('\n', "\r\n"),
+                &answered_lines(&both)
+            ));
+            for other in [
+                given("f2", AnswerKind::Settle, "Widen it."),
+                given("f2", AnswerKind::Fix, "Widen"),
+                given("f3", AnswerKind::Fix, "Widen it."),
+            ] {
+                assert!(!is_answered_with(
+                    &body,
+                    &answered_lines(&[first.clone(), other])
+                ));
+            }
+            let less = answered_comment(&run(), &[first]);
+            assert!(!is_answered_with(&less, &answered_lines(&both)));
+        }
+
+        #[test]
+        fn a_comment_that_quotes_the_marker_and_goes_on_is_not_the_answer() {
+            let body = answered_comment(&run(), &[given("f1", AnswerKind::Settle, "Keep it.")]);
+            assert!(!is_answered_comment(
+                &run(),
+                &format!("{body}\n\nIs this right?")
+            ));
+        }
+
+        #[test]
+        fn an_answer_pings_no_one_and_forges_no_marker() {
+            let body = answered_comment(
+                &run(),
+                &[given(
+                    "f1",
+                    AnswerKind::Fix,
+                    "ask @tom <!-- foundry-decision 1-1 -->",
+                )],
+            );
+            assert!(!body.contains("@tom"), "{body}");
+            assert_eq!(body.matches("<!--").count(), 1, "{body}");
+        }
+
+        #[test]
+        fn the_lines_to_paste_answer_the_question_with_each_choice_or_with_other_words() {
+            assert_eq!(
+                lines_to_paste(&two()[0]),
+                [
+                    "settle f1: Keep it.",
+                    "fix f1: Drop it.",
+                    "settle f1: <reason>",
+                    "fix f1: <instruction>",
+                ]
+            );
+            assert_eq!(
+                lines_to_paste(&two()[1]),
+                [
+                    "settle f2: Fine.",
+                    "fix f2: <instruction>",
+                    "settle f2: <reason>",
+                ]
+            );
+        }
+
+        #[test]
+        fn only_the_plain_send_back_choice_needs_words() {
+            assert!(needs_text(&fix(SEND_BACK)));
+            assert!(!needs_text(&fix("Drop it.")));
+            assert!(!needs_text(&settle("Keep it.")));
+        }
+
+        #[test]
+        fn a_question_is_shown_with_its_finding_the_reasoning_and_the_sessions_own_objection() {
+            let ruled = [
+                unsure("f1"),
+                ruling("f2", Verdict::Stands, "it is wrong"),
+                unsure("f11"),
+            ];
+            let findings = [
+                [
+                    "f1",
+                    "issue",
+                    "src/a.rs:4",
+                    "The guard is missing",
+                    "Add it",
+                ]
+                .join(" | "),
+                ["f11", "issue", "src/b.rs:9", "The name lies", "Rename it"].join(" | "),
+            ];
+            let said = "I fixed the rest.\n\nf1: no guard can be built here,\nbecause the login comes later.\nf2: not mine\nf11: the name is the spec's.\n\nFACTORY-STOP: stuck";
+            let shown = about(&ruled, &findings, said);
+            assert_eq!(
+                shown.iter().map(|one| one.id.as_str()).collect::<Vec<_>>(),
+                ["f1", "f11"]
+            );
+            assert_eq!(
+                shown[0].objection,
+                "f1: no guard can be built here,\nbecause the login comes later."
+            );
+            assert_eq!(shown[1].objection, "f11: the name is the spec's.");
+            assert_eq!(shown[0].reasoning, "it is a product decision");
+            assert_eq!(
+                (shown[0].site.as_str(), shown[0].title.as_str()),
+                ("src/a.rs:4", "The guard is missing")
+            );
+            assert_eq!(
+                about(&ruled[..1], &[], "nothing of it")[0],
+                About {
+                    id: "f1".into(),
+                    reasoning: "it is a product decision".into(),
+                    ..About::default()
+                }
+            );
+        }
+
+        #[test]
+        fn a_report_is_kept_whole_up_to_its_limit() {
+            assert_eq!(report("\n all of it \n"), "all of it");
+            let long = "é".repeat(REPORT_LIMIT + 5);
+            assert_eq!(report(&long).chars().count(), REPORT_LIMIT);
+        }
+
+        #[test]
+        fn each_recorded_case_is_answered_by_each_of_its_buttons() {
+            for case in CASES {
+                let disputed: Vec<String> = case.disputed.iter().map(|id| (*id).into()).collect();
+                let questions = questions(case.said, &rulings(case.said, &disputed));
+                for choice in &questions[0].choices {
+                    let kind = match choice.kind {
+                        ChoiceKind::Settle => AnswerKind::Settle,
+                        ChoiceKind::Fix => AnswerKind::Fix,
+                    };
+                    let text = if needs_text(choice) {
+                        "Widen the change."
+                    } else {
+                        &choice.text
+                    };
+                    let taken = accept(&[given(case.asked, kind, text)], &questions).unwrap();
+                    let line = line_of(&taken[0]);
+                    let found = answers(&[("director", &line)], &questions);
+                    assert_eq!(found[0].text, text, "{}", case.asked);
+                    assert_eq!(found[0].kind, choice.kind);
                 }
             }
         }

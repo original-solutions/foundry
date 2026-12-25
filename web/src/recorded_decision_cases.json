@@ -1,0 +1,181 @@
+{
+  "about": "The four Director rulings docs/specs/stuck-runs.md names (#2098, #1991, #1934, #2041), each with the Director's last message, the disputed finding, and what the decision route tells the board. The rulings are the recorded ones. They were made before the Director asked a question with choices, so the question and choice lines, the sites and the titles are written for this file. The daemon's tests (crates/foundryd/src/api/factory.rs, answered_on_the_board, and factory/runs/start/tests.rs, answered_from_foundry) build the run from the message and compare what the route says; the browser's (web/src/flow/DecisionPart.test.tsx and web/e2e/flow-decision.spec.ts) answer it on the screen.",
+  "cases": [
+    {
+      "issue": 2098,
+      "run": "original-solutions__foundry__2098__1",
+      "title": "A person's settle names the person",
+      "director": "FACTORY-RULING: f3 unsure: the rollback hazard is real and only documented, but no guard can be built in this change and the cause is the `person@foundry` login that issue criterion 4 fixes, so accepting the restriction or changing the issue is a person's product decision.\nFACTORY-QUESTION: f3: Is the documented rollback restriction acceptable?\nFACTORY-CHOICE: f3 settle: The documented rollback restriction is accepted.\nFACTORY-CHOICE: f3 fix: Send it back with an instruction.",
+      "finding": "f3 | P1 | crates/foundryd/src/factory/settle.rs:212 | A rollback reads the new login as a stranger | none",
+      "told": {
+        "issue": 2098,
+        "issue_url": "https://github.com/original-solutions/foundry/issues/2098",
+        "pr": 2117,
+        "pr_url": "https://github.com/original-solutions/foundry/pull/2117",
+        "questions": [
+          {
+            "id": "f3",
+            "question": "Is the documented rollback restriction acceptable?",
+            "site": "crates/foundryd/src/factory/settle.rs:212",
+            "title": "A rollback reads the new login as a stranger",
+            "reasoning": "the rollback hazard is real and only documented, but no guard can be built in this change and the cause is the `person@foundry` login that issue criterion 4 fixes, so accepting the restriction or changing the issue is a person's product decision.",
+            "objection": "One finding, f3, isn't fixed and needs a person's decision.",
+            "choices": [
+              {
+                "kind": "settle",
+                "text": "The documented rollback restriction is accepted.",
+                "needs_text": false
+              },
+              {
+                "kind": "fix",
+                "text": "Send it back with an instruction.",
+                "needs_text": true
+              }
+            ],
+            "lines": [
+              "settle f3: The documented rollback restriction is accepted.",
+              "fix f3: <instruction>",
+              "settle f3: <reason>"
+            ]
+          }
+        ],
+        "decided": [],
+        "report": "The round 3 fixes are pushed to draft PR https://github.com/original-solutions/foundry/pull/2117 at `d2a0b445b`, which merges cleanly with `main`.\n\nOne finding, f3, isn't fixed and needs a person's decision."
+      }
+    },
+    {
+      "issue": 1991,
+      "run": "original-solutions__foundry__1991__1",
+      "title": "The Director's events reach every machine",
+      "director": "FACTORY-RULING: f11 unsure: the stall after a rollback is real, but it comes from the older release's deliberate never-skip rule, which this branch cannot change; whether to accept the documented manual recovery or first ship a release that skips unreadable own rows is a release-order decision for a person.\nFACTORY-QUESTION: f11: Is the manual recovery after a rollback enough for this release?\nFACTORY-CHOICE: f11 settle: The manual recovery is enough for this release.\nFACTORY-CHOICE: f11 fix: Skip a row the release cannot read and say so in the log.",
+      "finding": "f11 | P1 | crates/foundryd/src/sync/factory.rs:88 | One unreadable row stops the factory sync after a rollback | none",
+      "told": {
+        "issue": 1991,
+        "issue_url": "https://github.com/original-solutions/foundry/issues/1991",
+        "pr": 2114,
+        "pr_url": "https://github.com/original-solutions/foundry/pull/2114",
+        "questions": [
+          {
+            "id": "f11",
+            "question": "Is the manual recovery after a rollback enough for this release?",
+            "site": "crates/foundryd/src/sync/factory.rs:88",
+            "title": "One unreadable row stops the factory sync after a rollback",
+            "reasoning": "the stall after a rollback is real, but it comes from the older release's deliberate never-skip rule, which this branch cannot change; whether to accept the documented manual recovery or first ship a release that skips unreadable own rows is a release-order decision for a person.",
+            "objection": "f11: the behaviour it describes is real. After a rollback to a release from before the thread, one `director_event` row stops that machine's factory sync until someone does the documented manual step.",
+            "choices": [
+              {
+                "kind": "settle",
+                "text": "The manual recovery is enough for this release.",
+                "needs_text": false
+              },
+              {
+                "kind": "fix",
+                "text": "Skip a row the release cannot read and say so in the log.",
+                "needs_text": false
+              }
+            ],
+            "lines": [
+              "settle f11: The manual recovery is enough for this release.",
+              "fix f11: Skip a row the release cannot read and say so in the log.",
+              "settle f11: <reason>",
+              "fix f11: <instruction>"
+            ]
+          }
+        ],
+        "decided": [],
+        "report": "I fixed two of review round 3's three listed findings and pushed them to draft PR https://github.com/original-solutions/foundry/pull/2114, now at `cc4c880fa`.\n\nf11: the behaviour it describes is real. After a rollback to a release from before the thread, one `director_event` row stops that machine's factory sync until someone does the documented manual step."
+      }
+    },
+    {
+      "issue": 1934,
+      "run": "original-solutions__foundry__1934__1",
+      "title": "A machine without the build skill says how to install it",
+      "director": "FACTORY-RULING: f1 stands: with the detail before the command, any detail over about 10 characters pushed the 290-character reason past the 300-character cap and cut the install command; the head fixes it by putting the detail after the command.\nFACTORY-RULING: f2 unsure: the command does fail when ~/rawphp-skills already exists, but issue criterion 1 and the approved spec's OP2 pin this exact literal, and the reviewer's first suggested form would exceed the 300-character reason cap, so changing it is a decision for the spec's owner.\nFACTORY-QUESTION: f2: Should the install command stay as the issue fixes it?\nFACTORY-CHOICE: f2 settle: The command stays as the issue fixes it.\nFACTORY-CHOICE: f2 fix: Send it back with an instruction.",
+      "finding": "f2 | P1 | crates/foundryd/src/factory/preflight.rs:41 | The install command fails when ~/rawphp-skills already exists | none",
+      "told": {
+        "issue": 1934,
+        "issue_url": "https://github.com/original-solutions/foundry/issues/1934",
+        "pr": 2069,
+        "pr_url": "https://github.com/original-solutions/foundry/pull/2069",
+        "questions": [
+          {
+            "id": "f2",
+            "question": "Should the install command stay as the issue fixes it?",
+            "site": "crates/foundryd/src/factory/preflight.rs:41",
+            "title": "The install command fails when ~/rawphp-skills already exists",
+            "reasoning": "the command does fail when ~/rawphp-skills already exists, but issue criterion 1 and the approved spec's OP2 pin this exact literal, and the reviewer's first suggested form would exceed the 300-character reason cap, so changing it is a decision for the spec's owner.",
+            "objection": "f2: the finding asks for an install command that still works when `~/rawphp-skills` already exists. The issue's first acceptance criterion fixes `FACTORY_BUILD_INSTALL`.",
+            "choices": [
+              {
+                "kind": "settle",
+                "text": "The command stays as the issue fixes it.",
+                "needs_text": false
+              },
+              {
+                "kind": "fix",
+                "text": "Send it back with an instruction.",
+                "needs_text": true
+              }
+            ],
+            "lines": [
+              "settle f2: The command stays as the issue fixes it.",
+              "fix f2: <instruction>",
+              "settle f2: <reason>"
+            ]
+          }
+        ],
+        "decided": [
+          {
+            "id": "f1",
+            "ruling": "stands",
+            "reason": "with the detail before the command, any detail over about 10 characters pushed the 290-character reason past the 300-character cap and cut the install command; the head fixes it by putting the detail after the command."
+          }
+        ],
+        "report": "I fixed f1 and pushed it to PR #2069.\n\nf2: the finding asks for an install command that still works when `~/rawphp-skills` already exists. The issue's first acceptance criterion fixes `FACTORY_BUILD_INSTALL`."
+      }
+    },
+    {
+      "issue": 2041,
+      "run": "original-solutions__foundry__2041__1",
+      "title": "A stale project edit is refused",
+      "director": "FACTORY-RULING: f6 unsure: The premise is true and AGENTS.md's rule applies: #2041 does not name edit_rules.rs. But the two rules are the only fix for f4 and f1, because rename runs on the local machine's copy and only the acting coordinator can refuse a stale edit, so removing them reopens both. Widening #2041 or splitting to a follow-up is the issue owner's call; project_removed also refuses an add retried under a removed id, and I could not check whether another open issue edits host_refusal.\nFACTORY-QUESTION: f6: Should the two rules stay in this pull request?\nFACTORY-CHOICE: f6 settle: The two rules stay in this pull request.\nFACTORY-CHOICE: f6 fix: Take the two rules out and file a follow-up issue.",
+      "finding": "f6 | P1 | crates/foundryd/src/coordinator/edit_rules.rs | The change edits a file the issue does not name | none",
+      "told": {
+        "issue": 2041,
+        "issue_url": "https://github.com/original-solutions/foundry/issues/2041",
+        "pr": 2045,
+        "pr_url": "https://github.com/original-solutions/foundry/pull/2045",
+        "questions": [
+          {
+            "id": "f6",
+            "question": "Should the two rules stay in this pull request?",
+            "site": "crates/foundryd/src/coordinator/edit_rules.rs",
+            "title": "The change edits a file the issue does not name",
+            "reasoning": "The premise is true and AGENTS.md's rule applies: #2041 does not name edit_rules.rs. But the two rules are the only fix for f4 and f1, because rename runs on the local machine's copy and only the acting coordinator can refuse a stale edit, so removing them reopens both. Widening #2041 or splitting to a follow-up is the issue owner's call; project_removed also refuses an add retried under a removed id, and I could not check whether another open issue edits host_refusal.",
+            "objection": "f6: I disagree. It asks me to take the `project_removed` and `renamed_onto_another` rules out of `host_refusal`, because issue #2041 doesn't name that file. Those two rules are the fixes for review findings f4 and f1.",
+            "choices": [
+              {
+                "kind": "settle",
+                "text": "The two rules stay in this pull request.",
+                "needs_text": false
+              },
+              {
+                "kind": "fix",
+                "text": "Take the two rules out and file a follow-up issue.",
+                "needs_text": false
+              }
+            ],
+            "lines": [
+              "settle f6: The two rules stay in this pull request.",
+              "fix f6: Take the two rules out and file a follow-up issue.",
+              "settle f6: <reason>",
+              "fix f6: <instruction>"
+            ]
+          }
+        ],
+        "decided": [],
+        "report": "PR #2045 is still a draft, and its head on GitHub is `8f8f0d737`, the same as my local branch.\n\nf6: I disagree. It asks me to take the `project_removed` and `renamed_onto_another` rules out of `host_refusal`, because issue #2041 doesn't name that file. Those two rules are the fixes for review findings f4 and f1."
+      }
+    }
+  ]
+}
