@@ -18,7 +18,10 @@ struct Written {
 #[derive(Default)]
 pub(super) struct Delivery {
     speak: u16,
+    said: u64,
     held: u64,
+    settled: u64,
+    lapsed: u64,
     sent: u64,
     carried: u64,
     newest: u64,
@@ -35,25 +38,26 @@ struct Late {
 }
 
 impl Delivery {
-    fn opened(&mut self, link: u64, speak: u16, held: u64) {
-        if self.speak != speak {
+    fn opened(&mut self, link: u64, speak: u16, said: u64) {
+        if self.speak != speak || said < self.said {
             self.speak = speak;
-            self.sent = held;
-            self.carried = held;
+            self.sent = said;
+            self.carried = said;
+            self.waits.clear();
         }
-        let holds_all_carried = held >= self.carried;
-        self.carried = self.carried.max(held);
-        let held = if holds_all_carried {
-            held.max(self.sent)
+        let holds_all_carried = said >= self.carried;
+        self.said = said;
+        self.held = if holds_all_carried {
+            said.max(self.sent)
         } else {
-            held
+            said
         };
-        if held < self.held {
-            self.sent = held;
-            self.carried = held;
-        }
-        self.held = held;
-        self.sent = self.sent.max(held);
+        self.carried = self.carried.max(said);
+        self.sent = self.sent.max(said);
+        self.settled = 0;
+        self.lapsed = 0;
+        let held = self.held;
+        self.waits.retain(|&(version, _)| version > held);
         for written in self.links.values_mut() {
             written.unsettled.clear();
         }
@@ -85,17 +89,35 @@ impl Delivery {
             while let Some(&(version, at)) = written.unsettled.front()
                 && now.duration_since(at) >= SETTLED_AFTER
             {
-                self.held = self.held.max(version);
+                self.settled = self.settled.max(version);
                 written.unsettled.pop_front();
             }
         }
-        let held = self.held;
-        self.waits.retain(|&(version, _)| version > held);
+    }
+
+    fn presumed(&self) -> u64 {
+        let lapsed = self
+            .links
+            .values()
+            .all(|written| written.marked >= self.lapsed)
+            .then_some(self.lapsed);
+        self.links
+            .values()
+            .filter_map(|written| written.unsettled.back())
+            .map(|&(version, _)| version)
+            .chain(lapsed)
+            .fold(self.held.max(self.settled), u64::max)
     }
 
     fn closed(&mut self, link: u64, now: Instant) {
         self.settle(now);
-        self.links.remove(&link);
+        let taken = self
+            .links
+            .remove(&link)
+            .and_then(|written| written.unsettled.back().copied());
+        if let Some((version, _)) = taken {
+            self.lapsed = self.lapsed.max(version);
+        }
     }
 
     fn newest_is(&mut self, newest: u64, online: bool, now: Instant) {
@@ -121,12 +143,7 @@ impl Delivery {
     }
 
     fn late(&mut self, now: Instant) -> Option<Late> {
-        let presumed = self
-            .links
-            .values()
-            .filter_map(|written| written.unsettled.back())
-            .map(|&(version, _)| version)
-            .fold(self.held, u64::max);
+        let presumed = self.presumed();
         let since = self
             .waits
             .iter()
@@ -304,7 +321,7 @@ mod tests {
                 .map(|(at, _)| *at)
         };
         assert_eq!(reopened(SPEAK), None);
-        assert_eq!(reopened(SPEAK + 1), Some(60));
+        assert_eq!(reopened(SPEAK + 1), Some(63));
     }
 
     #[test]

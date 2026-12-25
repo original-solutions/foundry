@@ -450,7 +450,7 @@ impl Peers {
         let heard = lock(&self.inner.heard);
         heard
             .iter()
-            .filter(|(_, at)| now.duration_since(**at) < OFFLINE_AFTER)
+            .filter(|(_, at)| is_recent(**at, now))
             .map(|(id, _)| *id)
             .chain([self.inner.me])
             .collect()
@@ -580,7 +580,7 @@ impl Inner {
     fn hears(&self, peer: MachineId, now: Instant) -> bool {
         lock(&self.heard)
             .get(&peer)
-            .is_some_and(|at| now.duration_since(*at) < OFFLINE_AFTER)
+            .is_some_and(|at| is_recent(*at, now))
     }
 
     fn coordinator(&self) -> Option<Arc<dyn Coordinates>> {
@@ -601,6 +601,10 @@ impl Inner {
             number,
         }
     }
+}
+
+fn is_recent(heard: Instant, now: Instant) -> bool {
+    now.duration_since(heard) < OFFLINE_AFTER
 }
 
 /// An open link in [`Inner::links`], removed when this drops.
