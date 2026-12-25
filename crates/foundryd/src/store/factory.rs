@@ -4640,6 +4640,7 @@ mod queue_records {
                 waives: vec!["title".into()],
             }],
             try_again: true,
+            stops: Vec::new(),
             ..QueueRecord::new(project, generation)
         }
     }

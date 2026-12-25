@@ -12896,6 +12896,7 @@ mod view_tests {
                 stored,
                 [QueueRecord {
                     try_again: true,
+                    stops: Vec::new(),
                     ..QueueRecord::new(other_project(), 3)
                 }]
             );
@@ -12949,6 +12950,7 @@ mod view_tests {
                     next: vec![run_id()],
                     presses: vec![press(HEAD, &["title"])],
                     try_again: true,
+                    stops: Vec::new(),
                     ..QueueRecord::new(project_id(), 3)
                 })
             );
@@ -12958,6 +12960,7 @@ mod view_tests {
                 record(first),
                 Some(QueueRecord {
                     try_again: true,
+                    stops: Vec::new(),
                     ..QueueRecord::new(project_id(), 3)
                 })
             );
@@ -13006,6 +13009,7 @@ mod view_tests {
                 QueueRecord {
                     generation: 4,
                     try_again: true,
+                    stops: Vec::new(),
                     ..asked
                 }
             );
