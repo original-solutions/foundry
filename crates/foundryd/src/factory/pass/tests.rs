@@ -10047,6 +10047,34 @@ mod director {
                 assert_eq!(archives_of(&rig, workspace), 1);
             }
 
+            #[test]
+            fn a_config_that_does_not_load_leaves_a_person_s_workspace_of_that_name() {
+                let mut rig = Rig::new();
+                let left = WorkspaceId::random();
+                let theirs = WorkspaceId::random();
+                let mut leftover =
+                    workspace_record(builder_machine(), left, &release_manager_name());
+                leftover.body.branch = String::new();
+                rig.view = fleet_for(
+                    Some(SANDBOX_SINCE),
+                    vec![
+                        workspace_record(builder_machine(), theirs, &release_manager_name()),
+                        leftover,
+                    ],
+                    None,
+                );
+                rig.hub.lock().config = format!("{CONFIG}  autonomy: nonsense\n");
+                rig.pass();
+                assert!(rig.status().idle.is_some());
+                assert_eq!(archives_of(&rig, left), 1);
+                let calls = rig.worker.inner.calls();
+                assert!(
+                    !calls.contains(&Call::EndSessions { workspace: theirs })
+                        && !calls.contains(&Call::Archive { workspace: theirs }),
+                    "{calls:?}"
+                );
+            }
+
             fn a_run_ready_for_its_gate(asked: bool, carried: bool) -> Vec<String> {
                 let mut rig = Rig::new();
                 rig.fleet_settings(|f| f.max_gates = 1);
