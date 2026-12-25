@@ -1230,6 +1230,422 @@ mod tests {
         assert!(!beat(&send, &open), "a closed queue did not end the link");
     }
 
+    mod factory_delivery {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use foundry_proto::factory::{FactoryBody, FactoryRecord, RunEvent, RunId};
+        use tokio::sync::mpsc;
+
+        use super::*;
+        use crate::store::Applied;
+        use crate::sync::BUFFER;
+        use crate::test_log::Logged;
+
+        const OUTPUT: &str = "what-the-gate-printed";
+
+        struct Node {
+            _data: tempfile::TempDir,
+            id: MachineId,
+            store: Arc<Mutex<Store>>,
+            peers: Peers,
+        }
+
+        fn pair() -> (Arc<Node>, Arc<Node>) {
+            let ids = [MachineId::random(), MachineId::random()];
+            let [a, b] = ids.map(|id| {
+                let data = tempfile::tempdir().unwrap();
+                let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+                let mut held = store.settings().unwrap();
+                held.seq += 1;
+                held.machines = ids
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &id)| Machine {
+                        id,
+                        name: format!("machine-{i}"),
+                        address: format!("100.64.0.{}", i + 1),
+                        key: Hex::default(),
+                    })
+                    .collect();
+                store.apply_settings(held).unwrap();
+                for &other in ids.iter().filter(|&&other| other != id) {
+                    store.factory_caught_up(other, PROTOCOL).unwrap();
+                }
+                let store = Arc::new(Mutex::new(store));
+                let peers = Peers::new(id, store.clone(), Arc::new(NoDial));
+                Arc::new(Node {
+                    _data: data,
+                    id,
+                    store,
+                    peers,
+                })
+            });
+            (a, b)
+        }
+
+        fn varied(bytes: usize) -> String {
+            let mut state = 7_u32;
+            (0..bytes)
+                .map(|_| {
+                    state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    char::from(b'a' + u8::try_from((state >> 16) % 26).unwrap())
+                })
+                .collect()
+        }
+
+        fn write_events(node: &Node, outputs: &[String]) -> Vec<u64> {
+            let mut store = node.store.lock().unwrap();
+            outputs
+                .iter()
+                .map(|output| {
+                    let version = store.own_next_factory_version().unwrap();
+                    let record = FactoryRecord {
+                        owner: node.id,
+                        version,
+                        body: FactoryBody::RunEvent(RunEvent {
+                            run: RunId::new("original-solutions/foundry", 2303, 1).unwrap(),
+                            generation: 1,
+                            ts: "2026-12-25T10:40:00.000Z".into(),
+                            ms: 1_798_195_200_000,
+                            event: "gate_failed".into(),
+                            data: serde_json::json!({ "output": output }),
+                            cause: None,
+                        }),
+                    };
+                    assert_eq!(
+                        store.apply_factory(&record, node.id).unwrap(),
+                        Applied::Stored
+                    );
+                    version
+                })
+                .collect()
+        }
+
+        fn held(node: &Node, owner: MachineId) -> u64 {
+            node.store
+                .lock()
+                .unwrap()
+                .factory_versions()
+                .unwrap()
+                .get(&owner)
+                .copied()
+                .unwrap_or(0)
+        }
+
+        fn factory_versions(text: &str) -> Vec<u64> {
+            match serde_json::from_str(text) {
+                Ok(PeerMessage::FactoryRecords { records, .. }) => {
+                    records.iter().map(|record| record.version).collect()
+                }
+                _ => Vec::new(),
+            }
+        }
+
+        fn is_p1(text: &str) -> bool {
+            matches!(
+                serde_json::from_str(text),
+                Ok(PeerMessage::Records { records, .. }) if !records.is_empty()
+            )
+        }
+
+        fn drive<F>(
+            a: &Arc<Node>,
+            b: &Arc<Node>,
+            mut path: impl FnMut(mpsc::Receiver<String>, mpsc::Sender<String>) -> F + Send + 'static,
+        ) -> tokio::task::JoinHandle<()>
+        where
+            F: Future<Output = ()> + Send + 'static,
+        {
+            let (a, b) = (a.clone(), b.clone());
+            tokio::spawn(async move {
+                loop {
+                    let (a_send, carried) = mpsc::channel(BUFFER);
+                    let (to_b, b_recv) = mpsc::channel(BUFFER);
+                    let (b_send, a_recv) = mpsc::channel(BUFFER);
+                    let across = tokio::spawn(path(carried, to_b));
+                    let accepting = b.peers.clone();
+                    let accept = tokio::spawn(async move {
+                        accepting
+                            .accept(Conn {
+                                send: b_send,
+                                recv: b_recv,
+                            })
+                            .await;
+                    });
+                    run(
+                        &a.peers.inner,
+                        Conn {
+                            send: a_send,
+                            recv: a_recv,
+                        },
+                        Some(b.id),
+                        None,
+                    )
+                    .await;
+                    across.abort();
+                    accept.abort();
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            })
+        }
+
+        fn writing_p1(node: &Arc<Node>) -> tokio::task::JoinHandle<()> {
+            let node = node.clone();
+            tokio::spawn(async move {
+                let mut every = tokio::time::interval(TICK);
+                loop {
+                    every.tick().await;
+                    workspace_record(&mut node.store.lock().unwrap(), node.id);
+                }
+            })
+        }
+
+        async fn delivered(a: &Node, b: &Node, newest: u64, within: Duration) -> bool {
+            let deadline = Instant::now() + within;
+            while held(b, a.id) < newest {
+                if Instant::now() >= deadline {
+                    return false;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            true
+        }
+
+        async fn never_emptying(
+            mut from: mpsc::Receiver<String>,
+            to: mpsc::Sender<String>,
+            carried: Arc<Mutex<Vec<u64>>>,
+        ) {
+            let mut whole = Assembling::default();
+            let mut taken = 0;
+            loop {
+                if taken == 0 || from.len() >= 2 {
+                    let Some(text) = from.recv().await else {
+                        return;
+                    };
+                    taken += 1;
+                    if let Some(message) = whole.take(text.clone()).unwrap() {
+                        carried.lock().unwrap().extend(factory_versions(&message));
+                    }
+                    if to.send(text).await.is_err() {
+                        return;
+                    }
+                } else {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn records_arrive_in_order_and_none_missing_on_a_link_whose_queue_never_empties() {
+            let (a, b) = pair();
+            let versions = write_events(&a, &vec![varied(16_000); 40]);
+            let newest = *versions.last().unwrap();
+            let carried = Arc::new(Mutex::new(Vec::new()));
+            let seen = carried.clone();
+            let links = drive(&a, &b, move |from, to| {
+                never_emptying(from, to, seen.clone())
+            });
+            let p1 = writing_p1(&a);
+
+            let arrived = delivered(&a, &b, newest, Duration::from_secs(60)).await;
+
+            p1.abort();
+            links.abort();
+            assert!(
+                arrived,
+                "with something always queued, the peer holds version {} of {newest}",
+                held(&b, a.id)
+            );
+            assert_eq!(*carried.lock().unwrap(), versions);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn the_queue_never_holds_more_than_one_factory_message_counting_its_pieces_as_one() {
+            let (a, b) = pair();
+            let versions = write_events(&a, &vec![varied(8_000); 100]);
+            let newest = *versions.last().unwrap();
+            let queues = Arc::new(Mutex::new(Vec::new()));
+            let seen = queues.clone();
+            let links = drive(&a, &b, move |mut from, to| {
+                let seen = seen.clone();
+                async move {
+                    let mut whole = Assembling::default();
+                    let mut unfinished = false;
+                    loop {
+                        let mut waiting = Vec::new();
+                        while let Ok(text) = from.try_recv() {
+                            waiting.push(text);
+                        }
+                        let (mut factory, mut p1_after) = (0, 0);
+                        for text in &waiting {
+                            match whole.take(text.clone()).unwrap() {
+                                Some(message) if !factory_versions(&message).is_empty() => {
+                                    factory += 1;
+                                    unfinished = false;
+                                }
+                                Some(message) if factory > 0 && is_p1(&message) => p1_after += 1,
+                                Some(_) => {}
+                                None => unfinished = true,
+                            }
+                        }
+                        seen.lock()
+                            .unwrap()
+                            .push((factory + usize::from(unfinished), p1_after));
+                        for text in waiting {
+                            if to.send(text).await.is_err() {
+                                return;
+                            }
+                        }
+                        tokio::time::sleep(Duration::from_millis(3_500)).await;
+                    }
+                }
+            });
+            let p1 = writing_p1(&a);
+
+            let arrived = delivered(&a, &b, newest, Duration::from_secs(120)).await;
+
+            p1.abort();
+            links.abort();
+            assert!(arrived, "the peer holds {} of {newest}", held(&b, a.id));
+            let queues = queues.lock().unwrap();
+            assert!(
+                queues.iter().all(|&(factory, _)| factory <= 1),
+                "a queue held more than one factory message: {queues:?}"
+            );
+            assert!(
+                queues.iter().any(|&(_, p1_after)| p1_after > 1),
+                "no P1 record was ever queued behind a factory message: {queues:?}"
+            );
+        }
+
+        async fn held_up(
+            mut from: mpsc::Receiver<String>,
+            to: mpsc::Sender<String>,
+            stalled: Arc<AtomicBool>,
+            takes_all: bool,
+        ) {
+            let mut taken = 0;
+            while let Some(text) = from.recv().await {
+                taken += 1;
+                while taken > 1 && !takes_all && stalled.load(Ordering::SeqCst) {
+                    if to.is_closed() {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                if taken > 1 && stalled.load(Ordering::SeqCst) {
+                    if to.is_closed() {
+                        return;
+                    }
+                    continue;
+                }
+                if to.send(text).await.is_err() {
+                    return;
+                }
+            }
+        }
+
+        async fn warned_while_left_behind(takes_all: bool) {
+            let logged = Logged::default();
+            let _capture = logged.capture();
+            let (a, b) = pair();
+            let output = format!("{OUTPUT}{}", "x".repeat(20_000));
+            let newest = *write_events(&a, &vec![output; 20]).last().unwrap();
+            let stalled = Arc::new(AtomicBool::new(true));
+            let start = Instant::now();
+            let path = stalled.clone();
+            let links = drive(&a, &b, move |from, to| {
+                held_up(from, to, path.clone(), takes_all)
+            });
+            let running = a.peers.clone();
+            let watch = tokio::spawn(async move { running.run().await });
+            let peer = b.id.to_string();
+            let left_behind = || {
+                logged
+                    .warnings()
+                    .into_iter()
+                    .filter(|line| line.contains("undelivered") && line.contains(&peer))
+                    .collect::<Vec<_>>()
+            };
+
+            tokio::time::sleep_until(start + Duration::from_secs(55)).await;
+            assert_eq!(left_behind(), Vec::<String>::new());
+
+            tokio::time::sleep_until(start + Duration::from_secs(90)).await;
+            let first = left_behind();
+            assert_eq!(first.len(), 1, "after 90 s of waiting: {first:?}");
+            let line = &first[0];
+            assert!(
+                line.contains(&format!("this machine's newest is {newest}")),
+                "{line}"
+            );
+            let sent: u64 = line
+                .split("the last version sent to it is ")
+                .nth(1)
+                .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
+                .and_then(|digits| digits.parse().ok())
+                .unwrap_or_else(|| panic!("no last version sent: {line}"));
+            assert!((1..=newest).contains(&sent), "{line}");
+            assert_eq!(sent == newest, takes_all, "{line}");
+
+            tokio::time::sleep_until(start + Duration::from_secs(145)).await;
+            assert_eq!(left_behind().len(), 2, "{:?}", left_behind());
+
+            stalled.store(false, Ordering::SeqCst);
+            assert!(delivered(&a, &b, newest, Duration::from_secs(30)).await);
+            let by_then = left_behind().len();
+            assert!(by_then <= 3, "{:?}", left_behind());
+            tokio::time::sleep(Duration::from_secs(200)).await;
+            assert_eq!(left_behind().len(), by_then, "warned after it caught up");
+            assert!(!logged.text().contains(OUTPUT), "{}", logged.text());
+            links.abort();
+            watch.abort();
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_peer_whose_links_stop_taking_records_is_named_once_a_minute_until_it_catches_up()
+        {
+            warned_while_left_behind(false).await;
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_peer_whose_links_take_records_that_never_arrive_is_named_until_it_catches_up() {
+            warned_while_left_behind(true).await;
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_peer_that_keeps_up_with_steady_writing_is_never_named() {
+            let logged = Logged::default();
+            let _capture = logged.capture();
+            let (a, b) = pair();
+            let links = drive(&a, &b, |mut from, to| async move {
+                while let Some(text) = from.recv().await {
+                    if to.send(text).await.is_err() {
+                        return;
+                    }
+                }
+            });
+            let running = a.peers.clone();
+            let watch = tokio::spawn(async move { running.run().await });
+
+            let mut newest = 0;
+            for _ in 0..200 {
+                newest = write_events(&a, &["ok".to_owned()])[0];
+                tokio::time::sleep(TICK).await;
+            }
+
+            assert!(delivered(&a, &b, newest, Duration::from_secs(5)).await);
+            links.abort();
+            watch.abort();
+            assert!(
+                !logged.text().contains("undelivered"),
+                "{:?}",
+                logged.warnings()
+            );
+        }
+    }
+
     mod protocol_floor {
         use foundry_proto::messages::MIN_PROTOCOL;
 
