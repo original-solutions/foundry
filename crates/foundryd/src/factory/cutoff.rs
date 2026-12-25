@@ -477,6 +477,60 @@ mod tests {
         })
     }
 
+    fn holder_that_breaks_off(socket: &Path) -> tokio::task::JoinHandle<()> {
+        let listener = tokio::net::UnixListener::bind(socket).unwrap();
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let _ = foundry_holder::protocol::read_request(&mut stream).await;
+                    let _ = stream.write_all(&[0; 2]).await;
+                });
+            }
+        })
+    }
+
+    async fn ended_after_a_close_that_failed(
+        holder: impl Fn(&Path) -> tokio::task::JoinHandle<()>,
+    ) -> bool {
+        let f = Fx::new().await;
+        let session = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+        let mut cutoff = f.cutoff();
+        assert_eq!(cutoff.tick().await, []);
+        let socket = f.socket(session);
+        let aside = socket.with_extension("aside");
+        let paused = HolderStopped::of(f.terminal(session));
+        std::fs::rename(&socket, &aside).unwrap();
+        let holder = holder(&socket);
+        f.clock.advance(CUT_OFF_AFTER);
+        assert_eq!(cutoff.tick().await, []);
+        assert!(!f.ended(session));
+
+        holder.abort();
+        std::fs::remove_file(&socket).unwrap();
+        std::fs::rename(&aside, &socket).unwrap();
+        drop(paused);
+        let mut stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
+        stream
+            .write_all(&foundry_holder::protocol::Request::Close.encode())
+            .await
+            .unwrap();
+        f.until_ended(session).await;
+        f.recorded_as_cut_off(session)
+    }
+
+    #[tokio::test]
+    async fn a_close_the_holder_may_have_taken_keeps_the_session_cut_off() {
+        assert!(ended_after_a_close_that_failed(holder_that_breaks_off).await);
+    }
+
+    #[tokio::test]
+    async fn a_close_the_holder_refused_leaves_the_session_not_cut_off() {
+        assert!(!ended_after_a_close_that_failed(refusing_holder).await);
+    }
+
     #[tokio::test]
     async fn dropping_the_fixture_closes_the_terminals_it_started() {
         let f = Fx::new().await;

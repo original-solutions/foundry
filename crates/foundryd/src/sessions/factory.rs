@@ -1923,10 +1923,12 @@ impl Inner {
 
     async fn close_cut_off(&self, live: &Live, terminal: TerminalId) -> Result<(), TerminalError> {
         let running = self.runs(terminal).await && !live.body.lock().await.state.is_ended();
-        live.cut_off.store(running, Ordering::SeqCst);
+        let marked = live.cut_off.fetch_or(running, Ordering::SeqCst);
         let closed = self.terminals.close(terminal).await;
-        if closed.is_err() {
-            live.cut_off.store(false, Ordering::SeqCst);
+        if let Err(error) = &closed
+            && !error.may_have_reached_the_holder()
+        {
+            live.cut_off.store(marked, Ordering::SeqCst);
         }
         closed
     }
