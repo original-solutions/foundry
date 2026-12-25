@@ -9,6 +9,7 @@ import type {
   FinishedRun as FinishedRunFields,
   ForeignClaim,
   GatewayKeys,
+  GivenAnswer,
   HeldUp as HeldUpFields,
   HostSession,
   HostSettings,
@@ -67,6 +68,7 @@ import type {
   MachineList,
   Made,
   Mark,
+  OpenDecision,
   Placement,
   PlacementPreview,
   PlacementWaiting,
@@ -528,6 +530,19 @@ export async function settleFindings(run: string, ids: string[], reason: string)
   const { status, json } = await post(`/api/factory/runs/${encodeURIComponent(run)}/settle`, { ids, reason });
   if (status !== 200) throw refused(status, json);
   return unreadable(json) ? runFindings(run) : findingsOf(json);
+}
+
+async function decisionFrom(run: string, path: string, body: object): Promise<OpenDecision> {
+  const { status, json } = await post(`/api/factory/runs/${encodeURIComponent(run)}/${path}`, body);
+  if (status !== 200) throw refused(status, json);
+  return json as unknown as OpenDecision;
+}
+
+export const openDecision = (run: string) => decisionFrom(run, "decision", {});
+
+export async function answerDecision(run: string, answers?: GivenAnswer[]): Promise<OpenDecision> {
+  const told = await decisionFrom(run, "answer", answers ? { answers } : {});
+  return unreadable(told as unknown as Record<string, unknown>) ? openDecision(run) : told;
 }
 
 export async function runPull(run: string): Promise<ReadyPull> {
