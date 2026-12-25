@@ -40,7 +40,7 @@
           }
         ],
         "decided": [],
-        "report": "One finding, f3, isn't fixed and needs a person's decision.\n\nFACTORY-STOP: stuck"
+        "report": "The round 3 fixes are pushed to draft PR https://github.com/original-solutions/foundry/pull/2117 at `d2a0b445b`, which merges cleanly with `main`.\n\nOne finding, f3, isn't fixed and needs a person's decision."
       }
     },
     {
@@ -83,7 +83,7 @@
           }
         ],
         "decided": [],
-        "report": "f11: the behaviour it describes is real. After a rollback to a release from before the thread, one `director_event` row stops that machine's factory sync until someone does the documented manual step.\n\nFACTORY-STOP: stuck"
+        "report": "I fixed two of review round 3's three listed findings and pushed them to draft PR https://github.com/original-solutions/foundry/pull/2114, now at `cc4c880fa`.\n\nf11: the behaviour it describes is real. After a rollback to a release from before the thread, one `director_event` row stops that machine's factory sync until someone does the documented manual step."
       }
     },
     {
@@ -131,7 +131,7 @@
             "reason": "with the detail before the command, any detail over about 10 characters pushed the 290-character reason past the 300-character cap and cut the install command; the head fixes it by putting the detail after the command."
           }
         ],
-        "report": "f2: the finding asks for an install command that still works when `~/rawphp-skills` already exists. The issue's first acceptance criterion fixes `FACTORY_BUILD_INSTALL`.\n\nFACTORY-STOP: stuck"
+        "report": "I fixed f1 and pushed it to PR #2069.\n\nf2: the finding asks for an install command that still works when `~/rawphp-skills` already exists. The issue's first acceptance criterion fixes `FACTORY_BUILD_INSTALL`."
       }
     },
     {
@@ -174,7 +174,7 @@
           }
         ],
         "decided": [],
-        "report": "f6: I disagree. It asks me to take the `project_removed` and `renamed_onto_another` rules out of `host_refusal`, because issue #2041 doesn't name that file. Those two rules are the fixes for review findings f4 and f1.\n\nFACTORY-STOP: stuck"
+        "report": "PR #2045 is still a draft, and its head on GitHub is `8f8f0d737`, the same as my local branch.\n\nf6: I disagree. It asks me to take the `project_removed` and `renamed_onto_another` rules out of `host_refusal`, because issue #2041 doesn't name that file. Those two rules are the fixes for review findings f4 and f1."
       }
     }
   ]
