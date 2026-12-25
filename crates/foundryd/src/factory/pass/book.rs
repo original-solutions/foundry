@@ -243,7 +243,8 @@ impl Queueing<'_> {
             need,
         );
         let count = |machine| on.get(&machine).copied().unwrap_or(0);
-        let who = placing::For::project(login, settings, self.ticket.project);
+        let project = self.ticket.project;
+        let who = placing::For::project(login, settings, project).heard_in(project);
         let picked = placing::place_check(view, settings, who, need, &count, &kept)?;
         if state.current(self.ticket) {
             let holds = state.holds.entry(self.ticket.project).or_default();
@@ -349,7 +350,7 @@ impl placing::GateRoom for Queueing<'_> {
         let picked = placing::place_check(
             view,
             settings,
-            who,
+            who.heard_in(self.ticket.project),
             need,
             &|machine| on.get(&machine).copied().unwrap_or(0),
             &kept,
@@ -534,7 +535,8 @@ impl BookState {
                 continue;
             }
             gates += 1;
-            let who = placing::For::project(&entry.login, settings, entry.project);
+            let who = placing::For::project(&entry.login, settings, entry.project)
+                .heard_in(entry.project);
             machines.extend(placing::could_take(view, paused, who, entry.need));
         }
         placing::ForGates { machines, gates }

@@ -2144,7 +2144,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                         &world.project.fleet_login,
                         world.shared,
                         world.project.id,
-                    );
+                    )
+                    .heard_in(world.project.id);
                     let avoid: &[MachineId] = match &placing {
                         resume::Placing::MovedClaim { avoid } => avoid,
                         resume::Placing::Resume { .. } => &[],
@@ -2607,7 +2608,8 @@ impl<'a, 'w> Pass<'a, 'w> {
             let placed = placing::place_claim(
                 world.view,
                 world.shared,
-                placing::For::project(&world.project.fleet_login, world.shared, world.project.id),
+                placing::For::project(&world.project.fleet_login, world.shared, world.project.id)
+                    .heard_in(world.project.id),
                 reserved,
                 &kept,
                 &[],

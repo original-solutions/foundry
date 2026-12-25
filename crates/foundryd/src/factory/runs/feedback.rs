@@ -1418,7 +1418,8 @@ fn place_round(
     reserved: &mut Reserved<'_>,
 ) -> Result<Target, placing::Refused> {
     let Some(kind) = Target::claimed_host(seen.machine.as_deref()) else {
-        let who = placing::For::project(&ctx.project.fleet_login, shared, ctx.project.id);
+        let who = placing::For::project(&ctx.project.fleet_login, shared, ctx.project.id)
+            .heard_in(ctx.project.id);
         return placing::place_claim(ctx.view, shared, who, reserved, &[], &[]);
     };
     let refused = |why: String| placing::Refused {

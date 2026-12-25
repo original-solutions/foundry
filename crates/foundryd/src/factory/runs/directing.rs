@@ -1130,7 +1130,7 @@ impl Drafter<'_> {
             Ok(machine) => machine,
             Err(refused) => {
                 self.room.give();
-                if refused.busy || refused.paused {
+                if refused.busy || refused.paused || refused.unheard {
                     let head = if refused.paused {
                         MACHINES_PAUSED
                     } else {

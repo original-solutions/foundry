@@ -992,7 +992,7 @@ impl Arbiter<'_, '_> {
             &gate::arbiter_name(self.run, k),
         ) {
             Ok(machine) => Target::Machine(machine),
-            Err(refused) if refused.busy || refused.paused => {
+            Err(refused) if refused.busy || refused.paused || refused.unheard => {
                 let line = self.queue(log, room, true)?;
                 return Ok(GateStep::Waiting {
                     reason: format!(
