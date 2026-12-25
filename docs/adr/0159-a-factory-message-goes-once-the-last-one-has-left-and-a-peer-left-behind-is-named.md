@@ -12,14 +12,17 @@ A link has no acknowledgement. The only word on what a peer holds is the version
 
 - The sending task counts the messages it queues after each factory message. The queue is first in, first out, so when it holds no more than that count, the factory message has left it and the next one may go, whatever else waits. The pieces of one message are one factory message. Heartbeats sent on a tick, edits and answers are not counted, which can only make a factory message wait longer.
 - For each peer, `Delivery` keeps the versions this machine had as its newest and when each was first seen. The oldest one the peer is not presumed to hold says how long records have waited. The record's version says what is delivered; the clock only measures the wait.
-- A peer is presumed to hold what its hello said, and what an open link's writer has taken. What a link took is forgotten when that link closes or a newer one opens, unless it was taken `SETTLED_AFTER` earlier, longer than a link lives after the peer refuses records (`RETRY_REFUSED`) or goes silent. A redial therefore brings the first wait back instead of starting it again.
+- A peer is presumed to hold what its last hello said, and what a link's writer has taken since. Only a hello, or the peer going offline, ends a wait: until the next hello, a wait for records a link took is hidden, not dropped. A hello that does not hold those records brings the first wait back, however long ago they were taken.
+- A link that closes proves nothing, so what it took stays presumed until the next hello. The exception is a peer that has another link open which has yet to take the same records: no hello is due then, so they count as waiting, unless they were taken `SETTLED_AFTER` before the close, longer than a link lives after the peer refuses records (`RETRY_REFUSED`) or goes silent.
+- A hello that names a lower version than the hello before it, or a link in another protocol, starts the wait at that hello. The peer asks for records it held or was not due before.
 - Records of a kind the link's protocol does not carry count as held when the peer's next hello, in the same protocol, has all that were carried.
 - A wait of `WARN_EVERY` for a peer heard within `OFFLINE_AFTER` is a warning, at most one each `WARN_EVERY`. It holds the peer's id, two versions and a number of seconds, and nothing from a record. An offline peer's wait starts when it is back.
 
 ## Consequences
 
 - Factory records cross a link whose queue never empties, one message at a time.
-- A stalled queue is named after a minute. Records that a link's writer took and the peer never stored are named only after that link closes, so up to about a link's life later than a minute.
+- A stalled queue is named after a minute. Records that a link's writer took and the peer never stored are named only at the peer's next hello, so later than a minute by up to the rest of that link's life and the redial. The warning then says how long they have really waited.
+- A healthy peer whose link closes is not named before its next link opens.
 - What the operating system has buffered counts as taken.
 
 ## Code
