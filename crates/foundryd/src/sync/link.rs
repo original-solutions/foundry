@@ -24,8 +24,8 @@
 //! sent goes to the coordinator that waits for it; with none set they are ignored.
 //!
 //! A link also carries factory records ([`super::factory`]): each hello names the factory versions
-//! it holds, of its own the newest the link carries, and each round sends this machine's new
-//! factory records after its P1 records, on a cursor of their own.
+//! it holds, of its own the newest the link carries, and each round sends this machine's
+//! factory records after its P1 records.
 
 use std::time::Duration;
 

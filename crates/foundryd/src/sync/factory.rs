@@ -1,6 +1,6 @@
 //! Factory records on links.
 //!
-//! A link carries factory records beside P1's, under the same rules and on a cursor of their own. Each hello names the highest factory version
+//! A link carries factory records beside P1's, under the same rules. Each hello names the highest factory version
 //! it holds per owner (`factory_versions`), of its own the newest the link carries. Past the hellos
 //! each end sends the factory records it owns above the version the other holds, then keeps sending
 //! its own as they are written. A machine sends only factory records it owns, and takes one only
@@ -10,9 +10,7 @@
 //! A record of a kind that came with a later protocol, a `host_run` from [`HOSTS_SINCE`] or a
 //! `host_session` from [`HOST_SESSIONS_SINCE`] ([`FactoryBody::since`]), goes only on a link in
 //! that protocol or later: a link in an older one is sent every other record, and the cursor moves
-//! past the ones held back, and one that arrives on it is dropped. Factory records share one
-//! version per owner, so a record held back is below the version the peer holds once a later one
-//! went through, and a cursor never sends it.
+//! past the ones held back, and one that arrives on it is dropped.
 //!
 //! Sending stops at the highest factory version sent, so a machine's own factory records must
 //! be stored in the order of their versions: a writer takes
