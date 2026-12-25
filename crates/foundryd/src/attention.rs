@@ -78,7 +78,7 @@ use std::time::Duration;
 use foundry_proto::away::{TrailEvent, TrailState};
 use foundry_proto::factory::{
     FactoryStatus, HeldUpKind, HostOptions, HostSession, HostSettings, IdentityKey, Keyboard,
-    ManualWorkspace, NotHolding, RunId, SessionTask, StuckCode,
+    ManualWorkspace, MergeQueue, NotHolding, ProjectFactory, RunId, SessionTask, StuckCode,
 };
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::EDITED_SEND_SINCE;
@@ -611,10 +611,14 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
                 }
             }
         };
-        let text = |value: Option<&SettingValue>| match (key, value) {
+        let text = |value: Option<&SettingValue>, other: Option<&SettingValue>| match (key, value) {
             (SettingKey::Paused(_), None) => "unpaused".to_owned(),
+            (_, Some(SettingValue::ProjectFactory(factory))) => {
+                value_text(fleet, value) + &queue_text(factory, other)
+            }
             _ => value_text(fleet, value),
         };
+        let (kept, lost) = (overwritten.kept.as_ref(), overwritten.lost.as_ref());
         items.push(fleet.item_detailed(
             Kind::SettingOverwritten,
             key,
@@ -622,8 +626,8 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
             format!("Two sides of a split both edited {setting}"),
             format!(
                 "kept {}; replaced {}, the edit made on {}",
-                text(overwritten.kept.as_ref()),
-                text(overwritten.lost.as_ref()),
+                text(kept, lost),
+                text(lost, kept),
                 fleet.name(machine)
             ),
             "Check it holds what you want, then dismiss this".to_owned(),
@@ -1065,6 +1069,30 @@ fn idle(
 
 /// One value of an overwritten setting as the item shows it, `removed` for none. A project's
 /// repo has any password hidden.
+fn queue_text(factory: &ProjectFactory, other: Option<&SettingValue>) -> String {
+    let unset = ProjectFactory::default();
+    let other = match other {
+        Some(SettingValue::ProjectFactory(other)) => other,
+        _ => &unset,
+    };
+    let mut text = String::new();
+    if factory.merge_queue != other.merge_queue {
+        text.push_str(match factory.merge_queue {
+            MergeQueue::Off => ", merge queue off",
+            MergeQueue::Press => ", merge queue when a person presses",
+            MergeQueue::Auto => ", merge queue automatic",
+        });
+    }
+    if factory.release_manager != other.release_manager {
+        text.push_str(if factory.release_manager {
+            ", the Release Manager orders the queue"
+        } else {
+            ", the queue's rules order it"
+        });
+    }
+    text
+}
+
 fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
     match value {
         None => "removed".to_owned(),
@@ -2878,6 +2906,73 @@ mod tests {
             "{}",
             unknown.what
         );
+    }
+
+    #[test]
+    fn an_overwritten_factory_setting_names_each_queue_setting_the_two_edits_differ_in() {
+        use foundry_proto::factory::{MergeQueue, ProjectFactory};
+
+        let queued = |merge_queue, release_manager| ProjectFactory {
+            on: true,
+            merge_queue,
+            release_manager,
+            ..ProjectFactory::default()
+        };
+        let said = |kept: Option<ProjectFactory>, lost: Option<ProjectFactory>| {
+            let mut world = World::new();
+            let by = world.peer;
+            world.settings.overwritten.insert(
+                SettingKey::ProjectFactory(ProjectId::random()),
+                Overwritten {
+                    kept: kept.map(SettingValue::ProjectFactory),
+                    lost: lost.map(SettingValue::ProjectFactory),
+                    lost_stamp: Stamp { seq: 2, by },
+                    queue_known: true,
+                },
+            );
+            let what = world.of(Kind::SettingOverwritten).remove(0).what;
+            let from = what.find("kept ").unwrap();
+            let to = what.find(", the edit made on").unwrap();
+            what[from..to].to_owned()
+        };
+        use MergeQueue::{Auto, Off, Press};
+        for (kept, lost, text) in [
+            (
+                Some(queued(Auto, true)),
+                Some(queued(Off, true)),
+                "kept on, merge queue automatic; replaced on, merge queue off",
+            ),
+            (
+                Some(queued(Press, true)),
+                Some(queued(Auto, true)),
+                "kept on, merge queue when a person presses; replaced on, merge queue automatic",
+            ),
+            (
+                Some(queued(Auto, true)),
+                Some(queued(Auto, false)),
+                "kept on, the Release Manager orders the queue; replaced on, the queue's rules \
+                 order it",
+            ),
+            (
+                Some(queued(Press, false)),
+                Some(queued(Off, true)),
+                "kept on, merge queue when a person presses, the queue's rules order it; \
+                 replaced on, merge queue off, the Release Manager orders the queue",
+            ),
+            (
+                None,
+                Some(queued(Auto, false)),
+                "kept removed; replaced on, merge queue automatic, the queue's rules order it",
+            ),
+            (None, Some(queued(Off, true)), "kept removed; replaced on"),
+            (
+                Some(queued(Auto, false)),
+                Some(queued(Auto, false)),
+                "kept on; replaced on",
+            ),
+        ] {
+            assert_eq!(said(kept, lost), text);
+        }
     }
 
     #[test]
