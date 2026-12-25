@@ -372,7 +372,7 @@ impl Queue {
                 } => Some((k, commit, tree, on)),
                 _ => None,
             })
-            .last()
+            .next_back()
     }
 
     fn candidate_says(&self, pr: u64, conclusion: &str) -> String {

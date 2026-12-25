@@ -634,7 +634,10 @@ mod tests {
                 ..stop("lint", HEAD)
             };
 
-            assert_eq!(queue.stops(project, |_| true).unwrap(), [tried.clone()]);
+            assert_eq!(
+                queue.stops(project, |_| true).unwrap(),
+                std::slice::from_ref(&tried)
+            );
             queue.stop(project, stop("test", HEAD)).unwrap();
             assert_eq!(
                 queue.stops(project, |_| true).unwrap(),
