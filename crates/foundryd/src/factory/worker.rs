@@ -4893,6 +4893,38 @@ mod tests {
         let hosted = HostedView {
             fleet: &fleet,
             host: Some((VIMS, &host)),
+    #[test]
+    fn a_view_says_which_sessions_their_worker_cut_off() {
+        let cut_off = session_record(
+            machine(1),
+            SessionId(id(41)),
+            WorkspaceId(id(6)),
+            SessionState::Failed,
+        )
+        .with(|body| body.cut_off = true);
+        let failed = session_record(
+            machine(1),
+            SessionId(id(42)),
+            WorkspaceId(id(6)),
+            SessionState::Failed,
+        );
+        let fleet = StoreView::builder()
+            .online(machine(1))
+            .session(cut_off)
+            .session(failed)
+            .build();
+        let host = SessionSource::new();
+        let hosted = HostedView {
+            fleet: &fleet,
+            host: Some((VIMS, &host)),
+        };
+        for view in [&fleet as &dyn FleetView, &hosted] {
+            assert!(view.session_cut_off(SessionId(id(41))));
+            assert!(!view.session_cut_off(SessionId(id(42))));
+            assert!(!view.session_cut_off(SessionId(id(77))));
+        }
+    }
+
         };
         assert_eq!(
             hosted.session_state(SessionId(id(77))),

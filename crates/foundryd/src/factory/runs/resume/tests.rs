@@ -471,10 +471,172 @@ mod interrupted_a_resume {
     }
 }
 
+mod a_session_its_worker_cut_off {
+    use super::interrupted_the_cap::{fail_the_session, resume_the_ended_session};
+    use super::*;
+
+    const NOT_HEARD: &str = "the worker had not heard from the coordinator";
+
+    fn cut_off_view(thread: SessionId, workspace: WorkspaceId) -> StoreView {
+        StoreView::builder()
+            .online(m1())
+            .online(m2())
+            .workspace(workspace_record(m2(), workspace, "w"))
+            .session(
+                session_record(m1(), thread, workspace, SessionState::Failed)
+                    .with(|body| body.cut_off = true),
+            )
+            .turn(turn_of(thread, workspace, 0, 1))
+            .build()
+    }
+
+    fn cut_off_the_session(rig: &mut Rig, thread: SessionId, workspace: WorkspaceId) {
+        rig.view = cut_off_view(thread, workspace);
+        never_written(rig);
+    }
+
+    fn made(k: u32) -> WorkspaceId {
+        WorkspaceId(uuid::Uuid::from_u128(0xc00 + u128::from(k)))
+    }
+
+    fn causes_of_interruptions(rig: &Rig, run: &RunId) -> Vec<String> {
+        rig.events(run)
+            .into_iter()
+            .filter(|event| event.event == "session_interrupted")
+            .map(|event| event.cause.unwrap()["reason"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn uses_none_of_the_interruption_resumes_and_a_failed_one_still_uses_one() {
+        let (mut rig, run) = failed_with_turns_unasked();
+        let mut thread = session();
+        let mut workspace = old();
+        for k in 1..=4 {
+            cut_off_the_session(&mut rig, thread, workspace);
+            thread = resume_the_ended_session(&mut rig, &run, k);
+            workspace = made(k);
+        }
+        for k in 5..=6 {
+            fail_the_session(&mut rig, thread, workspace);
+            thread = resume_the_ended_session(&mut rig, &run, k);
+            workspace = made(k);
+        }
+        assert_eq!(
+            causes_of_interruptions(&rig, &run),
+            [
+                "session-cut-off",
+                "session-cut-off",
+                "session-cut-off",
+                "session-cut-off",
+                "session-interrupted",
+                "session-interrupted"
+            ]
+        );
+        cut_off_the_session(&mut rig, thread, workspace);
+        thread = resume_the_ended_session(&mut rig, &run, 7);
+        fail_the_session(&mut rig, thread, made(7));
+        assert_eq!(
+            pass(&rig, &run),
+            ResumeStep::Stuck {
+                reason: "the session run ended as failed".into()
+            }
+        );
+    }
+
+    #[test]
+    fn is_resumed_under_a_cap_of_zero() {
+        let (mut rig, run) = failed_with_turns_unasked();
+        rig.config.limits.interruption_resumes = 0;
+        cut_off_the_session(&mut rig, session(), old());
+        resume_the_ended_session(&mut rig, &run, 1);
+        assert!(!rig.finished(&run));
+    }
+
+    #[test]
+    fn before_it_took_its_launch_is_resumed_and_is_not_a_failed_launch() {
+        let (mut rig, run) = failed_with_turns_unasked();
+        rig.view = StoreView::builder()
+            .online(m1())
+            .online(m2())
+            .workspace(workspace_record(m1(), old(), "w"))
+            .session(
+                session_record(m1(), session(), old(), SessionState::Failed)
+                    .with(|body| body.cut_off = true),
+            )
+            .turn(turn_of(session(), old(), 0, 0))
+            .build();
+        never_written(&rig);
+        pass_one(&rig, &run);
+        assert_eq!(causes_of_interruptions(&rig, &run), ["session-cut-off"]);
+    }
+
+    #[test]
+    fn on_a_machine_unreachable_since_is_resumed_and_uses_none() {
+        let (mut rig, run) = failed_with_turns_unasked();
+        rig.config.limits.interruption_resumes = 0;
+        rig.view = StoreView::builder()
+            .online(m2())
+            .unreachable(m1(), UNREACHABLE_FOR)
+            .workspace(workspace_record(m1(), old(), "w"))
+            .session(
+                session_record(m1(), session(), old(), SessionState::Failed)
+                    .with(|body| body.cut_off = true),
+            )
+            .build();
+        let step = pass(&rig, &run);
+        assert!(!matches!(step, ResumeStep::Stuck { .. }), "{step:?}");
+        assert_eq!(causes_of_interruptions(&rig, &run), ["session-cut-off"]);
+    }
+
+    #[test]
+    fn with_a_gate_failure_owed_to_it_is_resumed_under_a_cap_of_zero() {
+        let (mut rig, run) = failed_with_turns_unasked();
+        rig.config.limits.interruption_resumes = 0;
+        cut_off_the_session(&mut rig, session(), old());
+        let step = gate_failure_owed(&rig.ctx(), &run, 1, "failed").unwrap();
+        assert!(
+            matches!(step, ResumeStep::Archiving { resumes: 1, .. }),
+            "{step:?}"
+        );
+        assert_eq!(causes_of_interruptions(&rig, &run), ["session-cut-off"]);
+    }
+
+    #[test]
+    fn with_no_recorded_approval_goes_stuck_saying_the_worker_had_not_heard() {
+        let mut rig = Rig::on_fake();
+        let run = run_id(1);
+        rig.write(
+            &run,
+            Event::Claimed {
+                machine: m1().to_string(),
+                github_user: LOGIN.into(),
+            },
+        );
+        rig.moved(&run, State::Ready, State::Triage);
+        rig.step(&run, "approval-rechecked");
+        rig.write(&run, launch(Some(BRANCH), Some("main")));
+        rig.moved(&run, State::Triage, State::Building);
+        rig.fake.set_labels(REPO, ISSUE, &["factory:building"]);
+        rig.fake.set_assignees(REPO, ISSUE, &[LOGIN]);
+        cut_off_the_session(&mut rig, session(), old());
+        let step = pass(&rig, &run);
+        assert!(
+            matches!(&step, ResumeStep::Stuck { reason }
+                if reason.contains(NOT_HEARD) && reason.contains(messages::CANNOT_CONFIRM)),
+            "{step:?}"
+        );
+        let comment = the_stuck_comment(&rig);
+        assert!(comment.contains(NOT_HEARD), "{comment}");
+        assert!(!comment.contains("ended as failed"), "{comment}");
+        assert!(interruptions(&rig, &run).is_empty());
+    }
+}
+
 mod interrupted_the_cap {
     use super::*;
 
-    fn fail_the_session(rig: &mut Rig, thread: SessionId, workspace: WorkspaceId) {
+    pub(super) fn fail_the_session(rig: &mut Rig, thread: SessionId, workspace: WorkspaceId) {
         rig.view = StoreView::builder()
             .online(m1())
             .online(m2())
@@ -498,6 +660,10 @@ mod interrupted_the_cap {
         ws: WorkspaceId,
     ) -> SessionId {
         fail_the_session(rig, thread, ws);
+        resume_the_ended_session(rig, run, k)
+    }
+
+    pub(super) fn resume_the_ended_session(rig: &mut Rig, run: &RunId, k: u32) -> SessionId {
         let step = pass(rig, run);
         assert!(
             matches!(step, ResumeStep::Archiving { resumes, .. } if resumes == k),
