@@ -273,13 +273,14 @@ impl Asker<'_> {
     }
 
     fn reading(&self, asked: &Asked, read: ReleaseManagerRead) -> Reading {
+        let wrote = wrote(&read, &asked.commit);
         let result = match read.state {
             ReleaseManagerState::Running => return Reading::Running,
             ReleaseManagerState::Unknown => return Reading::Unseen,
             ReleaseManagerState::Lost => return Reading::Lost,
             ReleaseManagerState::Done { result } => result,
         };
-        if receipt::worker_read_wrote(&asked.commit, &read.head, &read.status) {
+        if wrote {
             return Reading::Ended(Answer::NoAnswer(WROTE.to_owned()));
         }
         Reading::Ended(match result {
@@ -385,6 +386,11 @@ impl Asker<'_> {
     fn warn(&self, what: &str, error: &str) {
         tracing::warn!(project = %self.project.id, "factory: {what}: {error}");
     }
+}
+
+fn wrote(read: &ReleaseManagerRead, started_at: &str) -> bool {
+    let head = (!read.head.is_empty()).then_some(read.head.as_str());
+    receipt::read_only_session_wrote(started_at, head, &read.status)
 }
 
 #[cfg(test)]
@@ -824,6 +830,23 @@ mod tests {
             assert!(matches!(desk.follow(), Answer::NoAnswer(_)), "{order:?}");
             desk.ended();
         }
+    }
+
+    #[test]
+    fn a_read_with_an_empty_head_is_no_commit_and_its_paths_still_count() {
+        let wrote = |head: &str, status: &[&str]| {
+            let read = ReleaseManagerRead {
+                state: ReleaseManagerState::Running,
+                head: head.into(),
+                status: status.iter().map(|path| path.to_string()).collect(),
+            };
+            super::wrote(&read, TIP)
+        };
+        assert!(!wrote("", &[]));
+        assert!(wrote("", &["README.md"]));
+        assert!(!wrote(TIP, &[]));
+        assert!(wrote(TIP, &["README.md"]));
+        assert!(wrote(&"f".repeat(40), &[]));
     }
 
     #[test]

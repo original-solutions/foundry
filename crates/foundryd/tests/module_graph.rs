@@ -2294,6 +2294,10 @@ mod session_wrote_owner {
     const CALLERS: &[(&str, &str)] = &[
         ("factory/runs/directing.rs", "the director session"),
         ("factory/runs/gating.rs", "the gate and review sessions"),
+        (
+            "factory/runs/release_managing.rs",
+            "the Release Manager session",
+        ),
         ("factory/runs/ruling.rs", "the arbiter session"),
     ];
 
