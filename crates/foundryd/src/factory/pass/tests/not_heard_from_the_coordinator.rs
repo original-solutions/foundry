@@ -293,6 +293,7 @@ mod a_worker_the_coordinator_s_records_stop_reaching {
     use crate::factory::held;
     use crate::factory::status::Freshness;
     use crate::wall::system_ms;
+    use foundry_proto::factory::RunActivity;
     use foundry_proto::settings::Project;
     use std::sync::atomic::AtomicU64;
 
@@ -518,12 +519,16 @@ mod a_worker_the_coordinator_s_records_stop_reaching {
         }
 
         fn note(&self) -> Option<String> {
+            self.live().note
+        }
+
+        fn live(&self) -> LiveRun {
             self.rig
                 .status()
                 .runs
                 .into_iter()
                 .find(|live| live.run == self.run)
-                .and_then(|live| live.note)
+                .expect("the run is live")
         }
     }
 
@@ -548,5 +553,27 @@ mod a_worker_the_coordinator_s_records_stop_reaching {
         assert_eq!(builder.started, [session(0xa6)]);
         assert_eq!(builder.cut_off, [session(0x56)]);
         assert!(builder.is_building());
+    }
+
+    #[test]
+    fn the_card_says_the_run_waits_for_a_machine_only_while_it_waits() {
+        let mut builder = builder();
+        builder.runs_for(Duration::from_secs(5 * 60));
+        assert_ne!(builder.live().activity, Some(RunActivity::WaitingOnMachine));
+
+        builder.records_flow = false;
+        builder.runs_for(Duration::from_secs(20 * 60));
+        let waiting = builder.live();
+        assert_eq!(waiting.activity, Some(RunActivity::WaitingOnMachine));
+        let waited = builder.wall.load(Ordering::SeqCst) - waiting.activity_since.unwrap();
+        assert!(
+            (5 * MINUTE_MS..15 * MINUTE_MS).contains(&waited),
+            "{waited}"
+        );
+
+        builder.records_flow = true;
+        builder.runs_for(Duration::from_secs(5 * 60));
+        assert_eq!(builder.started, [session(0xa6)]);
+        assert_ne!(builder.live().activity, Some(RunActivity::WaitingOnMachine));
     }
 }
