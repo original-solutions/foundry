@@ -4484,3 +4484,115 @@ mod tests {
         }
     }
 }
+
+    mod not_heard_from_the_coordinator {
+        use super::*;
+
+        fn able() -> MachineHeld {
+            MachineHeld {
+                review: true,
+                ..holds(&[LOGIN], true)
+            }
+        }
+
+        const UNHEARD: &str = "vps: has not heard from the coordinator for over 5 minutes";
+        const EVERY_NEED: [(Need, bool); 8] = [
+            (Need::Run, true),
+            (Need::GateSession, true),
+            (Need::Arbiter, true),
+            (Need::Director, true),
+            (Need::ReleaseManager, true),
+            (Need::Council, true),
+            (Need::Shadow, true),
+            (Need::Gate, false),
+        ];
+
+        fn project() -> ProjectId {
+            ProjectId(uuid::Uuid::from_u128(7))
+        }
+
+        fn who() -> For<'static> {
+            For::any(LOGIN).heard_in(project())
+        }
+
+        fn unheard(projects: &[ProjectId]) -> MachineHeld {
+            MachineHeld {
+                unheard: projects.to_vec(),
+                ..able()
+            }
+        }
+
+        fn view(machines: &[(MachineId, MachineHeld)]) -> StoreView {
+            let mut view = StoreView::builder();
+            for (machine, held) in machines {
+                view = view
+                    .sample(sample(*machine, 0, 0.1))
+                    .held(*machine, held.clone())
+                    .online(*machine);
+            }
+            view.build()
+        }
+
+        fn check(
+            view: &StoreView,
+            settings: &SharedSettings,
+            who: For<'_>,
+            need: Need,
+        ) -> Result<MachineId, Refused> {
+            place_check(view, settings, who, need, &|_| 0, &ForGates::default())
+        }
+
+        #[test]
+        fn a_machine_takes_no_session_until_it_hears_the_coordinator_and_the_work_waits() {
+            let (_, vps, settings) = two();
+            let view = view(&[(vps, unheard(&[project()]))]);
+            for (need, refuses) in EVERY_NEED {
+                let placed = check(&view, &settings, who(), need);
+                let could = could_take(&view, &BTreeSet::new(), who(), need);
+                if !refuses {
+                    assert_eq!((placed, could), (Ok(vps), vec![vps]), "{need:?}");
+                    continue;
+                }
+                let refused = placed.unwrap_err();
+                assert_eq!(refused.reasons, [UNHEARD], "{need:?}");
+                assert!(refused.unheard && refused.waits(), "{need:?}");
+                assert_eq!(could, [], "{need:?}");
+            }
+        }
+
+        #[test]
+        fn the_work_goes_to_a_machine_that_hears_the_coordinator() {
+            let (mac, vps, settings) = two();
+            let view = view(&[(mac, able()), (vps, unheard(&[project()]))]);
+            for (need, _) in EVERY_NEED.into_iter().filter(|(_, refuses)| *refuses) {
+                assert_eq!(check(&view, &settings, who(), need), Ok(mac), "{need:?}");
+            }
+        }
+
+        #[test]
+        fn another_projects_coordinator_does_not_matter() {
+            let (_, vps, settings) = two();
+            let view = view(&[(vps, unheard(&[ProjectId(uuid::Uuid::from_u128(8))]))]);
+            assert_eq!(check(&view, &settings, who(), Need::Run), Ok(vps));
+        }
+
+        #[test]
+        fn a_machine_that_could_not_take_it_anyway_is_named_for_that() {
+            let (_, vps, settings) = two();
+            let mut held = unheard(&[project()]);
+            held.logins.clear();
+            let refused = check(&view(&[(vps, held)]), &settings, who(), Need::Run).unwrap_err();
+            assert_eq!(refused.reasons, ["vps: no token for rawphp"]);
+            assert!(!refused.unheard && !refused.waits());
+        }
+
+        #[test]
+        fn a_paused_machine_beside_it_is_not_what_the_work_waits_for() {
+            let (mac, vps, mut settings) = two();
+            settings.paused.insert(mac);
+            let view = view(&[(mac, able()), (vps, unheard(&[project()]))]);
+            let refused = check(&view, &settings, who(), Need::Run).unwrap_err();
+            assert_eq!(refused.reasons, ["mac: paused", UNHEARD]);
+            assert!(refused.unheard && !refused.paused);
+        }
+    }

@@ -5148,6 +5148,27 @@ mod tests {
         }
 
         #[test]
+        fn a_wait_for_a_machine_that_has_not_heard_from_the_coordinator_excuses_its_time() {
+            let (rig, run, cell) = timed_built();
+            let minutes = rig.config.limits.minutes;
+            stamp(&cell, MINUTE);
+            let refused = placing::Refused {
+                unheard: true,
+                ..placing::Refused::default()
+            };
+            for _ in 0..2 {
+                note_machine_wait(&rig.ctx(), &run, CauseStep::Advance, &refused).unwrap();
+            }
+            clock_to(&cell, 50 * 60 * MINUTE);
+            assert_eq!(limit(&rig, &run, &cell), LimitStep::Within);
+            let other = placing::Refused::default();
+            note_machine_wait(&rig.ctx(), &run, CauseStep::Advance, &other).unwrap();
+            assert_eq!(times_over(&rig, &run), 1);
+            clock_to(&cell, (50 * 60 + minutes) * MINUTE);
+            assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT));
+        }
+
+        #[test]
         fn the_minutes_after_a_wait_still_count() {
             let (rig, run, cell) = timed_built();
             let minutes = rig.config.limits.minutes;
