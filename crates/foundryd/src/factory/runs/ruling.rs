@@ -22,6 +22,7 @@ use crate::factory::decision::{self, Question};
 use crate::factory::director_thread::Happened;
 use crate::factory::gate;
 use crate::factory::github::{NoPoster, Poster, newest_opening};
+use crate::factory::job_failure::JobFailure;
 use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
 use crate::factory::lifecycle::State;
 use crate::factory::messages::{self, prepare_session_text};
@@ -1963,12 +1964,14 @@ impl Arbiter<'_, '_> {
 type Marked = (u64, Vec<arbiter::Ruling>);
 
 fn failure(code: &str) -> Failure {
-    match code {
-        "token-missing" => Failure::TokenMissing,
-        "timed-out" => Failure::TimedOut,
-        "comment-refused" => Failure::CommentRefused,
-        "no-last-message" => Failure::NoLastMessage,
-        _ => Failure::WorkerLost,
+    match JobFailure::read(code) {
+        Some(JobFailure::TokenMissing) => Failure::TokenMissing,
+        Some(JobFailure::TimedOut) => Failure::TimedOut,
+        Some(JobFailure::CommentRefused) => Failure::CommentRefused,
+        Some(JobFailure::NoLastMessage) => Failure::NoLastMessage,
+        Some(JobFailure::FilesNotWritten | JobFailure::SessionNotStarted) | None => {
+            Failure::WorkerLost
+        }
     }
 }
 

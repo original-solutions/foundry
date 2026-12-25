@@ -69,6 +69,7 @@ pub mod gate;
 pub mod gate_spend;
 pub mod github;
 pub mod held;
+pub(crate) mod job_failure;
 pub mod lease;
 pub mod ledger;
 pub mod lifecycle;
