@@ -461,10 +461,10 @@ pub fn placed(ctx: &RunContext<'_>, run: &RunId, target: Target) -> Result<Resum
 /// before a session starts (`workspace-created`) and the resume workspace being made. A name
 /// whose workspace is being asked for (its create requested, its answer not recorded) is
 /// never an orphan, except on a machine the resume gave up before it asked another. The
-/// names are the build's, the resumes' and the feedback rounds'; a gate's is the gate's. A feedback workspace is an orphan when a higher-numbered one shows, or
-/// when its round gave its machine up and went elsewhere. Every workspace of a
-/// run that ended is an orphan, except those of a stuck run, which are kept to be looked at.
-/// It reads no worker and no clock.
+/// names are the build's, the resumes' and the feedback rounds'; a gate's is the gate's. A
+/// feedback workspace is an orphan when a higher-numbered one shows, or when its round gave its
+/// machine up and went elsewhere. Every workspace of a run that ended is an orphan, except those
+/// of a stuck run, which are kept to be looked at. It reads no worker and no clock.
 pub fn orphans(
     view: &dyn FleetView,
     project: ProjectId,
