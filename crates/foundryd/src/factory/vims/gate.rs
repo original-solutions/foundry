@@ -141,6 +141,7 @@ mod tests {
             review_gate: false,
             review: Review::Off,
             autonomy: Autonomy::Pr,
+            autonomy_asked: Autonomy::Pr,
             merge: MergeConfig {
                 max_lines: 400,
                 protected: vec![],

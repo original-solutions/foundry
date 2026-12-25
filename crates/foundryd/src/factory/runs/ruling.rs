@@ -71,20 +71,36 @@ pub fn arbiter_settled(events: &[RunEvent], round: u32) -> u64 {
     {
         match step {
             Step::ReviewSaved { k, .. } if k != round => settled = 0,
-            Step::RulingSaved {
-                comment: Some(_),
-                rulings,
-                ..
-            } if !rulings.iter().any(|ruling| ruling.ruling == Ruled::Unsure) => {
-                settled += rulings
-                    .iter()
-                    .filter(|ruling| ruling.ruling == Ruled::Wrong)
-                    .count() as u64;
-            }
-            _ => {}
+            step => settled += settled_by(step).map_or(0, |(_, ids)| ids.len() as u64),
         }
     }
     settled
+}
+
+pub(super) fn settled_in(event: &RunEvent) -> Vec<(u32, String)> {
+    let step = step_text(event).map(|text| Step::parse(&text));
+    let Some((k, ids)) = step.and_then(settled_by) else {
+        return Vec::new();
+    };
+    ids.into_iter().map(|id| (k, id)).collect()
+}
+
+fn settled_by(step: Step) -> Option<(u32, Vec<String>)> {
+    let Step::RulingSaved {
+        k,
+        comment: Some(_),
+        rulings,
+    } = step
+    else {
+        return None;
+    };
+    if rulings.iter().any(|ruling| ruling.ruling == Ruled::Unsure) {
+        return None;
+    }
+    let wrong = rulings
+        .into_iter()
+        .filter(|ruling| ruling.ruling == Ruled::Wrong);
+    Some((k, wrong.map(|ruling| ruling.id).collect()))
 }
 
 #[derive(Clone, Debug)]

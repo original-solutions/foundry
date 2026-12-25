@@ -231,6 +231,7 @@ pub struct ProjectConfig {
     pub review_gate: bool,
     pub review: Review,
     pub autonomy: Autonomy,
+    pub autonomy_asked: Autonomy,
     pub merge: MergeConfig,
     pub merge_notes: Vec<MergeNote>,
     pub arbiter_set: bool,
@@ -565,6 +566,7 @@ impl Checker {
             review_gate: review != Review::Off,
             review,
             autonomy,
+            autonomy_asked: requested,
             merge,
             merge_notes,
             arbiter_set: arbiter_set?,
@@ -1708,6 +1710,18 @@ factory:
                     autonomy_note().to_string(),
                     "factory.autonomy: merge needs factory.review: council; the factory will not merge."
                 );
+            }
+
+            #[test]
+            fn what_the_file_asks_for_is_kept_where_the_factory_reads_it_as_pr() {
+                let read = |config: ProjectConfig| (config.autonomy, config.autonomy_asked);
+                let as_pr = (Autonomy::Pr, Autonomy::Merge);
+                assert_eq!(read(council_with_merge_yaml("5")), as_pr);
+                assert_eq!(read(merging(Some("shadow"), None, "")), as_pr);
+                let merge = (Autonomy::Merge, Autonomy::Merge);
+                assert_eq!(read(merging(Some("council"), None, "")), merge);
+                let pr = (Autonomy::Pr, Autonomy::Pr);
+                assert_eq!(read(with(Some("council"), None)), pr);
             }
 
             #[test]

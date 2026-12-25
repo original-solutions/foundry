@@ -192,6 +192,19 @@ impl Tracker for AllHolds {
         Ok(InstructorWords::Nothing)
     }
 
+    fn instructor_words(
+        &self,
+        _: &str,
+        _: u64,
+        _: u64,
+        _: &[String],
+    ) -> Result<read::WordsRead, TrackerError> {
+        Ok(read::WordsRead {
+            words: vec![],
+            ready_shown: true,
+        })
+    }
+
     fn typed_comments(&self, _: &str, _: u64) -> Result<Vec<Comment>, TrackerError> {
         Ok(vec![])
     }

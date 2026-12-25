@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { type ReactNode, useRef } from "react";
 import type { AnyRecord, FactoryOverview, PoolLine, PoolMode, ToRemove as ToRemoveItem } from "./api";
+import { workspaceName } from "./factory";
 import { poolLine, readFactory, type Shown, type Standing, type Todo } from "./factoryReadout";
 import { liveMachines, machineName, shortId, type FleetState, type LiveMachine, type MachineView } from "./fleet";
 import { useTelemetry } from "./FleetView";
@@ -46,14 +47,14 @@ interface Refusal {
 }
 
 function refusals(live: LiveMachine[], records: AnyRecord[], name: (id: string) => string): Refusal[] {
-  const workspaceName = (owner: string, id: string) => {
+  const refusedName = (owner: string, id: string) => {
     const found = records.find((r) => r.kind === "workspace" && !r.deleted && r.owner === owner && r.body.id === id);
-    return found?.kind === "workspace" ? found.body.name : id;
+    return found?.kind === "workspace" ? workspaceName(found.body) : id;
   };
   return live.flatMap((machine) =>
     (machine.sample?.archive_refused ?? []).map((refused) => ({
       key: `${machine.id}:${refused.workspace}`,
-      line: `${workspaceName(machine.id, refused.workspace)} on ${name(machine.id)}: ${refused.reason}`,
+      line: `${refusedName(machine.id, refused.workspace)} on ${name(machine.id)}: ${refused.reason}`,
     })),
   );
 }

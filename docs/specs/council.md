@@ -192,6 +192,8 @@ Not read: an instructor's edit of the pull request's title or body, or of somebo
 
 Conditions 5 and 6 are decided from `git diff --raw --numstat -M -z <base>...<head>` in the round's hardened repository copy, which the worker returns with the verdicts.
 
+These diff facts are recorded by the round of whichever review the project runs, not only the council's. A council round keeps them in its `council-ended` step. A review-gate round that ends with a verdict keeps them in a `review-facts` step of their own, in the same format and with the same size limit, with the round and the head. On `review: shadow` they are the review-gate round's; the shadow's are not kept. Facts that could not be read, or were too large to keep, leave the reason in their place, and the verdict stands.
+
 Three outcomes:
 
 - **A condition fails.** The run stays at Ready for merge for a person, as today, for that head, and the card says which condition failed, in words: for example "Not merged by the factory: a seat rated the risk medium."

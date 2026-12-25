@@ -746,16 +746,20 @@ describe("factoryRuns", () => {
 
 describe("the Release Manager's session", () => {
   const shown = (records: AnyRecord[]) => fleet(records, settings()).flatMap((m) => m.workspaces);
-  const asked = [workspace(ME, "w1", "fac/release-manager"), session(ME, "s1", "w1", "t1", "working"), terminal(ME, "t1", "w1")];
+  const asked = [workspace(ME, "w1", "fac/release-manager", { branch: "" }), session(ME, "s1", "w1", "t1", "working"), terminal(ME, "t1", "w1")];
 
   it("reads as Release Manager", () => {
     expect(shown(asked).map((w) => w.name)).toEqual(["Release Manager"]);
   });
 
   it("reads as Release Manager once it has ended", () => {
-    const ended = [workspace(ME, "w1", "fac/release-manager", { deleted: true }), { ...session(ME, "s1", "w1", "t1", "finished") }, terminal(ME, "t1", "w1", "exited", { deleted: true })];
+    const ended = [workspace(ME, "w1", "fac/release-manager", { deleted: true, branch: "" }), { ...session(ME, "s1", "w1", "t1", "finished") }, terminal(ME, "t1", "w1", "exited", { deleted: true })];
     for (const r of ended) if (r.kind === "session") r.body.conversation = "c1";
     expect(settledSessions(ended, 1_800_000_000_000).map((s) => [s.name, s.workspace, s.run])).toEqual([["Release Manager", "Release Manager", undefined]]);
+  });
+
+  it("leaves a person's workspace of that name its own name", () => {
+    expect(shown([workspace(ME, "w1", "fac/release-manager", { branch: "theirs" })]).map((w) => w.name)).toEqual(["fac/release-manager"]);
   });
 
   it("leaves every other workspace its own name", () => {

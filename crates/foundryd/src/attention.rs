@@ -389,7 +389,7 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
     let workspace_name = |id| {
         workspaces
             .get(&id)
-            .map_or("a workspace", |w| shown_name(&w.body.name))
+            .map_or("a workspace", |w| shown_name(&w.body))
             .to_owned()
     };
     let closed = |id| terminals.get(&id).is_some_and(|(deleted, _)| *deleted);
@@ -3844,13 +3844,17 @@ mod tests {
         use super::*;
 
         fn asks_in(name: &str) -> Vec<String> {
+            asks_on(name, "")
+        }
+
+        fn asks_on(name: &str, branch: &str) -> Vec<String> {
             let mut world = World::new();
             let session = world.session(world.me, SessionState::WaitingForYou);
             let body = Workspace {
                 id: session.workspace,
                 project: ProjectId::random(),
                 name: name.to_owned(),
-                branch: String::new(),
+                branch: branch.to_owned(),
                 base: "main".into(),
                 setup: None,
             };
@@ -3869,6 +3873,17 @@ mod tests {
             assert_eq!(
                 asks_in(&name),
                 ["A session in Release Manager on this-mac is waiting for you"]
+            );
+        }
+
+        #[test]
+        fn a_person_s_workspace_of_that_name_keeps_it() {
+            let name = crate::factory::runs::progress::release_manager_name();
+            assert_eq!(
+                asks_on(&name, "release-manager"),
+                [format!(
+                    "A session in {name} on this-mac is waiting for you"
+                )]
             );
         }
 
