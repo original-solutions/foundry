@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{
-    AccountKind, HostKind, HostOptions, HostSettings, IdentityKey, MergeQueue, PoolMode,
-    ProjectFactory, ProjectHost, Provider,
+    AccountKind, HostKind, HostOptions, HostSettings, IdentityKey, PoolMode, ProjectFactory,
+    ProjectHost, ProjectQueue, Provider,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
@@ -321,7 +321,7 @@ pub(super) struct Held<'a> {
     pub pool: PoolMode,
     pub director: &'a str,
     pub machines: Option<&'a BTreeSet<MachineId>>,
-    pub queue: Option<(MergeQueue, bool)>,
+    pub queue: Option<ProjectQueue>,
     pub schedule_effort: Option<&'a str>,
     pub codex: Option<&'a SharedSettings>,
 }
@@ -340,7 +340,7 @@ impl<'a> Held<'a> {
             Edit::SetProjectFactory { project, .. } => settings
                 .project_factory
                 .get(project)
-                .map(|factory| (factory.merge_queue, factory.release_manager)),
+                .map(ProjectFactory::queue),
             _ => None,
         };
         let schedule_effort = match edit {
@@ -414,16 +414,11 @@ pub(super) fn changes_merge_queue(edit: &Edit, held: Held) -> bool {
     else {
         return false;
     };
-    let unset = ProjectFactory::default();
-    let (merge_queue, release_manager) = held
-        .queue
-        .unwrap_or((unset.merge_queue, unset.release_manager));
-    let ours = ProjectFactory {
-        merge_queue,
-        release_manager,
-        ..unset
-    };
-    ours.queue_with(factory, fields) != (merge_queue, release_manager)
+    let queue = held.queue.unwrap_or_default();
+    ProjectFactory::default()
+        .with_queue(queue)
+        .queue_with(factory, fields)
+        != queue
 }
 
 pub(super) fn held_back_for_merge_queue(edit: &Edit, speaks: u16, held: Held) -> bool {

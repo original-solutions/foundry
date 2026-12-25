@@ -2555,6 +2555,23 @@ impl MergeQueue {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(default)]
+pub struct ProjectQueue {
+    pub merge_queue: MergeQueue,
+    pub release_manager: bool,
+}
+
+impl Default for ProjectQueue {
+    fn default() -> Self {
+        Self {
+            merge_queue: MergeQueue::Off,
+            release_manager: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq)]
 #[cfg_attr(
     any(test, feature = "ts"),
@@ -2571,7 +2588,6 @@ pub struct ProjectFactory {
     pub machines: BTreeSet<MachineId>,
     pub merge_queue: MergeQueue,
     pub release_manager: bool,
-    pub queue_stamp: Stamp,
     pub legacy_login: bool,
 }
 
@@ -2593,7 +2609,6 @@ impl PartialEq for ProjectFactory {
             machines,
             merge_queue,
             release_manager,
-            queue_stamp,
             legacy_login: _,
         } = self;
         *on == other.on
@@ -2605,7 +2620,6 @@ impl PartialEq for ProjectFactory {
             && *machines == other.machines
             && *merge_queue == other.merge_queue
             && *release_manager == other.release_manager
-            && *queue_stamp == other.queue_stamp
     }
 }
 
@@ -2613,7 +2627,22 @@ impl ProjectFactory {
     pub const MERGE_QUEUE: &'static str = "merge_queue";
     pub const RELEASE_MANAGER: &'static str = "release_manager";
 
-    pub fn queue_with(&self, sent: &ProjectFactory, fields: &[String]) -> (MergeQueue, bool) {
+    pub fn queue(&self) -> ProjectQueue {
+        ProjectQueue {
+            merge_queue: self.merge_queue,
+            release_manager: self.release_manager,
+        }
+    }
+
+    pub fn with_queue(self, queue: ProjectQueue) -> Self {
+        Self {
+            merge_queue: queue.merge_queue,
+            release_manager: queue.release_manager,
+            ..self
+        }
+    }
+
+    pub fn queue_with(&self, sent: &ProjectFactory, fields: &[String]) -> ProjectQueue {
         let from = |name: &str| {
             if fields.iter().any(|field| field == name) {
                 sent
@@ -2621,10 +2650,10 @@ impl ProjectFactory {
                 self
             }
         };
-        (
-            from(Self::MERGE_QUEUE).merge_queue,
-            from(Self::RELEASE_MANAGER).release_manager,
-        )
+        ProjectQueue {
+            merge_queue: from(Self::MERGE_QUEUE).merge_queue,
+            release_manager: from(Self::RELEASE_MANAGER).release_manager,
+        }
     }
 
     pub fn first_login(&self) -> &str {
@@ -2649,7 +2678,6 @@ struct ProjectFactoryRead {
     machines: BTreeSet<MachineId>,
     merge_queue: MergeQueue,
     release_manager: Option<bool>,
-    queue_stamp: Stamp,
 }
 
 #[derive(Serialize)]
@@ -2681,9 +2709,6 @@ struct ProjectFactoryWrite<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     release_manager: Option<bool>,
-    #[serde(skip_serializing_if = "Stamp::is_none")]
-    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Stamp>"))]
-    queue_stamp: Stamp,
 }
 
 fn is_any_machine(machines: &&BTreeSet<MachineId>) -> bool {
@@ -2707,7 +2732,6 @@ impl From<ProjectFactoryRead> for ProjectFactory {
             machines: read.machines,
             merge_queue: read.merge_queue,
             release_manager: read.release_manager.unwrap_or(true),
-            queue_stamp: read.queue_stamp,
             legacy_login: false,
         }
     }
@@ -2741,7 +2765,6 @@ impl Serialize for ProjectFactory {
             machines: &self.machines,
             merge_queue: self.merge_queue,
             release_manager: (!self.release_manager).then_some(false),
-            queue_stamp: self.queue_stamp,
         }
         .serialize(serializer)
     }
@@ -5173,7 +5196,6 @@ pub(crate) mod tests {
             legacy_login: false,
             merge_queue: MergeQueue::Off,
             release_manager: true,
-            queue_stamp: Stamp::NONE,
         };
         assert_eq!(setting.with_legacy_login(), setting);
         assert_eq!(setting, setting.with_legacy_login());
@@ -5192,7 +5214,6 @@ pub(crate) mod tests {
             legacy_login: false,
             merge_queue: MergeQueue::Off,
             release_manager: true,
-            queue_stamp: Stamp::NONE,
         };
         let changed = [
             ProjectFactory {
@@ -8345,28 +8366,26 @@ pub(crate) mod tests {
             let json = serde_json::to_value(ProjectFactory::default()).unwrap();
             assert!(json.get("merge_queue").is_none(), "{json}");
             assert!(json.get("release_manager").is_none(), "{json}");
-            assert!(json.get("queue_stamp").is_none(), "{json}");
         }
 
         #[test]
-        fn the_stamp_of_the_queue_round_trips_and_reads_as_none_when_it_is_left_out() {
-            let stamp = Stamp {
-                seq: 10,
-                by: MachineId::random(),
-            };
-            let setting = ProjectFactory {
+        fn the_queue_choice_of_a_project_round_trips_and_reads_its_defaults_when_left_out() {
+            let read = |json: &str| serde_json::from_str::<ProjectQueue>(json).unwrap();
+            assert_eq!(read("{}"), ProjectQueue::default());
+            assert_eq!(ProjectQueue::default(), ProjectFactory::default().queue());
+            let choice = ProjectQueue {
                 merge_queue: MergeQueue::Press,
-                queue_stamp: stamp,
-                ..ProjectFactory::default()
+                release_manager: false,
             };
-            let mut json = serde_json::to_value(&setting).unwrap();
-            assert_eq!(json["queue_stamp"]["seq"], 10, "{json}");
-            assert_eq!(read(&json.to_string()), setting);
-            json.as_object_mut().unwrap().remove("queue_stamp");
-            let unstamped = read(&json.to_string());
-            assert_eq!(unstamped.queue_stamp, Stamp::NONE);
-            assert_eq!(unstamped.merge_queue, MergeQueue::Press);
-            assert_ne!(unstamped, setting);
+            assert_round_trip(&choice);
+            assert_eq!(ProjectFactory::default().with_queue(choice).queue(), choice);
+            assert_eq!(
+                read(r#"{"merge_queue":"later","release_manager":false,"more":1}"#),
+                ProjectQueue {
+                    merge_queue: MergeQueue::Off,
+                    release_manager: false,
+                }
+            );
         }
 
         #[test]

@@ -4,7 +4,7 @@ use foundry_proto::factory::{CODEX_OPEN, FactorySettings, POLL_SECONDS_MAX, POLL
 use foundry_proto::messages::{
     ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, AWAY_SINCE, COUNCIL_SETTINGS_SINCE,
     DIRECTOR_SETTINGS_SINCE, HOSTS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE,
-    MIN_PROTOCOL, SCHEDULES_SINCE, SKILLS_SINCE, STORAGE_SINCE,
+    MIN_PROTOCOL, QUEUE_RECORD_SINCE, SCHEDULES_SINCE, SKILLS_SINCE, STORAGE_SINCE,
 };
 use foundry_proto::settings::{
     CouncilLens, DirectorSettings, EFFORTS, KNOWN_MODELS, Limits, Schedule,
@@ -90,6 +90,7 @@ fn build() -> String {
         ("AWAY_SINCE", None, json!(AWAY_SINCE)),
         ("STORAGE_SINCE", None, json!(STORAGE_SINCE)),
         ("AGENT_PROVIDERS_SINCE", None, json!(AGENT_PROVIDERS_SINCE)),
+        ("QUEUE_RECORD_SINCE", None, json!(QUEUE_RECORD_SINCE)),
         ("CODEX_OPEN", None, json!(CODEX_OPEN)),
         ("COUNCIL_LENSES", None, json!(CouncilLens::ALL.len())),
         ("EFFORTS", None, json!(EFFORTS)),
@@ -421,6 +422,7 @@ mod setting_access {
             Family::Council => "COUNCIL_SETTINGS_SINCE",
             Family::Away => "AWAY_SINCE",
             Family::Codex => "AGENT_PROVIDERS_SINCE",
+            Family::Queue => "QUEUE_RECORD_SINCE",
         }
     }
 

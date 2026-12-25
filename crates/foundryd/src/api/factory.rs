@@ -3507,7 +3507,6 @@ async fn project_factory(
     let ProjectFactory {
         merge_queue,
         release_manager,
-        queue_stamp,
         ..
     } = settings
         .project_factory
@@ -3526,7 +3525,6 @@ async fn project_factory(
         machines,
         merge_queue,
         release_manager,
-        queue_stamp,
         ..ProjectFactory::default()
     };
     view.readable().await?;
@@ -13053,13 +13051,14 @@ mod view_tests {
                 seq: newer.seq,
                 by: acting.me,
             };
-            newer.stamps.insert(
-                StampKey::Setting(SettingKey::ProjectFactory(project_id())),
-                at,
-            );
+            for key in [
+                SettingKey::ProjectFactory(project_id()),
+                SettingKey::ProjectQueue(project_id()),
+            ] {
+                newer.stamps.insert(StampKey::Setting(key), at);
+            }
             let chosen = ProjectFactory {
                 release_manager: false,
-                queue_stamp: at,
                 ..queued(MergeQueue::Auto).unwrap()
             };
             newer.project_factory.insert(project_id(), chosen.clone());

@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use foundry_proto::factory::{PoolMode, ProjectFactory, Provider};
+use foundry_proto::factory::{PoolMode, ProjectFactory, ProjectQueue, Provider};
 use foundry_proto::ids::{LessonId, MachineId, ProjectId, ScheduleId, SkillId};
 use foundry_proto::messages::{
-    ALLOWED_MACHINES_SINCE, AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE, QUEUE_RECORD_SINCE,
-    RE_ADDS_SINCE, SCHEDULE_EFFORT_SINCE,
+    ALLOWED_MACHINES_SINCE, AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE, RE_ADDS_SINCE,
+    SCHEDULE_EFFORT_SINCE,
 };
 use foundry_proto::settings::{
     CouncilSettings, DirectorSettings, Edit, EditId, EditValue, Family, Overwritten,
@@ -28,15 +28,10 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
             schedule.limit_stamp = limit_stamp(held, &schedule, Stamp { seq, by: me });
             Some(Value::Setting(SettingValue::Schedule(schedule)))
         }
-        EditValue::Sets(SettingValue::ProjectFactory(mut factory)) => {
-            choose_queue(held, edit, &mut factory, Stamp { seq, by: me });
-            Some(Value::Setting(SettingValue::ProjectFactory(factory)))
-        }
         EditValue::Sets(value) => Some(Value::Setting(value)),
         EditValue::Removes => None,
     };
     put(&mut next, &key, value, Stamp { seq, by: me });
-    show_queues(&mut next);
     if matches!(
         (edit.value(), &key),
         (
@@ -57,6 +52,29 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
         );
         *next.seen_mut(Family::Pause) = family_seen(held, Family::Pause);
         next.seen_mut(Family::Pause).insert(me, seq);
+    }
+    if let Edit::SetProjectFactory {
+        project,
+        factory,
+        fields,
+    } = edit
+    {
+        let ours = held
+            .project_factory
+            .get(project)
+            .cloned()
+            .unwrap_or_default();
+        let queue = ours.queue_with(factory, fields);
+        if queue != ours.queue() {
+            put(
+                &mut next,
+                &StampKey::Setting(SettingKey::ProjectQueue(*project)),
+                Some(Value::Setting(SettingValue::ProjectQueue(queue))),
+                Stamp { seq, by: me },
+            );
+            *next.seen_mut(Family::Queue) = family_seen(held, Family::Queue);
+            next.seen_mut(Family::Queue).insert(me, seq);
+        }
     }
     next.seen.insert(me, seq);
     if let Some(family) = key.setting().family() {
@@ -79,27 +97,6 @@ fn limit_stamp(held: &SharedSettings, next: &Schedule, at: Stamp) -> Stamp {
     }
 }
 
-fn choose_queue(held: &SharedSettings, edit: &Edit, next: &mut ProjectFactory, at: Stamp) {
-    let Edit::SetProjectFactory {
-        project, fields, ..
-    } = edit
-    else {
-        return;
-    };
-    let unset = ProjectFactory::default();
-    let ours = held.project_factory.get(project).unwrap_or(&unset);
-    (next.merge_queue, next.release_manager) = ours.queue_with(next, fields);
-    next.queue_stamp = if same_queue(next, ours) {
-        ours.queue_stamp
-    } else {
-        at
-    };
-}
-
-fn same_queue(a: &ProjectFactory, b: &ProjectFactory) -> bool {
-    (a.merge_queue, a.release_manager) == (b.merge_queue, b.release_manager)
-}
-
 pub fn remember(settings: &mut SharedSettings, id: EditId, stamp: Stamp) {
     keep_higher(&mut settings.numbered, id, stamp);
     forget_old(&mut settings.numbered);
@@ -119,16 +116,7 @@ fn forget_old(numbered: &mut BTreeMap<EditId, Stamp>) {
 
 #[cfg(test)]
 pub(super) fn with_copy(held: &SharedSettings, speak: u16, copy: SharedSettings) -> SharedSettings {
-    let speaks = if speak < DIRECTOR_SETTINGS_SINCE {
-        BTreeMap::new()
-    } else {
-        family_seen(&copy, Family::Factory)
-            .into_keys()
-            .chain(copy.stamps.values().map(|stamp| stamp.by))
-            .map(|by| (by, speak))
-            .collect()
-    };
-    with_copy_among(held, speak, copy, &speaks).0
+    with_copy_among(held, speak, copy, &BTreeMap::new()).0
 }
 
 pub(super) fn with_copy_among(
@@ -168,21 +156,6 @@ pub(super) fn with_copy_among(
             ALLOWED_MACHINES_SINCE,
             none_held,
             |theirs, ours| theirs.machines.clone_from(&ours.machines),
-        ));
-    }
-    if speak < QUEUE_RECORD_SINCE {
-        let unset = ProjectFactory::default();
-        let none_held = held
-            .project_factory
-            .values()
-            .all(|factory| factory.queue_stamp == Stamp::NONE && same_queue(factory, &unset));
-        refused.extend(keep_in_factories(
-            held,
-            &mut copy,
-            speaks,
-            QUEUE_RECORD_SINCE,
-            none_held,
-            keep_queue,
         ));
     }
     if speak < RE_ADDS_SINCE {
@@ -341,12 +314,6 @@ fn keep_pool(held: &SharedSettings, copy: &mut SharedSettings) {
     }
 }
 
-fn keep_queue(theirs: &mut ProjectFactory, ours: &ProjectFactory) {
-    theirs.merge_queue = ours.merge_queue;
-    theirs.release_manager = ours.release_manager;
-    theirs.queue_stamp = ours.queue_stamp;
-}
-
 fn keep_in_factories(
     held: &SharedSettings,
     copy: &mut SharedSettings,
@@ -417,10 +384,7 @@ fn keep_in_factories(
         ] {
             let ours = match ours {
                 Some(Some(SettingValue::ProjectFactory(ours))) => Some(ours.clone()),
-                _ => guess.map(|guess| ProjectFactory {
-                    queue_stamp: Stamp::NONE,
-                    ..guess
-                }),
+                _ => guess,
             };
             match (theirs, ours) {
                 (Some(SettingValue::ProjectFactory(theirs)), Some(ours)) => {
@@ -514,7 +478,8 @@ fn keep_factory_value(held: &SharedSettings, copy: &mut SharedSettings, key: &Se
         | SettingKey::Learning(..)
         | SettingKey::Paused(_)
         | SettingKey::Council
-        | SettingKey::Away => {}
+        | SettingKey::Away
+        | SettingKey::ProjectQueue(_) => {}
     }
 }
 
@@ -599,6 +564,13 @@ pub fn keep_family(held: &SharedSettings, copy: &mut SharedSettings, family: Fam
                 .copied()
                 .collect();
         }
+        Family::Queue => {
+            for (project, theirs) in &mut copy.project_factory {
+                let ours = held.project_factory.get(project);
+                let queue = ours.map(ProjectFactory::queue).unwrap_or_default();
+                *theirs = std::mem::take(theirs).with_queue(queue);
+            }
+        }
     }
     *copy.seen_mut(family) = family_seen(held, family);
     let of_family = |key: &SettingKey| key.family() == Some(family);
@@ -640,17 +612,7 @@ fn later_limit_first(kept: &mut Schedule, other: &mut Schedule) {
     }
 }
 
-fn later_queue_first(kept: &mut ProjectFactory, other: &mut ProjectFactory) {
-    let unset = ProjectFactory::default();
-    let chosen = |factory: &ProjectFactory| (factory.queue_stamp, !same_queue(factory, &unset));
-    if chosen(other) > chosen(kept) {
-        let earlier = kept.clone();
-        keep_queue(kept, other);
-        keep_queue(other, &earlier);
-    }
-}
-
-fn settle_limits(kept: &mut Overwritten, other: &mut Overwritten) {
+fn settle_items(kept: &mut Overwritten, other: &mut Overwritten) {
     for (kept, other) in [
         (&mut kept.kept, &mut other.kept),
         (&mut kept.lost, &mut other.lost),
@@ -661,100 +623,6 @@ fn settle_limits(kept: &mut Overwritten, other: &mut Overwritten) {
             later_limit_first(kept, other);
         }
     }
-}
-
-fn factory_of(side: &mut Option<SettingValue>) -> Option<&mut ProjectFactory> {
-    match side {
-        Some(SettingValue::ProjectFactory(factory)) => Some(factory),
-        _ => None,
-    }
-}
-
-fn show_queue(settings: &SharedSettings, project: &ProjectId, items: &mut [&mut Overwritten]) {
-    let unset = ProjectFactory::default();
-    let current = settings.project_factory.get(project).unwrap_or(&unset);
-    let mut replaced: Vec<ProjectFactory> = Vec::new();
-    for item in &mut *items {
-        let kept = factory_of(&mut item.kept).cloned();
-        let Some(lost) = factory_of(&mut item.lost) else {
-            continue;
-        };
-        let nothing_replaced = kept.is_some_and(|kept| {
-            same_queue(&kept, lost) && [kept.queue_stamp, Stamp::NONE].contains(&lost.queue_stamp)
-        });
-        if !nothing_replaced {
-            replaced.push(lost.clone());
-        }
-    }
-    let latest = replaced
-        .iter()
-        .max_by_key(|lost| {
-            (
-                !same_queue(lost, current),
-                lost.queue_stamp,
-                !same_queue(lost, &unset),
-                (lost.merge_queue as u8, lost.release_manager),
-            )
-        })
-        .unwrap_or(current);
-    for item in items {
-        if let Some(kept) = factory_of(&mut item.kept) {
-            keep_queue(kept, current);
-        }
-        if let Some(lost) = factory_of(&mut item.lost) {
-            keep_queue(lost, latest);
-        }
-        if only_queue_lost(item) && latest.queue_stamp != Stamp::NONE {
-            item.lost_stamp = latest.queue_stamp;
-        }
-    }
-}
-
-fn only_queue_lost(item: &Overwritten) -> bool {
-    let (Some(SettingValue::ProjectFactory(kept)), Some(SettingValue::ProjectFactory(lost))) =
-        (&item.kept, &item.lost)
-    else {
-        return false;
-    };
-    let mut lost = lost.clone();
-    keep_queue(&mut lost, kept);
-    lost == *kept
-}
-
-fn join_queue_item(
-    (a, sa): (&Overwritten, Stamp),
-    (b, sb): (&Overwritten, Stamp),
-) -> Option<(Overwritten, Stamp)> {
-    let whole = match (only_queue_lost(a), only_queue_lost(b)) {
-        (false, true) => a,
-        (true, false) => b,
-        _ => return None,
-    };
-    let later = if (sa, a.lost_stamp) >= (sb, b.lost_stamp) {
-        a
-    } else {
-        b
-    };
-    let joined = Overwritten {
-        kept: later.kept.clone(),
-        ..whole.clone()
-    };
-    let joined = if only_queue_lost(&joined) {
-        whole.clone()
-    } else {
-        joined
-    };
-    Some((joined, sa.max(sb)))
-}
-
-fn show_queues(settings: &mut SharedSettings) {
-    let mut items = std::mem::take(&mut settings.overwritten);
-    for (key, item) in &mut items {
-        if let SettingKey::ProjectFactory(project) = key {
-            show_queue(settings, project, &mut [item]);
-        }
-    }
-    settings.overwritten = items;
 }
 
 pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings {
@@ -782,26 +650,8 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         None => (&a.seen, &b.seen),
     };
     for key in keys(a).union(&keys(b)) {
-        let (mut sa, mut sb) = (stamp(a, key), stamp(b, key));
-        let (mut va, mut vb) = (get(a, key), get(b, key));
-        let (seen_a, seen_b) = seen(key.setting());
-        if let StampKey::Overwritten(SettingKey::ProjectFactory(project)) = key
-            && let (Some(Value::Item(ia)), Some(Value::Item(ib))) = (&mut va, &mut vb)
-        {
-            show_queue(&out, project, &mut [ia, ib]);
-            let had =
-                |seen, item: &Overwritten, at| covers(seen, at) && covers(seen, item.lost_stamp);
-            let dismissed = if only_queue_lost(ia) {
-                had(seen_a, ib, sb)
-            } else {
-                had(seen_b, ia, sa)
-            };
-            if !dismissed && let Some((joined, at)) = join_queue_item((ia, sa), (ib, sb)) {
-                (sa, sb) = (at, at);
-                *ia = joined.clone();
-                *ib = joined;
-            }
-        }
+        let (sa, sb) = (stamp(a, key), stamp(b, key));
+        let (va, vb) = (get(a, key), get(b, key));
         let (ra, rb) = match key {
             StampKey::Setting(SettingKey::Machine(id) | SettingKey::Paused(id)) => {
                 (a.is_removed(*id), b.is_removed(*id))
@@ -840,12 +690,12 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         } else {
             pooled(lost, pool)
         };
+        let (seen_a, seen_b) = seen(key.setting());
         let (seen_held, seen_lost) = if a_holds {
             (seen_a, seen_b)
         } else {
             (seen_b, seen_a)
         };
-        let mut lost_queue = None;
         let (held, alike) = match (held, &mut lost) {
             (
                 Some(Value::Setting(SettingValue::Schedule(mut kept))),
@@ -868,30 +718,10 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
                 kept.exported |= other.exported;
                 (Some(Value::Setting(SettingValue::Lesson(kept))), true)
             }
-            (
-                Some(Value::Setting(SettingValue::ProjectFactory(mut kept))),
-                Some(Value::Setting(SettingValue::ProjectFactory(other))),
-            ) => {
-                let both_chose =
-                    !covers(seen_held, other.queue_stamp) && !covers(seen_lost, kept.queue_stamp);
-                later_queue_first(&mut kept, other);
-                if !both_chose || same_queue(&kept, other) {
-                    keep_queue(other, &kept);
-                } else {
-                    let mut replaced = kept.clone();
-                    keep_queue(&mut replaced, other);
-                    lost_queue = Some(replaced);
-                }
-                let alike = kept == *other;
-                (
-                    Some(Value::Setting(SettingValue::ProjectFactory(kept))),
-                    alike,
-                )
-            }
             (Some(Value::Item(mut kept)), Some(Value::Item(other)))
                 if stamp == lost_stamp && kept.lost_stamp == other.lost_stamp =>
             {
-                settle_limits(&mut kept, other);
+                settle_items(&mut kept, other);
                 (Some(Value::Item(kept)), true)
             }
             (held, lost) => {
@@ -902,46 +732,23 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         let alike = alike || matches!(key, StampKey::Setting(setting) if setting.is_lesson());
         if let StampKey::Setting(setting) = key
             && !alike
+            && ((!covers(seen_a, sb) && !covers(seen_b, sa))
+                || (sa == sb && login_cleared(&held, &lost)))
         {
-            let overwrote = (!covers(seen_a, sb) && !covers(seen_b, sa))
-                || (sa == sb && login_cleared(&held, &lost));
-            let lost = match lost_queue {
-                _ if overwrote => Some((self::setting(&lost), lost_stamp)),
-                Some(replaced) => {
-                    let chosen = replaced.queue_stamp;
-                    Some((Some(SettingValue::ProjectFactory(replaced)), chosen))
-                }
-                None => None,
+            let item = Overwritten {
+                kept: self::setting(&held),
+                lost: self::setting(&lost),
+                lost_stamp,
             };
-            if let Some((lost, lost_stamp)) = lost {
-                let item = Overwritten {
-                    kept: self::setting(&held),
-                    lost,
-                    lost_stamp,
-                };
-                conflicts.push((setting.clone(), item, stamp));
-            }
+            conflicts.push((setting.clone(), item, stamp));
         }
         put(&mut out, key, held, stamp);
     }
-    for (setting, mut item, mut stamp) in conflicts {
-        let mut joined = false;
-        if let SettingKey::ProjectFactory(project) = &setting
-            && let Some(mut held) = out.overwritten.remove(&setting)
-        {
-            show_queue(&out, project, &mut [&mut held, &mut item]);
-            let at = self::stamp(&out, &StampKey::Overwritten(setting.clone()));
-            if let Some(join) = join_queue_item((&held, at), (&item, stamp)) {
-                (item, stamp) = join;
-                joined = true;
-            }
-            out.overwritten.insert(setting.clone(), held);
-        }
+    for (setting, item, stamp) in conflicts {
         let held_lost = out.overwritten.get(&setting).map(|i| i.lost_stamp);
         let key = StampKey::Overwritten(setting);
         let held = self::stamp(&out, &key);
         let replaces = match held_lost {
-            _ if joined => true,
             None => true,
             Some(held_lost) => (stamp, item.lost_stamp) > (held, held_lost),
         };
@@ -949,7 +756,6 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
             put(&mut out, &key, Some(Value::Item(item)), stamp.max(held));
         }
     }
-    show_queues(&mut out);
     for side in [a, b] {
         for (provider, accounts) in &side.accounts.providers {
             put_accounts(&mut out, *provider, |held| {
@@ -1061,6 +867,7 @@ fn same_settings_with_seens(
         away,
         away_seen: _,
         codex_seen: _,
+        queue_seen: _,
     } = a;
     machines == &b.machines
         && priority == &b.priority
@@ -1126,6 +933,7 @@ pub(super) fn same_settings(a: &SharedSettings, b: &SharedSettings) -> bool {
         away,
         away_seen,
         codex_seen,
+        queue_seen,
     } = a;
     machines == &b.machines
         && priority == &b.priority
@@ -1161,6 +969,7 @@ pub(super) fn same_settings(a: &SharedSettings, b: &SharedSettings) -> bool {
         && council_seen == &b.council_seen
         && away_seen == &b.away_seen
         && codex_seen == &b.codex_seen
+        && queue_seen == &b.queue_seen
 }
 
 fn higher_of_each(
@@ -1303,6 +1112,7 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
         away,
         away_seen: _,
         codex_seen: _,
+        queue_seen: _,
     } = settings;
     let mut keys: BTreeSet<StampKey> = stamps.keys().cloned().collect();
     let mut plain: Vec<SettingKey> = Vec::new();
@@ -1319,6 +1129,12 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
         project_factory
             .keys()
             .map(|id| SettingKey::ProjectFactory(*id)),
+    );
+    plain.extend(
+        project_factory
+            .iter()
+            .filter(|(_, factory)| factory.queue() != ProjectQueue::default())
+            .map(|(id, _)| SettingKey::ProjectQueue(*id)),
     );
     plain.extend(host.keys().map(|kind| SettingKey::Host(*kind)));
     plain.extend(project_host.keys().map(|id| SettingKey::ProjectHost(*id)));
@@ -1389,7 +1205,12 @@ fn get(settings: &SharedSettings, key: &StampKey) -> Option<Value> {
             .project_factory
             .get(id)
             .cloned()
+            .map(|factory| factory.with_queue(ProjectQueue::default()))
             .map(SettingValue::ProjectFactory),
+        SettingKey::ProjectQueue(id) => settings
+            .project_factory
+            .get(id)
+            .map(|factory| SettingValue::ProjectQueue(factory.queue())),
         SettingKey::Host(kind) => settings.host.get(kind).cloned().map(SettingValue::Host),
         SettingKey::ProjectHost(id) => settings
             .project_host
@@ -1489,12 +1310,24 @@ pub(super) fn put(
         }
         StampKey::Setting(SettingKey::ProjectFactory(id)) => match value {
             Some(Value::Setting(SettingValue::ProjectFactory(factory))) => {
-                settings.project_factory.insert(*id, factory);
+                let queue = settings.project_factory.get(id).map(ProjectFactory::queue);
+                settings
+                    .project_factory
+                    .insert(*id, factory.with_queue(queue.unwrap_or_default()));
             }
             _ => {
                 settings.project_factory.remove(id);
             }
         },
+        StampKey::Setting(SettingKey::ProjectQueue(id)) => {
+            let queue = match value {
+                Some(Value::Setting(SettingValue::ProjectQueue(queue))) => queue,
+                _ => ProjectQueue::default(),
+            };
+            if let Some(factory) = settings.project_factory.get_mut(id) {
+                *factory = std::mem::take(factory).with_queue(queue);
+            }
+        }
         StampKey::Setting(SettingKey::Host(kind)) => match value {
             Some(Value::Setting(SettingValue::Host(host))) if host.kind() == *kind => {
                 settings.host.insert(*kind, host);

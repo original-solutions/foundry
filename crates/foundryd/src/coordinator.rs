@@ -232,6 +232,7 @@ fn older_noun(family: Family) -> &'static str {
         Family::Council => "a council setting",
         Family::Away => "a notification setting",
         Family::Codex => "a Codex account setting",
+        Family::Queue => "a merge queue setting",
     }
 }
 
@@ -261,7 +262,8 @@ fn passed_on_refusal(setting: &SettingKey, acting: MachineId, speaks: u16) -> St
         | Family::Learning
         | Family::Pause
         | Family::Away
-        | Family::Codex => "a",
+        | Family::Codex
+        | Family::Queue => "a",
     };
     format!(
         "cannot pass {article} {what} setting on to {acting}, the acting coordinator, which \
@@ -2775,157 +2777,167 @@ mod tests {
         fn an_acting_machine_too_old_for_some_families_names_each_and_the_protocol_it_needs() {
             use foundry_proto::messages::{
                 ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, AWAY_SINCE, COUNCIL_SETTINGS_SINCE,
-                DIRECTOR_SETTINGS_SINCE, LEARNINGS_SINCE, MACHINE_PAUSE_SINCE,
+                DIRECTOR_SETTINGS_SINCE, LEARNINGS_SINCE, MACHINE_PAUSE_SINCE, QUEUE_RECORD_SINCE,
             };
             assert_eq!(
                 older(MIN_PROTOCOL),
                 format!(
                     "which does not carry host, schedule, skill, lesson, account, director, \
-                     learning, machine pause, council, away or Codex account settings, so the \
-                     edit was not sent; a host setting can be edited once the acting \
-                     coordinator speaks protocol {HOSTS_SINCE}, a schedule once it speaks \
-                     protocol {SCHEDULES_SINCE}, a skill once it speaks protocol \
-                     {SKILLS_SINCE}, a lesson once it speaks protocol {LESSONS_SINCE}, an \
-                     account setting once it speaks protocol {ACCOUNTS_SINCE}, a Director \
-                     setting once it speaks protocol {DIRECTOR_SETTINGS_SINCE}, a learning once \
-                     it speaks protocol {LEARNINGS_SINCE}, a machine pause once it speaks \
-                     protocol {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
+                     learning, machine pause, council, away, Codex account or merge queue settings, \
+                     so the edit was not sent; a host setting can be edited once the acting \
+                     coordinator speaks protocol {HOSTS_SINCE}, a schedule once it speaks protocol \
+                     {SCHEDULES_SINCE}, a skill once it speaks protocol {SKILLS_SINCE}, a lesson \
+                     once it speaks protocol {LESSONS_SINCE}, an account setting once it speaks \
+                     protocol {ACCOUNTS_SINCE}, a Director setting once it speaks protocol \
+                     {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
+                     {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
+                     {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
                      {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks protocol \
-                     {AWAY_SINCE} and a Codex account setting once it speaks protocol \
-                     {AGENT_PROVIDERS_SINCE}"
+                     {AWAY_SINCE}, a Codex account setting once it speaks protocol \
+                     {AGENT_PROVIDERS_SINCE} and a merge queue setting once it speaks protocol \
+                     {QUEUE_RECORD_SINCE}"
                 )
             );
             assert_eq!(
                 older(HOSTS_SINCE),
                 format!(
-                    "which does not carry schedule, skill, lesson, account, director, \
-                     learning, machine pause, council, away or Codex account settings, so the \
-                     edit was not sent; a schedule can be edited once the acting coordinator \
-                     speaks protocol {SCHEDULES_SINCE}, a skill once it speaks protocol \
-                     {SKILLS_SINCE}, a lesson once it speaks protocol {LESSONS_SINCE}, an \
-                     account setting once it speaks protocol {ACCOUNTS_SINCE}, a Director \
-                     setting once it speaks protocol {DIRECTOR_SETTINGS_SINCE}, a learning once \
-                     it speaks protocol {LEARNINGS_SINCE}, a machine pause once it speaks \
-                     protocol {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
+                    "which does not carry schedule, skill, lesson, account, director, learning, \
+                     machine pause, council, away, Codex account or merge queue settings, so the \
+                     edit was not sent; a schedule can be edited once the acting coordinator speaks \
+                     protocol {SCHEDULES_SINCE}, a skill once it speaks protocol {SKILLS_SINCE}, a \
+                     lesson once it speaks protocol {LESSONS_SINCE}, an account setting once it \
+                     speaks protocol {ACCOUNTS_SINCE}, a Director setting once it speaks protocol \
+                     {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
+                     {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
+                     {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
                      {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks protocol \
-                     {AWAY_SINCE} and a Codex account setting once it speaks protocol \
-                     {AGENT_PROVIDERS_SINCE}"
+                     {AWAY_SINCE}, a Codex account setting once it speaks protocol \
+                     {AGENT_PROVIDERS_SINCE} and a merge queue setting once it speaks protocol \
+                     {QUEUE_RECORD_SINCE}"
                 )
             );
             assert_eq!(
                 older(SCHEDULES_SINCE),
                 format!(
                     "which does not carry skill, lesson, account, director, learning, machine \
-                     pause, council, away or Codex account settings, so the edit was not sent; \
-                     a skill can be edited once the acting coordinator speaks protocol \
-                     {SKILLS_SINCE}, a lesson once it speaks protocol {LESSONS_SINCE}, an \
-                     account setting once it speaks protocol {ACCOUNTS_SINCE}, a Director \
-                     setting once it speaks protocol {DIRECTOR_SETTINGS_SINCE}, a learning once \
-                     it speaks protocol {LEARNINGS_SINCE}, a machine pause once it speaks \
-                     protocol {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
+                     pause, council, away, Codex account or merge queue settings, so the edit was \
+                     not sent; a skill can be edited once the acting coordinator speaks protocol \
+                     {SKILLS_SINCE}, a lesson once it speaks protocol {LESSONS_SINCE}, an account \
+                     setting once it speaks protocol {ACCOUNTS_SINCE}, a Director setting once it \
+                     speaks protocol {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
+                     {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
+                     {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
                      {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks protocol \
-                     {AWAY_SINCE} and a Codex account setting once it speaks protocol \
-                     {AGENT_PROVIDERS_SINCE}"
+                     {AWAY_SINCE}, a Codex account setting once it speaks protocol \
+                     {AGENT_PROVIDERS_SINCE} and a merge queue setting once it speaks protocol \
+                     {QUEUE_RECORD_SINCE}"
                 )
             );
             assert_eq!(
                 older(SKILLS_SINCE),
                 format!(
                     "which does not carry lesson, account, director, learning, machine pause, \
-                     council, away or Codex account settings, so the edit was not sent; a \
-                     lesson can be edited once the acting coordinator speaks protocol \
-                     {LESSONS_SINCE}, an account setting once it speaks protocol \
-                     {ACCOUNTS_SINCE}, a Director setting once it speaks protocol \
-                     {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
-                     {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
-                     {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
-                     {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks protocol \
-                     {AWAY_SINCE} and a Codex account setting once it speaks protocol \
-                     {AGENT_PROVIDERS_SINCE}"
+                     council, away, Codex account or merge queue settings, so the edit was not \
+                     sent; a lesson can be edited once the acting coordinator speaks protocol \
+                     {LESSONS_SINCE}, an account setting once it speaks protocol {ACCOUNTS_SINCE}, \
+                     a Director setting once it speaks protocol {DIRECTOR_SETTINGS_SINCE}, a \
+                     learning once it speaks protocol {LEARNINGS_SINCE}, a machine pause once it \
+                     speaks protocol {MACHINE_PAUSE_SINCE}, a council setting once it speaks \
+                     protocol {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks \
+                     protocol {AWAY_SINCE}, a Codex account setting once it speaks protocol \
+                     {AGENT_PROVIDERS_SINCE} and a merge queue setting once it speaks protocol \
+                     {QUEUE_RECORD_SINCE}"
                 )
             );
             assert_eq!(
                 older(LESSONS_SINCE),
                 format!(
                     "which does not carry account, director, learning, machine pause, council, \
-                     away or Codex account settings, so the edit was not sent; an account \
-                     setting can be edited once the acting coordinator speaks protocol \
+                     away, Codex account or merge queue settings, so the edit was not sent; an \
+                     account setting can be edited once the acting coordinator speaks protocol \
                      {ACCOUNTS_SINCE}, a Director setting once it speaks protocol \
                      {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
                      {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
                      {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
                      {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks protocol \
-                     {AWAY_SINCE} and a Codex account setting once it speaks protocol \
-                     {AGENT_PROVIDERS_SINCE}"
+                     {AWAY_SINCE}, a Codex account setting once it speaks protocol \
+                     {AGENT_PROVIDERS_SINCE} and a merge queue setting once it speaks protocol \
+                     {QUEUE_RECORD_SINCE}"
                 )
             );
             assert_eq!(
                 older(ACCOUNTS_SINCE),
                 format!(
-                    "which does not carry director, learning, machine pause, council, away or \
-                     Codex account settings, so the edit was not sent; a Director setting can \
-                     be edited once the acting coordinator speaks protocol \
+                    "which does not carry director, learning, machine pause, council, away, Codex \
+                     account or merge queue settings, so the edit was not sent; a Director setting \
+                     can be edited once the acting coordinator speaks protocol \
                      {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
                      {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
                      {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
                      {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks protocol \
-                     {AWAY_SINCE} and a Codex account setting once it speaks protocol \
-                     {AGENT_PROVIDERS_SINCE}"
+                     {AWAY_SINCE}, a Codex account setting once it speaks protocol \
+                     {AGENT_PROVIDERS_SINCE} and a merge queue setting once it speaks protocol \
+                     {QUEUE_RECORD_SINCE}"
                 )
             );
             assert_eq!(
                 older(DIRECTOR_SETTINGS_SINCE),
                 format!(
-                    "which does not carry learning, machine pause, council, away or Codex \
-                     account settings, so the edit was not sent; a learning can be edited once \
-                     the acting coordinator speaks protocol {LEARNINGS_SINCE}, a machine pause \
-                     once it speaks protocol {MACHINE_PAUSE_SINCE}, a council setting once it \
-                     speaks protocol {COUNCIL_SETTINGS_SINCE}, a notification setting once it \
-                     speaks protocol {AWAY_SINCE} and a Codex account setting once it speaks \
-                     protocol {AGENT_PROVIDERS_SINCE}"
+                    "which does not carry learning, machine pause, council, away, Codex account or \
+                     merge queue settings, so the edit was not sent; a learning can be edited once \
+                     the acting coordinator speaks protocol {LEARNINGS_SINCE}, a machine pause once \
+                     it speaks protocol {MACHINE_PAUSE_SINCE}, a council setting once it speaks \
+                     protocol {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks \
+                     protocol {AWAY_SINCE}, a Codex account setting once it speaks protocol \
+                     {AGENT_PROVIDERS_SINCE} and a merge queue setting once it speaks protocol \
+                     {QUEUE_RECORD_SINCE}"
                 )
             );
             assert_eq!(
                 older(LEARNINGS_SINCE),
                 format!(
-                    "which does not carry machine pause, council, away or Codex account \
-                     settings, so the edit was not sent; a machine pause can be edited once the \
-                     acting coordinator speaks protocol {MACHINE_PAUSE_SINCE}, a council \
+                    "which does not carry machine pause, council, away, Codex account or merge \
+                     queue settings, so the edit was not sent; a machine pause can be edited once \
+                     the acting coordinator speaks protocol {MACHINE_PAUSE_SINCE}, a council \
                      setting once it speaks protocol {COUNCIL_SETTINGS_SINCE}, a notification \
-                     setting once it speaks protocol {AWAY_SINCE} and a Codex account setting \
-                     once it speaks protocol {AGENT_PROVIDERS_SINCE}"
+                     setting once it speaks protocol {AWAY_SINCE}, a Codex account setting once it \
+                     speaks protocol {AGENT_PROVIDERS_SINCE} and a merge queue setting once it \
+                     speaks protocol {QUEUE_RECORD_SINCE}"
                 )
             );
             assert_eq!(
                 older(MACHINE_PAUSE_SINCE),
                 format!(
-                    "which does not carry council, away or Codex account settings, so the edit \
-                     was not sent; a council setting can be edited once the acting coordinator \
-                     speaks protocol {COUNCIL_SETTINGS_SINCE}, a notification setting once it \
-                     speaks protocol {AWAY_SINCE} and a Codex account setting once it speaks \
-                     protocol {AGENT_PROVIDERS_SINCE}"
+                    "which does not carry council, away, Codex account or merge queue settings, so \
+                     the edit was not sent; a council setting can be edited once the acting \
+                     coordinator speaks protocol {COUNCIL_SETTINGS_SINCE}, a notification setting \
+                     once it speaks protocol {AWAY_SINCE}, a Codex account setting once it speaks \
+                     protocol {AGENT_PROVIDERS_SINCE} and a merge queue setting once it speaks \
+                     protocol {QUEUE_RECORD_SINCE}"
                 )
             );
             assert_eq!(
                 older(COUNCIL_SETTINGS_SINCE),
                 format!(
-                    "which does not carry away or Codex account settings, so the edit was not \
-                     sent; a notification setting can be edited once the acting coordinator \
-                     speaks protocol {AWAY_SINCE} and a Codex account setting once it speaks \
-                     protocol {AGENT_PROVIDERS_SINCE}"
+                    "which does not carry away, Codex account or merge queue settings, so the edit \
+                     was not sent; a notification setting can be edited once the acting coordinator \
+                     speaks protocol {AWAY_SINCE}, a Codex account setting once it speaks protocol \
+                     {AGENT_PROVIDERS_SINCE} and a merge queue setting once it speaks protocol \
+                     {QUEUE_RECORD_SINCE}"
                 )
             );
             assert_eq!(
                 older(AGENT_PROVIDERS_SINCE - 1),
                 format!(
-                    "which does not carry Codex account settings, so the edit was not sent; a \
-                     Codex account setting can be edited once the acting coordinator speaks \
-                     protocol {AGENT_PROVIDERS_SINCE}"
+                    "which does not carry Codex account or merge queue settings, so the edit was \
+                     not sent; a Codex account setting can be edited once the acting coordinator \
+                     speaks protocol {AGENT_PROVIDERS_SINCE} and a merge queue setting once it \
+                     speaks protocol {QUEUE_RECORD_SINCE}"
                 )
             );
             assert_eq!(
                 older(foundry_proto::messages::PROTOCOL),
-                older(AGENT_PROVIDERS_SINCE - 1)
+                older(QUEUE_RECORD_SINCE - 1)
             );
         }
 
@@ -2963,6 +2975,7 @@ mod tests {
                     Family::Codex,
                     SettingKey::AccountOrder(foundry_proto::factory::Provider::Codex),
                 ),
+                (Family::Queue, SettingKey::ProjectQueue(ProjectId::random())),
             ];
             for (family, key) in keys {
                 let mut copy = SharedSettings::default();
@@ -10954,7 +10967,7 @@ mod tests {
     }
 
     mod merge_queue_older {
-        use foundry_proto::factory::{MergeQueue, ProjectFactory};
+        use foundry_proto::factory::{MergeQueue, ProjectFactory, ProjectQueue};
         use foundry_proto::messages::{
             ALLOWED_MACHINES_SINCE, DIRECTOR_SETTINGS_SINCE, QUEUE_RECORD_SINCE,
         };
@@ -11017,22 +11030,17 @@ mod tests {
             numbered(&base(), &chosen(queued(MergeQueue::Press)), id(A))
         }
 
+        fn queue_key() -> SettingKey {
+            SettingKey::ProjectQueue(portal().id)
+        }
+
+        fn queue_stamp(settings: &SharedSettings) -> Stamp {
+            let key = StampKey::Setting(queue_key());
+            settings.stamps.get(&key).copied().unwrap_or(Stamp::NONE)
+        }
+
         fn as_older(settings: &SharedSettings) -> SharedSettings {
-            let without = |factory: &mut ProjectFactory| {
-                factory.merge_queue = MergeQueue::Off;
-                factory.release_manager = true;
-                factory.queue_stamp = Stamp::NONE;
-            };
-            let mut copy = settings.clone();
-            copy.project_factory.values_mut().for_each(without);
-            for item in copy.overwritten.values_mut() {
-                for side in [&mut item.kept, &mut item.lost].into_iter().flatten() {
-                    if let SettingValue::ProjectFactory(side) = side {
-                        without(side);
-                    }
-                }
-            }
-            copy
+            settings.for_protocol(BEFORE_QUEUE)
         }
 
         fn from_older(
@@ -11215,7 +11223,7 @@ mod tests {
         }
 
         #[test]
-        fn both_sides_of_an_overwritten_factory_an_older_peer_recorded_keep_the_held_queue() {
+        fn an_overwritten_factory_an_older_peer_recorded_leaves_the_held_queue() {
             let held = in_queue();
             let key = SettingKey::ProjectFactory(portal().id);
             let mut older = as_older(&held);
@@ -11243,54 +11251,76 @@ mod tests {
                 let Some(SettingValue::ProjectFactory(side)) = side else {
                     panic!("{item:?}");
                 };
-                assert_eq!(queue_of(side), (MergeQueue::Press, false));
+                assert_eq!(queue_of(side), (MergeQueue::Off, true));
             }
+            assert_eq!(queue_of(at(&out)), (MergeQueue::Press, false));
+            assert_eq!(queue_stamp(&out), queue_stamp(&held));
+        }
+
+        fn holding_an_item() -> SharedSettings {
+            let mut held = in_queue();
+            let by = id(A);
+            held.stamps
+                .insert(StampKey::Overwritten(queue_key()), Stamp { seq: 2, by });
+            let sides = [queued(MergeQueue::Press), queued(MergeQueue::Auto)];
+            let [kept, lost] = sides.map(|side| Some(SettingValue::ProjectQueue(side.queue())));
+            let lost_stamp = Stamp { seq: 1, by };
+            held.overwritten.insert(
+                queue_key(),
+                Overwritten {
+                    kept,
+                    lost,
+                    lost_stamp,
+                },
+            );
+            held
         }
 
         #[test]
-        fn an_overwritten_factory_held_here_keeps_each_sides_own_queue_when_an_older_peer_sends_it_back()
-         {
-            let mut held = in_queue();
-            let by = id(A);
-            let key = SettingKey::ProjectFactory(portal().id);
-            held.stamps
-                .insert(StampKey::Overwritten(key.clone()), Stamp { seq: 2, by });
-            held.overwritten.insert(
-                key,
-                Overwritten {
-                    kept: Some(SettingValue::ProjectFactory(at(&held).clone())),
-                    lost: Some(SettingValue::ProjectFactory(queued(MergeQueue::Auto))),
-                    lost_stamp: Stamp { seq: 1, by },
-                },
-            );
+        fn two_copies_that_have_seen_different_queue_choices_are_not_the_same() {
+            let held = in_queue();
+            let mut other_seen = held.clone();
+            other_seen.queue_seen.insert(id(B), 3);
+            assert!(!same_settings(&held, &other_seen));
+            assert!(!same_settings(&other_seen, &held));
+        }
+
+        #[test]
+        fn an_overwritten_queue_held_here_stays_when_an_older_peer_sends_the_settings_back() {
+            let held = holding_an_item();
             let (out, _) = from_older(&held, as_older(&held));
             assert_eq!(out, held);
         }
 
         #[test]
-        fn an_unseen_queue_change_that_comes_through_an_older_peer_is_refused_until_a_newer_one_sends_it()
-         {
+        fn an_unseen_queue_change_behind_an_older_peer_is_taken_once_a_newer_one_sends_it() {
             let stale = in_queue();
-            let at_a = numbered(&stale, &chosen(queued(MergeQueue::Auto)), id(A));
-            let (at_c, refused) = from_older(&stale, as_older(&at_a));
-            assert_eq!(
-                refused,
-                BTreeSet::from([SettingKey::ProjectFactory(portal().id)])
+            let changed = after(
+                &stale,
+                A,
+                &[
+                    chosen(queued(MergeQueue::Auto)),
+                    edit_of(paused(unqueued())),
+                ],
             );
-            assert_eq!(queue_of(at(&at_c)), (MergeQueue::Press, false));
-            assert_eq!(stamp_of(&at_c), stamp_of(&stale));
-            let speaks = BTreeMap::from([(id(A), QUEUE_RECORD_SINCE)]);
-            let (out, _) = with_copy_among(&at_c, QUEUE_RECORD_SINCE, at_a, &speaks);
-            assert_eq!(queue_of(at(&out)), (MergeQueue::Auto, false));
+            let (at_c, refused) = from_older(&stale, as_older(&changed));
+            assert_eq!(refused, BTreeSet::new());
+            assert_eq!(at(&at_c), &paused(queued(MergeQueue::Press)));
+            assert_eq!(stamp_of(&at_c), stamp_of(&changed));
+            assert_eq!(queue_stamp(&at_c), queue_stamp(&stale));
+            for out in both_ways(&at_c, &changed) {
+                assert_eq!(at(&out), &paused(queued(MergeQueue::Auto)));
+                assert_eq!(out.overwritten, BTreeMap::new());
+            }
         }
 
         fn item_queues(settings: &SharedSettings) -> [(MergeQueue, bool); 2] {
-            let item = &settings.overwritten[&SettingKey::ProjectFactory(portal().id)];
+            let item = &settings.overwritten[&queue_key()];
             [&item.kept, &item.lost].map(|side| {
-                let Some(SettingValue::ProjectFactory(side)) = side else {
+                let Some(SettingValue::ProjectQueue(side)) = side else {
                     panic!("{item:?}");
                 };
-                queue_of(side)
+                (side.merge_queue, side.release_manager)
             })
         }
 
@@ -11344,25 +11374,17 @@ mod tests {
         }
 
         #[test]
-        fn only_a_save_that_changes_the_queue_moves_its_stamp_whatever_stamp_it_carries() {
-            let sent = Stamp { seq: 99, by: id(B) };
+        fn only_a_save_that_changes_the_queue_moves_its_stamp() {
             let save = |held: &SharedSettings, factory: ProjectFactory| {
-                numbered(
-                    held,
-                    &chosen(ProjectFactory {
-                        queue_stamp: sent,
-                        ..factory
-                    }),
-                    id(A),
-                )
+                numbered(held, &chosen(factory), id(A))
             };
             let plain = save(&base(), unqueued());
-            assert_eq!(at(&plain).queue_stamp, Stamp::NONE);
+            assert_eq!(queue_stamp(&plain), Stamp::NONE);
             let pressed = save(&plain, queued(MergeQueue::Press));
-            let set = at(&pressed).queue_stamp;
+            let set = queue_stamp(&pressed);
             assert_eq!(set, stamp_of(&pressed));
             let toggled = save(&pressed, paused(queued(MergeQueue::Press)));
-            assert_eq!(at(&toggled).queue_stamp, set);
+            assert_eq!(queue_stamp(&toggled), set);
             assert!(stamp_of(&toggled) > set);
             let managed = save(
                 &toggled,
@@ -11371,9 +11393,9 @@ mod tests {
                     ..queued(MergeQueue::Press)
                 },
             );
-            assert_eq!(at(&managed).queue_stamp, stamp_of(&managed));
+            assert_eq!(queue_stamp(&managed), stamp_of(&managed));
             let first = save(&base(), queued(MergeQueue::Auto));
-            assert_eq!(at(&first).queue_stamp, stamp_of(&first));
+            assert_eq!(queue_stamp(&first), stamp_of(&first));
         }
 
         #[test]
@@ -11416,7 +11438,7 @@ mod tests {
             ] {
                 let out = numbered(&held, &naming(&names, sent.clone()), id(B));
                 assert_eq!(queue_of(at(&out)), queue, "{names:?}");
-                let moved = at(&out).queue_stamp == stamp_of(&out);
+                let moved = queue_stamp(&out) == stamp_of(&out);
                 assert_eq!(moved, queue != queue_of(at(&held)), "{names:?}");
             }
         }
@@ -11504,22 +11526,18 @@ mod tests {
         }
 
         #[test]
-        fn a_queue_set_on_one_side_of_a_split_shows_on_both_sides_of_the_overwritten_item() {
+        fn a_queue_set_on_one_side_of_a_split_is_kept_and_overwrites_nothing() {
             let start = in_queue();
-            let set = (MergeQueue::Auto, false);
             for (chooser, pauser) in [(A, B), (B, A)] {
-                let chosen = numbered(&start, &chosen(queued(MergeQueue::Auto)), id(chooser));
-                let toggled = numbered(
+                let set = after(&start, chooser, &[chosen(queued(MergeQueue::Auto))]);
+                let toggled = after(
                     &start,
-                    &edit_of(paused(queued(MergeQueue::Press))),
-                    id(pauser),
+                    pauser,
+                    &[edit_of(unqueued()), edit_of(paused(unqueued()))],
                 );
-                for out in [
-                    once_updated(&chosen, toggled.clone()),
-                    once_updated(&toggled, chosen.clone()),
-                ] {
-                    assert_eq!(queue_of(at(&out)), set);
-                    assert_eq!(item_queues(&out), [set, set]);
+                for out in both_ways(&set, &toggled) {
+                    assert_eq!(at(&out), &paused(queued(MergeQueue::Auto)));
+                    assert!(!out.overwritten.contains_key(&queue_key()), "{out:?}");
                 }
             }
         }
@@ -11545,7 +11563,7 @@ mod tests {
         }
 
         #[test]
-        fn a_queue_choice_lost_to_a_machine_that_saw_a_later_save_shows_on_the_overwritten_item() {
+        fn a_queue_choice_lost_to_a_machine_that_saw_a_later_save_shows_as_overwritten() {
             const C: u128 = 3;
             let start = numbered(&base(), &chosen(queued(MergeQueue::Auto)), id(A));
             let at_a = numbered(&start, &chosen(queued(MergeQueue::Off)), id(A));
@@ -11633,25 +11651,21 @@ mod tests {
             };
             let split = |a: &[_], b: &[_], c: &[_]| [save(a, A), save(b, B), save(c, C)];
             let cases = [
-                (
-                    split(&[Some(&auto)], &[None], &[None, None]),
-                    [&auto, &auto],
-                ),
+                (split(&[Some(&auto)], &[None], &[None, None]), &auto, None),
                 (
                     split(&[Some(&auto), None], &[None], &[None, None, None, None]),
-                    [&auto, &auto],
+                    &auto,
+                    None,
                 ),
                 (
                     split(&[Some(&auto)], &[Some(&auto), None], &[None, Some(&off)]),
-                    [&off, &auto],
-                ),
-                (
-                    split(&[Some(&off)], &[Some(&auto), None], &[None, Some(&auto)]),
-                    [&auto, &off],
+                    &off,
+                    Some(&auto),
                 ),
                 (
                     split(&[Some(&press)], &[Some(&auto)], &[None, None, None]),
-                    [&auto, &auto],
+                    &auto,
+                    None,
                 ),
                 (
                     split(
@@ -11659,13 +11673,19 @@ mod tests {
                         &[None, Some(&auto)],
                         &[None, None, Some(&managed)],
                     ),
-                    [&managed, &auto],
+                    &managed,
+                    Some(&auto),
                 ),
             ];
-            for (n, (copies, shown)) in cases.into_iter().enumerate() {
+            for (n, (copies, kept, lost)) in cases.into_iter().enumerate() {
                 for out in among([&copies[0], &copies[1], &copies[2]]) {
-                    assert_eq!(queue_of(at(&out)), queue_of(shown[0]), "case {n}");
-                    assert_eq!(item_queues(&out), shown.map(queue_of), "case {n}");
+                    assert_eq!(queue_of(at(&out)), queue_of(kept), "case {n}");
+                    let shown = out
+                        .overwritten
+                        .contains_key(&queue_key())
+                        .then(|| item_queues(&out));
+                    let expected = lost.map(|lost| [kept, lost].map(queue_of));
+                    assert_eq!(shown, expected, "case {n}");
                 }
             }
         }
@@ -11702,24 +11722,6 @@ mod tests {
         }
 
         #[test]
-        fn a_queue_chosen_after_a_split_shows_as_the_one_kept_on_the_overwritten_item() {
-            let at_a = numbered(&in_queue(), &chosen(queued(MergeQueue::Auto)), id(A));
-            let at_b = numbered(&in_queue(), &chosen(paused(queued(MergeQueue::Off))), id(B));
-            let met = once_updated(&at_a, at_b);
-            let (auto, off) = ((MergeQueue::Auto, false), (MergeQueue::Off, false));
-            assert_eq!(item_queues(&met), [auto, off]);
-            let later = numbered(&met, &chosen(queued(MergeQueue::Press)), id(A));
-            assert_eq!(item_queues(&later), [(MergeQueue::Press, false), off]);
-            assert_eq!(once_updated(&later, later.clone()), later);
-            for out in [
-                once_updated(&met, later.clone()),
-                once_updated(&later, met.clone()),
-            ] {
-                assert_eq!(out.overwritten, later.overwritten);
-            }
-        }
-
-        #[test]
         fn the_same_queue_set_on_each_side_of_a_split_overwrites_nothing() {
             let start = in_queue();
             let [one, other] =
@@ -11746,95 +11748,23 @@ mod tests {
                 once_updated(&stored, ours.clone()),
             ] {
                 assert_eq!(queue_of(at(&out)), (MergeQueue::Press, false));
+                assert_eq!(out.overwritten.len(), 1);
                 let item = &out.overwritten[&key];
-                assert_eq!(
-                    item.kept,
-                    Some(SettingValue::ProjectFactory(at(&out).clone()))
-                );
-                assert_eq!(
-                    item.lost,
-                    Some(SettingValue::ProjectFactory(at(&ours).clone()))
-                );
-            }
-        }
-
-        #[test]
-        fn an_overwritten_side_filled_in_from_the_held_queue_gives_way_to_the_one_replaced() {
-            let held = in_queue();
-            let by = id(A);
-            let key = SettingKey::ProjectFactory(portal().id);
-            let mut whole = held.clone();
-            whole
-                .stamps
-                .insert(StampKey::Overwritten(key.clone()), stamp_of(&held));
-            whole.overwritten.insert(
-                key,
-                Overwritten {
-                    kept: Some(SettingValue::ProjectFactory(at(&held).clone())),
-                    lost: Some(SettingValue::ProjectFactory(ProjectFactory {
-                        queue_stamp: Stamp { seq: 1, by },
-                        ..queued(MergeQueue::Auto)
-                    })),
-                    lost_stamp: Stamp { seq: 1, by },
-                },
-            );
-            let (relayed, _) = from_older(&held, as_older(&whole));
-            let press = (MergeQueue::Press, false);
-            assert_eq!(item_queues(&relayed), [press, press]);
-            for out in [
-                once_updated(&relayed, whole.clone()),
-                once_updated(&whole, relayed.clone()),
-            ] {
-                assert_eq!(item_queues(&out), [press, (MergeQueue::Auto, false)]);
-            }
-        }
-
-        #[test]
-        fn an_overwritten_factory_an_updated_machine_stored_keeps_each_sides_queue_both_ways() {
-            let by = id(A);
-            let key = SettingKey::ProjectFactory(portal().id);
-            for [kept_stamp, lost_stamp] in [
-                [Stamp { seq: 2, by }, Stamp { seq: 1, by }],
-                [Stamp::NONE, Stamp::NONE],
-            ] {
-                let mut ours = in_queue();
-                ours.project_factory
-                    .get_mut(&portal().id)
-                    .unwrap()
-                    .queue_stamp = kept_stamp;
-                ours.stamps
-                    .insert(StampKey::Overwritten(key.clone()), Stamp { seq: 2, by });
-                ours.overwritten.insert(
-                    key.clone(),
-                    Overwritten {
-                        kept: Some(SettingValue::ProjectFactory(ProjectFactory {
-                            queue_stamp: kept_stamp,
-                            ..queued(MergeQueue::Press)
-                        })),
-                        lost: Some(SettingValue::ProjectFactory(ProjectFactory {
-                            queue_stamp: lost_stamp,
-                            ..paused(queued(MergeQueue::Auto))
-                        })),
-                        lost_stamp: Stamp { seq: 1, by },
-                    },
-                );
-                let stored = as_older(&ours);
-                for out in [
-                    once_updated(&ours, stored.clone()),
-                    once_updated(&stored, ours.clone()),
-                ] {
-                    assert_eq!(out.overwritten, ours.overwritten);
-                    assert_eq!(at(&out), at(&ours));
+                for (side, settings) in [(&item.kept, &out), (&item.lost, &ours)] {
+                    let whole = at(settings).clone();
+                    let shown = whole.with_queue(ProjectQueue::default());
+                    assert_eq!(side, &Some(SettingValue::ProjectFactory(shown)));
                 }
             }
         }
 
-        fn lost_of(settings: &SharedSettings) -> (&ProjectFactory, Stamp) {
-            let item = &settings.overwritten[&SettingKey::ProjectFactory(portal().id)];
-            let Some(SettingValue::ProjectFactory(lost)) = &item.lost else {
-                panic!("{item:?}");
-            };
-            (lost, item.lost_stamp)
+        #[test]
+        fn an_overwritten_queue_stays_when_a_machine_that_stored_none_is_updated() {
+            let ours = holding_an_item();
+            for out in both_ways(&ours, &as_older(&ours)) {
+                assert_eq!(out.overwritten, ours.overwritten);
+                assert_eq!(at(&out), at(&ours));
+            }
         }
 
         fn other_logins(mut from: ProjectFactory) -> ProjectFactory {
@@ -11843,220 +11773,80 @@ mod tests {
         }
 
         #[test]
-        fn a_queue_lost_after_another_setting_was_keeps_that_setting_on_the_overwritten_item() {
-            const C: u128 = 3;
+        fn a_lost_queue_and_lost_logins_show_apart_and_are_dismissed_apart() {
             let start = in_queue();
-            let at_b = numbered(
-                &numbered(&start, &edit_of(unqueued()), id(B)),
-                &edit_of(paused(unqueued())),
-                id(B),
-            );
-            let at_c = numbered(
-                &once_updated(&start, at_b.clone()),
-                &chosen(queued(MergeQueue::Auto)),
-                id(C),
-            );
-            for lost in [
-                other_logins(queued(MergeQueue::Off)),
-                off(queued(MergeQueue::Off)),
-            ] {
-                let at_a = numbered(&start, &chosen(lost.clone()), id(A));
-                let outs = among([&at_a, &at_b, &at_c]);
-                for out in &outs {
-                    assert_eq!(queue_of(at(out)), (MergeQueue::Auto, false));
-                    let (shown, stamp) = lost_of(out);
-                    assert_eq!(
-                        shown,
-                        &ProjectFactory {
-                            queue_stamp: stamp_of(&at_a),
-                            ..lost.clone()
-                        }
-                    );
-                    assert_eq!(stamp, stamp_of(&at_a));
-                    assert!(same_settings(out, &outs[0]), "{out:?}\n{:?}", outs[0]);
-                }
-            }
-        }
-
-        #[test]
-        fn a_setting_lost_at_the_same_number_as_a_queue_is_the_one_the_overwritten_item_shows() {
-            const C: u128 = 3;
-            let start = in_queue();
-            let at_a = numbered(&start, &chosen(queued(MergeQueue::Off)), id(A));
-            let at_b = numbered(
+            let lost = other_logins(queued(MergeQueue::Auto));
+            let at_a = after(&start, A, &[chosen(lost.clone())]);
+            let at_b = after(
                 &start,
-                &edit_of(other_logins(queued(MergeQueue::Press))),
-                id(B),
-            );
-            let at_c = numbered(
-                &numbered(&start, &edit_of(unqueued()), id(C)),
-                &chosen(queued(MergeQueue::Auto)),
-                id(C),
-            );
-            assert!(stamp_of(&at_b) < stamp_of(&at_a));
-            assert!(stamp_of(&at_a) < stamp_of(&at_c));
-            for out in among([&at_a, &at_b, &at_c]) {
-                let (shown, stamp) = lost_of(&out);
-                assert_eq!(shown.logins, other_logins(unqueued()).logins);
-                assert_eq!(stamp, stamp_of(&at_b));
-                assert_eq!(
-                    item_queues(&out),
-                    [(MergeQueue::Auto, false), (MergeQueue::Off, false)]
-                );
-            }
-        }
-
-        #[test]
-        fn an_item_that_lost_only_a_queue_names_the_save_that_chose_the_queue_it_shows() {
-            const C: u128 = 3;
-            let start = in_queue();
-            let at_a = numbered(&start, &chosen(queued(MergeQueue::Auto)), id(A));
-            let saves = |by: u128, first: &Edit, last: &Edit| {
-                numbered(&numbered(&start, first, id(by)), last, id(by))
-            };
-            let at_b = saves(
                 B,
-                &chosen(queued(MergeQueue::Off)),
-                &edit_of(queued(MergeQueue::Off)),
+                &[
+                    edit_of(unqueued()),
+                    edit_of(paused(unqueued())),
+                    chosen(paused(queued(MergeQueue::Off))),
+                ],
             );
-            let at_c = saves(C, &edit_of(queued(MergeQueue::Press)), &chosen(unqueued()));
-            assert!(at(&at_b).queue_stamp < stamp_of(&at_a));
-            assert!(stamp_of(&at_a) < stamp_of(&at_c));
-            assert!(stamp_of(&at_c) < stamp_of(&at_b));
-            for out in among([&at_a, &at_b, &at_c]) {
-                assert_eq!(
-                    item_queues(&out),
-                    [(MergeQueue::Off, true), (MergeQueue::Auto, false)]
+            let queues = [(MergeQueue::Off, false), (MergeQueue::Auto, false)];
+            let factory_key = SettingKey::ProjectFactory(portal().id);
+            for whole in both_ways(&at_a, &at_b) {
+                assert_eq!(at(&whole), &paused(queued(MergeQueue::Off)));
+                assert_eq!(lost_logins(&whole), Some(lost.logins.clone()));
+                assert_eq!(item_queues(&whole), queues);
+                assert_eq!(whole.overwritten.len(), 2);
+
+                let logins_seen = numbered(&whole, &dismissing(), id(A));
+                let queue_seen = numbered(
+                    &whole,
+                    &Edit::Dismiss {
+                        setting: queue_key(),
+                    },
+                    id(B),
                 );
-                assert_eq!(lost_of(&out).1, stamp_of(&at_a));
-            }
-        }
-
-        #[test]
-        fn a_pause_made_twice_still_shows_the_save_it_replaced_beside_a_later_lost_queue() {
-            const C: u128 = 3;
-            let start = in_queue();
-            let at_a = numbered(&start, &chosen(queued(MergeQueue::Auto)), id(A));
-            let saves = |by: u128, edits: &[Edit]| {
-                edits
-                    .iter()
-                    .fold(start.clone(), |held, edit| numbered(&held, edit, id(by)))
-            };
-            let same = edit_of(queued(MergeQueue::Press));
-            let pause = edit_of(paused(unqueued()));
-            let one = once_updated(&saves(B, &[same.clone(), pause.clone()]), at_a.clone());
-            assert!(!lost_of(&one).0.paused);
-            let choice = chosen(queued(MergeQueue::Off));
-            let met = once_updated(&saves(C, &[same.clone(), same, choice]), at_a.clone());
-            let other = numbered(&met, &pause, id(C));
-            for out in [
-                once_updated(&one, other.clone()),
-                once_updated(&other, one.clone()),
-            ] {
-                assert!(at(&out).paused);
-                assert_eq!(
-                    item_queues(&out),
-                    [(MergeQueue::Off, false), (MergeQueue::Auto, false)]
-                );
-                let (lost, stamp) = lost_of(&out);
-                assert!(!lost.paused);
-                assert_eq!(stamp, stamp_of(&at_a));
-                let item = &out.overwritten[&SettingKey::ProjectFactory(portal().id)];
-                let Some(SettingValue::ProjectFactory(kept)) = &item.kept else {
-                    panic!("{item:?}");
-                };
-                assert!(kept.paused);
-            }
-        }
-
-        #[test]
-        fn a_queue_lost_shows_after_the_item_it_joins_is_dismissed_and_brings_that_item_back_nowhere()
-         {
-            const C: u128 = 3;
-            let key = SettingKey::ProjectFactory(portal().id);
-            let start = in_queue();
-            let at_a = numbered(
-                &start,
-                &chosen(other_logins(queued(MergeQueue::Off))),
-                id(A),
-            );
-            let mut at_b = start.clone();
-            for save in [unqueued(), paused(unqueued())] {
-                at_b = numbered(&at_b, &edit_of(save), id(B));
-            }
-            let mut at_c = once_updated(&start, at_b.clone());
-            for merge_queue in [MergeQueue::Auto, MergeQueue::Press, MergeQueue::Auto] {
-                at_c = numbered(&at_c, &chosen(paused(queued(merge_queue))), id(C));
-            }
-            let met = once_updated(&at_a, at_b);
-            assert_eq!(lost_of(&met).0.logins, at(&at_a).logins);
-            let dismissed = numbered(&met, &Edit::Dismiss { setting: key }, id(A));
-            assert_eq!(dismissed.overwritten, BTreeMap::new());
-            let shown = [(MergeQueue::Auto, false), (MergeQueue::Off, false)];
-            let later = once_updated(&dismissed, at_c.clone());
-            for out in [
-                later.clone(),
-                once_updated(&later, met.clone()),
-                once_updated(&met, later.clone()),
-            ] {
-                assert_eq!(item_queues(&out), shown);
-                assert_eq!(lost_of(&out).0.logins, at(&out).logins);
-            }
-            let joined = once_updated(&met, at_c);
-            for out in [
-                once_updated(&joined, dismissed.clone()),
-                once_updated(&dismissed, joined.clone()),
-            ] {
-                assert_eq!(item_queues(&out), shown);
-            }
-        }
-
-        #[test]
-        fn a_machine_holding_a_queue_setting_refuses_a_change_whose_author_it_never_heard() {
-            let unheard = |held: &SharedSettings| {
-                let at_a = numbered(held, &chosen(paused(queued(MergeQueue::Auto))), id(A));
-                with_copy_among(held, BEFORE_QUEUE, as_older(&at_a), &BTreeMap::new())
-            };
-            let back = numbered(&in_queue(), &chosen(unqueued()), id(A));
-            assert_eq!(queue_of(at(&back)), (MergeQueue::Off, true));
-            assert_eq!(at(&back).queue_stamp, stamp_of(&back));
-            let mut unstamped = in_queue();
-            let factory = unstamped.project_factory.get_mut(&portal().id).unwrap();
-            factory.queue_stamp = Stamp::NONE;
-            for held in [in_queue(), back, unstamped] {
-                let (out, refused) = unheard(&held);
-                assert_eq!(
-                    refused,
-                    BTreeSet::from([SettingKey::ProjectFactory(portal().id)])
-                );
-                assert_eq!(at(&out), at(&held));
-                assert_eq!(stamp_of(&out), stamp_of(&held));
-            }
-            let plain = numbered(&base(), &edit_of(unqueued()), id(A));
-            let (out, refused) = unheard(&plain);
-            assert_eq!(refused, BTreeSet::new());
-            assert_eq!(at(&out), &paused(unqueued()));
-            assert!(stamp_of(&out) > stamp_of(&plain));
-        }
-
-        #[test]
-        fn a_queue_choice_lost_on_the_way_to_a_machine_holding_none_shows_nowhere_once_replaced() {
-            const C: u128 = 3;
-            let plain = numbered(&base(), &edit_of(unqueued()), id(A));
-            let at_a = numbered(&plain, &chosen(queued(MergeQueue::Auto)), id(A));
-            let (at_c, refused) =
-                with_copy_among(&plain, BEFORE_QUEUE, as_older(&at_a), &BTreeMap::new());
-            assert_eq!(refused, BTreeSet::new());
-            assert_eq!(queue_of(at(&at_c)), (MergeQueue::Off, true));
-            let later = numbered(&at_c, &chosen(queued(MergeQueue::Press)), id(C));
-            for (held, queue) in [(at_c, MergeQueue::Auto), (later, MergeQueue::Press)] {
-                for out in [
-                    once_updated(&held, at_a.clone()),
-                    once_updated(&at_a, held.clone()),
-                ] {
-                    assert_eq!(queue_of(at(&out)), (queue, false));
+                for held in [&whole, &at_a, &at_b] {
+                    for out in both_ways(&logins_seen, held) {
+                        assert!(!out.overwritten.contains_key(&factory_key), "{out:?}");
+                        assert_eq!(lost_logins(&out), None);
+                        assert_eq!(item_queues(&out), queues);
+                    }
+                    for out in both_ways(&queue_seen, held) {
+                        assert!(!out.overwritten.contains_key(&queue_key()), "{out:?}");
+                        assert_eq!(lost_logins(&out), Some(lost.logins.clone()));
+                    }
+                }
+                for out in both_ways(&logins_seen, &queue_seen) {
                     assert_eq!(out.overwritten, BTreeMap::new());
                 }
+            }
+        }
+
+        #[test]
+        fn a_change_an_older_peer_brings_from_an_unheard_author_leaves_the_held_queue() {
+            let back = numbered(&in_queue(), &chosen(unqueued()), id(A));
+            let plain = numbered(&base(), &edit_of(unqueued()), id(A));
+            for held in [in_queue(), back, plain] {
+                let sent = numbered(&held, &chosen(paused(queued(MergeQueue::Auto))), id(A));
+                let (out, refused) =
+                    with_copy_among(&held, BEFORE_QUEUE, as_older(&sent), &BTreeMap::new());
+                assert_eq!(refused, BTreeSet::new());
+                assert_eq!(at(&out), &paused(at(&held).clone()));
+                assert_eq!(stamp_of(&out), stamp_of(&sent));
+                assert_eq!(queue_stamp(&out), queue_stamp(&held));
+                for met in both_ways(&out, &sent) {
+                    assert_eq!(queue_of(at(&met)), (MergeQueue::Auto, false));
+                    assert_eq!(met.overwritten, BTreeMap::new());
+                }
+            }
+        }
+
+        #[test]
+        fn a_project_an_older_peer_has_not_met_keeps_its_queue_both_ways() {
+            let held = in_queue();
+            let speaks = BTreeMap::from([(id(A), QUEUE_RECORD_SINCE), (id(B), BEFORE_QUEUE)]);
+            let (out, refused) = with_copy_among(&held, BEFORE_QUEUE, base(), &speaks);
+            assert_eq!(refused, BTreeSet::new());
+            assert_eq!(out, held);
+            for out in both_ways(&held, &base()) {
+                assert_eq!(out, held);
             }
         }
 
@@ -12111,6 +11901,10 @@ mod tests {
             for out in both_ways(&later, &at_a) {
                 assert_eq!(queue_of(at(&out)), (MergeQueue::Press, false));
                 assert_eq!(out.overwritten.len(), 1);
+                assert_eq!(
+                    item_queues(&out),
+                    [(MergeQueue::Press, false), (MergeQueue::Auto, false)]
+                );
             }
         }
 
@@ -12211,12 +12005,8 @@ mod tests {
                 for whole in both_ways(&queues, &at_b) {
                     assert_eq!(lost_logins(&whole), Some(lost.logins.clone()));
                     let (first, second) = (as_older(&queues), as_older(&whole));
-                    let kept_first = SharedSettings {
-                        overwritten: first.overwritten.clone(),
-                        ..second.clone()
-                    };
-                    let [met, other] = both_ways(&first, &second);
-                    for mut sent in [kept_first, as_older(&met), as_older(&other)] {
+                    for met in both_ways(&first, &second) {
+                        let mut sent = as_older(&met);
                         sent.seq += 1;
                         let (out, _) = with_copy_among(&whole, BEFORE_QUEUE, sent, &speaks);
                         assert_eq!(lost_logins(&out), Some(lost.logins.clone()));
@@ -17460,11 +17250,12 @@ mod tests {
             assert_eq!(
                 older(BEFORE_AWAY),
                 format!(
-                    "which does not carry away or Codex account settings, so the edit was not \
-                     sent; a notification setting can be edited once the acting coordinator \
-                     speaks protocol {AWAY_SINCE} and a Codex account setting once it speaks \
-                     protocol {}",
-                    foundry_proto::messages::AGENT_PROVIDERS_SINCE
+                    "which does not carry away, Codex account or merge queue settings, so the \
+                     edit was not sent; a notification setting can be edited once the acting \
+                     coordinator speaks protocol {AWAY_SINCE}, a Codex account setting once it \
+                     speaks protocol {} and a merge queue setting once it speaks protocol {}",
+                    foundry_proto::messages::AGENT_PROVIDERS_SINCE,
+                    foundry_proto::messages::QUEUE_RECORD_SINCE
                 )
             );
         }
