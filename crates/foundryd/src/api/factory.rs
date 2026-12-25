@@ -139,12 +139,12 @@ use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use foundry_proto::factory::ResumeAsker;
 use foundry_proto::factory::{
     AgentModel, CODEX_OPEN, CouncilSettleRecord, FactorySettings, FactoryStatus, HostKind,
     HostOptions, HostSettings, POLL_SECONDS_MAX, POLL_SECONDS_MIN, PoolMode, Priority,
     ProjectFactory, ProjectHost, Provider, RunId, VimsOptions, VimsSettings,
 };
+use foundry_proto::factory::{GivenAnswer, ResumeAsker};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::COUNCIL_SETTLE_SINCE;
 use foundry_proto::settings::{
@@ -174,6 +174,7 @@ use crate::factory::ledger::steps::CouncilKind;
 use crate::factory::lifecycle::State as LifecycleState;
 use crate::factory::messages::{BODY_LIMIT, LINE_LIMIT, Message};
 use crate::factory::pass::{BOARD_LABELS, POSTPONED, PRIORITY_HIGH};
+use crate::factory::runs::answering;
 use crate::factory::runs::feedback::{ConflictsAsk, ask_to_resolve_conflicts};
 use crate::factory::runs::progress::{Seen, read_progress};
 use crate::factory::runs::resumed::{self, Asking, NotAsked};
@@ -1442,6 +1443,7 @@ pub struct View {
     pub relay: Option<Arc<Relay>>,
     pub github: Option<Github>,
     pub bot: Option<BotOf>,
+    pub answering: Option<Arc<answering::Answering>>,
 }
 
 pub type BotOf = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
@@ -1457,6 +1459,8 @@ pub fn view_router(view: View) -> Router {
         .route("/api/factory/runs/{id}/resume", post(resume_run))
         .route("/api/factory/runs/{id}/findings", get(run_findings))
         .route("/api/factory/runs/{id}/settle", post(settle_run))
+        .route("/api/factory/runs/{id}/decision", post(open_decision))
+        .route("/api/factory/runs/{id}/answer", post(answer_run))
         .route("/api/factory/runs/{id}/merge", post(merge_run))
         .route("/api/factory/runs/{id}/pull", post(pull_run))
         .route(
@@ -1957,6 +1961,118 @@ async fn settle_run(
         },
     )
     .await
+}
+
+async fn open_decision(
+    State(view): State<Arc<View>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let run = run_named(&id)?;
+    if let Some(desk) = answer_desk(&view, &run)? {
+        let shown = blocking(move || desk.show(&run)).await?;
+        return view.answer(json_of(shown.map_err(not_answered)?)?).await;
+    }
+    to_lease_holder(
+        &view,
+        &headers,
+        run.repo(),
+        Carry {
+            path: &format!("/api/factory/runs/{run}/decision"),
+            content_type: None,
+            body: &body,
+            not_done: "the question could not be read",
+            holder_does: "reads it",
+            project: None,
+        },
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnswerAsk {
+    #[serde(default)]
+    answers: Option<Vec<GivenAnswer>>,
+}
+
+async fn answer_run(
+    State(view): State<Arc<View>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let run = run_named(&id)?;
+    if let Some(desk) = answer_desk(&view, &run)? {
+        view.readable().await?;
+        let ask: AnswerAsk = read_fields(&body, "`answers`, or of nothing to try again")?;
+        let done = blocking(move || match ask.answers {
+            Some(answers) => desk.answer(&run, &answers),
+            None => desk.retry(&run),
+        })
+        .await?;
+        return view
+            .answer_made(json_of(done.map_err(not_answered)?)?)
+            .await;
+    }
+    to_lease_holder(
+        &view,
+        &headers,
+        run.repo(),
+        Carry {
+            path: &format!("/api/factory/runs/{run}/answer"),
+            content_type: Some("application/json"),
+            body: &body,
+            not_done: "the answer was not stored",
+            holder_does: "stores it",
+            project: None,
+        },
+    )
+    .await
+}
+
+fn answer_desk(view: &View, run: &RunId) -> Result<Option<answering::Desk>, ApiError> {
+    if view
+        .leases
+        .of_repo(run.repo())
+        .and_then(|(_, leased)| leased.holding())
+        .is_none()
+    {
+        return Ok(None);
+    }
+    let Some(answering) = view.answering.clone() else {
+        return Err(ApiError::Rejected(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "this machine cannot answer a run".to_owned(),
+        ));
+    };
+    let secrets = view.secrets.clone();
+    Ok(Some(answering::Desk {
+        me: view.peers.me(),
+        store: view.store.clone(),
+        leases: view.leases.clone(),
+        hide: Arc::new(move |text: &str| secrets::hide_known(text, &*secrets)),
+        answering,
+    }))
+}
+
+fn json_of(shown: answering::OpenDecision) -> Result<Value, ApiError> {
+    serde_json::to_value(shown)
+        .map_err(|error| ApiError::Rejected(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
+}
+
+fn not_answered(refused: answering::Refused) -> ApiError {
+    match refused {
+        answering::Refused::Invalid(why) => unprocessable_field(why, "answers"),
+        answering::Refused::Conflict(why) => conflict(why),
+        answering::Refused::Unavailable(why) => {
+            ApiError::Rejected(StatusCode::SERVICE_UNAVAILABLE, why)
+        }
+        answering::Refused::Failed(why) => {
+            ApiError::Rejected(StatusCode::INTERNAL_SERVER_ERROR, why)
+        }
+    }
 }
 
 async fn council_configured(view: &View, project: ProjectId, repo: &str) -> Result<(), ApiError> {
@@ -5516,6 +5632,7 @@ mod view_tests {
     use crate::factory::ledger::Ledger;
     use crate::factory::ledger::events::{Cause, CauseStep, Event};
     use crate::factory::lifecycle::State;
+    use crate::factory::runs::answering;
     use crate::factory::runs::stop::{already_requested_message, requested_message};
     use crate::factory::testing::Fixed;
     use crate::factory::worker::{AlwaysHeld, Guard};
@@ -5591,6 +5708,29 @@ mod view_tests {
                 task.abort();
             }
         }
+    }
+
+    fn posting_as_director(hub: Arc<FakeGitHub>, lent: Lent) -> answering::Reach {
+        use crate::factory::github::{Commenting, Hiding, NoPoster, Poster};
+
+        Arc::new(move |_: &crate::factory::Watched, hide| {
+            lent.lock().unwrap().as_ref()?;
+            let (named, posting) = (hub.clone(), hub.clone());
+            let tracker: Arc<dyn Commenting> = Arc::new(
+                Hiding::new(hub.clone(), hide)
+                    .with_arbiter_poster(Arc::new(move || match named.director_poster() {
+                        Ok(director) => Ok(Poster {
+                            login: director.login().to_owned(),
+                            token: TOKEN.to_owned(),
+                        }),
+                        Err(_) => Err(NoPoster::Missing(
+                            "no token is stored for the Director login".into(),
+                        )),
+                    }))
+                    .with_ruling_poster(Arc::new(move |_| posting.director_poster().unwrap())),
+            );
+            Some(tracker)
+        })
     }
 
     fn project_id() -> ProjectId {
@@ -5707,6 +5847,10 @@ mod view_tests {
                     );
                     (Some(owner) == REPO.split('/').next()).then(|| APP_BOT.to_owned())
                 })),
+                answering: Some(Arc::new(answering::Answering::new(posting_as_director(
+                    hub.clone(),
+                    tracker.clone(),
+                )))),
             })
             .layer(axum::middleware::from_fn({
                 let heard = heard.clone();
@@ -8959,6 +9103,7 @@ mod view_tests {
                 relay,
                 github: None,
                 bot: None,
+                answering: None,
             })
         }
 
@@ -12336,6 +12481,666 @@ mod view_tests {
                 factory_of(alone).is_some_and(|f| f.logins == ["octo_acme"] && f.arbiter.is_empty())
             })
             .await;
+        }
+    }
+
+    mod answered_on_the_board {
+        use foundry_proto::factory::AnswerKind;
+
+        use super::*;
+        use crate::factory::decision::{
+            About, Asked, Choice, ChoiceKind, Decided, Question, SEND_BACK, is_answered_comment,
+        };
+        use crate::factory::github::fake::{DirectorCall, FakeIssue, Op, approval_history};
+        use crate::factory::ledger::events::Outcome;
+        use crate::factory::ledger::steps::Step;
+        use crate::factory::runs::{Stop, StuckCode, StuckStop, recorded_reason};
+        use crate::factory::worker::{LeaseLost, Lost};
+
+        const HEAD: &str = "89abcdef0123456789abcdef0123456789abcdef";
+        const APPROVED: &str = "2026-12-01T00:00:00Z";
+        const DIRECTOR: &str = "para-director";
+        const ISSUE: u64 = 8;
+        const PR: u64 = 12;
+
+        fn path(route: &str) -> String {
+            format!("/api/factory/runs/{}/{route}", run_id())
+        }
+
+        fn write(machine: &Served, event: &Event) {
+            machine
+                .ledger(3)
+                .write(&run_id(), event, &Cause::new(CauseStep::Gate, "test"))
+                .unwrap();
+        }
+
+        fn step(machine: &Served, step: &Step) {
+            write(
+                machine,
+                &Event::StepChanged {
+                    step: step.to_string(),
+                },
+            );
+        }
+
+        fn asked() -> Asked {
+            Asked {
+                k: 1,
+                head: HEAD.into(),
+                pr: PR,
+                url: pull(),
+                questions: vec![
+                    Question {
+                        id: "F1".into(),
+                        text: "Should the draft be kept for good?".into(),
+                        choices: vec![
+                            Choice {
+                                kind: ChoiceKind::Settle,
+                                text: "Keep the change as it is.".into(),
+                            },
+                            Choice {
+                                kind: ChoiceKind::Fix,
+                                text: "Delete the draft after a day.".into(),
+                            },
+                        ],
+                    },
+                    Question {
+                        id: "F2".into(),
+                        text: "Is the slow path worth a test?".into(),
+                        choices: vec![Choice {
+                            kind: ChoiceKind::Fix,
+                            text: SEND_BACK.into(),
+                        }],
+                    },
+                ],
+                decided: vec![Decided {
+                    id: "F3".into(),
+                    stands: false,
+                    reason: "The test is there.".into(),
+                }],
+                about: vec![About {
+                    id: "F1".into(),
+                    site: "src/draft.rs:7".into(),
+                    title: "The draft is lost.".into(),
+                    reasoning: "The issue does not say how long.".into(),
+                    objection: "The issue asks for one day.".into(),
+                }],
+                report: "I dispute F1 and F2.".into(),
+            }
+        }
+
+        fn pull() -> String {
+            format!("https://github.com/{REPO}/pull/{PR}")
+        }
+
+        fn the_issue(machine: &Served, label: &str, edits: &[(&str, &str)]) {
+            machine.hub.put_issue(
+                REPO,
+                ISSUE,
+                FakeIssue {
+                    title: "Keep the draft".into(),
+                    body: "The brief.".into(),
+                    labels: vec![label.into()],
+                    history: approval_history(APPROVED, "softfac-bot", edits),
+                    ..FakeIssue::default()
+                },
+            );
+        }
+
+        fn unsure(machine: &Served) {
+            machine.hold(LeaseState::Held { generation: 3 }, Arc::new(AlwaysHeld(3)));
+            machine.hub.set_director(Some(DIRECTOR));
+            machine.hub.set_tip(REPO, "main", HEAD);
+            machine.hub.put_file(
+                REPO,
+                ".dw/config.yml",
+                HEAD,
+                "factory:\n  instructors: [softfac-bot]\n  base: main\n  provision: []\n  \
+                 gate: [cargo test]\n  limits: { minutes: 90, gate_retries: 2 }\n  autonomy: pr\n",
+            );
+            the_issue(machine, "factory:stuck", &[]);
+            building_run(machine, 3);
+            step(
+                machine,
+                &Step::Approved {
+                    at: APPROVED.into(),
+                },
+            );
+            write(
+                machine,
+                &Event::PrOpened {
+                    pr: PR,
+                    url: pull(),
+                },
+            );
+            step(
+                machine,
+                &Step::DirectorAsked {
+                    asked: serde_json::to_string(&asked()).unwrap(),
+                },
+            );
+            let stop = Stop::new("the Director is unsure");
+            step(
+                machine,
+                &Step::StuckStop {
+                    decision: serde_json::to_string(&StuckStop {
+                        code: StuckCode::ArbiterUnsure,
+                        stop: stop.clone(),
+                    })
+                    .unwrap(),
+                },
+            );
+            write(
+                machine,
+                &Event::Stuck {
+                    reason: recorded_reason(&stop),
+                    branch: None,
+                    commits_ahead: None,
+                },
+            );
+            let end = Cause::new(CauseStep::Gate, "test");
+            machine
+                .ledger(3)
+                .finish(&run_id(), Outcome::Stuck, None, None, &end, None)
+                .unwrap();
+        }
+
+        fn directed(director: &str) -> Option<ProjectFactory> {
+            on().map(|factory| ProjectFactory {
+                director: director.into(),
+                ..factory
+            })
+        }
+
+        async fn waiting_with(director: &str) -> Vec<Served> {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), directed(director)).await;
+            unsure(&fleet[0]);
+            fleet
+        }
+
+        async fn waiting() -> Vec<Served> {
+            waiting_with(DIRECTOR).await
+        }
+
+        fn both() -> Value {
+            json!({ "answers": [
+                { "id": "F1", "kind": "settle", "text": "Keep the change as it is." },
+                { "id": "F2", "kind": "fix", "text": "Add the slow test." },
+            ] })
+        }
+
+        async fn show(machine: &Served) -> (u16, Value) {
+            machine.post(&path("decision"), Some(json!({}))).await
+        }
+
+        async fn go_on(machine: &Served) -> (u16, Value) {
+            machine.post(&path("answer"), Some(both())).await
+        }
+
+        async fn retry(machine: &Served) -> (u16, Value) {
+            machine.post(&path("answer"), Some(json!({}))).await
+        }
+
+        fn posts(machine: &Served) -> Vec<String> {
+            machine
+                .hub
+                .director_calls()
+                .into_iter()
+                .filter_map(|call| match call {
+                    DirectorCall::Post {
+                        login,
+                        repo,
+                        issue,
+                        text,
+                    } => {
+                        assert_eq!((login.as_str(), repo.as_str(), issue), (DIRECTOR, REPO, PR));
+                        Some(text)
+                    }
+                    DirectorCall::MoveLabel { .. } => None,
+                })
+                .collect()
+        }
+
+        fn resumes(machine: &Served) -> usize {
+            machine
+                .hub
+                .calls()
+                .iter()
+                .filter(|(op, _)| *op == Op::RetryStuck)
+                .count()
+        }
+
+        fn is_ready(machine: &Served) -> bool {
+            machine.hub.labels(REPO, ISSUE) == ["factory:ready"]
+        }
+
+        fn stored(machine: &Served) -> bool {
+            machine
+                .store
+                .lock()
+                .unwrap()
+                .run_answer(&run_id())
+                .unwrap()
+                .is_some()
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_question_is_shown_with_all_a_person_needs_to_answer_it() {
+            let fleet = waiting().await;
+            let (status, shown) = show(&fleet[0]).await;
+            assert_eq!(status, 200, "{shown}");
+            assert_eq!(
+                shown,
+                json!({
+                    "issue": 8,
+                    "issue_url": format!("https://github.com/{REPO}/issues/8"),
+                    "pr": 12,
+                    "pr_url": pull(),
+                    "questions": [
+                        {
+                            "id": "F1",
+                            "question": "Should the draft be kept for good?",
+                            "site": "src/draft.rs:7",
+                            "title": "The draft is lost.",
+                            "reasoning": "The issue does not say how long.",
+                            "objection": "The issue asks for one day.",
+                            "choices": [
+                                { "kind": "settle", "text": "Keep the change as it is.", "needs_text": false },
+                                { "kind": "fix", "text": "Delete the draft after a day.", "needs_text": false },
+                            ],
+                            "lines": [
+                                "settle F1: Keep the change as it is.",
+                                "fix F1: Delete the draft after a day.",
+                                "settle F1: <reason>",
+                                "fix F1: <instruction>",
+                            ],
+                        },
+                        {
+                            "id": "F2",
+                            "question": "Is the slow path worth a test?",
+                            "choices": [{ "kind": "fix", "text": SEND_BACK, "needs_text": true }],
+                            "lines": ["fix F2: <instruction>", "settle F2: <reason>"],
+                        },
+                    ],
+                    "decided": [
+                        { "id": "F3", "ruling": "wrong", "reason": "The test is there." },
+                    ],
+                    "report": "I dispute F1 and F2.",
+                })
+            );
+            assert!(posts(&fleet[0]).is_empty());
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_answer_is_stored_then_posted_as_the_director_then_resumes_the_run() {
+            let fleet = waiting().await;
+            let (status, shown) = go_on(&fleet[0]).await;
+            assert_eq!(status, 200, "{shown}");
+            assert_eq!(shown["given"]["resumed"], true, "{shown}");
+            assert_eq!(shown["given"]["working"], false, "{shown}");
+            assert_eq!(shown["given"].get("failed"), None, "{shown}");
+            let posts = posts(&fleet[0]);
+            assert_eq!(posts.len(), 1, "{posts:?}");
+            assert!(is_answered_comment(&run_id(), &posts[0]), "{}", posts[0]);
+            let lines: Vec<&str> = posts[0].lines().collect();
+            assert!(
+                lines.contains(&"settle F1: Keep the change as it is."),
+                "{posts:?}"
+            );
+            assert!(lines.contains(&"fix F2: Add the slow test."), "{posts:?}");
+            assert_eq!(
+                lines
+                    .iter()
+                    .filter(|line| line.starts_with("settle "))
+                    .count(),
+                1,
+                "{posts:?}"
+            );
+            assert!(posts[0].contains(crate::factory::decision::NOT_EDITED));
+            assert!(is_ready(&fleet[0]));
+            let kept = fleet[0]
+                .store
+                .lock()
+                .unwrap()
+                .run_answer(&run_id())
+                .unwrap()
+                .unwrap();
+            assert_eq!(kept.record.answers[0].kind, AnswerKind::Settle);
+            assert_eq!(kept.record.answers[1].text, "Add the slow test.");
+            assert!(kept.record.resumed && kept.record.posted.is_some());
+            assert_eq!(
+                shown["given"]["posted"].as_str().map(str::to_owned),
+                kept.record.posted
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn the_issue_is_only_relabelled_and_never_edited() {
+            let fleet = waiting().await;
+            go_on(&fleet[0]).await;
+            let writes: Vec<Op> = fleet[0]
+                .hub
+                .calls()
+                .into_iter()
+                .map(|(op, _)| op)
+                .filter(|op| {
+                    matches!(
+                        op,
+                        Op::DirectorPost
+                            | Op::DirectorMoveLabel
+                            | Op::PostComment
+                            | Op::RetryStuck
+                            | Op::SetState
+                            | Op::Assign
+                            | Op::Unassign
+                    )
+                })
+                .collect();
+            assert_eq!(writes, [Op::DirectorPost, Op::RetryStuck]);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_failed_post_says_so_and_a_retry_goes_on_without_the_answers() {
+            let fleet = waiting().await;
+            fleet[0].hub.fail(Op::DirectorPost, 1);
+            let (status, shown) = go_on(&fleet[0]).await;
+            assert_eq!(status, 200, "{shown}");
+            assert_eq!(shown["given"]["failed"]["part"], "post", "{shown}");
+            assert!(!is_ready(&fleet[0]), "nothing resumes before the post");
+            assert_eq!(resumes(&fleet[0]), 0);
+            let (_, again) = show(&fleet[0]).await;
+            assert_eq!(again["given"]["failed"]["part"], "post", "{again}");
+            let (status, shown) = retry(&fleet[0]).await;
+            assert_eq!(status, 200, "{shown}");
+            assert_eq!(shown["given"]["resumed"], true, "{shown}");
+            assert_eq!(posts(&fleet[0]).len(), 1);
+            assert!(is_ready(&fleet[0]));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_post_whose_answer_was_lost_is_found_and_not_made_twice() {
+            let fleet = waiting().await;
+            fleet[0].hub.lose(Op::DirectorPost, 1);
+            let (_, shown) = go_on(&fleet[0]).await;
+            assert_eq!(shown["given"]["failed"]["part"], "post", "{shown}");
+            assert_eq!(posts(&fleet[0]).len(), 1);
+            let (_, shown) = retry(&fleet[0]).await;
+            assert_eq!(shown["given"]["resumed"], true, "{shown}");
+            assert_eq!(posts(&fleet[0]).len(), 1);
+            let id = fleet[0].hub.comments_on(REPO, PR)[0].id;
+            assert_eq!(
+                shown["given"]["posted"],
+                format!("{}#issuecomment-{id}", pull())
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_failed_resume_says_so_and_a_retry_resumes_without_posting_again() {
+            let fleet = waiting().await;
+            fleet[0].hub.fail(Op::RetryStuck, 1);
+            let (status, shown) = go_on(&fleet[0]).await;
+            assert_eq!(status, 200, "{shown}");
+            assert_eq!(shown["given"]["failed"]["part"], "resume", "{shown}");
+            assert!(shown["given"]["posted"].is_string(), "{shown}");
+            let (_, shown) = retry(&fleet[0]).await;
+            assert_eq!(shown["given"]["resumed"], true, "{shown}");
+            assert_eq!(posts(&fleet[0]).len(), 1);
+            assert!(is_ready(&fleet[0]));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_resume_whose_answer_was_lost_counts_as_done_on_a_retry() {
+            let fleet = waiting().await;
+            fleet[0].hub.lose(Op::RetryStuck, 1);
+            let (_, shown) = go_on(&fleet[0]).await;
+            assert_eq!(shown["given"]["failed"]["part"], "resume", "{shown}");
+            let (_, shown) = retry(&fleet[0]).await;
+            assert_eq!(shown["given"]["resumed"], true, "{shown}");
+            assert_eq!(posts(&fleet[0]).len(), 1);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_resume_of_a_changed_issue_fails_and_says_what_to_do() {
+            let fleet = waiting().await;
+            the_issue(
+                &fleet[0],
+                "factory:stuck",
+                &[("2026-12-02T00:00:00Z", "a-stranger")],
+            );
+            let (_, shown) = go_on(&fleet[0]).await;
+            assert_eq!(shown["given"]["failed"]["part"], "resume", "{shown}");
+            assert_eq!(
+                shown["given"]["failed"]["reason"],
+                "the text of issue #8 is not as an instructor approved it, or that cannot be \
+                 told: review the issue text, then apply factory:ready on GitHub"
+            );
+            assert!(!is_ready(&fleet[0]));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_resume_of_an_issue_a_person_took_off_the_factory_fails() {
+            let fleet = waiting().await;
+            fleet[0]
+                .hub
+                .set_labels(REPO, ISSUE, &["factory:needs-info"]);
+            let (_, shown) = go_on(&fleet[0]).await;
+            assert_eq!(
+                shown["given"]["failed"],
+                json!({
+                    "part": "resume",
+                    "reason": "issue #8 no longer carries factory:stuck: apply factory:ready on GitHub",
+                })
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_second_answer_is_told_the_question_is_answered_and_posts_nothing() {
+            let fleet = waiting().await;
+            go_on(&fleet[0]).await;
+            let (status, answer) = go_on(&fleet[0]).await;
+            assert_eq!(status, 409, "{answer}");
+            assert_eq!(
+                answer["error"],
+                format!(
+                    "the question of run {} is already answered, so nothing more was posted",
+                    run_id()
+                )
+            );
+            assert_eq!(posts(&fleet[0]).len(), 1);
+            assert_eq!(resumes(&fleet[0]), 1);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn two_answers_at_once_post_one() {
+            let fleet = waiting().await;
+            let (one, two) = tokio::join!(go_on(&fleet[0]), go_on(&fleet[0]));
+            let mut both = [one.0, two.0];
+            both.sort_unstable();
+            assert_eq!(both, [200, 409], "{one:?} {two:?}");
+            assert_eq!(posts(&fleet[0]).len(), 1);
+            assert_eq!(resumes(&fleet[0]), 1);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_retry_of_a_finished_answer_does_nothing_more() {
+            let fleet = waiting().await;
+            go_on(&fleet[0]).await;
+            let (status, shown) = retry(&fleet[0]).await;
+            assert_eq!(status, 200, "{shown}");
+            assert_eq!(shown["given"]["resumed"], true, "{shown}");
+            assert_eq!(posts(&fleet[0]).len(), 1);
+            assert_eq!(resumes(&fleet[0]), 1);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_retry_with_no_stored_answer_is_refused() {
+            let fleet = waiting().await;
+            let (status, answer) = retry(&fleet[0]).await;
+            assert_eq!(status, 409, "{answer}");
+            assert!(posts(&fleet[0]).is_empty());
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn with_no_way_to_post_it_says_why_and_gives_the_lines_and_stores_nothing() {
+            for (director, login) in [("", Some(DIRECTOR)), (DIRECTOR, None)] {
+                let fleet = waiting_with(director).await;
+                fleet[0].hub.set_director(login);
+                let (_, shown) = show(&fleet[0]).await;
+                let why = shown["cannot_post"].as_str().unwrap_or_default().to_owned();
+                assert!(!why.is_empty(), "{director:?}: {shown}");
+                assert_eq!(
+                    shown["questions"][0]["lines"][0],
+                    "settle F1: Keep the change as it is."
+                );
+                let (status, shown) = go_on(&fleet[0]).await;
+                assert_eq!(status, 200, "{shown}");
+                assert_eq!(shown["cannot_post"], why, "{shown}");
+                assert!(!stored(&fleet[0]));
+                assert!(posts(&fleet[0]).is_empty());
+                assert_eq!(resumes(&fleet[0]), 0);
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_director_login_that_instructs_the_factory_posts_nothing() {
+            let fleet = waiting_with("softfac-bot").await;
+            let (_, shown) = go_on(&fleet[0]).await;
+            assert!(shown["cannot_post"].is_string(), "{shown}");
+            assert!(!stored(&fleet[0]));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_answer_that_leaves_a_question_open_is_refused_and_stores_nothing() {
+            let fleet = waiting().await;
+            for (answers, why) in [
+                (
+                    json!([{ "id": "F1", "kind": "settle", "text": "Keep it." }]),
+                    "answer every open question: F2 has none",
+                ),
+                (
+                    json!([
+                        { "id": "F1", "kind": "settle", "text": "Keep it." },
+                        { "id": "F2", "kind": "fix", "text": " " },
+                    ]),
+                    "give the answer to F2 a text",
+                ),
+                (
+                    json!([
+                        { "id": "F1", "kind": "settle", "text": "Keep it." },
+                        { "id": "F3", "kind": "fix", "text": "Redo it." },
+                    ]),
+                    "F3 is not one open question of this run, answered once",
+                ),
+            ] {
+                let (status, answer) = fleet[0]
+                    .post(&path("answer"), Some(json!({ "answers": answers })))
+                    .await;
+                assert_eq!(status, 422, "{answer}");
+                assert_eq!(answer["error"], why);
+                assert_eq!(answer["field"], "answers");
+            }
+            assert!(!stored(&fleet[0]));
+            assert!(posts(&fleet[0]).is_empty());
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_run_a_later_attempt_replaced_takes_no_answer() {
+            let fleet = waiting().await;
+            let later = RunId::new(REPO, ISSUE, 2).unwrap();
+            fleet[0]
+                .ledger(3)
+                .write(
+                    &later,
+                    &Event::StepChanged {
+                        step: Step::Approved {
+                            at: APPROVED.into(),
+                        }
+                        .to_string(),
+                    },
+                    &Cause::new(CauseStep::Gate, "test"),
+                )
+                .unwrap();
+            for (status, answer) in [show(&fleet[0]).await, go_on(&fleet[0]).await] {
+                assert_eq!(status, 409, "{answer}");
+                assert_eq!(
+                    answer["error"],
+                    format!(
+                        "run {} no longer waits for an answer, so nothing was posted",
+                        run_id()
+                    )
+                );
+            }
+            assert!(!stored(&fleet[0]));
+        }
+
+        struct NeverHeld;
+
+        impl Guard for NeverHeld {
+            fn check(&self) -> Result<u64, LeaseLost> {
+                Lost.check()
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_machine_that_lost_the_lease_stores_and_posts_nothing() {
+            let fleet = waiting().await;
+            fleet[0].hold(LeaseState::Held { generation: 3 }, Arc::new(NeverHeld));
+            let (status, answer) = go_on(&fleet[0]).await;
+            assert_eq!(status, 409, "{answer}");
+            assert!(!stored(&fleet[0]));
+            assert!(posts(&fleet[0]).is_empty());
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_answer_cut_off_by_a_restart_is_shown_as_failed_with_the_part_left() {
+            let fleet = waiting().await;
+            fleet[0]
+                .ledger(3)
+                .run_answers()
+                .answer(
+                    &run_id(),
+                    vec![
+                        foundry_proto::factory::GivenAnswer {
+                            id: "F1".into(),
+                            kind: AnswerKind::Settle,
+                            text: "Keep it.".into(),
+                        },
+                        foundry_proto::factory::GivenAnswer {
+                            id: "F2".into(),
+                            kind: AnswerKind::Fix,
+                            text: "Add it.".into(),
+                        },
+                    ],
+                )
+                .unwrap();
+            let (_, shown) = show(&fleet[0]).await;
+            assert_eq!(
+                shown["given"]["failed"],
+                json!({ "part": "post", "reason": "Foundry stopped before it finished" })
+            );
+            fleet[0]
+                .ledger(3)
+                .run_answers()
+                .posted(&run_id(), "https://github.com/a/b/pull/12#issuecomment-1")
+                .unwrap();
+            let (_, shown) = show(&fleet[0]).await;
+            assert_eq!(shown["given"]["failed"]["part"], "resume", "{shown}");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_answer_given_on_another_machine_is_carried_to_the_holder_of_the_lease() {
+            let fleet = fleet(2, &format!("https://github.com/{REPO}"), directed(DIRECTOR)).await;
+            unsure(&fleet[1]);
+            fleet[1].write_status(holding(3, 4));
+            until(|| fleet[0].statuses().len() == 1).await;
+            let (status, shown) = show(&fleet[0]).await;
+            assert_eq!(status, 200, "{shown}");
+            assert_eq!(shown["pr"], 12);
+            let (status, shown) = go_on(&fleet[0]).await;
+            assert_eq!(status, 200, "{shown}");
+            assert_eq!(shown["given"]["resumed"], true, "{shown}");
+            assert_eq!(posts(&fleet[1]).len(), 1);
+            assert!(posts(&fleet[0]).is_empty());
         }
     }
 }

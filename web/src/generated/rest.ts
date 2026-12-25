@@ -1,4 +1,4 @@
-import type { AwaySettings, CouncilSettings, Day, DirectorEventKind, DirectorLearning, DirectorMessageId, DirectorSettings, EpochMs, FactorySettings, FactoryStatus, IdentityKey, LessonId, MachineId, Origin, Priority, ProjectFactory, ProjectId, Provider, RunId, ScheduleId, SessionId, Stamp, TerminalId, TrailEvent, TrailState, WorkspaceId } from "./wire";
+import type { AnswerFailure, AnswerKind, AwaySettings, CouncilSettings, Day, DirectorEventKind, DirectorLearning, DirectorMessageId, DirectorSettings, EpochMs, FactorySettings, FactoryStatus, GivenAnswer, IdentityKey, LessonId, MachineId, Origin, Priority, ProjectFactory, ProjectId, Provider, RunId, RunRulingFinding, ScheduleId, SessionId, Stamp, TerminalId, TrailEvent, TrailState, WorkspaceId } from "./wire";
 
 export type AskedWhen = { "every": "day", hour: number, minute: number, } | { "every": "weekday", hour: number, minute: number, } | { "every": "week", day: Day, hour: number, minute: number, };
 
@@ -100,6 +100,8 @@ export type FoundKind = "issue" | "pull_request";
 
 export type FoundState = "open" | "closed" | "merged";
 
+export type GivenDecision = { answers: Array<GivenAnswer>, posted?: string, resumed: boolean, working: boolean, failed?: AnswerFailure, };
+
 export type HeldLesson = { project_name: string | null, id: LessonId, skill: string, text: string, session: SessionId, project: ProjectId | null, at: number, exported: boolean, };
 
 export type IssueSearch = { items: Array<FoundIssue>, skipped: Array<SkippedProject>, };
@@ -121,6 +123,12 @@ export type Measured = { at: number, size: number, free: number, worktrees: numb
 export type Mergeable = "mergeable" | "conflicting" | "unknown";
 
 export type NamedSize = { name: string, bytes: number, };
+
+export type OpenChoice = { kind: AnswerKind, text: string, needs_text: boolean, };
+
+export type OpenDecision = { issue: number, issue_url: string, pr: number, pr_url: string, questions: Array<OpenQuestion>, decided: Array<RunRulingFinding>, report?: string, given?: GivenDecision, cannot_post?: string, };
+
+export type OpenQuestion = { id: string, question: string, site?: string, title?: string, reasoning?: string, objection?: string, choices: Array<OpenChoice>, lines: Array<string>, };
 
 export type Phase = "waiting" | "placing" | "failed";
 
