@@ -781,7 +781,7 @@ mod lesson_setting {
 
         use super::*;
 
-        use crate::sync::{run_event, write_factory};
+        use crate::sync::{in_pieces, run_event, write_factory};
 
         const SLOW: u32 = 3_000;
 
@@ -865,6 +865,83 @@ mod lesson_setting {
                 );
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn p1_records_too_large_to_cross_within_the_offline_limit_arrive() {
+            let fleet = Fleet::start_coordinated(2);
+            agreed_at_start(&fleet, &[0, 1]).await;
+            let (sender, reader) = (&fleet.daemons[0], &fleet.daemons[1]);
+            fleet.cut(1);
+            until(OFFLINE_AFTER * 2, "the cut shows", || {
+                reader.peers.online().len() == 1
+            })
+            .await;
+            let mut newest = 0;
+            for _ in 0..400 {
+                newest = sender
+                    .write(workspace(WorkspaceId::random(), false))
+                    .version();
+            }
+
+            fleet.pace(SLOW);
+            fleet.heal(1);
+            let until_there = Instant::now() + Duration::from_secs(180);
+            let mut heard = false;
+            while lock(&reader.store)
+                .versions()
+                .unwrap()
+                .get(&sender.id)
+                .is_none_or(|held| *held < newest)
+            {
+                assert!(Instant::now() < until_there, "the records never arrived");
+                let online = reader.peers.online().contains(&sender.id);
+                assert!(online || !heard, "the sender showed offline while sending");
+                heard = online;
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn pieces_show_a_machine_online_only_after_its_settings_and_only_until_it_is_refused()
+        {
+            let peer = MachineId::random();
+            let fleet = Fleet::start_coordinated_with(1, &[peer]);
+            let daemon = &fleet.daemons[0];
+            let online = || daemon.peers.online().contains(&peer);
+            let to = drained(raw_link(daemon, peer).await);
+            let pieces = in_pieces(&settings_message(daemon.settings()), 5);
+            let (last, first) = pieces.split_last().unwrap();
+            assert!(first.len() > 1);
+
+            for piece in first {
+                say(&to, piece).await;
+                say(&to, &edit_message(set_project(7, "p"))).await;
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                assert!(!online(), "online before its settings were taken");
+            }
+            say(&to, last).await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert!(online(), "offline after its settings were taken");
+
+            let more = in_pieces(&settings_message(daemon.settings()), 60);
+            let mut more = more
+                .iter()
+                .filter(|piece| !matches!(piece, PeerMessage::Piece { last: true, .. }));
+            for _ in 0..OFFLINE_AFTER.as_secs() + 2 {
+                say(&to, more.next().unwrap()).await;
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                assert!(online(), "offline while its pieces arrive");
+            }
+
+            to.send(r#"{"type":"records","protocol":1,"records":[{}]}"#.to_owned())
+                .await
+                .unwrap();
+            for _ in 0..OFFLINE_AFTER.as_secs() + 2 {
+                say(&to, more.next().unwrap()).await;
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            assert!(!online(), "online on pieces after a refusal");
         }
     }
 

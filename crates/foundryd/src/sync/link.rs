@@ -71,6 +71,8 @@ pub(super) async fn run(
 /// Why a link ended when it closed under it.
 const CLOSED: &str = "the link closed";
 
+const ASKS_AGAIN: &str = "the link closed to ask again for the records this machine refused";
+
 /// Sends this machine's new records every [`TICK`] until the peer is no longer one this machine
 /// links with ([`links_with`]: it is listed, or this machine's list holds no machine but
 /// itself) or stops taking them. Changed settings go first in each round, so a peer just removed
@@ -264,7 +266,7 @@ async fn send_settings(
 }
 
 /// Takes the peer's messages until the link closes or the peer is silent for
-/// [`OFFLINE_AFTER`]. Each message taken counts as hearing from the peer.
+/// [`OFFLINE_AFTER`].
 ///
 /// After a message this machine cannot take (one it cannot read, or a record the store
 /// refuses), the link takes no more records from the peer and no longer counts it as heard, so
@@ -312,6 +314,10 @@ async fn reading(
                 if met && refused.is_none() {
                     inner.heard_from(peer);
                 }
+                if assembling.skipping() && refused.is_some_and(|at| at.elapsed() >= RETRY_REFUSED)
+                {
+                    return ASKS_AGAIN.to_owned();
+                }
                 continue;
             }
             Err(error) => {
@@ -340,11 +346,11 @@ async fn reading(
             }
             if at.elapsed() >= RETRY_REFUSED {
                 tracing::info!("sync: link to {peer} closed to ask again for what it refused");
-                return "the link closed to ask again for the records this machine refused"
-                    .to_owned();
+                return ASKS_AGAIN.to_owned();
             }
             continue;
         }
+        let mut between_pieces = false;
         let taken = match serde_json::from_str::<PeerMessageOf<Arrived>>(&text) {
             Ok(PeerMessageOf::FactoryRecords { records, .. }) => {
                 if factory_refused.is_none() {
@@ -362,7 +368,13 @@ async fn reading(
                 }
                 Ok(())
             }
-            Ok(message) => take(inner, peer, speak, message).await,
+            Ok(message) => {
+                between_pieces = matches!(
+                    message,
+                    PeerMessageOf::Edit { .. } | PeerMessageOf::Answer { .. }
+                );
+                take(inner, peer, speak, message).await
+            }
             Err(error) if factory::is_message(&text) => {
                 factory_refused.get_or_insert_with(|| {
                     refuse_factory(
@@ -376,8 +388,10 @@ async fn reading(
         };
         match taken {
             Ok(()) => {
-                met = true;
-                inner.heard_from(peer);
+                met |= !between_pieces;
+                if met {
+                    inner.heard_from(peer);
+                }
             }
             Err(error) => {
                 tracing::warn!(
@@ -660,23 +674,23 @@ async fn links_with(inner: &Inner, machine: MachineId) -> bool {
 /// Sends `message`, and says whether the link is still open. A message that cannot be
 /// written as JSON is skipped. A peer that takes nothing for [`OFFLINE_AFTER`] ends the link.
 pub(super) async fn send_message(send: &Sender<String>, message: &impl Serialize) -> bool {
-    match serde_json::to_string(message) {
-        Ok(text) => send_text(send, text).await,
-        Err(error) => {
-            tracing::warn!("sync: a message could not be written: {error}");
-            true
-        }
+    match written(message) {
+        Some(text) => send_text(send, text).await,
+        None => true,
     }
 }
 
 async fn send_in_pieces(send: &Sender<String>, speak: u16, message: &impl Serialize) -> bool {
-    match serde_json::to_string(message) {
-        Ok(text) => pieces::send(send, speak, text).await,
-        Err(error) => {
-            tracing::warn!("sync: a message could not be written: {error}");
-            true
-        }
+    match written(message) {
+        Some(text) => pieces::send(send, speak, text).await,
+        None => true,
     }
+}
+
+fn written(message: &impl Serialize) -> Option<String> {
+    serde_json::to_string(message)
+        .inspect_err(|error| tracing::warn!("sync: a message could not be written: {error}"))
+        .ok()
 }
 
 /// Sends a message already written as JSON, and says whether the link is still open, as

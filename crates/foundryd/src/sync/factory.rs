@@ -55,14 +55,6 @@ use crate::store::{Store, StoreError};
 
 /// The most bytes of records, as JSON, one factory message carries, past its first record. A
 /// record larger than this goes in a message of its own.
-///
-/// A link queues a factory message only when its queue is empty ([`send_own`]), and the link's
-/// writer takes a message off the queue before it writes it, so anything sent after a factory
-/// message waits behind at most two: one being written and one queued. The other end ends a
-/// link it hears nothing on for [`OFFLINE_AFTER`](super::OFFLINE_AFTER), and a message is heard
-/// only once it has all arrived, so those two cross a path of 70 KB a second in under 8 s:
-/// within that limit even when the two links of a pair share the path. A socket's own send
-/// buffer comes on top of that.
 pub const FACTORY_BATCH_BYTES: usize = 256 << 10;
 
 pub(super) fn is_message(text: &str) -> bool {

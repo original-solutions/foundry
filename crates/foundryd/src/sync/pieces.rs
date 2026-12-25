@@ -3,6 +3,7 @@ use foundry_proto::messages::{PIECES_SINCE, PeerMessage};
 use miniz_oxide::deflate::compress_to_vec;
 use miniz_oxide::inflate::decompress_to_vec_with_limit;
 use tokio::sync::mpsc::Sender;
+use tokio::task::JoinError;
 
 use super::link::{send_message, send_text};
 
@@ -16,13 +17,17 @@ const DEFLATE_LEVEL: u8 = 6;
 
 const PIECE_STARTS: &str = r#"{"type":"piece""#;
 
+pub(super) async fn deflate(
+    bytes: impl AsRef<[u8]> + Send + 'static,
+) -> Result<Vec<u8>, JoinError> {
+    tokio::task::spawn_blocking(move || compress_to_vec(bytes.as_ref(), DEFLATE_LEVEL)).await
+}
+
 pub(super) async fn send(send: &Sender<String>, speak: u16, text: String) -> bool {
     if speak < PIECES_SINCE || text.len() <= WHOLE_UP_TO {
         return send_text(send, text).await;
     }
-    let deflating =
-        tokio::task::spawn_blocking(move || compress_to_vec(text.as_bytes(), DEFLATE_LEVEL));
-    let deflated = match deflating.await {
+    let deflated = match deflate(text).await {
         Ok(deflated) => deflated,
         Err(error) => {
             tracing::warn!("sync: a message could not be deflated, so its link closes: {error}");
@@ -46,9 +51,22 @@ pub(super) async fn send(send: &Sender<String>, speak: u16, text: String) -> boo
 #[derive(Default)]
 pub(super) struct Assembling {
     deflated: Vec<u8>,
+    skipping: bool,
 }
 
 impl Assembling {
+    pub(super) fn skipping(&self) -> bool {
+        self.skipping
+    }
+
+    fn skip(&mut self, why: String) -> Result<Option<String>, String> {
+        self.deflated = Vec::new();
+        if std::mem::replace(&mut self.skipping, true) {
+            return Ok(None);
+        }
+        Err(why)
+    }
+
     pub(super) fn take(&mut self, text: String) -> Result<Option<String>, String> {
         if !text.starts_with(PIECE_STARTS) {
             return Ok(Some(text));
@@ -56,11 +74,17 @@ impl Assembling {
         let (bytes, last) = match serde_json::from_str(&text) {
             Ok(PeerMessage::Piece { bytes, last, .. }) => (bytes, last),
             Ok(_) => return Ok(Some(text)),
-            Err(error) => return Err(error.to_string()),
+            Err(error) => return self.skip(error.to_string()),
         };
+        if self.skipping {
+            self.skipping = !last;
+            return Ok(None);
+        }
         let bytes = bytes.bytes();
         if self.deflated.len() + bytes.len() > MOST {
-            return Err(format!("its pieces come to more than {MOST} bytes"));
+            let skipped = self.skip(format!("its pieces come to more than {MOST} bytes"));
+            self.skipping = !last;
+            return skipped;
         }
         self.deflated.extend_from_slice(&bytes);
         if !last {
@@ -129,16 +153,69 @@ mod tests {
         assert_eq!(sent(PIECES_SINCE - 1, &large).await, [large]);
     }
 
-    #[test]
-    fn pieces_that_do_not_inflate_are_an_error() {
-        let piece = serde_json::to_string(&PeerMessage::Piece {
+    fn piece(bytes: &[u8], last: bool) -> String {
+        serde_json::to_string(&PeerMessage::Piece {
             protocol: PIECES_SINCE,
-            bytes: Hex::of(b"not deflated"),
-            last: true,
+            bytes: Hex::of(bytes),
+            last,
         })
-        .unwrap();
+        .unwrap()
+    }
 
-        assert!(piece.starts_with(PIECE_STARTS));
-        assert!(Assembling::default().take(piece).is_err());
+    async fn taken_whole(assembling: &mut Assembling) -> bool {
+        let text = varied(100_000);
+        let mut whole = None;
+        for piece in sent(PIECES_SINCE, &text).await {
+            whole = assembling.take(piece).unwrap();
+        }
+        whole == Some(text)
+    }
+
+    #[tokio::test]
+    async fn pieces_that_do_not_inflate_are_an_error_and_the_next_message_is_whole() {
+        let broken = piece(b"not deflated", true);
+        let mut assembling = Assembling::default();
+
+        assert!(broken.starts_with(PIECE_STARTS));
+        assert!(assembling.take(broken).is_err());
+        assert!(!assembling.skipping());
+        assert!(taken_whole(&mut assembling).await);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_piece_is_one_error_and_costs_only_its_own_message() {
+        let mut assembling = Assembling::default();
+        let unreadable = format!(r#"{PIECE_STARTS},"protocol":62,"bytes":"0","last":false}}"#);
+
+        assert_eq!(assembling.take(piece(b"a", false)), Ok(None));
+        assert!(assembling.take(unreadable.clone()).is_err());
+        assert!(assembling.skipping());
+        assert_eq!(assembling.take(unreadable), Ok(None));
+        assert_eq!(assembling.take(piece(b"b", false)), Ok(None));
+        assert_eq!(assembling.take(piece(b"c", true)), Ok(None));
+        assert!(!assembling.skipping());
+        assert!(taken_whole(&mut assembling).await);
+    }
+
+    #[tokio::test]
+    async fn pieces_past_the_limit_are_one_error_are_not_kept_and_cost_only_their_message() {
+        let mut assembling = Assembling {
+            deflated: vec![0; MOST],
+            skipping: false,
+        };
+
+        assert!(assembling.take(piece(b"a", false)).is_err());
+        assert_eq!(assembling.deflated.capacity(), 0);
+        assert_eq!(assembling.take(piece(b"b", false)), Ok(None));
+        assert_eq!(assembling.take(piece(b"c", true)), Ok(None));
+        assert!(taken_whole(&mut assembling).await);
+    }
+
+    #[test]
+    fn a_small_message_that_inflates_past_the_limit_is_an_error() {
+        let deflated = compress_to_vec(&vec![0; MOST + 1], DEFLATE_LEVEL);
+
+        assert!(deflated.len() < MOST / 100);
+        assert!(Assembling::default().take(piece(&deflated, true)).is_err());
     }
 }
