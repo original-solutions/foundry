@@ -242,6 +242,7 @@ mod tests {
         store: Arc<Mutex<Store>>,
         clock: Arc<FakeClock>,
         freshness: Arc<Freshness>,
+        terminals: Arc<Terminals>,
         sessions: Arc<Sessions>,
         server: tokio::task::JoinHandle<()>,
     }
@@ -294,7 +295,7 @@ mod tests {
             )
             .unwrap();
             let sessions = Arc::new(
-                Sessions::new(me, store.clone(), terminals, data.path(), config)
+                Sessions::new(me, store.clone(), terminals.clone(), data.path(), config)
                     .with_git_home(git_home.path().to_path_buf())
                     .with_secrets(secrets),
             );
@@ -319,6 +320,7 @@ mod tests {
                 store,
                 clock,
                 freshness,
+                terminals,
                 sessions,
                 server,
             }
@@ -366,6 +368,11 @@ mod tests {
         fn state(&self, id: SessionId) -> Option<SessionState> {
             let store = self.store.lock().unwrap();
             store.session(id).unwrap().map(|record| record.body.state)
+        }
+
+        fn recorded_as_cut_off(&self, id: SessionId) -> bool {
+            let store = self.store.lock().unwrap();
+            store.session(id).unwrap().unwrap().body.cut_off
         }
 
         fn ended(&self, id: SessionId) -> bool {
@@ -685,6 +692,37 @@ mod tests {
         assert_eq!(cutoff.tick().await, [workspace]);
         f.until_ended(session).await;
         assert_eq!(f.state(session), Some(SessionState::Failed));
+    }
+
+    #[tokio::test]
+    async fn a_session_the_cut_off_ends_is_recorded_as_cut_off() {
+        let f = Fx::new().await;
+        let (project, workspace) = (ProjectId::random(), WorkspaceId::random());
+        let session = f.start_factory(workspace, project).await;
+        let mut cutoff = f.cutoff();
+        assert_eq!(cutoff.tick().await, []);
+        assert!(!f.recorded_as_cut_off(session));
+
+        f.clock.advance(CUT_OFF_AFTER);
+        assert_eq!(cutoff.tick().await, [workspace]);
+        f.until_ended(session).await;
+        assert!(f.recorded_as_cut_off(session));
+    }
+
+    #[tokio::test]
+    async fn a_session_that_ends_any_other_way_is_not_recorded_as_cut_off() {
+        let f = Fx::new().await;
+        let project = ProjectId::random();
+        let (ended_in, died_in) = (WorkspaceId::random(), WorkspaceId::random());
+        let ended = f.start_factory(ended_in, project).await;
+        let died = f.start_factory(died_in, project).await;
+        f.sessions.end_factory(ended_in).await.unwrap();
+        f.terminals.close(f.terminal(died)).await.unwrap();
+        f.until_ended(ended).await;
+        f.until_ended(died).await;
+        assert_eq!(f.state(died), Some(SessionState::Failed));
+        assert!(!f.recorded_as_cut_off(ended));
+        assert!(!f.recorded_as_cut_off(died));
     }
 
     #[tokio::test]
