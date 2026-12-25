@@ -360,11 +360,7 @@ pub fn is_commit_id(text: &str) -> bool {
 
 /// The sha256 of `text`, as lowercase hex.
 pub fn sha256(text: &str) -> String {
-    digest::digest(&digest::SHA256, text.as_bytes())
-        .as_ref()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    foundry_proto::hex::encode(digest::digest(&digest::SHA256, text.as_bytes()).as_ref())
 }
 
 #[cfg(test)]

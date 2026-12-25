@@ -521,7 +521,7 @@ pub(super) struct CouncilPass {
 
 pub fn reviewed_files(events: &[RunEvent], attempt: u32, sha: &str) -> Option<Vec<FileFact>> {
     let log = Log::read(events);
-    let raw = crate::join::unhex(log.passing_facts(attempt, sha)?)?;
+    let raw = foundry_proto::hex::decode(log.passing_facts(attempt, sha)?)?;
     council::diff_facts(&raw).ok()
 }
 
