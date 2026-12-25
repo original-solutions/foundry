@@ -219,6 +219,7 @@ async fn a_secret_naming_a_protocol_6_peer_is_503_and_never_dialled() {
             machine: old,
             versions: Default::default(),
             factory_versions: Default::default(),
+            newer_kinds: None,
         },
         PeerMessage::Records {
             protocol: MACHINE_SETTINGS_SINCE - 1,
@@ -279,6 +280,7 @@ async fn the_vims_token_naming_a_protocol_7_peer_is_503_and_never_dialled() {
             machine: old,
             versions: Default::default(),
             factory_versions: Default::default(),
+            newer_kinds: None,
         },
         PeerMessage::Records {
             protocol: MACHINE_SETTINGS_SINCE,

@@ -1,4 +1,4 @@
-# 159. A factory message goes once the last one has left, and a peer left behind is named
+# 160. A factory message goes once the last one has left, and a peer left behind is named
 
 Status: accepted, 2026-12-26
 
@@ -15,6 +15,7 @@ A link has no acknowledgement. The only word on what a peer holds is the version
 - A peer is presumed to hold what its last hello said, and what a link's writer has taken since. Only a hello, or the peer going offline, ends a wait: until the next hello, a wait for records a link took is hidden, not dropped. A hello that does not hold those records brings the first wait back, however long ago they were taken.
 - A link that closes proves nothing, so what it took stays presumed until the next hello. The exception is a peer that has another link open which has yet to take the same records: no hello is due then, so they count as waiting, unless they were taken `SETTLED_AFTER` before the close, longer than a link lives after the peer refuses records (`RETRY_REFUSED`) or goes silent.
 - A hello that names a lower version than the hello before it, or a link in another protocol, starts the wait at that hello. The peer asks for records it held or was not due before.
+- A hello that asks only for newer kinds ([ADR 0159](0159-a-catch-up-asks-only-for-the-factory-record-kinds-that-are-new.md)) leaves the peer out of `factory_versions`, and the peer still holds what it held. On a link that answers it, the version the hello said is its `held`, not zero. The messages of that catch-up count as factory messages, so the next one waits for each of them to leave the queue.
 - Records of a kind the link's protocol does not carry count as held when the peer's next hello, in the same protocol, has all that were carried. Once a link has passed over such a record it has no wait of its own, so it lends none to a record written later. Until a link reaches it, a record counts whatever its kind.
 - The list of waits stays short under steady writing. Of the waits over `WARN_EVERY` old, one goes when the waits either side of it are no further apart than a tenth of the later one's age. The oldest wait and the oldest the peer is not presumed to hold always stay.
 - A wait of `WARN_EVERY` for a peer heard within `OFFLINE_AFTER` is a warning, at most one each `WARN_EVERY`. It holds the peer's id, two versions and a number of seconds, and nothing from a record. An offline peer's wait starts when it is back.
@@ -26,10 +27,11 @@ A link has no acknowledgement. The only word on what a peer holds is the version
 - The wait named for a stalled queue is exact, however much is written meanwhile. When a hello holds part of the records, the wait named for the rest can be short by up to a tenth of itself, and a wait of a minute is still named after a minute.
 - A healthy peer whose link closes is not named before its next link opens.
 - What the operating system has buffered counts as taken.
+- The records sent again in a catch-up of newer kinds are at or below the version the peer holds, so none of them has a wait. A link that stalls during such a catch-up is named only once this machine writes a newer record. A catch-up that did not end is asked for again by the next hello.
 
 ## Code
 
 - `crates/foundryd/src/sync/delivery.rs`: `Delivery`, `SETTLED_AFTER`
 - `crates/foundryd/src/sync/link.rs`: `Cursors`, `at_most`, `drained`
 - `crates/foundryd/src/sync/pieces.rs`: `send_counted`
-- `crates/foundryd/src/sync/factory.rs`: `watch_own`
+- `crates/foundryd/src/sync/factory.rs`: `Feed`, `watch_own`

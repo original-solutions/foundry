@@ -511,6 +511,7 @@ async fn a_listed_key_never_admits_a_revoked_machine_or_replaces_a_key_held() {
         machine: held.me(),
         versions: BTreeMap::new(),
         factory_versions: Default::default(),
+        newer_kinds: None,
     };
     let nothing = PeerMessage::Records {
         protocol: PROTOCOL,
@@ -541,6 +542,7 @@ async fn hear(peers: &Peers, peer: MachineId) {
         machine: peer,
         versions: BTreeMap::new(),
         factory_versions: Default::default(),
+        newer_kinds: None,
     };
     let nothing = PeerMessage::Records {
         protocol: PROTOCOL,

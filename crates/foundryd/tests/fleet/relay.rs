@@ -845,6 +845,7 @@ async fn hear_from(peers: &Peers, owner: MachineId) -> Conn {
             machine: owner,
             versions: Default::default(),
             factory_versions: Default::default(),
+            newer_kinds: None,
         },
         PeerMessage::Records {
             protocol: PROTOCOL,

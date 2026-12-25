@@ -24,19 +24,19 @@
 //! sent goes to the coordinator that waits for it; with none set they are ignored.
 //!
 //! A link also carries factory records ([`super::factory`]): each hello names the factory versions
-//! it holds, of its own the newest the link carries, and each round sends this machine's new
-//! factory records after its P1 records, on a cursor of their own.
+//! it holds, of its own the newest the link carries, and each round sends this machine's
+//! factory records after its P1 records.
 
 use std::time::Duration;
 
 use foundry_proto::ids::MachineId;
-use foundry_proto::messages::{MIN_PROTOCOL, PROTOCOL, PeerMessage, PeerMessageOf};
+use foundry_proto::messages::{MIN_PROTOCOL, NewerKinds, PROTOCOL, PeerMessage, PeerMessageOf};
 use foundry_proto::record::AnyRecord;
 use serde::Serialize;
 use tokio::sync::mpsc::{Receiver, Sender};
 use tokio::time::{Instant, timeout, timeout_at};
 
-use super::factory::{self, Cursor, Sent};
+use super::factory::{self, Feed, Sent};
 use super::pieces::{self, Assembling};
 use super::{
     BATCH, Conn, Inner, OFFLINE_AFTER, Opened, RETRY_REFUSED, TICK, WARN_EVERY, delivery, on_store,
@@ -61,18 +61,19 @@ pub(super) async fn run(
         Err(why) => return why,
     };
     let opened = inner.opened(open.peer, open.speak, send.clone());
+    let feed = Feed::new(open.factory_sent, open.newer_kinds, open.speak);
     delivery::opened(
         inner,
         open.peer,
         opened.number,
         open.speak,
-        open.factory_sent,
+        feed.own().sent(),
     );
     // The link counts as open before this waits on the store: a peer that has this machine's
     // hello may be sent to at once, and an edit sent before then would find no link.
     factory::spoke(inner, open.peer, open.speak).await;
     tokio::select! {
-        why = sending(inner, &send, &open, &opened) => why,
+        why = sending(inner, &send, &open, &opened, feed) => why,
         why = reading(inner, &mut recv, open.peer, open.speak, catching) => why,
     }
 }
@@ -94,10 +95,16 @@ const ASKS_AGAIN: &str = "the link closed to ask again for the records this mach
 /// is still running when a tick passes, because it waits on the store or on anything else, is
 /// covered by a heartbeat on that tick ([`beat`]), so a slow round never makes this machine
 /// look offline.
-async fn sending(inner: &Inner, send: &Sender<String>, open: &Open, opened: &Opened<'_>) -> String {
+async fn sending(
+    inner: &Inner,
+    send: &Sender<String>,
+    open: &Open,
+    opened: &Opened<'_>,
+    feed: Feed,
+) -> String {
     let mut cursors = Cursors {
         sent: open.sent,
-        factory_sent: Cursor::new(open.factory_sent),
+        factory: feed,
         settings_sent: None,
         warned: None,
         behind: usize::MAX,
@@ -134,7 +141,7 @@ async fn sending(inner: &Inner, send: &Sender<String>, open: &Open, opened: &Ope
 struct Cursors {
     /// The highest version of this machine's records sent on the link.
     sent: u64,
-    factory_sent: Cursor,
+    factory: Feed,
     /// The `seq` of the shared settings last sent.
     settings_sent: Option<u64>,
     /// When the warning about an unreadable record of this machine's own last went out.
@@ -180,30 +187,30 @@ async fn round(
         return Next::Closed;
     }
     let room = at_most(send, cursors.behind);
-    let sent = cursors.factory_sent.sent();
-    let carried = cursors.factory_sent.carried().last().copied();
+    let sent = cursors.factory.own().sent();
+    let messages = cursors.factory.messages();
     if room {
         delivery::written(inner, open.peer, opened.number, sent);
     }
-    let round = factory::send_own(
+    let round = factory::feed(
         inner,
         send,
         open.peer,
         open.speak,
-        &mut cursors.factory_sent,
+        &mut cursors.factory,
         room,
     )
     .await;
-    if cursors.factory_sent.carried().last().copied() != carried {
+    if cursors.factory.messages() != messages {
         cursors.behind = 0;
     }
-    if cursors.factory_sent.sent() != sent {
+    if cursors.factory.own().sent() != sent {
         delivery::handed(
             inner,
             open.peer,
             sent,
-            cursors.factory_sent.sent(),
-            cursors.factory_sent.carried(),
+            cursors.factory.own().sent(),
+            cursors.factory.own().carried(),
         );
     }
     match round {
@@ -317,11 +324,11 @@ async fn send_settings(
 /// from the peer, so the store keeps a prefix of them, but it goes on taking everything else
 /// and counting the peer as heard. It ends [`RETRY_REFUSED`] later all the same, so the next
 /// link's hello asks again for the factory records past that prefix, or, while a catch-up from
-/// zero has not run to its end ([`factory::from_zero`]), for all of them again.
+/// zero has not run to its end ([`factory::from_zero`]), for all that it asked for.
 ///
 /// On a link whose hello asked the peer for its factory records from zero (`catching`), the
-/// first factory message taken in full that holds the peer's record at the end the peer's hello
-/// named ends the catch-up, and the store notes it ([`factory::caught_up`]).
+/// first factory message taken in full that marks its end ([`factory::Catching::ends_with`])
+/// ends the catch-up, and the store notes it ([`factory::caught_up`]).
 async fn reading(
     inner: &Inner,
     recv: &mut Receiver<String>,
@@ -535,6 +542,7 @@ struct Open {
     /// The highest version of this machine's factory records the peer holds: none on a link
     /// that carries no factory record.
     factory_sent: u64,
+    newer_kinds: Option<NewerKinds>,
 }
 
 /// Exchanges hellos, and refuses a peer that is not in the machine list ([`links_with`]), is
@@ -556,16 +564,14 @@ async fn hello(
     first: Option<PeerMessage>,
 ) -> Result<(Open, Option<factory::Catching>), String> {
     const UNREADABLE: &str = "this machine cannot read the versions it holds";
-    let mut from_zero = false;
+    let mut asked = None;
     if let Some(expected) = dialed {
-        let (asks, carries) = factory::from_zero(inner, expected, None).await;
-        from_zero = asks;
-        let own = own_hello(inner, PROTOCOL, carries, from_zero.then_some(expected))
-            .await
-            .ok_or(UNREADABLE)?;
+        let asks = factory::from_zero(inner, expected, None).await;
+        let own = own_hello(inner, PROTOCOL, &asks).await.ok_or(UNREADABLE)?;
         if !send_message(send, &own).await {
             return Err(CLOSED.to_owned());
         }
+        asked = Some(asks);
     }
     let first = match first {
         Some(message) => Some(message),
@@ -587,6 +593,7 @@ async fn hello(
         machine,
         versions,
         factory_versions,
+        newer_kinds,
     }) = first
     else {
         tracing::warn!("sync: a link opened without a hello");
@@ -610,41 +617,43 @@ async fn hello(
             "it speaks protocol {protocol}, below {MIN_PROTOCOL}, the oldest this build links with: update that machine to this build"
         ));
     }
-    if dialed.is_none() {
-        (from_zero, _) = factory::from_zero(inner, machine, Some(speak)).await;
-        let own = own_hello(inner, speak, speak, from_zero.then_some(machine))
-            .await
-            .ok_or(UNREADABLE)?;
-        if !send_message(send, &own).await {
-            return Err(CLOSED.to_owned());
+    let asks = match asked {
+        Some(asks) => asks,
+        None => {
+            let asks = factory::from_zero(inner, machine, Some(speak)).await;
+            let own = own_hello(inner, speak, &asks).await.ok_or(UNREADABLE)?;
+            if !send_message(send, &own).await {
+                return Err(CLOSED.to_owned());
+            }
+            asks
         }
-    }
-    let catching =
-        factory::Catching::new(from_zero, speak, factory_versions.get(&machine).copied());
+    };
+    let catching = factory::Catching::new(&asks, speak, factory_versions.get(&machine).copied());
     let open = Open {
         peer: machine,
         speak,
         sent: versions.get(&inner.me).copied().unwrap_or(0),
         factory_sent: factory_versions.get(&inner.me).copied().unwrap_or(0),
+        newer_kinds,
     };
     Ok((open, catching))
 }
 
-/// This machine's hello in `protocol`: the P1 versions it holds, and the factory versions. With `ask_all_of`, the factory versions name none of that peer's, so it is sent every one it
-/// owns ([`factory::from_zero`]).
-async fn own_hello(
-    inner: &Inner,
-    protocol: u16,
-    carries: u16,
-    ask_all_of: Option<MachineId>,
-) -> Option<PeerMessage> {
+/// This machine's hello in `protocol`: the P1 versions it holds, the factory versions, and what
+/// it `asks` the peer for from zero ([`factory::from_zero`]).
+async fn own_hello(inner: &Inner, protocol: u16, asks: &factory::Asks) -> Option<PeerMessage> {
     match on_store(&inner.store, |store| store.versions()).await {
-        Ok(versions) => Some(PeerMessage::Hello {
-            protocol,
-            machine: inner.me,
-            versions,
-            factory_versions: factory::versions(inner, carries, ask_all_of).await,
-        }),
+        Ok(versions) => {
+            let mut factory_versions = factory::versions(inner, asks.carries).await;
+            let newer_kinds = asks.of(&mut factory_versions);
+            Some(PeerMessage::Hello {
+                protocol,
+                machine: inner.me,
+                versions,
+                factory_versions,
+                newer_kinds,
+            })
+        }
         Err(error) => {
             tracing::warn!("sync: cannot read the versions held: {error}");
             None
@@ -881,6 +890,7 @@ mod tests {
                 machine: peer,
                 versions: BTreeMap::new(),
                 factory_versions: BTreeMap::new(),
+                newer_kinds: None,
             };
             theirs
                 .send
@@ -980,6 +990,7 @@ mod tests {
             machine: peer,
             versions: BTreeMap::new(),
             factory_versions: BTreeMap::new(),
+            newer_kinds: None,
         };
         theirs
             .send
@@ -1104,6 +1115,7 @@ mod tests {
             machine: peer,
             versions: BTreeMap::new(),
             factory_versions: BTreeMap::new(),
+            newer_kinds: None,
         })
         .unwrap()
     }
@@ -1263,6 +1275,7 @@ mod tests {
             speak: PROTOCOL,
             sent: 0,
             factory_sent: 0,
+            newer_kinds: None,
         };
         let (send, mut recv) = tokio::sync::mpsc::channel::<String>(1);
         send.try_send("queued".to_owned()).unwrap();
@@ -1741,14 +1754,14 @@ mod tests {
             warned_while_left_behind(true).await;
         }
 
-        fn write_host_run(node: &Node) -> u64 {
+        fn write_host_run(node: &Node, issue: u64) -> u64 {
             let mut store = node.store.lock().unwrap();
             let version = store.own_next_factory_version().unwrap();
             let record = FactoryRecord {
                 owner: node.id,
                 version,
                 body: FactoryBody::HostRun(HostRun {
-                    run: RunId::new("original-solutions/foundry", 2303, 1).unwrap(),
+                    run: RunId::new("original-solutions/foundry", issue, 1).unwrap(),
                     generation: 1,
                     body: HostRunBody::Vims(VimsRun::default()),
                 }),
@@ -1771,6 +1784,7 @@ mod tests {
                 speak: HOSTS_SINCE - 1,
                 sent: 0,
                 factory_sent: 0,
+                newer_kinds: None,
             };
             let left_behind = || {
                 logged
@@ -1779,13 +1793,13 @@ mod tests {
                     .filter(|line| line.contains("undelivered"))
                     .count()
             };
-            let mut newest = write_host_run(&a);
+            let mut newest = write_host_run(&a, 2303);
             let (send, mut recv) = mpsc::channel(BUFFER);
             let link = inner.opened(b.id, open.speak, send.clone());
             delivery::opened(inner, b.id, link.number, open.speak, 0);
             let mut cursors = Cursors {
                 sent: 0,
-                factory_sent: Cursor::new(0),
+                factory: Feed::new(open.factory_sent, open.newer_kinds, open.speak),
                 settings_sent: None,
                 warned: None,
                 behind: usize::MAX,
@@ -1818,6 +1832,106 @@ mod tests {
                 }
                 assert_eq!(left_behind(), warnings, "{:?}", logged.warnings());
             }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_catch_up_of_newer_kinds_waits_for_its_last_message_to_leave_the_queue() {
+            let (a, b) = pair();
+            let inner = &a.peers.inner;
+            let versions: Vec<u64> = (1..)
+                .take(BATCH + 1)
+                .map(|issue| write_host_run(&a, issue))
+                .collect();
+            let open = Open {
+                peer: b.id,
+                speak: PROTOCOL,
+                sent: 0,
+                factory_sent: 0,
+                newer_kinds: Some(NewerKinds {
+                    done: HOSTS_SINCE - 1,
+                    held: versions[BATCH],
+                }),
+            };
+            let (send, mut recv) = mpsc::channel(BUFFER);
+            let link = inner.opened(b.id, open.speak, send.clone());
+            let mut cursors = Cursors {
+                sent: 0,
+                factory: Feed::new(open.factory_sent, open.newer_kinds, open.speak),
+                settings_sent: None,
+                warned: None,
+                behind: usize::MAX,
+            };
+            let mut waiting = Vec::new();
+            for _ in 0..3 {
+                for _ in 0..3 {
+                    round(inner, &send, &open, &link, &mut cursors).await;
+                }
+                let mut whole = Assembling::default();
+                waiting.push(
+                    std::iter::from_fn(|| recv.try_recv().ok())
+                        .filter_map(|text| whole.take(text).unwrap())
+                        .filter(|text| {
+                            matches!(
+                                serde_json::from_str(text),
+                                Ok(PeerMessage::FactoryRecords { .. })
+                            )
+                        })
+                        .map(|text| factory_versions(&text).len())
+                        .collect::<Vec<_>>(),
+                );
+            }
+            assert_eq!(waiting, [vec![BATCH], vec![1, 0], vec![]]);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_peer_that_asks_only_for_newer_kinds_is_not_named_for_the_records_it_holds() {
+            let logged = Logged::default();
+            let _capture = logged.capture();
+            let (a, b) = pair();
+            let newest = *write_events(&a, &vec!["ok".to_owned(); 3]).last().unwrap();
+            let hello = serde_json::to_string(&PeerMessage::Hello {
+                protocol: PROTOCOL,
+                machine: b.id,
+                versions: std::collections::BTreeMap::new(),
+                factory_versions: std::collections::BTreeMap::new(),
+                newer_kinds: Some(NewerKinds {
+                    done: HOSTS_SINCE,
+                    held: newest,
+                }),
+            })
+            .unwrap();
+            let heartbeat = serde_json::to_string(&PeerMessage::Records {
+                protocol: PROTOCOL,
+                records: Vec::new(),
+            })
+            .unwrap();
+            for _ in 0..2 {
+                let (a_send, mut carried) = mpsc::channel(BUFFER);
+                let (b_send, a_recv) = mpsc::channel(BUFFER);
+                b_send.send(hello.clone()).await.unwrap();
+                let node = a.clone();
+                let link = tokio::spawn(async move {
+                    let conn = Conn {
+                        send: a_send,
+                        recv: a_recv,
+                    };
+                    run(&node.peers.inner, conn, None, None).await
+                });
+                for _ in 0..70 {
+                    b_send.send(heartbeat.clone()).await.unwrap();
+                    tokio::time::sleep(TICK).await;
+                    while carried.try_recv().is_ok() {}
+                    delivery::watch(&a.peers.inner, newest);
+                }
+                drop(b_send);
+                link.await.unwrap();
+            }
+            let named: Vec<String> = logged
+                .warnings()
+                .into_iter()
+                .filter(|line| line.contains("undelivered"))
+                .collect();
+            assert_eq!(named, Vec::<String>::new());
         }
 
         #[tokio::test(start_paused = true)]
