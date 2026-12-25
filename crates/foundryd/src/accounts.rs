@@ -1453,15 +1453,11 @@ fn codex_folder(dir: &Path, first: bool) -> io::Result<()> {
 pub(crate) const GITHUB_SIGN_INS: &str = "github-sign-ins";
 
 pub(crate) fn private_folder(dir: &Path) -> io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
     if let Some(parent) = dir.parent() {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(parent)?;
+        crate::private_folder::make(parent)?;
     }
-    std::fs::DirBuilder::new().mode(0o700).create(dir)?;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+    crate::private_folder::make_new(dir)?;
+    crate::private_folder::close_to_others(dir)
 }
 
 pub(crate) async fn remove(dir: PathBuf) {

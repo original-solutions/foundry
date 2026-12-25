@@ -205,6 +205,23 @@ describe("SettingsMachines", () => {
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     });
 
+    it("offers to copy the next machine's command after the last one was copied", async () => {
+      mockFetch(json(201, added), json(201, added));
+      vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: async () => {} } });
+      await show();
+
+      add("trilogy-mac");
+      await screen.findByText(added.command);
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+      await screen.findByRole("button", { name: "Copied" });
+      fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Done" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+      add("trilogy-mini");
+      await screen.findByText(added.command);
+      expect(screen.getByRole("button", { name: "Copy" })).toBeDefined();
+    });
+
     it("shows a refusal in the dialog and keeps the text", async () => {
       mockFetch(json(409, { error: 'a machine named "laptop" is already in the fleet' }));
       await show();

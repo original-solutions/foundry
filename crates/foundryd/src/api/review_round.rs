@@ -13,6 +13,7 @@ use super::jobs::Jobs;
 use crate::factory::messages::{Message, review_session_again, review_session_first};
 use crate::factory::worker::{ReviewRead, ReviewStart, ReviewState};
 use crate::lock::lock;
+use crate::plain_file::{Plain, WHOLE, plain_file, read_plain};
 use crate::secrets::redact;
 use crate::session_keys::Refusal;
 use crate::sessions::factory::{GateStart, SendRefused};
@@ -539,7 +540,7 @@ async fn run(job: Job) {
     let tree = folder.tree();
     let tree = Some(tree.as_path());
     let prepared = child(&program, "prepare", &worktree, tree, &env).await;
-    let result = plain_file(&worktree, REVIEW_RESULT);
+    let result = plain_file(&worktree, REVIEW_RESULT, SEEN_CAP).ok();
     let saved = result
         .as_ref()
         .and_then(|plain| crate::factory::review::parse(&plain.head))
@@ -550,7 +551,13 @@ async fn run(job: Job) {
     if result.is_some() {
         return job.set(Phase::Done);
     }
-    let pinned = Pinned::read(&worktree).await;
+    let pinned = match Pinned::read(&worktree).await {
+        Ok(pinned) => pinned,
+        Err(error) => {
+            tracing::warn!(%workspace, %error, "a review round's request or state cannot be read");
+            return job.ends(Phase::Lost, "the round's request or state cannot be read");
+        }
+    };
     job.set(Phase::Reviewing);
     let report = format!("{REVIEW_OUT}/report.md");
     let first = review_session_first(&report);
@@ -619,7 +626,7 @@ async fn run(job: Job) {
         Ok(None) => return job.ends(Phase::Lost, &exited("review", None)),
         Ok(Some(_)) => {}
     }
-    if Pinned::read(&worktree).await != pinned {
+    if !Pinned::read(&worktree).await.is_ok_and(|now| now == pinned) {
         let why = "the review session changed the round's request or state";
         tracing::warn!(%workspace, "{why}");
         return job.ends(Phase::Lost, why);
@@ -680,55 +687,6 @@ impl Drop for Folder {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-struct Plain {
-    len: u64,
-    head: Vec<u8>,
-}
-
-fn plain_file(worktree: &Path, relative: &str) -> Option<Plain> {
-    use nix::fcntl::{OFlag, open, openat};
-    use nix::sys::stat::{Mode, SFlag, fstat};
-    use std::io::Read as _;
-    let mut parts: Vec<&str> = relative.split('/').collect();
-    let name = parts.pop()?;
-    let mut folder = open(
-        worktree,
-        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
-        Mode::empty(),
-    )
-    .ok()?;
-    for part in parts {
-        folder = openat(
-            &folder,
-            part,
-            OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
-            Mode::empty(),
-        )
-        .ok()?;
-    }
-    let handle = openat(
-        &folder,
-        name,
-        OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC,
-        Mode::empty(),
-    )
-    .ok()?;
-    let stat = fstat(&handle).ok()?;
-    if stat.st_mode & SFlag::S_IFMT.bits() != SFlag::S_IFREG.bits() {
-        return None;
-    }
-    let mut head = Vec::new();
-    std::fs::File::from(handle)
-        .take(SEEN_CAP)
-        .read_to_end(&mut head)
-        .ok()?;
-    Some(Plain {
-        len: u64::try_from(stat.st_size).ok()?,
-        head,
-    })
-}
-
 #[derive(Default)]
 struct Seen {
     phase: Option<String>,
@@ -741,12 +699,13 @@ impl Seen {
         let status = format!("{REVIEW_OUT}/status.json");
         let report = report.to_owned();
         tokio::task::spawn_blocking(move || {
-            let phase = plain_file(&worktree, &status)
+            let phase = plain_file(&worktree, &status, SEEN_CAP)
+                .ok()
                 .and_then(|plain| serde_json::from_slice::<serde_json::Value>(&plain.head).ok())
                 .and_then(|status| status.get("phase")?.as_str().map(str::to_owned));
             Seen {
                 phase,
-                report: plain_file(&worktree, &report),
+                report: plain_file(&worktree, &report, SEEN_CAP).ok(),
             }
         })
         .await
@@ -814,15 +773,23 @@ impl Watcher<'_> {
 
 #[derive(PartialEq, Eq)]
 struct Pinned {
-    request: Option<Vec<u8>>,
-    state: Option<Vec<u8>>,
+    request: Option<Plain>,
+    state: Option<Plain>,
 }
 
 impl Pinned {
-    async fn read(worktree: &Path) -> Self {
-        Pinned {
-            request: tokio::fs::read(worktree.join(REVIEW_REQUEST)).await.ok(),
-            state: tokio::fs::read(worktree.join(REVIEW_STATE)).await.ok(),
+    async fn read(worktree: &Path) -> std::io::Result<Self> {
+        Ok(Pinned {
+            request: Self::one(worktree, REVIEW_REQUEST).await?,
+            state: Self::one(worktree, REVIEW_STATE).await?,
+        })
+    }
+
+    async fn one(worktree: &Path, path: &str) -> std::io::Result<Option<Plain>> {
+        match read_plain(worktree, path, WHOLE).await {
+            Ok(plain) => Ok(Some(plain)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
         }
     }
 }
@@ -894,11 +861,7 @@ fn hidden_tail(stderr: &[u8], env: &[(String, String)]) -> String {
         }
     }
     let text = redact(text.trim_end());
-    let mut start = text.len().saturating_sub(STDERR_KEPT);
-    while !text.is_char_boundary(start) {
-        start += 1;
-    }
-    text[start..].to_owned()
+    crate::tail::tail_bytes(&text, STDERR_KEPT).to_owned()
 }
 
 #[cfg(test)]
@@ -1378,6 +1341,61 @@ mod tests {
         assert_eq!(rig.log().len(), 2);
     }
 
+    mod a_link_in_place_of_the_rounds_files {
+        use super::*;
+
+        fn link(rig: &Rig, path: &str) {
+            let inside = rig.host.worktree.join(path);
+            let outside = rig.dir.path().join("outside.json");
+            std::fs::copy(&inside, &outside).unwrap();
+            std::fs::remove_file(&inside).unwrap();
+            std::os::unix::fs::symlink(&outside, &inside).unwrap();
+        }
+
+        fn files(rig: &Rig) {
+            rig.write(REVIEW_REQUEST, "{\"head\":\"a\"}");
+            rig.write(REVIEW_STATE, "{\"round\":1}");
+        }
+
+        #[tokio::test]
+        async fn put_there_by_the_session_with_the_same_bytes_is_lost_with_no_post() {
+            for path in [REVIEW_REQUEST, REVIEW_STATE] {
+                let rig = Rig::new(0);
+                files(&rig);
+                rig.begin(HEAD, 1);
+                rig.until_reviewing().await;
+                link(&rig, path);
+                rig.release();
+                rig.until(HEAD, ReviewState::Lost).await;
+                assert_eq!(rig.log().len(), 2, "{path}");
+            }
+        }
+
+        #[tokio::test]
+        async fn there_before_the_session_starts_is_lost_with_no_session() {
+            for path in [REVIEW_REQUEST, REVIEW_STATE] {
+                let rig = Rig::new(0);
+                files(&rig);
+                link(&rig, path);
+                rig.begin(HEAD, 1);
+                rig.until(HEAD, ReviewState::Lost).await;
+                assert!(rig.host.started.lock().unwrap().is_empty(), "{path}");
+                assert_eq!(rig.log(), [rig.line("prepare", TOKEN)], "{path}");
+            }
+        }
+
+        #[tokio::test]
+        async fn files_the_session_leaves_alone_are_posted() {
+            let rig = Rig::new(0);
+            files(&rig);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            rig.release();
+            rig.until(HEAD, ReviewState::Done).await;
+            assert_eq!(rig.log().len(), 3);
+        }
+    }
+
     #[tokio::test]
     async fn a_review_killed_by_a_signal_is_lost_with_no_post() {
         let rig = Rig::new(0);
@@ -1851,7 +1869,7 @@ mod tests {
             std::fs::create_dir_all(&out).unwrap();
             let long = vec![b'x'; usize::try_from(SEEN_CAP).unwrap() + 10];
             std::fs::write(out.join("report.md"), &long).unwrap();
-            let seen = plain_file(dir.path(), REPORT).unwrap();
+            let seen = plain_file(dir.path(), REPORT, SEEN_CAP).unwrap();
             assert_eq!(seen.len, SEEN_CAP + 10);
             assert_eq!(seen.head.len(), usize::try_from(SEEN_CAP).unwrap());
         }
@@ -1864,8 +1882,10 @@ mod tests {
             for name in ["report.md", "status.json"] {
                 nix::unistd::mkfifo(&out.join(name), nix::sys::stat::Mode::S_IRWXU).unwrap();
             }
-            assert!(plain_file(dir.path(), REPORT).is_none());
-            assert!(plain_file(dir.path(), &format!("{REVIEW_OUT}/status.json")).is_none());
+            assert!(plain_file(dir.path(), REPORT, SEEN_CAP).is_err());
+            assert!(
+                plain_file(dir.path(), &format!("{REVIEW_OUT}/status.json"), SEEN_CAP).is_err()
+            );
         }
     }
 

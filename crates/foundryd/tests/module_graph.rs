@@ -14,7 +14,7 @@ const API_IMPORTERS: &[(&str, &str)] = &[
     ),
 ];
 
-const SECRETS_REACHES: &[&str] = &["base64", "file_stamp", "home", "update"];
+const SECRETS_REACHES: &[&str] = &["base64", "file_stamp", "home", "private_folder", "update"];
 
 const RAISE_REACHES: &[&str] = &[];
 
@@ -2728,6 +2728,187 @@ mod shared_rules {
             ),
         ] {
             assert_eq!(files_with_string(needle), set(&[owner]), "use {use_this}");
+        }
+    }
+}
+
+mod session_file_owners {
+    use super::*;
+
+    fn count(source: &str, shape: &[&str]) -> usize {
+        tokens(&strip_test_items(&code_only(source)))
+            .windows(shape.len())
+            .filter(|found| found.iter().zip(shape).all(|(token, want)| token == want))
+            .count()
+    }
+
+    fn files_with(shape: &[&str]) -> BTreeMap<String, usize> {
+        production_files()
+            .into_keys()
+            .map(|path| {
+                let n = count(&fs::read_to_string(src().join(&path)).unwrap(), shape);
+                (path, n)
+            })
+            .filter(|(_, n)| *n > 0)
+            .collect()
+    }
+
+    fn is_head_line(text: &str) -> bool {
+        text == "head " || text.starts_with("head {")
+    }
+
+    #[test]
+    fn only_the_session_job_reads_and_writes_a_jobs_first_lines() {
+        assert_eq!(
+            strings_per_file(is_head_line)
+                .into_keys()
+                .collect::<BTreeSet<_>>(),
+            set(&["api/session_job.rs"]),
+            "write a job's result with session_job::first_lines or head_line, and read it with names_head or json_result"
+        );
+    }
+
+    #[test]
+    fn no_job_reads_its_run_line_or_puts_its_result_in_place_by_hand() {
+        assert_eq!(
+            strings_per_file(|text| text == "run ")
+                .into_keys()
+                .filter(|path| path.starts_with("api/"))
+                .collect::<BTreeSet<_>>(),
+            set(&["api/arbiter.rs", "api/session_job.rs"]),
+            "read a result with session_job::json_result; the arbiter also takes a result with no run line"
+        );
+        let jobs: Vec<String> = production_files()
+            .into_keys()
+            .filter(|path| path != "api/session_job.rs" && names(path, "RESULT_WRITING"))
+            .collect();
+        assert!(jobs.len() >= 3, "{jobs:?}");
+        let readers = [
+            "api/factory.rs",
+            "api/review_round.rs",
+            "api/session_job.rs",
+            "workspaces/review.rs",
+        ];
+        for path in readers {
+            for shape in [["fs", "::", "read"], ["fs", "::", "read_to_string"]] {
+                assert!(
+                    !files_with(&shape).contains_key(path),
+                    "{path}: read a worktree's file with plain_file::read_plain or plain_file::plain_file"
+                );
+            }
+        }
+        for path in jobs {
+            for name in ["read_to_string", "rename"] {
+                assert!(
+                    !names(&path, name),
+                    "{path}: {name}: use session_job::holds_result or session_job::put_result"
+                );
+            }
+            assert!(
+                !files_with(&["fs", "::", "read"]).contains_key(&path),
+                "{path}: fs::read: use session_job::holds_result"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_session_job_says_how_a_look_at_a_session_ends() {
+        let in_api = |shape: &[&str]| -> BTreeMap<String, usize> {
+            files_with(shape)
+                .into_iter()
+                .filter(|(path, _)| path.starts_with("api/"))
+                .collect()
+        };
+        let one_match_in_the_council = BTreeMap::from([
+            ("api/council_review.rs".to_owned(), 1),
+            ("api/session_job.rs".to_owned(), 1),
+        ]);
+        assert_eq!(
+            in_api(&["Look", "::", "Gone"]),
+            one_match_in_the_council,
+            "look at a session with session_job::look_at"
+        );
+        assert_eq!(
+            in_api(&["Look", "::", "Running"])
+                .into_keys()
+                .collect::<BTreeSet<_>>(),
+            set(&["api/council_review.rs", "api/session_job.rs"]),
+            "wait for a session with session_job::watch; the council waits for three seats at once"
+        );
+    }
+
+    #[test]
+    fn only_plain_file_opens_a_worktrees_file_without_following_a_link() {
+        let namers: BTreeSet<String> = production_files()
+            .into_keys()
+            .filter(|path| names(path, "O_NOFOLLOW"))
+            .collect();
+        assert_eq!(
+            namers,
+            set(&["plain_file.rs", "workspaces/writable.rs"]),
+            "read it with plain_file::plain_file; writable.rs only opens folders it is about to delete"
+        );
+        assert!(
+            !names("workspaces/writable.rs", "read_to_end"),
+            "writable.rs reads no file"
+        );
+    }
+
+    #[test]
+    fn only_private_folder_makes_a_folder_closed_to_other_users() {
+        for name in ["DirBuilder", "DirBuilderExt"] {
+            let namers: BTreeSet<String> = production_files()
+                .into_keys()
+                .filter(|path| names(path, name))
+                .collect();
+            assert_eq!(
+                namers,
+                set(&["private_folder.rs"]),
+                "{name}: make the folder with private_folder"
+            );
+        }
+        let closed: BTreeSet<String> = production_files()
+            .into_keys()
+            .filter(|path| names(path, "0o700"))
+            .collect();
+        assert_eq!(
+            closed,
+            set(&["git_auth.rs", "private_folder.rs"]),
+            "close a folder with private_folder; git_auth.rs makes the askpass script, a file"
+        );
+    }
+
+    #[test]
+    fn no_file_steps_to_a_character_boundary_by_hand() {
+        let steps: BTreeSet<String> = production_files()
+            .into_keys()
+            .filter(|path| names(path, "is_char_boundary"))
+            .collect();
+        assert_eq!(
+            steps,
+            BTreeSet::new(),
+            "cut with str::floor_char_boundary or str::ceil_char_boundary, or keep a tail with tail::tail_bytes"
+        );
+    }
+
+    #[test]
+    fn each_shape_is_seen_in_code_and_not_in_strings_or_tests() {
+        let gone = ["Look", "::", "Gone"];
+        assert_eq!(count("fn f() -> Look { Look::Gone }", &gone), 1);
+        assert_eq!(count("fn f() -> Look { Look\n    :: Gone }", &gone), 1);
+        assert_eq!(count("fn f() { \"Look::Gone\"; }", &gone), 0);
+        assert_eq!(
+            count(
+                "#[cfg(test)]\nmod tests {\n    fn f() { Look::Gone; }\n}\n",
+                &gone
+            ),
+            0
+        );
+        for text in ["head ", "head {head}\nrun {run}\n", "head {}\n{json}\n"] {
+            assert!(is_head_line(text), "{text:?}");
+        }
+        for text in ["head", "headers {name}", "the head {head}"] {
+            assert!(!is_head_line(text), "{text:?}");
         }
     }
 }

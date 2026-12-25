@@ -1,4 +1,4 @@
-export const OWNERS = { ended: "src/labels.ts", workspaceName: "src/factory.ts", runStep: "src/factory.ts", relayState: "src/fleet.ts", upNext: "src/factory.ts", offline: "src/fleet.ts", ranked: "src/fleet.ts", releases: "src/fleet.ts", checksPending: "src/shippingRead.ts", quietGlyph: "src/labels.ts", attentionCall: "src/attention/attention.ts" };
+export const OWNERS = { ended: "src/labels.ts", workspaceName: "src/factory.ts", runStep: "src/factory.ts", relayState: "src/fleet.ts", upNext: "src/factory.ts", offline: "src/fleet.ts", ranked: "src/fleet.ts", releases: "src/fleet.ts", checksPending: "src/shippingRead.ts", quietGlyph: "src/labels.ts", attentionCall: "src/attention/attention.ts", copyCommand: "src/useCopyCommand.ts" };
 
 export const FAKE_DAEMON = "src/test-utils.tsx";
 
@@ -97,6 +97,7 @@ export default {
       checksPending: `Whether an open pull request's checks are pending is decided by checksPending in ${OWNERS.checksPending}.`,
       quietGlyph: `Whether a session row shows quiet is decided by quietGlyph in ${OWNERS.quietGlyph}.`,
       attentionCall: `The daemon's attention routes are called only from ${OWNERS.attentionCall}: read the list with allAttention.`,
+      copyCommand: `A command is copied, or selected when the clipboard is refused, by useCopyCommand in ${OWNERS.copyCommand}.`,
     },
     schema: [],
   },
@@ -158,6 +159,7 @@ export default {
       },
       MemberExpression(node) {
         const name = propertyName(node);
+        if (name === "selectNodeContents" && !owns("copyCommand")) context.report({ node, messageId: "copyCommand" });
         if (name === "blockers_read") ready(node);
         if (name === "length" && memberNamed(unwrap(node.object), "blocked_by")) ready(node);
         if (name === "filter" && memberNamed(unwrap(node.object), "ready")) ready(node);

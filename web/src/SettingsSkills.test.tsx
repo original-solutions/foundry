@@ -134,6 +134,22 @@ describe("SettingsSkills hub rows", () => {
     expect(await screen.findByRole("button", { name: "Copied /alpha" })).toBeDefined();
   });
 
+  it("offers to copy again two seconds after a copy", async () => {
+    lessonServer([]);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: async () => {} } });
+    await open({ m1: withHub([hubSkill("alpha")]) });
+    vi.useFakeTimers();
+    try {
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Copy /alpha" })));
+      act(() => void vi.advanceTimersByTime(1999));
+      expect(screen.getByRole("button", { name: "Copied /alpha" })).toBeDefined();
+      act(() => void vi.advanceTimersByTime(1));
+      expect(screen.getByRole("button", { name: "Copy /alpha" })).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("selects the command and says to copy it by hand when the clipboard is refused", async () => {
     lessonServer([]);
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: vi.fn(async () => Promise.reject(new DOMException("denied", "NotAllowedError"))) } });
