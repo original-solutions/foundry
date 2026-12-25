@@ -929,6 +929,9 @@ pub enum StartStep {
     Released {
         reason: String,
     },
+    NeedsMachine {
+        reason: String,
+    },
 }
 
 /// What a pass that returned waiting is waiting for.
@@ -2020,6 +2023,9 @@ fn build(
             StartStep::Abandoned,
             StartStep::Ended,
         ));
+    }
+    if let Some(reason) = ctx.not_heard(target) {
+        return Ok(StartStep::NeedsMachine { reason });
     }
     // `approval-rechecked` is the runner's name for its check of the text since the approval.
     // Foundry records it here, before the session starts; the runner records it after the launch.

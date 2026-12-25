@@ -12,6 +12,42 @@ use crate::factory::ledger::events::{Event, names};
 use crate::factory::ledger::steps::{MergeHeld, Ruled, Step};
 use crate::factory::lifecycle::State;
 
+pub(super) struct MachineWaits {
+    pub(super) ended: Vec<(u64, u64)>,
+    pub(super) open: Option<u64>,
+}
+
+pub(super) fn read_machine_waits(events: &[RunEvent]) -> MachineWaits {
+    let mut waits = MachineWaits {
+        ended: Vec::new(),
+        open: None,
+    };
+    for event in events {
+        let step = step_text(event).map(|text| Step::parse(&text));
+        if step == Some(Step::MachineWaiting) {
+            waits.open.get_or_insert(event.ms);
+            continue;
+        }
+        if step != Some(Step::MachineWaitOver) && step.as_ref().is_some_and(aside) {
+            continue;
+        }
+        if let Some(from) = waits.open.take() {
+            waits.ended.push((from, event.ms));
+        }
+    }
+    waits
+}
+
+pub fn live_activity(events: &[RunEvent]) -> (Option<RunActivity>, Option<u64>) {
+    let said = activity_now(events);
+    match read_machine_waits(events).open {
+        Some(since) if said.0 != Some(RunActivity::GateSlot) => {
+            (Some(RunActivity::WaitingOnMachine), Some(since))
+        }
+        _ => said,
+    }
+}
+
 pub fn activity_now(events: &[RunEvent]) -> (Option<RunActivity>, Option<u64>) {
     let mut ci_pending = false;
     let mut live_reviews: BTreeSet<u32> = BTreeSet::new();
@@ -580,7 +616,7 @@ mod truthful_activities {
     use foundry_proto::factory::{RunActivity, RunEvent, RunId};
     use foundry_proto::ids::SessionId;
 
-    use super::{activity_now, activity_of};
+    use super::{activity_now, activity_of, live_activity};
     use crate::factory::ledger::events::Event;
     use crate::factory::ledger::steps::{QueuedKind, SessionStuck, Step};
 
@@ -688,6 +724,47 @@ mod truthful_activities {
                 Some(RunActivity::BackingOff),
             ),
         ]);
+    }
+
+    fn gate_queued(ms: u64) -> RunEvent {
+        step(
+            ms,
+            &Step::GateQueued {
+                attempt: 1,
+                kind: QueuedKind::Gate,
+                ms,
+            },
+        )
+    }
+
+    #[test]
+    fn a_run_with_an_open_machine_wait_waits_for_a_machine_from_when_it_began() {
+        let checks = Step::CiWaiting {
+            attempt: 1,
+            head: "a".repeat(40),
+            base: "main".into(),
+            generation: 1,
+            ms: 10,
+        };
+        let mut events = vec![step(10, &checks), step(40, &Step::MachineWaiting)];
+        assert_eq!(
+            live_activity(&events),
+            (Some(RunActivity::WaitingOnMachine), Some(40))
+        );
+        events.push(step(60, &Step::MachineWaitOver));
+        assert_eq!(
+            live_activity(&events),
+            (Some(RunActivity::Checks), Some(10))
+        );
+    }
+
+    #[test]
+    fn a_gate_in_the_queue_keeps_its_place_while_it_waits_for_a_machine() {
+        let events = vec![gate_queued(20), step(40, &Step::MachineWaiting)];
+        assert_eq!(
+            live_activity(&events),
+            (Some(RunActivity::GateSlot), Some(20))
+        );
     }
 
     #[test]

@@ -339,12 +339,7 @@ pub(super) fn carry_on(
             stop: Stop::new(reason),
         });
     }
-    if !sending
-        && ctx
-            .view
-            .held(target)
-            .is_some_and(|held| held.unheard.contains(&ctx.project.id))
-    {
+    if !sending && ctx.not_heard(target).is_some() {
         return give_up(ctx, run, kind, k, target);
     }
     let first = first()?;

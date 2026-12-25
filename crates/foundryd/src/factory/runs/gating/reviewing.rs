@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use foundry_proto::factory::{RunEvent, RunId};
-use foundry_proto::ids::WorkspaceId;
+use foundry_proto::ids::{MachineId, WorkspaceId};
 use foundry_proto::messages::{COUNCIL_REVIEW_SINCE, REVIEW_SESSION_SINCE};
 use foundry_proto::settings::{CouncilLens, SharedSettings};
 
@@ -568,7 +568,7 @@ impl Gate<'_, '_> {
         self.read_council(&req, workspace, turn, log)
     }
 
-    fn council_paused(&self, machine: &str) -> Option<GateStep> {
+    fn council_waits(&self, machine: &str) -> Option<GateStep> {
         let machine = parse_machine(machine)?;
         let paused = placing::paused(self.shared);
         let can_take = placing::could_take(
@@ -577,15 +577,22 @@ impl Gate<'_, '_> {
             placing::For::any(&self.ctx.project.fleet_login),
             placing::Need::Council,
         );
-        if can_take.contains(&machine) {
-            return None;
+        if !can_take.contains(&machine) && paused.contains(&machine) {
+            return Some(GateStep::Waiting {
+                reason: format!(
+                    "{}{}: paused",
+                    placing::MACHINES_PAUSED,
+                    self.ctx.target_name(Target::Machine(machine))
+                ),
+            });
         }
-        paused.contains(&machine).then(|| GateStep::Waiting {
-            reason: format!(
-                "{}{}: paused",
-                placing::MACHINES_PAUSED,
-                self.ctx.target_name(Target::Machine(machine))
-            ),
+        self.waits_to_hear(machine)
+    }
+
+    fn waits_to_hear(&self, machine: MachineId) -> Option<GateStep> {
+        let reason = self.ctx.not_heard(Target::Machine(machine))?;
+        Some(GateStep::Waiting {
+            reason: format!("waiting for its machine: {reason}"),
         })
     }
 
@@ -615,7 +622,7 @@ impl Gate<'_, '_> {
             return Ok(step);
         }
         if self.gate_machine_gone(gate_req).is_none()
-            && let Some(step) = self.council_paused(&gate_req.machine)
+            && let Some(step) = self.council_waits(&gate_req.machine)
         {
             return Ok(step);
         }
@@ -680,7 +687,7 @@ impl Gate<'_, '_> {
         if let Some(reason) = self.gate_machine_gone(req) {
             return could_not(&reason);
         }
-        if let Some(step) = self.council_paused(&req.machine) {
+        if let Some(step) = self.council_waits(&req.machine) {
             return Ok(step);
         }
         if self.round_left_in(req, log) {
@@ -742,7 +749,7 @@ impl Gate<'_, '_> {
         if let Some(reason) = self.gate_machine_gone(req) {
             return could_not(&reason);
         }
-        if let Some(step) = self.council_paused(&req.machine) {
+        if let Some(step) = self.council_waits(&req.machine) {
             return Ok(step);
         }
         if self.ctx.reads().council_start_holds(
@@ -1159,6 +1166,11 @@ impl Gate<'_, '_> {
         }
         if self.round_left_in(req, log) {
             return Ok(GateStep::Running);
+        }
+        if let Some(step) =
+            parse_machine(&req.machine).and_then(|machine| self.waits_to_hear(machine))
+        {
+            return Ok(step);
         }
         let review = match self.review_setup(req) {
             Ok(Ok(review)) => review,

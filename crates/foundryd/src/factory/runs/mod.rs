@@ -73,6 +73,7 @@ use super::ledger::events::{Cause, CauseStep, Event, Outcome, PrEnd};
 use super::ledger::{Ledger, LedgerError};
 use super::lifecycle::{Action, Event as LifecycleEvent, InvalidTransition, State, transition};
 use super::messages::{self, Message, WorkLeft};
+use super::placing;
 use super::text;
 use super::worker::{FleetView, HostWorker, LeaseLost, Target, Worker, WorkerError};
 use crate::clock::Clock;
@@ -493,6 +494,13 @@ impl RunReads {
 impl<'a> RunContext<'a> {
     pub fn target_name(&self, target: Target) -> String {
         messages::target_name(target, &self.settings.machines)
+    }
+
+    pub(super) fn not_heard(&self, target: Target) -> Option<String> {
+        self.view
+            .held(target)
+            .is_some_and(|held| held.unheard.contains(&self.project.id))
+            .then(|| format!("{}: {}", self.target_name(target), placing::NOT_HEARD))
     }
 
     /// The issue numbered `issue` as the pass's snapshot holds it: `None` with no snapshot, or

@@ -574,6 +574,50 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
     }
 
     #[test]
+    fn a_review_session_waits_for_a_machine_that_has_heard_from_the_coordinator() {
+        let mut flow = Flow::ci();
+        flow.accepted();
+        assert_eq!(flow.go(), GateStep::NotReady);
+        let hears = |flow: &mut Flow, unheard: Vec<foundry_proto::ids::ProjectId>| {
+            flow.rig.view = super::gate_session_in_ci::built_at(
+                &flow.run,
+                SessionState::Idle,
+                Some((flow.gate, SessionState::Finished)),
+                None,
+                flow.turn,
+            )
+            .held(
+                machine(),
+                MachineHeld {
+                    unheard,
+                    ..super::gate_session_in_ci::gate_machine()
+                },
+            )
+            .build();
+        };
+        hears(&mut flow, vec![project_id()]);
+        let mut said = Vec::new();
+        for _ in 0..5 {
+            said.push(flow.go());
+        }
+        assert_eq!(
+            said.last(),
+            Some(&GateStep::Waiting {
+                reason: format!(
+                    "waiting for its machine: {}: has not heard from the coordinator for over 5 \
+                     minutes",
+                    machine()
+                )
+            }),
+            "{said:?}"
+        );
+        assert!(flow.rig.worker.review_starts().is_empty());
+        hears(&mut flow, Vec::new());
+        assert_eq!(flow.go(), GateStep::Running);
+        assert_eq!(flow.rig.worker.review_starts().len(), 1);
+    }
+
+    #[test]
     fn a_ci_attempt_ends_the_gate_session_then_starts_the_review_in_its_workspace() {
         let mut flow = Flow::ci();
         flow.accepted();

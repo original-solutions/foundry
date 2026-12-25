@@ -1837,7 +1837,7 @@ fn launch_round(
                 Ok(target) => target,
                 Err(refused) => {
                     let waiting = wait_for_a_machine(ctx, run, &refused)?;
-                    if waited && refused.allowed == placing::Allowed::Any {
+                    if waited && !super::building::waits_for_a_machine(&ctx.ledger.read(run)?) {
                         slots.runs_free -= 1;
                     }
                     return Ok(waiting);

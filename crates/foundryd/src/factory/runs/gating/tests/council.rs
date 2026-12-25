@@ -1,5 +1,5 @@
 use super::gate_sessions::gate_session_in_ci::{
-    PASSING, gate_machine, gsession, on_in, receipt_on, view_at,
+    PASSING, built_at, gate_machine, gsession, on_in, receipt_on, view_at,
 };
 use super::*;
 use crate::factory::config::Review;
@@ -495,20 +495,84 @@ mod paused {
     use super::*;
 
     fn waits(flow: &Flow) {
+        waits_as(flow, PAUSED);
+    }
+
+    fn waits_as(flow: &Flow, because: &str) {
         let step = flow.go();
         let GateStep::Waiting { reason } = &step else {
             panic!("{step:?} {:#?}", flow.steps());
         };
-        assert!(reason.starts_with(PAUSED), "{reason}");
+        assert!(reason.starts_with(because), "{reason}");
     }
 
-    fn resumes(mut flow: Flow, stop: impl Fn(&mut Flow), start: impl Fn(&mut Flow)) {
+    fn resumes(flow: Flow, stop: impl Fn(&mut Flow), start: impl Fn(&mut Flow)) {
+        resumes_from(flow, PAUSED, stop, start);
+    }
+
+    fn not_heard() -> String {
+        format!(
+            "waiting for its machine: {}: has not heard from the coordinator for over 5 minutes",
+            machine()
+        )
+    }
+
+    fn stops_hearing(flow: &mut Flow) {
+        flow.rig.view = built_at(
+            &flow.run,
+            SessionState::Idle,
+            Some((flow.k, SessionState::Finished)),
+            None,
+            flow.turn,
+        )
+        .held(
+            machine(),
+            MachineHeld {
+                unheard: vec![project_id()],
+                ..gate_machine()
+            },
+        )
+        .build();
+    }
+
+    #[test]
+    fn a_council_waits_while_its_machine_has_not_heard_from_the_coordinator() {
+        resumes_from(
+            begin(Review::Council),
+            &not_heard(),
+            stops_hearing,
+            |flow| {
+                flow.gate_is(SessionState::Finished);
+            },
+        );
+    }
+
+    #[test]
+    fn a_machine_that_stops_hearing_after_the_request_starts_no_council_until_it_hears() {
+        let mut flow = begin(Review::Council);
+        flow.requested();
+        stops_hearing(&mut flow);
+        waits_as(&flow, &not_heard());
+        waits_as(&flow, &not_heard());
+        assert!(flow.starts().is_empty());
+        flow.gate_is(SessionState::Finished);
+        assert_eq!(flow.go(), GateStep::Running);
+        assert_eq!(flow.starts().len(), 1);
+        assert_eq!(flow.count("council-requested "), 1);
+    }
+
+    fn resumes_from(
+        mut flow: Flow,
+        because: &str,
+        stop: impl Fn(&mut Flow),
+        start: impl Fn(&mut Flow),
+    ) {
         flow.gate_passes();
         flow.gate_is(SessionState::Finished);
         stop(&mut flow);
         let before = flow.steps().len();
         for _ in 0..12 {
-            waits(&flow);
+            waits_as(&flow, because);
             flow.rig.clock.advance(Duration::from_secs(60 * 60));
         }
         assert!(flow.starts().is_empty());

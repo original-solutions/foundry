@@ -107,6 +107,7 @@ use foundry_proto::factory::{RunEvent, RunId, SessionTurn};
 use foundry_proto::ids::SessionId;
 use foundry_proto::state::SessionState;
 
+use super::activity::{MachineWaits, read_machine_waits};
 use super::binding::{self, Unbound};
 use super::progress::{self, Seen, SendTries, pending_relaunch, read_progress};
 use super::resumed::{self, Carried};
@@ -559,40 +560,8 @@ pub(crate) fn sandbox_waits(events: &[RunEvent], now_ms: u64) -> Vec<(u64, u64)>
         .collect()
 }
 
-struct MachineWaits {
-    ended: Vec<(u64, u64)>,
-    open: Option<u64>,
-}
-
-fn read_machine_waits(events: &[RunEvent]) -> MachineWaits {
-    let mut waits = MachineWaits {
-        ended: Vec::new(),
-        open: None,
-    };
-    for event in events {
-        let step = progress::step_text(event).map(|text| steps::Step::parse(&text));
-        if step == Some(steps::Step::MachineWaiting) {
-            waits.open.get_or_insert(event.ms);
-            continue;
-        }
-        if step != Some(steps::Step::MachineWaitOver)
-            && step.as_ref().is_some_and(super::activity::aside)
-        {
-            continue;
-        }
-        if let Some(from) = waits.open.take() {
-            waits.ended.push((from, event.ms));
-        }
-    }
-    waits
-}
-
 pub(crate) fn waits_for_a_machine(events: &[RunEvent]) -> bool {
-    machine_wait_since(events).is_some()
-}
-
-pub(crate) fn machine_wait_since(events: &[RunEvent]) -> Option<u64> {
-    read_machine_waits(events).open
+    read_machine_waits(events).open.is_some()
 }
 
 fn machine_waits(events: &[RunEvent], now_ms: u64) -> Vec<(u64, u64)> {

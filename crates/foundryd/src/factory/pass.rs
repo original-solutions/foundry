@@ -203,8 +203,8 @@ use std::time::Duration;
 use foundry_proto::factory::{
     ActingAs, DirectorState, DirectorStop, FactoryBody, FactoryStatus, FinishedRun, ForeignClaim,
     GateInfraDetail, HeldResume, HeldResumeState, HeldUp, HeldUpKind, HostKind, IssueRef, LiveRun,
-    NotHolding, ResumeState, RunActivity, RunEvent, RunId, RunOnHost, RunOutcome, StuckCode,
-    TurnMode, Waiting, WaitingDirector,
+    NotHolding, ResumeState, RunEvent, RunId, RunOnHost, RunOutcome, StuckCode, TurnMode, Waiting,
+    WaitingDirector,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::{NeedsInfoMode, SharedSettings, StuckRetryMode};
@@ -1477,6 +1477,8 @@ fn context<'c>(
     }
 }
 
+const START_WAITS: &str = "the start waits for its machine: ";
+
 impl<'a, 'w> Pass<'a, 'w> {
     fn ctx(&self, config: &'a ProjectConfig) -> RunContext<'a> {
         context(self.world, self.ledger, self.settings, config, self.memo)
@@ -1484,7 +1486,10 @@ impl<'a, 'w> Pass<'a, 'w> {
 
     fn note(&mut self, run: &RunId, said: impl Into<String>) {
         let said = said.into();
-        if said.starts_with("error: ") || said.starts_with("the resume waits") {
+        if ["error: ", "the resume waits", START_WAITS]
+            .iter()
+            .any(|kept| said.starts_with(kept))
+        {
             self.notes.insert(run.clone(), said.clone());
         }
         self.report.runs.push((run.clone(), said));
@@ -1719,6 +1724,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         for run in carry {
             let ctx = self.ctx(self.config);
             let said = match start::advance(&ctx, &run) {
+                Ok(StartStep::NeedsMachine { reason }) => format!("{START_WAITS}{reason}"),
                 Ok(step) => format!("carried on from its claim: {step:?}"),
                 Err(error) => ending(error)?,
             };
@@ -2196,7 +2202,10 @@ impl<'a, 'w> Pass<'a, 'w> {
                 if feedback::round_owns(&k.events) {
                     return Ok("the feedback round carries it".into());
                 }
-                Ok(format!("start: {:?}", start::advance(&ctx, run)?))
+                Ok(match start::advance(&ctx, run)? {
+                    StartStep::NeedsMachine { reason } => format!("{START_WAITS}{reason}"),
+                    step => format!("start: {step:?}"),
+                })
             }
             Some(State::Building) => {
                 let step = building::advance(&ctx, run)?;
@@ -2676,6 +2685,9 @@ impl<'a, 'w> Pass<'a, 'w> {
                     let said = match started {
                         Ok(step) => match step {
                             StartStep::Started { .. } => "claimed, session started".to_owned(),
+                            StartStep::NeedsMachine { reason } => {
+                                format!("{START_WAITS}{reason}")
+                            }
                             other => format!("claimed on {target}: {other:?}"),
                         },
                         Err(error) => format!("claimed on {target}; {}", ending(error)?),
@@ -2927,10 +2939,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                             waits_on: place.and_then(|place| place.waits_on),
                         }
                     });
-                    let (activity, activity_since) = match building::machine_wait_since(&k.events) {
-                        Some(since) => (Some(RunActivity::WaitingOnMachine), Some(since)),
-                        None => super::runs::activity::activity_now(&k.events),
-                    };
+                    let (activity, activity_since) =
+                        super::runs::activity::live_activity(&k.events);
                     let ruling = super::runs::activity::ruling_now(&k.events);
                     let decision = super::runs::activity::decision_now(&k.events);
                     let used = gating::gate_retries_used(

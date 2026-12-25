@@ -12,6 +12,14 @@ use foundry_proto::messages::{RELEASE_MANAGER_SINCE, SANDBOX_SINCE};
 
 const NOT_HEARD: &str = "builder: has not heard from the coordinator for over 5 minutes";
 
+#[test]
+fn the_texts_give_the_minutes_the_limits_are_set_to() {
+    use crate::factory::{cutoff::CUT_OFF_AFTER, held::UNHEARD_AFTER, placing, runs::resume};
+    let minutes = |limit: Duration| format!("{} minutes", limit.as_secs() / 60);
+    assert!(placing::NOT_HEARD.ends_with(&minutes(UNHEARD_AFTER)));
+    assert!(resume::CUT_OFF.contains(&minutes(CUT_OFF_AFTER)));
+}
+
 fn mini() -> MachineId {
     MachineId(uuid::Uuid::from_u128(0x4))
 }
@@ -141,20 +149,88 @@ fn a_review_round_waits_for_a_machine_that_has_heard() {
     }
 }
 
+fn rounds_workspace() -> WorkspaceId {
+    WorkspaceId(uuid::Uuid::from_u128(0xf1))
+}
+
+fn made_on_the_builder(unheard: &[ProjectId]) -> StoreView {
+    StoreView::builder()
+        .online(me())
+        .online(builder_machine())
+        .sample(sample(builder_machine(), 0))
+        .held(builder_machine(), holding(unheard))
+        .workspace(workspace_record(
+            builder_machine(),
+            rounds_workspace(),
+            "fac/8-1-f1",
+        ))
+        .build()
+}
+
+fn round_on_the_builder(rig: &mut Rig) -> RunId {
+    let run = reviewed_pr_open(rig, 8);
+    rig.view = builder_unheard(&[]);
+    rig.worker.inner.on_create(Ok(rounds_workspace()));
+    while targets(rig).is_empty() {
+        let said = said_of(&pass_reviewed(rig), &run);
+        assert!(said.starts_with("feedback: "), "{said}");
+    }
+    run
+}
+
+#[test]
+fn a_review_round_that_waits_for_its_machine_to_hear_holds_no_run_slot() {
+    let mut rig = Rig::new();
+    rig.fleet_settings(|f| f.max_runs = 1);
+    let run = round_on_the_builder(&mut rig);
+    rig.view = made_on_the_builder(&[project_id()]);
+    rig.hub.ready(5);
+    let mut claims = Vec::new();
+    for _ in 0..4 {
+        rig.clock.advance(crate::factory::pass::SNAPSHOT_EVERY);
+        let report = pass_reviewed(&mut rig);
+        let waits = said_of(&report, &run);
+        assert!(waits.contains(NOT_HEARD), "{waits}");
+        claims.push(waiting_reason(&report, 5));
+    }
+    let no_machine = Some(format!("no machine can take it now: {NOT_HEARD}"));
+    assert_eq!(claims[1..], vec![no_machine; 3]);
+}
+
+#[test]
+fn a_claimed_run_whose_machine_stops_hearing_names_it_and_starts_no_session() {
+    let mut rig = Rig::new();
+    rig.view = builder_unheard(&[]);
+    rig.worker.inner.on_create(Ok(rounds_workspace()));
+    rig.hub.ready(5);
+    let report = rig.pass();
+    let [(run, _)] = &report.runs[..] else {
+        panic!("{report:?}");
+    };
+    rig.view = StoreView::builder()
+        .online(me())
+        .online(builder_machine())
+        .sample(sample(builder_machine(), 0))
+        .held(builder_machine(), holding(&[project_id()]))
+        .workspace(workspace_record(
+            builder_machine(),
+            rounds_workspace(),
+            "fac/5-1",
+        ))
+        .build();
+    for _ in 0..2 {
+        let report = rig.pass();
+        let waits = format!("the start waits for its machine: {NOT_HEARD}");
+        assert_eq!(said_of(&report, run), waits);
+        let notes: Vec<_> = rig.status().runs.into_iter().map(|run| run.note).collect();
+        assert_eq!(notes, vec![Some(waits)]);
+    }
+}
+
 #[test]
 fn a_review_round_whose_machine_stops_hearing_starts_no_session_until_it_hears() {
     let mut rig = Rig::new();
-    let run = reviewed_pr_open(&mut rig, 8);
-    let made = WorkspaceId(uuid::Uuid::from_u128(0xf1));
-    let made_on_the_builder = |unheard: &[ProjectId]| {
-        StoreView::builder()
-            .online(me())
-            .online(builder_machine())
-            .sample(sample(builder_machine(), 0))
-            .held(builder_machine(), holding(unheard))
-            .workspace(workspace_record(builder_machine(), made, "fac/8-1-f1"))
-            .build()
-    };
+    let run = round_on_the_builder(&mut rig);
     let started = |rig: &Rig| {
         rig.worker
             .inner
@@ -163,12 +239,6 @@ fn a_review_round_whose_machine_stops_hearing_starts_no_session_until_it_hears()
             .filter(|call| matches!(call, Call::StartSession { .. }))
             .count()
     };
-    rig.view = builder_unheard(&[]);
-    rig.worker.inner.on_create(Ok(made));
-    while targets(&rig).is_empty() {
-        let said = said_of(&pass_reviewed(&mut rig), &run);
-        assert!(said.starts_with("feedback: "), "{said}");
-    }
     rig.view = made_on_the_builder(&[project_id()]);
     for _ in 0..3 {
         let waits = said_of(&pass_reviewed(&mut rig), &run);
@@ -177,7 +247,7 @@ fn a_review_round_whose_machine_stops_hearing_starts_no_session_until_it_hears()
         assert_eq!(started(&rig), 0, "{waits}");
     }
     rig.view = made_on_the_builder(&[]);
-    rig.worker.inner.on_create(Ok(made));
+    rig.worker.inner.on_create(Ok(rounds_workspace()));
     rig.worker
         .inner
         .on_start_session(Ok(SessionId(uuid::Uuid::from_u128(0xf2))));
