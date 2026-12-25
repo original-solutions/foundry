@@ -574,7 +574,11 @@ mod tests {
         delivery.opened(1, SPEAK, 0);
         for n in 1..=1_000 {
             delivery.newest_is(n, true, start + seconds(n));
-            assert!(delivery.waits.len() <= 63, "{} waits", delivery.waits.len());
+            assert!(
+                delivery.waits.len() <= 130,
+                "{} waits",
+                delivery.waits.len()
+            );
         }
         let now = start + seconds(1_000);
         assert_eq!(delivery.late(now).unwrap().waited, seconds(999));
@@ -587,5 +591,142 @@ mod tests {
             delivery.late(start + seconds(1_031)).unwrap().waited,
             seconds(60)
         );
+    }
+
+    #[test]
+    fn a_stalled_link_is_late_by_its_whole_wait_however_much_is_written_meanwhile() {
+        let start = Instant::now();
+        for every in [1, 7, 30] {
+            let mut delivery = Delivery::default();
+            delivery.opened(1, SPEAK, 5);
+            delivery.newest_is(10, true, start);
+            delivery.handed(5, 10, &[10], start);
+            delivery.written(1, 10, start + seconds(1));
+            let late: Vec<_> = (1..=1_000)
+                .filter_map(|n| {
+                    let written = if n < 100 { 0 } else { (n - 100) / every + 1 };
+                    let now = start + seconds(n);
+                    delivery.newest_is(10 + written, true, now);
+                    delivery.late(now).map(|late| (n, late.waited))
+                })
+                .collect();
+            let whole: Vec<_> = (160..=1_000)
+                .step_by(60)
+                .map(|n| (n, seconds(n - 100)))
+                .collect();
+            assert_eq!(late, whole, "a record every {every} s");
+        }
+    }
+
+    #[test]
+    fn a_hello_that_holds_part_of_the_records_brings_back_nearly_all_of_the_wait() {
+        let start = Instant::now();
+        for every in [1, 7, 100] {
+            for held in (0..=1_000 / every).step_by(if every == 1 { 45 } else { 1 }) {
+                let mut delivery = Delivery::default();
+                delivery.opened(1, SPEAK, 0);
+                for n in 0..=1_000 {
+                    delivery.newest_is(n / every + 1, true, start + seconds(n));
+                }
+                delivery.opened(2, SPEAK, held);
+
+                let waited = delivery
+                    .late(start + seconds(1_000))
+                    .map(|late| late.waited.as_secs());
+
+                let whole = 1_000 - held * every;
+                let told = waited.unwrap_or(0);
+                assert_eq!(waited.is_some(), whole >= 60, "{held} held, {whole} s");
+                assert!(
+                    whole < 60 || (told <= whole && told * 11 >= whole * 10),
+                    "{held} held: told {told} s of {whole} s"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_link_that_closes_leaves_a_peer_caught_up_when_another_took_the_same_records() {
+        let start = Instant::now();
+        let mut delivery = Delivery::default();
+        delivery.opened(1, SPEAK, 5);
+        delivery.newest_is(10, true, start);
+        delivery.handed(5, 10, &[10], start);
+        delivery.written(1, 10, start + seconds(1));
+        delivery.opened(2, SPEAK, 5);
+        delivery.written(2, 10, start + seconds(3));
+        delivery.closed(2, start + seconds(70));
+
+        assert_eq!(ticks(&mut delivery, start, 70..140, 10), []);
+    }
+
+    mod records_not_carried {
+        use super::*;
+
+        fn first_late(delivery: &mut Delivery, start: Instant, from: u64, newest: u64) -> u64 {
+            ticks(delivery, start, from..from + 200, newest)[0].0
+        }
+
+        #[test]
+        fn one_passed_over_long_ago_lends_no_age_to_one_lost_as_its_link_closed() {
+            let start = Instant::now();
+            for (offline, seen_first) in [(false, true), (false, false), (true, true)] {
+                let mut delivery = Delivery::default();
+                delivery.opened(1, SPEAK, 8);
+                if seen_first {
+                    delivery.newest_is(9, true, start);
+                }
+                delivery.handed(8, 9, &[], start);
+                delivery.written(1, 9, start + seconds(1));
+                if offline {
+                    delivery.newest_is(9, false, start + seconds(1));
+                }
+                assert_eq!(ticks(&mut delivery, start, 2..7_200, 9), []);
+                delivery.newest_is(10, true, start + seconds(7_200));
+                delivery.handed(9, 10, &[10], start + seconds(7_200));
+                delivery.written(1, 10, start + seconds(7_201));
+                delivery.closed(1, start + seconds(7_201));
+
+                delivery.opened(2, SPEAK, 8);
+
+                assert_eq!(delivery.late(start + seconds(7_202)), None);
+                assert_eq!(first_late(&mut delivery, start, 7_202, 10), 7_260);
+            }
+        }
+
+        #[test]
+        fn those_among_carried_ones_leave_each_carried_one_its_own_wait() {
+            let start = Instant::now();
+            let late_from = |held| {
+                let mut delivery = Delivery::default();
+                delivery.opened(1, SPEAK, 5);
+                for (at, newest) in [(0, 6), (10, 7), (20, 8), (30, 9)] {
+                    delivery.newest_is(newest, true, start + seconds(at));
+                }
+                delivery.handed(5, 9, &[6, 9], start + seconds(31));
+                delivery.opened(2, SPEAK, held);
+                first_late(&mut delivery, start, 31, 9)
+            };
+            assert_eq!(late_from(5), 60);
+            assert_eq!(late_from(6), 90);
+        }
+
+        #[test]
+        fn records_first_seen_together_wait_until_the_last_carried_one_is_held() {
+            let start = Instant::now();
+            let late_from = |held| {
+                let mut delivery = Delivery::default();
+                delivery.opened(1, SPEAK, 5);
+                delivery.newest_is(10, true, start);
+                delivery.handed(5, 7, &[6, 7], start);
+                delivery.handed(7, 10, &[6, 7], start);
+                delivery.newest_is(12, true, start + seconds(50));
+                delivery.handed(10, 12, &[7, 12], start + seconds(50));
+                delivery.opened(2, SPEAK, held);
+                first_late(&mut delivery, start, 51, 12)
+            };
+            assert_eq!(late_from(6), 60);
+            assert_eq!(late_from(7), 110);
+        }
     }
 }
