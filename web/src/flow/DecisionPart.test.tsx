@@ -57,7 +57,7 @@ function cardOf(at: RecordedDecision, answered = false): Placed {
   const item = heldUp({
     run: at.run,
     kind: "stuck",
-    code: "director-unsure",
+    code: "arbiter-unsure",
     reason: "the Director is unsure",
     title: at.title,
     retryable: true,
@@ -96,13 +96,23 @@ const show = (at: RecordedDecision, routes: Routes = {}) => render(<DecisionPart
 
 const given = (at: RecordedDecision, extra: Partial<GivenDecision> = {}): OpenDecision => ({
   ...at.told,
-  given: { answers: at.told.questions.map(({ id, choices }) => ({ id, kind: choices[0].kind, text: choices[0].text })), resumed: false, working: false, ...extra },
+  given: {
+    answers: at.told.questions.map(({ id, choices }) => ({ id, kind: choices[0].kind, text: choices[0].text })),
+    lines: at.told.questions.map(({ id, choices }) => `${choices[0].kind} ${id}: ${choices[0].text}`),
+    resumed: false,
+    working: false,
+    ...extra,
+  },
 });
 
 const posts = (daemon: Awaited<ReturnType<typeof render>>, at: RecordedDecision) => daemon.reads.filter((call) => `POST ${call.url}` === send(at)).map((call) => call.body);
 const part = () => screen.findByRole("region", { name: "The Director asks" });
 const button = (name: string | RegExp) => screen.getByRole("button", { name }) as HTMLButtonElement;
 const press = (name: string | RegExp) => fireEvent.click(button(name));
+const pressByKey = (name: string) => {
+  button(name).focus();
+  press(name);
+};
 const type = (name: string, value: string) => fireEvent.change(screen.getByRole("textbox", { name }), { target: { value } });
 const question = () => screen.findByRole("form");
 const NOT_EDITED = /^Answering does not edit the issue: to change what the issue asks for, edit issue #\d+\.$/;
@@ -139,6 +149,15 @@ describe("answering_the_director", () => {
       expect(screen.getAllByRole("button", { name: "Retry" }).length).toBeGreaterThan(0);
       expect(daemon.reads.some((call) => `POST ${call.url}` === read(ROLLBACK))).toBe(false);
     });
+  });
+
+  it.each(Object.keys(PLACES))("shows no question, and keeps Retry, when the run stopped for another reason on %s", async (place) => {
+    const card = cardOf(ROLLBACK);
+    if (card.run?.held) card.run.item.code = "gate-failed";
+    const daemon = await render(PLACES[place](card), { [read(ROLLBACK)]: says(ROLLBACK.told) });
+    expect(screen.queryByRole("region", { name: "The Director asks" })).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Retry" }).length).toBeGreaterThan(0);
+    expect(daemon.reads.some((call) => `POST ${call.url}` === read(ROLLBACK))).toBe(false);
   });
 
   it("keeps one draft for the card and the peek", async () => {
@@ -339,6 +358,61 @@ describe("answering_the_director", () => {
     });
   });
 
+  describe("where the keyboard focus goes", () => {
+    const failed = says(given(ROLLBACK, { failed: { part: "resume", reason: "GitHub answered 502" } }));
+    const answered = "The question is answered, and the run goes on.";
+    const pick = "The documented rollback restriction is accepted.";
+
+    it("is on Retry after a failure, then on what Retry came to", async () => {
+      const daemon = await show(ROLLBACK, { [send(ROLLBACK)]: failed });
+      await question();
+      press(pick);
+      pressByKey("Continue");
+      await waitFor(() => expect(document.activeElement).toBe(button("Retry")));
+      daemon.answer(send(ROLLBACK), says(given(ROLLBACK, { resumed: true })));
+      pressByKey("Retry");
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByText(answered)));
+    });
+
+    it("is on the result once the run goes on", async () => {
+      await show(ROLLBACK, { [send(ROLLBACK)]: says(given(ROLLBACK, { resumed: true })) });
+      await question();
+      press(pick);
+      pressByKey("Continue");
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByText(answered)));
+    });
+
+    it("is on the reason when Foundry can no longer post", async () => {
+      await show(ROLLBACK, { [send(ROLLBACK)]: says({ ...ROLLBACK.told, cannot_post: "the login is refused" }) });
+      await question();
+      press(pick);
+      pressByKey("Continue");
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("alert")));
+    });
+
+    it("stays where the person has moved it", async () => {
+      await render(
+        <>
+          <button type="button">Elsewhere</button>
+          <DecisionPart card={cardOf(ROLLBACK)} />
+        </>,
+        { [read(ROLLBACK)]: says(ROLLBACK.told), [send(ROLLBACK)]: failed },
+      );
+      await question();
+      press(pick);
+      pressByKey("Continue");
+      button("Elsewhere").focus();
+      await screen.findByRole("button", { name: "Retry" });
+      expect(document.activeElement).toBe(button("Elsewhere"));
+    });
+
+    it("is left alone when the board shows a failure nobody here caused", async () => {
+      await show(ROLLBACK, { [read(ROLLBACK)]: failed });
+      await screen.findByRole("button", { name: "Retry" });
+      expect(document.activeElement).toBe(document.body);
+    });
+  });
+
   it("tells the second of two people that the question is answered, and shows the answer given", async () => {
     const said = `the question of run ${ROLLBACK.run} is already answered, so nothing more was posted`;
     const daemon = await show(ROLLBACK, { [send(ROLLBACK)]: () => json(409, { error: said }) });
@@ -371,6 +445,23 @@ describe("answering_the_director", () => {
       expect((await part()).querySelector("code")!.textContent).toBe("settle f3: The documented rollback restriction is accepted.");
       expect((await part()).querySelectorAll("code")).toHaveLength(1);
     });
+
+    it("gives the line the daemon wrote for an answer already given, not one of its own", async () => {
+      const lines = ["settle f3: Accepted, `@ops` agreed."];
+      await show(ROLLBACK, { [read(ROLLBACK)]: says({ ...given(ROLLBACK, { lines, failed: { part: "post", reason: WHY } }), cannot_post: WHY }) });
+      await screen.findByRole("button", { name: "Retry" });
+      expect([...(await part()).querySelectorAll("code")].map((line) => line.textContent)).toEqual(lines);
+    });
+
+    it("copies a line, and says so", async () => {
+      const writeText = vi.fn(async () => {});
+      vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+      await show(ROLLBACK, { [read(ROLLBACK)]: says({ ...ROLLBACK.told, cannot_post: WHY }) });
+      await screen.findByRole("alert");
+      press("Copy fix f3: <instruction>");
+      expect(await screen.findByText("Copied")).toBeDefined();
+      expect(writeText.mock.calls).toEqual([["fix f3: <instruction>"]]);
+    });
   });
 
   describe("a question that cannot be read", () => {
@@ -380,6 +471,16 @@ describe("answering_the_director", () => {
       daemon.answer(read(ROLLBACK), says(ROLLBACK.told));
       press("Read it again");
       expect(await question()).toBeDefined();
+    });
+
+    it("shows what the Director asked, and says where the lines to answer with are", async () => {
+      await show(ROLLBACK, { [read(ROLLBACK)]: () => json(503, { error: "the coordinator is on an older build" }) });
+      await screen.findByRole("alert");
+      expect(screen.getByText(ROLLBACK.told.questions[0].question)).toBeDefined();
+      expect(screen.getByText(paragraph("The factory's comment on the issue gives the lines to paste on the pull request."))).toBeDefined();
+      expect(screen.getByRole("link", { name: "issue" }).getAttribute("href")).toBe(ROLLBACK.told.issue_url);
+      expect(screen.getByRole("link", { name: "pull request" }).getAttribute("href")).toBe(ROLLBACK.told.pr_url);
+      expect(screen.queryByRole("form")).toBeNull();
     });
 
     it("says only what the daemon says when the run no longer waits", async () => {

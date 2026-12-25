@@ -1,11 +1,14 @@
 import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useId, useState } from "react";
-import { answerDecision, ApiError, openDecision } from "../api";
+import { type ReactNode, type Ref, useEffect, useId, useRef, useState } from "react";
+import { answerDecision, ApiError, type HeldUp, openDecision } from "../api";
 import type { GivenDecision, OpenChoice, OpenDecision, OpenQuestion } from "../generated/rest";
-import type { AnswerKind, GivenAnswer } from "../generated/wire";
+import type { AnswerKind, GivenAnswer, RunDecision } from "../generated/wire";
+import { lostFocus } from "../Modal";
 import { pollEvery } from "../poll";
 import { flowAttentionKey } from "./attention";
+import { useCopied } from "./CopyLink";
 import { forgetPicks, OTHER, type Pick, pickAnswer, usePicks } from "./decisionDraft";
+import { LucideCopy } from "./icons";
 import { look } from "./look";
 import { TONE } from "./needText";
 import type { FlowCard as Placed } from "./place";
@@ -13,10 +16,14 @@ import { Linked } from "./RunMessage";
 
 const WORKING_EVERY = 2000;
 
-export const decisionOf = (card: Placed) => {
-  const decision = card.run?.held ? card.run.item.decision : undefined;
+const UNSURE = "arbiter-unsure";
+
+export const questionOf = ({ code, decision }: HeldUp): RunDecision | undefined => {
+  if (code !== undefined && code !== UNSURE) return undefined;
   return decision?.questions.some((question) => question.answer === undefined) ? decision : undefined;
 };
+
+export const decisionOf = (card: Placed) => (card.run?.held ? questionOf(card.run.item) : undefined);
 
 function givenOf(question: OpenQuestion, pick: Pick | undefined): GivenAnswer | undefined {
   if (pick === undefined) return undefined;
@@ -97,13 +104,23 @@ function Choices({ question, pick, disabled, onPick }: { question: OpenQuestion;
   );
 }
 
+function Line({ line }: { line: string }) {
+  const { said, copy } = useCopied(line);
+  return (
+    <li className="flex items-start gap-1.5">
+      <code className="block min-w-0 flex-1 rounded border border-(--flow-border) bg-(--flow-bg) px-2 py-1 font-flow-mono text-[11px] break-words whitespace-pre-wrap select-all">{line}</code>
+      <button type="button" aria-label={`Copy ${line}`} title="Copy" onClick={copy} className="flex min-h-6 shrink-0 cursor-pointer items-center gap-1 rounded px-1 text-[11px] text-(--flow-muted) hover:text-(--flow-text) max-md:min-h-10 max-md:min-w-10 max-md:justify-center">
+        {said === undefined ? <LucideCopy className="size-3" /> : <span className={said === "copied" ? "text-(--flow-ok)" : "text-(--flow-err)"}>{said === "copied" ? "Copied" : "Could not copy"}</span>}
+      </button>
+    </li>
+  );
+}
+
 function Lines({ lines }: { lines: string[] }) {
   return (
     <ul className="flex flex-col gap-1">
       {lines.map((line) => (
-        <li key={line}>
-          <code className="block rounded border border-(--flow-border) bg-(--flow-bg) px-2 py-1 font-flow-mono text-[11px] break-words whitespace-pre-wrap select-all">{line}</code>
-        </li>
+        <Line key={line} line={line} />
       ))}
     </ul>
   );
@@ -118,7 +135,12 @@ function failureText(given: GivenDecision): string | undefined {
     : `Your answer is posted on the pull request, but the run could not be resumed: ${given.failed.reason}`;
 }
 
-function Outcome({ given, sending, onRetry }: { given: GivenDecision; sending: boolean; onRetry: () => void }) {
+interface Places {
+  act: Ref<HTMLButtonElement>;
+  said: Ref<HTMLParagraphElement>;
+}
+
+function Outcome({ given, sending, onRetry, act, said }: { given: GivenDecision; sending: boolean; onRetry: () => void } & Places) {
   const failure = failureText(given);
   return (
     <>
@@ -135,13 +157,13 @@ function Outcome({ given, sending, onRetry }: { given: GivenDecision; sending: b
             <Linked text={failure} />
           </p>
           <div className="flex">
-            <button type="button" onClick={onRetry} className={look(true)} data-primary>
+            <button ref={act} type="button" onClick={onRetry} className={look(true)} data-primary>
               Retry
             </button>
           </div>
         </>
       ) : (
-        <p role="status" className="text-(--flow-muted)">
+        <p ref={said} tabIndex={-1} role="status" className="text-(--flow-muted) outline-none">
           {given.resumed ? "The question is answered, and the run goes on." : "Sending the answer…"}
         </p>
       )}
@@ -166,11 +188,11 @@ function Report({ text }: { text: string }) {
   );
 }
 
-function Pasting({ told }: { told: OpenDecision }) {
-  const lines = told.given ? told.given.answers.map((answer) => `${answer.kind} ${answer.id}: ${answer.text}`) : undefined;
+function Pasting({ told, said }: { told: OpenDecision; said: Ref<HTMLParagraphElement> | undefined }) {
+  const lines = told.given?.lines;
   return (
     <div className="flex flex-col gap-1.5">
-      <p role="alert" className={`break-words ${TONE.warn}`}>
+      <p ref={said} tabIndex={-1} role="alert" className={`break-words outline-none ${TONE.warn}`}>
         <Linked text={`Foundry cannot post the answer: ${told.cannot_post}`} />
       </p>
       <p>
@@ -190,10 +212,10 @@ const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 export function DecisionPart({ card }: { card: Placed }) {
   const waits = decisionOf(card);
   const run = card.run?.held ? card.run.item.run : undefined;
-  return waits && run !== undefined ? <Decision key={run} run={run} pull={waits.pr_url} /> : null;
+  return waits && run !== undefined ? <Decision key={run} run={run} waits={waits} issueUrl={card.issueUrl} /> : null;
 }
 
-function Decision({ run, pull }: { run: string; pull: string }) {
+function Decision({ run, waits, issueUrl }: { run: string; waits: RunDecision; issueUrl: string | undefined }) {
   const client = useQueryClient();
   const head = useId();
   const queryKey = ["run-decision", run];
@@ -217,6 +239,19 @@ function Decision({ run, pull }: { run: string; pull: string }) {
     onSettled: () => client.invalidateQueries({ queryKey: flowAttentionKey }),
   });
   const told = read.data;
+  const sending = sendingHere || told?.given?.working === true;
+  const act = useRef<HTMLButtonElement>(null);
+  const said = useRef<HTMLParagraphElement>(null);
+  const acted = useRef(false);
+  const go = (answers: GivenAnswer[] | undefined) => {
+    acted.current = true;
+    answering.mutate(answers);
+  };
+  useEffect(() => {
+    if (!acted.current) return;
+    if (lostFocus()) (act.current ?? said.current)?.focus();
+    if (!sending) acted.current = false;
+  }, [sending, told, answering.error]);
   const refused = answering.error && (
     <p role="alert" className={`break-words ${TONE.err}`}>
       {sentence(answering.error.message)}
@@ -228,7 +263,7 @@ function Decision({ run, pull }: { run: string; pull: string }) {
         <h3 id={head} className="font-semibold">
           The Director asks
         </h3>
-        <a href={told?.pr_url ?? pull} target="_blank" rel="noreferrer" className="underline underline-offset-2">
+        <a href={told?.pr_url ?? waits.pr_url} target="_blank" rel="noreferrer" className="underline underline-offset-2">
           {told ? `Pull request #${told.pr}` : "Pull request"}
         </a>
       </div>
@@ -249,6 +284,32 @@ function Decision({ run, pull }: { run: string; pull: string }) {
         <p role="alert" className={`break-words ${over ? "text-(--flow-muted)" : TONE.err}`}>
           {over ? sentence(read.error.message) : `The question could not be read: ${read.error.message}`}
         </p>
+        {!over && (
+          <>
+            {waits.questions
+              .filter((question) => question.answer === undefined)
+              .map((question) => (
+                <p key={question.id} data-asked className="font-semibold break-words whitespace-pre-line">
+                  {question.question}
+                </p>
+              ))}
+            <p>
+              {"The factory's comment on the "}
+              {issueUrl === undefined ? (
+                "issue"
+              ) : (
+                <a href={issueUrl} target="_blank" rel="noreferrer" className="underline underline-offset-2">
+                  issue
+                </a>
+              )}
+              {" gives the lines to paste on the "}
+              <a href={waits.pr_url} target="_blank" rel="noreferrer" className="underline underline-offset-2">
+                pull request
+              </a>
+              .
+            </p>
+          </>
+        )}
         <button type="button" disabled={read.isFetching} onClick={() => void read.refetch()} className={`${look(false)} self-start disabled:opacity-60`}>
           Read it again
         </button>
@@ -256,7 +317,6 @@ function Decision({ run, pull }: { run: string; pull: string }) {
     );
   }
   const { given } = told;
-  const sending = sendingHere || given?.working === true;
   const answers = told.questions.map((question) => givenOf(question, picks[question.id]));
   const ready = answers.every((answer) => answer !== undefined);
   const asking = given === undefined && told.cannot_post === undefined;
@@ -303,8 +363,8 @@ function Decision({ run, pull }: { run: string; pull: string }) {
       )}
       {told.report !== undefined && <Report text={told.report} />}
       {refused}
-      {given && <Outcome given={given} sending={sending} onRetry={() => answering.mutate(undefined)} />}
-      {told.cannot_post !== undefined && given?.resumed !== true && <Pasting told={told} />}
+      {given && <Outcome given={given} sending={sending} onRetry={() => go(undefined)} act={act} said={said} />}
+      {told.cannot_post !== undefined && given?.resumed !== true && <Pasting told={told} said={given ? undefined : said} />}
       {given?.resumed !== true && (
         <p className="text-(--flow-muted)">
           {"Answering does not edit the issue: to change what the issue asks for, edit "}
@@ -316,7 +376,7 @@ function Decision({ run, pull }: { run: string; pull: string }) {
       )}
       {asking && (
         <div className="flex">
-          <button type="button" disabled={!ready || sending} aria-busy={sending || undefined} onClick={() => answering.mutate(answers.filter((answer) => answer !== undefined))} className={`${look(true)} disabled:opacity-60`} data-primary>
+          <button ref={act} type="button" disabled={!ready || sending} aria-busy={sending || undefined} onClick={() => go(answers.filter((answer) => answer !== undefined))} className={`${look(true)} disabled:opacity-60`} data-primary>
             {sending ? "Sending the answer…" : "Continue"}
           </button>
         </div>

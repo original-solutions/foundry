@@ -28,7 +28,7 @@ function waitingBoard(): Board {
   const held = cases.map(({ run, title, told }) => ({
     run,
     kind: "stuck",
-    code: "director-unsure",
+    code: "arbiter-unsure",
     reason: "the Director is unsure",
     title,
     workspaces: [],
@@ -90,7 +90,7 @@ async function fake(page: Page, board: Board): Promise<Faked> {
     const answers = given.get(run);
     if (!answers) return told;
     const state = failed ? { resumed: false, failed: { part: "resume", reason: "GitHub did not answer" } } : { resumed: true };
-    return { ...told, given: { answers, posted: `${told.pr_url}#issuecomment-1`, working: false, ...state } };
+    return { ...told, given: { answers, lines: answers.map(({ kind, id, text }) => `${kind} ${id}: ${text}`), posted: `${told.pr_url}#issuecomment-1`, working: false, ...state } };
   };
   await page.route(
     () => true,
