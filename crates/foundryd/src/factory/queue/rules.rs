@@ -301,6 +301,25 @@ pub fn decide(snapshot: &Snapshot) -> Decision {
     Pass::new(snapshot).run()
 }
 
+pub fn line(snapshot: &Snapshot) -> Vec<u64> {
+    let pass = Pass::new(snapshot);
+    let mut window: Vec<(u64, u64)> = Vec::new();
+    let mut behind: Vec<&Pull> = Vec::new();
+    for pull in &snapshot.pulls {
+        match pull.place {
+            Place::Window { entered } => window.push((entered, pull.number)),
+            Place::Waiting | Place::Out(_) => behind.push(pull),
+            Place::Held => {}
+        }
+    }
+    window.sort_unstable();
+    behind.sort_by_cached_key(|pull| pass.rank(pull));
+    let window = window.into_iter().map(|(_, number)| number);
+    window
+        .chain(behind.into_iter().map(|pull| pull.number))
+        .collect()
+}
+
 impl Merged {
     fn other_content(&self) -> Option<Stop> {
         let other = self.parent == self.onto && self.landed.tree != self.candidate.tree;

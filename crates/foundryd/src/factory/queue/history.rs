@@ -1,0 +1,225 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use foundry_proto::factory::RunEvent;
+
+use crate::factory::ledger::steps::{
+    QueueFailure, QueueHeldKind, QueueJoinedBy, QueueSteppedOut, QueueUnbuilt, Step,
+};
+use crate::factory::queue::rules::{Built, Candidate, Content, Failure, Place, StepOut};
+use crate::factory::runs::progress::step_text;
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Made {
+    pub k: u32,
+    pub head: String,
+    pub content: Content,
+    pub on: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PutAside {
+    pub head: String,
+    pub k: u32,
+    pub kind: QueueHeldKind,
+    pub words: String,
+}
+
+impl PutAside {
+    pub fn key(&self) -> String {
+        format!("{}:{}", self.kind, self.k)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Written {
+    pub generation: u64,
+    pub ms: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Past {
+    pub built: u32,
+    pub sent_back: u32,
+    pub made: Vec<Made>,
+    pub named: BTreeMap<u32, String>,
+    pub cleared: BTreeSet<u32>,
+    pub merged: Option<String>,
+}
+
+impl Past {
+    pub fn is_empty(&self) -> bool {
+        *self == Past::default()
+    }
+
+    pub fn add(&mut self, other: &Past) {
+        self.built = self.built.max(other.built);
+        self.sent_back += other.sent_back;
+        self.made.extend(other.made.iter().cloned());
+        self.named
+            .extend(other.named.iter().map(|(k, head)| (*k, head.clone())));
+        self.cleared.extend(&other.cleared);
+        if self.merged.is_none() {
+            self.merged.clone_from(&other.merged);
+        }
+    }
+
+    pub fn left_over(&self) -> impl Iterator<Item = (u32, &str)> {
+        self.named
+            .iter()
+            .filter(|(k, _)| !self.cleared.contains(k))
+            .map(|(k, head)| (*k, head.as_str()))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Now {
+    pub joined: Option<(String, QueueJoinedBy)>,
+    pub place: Place,
+    pub candidate: Option<Candidate>,
+    pub built_at: Option<Written>,
+    pub answered: BTreeSet<u32>,
+    pub put_aside: Option<PutAside>,
+}
+
+impl Now {
+    fn leave(&mut self) {
+        self.joined = None;
+        self.place = Place::Waiting;
+        self.candidate = None;
+        self.built_at = None;
+    }
+
+    fn building(&mut self, head: &str, k: u32) -> Option<&mut Candidate> {
+        self.candidate
+            .as_mut()
+            .filter(|candidate| candidate.build == k && candidate.head == head)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct History {
+    pub past: Past,
+    pub now: Now,
+}
+
+pub fn read(events: &[RunEvent]) -> History {
+    let mut history = History::default();
+    for event in events {
+        let Some(step) = step_text(event).map(|text| Step::parse(&text)) else {
+            continue;
+        };
+        let at = Written {
+            generation: event.generation,
+            ms: event.ms,
+        };
+        history.take(step, at);
+    }
+    history
+}
+
+impl History {
+    fn take(&mut self, step: Step, at: Written) {
+        let History { past, now } = self;
+        match step {
+            Step::QueueJoined { head, by } => {
+                now.leave();
+                now.put_aside = None;
+                now.joined = Some((head, by));
+            }
+            Step::QueueWindow {
+                head,
+                k,
+                entered,
+                on,
+                misses,
+                failed,
+            } => {
+                now.place = Place::Window { entered };
+                now.built_at = None;
+                now.candidate = Some(Candidate {
+                    build: k,
+                    head,
+                    on,
+                    result: Built::Building,
+                    built_ms: 0,
+                    checks: Vec::new(),
+                    failed: failed.map(|QueueFailure { tree, checks }| Failure { tree, checks }),
+                    misses,
+                    landing: None,
+                    sent: None,
+                });
+            }
+            Step::QueueBuilding { head, k } => {
+                past.built = past.built.max(k);
+                past.named.insert(k, head);
+            }
+            Step::QueueBuilt {
+                head,
+                k,
+                commit,
+                tree,
+                on,
+            } => {
+                let content = Content { commit, tree };
+                if let Some(candidate) = now.building(&head, k) {
+                    candidate.result = Built::Made(content.clone());
+                    now.built_at = Some(at);
+                }
+                past.made.push(Made {
+                    k,
+                    head,
+                    content,
+                    on,
+                });
+            }
+            Step::QueueUnbuilt { head, k, why } => {
+                if let Some(candidate) = now.building(&head, k) {
+                    candidate.result = match why {
+                        QueueUnbuilt::Conflict => Built::Conflict,
+                        QueueUnbuilt::Nothing => Built::Nothing,
+                        QueueUnbuilt::Refused { words } => Built::Refused(words),
+                    };
+                }
+            }
+            Step::QueueResult { k, .. } => {
+                now.answered.insert(k);
+            }
+            Step::QueueSteppedOut { head, k, why } => {
+                if now.building(&head, k).is_some() {
+                    now.place = Place::Out(match why {
+                        QueueSteppedOut::Failed { checks } => StepOut::Failed { checks },
+                        QueueSteppedOut::Beside { pull } => StepOut::Beside { pull },
+                        QueueSteppedOut::TipRed { checks } => StepOut::TipRed { checks },
+                    });
+                }
+            }
+            Step::QueueLeft { .. } => now.leave(),
+            Step::QueueSentBack { .. } => {
+                now.leave();
+                past.sent_back += 1;
+            }
+            Step::QueueHeld {
+                head,
+                k,
+                kind,
+                words,
+            } => {
+                now.leave();
+                now.put_aside = Some(PutAside {
+                    head,
+                    k,
+                    kind,
+                    words,
+                });
+            }
+            Step::QueueCleared { k, .. } => {
+                past.cleared.insert(k);
+            }
+            Step::MergeRecorded { sha, .. } => past.merged = Some(sha),
+            _ => {}
+        }
+    }
+}
