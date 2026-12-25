@@ -23,7 +23,7 @@ A change to one copy would leave the others as they were, and no test would say 
 - `factory::repo_owner` cuts the owner. A repo with no `/` is its own owner, as before. The GitHub App's own check keeps its cut, because it reaches no such repo.
 - `plain_file::is_missing_or_a_link` is also asked by the look for links in the credential folders.
 - `web/src/listeners.ts` keeps who listens to a store. A store that also watches the browser asks it whether anyone listens.
-- `crates/foundryd/tests/module_graph.rs` and the `one-rule-owners` lint fail when a copy, as it was spelled before, comes back.
+- `crates/foundryd/tests/module_graph.rs` and the `one-rule-owners` lint fail when a copy, as it was spelled before, comes back. The Rust test reads `crates/foundryd/src`, and for hex writers also `crates/foundry-proto/src`.
 
 ## Code
 

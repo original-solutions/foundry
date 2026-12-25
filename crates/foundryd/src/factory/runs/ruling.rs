@@ -1981,6 +1981,27 @@ fn wrote(read: &RulingRead, started_at: &str) -> bool {
 }
 
 #[cfg(test)]
+mod job_failures {
+    use super::failure;
+    use crate::factory::arbiter::Failure;
+
+    #[test]
+    fn each_code_a_machine_sends_is_told_as_its_own_failure() {
+        for (code, told) in [
+            ("token-missing", Failure::TokenMissing),
+            ("timed-out", Failure::TimedOut),
+            ("comment-refused", Failure::CommentRefused),
+            ("no-last-message", Failure::NoLastMessage),
+            ("files-not-written", Failure::WorkerLost),
+            ("session-not-started", Failure::WorkerLost),
+            ("a-newer-machines-code", Failure::WorkerLost),
+        ] {
+            assert_eq!(failure(code), told, "{code}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod director_token_missing {
     use foundry_proto::factory::{RunEvent, RunId};
 

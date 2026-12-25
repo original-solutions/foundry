@@ -3091,6 +3091,27 @@ mod rules_shared_by_modules {
         }
     }
 
+    #[test]
+    fn in_the_wire_types_only_hex_rs_writes_bytes_as_hex() {
+        let root = src().join("../../foundry-proto/src");
+        let mut files = Vec::new();
+        collect_rust_files(&root, &mut files);
+        let writers: BTreeSet<String> = files
+            .iter()
+            .filter(|path| {
+                production_strings(&fs::read_to_string(path).unwrap())
+                    .iter()
+                    .any(|text| text.contains(":02x}") || text == "0123456789abcdef")
+            })
+            .map(|path| path.strip_prefix(&root).unwrap().display().to_string())
+            .collect();
+        assert_eq!(
+            writers,
+            set(&["hex.rs"]),
+            "write bytes with crate::hex::encode"
+        );
+    }
+
     const CUT_BEFORE: usize = 14;
     const CUT_AFTER: usize = 26;
 
