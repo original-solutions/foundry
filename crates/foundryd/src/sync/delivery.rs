@@ -35,7 +35,7 @@ struct Late {
 }
 
 impl Delivery {
-    fn opened(&mut self, link: u64, speak: u16, held: u64, now: Instant) {
+    fn opened(&mut self, link: u64, speak: u16, held: u64) {
         if self.speak != speak {
             self.speak = speak;
             self.sent = held;
@@ -49,7 +49,6 @@ impl Delivery {
             held
         };
         if held < self.held {
-            self.waits.push_front((self.held, now));
             self.sent = held;
             self.carried = held;
         }
@@ -152,7 +151,7 @@ pub(super) fn opened(inner: &Inner, peer: MachineId, link: u64, speak: u16, held
     let late = {
         let mut deliveries = lock(&inner.deliveries);
         let delivery = deliveries.entry(peer).or_default();
-        delivery.opened(link, speak, held, now);
+        delivery.opened(link, speak, held);
         online.then(|| delivery.late(now)).flatten()
     };
     if let Some(late) = late {
@@ -206,9 +205,26 @@ fn warn(peer: MachineId, late: &Late) {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+    use std::sync::{Arc, Mutex};
+
+    use foundry_proto::settings::Machine;
+    use futures::future::BoxFuture;
+
+    use super::super::{Conn, Dialer, Peers};
     use super::*;
+    use crate::store::Store;
+    use crate::test_log::Logged;
 
     const SPEAK: u16 = 40;
+
+    struct NoDial;
+
+    impl Dialer for NoDial {
+        fn dial(&self, _: &Machine) -> BoxFuture<'static, io::Result<Conn>> {
+            Box::pin(async { Err(io::Error::other("no peers in these tests")) })
+        }
+    }
 
     fn seconds(n: u64) -> Duration {
         Duration::from_secs(n)
@@ -233,7 +249,7 @@ mod tests {
     fn a_peer_that_refuses_what_it_is_sent_is_late_from_when_the_records_were_first_new() {
         let start = Instant::now();
         let mut delivery = Delivery::default();
-        delivery.opened(1, SPEAK, 5, start);
+        delivery.opened(1, SPEAK, 5);
         delivery.newest_is(10, true, start);
         delivery.handed(10, 10);
         delivery.written(1, 10, start + seconds(1));
@@ -241,7 +257,7 @@ mod tests {
 
         delivery.settle(start + seconds(61));
         delivery.links.remove(&1);
-        delivery.opened(2, SPEAK, 5, start + seconds(62));
+        delivery.opened(2, SPEAK, 5);
 
         let late = Late {
             waited: seconds(62),
@@ -255,7 +271,7 @@ mod tests {
     fn it_is_late_once_a_minute_and_no_more_once_the_peer_says_it_holds_the_newest() {
         let start = Instant::now();
         let mut delivery = Delivery::default();
-        delivery.opened(1, SPEAK, 5, start);
+        delivery.opened(1, SPEAK, 5);
 
         let late = ticks(&mut delivery, start, 0..200, 10);
         assert_eq!(
@@ -265,7 +281,7 @@ mod tests {
             [(60, 5), (120, 5), (180, 5)]
         );
 
-        delivery.opened(2, SPEAK, 10, start + seconds(200));
+        delivery.opened(2, SPEAK, 10);
         assert_eq!(ticks(&mut delivery, start, 200..400, 10), []);
     }
 
@@ -274,12 +290,12 @@ mod tests {
         let start = Instant::now();
         let reopened = |speak| {
             let mut delivery = Delivery::default();
-            delivery.opened(1, SPEAK, 5, start);
+            delivery.opened(1, SPEAK, 5);
             delivery.newest_is(10, true, start);
             delivery.handed(10, 8);
             delivery.links.remove(&1);
-            delivery.opened(2, speak, 8, start + seconds(2));
-            delivery.opened(3, speak, 8, start + seconds(3));
+            delivery.opened(2, speak, 8);
+            delivery.opened(3, speak, 8);
             ticks(&mut delivery, start, 3..100, 10)
                 .first()
                 .map(|(at, _)| *at)
@@ -292,7 +308,7 @@ mod tests {
     fn time_a_peer_spends_offline_does_not_count() {
         let start = Instant::now();
         let mut delivery = Delivery::default();
-        delivery.opened(1, SPEAK, 5, start);
+        delivery.opened(1, SPEAK, 5);
         for n in 0..100 {
             delivery.newest_is(10, false, start + seconds(n));
         }
@@ -306,10 +322,10 @@ mod tests {
     fn a_peer_that_asks_from_the_start_again_waits_from_when_it_asked() {
         let start = Instant::now();
         let mut delivery = Delivery::default();
-        delivery.opened(1, SPEAK, 10, start);
+        delivery.opened(1, SPEAK, 10);
         assert_eq!(ticks(&mut delivery, start, 0..100, 10), []);
 
-        delivery.opened(2, SPEAK, 0, start + seconds(100));
+        delivery.opened(2, SPEAK, 0);
 
         let late = ticks(&mut delivery, start, 100..170, 10);
         assert_eq!(
@@ -321,14 +337,74 @@ mod tests {
     }
 
     #[test]
+    fn a_peer_that_goes_back_below_what_it_said_it_held_is_waiting_again() {
+        let start = Instant::now();
+        let mut delivery = Delivery::default();
+        delivery.opened(1, SPEAK, 5);
+        delivery.opened(2, SPEAK, 12);
+        delivery.opened(3, SPEAK, 8);
+
+        let late = ticks(&mut delivery, start, 0..70, 12);
+
+        assert_eq!(
+            late.iter()
+                .map(|(at, late)| (*at, late.sent))
+                .collect::<Vec<_>>(),
+            [(60, 8)]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_a_closed_link_took_is_not_counted_while_an_older_link_stays_open() {
+        let logged = Logged::default();
+        let _capture = logged.capture();
+        let data = tempfile::tempdir().unwrap();
+        let store = Store::open(data.path().join("foundry.db")).unwrap();
+        let peers = Peers::new(
+            MachineId::random(),
+            Arc::new(Mutex::new(store)),
+            Arc::new(NoDial),
+        );
+        let inner = &peers.inner;
+        let peer = MachineId::random();
+        let (send, _recv) = tokio::sync::mpsc::channel(1);
+        inner.heard_from(peer);
+        let older = inner.opened(peer, SPEAK, send.clone());
+        opened(inner, peer, older.number, SPEAK, 5);
+        let newer = inner.opened(peer, SPEAK, send);
+        opened(inner, peer, newer.number, SPEAK, 5);
+        watch(inner, 10);
+        handed(inner, peer, 10, 10);
+        written(inner, peer, newer.number, 10);
+        drop(newer);
+
+        for _ in 0..61 {
+            tokio::time::advance(seconds(1)).await;
+            inner.heard_from(peer);
+            watch(inner, 10);
+        }
+
+        let warnings = logged.warnings();
+        assert_eq!(
+            warnings
+                .iter()
+                .filter(|line| line.contains("undelivered"))
+                .count(),
+            1,
+            "{warnings:?}"
+        );
+        drop(older);
+    }
+
+    #[test]
     fn a_new_link_says_what_the_peer_holds_whatever_an_older_one_was_handed() {
         let start = Instant::now();
         let mut delivery = Delivery::default();
-        delivery.opened(1, SPEAK, 5, start);
+        delivery.opened(1, SPEAK, 5);
         delivery.newest_is(10, true, start);
         delivery.handed(10, 10);
         delivery.written(1, 10, start);
-        delivery.opened(2, SPEAK, 5, start + seconds(1));
+        delivery.opened(2, SPEAK, 5);
         delivery.written(1, 10, start + seconds(2));
 
         let late = ticks(&mut delivery, start, 2..61, 10);
@@ -341,7 +417,7 @@ mod tests {
         let start = Instant::now();
         let late_after = |closed: u64| {
             let mut delivery = Delivery::default();
-            delivery.opened(1, SPEAK, 5, start);
+            delivery.opened(1, SPEAK, 5);
             delivery.handed(10, 10);
             delivery.written(1, 10, start);
             assert_eq!(ticks(&mut delivery, start, 0..closed, 10), []);
@@ -357,7 +433,7 @@ mod tests {
     fn steady_writing_keeps_a_bounded_list_that_still_knows_the_oldest_wait() {
         let start = Instant::now();
         let mut delivery = Delivery::default();
-        delivery.opened(1, SPEAK, 0, start);
+        delivery.opened(1, SPEAK, 0);
         for n in 1..=1_000 {
             delivery.newest_is(n, true, start + seconds(n));
             assert!(delivery.waits.len() <= 63, "{} waits", delivery.waits.len());
@@ -366,7 +442,7 @@ mod tests {
         assert_eq!(delivery.late(now).unwrap().waited, seconds(999));
 
         delivery.warned = None;
-        delivery.opened(2, SPEAK, 970, now);
+        delivery.opened(2, SPEAK, 970);
         delivery.settle(now);
         assert_eq!(delivery.late(now), None);
         assert_eq!(
