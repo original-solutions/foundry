@@ -2154,11 +2154,12 @@ mod newer_kinds_tests {
             }
         ));
 
-        let asked = NewerKinds { done: 46, held: 9 };
+        let done = RUN_ANSWER_SINCE - 1;
+        let asked = NewerKinds { done, held: 9 };
         let some = serde_json::to_value(hello(Some(asked))).unwrap();
         assert_eq!(
             some["newer_kinds"],
-            serde_json::json!({ "done": 46, "held": 9 })
+            serde_json::json!({ "done": done, "held": 9 })
         );
         let PeerMessage::Hello { newer_kinds, .. } = serde_json::from_value(some).unwrap() else {
             panic!("a hello");
