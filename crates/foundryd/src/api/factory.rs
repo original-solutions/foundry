@@ -11222,7 +11222,7 @@ mod view_tests {
         mod while_the_queue_is_on {
             use super::*;
             use foundry_proto::factory::MergeQueue;
-            use foundry_proto::settings::KeptFactory;
+            use foundry_proto::settings::{KeptFactory, SettingKey, StampKey};
 
             const THROUGH_THE_QUEUE: &str = "This project merges through its queue.";
 
@@ -11668,11 +11668,17 @@ mod view_tests {
                             factory,
                             keeps: KeptFactory::default(),
                         };
-                        runtime.block_on(coordinator.edit(edit)).unwrap();
+                        let earlier = runtime.block_on(coordinator.edit(edit)).unwrap();
                         if !takes_the_copy {
                             changed_in(&store, project_id(), |factory| {
                                 changed_there(factory, limited);
                             });
+                            let mut store = store.lock().unwrap();
+                            let mut copy = store.settings().unwrap();
+                            let key = SettingKey::ProjectFactory(project_id());
+                            copy.seq += 1;
+                            copy.stamps.insert(StampKey::Setting(key), earlier);
+                            assert!(store.apply_settings(copy).unwrap());
                             freeze();
                         }
                     });
