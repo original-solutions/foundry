@@ -15,13 +15,14 @@ A change to one copy would leave the others as they were, and no test would say 
 ## Decision
 
 - `api/session_job.rs` writes and reads a job's result file, looks at a session's turn, and waits for it to end. The council waits for its three seats itself, because it waits for them at once.
-- `factory/file_read.rs` reads a file from a worktree without following a link in any part of the path. `workspaces/writable.rs` also opens folders without following a link, to delete them, and reads no file.
+- `factory/file_read.rs` reads a file from a worktree without following a link in any part of the path. What a factory session leaves under `.factory` is read through it: a job's result, and a review round's request, state, result, report and receipt. A review result that is a link counts as not posted, so the round runs again. `workspaces/writable.rs` also opens folders without following a link, to delete them, and reads no file.
 - `private_folder.rs` makes a folder only this user can open. `make` leaves a folder that exists as it was, `make_new` refuses one, and `close_to_others` closes one that was open. A caller that must have it closed says so.
-- `crates/foundryd/tests/module_graph.rs` fails when a copy of one of these rules, as they were spelled before, comes back. It also refuses a hand loop to a character boundary, which the standard library's `floor_char_boundary` and `ceil_char_boundary` replace.
+- `crates/foundryd/tests/module_graph.rs` fails when a copy of one of these rules, as they were spelled before, comes back. It also refuses a hand loop to a character boundary, which the standard library's `floor_char_boundary` and `ceil_char_boundary` replace. `tail.rs` keeps the last bytes of a text.
 
 ## Code
 
 - `crates/foundryd/src/api/session_job.rs`: `head_line`, `first_lines`, `names_head`, `json_result`, `holds_result`, `put_result`, `look_at`, `watch`
-- `crates/foundryd/src/factory/file_read.rs`: `plain_file`
+- `crates/foundryd/src/factory/file_read.rs`: `plain_file`, `read_plain`, `is_missing_or_a_link`
 - `crates/foundryd/src/private_folder.rs`: `make`, `make_new`, `close_to_others`
+- `crates/foundryd/src/tail.rs`: `tail_bytes`
 - `crates/foundryd/tests/module_graph.rs`: `session_file_owners`
