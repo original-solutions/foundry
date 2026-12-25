@@ -11399,6 +11399,102 @@ mod tests {
         }
 
         #[test]
+        fn a_save_that_changes_only_the_queue_leaves_the_rest_of_the_project_unnumbered() {
+            let held = numbered(&base(), &chosen(paused(unqueued())), id(B));
+            let managed = ProjectFactory {
+                release_manager: false,
+                ..paused(unqueued())
+            };
+            for (names, sent) in [
+                (
+                    vec![ProjectFactory::MERGE_QUEUE],
+                    paused(queued(MergeQueue::Auto)),
+                ),
+                (vec![ProjectFactory::RELEASE_MANAGER], managed),
+            ] {
+                let out = numbered(&held, &naming(&names, sent), id(A));
+                assert_eq!(out.seq, held.seq + 1, "{names:?}");
+                assert_eq!(stamp_of(&out), stamp_of(&held), "{names:?}");
+                assert_eq!(out.factory_seen, held.factory_seen, "{names:?}");
+                let made = Stamp {
+                    seq: out.seq,
+                    by: id(A),
+                };
+                assert_eq!(queue_stamp(&out), made, "{names:?}");
+                assert_eq!(*out.queue_seen, BTreeMap::from([(id(A), out.seq)]));
+                assert_eq!(out.seen.get(&id(A)), Some(&out.seq), "{names:?}");
+            }
+        }
+
+        #[test]
+        fn a_save_that_changes_the_rest_or_nothing_numbers_the_rest_of_the_project() {
+            let held = in_queue();
+            let pressed = queued(MergeQueue::Press);
+            for sent in [
+                pressed.clone(),
+                paused(pressed.clone()),
+                other_logins(queued(MergeQueue::Auto)),
+            ] {
+                let out = numbered(&held, &chosen(sent.clone()), id(A));
+                assert_eq!(at(&out), &sent);
+                assert_eq!(stamp_of(&out).seq, out.seq, "{sent:?}");
+                assert_eq!(out.factory_seen[&id(A)], out.seq, "{sent:?}");
+            }
+        }
+
+        #[test]
+        fn a_later_queue_choice_keeps_what_another_machine_saved_in_a_split() {
+            let start = numbered(&base(), &chosen(unqueued()), id(A));
+            for rest in [
+                paused(unqueued()),
+                other_logins(unqueued()),
+                off(unqueued()),
+            ] {
+                let at_b = after(&start, B, &[edit_of(rest.clone())]);
+                let at_a = after(
+                    &start,
+                    A,
+                    &[
+                        set_factory(5),
+                        naming(&[ProjectFactory::MERGE_QUEUE], queued(MergeQueue::Auto)),
+                    ],
+                );
+                assert!(queue_stamp(&at_a) > stamp_of(&at_b));
+                for out in both_ways(&at_a, &at_b) {
+                    let both = ProjectFactory {
+                        merge_queue: MergeQueue::Auto,
+                        ..rest.clone()
+                    };
+                    assert_eq!(at(&out), &both);
+                    assert_eq!(out.overwritten, BTreeMap::new());
+                }
+            }
+        }
+
+        #[test]
+        fn a_queue_a_peer_below_its_protocol_sends_is_not_taken() {
+            let sent = numbered(&base(), &chosen(queued(MergeQueue::Auto)), id(B));
+            let mut unstamped = sent.clone();
+            unstamped.stamps.remove(&StampKey::Setting(queue_key()));
+            unstamped.queue_seen.clear();
+            for copy in [sent, unstamped] {
+                let (out, refused) = from_older(&base(), copy.clone());
+                assert_eq!(refused, BTreeSet::new());
+                assert_eq!(at(&out), &unqueued());
+                assert_eq!(queue_stamp(&out), Stamp::NONE);
+                assert_eq!(*out.queue_seen, BTreeMap::new());
+
+                let held = in_queue();
+                let mut later = copy;
+                later.seq = held.seq + 1;
+                let (out, _) = from_older(&held, later);
+                assert_eq!(queue_of(at(&out)), (MergeQueue::Press, false));
+                assert_eq!(queue_stamp(&out), queue_stamp(&held));
+                assert_eq!(out.queue_seen, held.queue_seen);
+            }
+        }
+
+        #[test]
         fn a_pause_saved_from_a_copy_without_the_latest_queue_chooses_no_queue() {
             let stale = in_queue();
             let held = numbered(&stale, &chosen(queued(MergeQueue::Auto)), id(A));
