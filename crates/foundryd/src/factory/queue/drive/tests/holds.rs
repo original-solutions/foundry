@@ -10,7 +10,7 @@ fn is_sent_back(queue: &Queue, pr: u64) {
     assert_eq!(back, 1, "{steps:?}");
 }
 
-fn sent_back_in_two_runs() -> Queue {
+pub(super) fn sent_back_in_two_runs() -> Queue {
     let queue = Queue::with(&[12]);
     queue.fails_on_the_tip(12);
     is_sent_back(&queue, 12);
