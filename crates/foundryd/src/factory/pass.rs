@@ -503,8 +503,12 @@ impl BlockerRead {
 }
 
 impl Memo {
-    fn forget_asked(&self) {
-        *self.asked.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    fn drop_asked(&self) -> bool {
+        self.asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .is_some()
     }
 
     fn asked_too_long(&self, now: Duration) -> bool {
@@ -686,7 +690,7 @@ pub fn run(world: &World<'_>, memo: &mut Memo) -> PassReport {
             // A step that ran before the panic may have recorded a run that holds a slot: the
             // book is set from the ledger, as after any failed pass. A ledger that cannot be
             // read leaves it to the next pass.
-            forget_asked_if_over(world, memo);
+            forget_asked_if_over(world, memo, ticket);
             finish_from_ledger(world, memo, ticket);
             // The panic's own text is left out: it may quote what a call answered.
             failed(
@@ -706,12 +710,7 @@ pub fn run(world: &World<'_>, memo: &mut Memo) -> PassReport {
 pub fn fail(world: &World<'_>, memo: &mut Memo, error: String) -> PassReport {
     let pass = next_pass(world, memo);
     memo.tell(None);
-    if release_managing::holding(&memo.asked) > 0 {
-        forget_asked_if_over(world, memo);
-        if release_managing::holding(&memo.asked) == 0 {
-            world.book.give_gate(world.book.ticket(world.project.id));
-        }
-    }
+    forget_asked_if_over(world, memo, world.book.ticket(world.project.id));
     failed(world, memo, PassReport::default(), pass, error.into())
 }
 
@@ -788,14 +787,20 @@ fn with_release_manager<T>(
     })
 }
 
-fn forget_asked_if_over(world: &World<'_>, memo: &Memo) {
+fn forget_asked(world: &World<'_>, memo: &Memo, ticket: Ticket) {
+    if memo.drop_asked() {
+        world.book.give_gate(ticket);
+    }
+}
+
+fn forget_asked_if_over(world: &World<'_>, memo: &Memo, ticket: Ticket) {
     if world.guard.check().is_err() || memo.asked_too_long(world.clock.now()) {
-        memo.forget_asked();
+        forget_asked(world, memo, ticket);
     }
 }
 
 fn let_go(world: &World<'_>, memo: &Memo, ticket: Ticket, pass: u64) {
-    memo.forget_asked();
+    forget_asked(world, memo, ticket);
     world.book.stop_waiting(ticket);
     refresh_book(world, memo, ticket, pass);
 }
@@ -824,7 +829,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
                 let_go(world, memo, ticket, pass);
             } else {
                 if memo.asked_too_long(world.clock.now()) {
-                    memo.forget_asked();
+                    forget_asked(world, memo, ticket);
                     finish_from_ledger(world, memo, ticket);
                 }
                 if let Some(host) = world.worker.host() {
@@ -936,7 +941,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
             // What the pass placed stays held as its ledger shows it, and a session it launched
             // is noted, so the hold ends once a sample shows it even if no pass of this project
             // begins again here.
-            one.memo.forget_asked();
+            forget_asked(world, one.memo, ticket);
             finish_book(
                 world,
                 ticket,
@@ -953,7 +958,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         Err(Ended::Failed(error)) => {
             // A step that failed may have recorded a run that holds a slot: the book is set
             // from the ledger before the next pass, so that no other project's pass claims it.
-            forget_asked_if_over(world, one.memo);
+            forget_asked_if_over(world, one.memo, ticket);
             finish_book(
                 world,
                 ticket,

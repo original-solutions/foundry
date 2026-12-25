@@ -28,7 +28,7 @@ The Release Manager (`docs/specs/merge-queue.md`) is a read-only session that pu
 ## Code
 
 - `crates/foundryd/src/factory/runs/release_managing.rs`: `Asker`, `Asked`, `Room`, `holding`
-- `crates/foundryd/src/factory/runs/progress.rs`: `release_manager_name`, `shown_name`
+- `crates/foundryd/src/factory/runs/progress.rs`: `release_manager_name`, `is_a_persons`, `shown_name`
 - `crates/foundryd/src/factory/gate.rs`: `MACHINE_GONE_AFTER`
 - `crates/foundryd/src/factory/pass.rs`: `ReleaseRoom`, `Memo`, `let_go`
 - `crates/foundryd/src/factory/pass/book.rs`: `place_alone`

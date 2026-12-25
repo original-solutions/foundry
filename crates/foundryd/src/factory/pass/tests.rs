@@ -9900,6 +9900,68 @@ mod director {
             }
 
             #[test]
+            fn passes_that_panic_free_the_slot_only_once_its_time_is_over() {
+                for (late, freed) in [(false, false), (true, true)] {
+                    let (free, report) = gate_slot_after(|rig| {
+                        if late {
+                            past_its_time(rig);
+                        }
+                        super::super::a_pass_that_panics::panicking(rig);
+                    });
+                    assert!(report.failed.is_some(), "{report:?}");
+                    assert_eq!(free, freed);
+                }
+            }
+
+            #[test]
+            fn a_ledger_that_cannot_be_read_still_frees_the_slot_once_its_time_is_over() {
+                let (free, report) = gate_slot_after(|rig| {
+                    past_its_time(rig);
+                    let run = RunId::new(REPO, 5, 1).unwrap();
+                    rusqlite::Connection::open(rig._dir.path().join("foundry.db"))
+                        .unwrap()
+                        .execute(
+                            "INSERT INTO factory_records (kind, id, owner, version, record)
+                             VALUES ('resume_ask', ?1, ?2, 1, ?3)",
+                            rusqlite::params![
+                                format!("{run}/1"),
+                                me().to_string(),
+                                r#"{"kind":"resume_ask","later":true}"#
+                            ],
+                        )
+                        .unwrap();
+                });
+                assert!(report.failed.is_some(), "{report:?}");
+                assert!(free);
+            }
+
+            #[test]
+            fn a_pass_that_never_began_leaves_the_slot_of_the_project_s_own_gate() {
+                let never_began = |world: &World<'_>, memo: &mut Memo| {
+                    crate::factory::pass::fail(world, memo, "no store".into())
+                };
+                for lost in [false, true] {
+                    let mut rig = Rig::new();
+                    let ticket = rig.book.ticket(project_id());
+                    let held = Held {
+                        gates: 2,
+                        ..Held::default()
+                    };
+                    assert!(rig.book.begin(ticket, held));
+                    ask(&rig, WorkspaceId::random());
+                    if lost {
+                        rig.guard = Box::new(Lost);
+                    } else {
+                        past_its_time(&rig);
+                    }
+                    for _ in 0..2 {
+                        rig.with_world(never_began);
+                        assert_eq!(gates(&rig), 1, "lost {lost}");
+                    }
+                }
+            }
+
+            #[test]
             fn a_pass_that_never_began_frees_the_slot_once_its_time_or_the_lease_is_over() {
                 let never_began = |world: &World<'_>, memo: &mut Memo| {
                     crate::factory::pass::fail(world, memo, "no store".into())
@@ -21917,6 +21979,38 @@ mod gate_queue {
             assert_eq!(on_builder(&book, &view), Some(1));
             book.finish(a, Held::default());
             assert_eq!(on_builder(&book, &view), None);
+        }
+
+        #[test]
+        fn its_hold_is_not_ended_by_a_session_in_a_person_s_workspace_of_that_name() {
+            let name = release_manager_name();
+            for (branch, held) in [("theirs", Some(1)), ("", None)] {
+                let book = Book::default();
+                let a = begun(&book, project_id());
+                assert_eq!(place(&book, a, &one_machine(0)), Ok(builder_machine()));
+                let workspace = WorkspaceId(uuid::Uuid::from_u128(0x91));
+                let session = SessionId(uuid::Uuid::from_u128(0x92));
+                let mut record = workspace_record(builder_machine(), workspace, &name);
+                record.body.branch = branch.into();
+                let view = StoreView::builder()
+                    .online(me())
+                    .online(builder_machine())
+                    .sample(sample(builder_machine(), 1).at(4))
+                    .held(builder_machine(), holding(true))
+                    .speaks(builder_machine(), PROTOCOL)
+                    .workspace(record)
+                    .session(
+                        session_record(
+                            builder_machine(),
+                            session,
+                            workspace,
+                            SessionState::Working,
+                        )
+                        .at(3),
+                    )
+                    .build();
+                assert_eq!(on_builder(&book, &view), held, "{branch:?}");
+            }
         }
 
         #[test]

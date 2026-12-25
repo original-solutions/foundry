@@ -7,7 +7,7 @@ use foundry_proto::settings::SharedSettings;
 
 use super::RunProject;
 use super::gating::UNSEEN_PASSES;
-use super::progress::release_manager_name;
+use super::progress::{is_a_persons, release_manager_name};
 use crate::clock::Clock;
 use crate::factory::gate;
 use crate::factory::github::Commenting;
@@ -349,7 +349,7 @@ impl Asker<'_> {
             .view
             .workspaces_named(self.project.id, &release_manager_name())
             .into_iter()
-            .filter(|record| record.body.branch.is_empty())
+            .filter(|record| !is_a_persons(&record.body))
             .map(|record| (record.body.id, record.owner))
             .filter(|(workspace, _)| Some(*workspace) != keep)
             .collect();
@@ -820,6 +820,17 @@ mod tests {
             assert_eq!(desk.worker.release_manager_starts().len(), 2);
             desk.ended();
         }
+    }
+
+    #[test]
+    fn a_lease_lost_before_the_second_start_sends_nothing() {
+        let desk = Desk {
+            guard: Box::new(HeldFor::new(1)),
+            ..undelivered()
+        };
+        desk.reads(ReleaseManagerState::Lost);
+        assert!(desk.asker().follow().is_err());
+        assert_eq!(desk.worker.release_manager_starts().len(), 1);
     }
 
     #[test]

@@ -271,10 +271,18 @@ describe("SettingsFactoryStatus", () => {
     expect(within(region).queryByText("No factory status yet.")).toBeNull();
   });
 
-  it("names the Release Manager's refused workspace by its name on the board", async () => {
-    const region = await show(overview(), [workspace(ME, "w1", "fac/release-manager"), refusing(ME, 3, [{ workspace: "w1", reason: "it has uncommitted changes" }])]);
+  it("names the Release Manager's refused workspace by its name on the board, and a person's of that name by its own", async () => {
+    const records = [
+      workspace(ME, "w1", "fac/release-manager", { branch: "" }),
+      workspace(ME, "w2", "fac/release-manager", { branch: "theirs" }),
+      refusing(ME, 3, ["w1", "w2"].map((id) => ({ workspace: id, reason: "it has uncommitted changes" }))),
+    ];
+    const region = await show(overview(), records);
     const list = await within(region).findByRole("list", { name: "Workspaces the tidy will not archive" });
-    expect(within(list).getByRole("listitem").textContent).toBe("Release Manager on studio: it has uncommitted changes");
+    expect(within(list).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "Release Manager on studio: it has uncommitted changes",
+      "fac/release-manager on studio: it has uncommitted changes",
+    ]);
   });
 
   it("names a refused workspace by its id when only another machine has a workspace with that id", async () => {

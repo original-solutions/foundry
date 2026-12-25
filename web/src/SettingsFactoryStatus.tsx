@@ -49,7 +49,7 @@ interface Refusal {
 function refusals(live: LiveMachine[], records: AnyRecord[], name: (id: string) => string): Refusal[] {
   const refusedName = (owner: string, id: string) => {
     const found = records.find((r) => r.kind === "workspace" && !r.deleted && r.owner === owner && r.body.id === id);
-    return found?.kind === "workspace" ? workspaceName(found.body.name) : id;
+    return found?.kind === "workspace" ? workspaceName(found.body) : id;
   };
   return live.flatMap((machine) =>
     (machine.sample?.archive_refused ?? []).map((refused) => ({

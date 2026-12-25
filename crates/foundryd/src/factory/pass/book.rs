@@ -11,6 +11,7 @@ use crate::factory::gate;
 use crate::factory::ledger::steps::QueuedKind;
 use crate::factory::lifecycle::State;
 use crate::factory::placing;
+use crate::factory::runs::progress::is_a_persons;
 use crate::factory::worker::FleetView;
 
 #[derive(Debug, Default)]
@@ -171,7 +172,8 @@ impl Hold {
             return;
         }
         if let Some(name) = &self.gate {
-            if let Some(workspace) = view.workspace_named(project, name) {
+            let named = view.workspaces_named(project, name);
+            if let Some(workspace) = named.into_iter().find(|held| !is_a_persons(&held.body)) {
                 self.workspace = Some(workspace.body.id);
             }
             let Some(workspace) = self.workspace else {
