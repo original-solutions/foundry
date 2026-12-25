@@ -4,6 +4,7 @@ use super::*;
 use crate::factory::github::Comment;
 use crate::factory::resume_asks::{New, ResumeAskError, SECRETS_UNREADABLE, used_by};
 use crate::factory::review::POSTED_MARKER;
+use crate::factory::runs::question;
 use crate::factory::runs::resumed::{Asking, NotAsked, StuckAt};
 
 const MARKER: &str = "foundry:resume-failed";
@@ -74,7 +75,10 @@ fn marked(body: &str, marker: &str) -> bool {
 
 fn worded(refused: &NotAsked, repo: &str) -> (String, String) {
     let (public, detail) = match refused {
-        NotAsked::Refused(said) | NotAsked::NoRoom(said) | NotAsked::LeaseLost(said) => {
+        NotAsked::Refused(said)
+        | NotAsked::NoRoom(said)
+        | NotAsked::Held(said)
+        | NotAsked::LeaseLost(said) => {
             return (said.clone(), said.clone());
         }
         NotAsked::NoRun => ("the run is not in the factory's records".into(), None),
@@ -293,10 +297,11 @@ impl Pass<'_, '_> {
             project: project.id,
             book: world.book,
             online: &|| world.view_online(),
+            holds: &|| world.guard.check().is_ok(),
             asked_by: asked_by.clone(),
             message: message.clone(),
         };
-        let asked = resumed::ask(asking, run, |_| Some((world.tracker, project.bot.clone())));
+        let asked = resumed::ask(asking, run, |_| Some((world.tracker, project.identity())));
         let refused = match asked {
             Ok(()) => {
                 self.note(run, format!("comment {id} asked to resume it"));
@@ -304,6 +309,10 @@ impl Pass<'_, '_> {
             }
             Err(NotAsked::NoRoom(why)) => {
                 self.note(run, format!("comment {id} waits: {why}"));
+                return Ok(());
+            }
+            Err(NotAsked::Held(why)) => {
+                self.note(run, format!("comment {id} did not resume it: {why}"));
                 return Ok(());
             }
             Err(NotAsked::LeaseLost(_)) => return Err(Ended::Lost),
@@ -331,7 +340,7 @@ impl Pass<'_, '_> {
         let world = self.world;
         let events = self.ledger.read(run)?;
         let seen = read_progress(&events);
-        if seen.state != Some(State::Stuck) || !seen.finished {
+        if seen.state != Some(State::Stuck) || !seen.finished || question::waits(&events, &seen) {
             return Ok(None);
         }
         let Some((workspace, session)) = launched(&events).1 else {

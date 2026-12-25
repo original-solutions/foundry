@@ -146,6 +146,8 @@ mod an_instructors_comment {
     use foundry_proto::ids::TerminalId;
     use foundry_proto::record::{AnyRecord, Record, Session};
 
+    mod an_issue_whose_pull_request_merged;
+
     const BEFORE: &str = "2031-05-06T07:08:00Z";
     const FIRST: &str = "2031-05-06T07:10:00Z";
     const SECOND: &str = "2031-05-06T07:11:00Z";
@@ -457,6 +459,69 @@ mod an_instructors_comment {
         clean(&mut rig);
         assert_eq!(reads(&rig), 1);
         assert_eq!(ask_state(&rig, &run), None);
+    }
+
+    #[test]
+    fn does_not_resume_a_run_whose_director_s_question_is_open() {
+        use crate::factory::runs::{Stop, StuckCode, StuckStop};
+
+        let asked = crate::factory::decision::Asked {
+            k: 1,
+            head: "0123456789abcdef0123456789abcdef01234567".into(),
+            pr: 12,
+            url: "https://github.com/original-solutions/foundry/pull/12".into(),
+            questions: vec![],
+            decided: vec![],
+        };
+        let answered = crate::factory::runs::question::Answered {
+            run: RunId::new(REPO, 7, 1).unwrap(),
+            asked: asked.clone(),
+            answers: vec![],
+        };
+        let asked = format!("director-asked {}", serde_json::to_string(&asked).unwrap());
+        let answered = format!(
+            "director-answered {}",
+            serde_json::to_string(&answered).unwrap()
+        );
+        let decision = |code| {
+            let stop = StuckStop {
+                code,
+                stop: Stop::new("it broke"),
+            };
+            serde_json::to_string(&stop).unwrap()
+        };
+        for (code, steps, state) in [
+            (StuckCode::ArbiterUnsure, vec![&asked], None),
+            (
+                StuckCode::ArbiterUnsure,
+                vec![&asked, &answered],
+                Some(ResumeState::Starting),
+            ),
+            (
+                StuckCode::ArbiterUnsure,
+                vec![],
+                Some(ResumeState::Starting),
+            ),
+            (
+                StuckCode::SessionStuck,
+                vec![&asked],
+                Some(ResumeState::Starting),
+            ),
+        ] {
+            let mut rig = Rig::new();
+            let mut events = stuck_events(&rig);
+            let steps = steps
+                .into_iter()
+                .cloned()
+                .chain([format!("stuck-stop {}", decision(code.clone()))]);
+            events.splice(0..0, steps.map(|step| Event::StepChanged { step }));
+            let run = stuck_after_a_pull_request_with(&rig, 7, events);
+            own(&rig, STUCK_SAID, STUCK_AT);
+            let run = resumable_run(&mut rig, run);
+            tom(&rig, "I will look tomorrow", FIRST);
+            clean(&mut rig);
+            assert_eq!(ask_state(&rig, &run), state, "{code:?}");
+        }
     }
 
     #[test]
@@ -1288,6 +1353,43 @@ mod an_instructors_comment {
         }
 
         #[test]
+        fn one_whose_pull_request_merged_after_its_machine_started_it_is_taken_over() {
+            let mut rig = Rig::new();
+            let (run, id) = asked_but_unanswered(&mut rig);
+            rig.hub.merge_at(12, "fac/7-1", SECOND);
+            rig.worker
+                .inner
+                .on_already_resumed(resumed_for(Some(id)).map(Some));
+            rig.worker.inner.on_resume_session(resumed_for(Some(id)));
+            clean(&mut rig);
+            assert_eq!(rig.hub.labels(7), ["factory:building"]);
+            assert_eq!(launched_of(&rig, &next_run(&run)).len(), 1);
+            assert_eq!(resume_calls(&rig).len(), 2);
+            assert_eq!(failures(&rig), Vec::<String>::new());
+        }
+
+        #[test]
+        fn one_whose_pull_request_merged_is_given_up_when_its_machine_never_says_if_it_started() {
+            let mut rig = Rig::new();
+            let (run, _) = asked_but_unanswered(&mut rig);
+            rig.hub.merge_at(12, "fac/7-1", SECOND);
+            for wait in [0, 14 * 60] {
+                rig.clock.advance(Duration::from_secs(wait));
+                rig.worker.inner.on_already_resumed(Err(silent()));
+                clean(&mut rig);
+                assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting));
+                assert_eq!(failures(&rig), Vec::<String>::new());
+            }
+            rig.clock.advance(Duration::from_secs(60));
+            rig.worker.inner.on_already_resumed(Err(silent()));
+            clean(&mut rig);
+            assert!(gave_up_unreachable(&rig, &run));
+            assert_eq!(rig.hub.labels(7), ["factory:stuck"]);
+            assert_eq!(resume_calls(&rig).len(), 1);
+            assert_eq!(failures(&rig).len(), 1);
+        }
+
+        #[test]
         fn one_no_longer_allowed_whose_machine_says_it_started_nothing_is_refused_once() {
             type Answer = fn() -> Result<Option<Resumed>, ResumeRefused>;
             let never: [Answer; 2] = [
@@ -1351,7 +1453,8 @@ mod an_instructors_comment {
 
         impl crate::factory::github::Gh for Edited {
             fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
-                if args.iter().any(|arg| arg.contains("userContentEdits")) {
+                let asks = |field: &str| args.iter().any(|arg| arg.contains(field));
+                if asks("userContentEdits") && !asks("mergedAt") {
                     return Ok(self.approval.clone());
                 }
                 self.hub.gh(args)

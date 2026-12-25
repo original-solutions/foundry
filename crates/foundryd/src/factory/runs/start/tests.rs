@@ -1210,6 +1210,43 @@ mod older_runs_of_the_issue {
     }
 }
 
+mod an_issue_whose_pull_request_merged {
+    use super::*;
+    use crate::factory::worker::AlwaysHeld;
+
+    #[test]
+    fn is_told_and_moved_only_while_the_lease_is_held() {
+        let mut rig = Rig::new();
+        rig.write(
+            &run_id(1),
+            Event::PrOpened {
+                pr: 12,
+                url: format!("https://github.com/{REPO}/pull/12"),
+            },
+        );
+        rig.sim.set_pull(
+            12,
+            SimPull {
+                state: "MERGED",
+                draft: false,
+                head: "fac/8-1".into(),
+                base: "main".into(),
+                cross: false,
+            },
+        );
+        rig.guard = Box::new(HeldFor::new(1));
+        let lost = claim_it(&rig);
+        assert!(matches!(lost, Err(RunError::LeaseLost(_))), "{lost:?}");
+        assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
+
+        rig.guard = Box::new(AlwaysHeld(1));
+        let held = claim_it(&rig).unwrap();
+        assert!(matches!(held, ClaimOutcome::Refused { .. }), "{held:?}");
+        assert_eq!(rig.sim.labels(), ["factory:proposed"]);
+        assert!(rig.ledger.read(&run_id(2)).unwrap().is_empty());
+    }
+}
+
 mod a_closed_issue {
     use super::*;
 
@@ -3908,6 +3945,955 @@ mod the_launch {
                 advance(&rig.ctx(), &run),
                 Err(RunError::Send(SendRefused::Failed { .. }))
             ));
+        }
+    }
+
+    mod an_open_question {
+        use std::sync::{Arc, Mutex};
+
+        use super::super::claim_it;
+        use super::an_issue_set_ready_again::{rig_for_second_attempt, show_second, url};
+        use super::*;
+        use crate::factory::arbiter;
+        use crate::factory::decision::{self, Asked, Decided, Question, recorded::CASES};
+        use crate::factory::github::{
+            ArbiterPosting, DirectorPoster, DirectorPosting, Hiding, IssueComment, NoPoster,
+            Poster, TrackerError,
+        };
+        use crate::factory::runs::question;
+        use crate::factory::runs::stuck::StuckCode;
+        use crate::factory::runs::{StuckEnd, go_stuck, progress_from};
+
+        const DIRECTOR: &str = "foundry-director";
+        const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+        const MOVED: &str = "fedcba9876543210fedcba9876543210fedcba98";
+        const PULL: &str = "https://github.com/original-solutions/foundry/pull/12";
+
+        #[derive(Debug)]
+        struct Desk {
+            posted: Arc<Mutex<Vec<String>>>,
+            by: &'static str,
+            refused: Arc<Mutex<bool>>,
+        }
+
+        impl DirectorPoster for Desk {
+            fn login(&self) -> &str {
+                DIRECTOR
+            }
+
+            fn post_comment(&self, _: &str, pr: u64, body: &str) -> Result<String, TrackerError> {
+                assert_eq!(pr, 12);
+                if *self.refused.lock().unwrap() {
+                    return Err(no_answer());
+                }
+                self.posted.lock().unwrap().push(body.to_string());
+                Ok(String::new())
+            }
+
+            fn issue_comments(&self, _: &str, pr: u64) -> Result<Vec<IssueComment>, TrackerError> {
+                assert_eq!(pr, 12);
+                Ok(self
+                    .posted
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .zip(1..)
+                    .map(|(body, id)| IssueComment {
+                        id,
+                        author: Some(self.by.into()),
+                        body: body.clone(),
+                        created_at: LABELED_AT.into(),
+                    })
+                    .collect())
+            }
+
+            fn move_label(&self, _: &str, _: u64, _: State, _: State) -> Result<(), TrackerError> {
+                panic!("an answer moves no label as the director")
+            }
+        }
+
+        fn no_answer() -> TrackerError {
+            TrackerError::Timeout {
+                command: "gh api".into(),
+                seconds: 60,
+            }
+        }
+
+        fn directed_rig() -> (Rig, Arc<Mutex<Vec<String>>>) {
+            rig_with_comments_by(DIRECTOR)
+        }
+
+        fn rig_with_comments_by(by: &'static str) -> (Rig, Arc<Mutex<Vec<String>>>) {
+            let posted: Arc<Mutex<Vec<String>>> = Arc::default();
+            let rig = rig_posting(
+                Arc::new(|| {
+                    Ok(Poster {
+                        login: DIRECTOR.into(),
+                        token: "a-token".into(),
+                    })
+                }),
+                &posted,
+                by,
+                &Arc::default(),
+            );
+            (rig, posted)
+        }
+
+        fn rig_posting(
+            arbiter: ArbiterPosting,
+            posted: &Arc<Mutex<Vec<String>>>,
+            by: &'static str,
+            refused: &Arc<Mutex<bool>>,
+        ) -> Rig {
+            let mut rig = rig_for_second_attempt();
+            rig.settings.project.director = DIRECTOR.into();
+            let (posted, refused) = (posted.clone(), refused.clone());
+            rig.tracker = Hiding::new(rig.sim.clone(), Arc::new(|text: &str| text.into()))
+                .with_director_poster(DirectorPosting::new(
+                    || Ok(()),
+                    || panic!("a kept ruling is never posted with the project's own credential"),
+                ))
+                .with_arbiter_poster(arbiter)
+                .with_ruling_poster(Arc::new(move |poster| {
+                    assert_eq!(poster.login, DIRECTOR);
+                    Arc::new(Desk {
+                        posted: posted.clone(),
+                        by,
+                        refused: refused.clone(),
+                    })
+                }));
+            rig
+        }
+
+        fn unsure(ids: &[&str]) -> Vec<Question> {
+            let rulings: Vec<arbiter::Ruling> = ids
+                .iter()
+                .map(|id| arbiter::Ruling {
+                    id: (*id).into(),
+                    verdict: arbiter::Verdict::Unsure,
+                    reason: "the spec says nothing".into(),
+                })
+                .collect();
+            decision::complete(Vec::new(), &rulings)
+        }
+
+        fn asked(ids: &[&str], decided: &[(&str, bool)]) -> Asked {
+            Asked {
+                k: 1,
+                head: HEAD.into(),
+                pr: 12,
+                url: PULL.into(),
+                questions: unsure(ids),
+                decided: decided
+                    .iter()
+                    .map(|(id, stands)| Decided {
+                        id: (*id).into(),
+                        stands: *stands,
+                        reason: format!("the reason for {id}"),
+                    })
+                    .collect(),
+            }
+        }
+
+        fn stop_with(rig: &Rig, steps: &[String]) -> RunId {
+            let run = run_id(1);
+            rig.step(&run, &format!("approved {LABELED_AT}"));
+            rig.moved(&run, State::Ready, State::Triage);
+            rig.moved(&run, State::Triage, State::Building);
+            for step in steps {
+                rig.step(&run, step);
+            }
+            let seen = rig.ctx().seen(&run).unwrap();
+            let mut at = progress_from(&run, CauseStep::Start, &seen, State::Building);
+            let end = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::ArbiterUnsure,
+                Stop::new("the Director was unsure about a disputed finding"),
+                None,
+            )
+            .unwrap();
+            assert_eq!(end, StuckEnd::Stuck);
+            assert_eq!(rig.sim.labels(), ["factory:stuck"]);
+            run
+        }
+
+        fn stop(rig: &Rig, asked: &Asked) -> RunId {
+            let json = serde_json::to_string(asked).unwrap();
+            stop_with(rig, &[format!("director-asked {json}")])
+        }
+
+        fn ready(rig: &Rig) -> ClaimOutcome {
+            rig.sim.set_labels(&["factory:ready"]);
+            rig.sim.set_assignees(&[]);
+            claim_it(rig).unwrap()
+        }
+
+        fn waits(rig: &Rig, ids: &str) {
+            assert_eq!(
+                ready(rig),
+                ClaimOutcome::Refused {
+                    reason: format!(
+                        "issue #8 waits for an answer to the Director's question on {ids}"
+                    )
+                }
+            );
+            assert_eq!(rig.sim.labels(), ["factory:stuck"]);
+            assert!(rig.ledger.read(&run_id(2)).unwrap().is_empty());
+            assert!(calls(rig).is_empty());
+        }
+
+        fn starts(rig: &Rig) -> RunId {
+            match ready(rig) {
+                ClaimOutcome::Claimed { run } => {
+                    assert_eq!(run, run_id(2));
+                    run
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+
+        fn first_message(mut rig: Rig, run: &RunId) -> String {
+            assert_eq!(pass(&rig, run), StartStep::Waiting(Wait::Workspace));
+            show_second(&mut rig, "fac/8-2");
+            assert_eq!(pass(&rig, run), StartStep::Started { session: session() });
+            match &start_sessions(&rig)[..] {
+                [Call::StartSession { first, .. }] => first.body.clone().unwrap(),
+                other => panic!("{other:?}"),
+            }
+        }
+
+        fn pointers(rig: &Rig) -> Vec<String> {
+            rig.sim
+                .comments()
+                .into_iter()
+                .filter(|comment| comment.contains("started no run"))
+                .collect()
+        }
+
+        #[test]
+        fn the_stuck_comment_opens_with_the_question_and_ends_with_the_marker_of_its_own() {
+            let rig = rig_for_second_attempt();
+            stop(&rig, &asked(&["F1"], &[("F2", false)]));
+            let comments = rig.sim.comments();
+            let decisions: Vec<&String> = comments
+                .iter()
+                .filter(|comment| comment.contains("foundry-decision"))
+                .collect();
+            assert_eq!(decisions, [&comments[0]], "{comments:?}");
+            let comment = &comments[0];
+            assert!(
+                comment.starts_with("Does finding F1 need a change?"),
+                "{comment}"
+            );
+            for part in [
+                PULL,
+                "\nsettle F1: No change is needed.\n",
+                "\nfix F1: <instruction>\n",
+                "Answering does not edit the issue",
+                "- F2 is waived: the reason for F2",
+                "Reason: the Director was unsure about a disputed finding",
+            ] {
+                assert!(comment.contains(part), "{part} in {comment}");
+            }
+            assert_eq!(
+                comment.lines().last(),
+                Some("<!-- foundry-decision 8-1 -->")
+            );
+            assert_eq!(
+                rig.steps(&run_id(1))
+                    .iter()
+                    .filter(|s| *s == "resume-by-comment")
+                    .count(),
+                0
+            );
+        }
+
+        #[test]
+        fn a_stop_replayed_after_its_comment_landed_posts_no_second() {
+            for (landed, posted) in [("foundry-decision 8-1", 1), ("foundry-decision 7-1", 2)] {
+                let rig = rig_for_second_attempt();
+                rig.sim
+                    .comment_as(LOGIN, &format!("The question?\n\n<!-- {landed} -->"));
+                let json = serde_json::to_string(&asked(&["F1"], &[])).unwrap();
+                stop_with(
+                    &rig,
+                    &[
+                        format!("director-asked {json}"),
+                        "stuck-commenting 0".into(),
+                    ],
+                );
+                let decisions = rig
+                    .sim
+                    .comments()
+                    .iter()
+                    .filter(|comment| comment.contains("foundry-decision"))
+                    .count();
+                assert_eq!(decisions, posted, "{landed}");
+            }
+        }
+
+        #[test]
+        fn ready_alone_starts_no_run_and_says_so_once_naming_the_question_and_the_pull_request() {
+            let rig = rig_for_second_attempt();
+            stop(&rig, &asked(&["F1"], &[]));
+            waits(&rig, "F1");
+            waits(&rig, "F1");
+            let pointers = pointers(&rig);
+            assert_eq!(pointers.len(), 1, "{pointers:?}");
+            assert!(
+                pointers[0].contains("- F1: Does finding F1 need a change?"),
+                "{}",
+                pointers[0]
+            );
+            assert!(pointers[0].contains(PULL), "{}", pointers[0]);
+            assert!(!pointers[0].contains("foundry-decision"), "{}", pointers[0]);
+        }
+
+        #[test]
+        fn a_pointer_someone_else_wrote_does_not_stand_in_for_the_factorys() {
+            let rig = rig_for_second_attempt();
+            let asked = asked(&["F1"], &[]);
+            stop(&rig, &asked);
+            let open: Vec<&decision::Question> = asked.questions.iter().collect();
+            rig.sim
+                .comment_as("stranger", &decision::pointer(&asked, &open));
+            waits(&rig, "F1");
+            assert_eq!(pointers(&rig).len(), 2);
+        }
+
+        #[test]
+        fn a_question_asked_again_is_pointed_to_again() {
+            let rig = rig_for_second_attempt();
+            let asked = asked(&["F1"], &[]);
+            let open: Vec<&decision::Question> = asked.questions.iter().collect();
+            rig.sim.comment_as(LOGIN, &decision::pointer(&asked, &open));
+            stop(&rig, &asked);
+            waits(&rig, "F1");
+            assert_eq!(pointers(&rig).len(), 2);
+        }
+
+        #[test]
+        fn a_line_from_anyone_else_does_nothing() {
+            let rig = rig_for_second_attempt();
+            stop(&rig, &asked(&["F1"], &[]));
+            rig.sim.comment_as("stranger", "settle F1: Keep it.");
+            rig.sim.comment_as("stranger", "fix F1: Drop it.");
+            waits(&rig, "F1");
+            assert!(rig.ledger.read(&run_id(2)).unwrap().is_empty());
+        }
+
+        #[test]
+        fn a_line_in_a_review_answers_nothing() {
+            let rig = rig_for_second_attempt();
+            stop(&rig, &asked(&["F1"], &[]));
+            rig.sim.review_as("tom", "settle F1: Keep it.");
+            waits(&rig, "F1");
+            rig.sim.comment_as("tom", "settle F1: Keep it.");
+            starts(&rig);
+        }
+
+        #[test]
+        fn a_secret_in_an_answer_is_hidden_before_it_is_kept() {
+            let mut rig = rig_for_second_attempt();
+            stop(&rig, &asked(&["F1"], &[]));
+            rig.tracker = Hiding::new(
+                rig.sim.clone(),
+                Arc::new(|text: &str| text.replace("hunter2", "[hidden]")),
+            );
+            rig.sim.comment_as("tom", "fix F1: Drop hunter2 now.");
+            let run = starts(&rig);
+            let steps = rig.steps(&run).join("\n");
+            assert!(steps.contains("Drop [hidden] now."), "{steps}");
+            assert!(!steps.contains("hunter2"), "{steps}");
+        }
+
+        #[test]
+        fn every_open_question_needs_its_own_line() {
+            let rig = rig_for_second_attempt();
+            stop(&rig, &asked(&["F1", "F2"], &[]));
+            rig.sim.comment_as("tom", "settle F1: Keep it.");
+            waits(&rig, "F2");
+            assert!(!pointers(&rig)[0].contains("- F1"), "{:?}", pointers(&rig));
+            rig.sim.comment_as("tom", "fix F2: Drop the retry.");
+            let run = starts(&rig);
+            let answered = match question::last(&rig.ledger.read(&run).unwrap()) {
+                Some(question::Told::Answered(answered)) => answered,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(answered.run, run_id(1));
+            assert_eq!(answered.asked, asked(&["F1", "F2"], &[]));
+            let by: Vec<(&str, &str)> = answered
+                .answers
+                .iter()
+                .map(|answer| (answer.id.as_str(), answer.by.as_str()))
+                .collect();
+            assert_eq!(by, [("F1", "tom"), ("F2", "tom")]);
+            let text = first_message(rig, &run);
+            assert!(text.contains("F2: Drop the retry."), "{text}");
+            assert!(
+                text.contains("These findings need no change: F1."),
+                "{text}"
+            );
+        }
+
+        #[test]
+        fn a_line_posted_before_the_question_answers_nothing() {
+            let rig = rig_for_second_attempt();
+            rig.sim.comment_as("tom", "settle F1: Keep it.");
+            for _ in 0..60 {
+                rig.sim.comment_as("tom", "Still reading.");
+            }
+            stop(&rig, &asked(&["F1"], &[]));
+            waits(&rig, "F1");
+        }
+
+        #[test]
+        fn a_kept_wrong_ruling_is_posted_as_the_director_once_the_question_is_answered() {
+            let (rig, posted) = directed_rig();
+            stop(&rig, &asked(&["F1"], &[("F2", false), ("F3", true)]));
+            waits(&rig, "F1");
+            assert!(posted.lock().unwrap().is_empty());
+            rig.sim.comment_as("tom", "fix F1: Drop it.");
+            let run = starts(&rig);
+            let posted = posted.lock().unwrap().clone();
+            assert_eq!(posted.len(), 1, "{posted:?}");
+            assert!(
+                posted[0].contains("\nsettle F2: the reason for F2"),
+                "{}",
+                posted[0]
+            );
+            assert!(!posted[0].contains("settle F3"), "{}", posted[0]);
+            assert!(!posted[0].contains("F1"), "{}", posted[0]);
+            let text = first_message(rig, &run);
+            for part in [
+                "F1: Drop it.",
+                "F3: the reason for F3",
+                "These findings need no change: F2.",
+            ] {
+                assert!(text.contains(part), "{part} in {text}");
+            }
+        }
+
+        #[test]
+        fn a_kept_wrong_ruling_is_dropped_when_the_pull_requests_head_moved() {
+            for (head, posts) in [(HEAD, 1), (MOVED, 0)] {
+                let (rig, posted) = directed_rig();
+                rig.sim.set_pull(
+                    12,
+                    SimPull {
+                        state: "OPEN",
+                        draft: true,
+                        head: "fac/8-1".into(),
+                        base: "main".into(),
+                        cross: false,
+                    },
+                );
+                stop(
+                    &rig,
+                    &Asked {
+                        head: head.into(),
+                        ..asked(&["F1"], &[("F2", false), ("F3", true)])
+                    },
+                );
+                rig.sim.comment_as("tom", "fix F1: Drop it.");
+                let run = starts(&rig);
+                assert_eq!(posted.lock().unwrap().len(), posts, "{head}");
+                let recorded = match question::last(&rig.events(&run)) {
+                    Some(question::Told::Answered(answered)) => answered.asked.decided,
+                    other => panic!("{other:?}"),
+                };
+                let ids: Vec<&str> = recorded.iter().map(|ruling| ruling.id.as_str()).collect();
+                let kept: &[&str] = if posts == 1 { &["F2", "F3"] } else { &["F3"] };
+                assert_eq!(ids, kept, "{head}");
+                let text = first_message(rig, &run);
+                assert!(text.contains("F1: Drop it."), "{text}");
+                assert!(text.contains("F3: the reason for F3"), "{text}");
+                assert_eq!(text.contains("F2"), posts == 1, "{head}: {text}");
+            }
+        }
+
+        #[test]
+        fn a_moved_head_needs_no_director_to_post_the_dropped_ruling() {
+            let rig = rig_for_second_attempt();
+            rig.sim.set_pull(
+                12,
+                SimPull {
+                    state: "OPEN",
+                    draft: true,
+                    head: "fac/8-1".into(),
+                    base: "main".into(),
+                    cross: false,
+                },
+            );
+            stop(
+                &rig,
+                &Asked {
+                    head: MOVED.into(),
+                    ..asked(&["F1"], &[("F2", false)])
+                },
+            );
+            rig.sim.comment_as("tom", "settle F1: Keep it.");
+            starts(&rig);
+        }
+
+        #[test]
+        fn a_kept_wrong_ruling_is_posted_again_only_when_its_comment_is_not_the_directors() {
+            for (by, comments) in [(DIRECTOR, 1), ("stranger", 2)] {
+                let (rig, posted) = rig_with_comments_by(by);
+                let run = stop(&rig, &asked(&["F1"], &[("F2", false)]));
+                posted.lock().unwrap().push(arbiter::comment(
+                    &run,
+                    1,
+                    HEAD,
+                    &[arbiter::Ruling {
+                        id: "F2".into(),
+                        verdict: arbiter::Verdict::Wrong,
+                        reason: "the reason for F2".into(),
+                    }],
+                ));
+                rig.sim.comment_as("tom", "settle F1: Keep it.");
+                starts(&rig);
+                assert_eq!(posted.lock().unwrap().len(), comments, "{by}");
+            }
+        }
+
+        #[test]
+        fn a_kept_wrong_ruling_with_no_director_to_post_it_starts_no_run() {
+            let rig = rig_for_second_attempt();
+            stop(&rig, &asked(&["F1"], &[("F2", false)]));
+            rig.sim.comment_as("tom", "settle F1: Keep it.");
+            match ready(&rig) {
+                ClaimOutcome::Skipped { reason } => assert!(
+                    reason.starts_with("the Director's rulings on issue #8 are not posted: "),
+                    "{reason}"
+                ),
+                other => panic!("{other:?}"),
+            }
+            assert!(rig.ledger.read(&run_id(2)).unwrap().is_empty());
+        }
+
+        #[test]
+        fn a_kept_standing_ruling_alone_needs_no_director_to_post() {
+            let rig = rig_for_second_attempt();
+            stop(&rig, &asked(&["F1"], &[("F2", true)]));
+            rig.sim.comment_as("tom", "settle F1: Keep it.");
+            let run = starts(&rig);
+            let text = first_message(rig, &run);
+            assert!(text.contains("F2: the reason for F2"), "{text}");
+        }
+
+        #[test]
+        fn a_run_stopped_before_the_question_was_kept_starts_on_ready_alone() {
+            let rig = rig_for_second_attempt();
+            stop_with(&rig, &[]);
+            assert!(rig.sim.comments()[0].contains("could not finish"));
+            let run = starts(&rig);
+            assert!(pointers(&rig).is_empty());
+            let text = first_message(rig, &run);
+            assert!(!text.contains("Director was unsure"), "{text}");
+        }
+
+        #[test]
+        fn the_four_recorded_cases_are_each_answered_by_a_pasted_line_to_a_resumed_run() {
+            for case in CASES {
+                for kind in ["settle", "fix"] {
+                    let disputed: Vec<String> =
+                        case.disputed.iter().map(|id| (*id).into()).collect();
+                    let ruled = arbiter::rulings(case.said, &disputed);
+                    let (rig, _) = directed_rig();
+                    stop(
+                        &rig,
+                        &Asked {
+                            questions: decision::complete(
+                                decision::questions(case.said, &ruled),
+                                &ruled,
+                            ),
+                            decided: decision::decided(&ruled),
+                            ..asked(&[], &[])
+                        },
+                    );
+                    waits(&rig, case.asked);
+                    let head = format!("{kind} {}: ", case.asked);
+                    let line = rig.sim.comments()[0]
+                        .lines()
+                        .find(|line| line.starts_with(&head))
+                        .unwrap()
+                        .replace("<instruction>", "Widen the change.");
+                    rig.sim.comment_as("tom", &line);
+                    let run = starts(&rig);
+                    let text = first_message(rig, &run);
+                    let told = match kind {
+                        "fix" => line.trim_start_matches("fix ").to_string(),
+                        _ => format!("These findings need no change: {}.", case.asked),
+                    };
+                    assert!(text.contains(&told), "{told} in {text}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_kept_wrong_ruling_is_not_posted_by_a_login_the_director_may_not_share() {
+            for (login, words) in [("tom", "instructor"), ("", "names no Director login")] {
+                let (mut rig, posted) = directed_rig();
+                rig.settings.project.director = login.into();
+                stop(&rig, &asked(&["F1"], &[("F2", false)]));
+                rig.sim.comment_as("tom", "settle F1: Keep it.");
+                match ready(&rig) {
+                    ClaimOutcome::Skipped { reason } => {
+                        assert!(reason.contains(words), "{login}: {reason}");
+                    }
+                    other => panic!("{login}: {other:?}"),
+                }
+                assert!(posted.lock().unwrap().is_empty(), "{login}");
+                assert!(rig.ledger.read(&run_id(2)).unwrap().is_empty(), "{login}");
+            }
+        }
+
+        #[test]
+        fn a_kept_ruling_that_could_not_be_posted_starts_no_run_and_is_posted_once_later() {
+            let posted: Arc<Mutex<Vec<String>>> = Arc::default();
+            let (refused, later) = (Arc::new(Mutex::new(true)), Arc::new(Mutex::new(true)));
+            let unreachable = later.clone();
+            let rig = rig_posting(
+                Arc::new(move || {
+                    if *unreachable.lock().unwrap() {
+                        return Err(NoPoster::Later(no_answer()));
+                    }
+                    Ok(Poster {
+                        login: DIRECTOR.into(),
+                        token: "a-token".into(),
+                    })
+                }),
+                &posted,
+                DIRECTOR,
+                &refused,
+            );
+            stop(&rig, &asked(&["F1"], &[("F2", false)]));
+            rig.sim.comment_as("tom", "settle F1: Keep it.");
+            for mends in [&later, &refused] {
+                rig.sim.set_labels(&["factory:ready"]);
+                rig.sim.set_assignees(&[]);
+                let error = claim_it(&rig).unwrap_err();
+                assert!(
+                    matches!(error, RunError::Tracker(TrackerError::Timeout { .. })),
+                    "{error:?}"
+                );
+                assert!(rig.ledger.read(&run_id(2)).unwrap().is_empty());
+                assert!(posted.lock().unwrap().is_empty());
+                *mends.lock().unwrap() = false;
+            }
+            starts(&rig);
+            assert_eq!(posted.lock().unwrap().len(), 1);
+        }
+
+        #[test]
+        fn a_kept_ruling_an_earlier_comment_gave_on_this_head_is_not_posted_again() {
+            for (head, verdict, ids) in [
+                (HEAD, arbiter::Verdict::Wrong, &["F3"][..]),
+                (HEAD, arbiter::Verdict::Stands, &["F2", "F3"]),
+                (MOVED, arbiter::Verdict::Wrong, &["F2", "F3"]),
+            ] {
+                let (rig, posted) = directed_rig();
+                let run = stop(
+                    &rig,
+                    &Asked {
+                        k: 2,
+                        ..asked(&["F1"], &[("F2", false), ("F3", false)])
+                    },
+                );
+                posted.lock().unwrap().push(arbiter::comment(
+                    &run,
+                    1,
+                    head,
+                    &[arbiter::Ruling {
+                        id: "F2".into(),
+                        verdict,
+                        reason: "an earlier reason".into(),
+                    }],
+                ));
+                rig.sim.comment_as("tom", "settle F1: Keep it.");
+                starts(&rig);
+                let posted = posted.lock().unwrap();
+                assert_eq!(posted.len(), 2, "{posted:?}");
+                let settled: Vec<&str> = posted[1]
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("settle ")?.split(':').next())
+                    .collect();
+                assert_eq!(settled, ids, "{head} {verdict:?}");
+            }
+        }
+
+        fn sticks(rig: &Rig, run: &RunId) {
+            sticks_under(rig, run, StuckCode::SessionStuck);
+        }
+
+        fn sticks_under(rig: &Rig, run: &RunId, code: StuckCode) {
+            let seen = rig.ctx().seen(run).unwrap();
+            let mut at = progress_from(run, CauseStep::Start, &seen, seen.state.unwrap());
+            let end = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                code,
+                Stop::new("the session gave up"),
+                None,
+            )
+            .unwrap();
+            assert_eq!(end, StuckEnd::Stuck);
+        }
+
+        fn claims(rig: &Rig, attempt: u32) -> RunId {
+            match ready(rig) {
+                ClaimOutcome::Claimed { run } => {
+                    assert_eq!(run, run_id(attempt));
+                    run
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+
+        fn launches(rig: &mut Rig, run: &RunId) -> String {
+            let launched = start_sessions(rig).len();
+            rig.view = StoreView::builder().online(rig.machine).build();
+            rig.worker.on_create(Ok(ws_id()));
+            rig.worker.on_start_session(Ok(session()));
+            assert_eq!(pass(rig, run), StartStep::Waiting(Wait::Workspace));
+            show_second(rig, &format!("fac/8-{}", run.attempt()));
+            assert_eq!(pass(rig, run), StartStep::Started { session: session() });
+            match &start_sessions(rig)[launched..] {
+                [Call::StartSession { first, .. }] => first.body.clone().unwrap(),
+                other => panic!("{other:?}"),
+            }
+        }
+
+        fn answered_second_attempt(line: &str) -> (Rig, RunId) {
+            let rig = Rig::new();
+            stop(
+                &rig,
+                &Asked {
+                    url: url(12),
+                    ..asked(&["F1"], &[])
+                },
+            );
+            rig.sim.comment_as("tom", line);
+            let run = starts(&rig);
+            (rig, run)
+        }
+
+        const INSTRUCTION: &str = "F1: Drop the retry.";
+
+        #[test]
+        fn an_answer_reaches_the_next_attempt_on_the_same_open_pull_request() {
+            let (mut rig, second) = answered_second_attempt("fix F1: Drop the retry.");
+            rig.sim.closing_pull(12, "fac/8-1", "main", LOGIN, false);
+            assert!(launches(&mut rig, &second).contains(INSTRUCTION));
+            sticks(&rig, &second);
+            let third = claims(&rig, 3);
+            let text = launches(&mut rig, &third);
+            assert!(text.contains(INSTRUCTION), "{text}");
+        }
+
+        #[test]
+        fn an_answer_a_session_was_given_is_not_repeated_off_its_pull_request() {
+            let (mut rig, second) = answered_second_attempt("fix F1: Drop the retry.");
+            assert!(launches(&mut rig, &second).contains(INSTRUCTION));
+            sticks(&rig, &second);
+            let third = claims(&rig, 3);
+            let text = launches(&mut rig, &third);
+            assert!(!text.contains(INSTRUCTION), "{text}");
+        }
+
+        #[test]
+        fn an_answer_no_session_was_given_reaches_the_next_attempt() {
+            let (mut rig, second) = answered_second_attempt("fix F1: Drop the retry.");
+            sticks(&rig, &second);
+            let third = claims(&rig, 3);
+            let text = launches(&mut rig, &third);
+            assert!(text.contains(INSTRUCTION), "{text}");
+            sticks(&rig, &third);
+            let fourth = claims(&rig, 4);
+            let text = launches(&mut rig, &fourth);
+            assert!(!text.contains(INSTRUCTION), "{text}");
+        }
+
+        #[test]
+        fn an_answer_is_not_repeated_once_a_later_attempt_was_done() {
+            let (mut rig, second) = answered_second_attempt("fix F1: Drop the retry.");
+            rig.sim.closing_pull(12, "fac/8-1", "main", LOGIN, false);
+            assert!(launches(&mut rig, &second).contains(INSTRUCTION));
+            rig.moved(&second, State::Building, State::PrOpen);
+            sticks(&rig, &second);
+            let third = claims(&rig, 3);
+            let text = launches(&mut rig, &third);
+            assert!(!text.contains(INSTRUCTION), "{text}");
+        }
+
+        #[test]
+        fn a_persons_resume_of_the_run_that_was_answered_is_given_the_answer_again() {
+            let (mut rig, second) = answered_second_attempt("fix F1: Drop the retry.");
+            assert!(launches(&mut rig, &second).contains(INSTRUCTION));
+            sticks(&rig, &second);
+            let given = |resumed: &RunId, third: &RunId| {
+                rig.ledger
+                    .write(
+                        third,
+                        &Event::CommentFloor {
+                            at: LABELED_AT.into(),
+                        },
+                        &Cause::new(CauseStep::Start, "resume"),
+                    )
+                    .unwrap();
+                rig.ledger
+                    .write(
+                        third,
+                        &Event::SessionLaunched {
+                            thread_id: session().to_string(),
+                            worktree: None,
+                            branch: Some("fac/8-2".into()),
+                            model_instance: None,
+                            model: None,
+                            model_options: None,
+                            resumed_from: Some(ResumedFrom {
+                                run: resumed.to_string(),
+                                branch: "fac/8-2".into(),
+                            }),
+                            base: Some("main".into()),
+                            title: None,
+                        },
+                        &Cause::new(CauseStep::Start, "resume"),
+                    )
+                    .unwrap();
+                question::answered_paragraph(&rig.ctx(), third).unwrap()
+            };
+            assert!(given(&second, &run_id(3)).unwrap().contains(INSTRUCTION));
+            assert_eq!(given(&run_id(1), &run_id(4)), None);
+        }
+
+        #[test]
+        fn a_fresh_attempt_on_a_time_limited_runs_branch_is_not_given_its_answer_when_resumed() {
+            let (mut rig, second) = answered_second_attempt("fix F1: Drop the retry.");
+            assert!(launches(&mut rig, &second).contains(INSTRUCTION));
+            sticks_under(&rig, &second, StuckCode::TimeLimit);
+            rig.sim.add_branch("fac/8-2");
+            let third = claims(&rig, 3);
+            let text = launches(&mut rig, &third);
+            assert!(!text.contains(INSTRUCTION), "{text}");
+            let from = rig.events(&third).iter().find_map(|event| {
+                match Event::from_parts(&event.event, &event.data) {
+                    Some(Event::SessionLaunched { resumed_from, .. }) => resumed_from,
+                    _ => None,
+                }
+            });
+            assert_eq!(from.unwrap().run, second.to_string());
+            assert_eq!(
+                question::answered_paragraph(&rig.ctx(), &third).unwrap(),
+                None
+            );
+        }
+
+        fn opens_its_pull_request(rig: &Rig) {
+            rig.write(
+                &run_id(1),
+                Event::PrOpened {
+                    pr: 12,
+                    url: PULL.into(),
+                },
+            );
+        }
+
+        fn merges(rig: &Rig) {
+            rig.sim.set_pull(
+                12,
+                SimPull {
+                    state: "MERGED",
+                    draft: false,
+                    head: "fac/8-1".into(),
+                    base: "main".into(),
+                    cross: false,
+                },
+            );
+        }
+
+        fn edits_the_issue(rig: &Rig) {
+            rig.sim.set_approval(approval_answer(
+                LABELED_AT,
+                "tom",
+                &[("2026-12-31T00:00:00Z", "tom")],
+            ));
+        }
+
+        #[test]
+        fn a_question_on_a_merged_pull_request_holds_no_run_once_the_issue_is_edited() {
+            for answer in [None, Some("fix F1: Drop the retry.")] {
+                let (rig, posted) = directed_rig();
+                opens_its_pull_request(&rig);
+                stop(&rig, &asked(&["F1"], &[("F2", false), ("F3", true)]));
+                if let Some(line) = answer {
+                    rig.sim.comment_as("tom", line);
+                }
+                merges(&rig);
+                match ready(&rig) {
+                    ClaimOutcome::Refused { reason } => {
+                        assert!(reason.contains("#12 has merged"), "{reason}");
+                    }
+                    other => panic!("{other:?}"),
+                }
+                assert_eq!(rig.sim.labels(), ["factory:proposed"]);
+                assert!(rig.ledger.read(&run_id(2)).unwrap().is_empty());
+
+                edits_the_issue(&rig);
+                let run = starts(&rig);
+                assert!(pointers(&rig).is_empty(), "{answer:?}");
+                assert!(posted.lock().unwrap().is_empty(), "{answer:?}");
+                assert_eq!(question::last(&rig.events(&run)), None, "{answer:?}");
+                let text = first_message(rig, &run);
+                for old in ["F1", "F2", "F3"] {
+                    assert!(!text.contains(old), "{answer:?}: {old} in {text}");
+                }
+            }
+        }
+
+        #[test]
+        fn an_answer_no_session_was_given_is_dropped_once_its_pull_request_merged() {
+            let mut rig = Rig::new();
+            opens_its_pull_request(&rig);
+            stop(&rig, &asked(&["F1"], &[]));
+            rig.sim.comment_as("tom", "fix F1: Drop the retry.");
+            let second = starts(&rig);
+            sticks(&rig, &second);
+            merges(&rig);
+            edits_the_issue(&rig);
+            let third = claims(&rig, 3);
+            let text = launches(&mut rig, &third);
+            assert!(!text.contains(INSTRUCTION), "{text}");
+        }
+
+        #[test]
+        fn only_the_newest_attempts_answer_is_given() {
+            let (mut rig, second) = answered_second_attempt("fix F1: Drop the retry.");
+            rig.sim.closing_pull(12, "fac/8-1", "main", LOGIN, false);
+            assert!(launches(&mut rig, &second).contains(INSTRUCTION));
+            let json = serde_json::to_string(&asked(&["F2"], &[])).unwrap();
+            rig.step(&second, &format!("director-asked {json}"));
+            let seen = rig.ctx().seen(&second).unwrap();
+            let mut at = progress_from(&second, CauseStep::Start, &seen, State::Building);
+            let end = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::ArbiterUnsure,
+                Stop::new("the Director was unsure about a disputed finding"),
+                None,
+            )
+            .unwrap();
+            assert_eq!(end, StuckEnd::Stuck);
+            rig.sim.comment_as("tom", "fix F2: Name the field.");
+            let third = claims(&rig, 3);
+            let text = launches(&mut rig, &third);
+            assert!(text.contains("F2: Name the field."), "{text}");
+            assert!(!text.contains(INSTRUCTION), "{text}");
         }
     }
 

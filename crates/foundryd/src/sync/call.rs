@@ -45,7 +45,7 @@ use foundry_proto::messages::{
     DIRECTOR_SAVE_SINCE, DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE, FACTORY_CONFIG_SINCE,
     FACTORY_RESUME_SINCE, FORGET_SINCE, HOSTS_SINCE, ISSUE_SEARCH_SINCE, MACHINE_SETTINGS_SINCE,
     MIN_PROTOCOL, PROTOCOL, PULL_READ_SINCE, PeerMessage, QUEUE_RECORD_SINCE,
-    RESUME_COMMENTS_SINCE, SETTLE_SINCE, STORAGE_SINCE, UPDATES_SINCE,
+    RELEASE_MANAGER_SINCE, RESUME_COMMENTS_SINCE, SETTLE_SINCE, STORAGE_SINCE, UPDATES_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -137,6 +137,25 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         ["", "api", "issues", "search"] => ISSUE_SEARCH_SINCE,
         ["", "api", "workspaces", _, "factory", "director"]
         | ["", "api", "workspaces", _, "factory", "director", "state"] => DIRECTOR_SINCE,
+        ["", "api", "workspaces", _, "factory", "release-manager"]
+        | [
+            "",
+            "api",
+            "workspaces",
+            _,
+            "factory",
+            "release-manager",
+            "state",
+        ]
+        | [
+            "",
+            "api",
+            "workspaces",
+            _,
+            "factory",
+            "release-manager",
+            "stop",
+        ] => RELEASE_MANAGER_SINCE,
         ["", "api", "machines", _, "director", "work"] => DIRECTOR_THREAD_SINCE,
         ["", "api", "factory", "runs", _, "settle"] => COUNCIL_SETTLE_SINCE,
         ["", "api", "factory", "runs", _, "pull"] => PULL_READ_SINCE,
@@ -859,6 +878,21 @@ mod tests {
         ] {
             assert_eq!(needs(&other, b"{}"), MIN_PROTOCOL, "{other}");
         }
+    }
+
+    #[test]
+    fn each_release_manager_call_needs_release_manager_since() {
+        use foundry_proto::messages::RELEASE_MANAGER_SINCE;
+        let id = uuid::Uuid::new_v4();
+        for path in [
+            format!("/api/workspaces/{id}/factory/release-manager"),
+            format!("/api/workspaces/{id}/factory/release-manager/state"),
+            format!("/api/workspaces/{id}/factory/release-manager/stop"),
+        ] {
+            assert_eq!(needs(&path, b"{}"), RELEASE_MANAGER_SINCE, "{path}");
+        }
+        let other = format!("/api/workspaces/{id}/factory/council/stop");
+        assert_ne!(needs(&other, b"{}"), RELEASE_MANAGER_SINCE);
     }
 
     mod director_thread {

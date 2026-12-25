@@ -229,8 +229,10 @@ use super::runs::feedback::{self, FeedbackStep};
 use super::runs::gating::{self, GateStep};
 use super::runs::merging;
 use super::runs::progress::{
-    Seen, build_name, read_placement, read_progress, session_of, stuck_machine, workspaces_of,
+    Seen, build_name, read_placement, read_progress, release_manager_name, session_of,
+    stuck_machine, workspaces_of,
 };
+use super::runs::release_managing;
 use super::runs::resume::{self, ResumeStep};
 use super::runs::resumed;
 use super::runs::ruling;
@@ -396,6 +398,38 @@ impl Room for DraftRoom<'_> {
     }
 }
 
+struct ReleaseRoom<'a> {
+    book: &'a Book,
+    ticket: Ticket,
+    pass: u64,
+    max_gates: u32,
+}
+
+impl release_managing::Room for ReleaseRoom<'_> {
+    fn take(&self) -> bool {
+        self.book.take_gate(self.ticket, self.max_gates, None)
+    }
+
+    fn give(&self) {
+        self.book.give_gate(self.ticket);
+    }
+
+    fn place(
+        &self,
+        view: &dyn FleetView,
+        shared: &SharedSettings,
+        login: &str,
+        name: &str,
+    ) -> Result<MachineId, placing::Refused> {
+        let room = Queueing {
+            book: self.book,
+            ticket: self.ticket,
+            pass: self.pass,
+        };
+        room.place_alone(view, shared, login, placing::Need::ReleaseManager, name)
+    }
+}
+
 pub type IssuesRead = Arc<Mutex<Option<Arc<IssueSnapshot>>>>;
 
 /// What one project's passes keep from one to the next.
@@ -425,6 +459,7 @@ pub struct Memo {
     sweep_after: Option<RunId>,
     unseen: Mutex<BTreeMap<RunId, u32>>,
     resent: Mutex<BTreeSet<RunId>>,
+    asked: Mutex<Option<release_managing::Asked>>,
     /// The runs seen finished, by run id: a finished run's summary never changes, so its
     /// events are read once. `None` for one this build cannot show.
     finished: BTreeMap<RunId, Option<Done>>,
@@ -468,6 +503,10 @@ impl BlockerRead {
 }
 
 impl Memo {
+    fn forget_asked(&self) {
+        *self.asked.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
     pub fn telling(issues: IssuesRead) -> Self {
         Self {
             issues,
@@ -639,6 +678,7 @@ pub fn run(world: &World<'_>, memo: &mut Memo) -> PassReport {
             // A step that ran before the panic may have recorded a run that holds a slot: the
             // book is set from the ledger, as after any failed pass. A ledger that cannot be
             // read leaves it to the next pass.
+            forget_asked_without_lease(world, memo);
             finish_from_ledger(world, memo, ticket);
             // The panic's own text is left out: it may quote what a call answered.
             failed(
@@ -662,7 +702,7 @@ pub fn fail(world: &World<'_>, memo: &mut Memo, error: String) -> PassReport {
 }
 
 fn finish_from_ledger(world: &World<'_>, memo: &Memo, ticket: Ticket) {
-    let drafting = directing::count_drafting(&directing::records_read(
+    let drafting = memo.sessions(&directing::records_read(
         &world.ledger.director_records(),
         &world.project.repo,
     ));
@@ -707,12 +747,23 @@ fn refresh_book(world: &World<'_>, memo: &Memo, ticket: Ticket, pass: u64) {
     world.book.prune(ticket, pass);
 }
 
+fn forget_asked_without_lease(world: &World<'_>, memo: &Memo) {
+    if world.guard.check().is_err() {
+        memo.forget_asked();
+    }
+}
+
+fn let_go(world: &World<'_>, memo: &Memo, ticket: Ticket, pass: u64) {
+    memo.forget_asked();
+    world.book.stop_waiting(ticket);
+    refresh_book(world, memo, ticket, pass);
+}
+
 fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> PassReport {
     let mut report = PassReport::default();
     let project = world.project.id;
     if matches!(world.lease, LeaseState::NoToken) {
-        world.book.stop_waiting(ticket);
-        refresh_book(world, memo, ticket, pass);
+        let_go(world, memo, ticket, pass);
         let why = NotHolding::NoToken {
             login: world.project.fleet_login.clone(),
         };
@@ -728,9 +779,9 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
     let config = match read_config(world, memo) {
         Ok(config) => config,
         Err(error) => {
-            if world.guard.check().is_ok()
-                && let Some(host) = world.worker.host()
-            {
+            if world.guard.check().is_err() {
+                let_go(world, memo, ticket, pass);
+            } else if let Some(host) = world.worker.host() {
                 host.tidy();
             }
             return failed(world, memo, report, pass, error);
@@ -741,8 +792,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         // Only the passes that hold the lease count toward the idle reason.
         memo.failures = 0;
         memo.failed = None;
-        world.book.stop_waiting(ticket);
-        refresh_book(world, memo, ticket, pass);
+        let_go(world, memo, ticket, pass);
         not_holding(world, &mut report, pass);
         return report;
     };
@@ -821,10 +871,11 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
             // What the pass placed stays held as its ledger shows it, and a session it launched
             // is noted, so the hold ends once a sample shows it even if no pass of this project
             // begins again here.
+            one.memo.forget_asked();
             finish_book(
                 world,
                 ticket,
-                directing::count_drafting(&one.drafts.borrow()),
+                one.memo.sessions(&one.drafts.borrow()),
                 known_of(one.ledger, &world.project.repo),
                 one.memo.shadows_made(),
             );
@@ -837,10 +888,11 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         Err(Ended::Failed(error)) => {
             // A step that failed may have recorded a run that holds a slot: the book is set
             // from the ledger before the next pass, so that no other project's pass claims it.
+            forget_asked_without_lease(world, one.memo);
             finish_book(
                 world,
                 ticket,
-                directing::count_drafting(&one.drafts.borrow()),
+                one.memo.sessions(&one.drafts.borrow()),
                 known_of(one.ledger, &world.project.repo),
                 one.memo.shadows_made(),
             );
@@ -852,11 +904,20 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
 
 impl Memo {
     fn shadows_made(&self) -> BTreeSet<String> {
-        self.reads
+        let mut made = self
+            .reads
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .shadows
-            .made()
+            .made();
+        if release_managing::holding(&self.asked) > 0 {
+            made.insert(release_manager_name());
+        }
+        made
+    }
+
+    fn sessions(&self, drafts: &[StoredDirector]) -> u32 {
+        directing::count_drafting(drafts).saturating_add(release_managing::holding(&self.asked))
     }
 }
 
@@ -1351,7 +1412,7 @@ impl<'a, 'w> Pass<'a, 'w> {
 
     fn note(&mut self, run: &RunId, said: impl Into<String>) {
         let said = said.into();
-        if said.starts_with("error: ") || said.starts_with("the resume waits for ") {
+        if said.starts_with("error: ") || said.starts_with("the resume waits") {
             self.notes.insert(run.clone(), said.clone());
         }
         self.report.runs.push((run.clone(), said));
@@ -1388,7 +1449,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             self.world.project.id,
             Some(self.world.view),
             Some(self.world.worker),
-            directing::count_drafting(&self.drafts.borrow()),
+            self.memo.sessions(&self.drafts.borrow()),
             resume_asks::count_starting(self.world.ledger, &self.world.project.repo)?,
             self.memo.shadows_made(),
         );
@@ -1493,7 +1554,10 @@ impl<'a, 'w> Pass<'a, 'w> {
             let ctx = self.ctx(self.config);
             let said = match resumed::advance(&ctx, &held) {
                 Ok(step) => {
-                    moved |= step != resumed::ResumedStep::Waiting;
+                    moved |= !matches!(
+                        step,
+                        resumed::ResumedStep::Waiting | resumed::ResumedStep::WaitsFor(_)
+                    );
                     match &step {
                         resumed::ResumedStep::Resumed => {
                             resumed.extend(resumed::next_of(&held.record.run));
@@ -1501,7 +1565,10 @@ impl<'a, 'w> Pass<'a, 'w> {
                         resumed::ResumedStep::Withdrawn(why) => self.owe(&held.record, why),
                         _ => {}
                     }
-                    format!("resumed: {step:?}")
+                    match step {
+                        resumed::ResumedStep::WaitsFor(why) => format!("the resume waits: {why}"),
+                        step => format!("resumed: {step:?}"),
+                    }
                 }
                 Err(error) => ending(error)?,
             };
@@ -1520,7 +1587,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             world.project.id,
             Some(world.view),
             Some(world.worker),
-            directing::count_drafting(&self.drafts.borrow()),
+            self.memo.sessions(&self.drafts.borrow()),
             resume_asks::count_starting(self.world.ledger, &self.world.project.repo)?,
             self.memo.shadows_made(),
         );
@@ -1702,7 +1769,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 world.project.id,
                 Some(world.view),
                 Some(world.worker),
-                directing::count_drafting(&self.drafts.borrow()),
+                self.memo.sessions(&self.drafts.borrow()),
                 resume_asks::count_starting(self.world.ledger, &self.world.project.repo)?,
                 self.memo.shadows_made(),
             ),
@@ -2733,6 +2800,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         held_since: held_since(kind, &k.seen),
                         title: Some(self.title(run.issue())).filter(|title| !title.is_empty()),
                         resume: None,
+                        decision: super::runs::activity::decision_now(&k.events),
                         run,
                     });
                 }
@@ -2770,6 +2838,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                     });
                     let (activity, activity_since) = super::runs::activity::activity_now(&k.events);
                     let ruling = super::runs::activity::ruling_now(&k.events);
+                    let decision = super::runs::activity::decision_now(&k.events);
                     let used = gating::gate_retries_used(
                         &k.events,
                         super::runs::progress::next_gate_attempt(&k.seen),
@@ -2813,6 +2882,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         activity,
                         activity_since,
                         ruling,
+                        decision,
                         note,
                         limits_minutes: Some(self.config.limits.minutes).filter(|m| *m > 0),
                         stop_requested: k.seen.stop_requested,
@@ -3067,6 +3137,12 @@ impl<'a, 'w> Pass<'a, 'w> {
                         Some(ResumeState::Failed { cause, reason }) => {
                             messages::resume_failed(cause.word(), reason.as_deref().unwrap_or(""))
                         }
+                        Some(ResumeState::Starting) => self
+                            .notes
+                            .get(&done.run.run)
+                            .map(|why| world.tracker.hide(why))
+                            .or_else(|| done.reason.clone())
+                            .unwrap_or_default(),
                         _ => done.reason.clone().unwrap_or_default(),
                     };
                     self.results.held_up.push(HeldUp {
@@ -3081,6 +3157,9 @@ impl<'a, 'w> Pass<'a, 'w> {
                         kind,
                         reason,
                         resume,
+                        decision: events
+                            .as_deref()
+                            .and_then(super::runs::activity::decision_now),
                         code: progress.as_ref().and_then(|seen| held_code(kind, seen)),
                         workspaces: progress.as_ref().map(workspaces_of).unwrap_or_default(),
                         pr_url: progress
@@ -3123,6 +3202,25 @@ impl<'a, 'w> Pass<'a, 'w> {
         }
         drafter.unvisited(&visited).map_err(|_| Ended::Lost)?;
         drafter.cleanup().map_err(|_| Ended::Lost)?;
+        release_managing::Asker {
+            project: world.project,
+            guard: world.guard,
+            tracker: world.tracker,
+            worker: world.worker,
+            view: world.view,
+            shared: world.shared,
+            clock: world.clock,
+            effort: self.settings.fleet.effort.clone(),
+            room: &ReleaseRoom {
+                book: world.book,
+                ticket: self.ticket,
+                pass: self.results.pass,
+                max_gates: self.settings.fleet.max_gates,
+            },
+            asked: &self.memo.asked,
+        }
+        .sweep()
+        .map_err(|_| Ended::Lost)?;
         let mut done: Vec<&Done> = self.memo.finished.values().flatten().collect();
         // Newest first by where the `finished` event stands, then by run id for a tie.
         done.sort_by(|a, b| (&b.at, &b.run.run).cmp(&(&a.at, &a.run.run)));
@@ -3549,7 +3647,12 @@ pub(crate) mod testing {
         pub(crate) merge_state: BTreeMap<u64, String>,
         pub(crate) undrafted: BTreeSet<u64>,
         pub(crate) rollup: BTreeMap<u64, serde_json::Value>,
+        pub(crate) merged_at: BTreeMap<u64, String>,
+        pub(crate) body_edits: BTreeMap<u64, Vec<(String, String)>>,
+        pub(crate) edits_total: BTreeMap<u64, u64>,
     }
+
+    pub(crate) const MERGED_AT: &str = "2031-05-06T07:20:00Z";
 
     /// GitHub as one login sees one repo, every issue kept, every call recorded.
     pub(crate) struct Hub {
@@ -3632,6 +3735,93 @@ pub(crate) mod testing {
             let id = self.lock().next_comment;
             self.lock().comment_times.insert(id, at.into());
             self.comment_as(issue, author, body);
+        }
+
+        pub(crate) fn merge_at(&self, pr: u64, branch: &str, at: &str) {
+            let mut state = self.lock();
+            state.pulls.insert(pr, branch.into());
+            state.merged.insert(pr);
+            state.merged_at.insert(pr, at.into());
+        }
+
+        pub(crate) fn edit_body(&self, issue: u64, by: &str, at: &str) {
+            self.lock()
+                .body_edits
+                .entry(issue)
+                .or_default()
+                .push((at.into(), by.into()));
+        }
+
+        fn merges_answer(state: &HubState, args: &[String]) -> String {
+            let n = Self::number_arg(args).unwrap_or(0);
+            let when = |pr: &u64| {
+                state
+                    .merged_at
+                    .get(pr)
+                    .cloned()
+                    .unwrap_or_else(|| MERGED_AT.into())
+            };
+            let nodes: Vec<Value> = state
+                .body_edits
+                .get(&n)
+                .into_iter()
+                .flatten()
+                .rev()
+                .map(|(at, by)| {
+                    json!({"editedAt": at, "editor": {"__typename": "User", "login": by}})
+                })
+                .collect();
+            let newest = nodes.first().cloned().unwrap_or_else(|| json!({}));
+            let mut repository = serde_json::Map::new();
+            repository.insert(
+                "issue".into(),
+                json!({
+                    "lastEditedAt": newest["editedAt"],
+                    "editor": newest["editor"],
+                    "userContentEdits": {
+                        "totalCount": state.edits_total.get(&n).copied().unwrap_or(nodes.len() as u64),
+                        "nodes": nodes,
+                    },
+                }),
+            );
+            let asked = args.join(" ");
+            for pr in asked
+                .split("pullRequest(number: ")
+                .skip(1)
+                .filter_map(|rest| rest.split_once(')')?.0.parse::<u64>().ok())
+            {
+                let merged = state.merged.contains(&pr);
+                repository.insert(
+                    format!("p{pr}"),
+                    json!({
+                        "number": pr,
+                        "state": if merged { "MERGED" } else { "OPEN" },
+                        "mergedAt": if merged { json!(when(&pr)) } else { Value::Null },
+                    }),
+                );
+            }
+            for (name, branch) in Self::flag_values(args, "-f")
+                .iter()
+                .filter_map(|flag| flag.split_once('='))
+                .filter(|(name, _)| {
+                    name.strip_prefix('b')
+                        .is_some_and(|rest| rest.parse::<u64>().is_ok())
+                })
+            {
+                let found: Vec<Value> = state
+                    .pulls
+                    .iter()
+                    .filter(|(pr, head)| *head == branch && state.merged.contains(*pr))
+                    .map(|(pr, _)| {
+                        json!({"number": pr, "mergedAt": when(pr), "isCrossRepository": false})
+                    })
+                    .collect();
+                repository.insert(
+                    name.into(),
+                    json!({"totalCount": found.len(), "nodes": found}),
+                );
+            }
+            json!({"data": {"repository": repository}}).to_string()
         }
 
         pub(crate) fn fail(&self, needle: &str, times: usize) {
@@ -3849,6 +4039,9 @@ pub(crate) mod testing {
                         data.insert(format!("i{n}"), found);
                     }
                     Ok(json!({"data": data}).to_string())
+                }
+                (Some("api"), Some("graphql")) if joined.contains("mergedAt") => {
+                    Ok(Self::merges_answer(&state, args))
                 }
                 (Some("api"), Some("graphql")) => {
                     let _ = Self::number_arg(args);

@@ -149,10 +149,11 @@ pub(super) enum MarkKind {
     Ruling,
     HandOff,
     Conversation,
+    ReleaseManager,
 }
 
 impl MarkKind {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Build,
         Self::Gate,
         Self::Review,
@@ -160,6 +161,7 @@ impl MarkKind {
         Self::Ruling,
         Self::HandOff,
         Self::Conversation,
+        Self::ReleaseManager,
     ];
 
     fn word(self) -> &'static str {
@@ -171,6 +173,7 @@ impl MarkKind {
             Self::Ruling => "ruling",
             Self::HandOff => "hand-off",
             Self::Conversation => "conversation",
+            Self::ReleaseManager => "release-manager",
         }
     }
 }
@@ -222,7 +225,10 @@ impl Mark {
             Some(
                 MarkKind::Draft | MarkKind::Ruling | MarkKind::HandOff | MarkKind::Conversation,
             ) => true,
-            Some(MarkKind::Build | MarkKind::Gate | MarkKind::Review) | None => false,
+            Some(
+                MarkKind::Build | MarkKind::Gate | MarkKind::Review | MarkKind::ReleaseManager,
+            )
+            | None => false,
         }
     }
 }
@@ -1222,6 +1228,13 @@ async fn local_launch(
     })
 }
 
+fn reader_model(kind: MarkKind) -> &'static str {
+    match kind {
+        MarkKind::ReleaseManager => claude::RELEASE_MANAGER_MODEL,
+        _ => claude::ARBITER_MODEL,
+    }
+}
+
 impl Sessions {
     pub(crate) fn with_github(self, http: Arc<dyn Http>) -> Self {
         self.inner.identities.read_with(http);
@@ -1372,6 +1385,17 @@ impl Sessions {
             .await
     }
 
+    pub async fn start_release_manager_session(
+        &self,
+        workspace: WorkspaceId,
+        worktree: &Path,
+        start: ArbiterStart,
+        first: Message,
+    ) -> Result<SessionId, SessionError> {
+        self.start_reader(workspace, worktree, start, first, MarkKind::ReleaseManager)
+            .await
+    }
+
     async fn start_reader(
         &self,
         workspace: WorkspaceId,
@@ -1383,7 +1407,7 @@ impl Sessions {
         let mark = Mark::of(start.project, kind);
         let start = GateStart {
             project: start.project,
-            model: claude::ARBITER_MODEL.into(),
+            model: reader_model(kind).into(),
             effort: start.effort,
         };
         self.start_gate_kind(
@@ -7773,6 +7797,7 @@ exec "$agent" "$@""#;
                 conversation: "conv-a".into(),
                 transcript: None,
                 account: None,
+                provider: foundry_proto::factory::Provider::Claude,
             };
             let error = sessions
                 .start_factory_resumed(
@@ -7807,7 +7832,8 @@ exec "$agent" "$@""#;
         }
 
         #[tokio::test]
-        async fn a_review_a_council_seat_an_arbiter_and_a_director_start_without_it() {
+        async fn a_review_a_council_seat_an_arbiter_a_director_and_a_release_manager_start_without_it()
+         {
             let f = Fx::new("- wait_input\n").await;
             let sessions = sandboxed(&f, "exit 1");
             let project = ProjectId::random();
@@ -7849,6 +7875,15 @@ exec "$agent" "$@""#;
                 .unwrap();
             sessions
                 .start_director_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    arbiter(),
+                    f.line(),
+                )
+                .await
+                .unwrap();
+            sessions
+                .start_release_manager_session(
                     WorkspaceId::random(),
                     f.worktree.path(),
                     arbiter(),
@@ -7956,6 +7991,7 @@ exec "$agent" "$@""#;
                 conversation: "conv-a".into(),
                 transcript: None,
                 account: None,
+                provider: foundry_proto::factory::Provider::Claude,
             };
             let error = f
                 .sessions
@@ -8357,6 +8393,51 @@ exec "$agent" "$@""#;
             assert!(f.sessions.is_gate_session(id));
         }
 
+        #[test]
+        fn only_the_release_manager_reads_on_opus() {
+            assert_eq!(reader_model(MarkKind::ReleaseManager), "opus");
+            assert_eq!(reader_model(MarkKind::Ruling), "fable");
+            assert_eq!(reader_model(MarkKind::Draft), "fable");
+        }
+
+        #[tokio::test]
+        async fn a_release_manager_starts_on_opus_read_only_with_no_settings_and_no_github_token() {
+            let f = Fx::new(ARBITER_SCRIPT).await;
+            let project = ProjectId::random();
+
+            let id = f
+                .sessions
+                .start_release_manager_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    arbiter(project),
+                    Fx::message("Order what waits."),
+                )
+                .await
+                .unwrap();
+
+            let seen = f.shown(id, |t| value(t, "PROMPT=").is_some()).await;
+            let args = args(&seen);
+            for (name, given) in [
+                ("--model", "opus"),
+                ("--tools", "Read,Grep,Glob"),
+                ("--setting-sources", ""),
+                ("--effort", EFFORT),
+            ] {
+                assert_eq!(flag(&args, name).as_deref(), Some(given), "{args:?}");
+            }
+            for absent in ["--add-dir", "--plugin-dir", "--append-system-prompt"] {
+                assert!(!args.iter().any(|a| a == absent), "{args:?}");
+            }
+            assert_eq!(value(&seen, "GH_TOKEN=").as_deref(), Some(""), "{seen}");
+            assert_eq!(value(&seen, "GITHUB_TOKEN=").as_deref(), Some(""), "{seen}");
+            assert!(!seen.contains(TOKEN), "{seen}");
+            let typed: String = serde_json::from_str(&value(&seen, "PROMPT=").unwrap()).unwrap();
+            assert_eq!(typed, "Order what waits.");
+            assert_eq!(f.sessions.is_factory(id), Some(project));
+            assert!(f.sessions.is_gate_session(id));
+        }
+
         #[tokio::test]
         async fn an_arbiter_on_a_machine_with_no_gateway_uses_its_own_login_and_holds_no_github_token()
          {
@@ -8567,6 +8648,7 @@ exec "$agent" "$@""#;
                 (MarkKind::Ruling, "ruling"),
                 (MarkKind::HandOff, "hand-off"),
                 (MarkKind::Conversation, "conversation"),
+                (MarkKind::ReleaseManager, "release-manager"),
             ];
             for (kind, word) in kinds {
                 for (owner, named) in [
@@ -8618,6 +8700,19 @@ exec "$agent" "$@""#;
                 .await
                 .unwrap();
             let (draft, ruling) = (draft(&f, project).await, ruling(&f, project).await);
+            let release = f
+                .sessions
+                .start_release_manager_session(
+                    ws(),
+                    tree,
+                    ArbiterStart {
+                        project,
+                        effort: EFFORT.into(),
+                    },
+                    f.line(),
+                )
+                .await
+                .unwrap();
 
             for (id, kind, word) in [
                 (build, MarkKind::Build, "build"),
@@ -8625,6 +8720,7 @@ exec "$agent" "$@""#;
                 (review, MarkKind::Review, "review"),
                 (draft, MarkKind::Draft, "draft"),
                 (ruling, MarkKind::Ruling, "ruling"),
+                (release, MarkKind::ReleaseManager, "release-manager"),
             ] {
                 let mark = Mark {
                     owner: MarkOwner::Project(project),
@@ -10771,6 +10867,7 @@ exec "$agent" "$@""#;
                 conversation: "conv-a".into(),
                 transcript: None,
                 account: None,
+                provider: foundry_proto::factory::Provider::Claude,
             }
         }
 
@@ -10802,6 +10899,33 @@ exec "$agent" "$@""#;
 
             let result = start.await.unwrap();
             assert!(matches!(result, Err(SessionError::Ended)), "{result:?}");
+            f.assert_nothing_left(&f.sessions, project);
+        }
+
+        #[tokio::test]
+        async fn a_codex_session_is_not_resumed_as_a_build_session() {
+            let f = Fx::new("- wait_input\n").await;
+            let project = ProjectId::random();
+            let resume = Resume {
+                provider: foundry_proto::factory::Provider::Codex,
+                ..resume_of(WorkspaceId::random(), SessionId::random())
+            };
+
+            let refused = f
+                .sessions
+                .start_factory_resumed(
+                    f.worktree.path(),
+                    &resume,
+                    f.start_for(project),
+                    f.line(),
+                    None,
+                )
+                .await;
+
+            assert!(
+                matches!(refused, Err(SessionError::Refused(_))),
+                "{refused:?}"
+            );
             f.assert_nothing_left(&f.sessions, project);
         }
 
@@ -12254,6 +12378,7 @@ exec "$agent" "$@""#;
                 conversation: "conv-a".into(),
                 transcript: None,
                 account: None,
+                provider: foundry_proto::factory::Provider::Claude,
             };
 
             let (id, _) = sessions

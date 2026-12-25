@@ -1883,7 +1883,7 @@ fn launch_message(
         run.issue(),
         login,
         from.as_ref(),
-        super::start::director_paragraph(ctx, events)?.as_deref(),
+        super::start::paragraphs(ctx, run, events)?.as_deref(),
         named,
         BODY_PATH,
     );
