@@ -363,9 +363,13 @@ pub(super) async fn feed(
     if feed.own.sent != before {
         return Sent::More;
     }
+    let messages = again.messages;
     let sent = send_own(inner, send, peer, speak, again, room).await;
     if sent != Sent::Done || again.waits() {
         return sent;
+    }
+    if !room || again.messages != messages {
+        return Sent::More;
     }
     let ended = match encode_fitting(speak, &[], FACTORY_BATCH_BYTES) {
         Ok((_, text)) => text,

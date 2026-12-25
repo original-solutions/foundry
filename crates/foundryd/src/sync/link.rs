@@ -1916,7 +1916,7 @@ mod tests {
                 behind: usize::MAX,
             };
             let mut waiting = Vec::new();
-            for _ in 0..3 {
+            for _ in 0..4 {
                 for _ in 0..3 {
                     round(inner, &send, &open, &link, &mut cursors).await;
                 }
@@ -1934,7 +1934,7 @@ mod tests {
                         .collect::<Vec<_>>(),
                 );
             }
-            assert_eq!(waiting, [vec![BATCH], vec![1, 0], vec![]]);
+            assert_eq!(waiting, [vec![BATCH], vec![1], vec![0], vec![]]);
         }
 
         #[tokio::test(start_paused = true)]
