@@ -1835,6 +1835,60 @@ mod tests {
         }
 
         #[tokio::test(start_paused = true)]
+        async fn a_later_message_leaves_the_waits_of_the_one_before_it_as_they_were() {
+            let logged = Logged::default();
+            let _capture = logged.capture();
+            let (a, b) = pair();
+            let inner = &a.peers.inner;
+            let open = Open {
+                peer: b.id,
+                speak: PROTOCOL,
+                sent: 0,
+                factory_sent: 0,
+                newer_kinds: None,
+            };
+            let (send, mut recv) = mpsc::channel(BUFFER);
+            let link = inner.opened(b.id, open.speak, send.clone());
+            delivery::opened(inner, b.id, link.number, open.speak, 0);
+            let mut cursors = Cursors {
+                sent: 0,
+                factory: Feed::new(open.factory_sent, open.newer_kinds, open.speak),
+                settings_sent: None,
+                warned: None,
+                behind: usize::MAX,
+            };
+            let mut newest = 0;
+            let mut carried = Vec::new();
+            for second in 0..32 {
+                if [0, 30, 31].contains(&second) {
+                    newest = write_events(&a, &["ok".to_owned()])[0];
+                }
+                inner.heard_from(b.id);
+                delivery::watch(inner, newest);
+                if second >= 30 {
+                    round(inner, &send, &open, &link, &mut cursors).await;
+                }
+                while let Ok(text) = recv.try_recv() {
+                    carried.extend(Some(factory_versions(&text)).filter(|sent| !sent.is_empty()));
+                }
+                tokio::time::advance(TICK).await;
+            }
+            assert_eq!(carried, [vec![newest - 2, newest - 1], vec![newest]]);
+            drop(link);
+
+            let next = inner.opened(b.id, open.speak, send);
+            delivery::opened(inner, b.id, next.number, open.speak, 0);
+            let mut second = 32;
+            while second < 120 && !logged.text().contains("undelivered") {
+                inner.heard_from(b.id);
+                delivery::watch(inner, newest);
+                tokio::time::advance(TICK).await;
+                second += 1;
+            }
+            assert_eq!(second, 61, "{:?}", logged.warnings());
+        }
+
+        #[tokio::test(start_paused = true)]
         async fn a_catch_up_of_newer_kinds_waits_for_its_last_message_to_leave_the_queue() {
             let (a, b) = pair();
             let inner = &a.peers.inner;
