@@ -1196,6 +1196,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_cursor_keeps_the_last_version_before_its_last_message_and_that_messages_own() {
+        let records = (1..=3)
+            .map(|version| event(version, FACTORY_BATCH_BYTES))
+            .collect();
+        let (_data, peers) = holding_own(records);
+        let (send, _recv) = tokio::sync::mpsc::channel::<String>(1_024);
+        let mut cursor = Cursor::new(0);
+        let peer = MachineId::random();
+        for carried in [vec![1], vec![1, 2], vec![2, 3], vec![2, 3]] {
+            send_own(&peers.inner, &send, peer, PROTOCOL, &mut cursor, true).await;
+            assert_eq!(cursor.carried(), carried);
+        }
+    }
+
+    #[tokio::test]
     async fn a_batch_of_only_host_run_records_sends_nothing_to_a_link_before_protocol_8_and_moves_on()
      {
         let count = u64::try_from(BATCH).unwrap() + 5;

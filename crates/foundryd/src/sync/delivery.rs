@@ -25,6 +25,7 @@ pub(super) struct Delivery {
     sent: u64,
     carried: u64,
     newest: u64,
+    seen: u64,
     waits: VecDeque<(u64, Instant)>,
     links: BTreeMap<u64, Written>,
     warned: Option<Instant>,
@@ -43,6 +44,7 @@ impl Delivery {
             self.speak = speak;
             self.sent = said;
             self.carried = said;
+            self.seen = 0;
             self.waits.clear();
         }
         let holds_all_carried = said >= self.carried;
@@ -70,9 +72,30 @@ impl Delivery {
         );
     }
 
-    fn handed(&mut self, _from: u64, sent: u64, carried: &[u64], _now: Instant) {
+    fn handed(&mut self, from: u64, sent: u64, carried: &[u64], now: Instant) {
+        self.see(sent, now);
         self.sent = self.sent.max(sent);
         self.carried = carried.last().copied().unwrap_or(0).max(self.carried);
+        let mut above = self.held;
+        self.waits.retain_mut(|(version, _)| {
+            if *version > from && *version <= sent {
+                *version = carried
+                    .iter()
+                    .rfind(|&carried| *carried <= *version)
+                    .copied()
+                    .unwrap_or(0);
+            }
+            let waits = *version > above;
+            above = above.max(*version);
+            waits
+        });
+    }
+
+    fn see(&mut self, version: u64, now: Instant) {
+        if version > self.seen.max(self.held) {
+            self.seen = version;
+            self.waits.push_back((version, now));
+        }
     }
 
     fn written(&mut self, link: u64, version: u64, now: Instant) {
@@ -123,22 +146,28 @@ impl Delivery {
     fn newest_is(&mut self, newest: u64, online: bool, now: Instant) {
         self.newest = newest;
         self.settle(now);
-        if !online {
+        self.see(newest, now);
+        if !online && let Some(&(version, _)) = self.waits.back() {
             self.waits.clear();
+            self.waits.push_back((version, now));
         }
-        let known = self
-            .waits
-            .back()
-            .map_or(self.held, |&(version, _)| version.max(self.held));
-        if newest > known {
-            self.waits.push_back((newest, now));
-        }
-        while self
-            .waits
-            .get(2)
-            .is_some_and(|&(_, since)| now.duration_since(since) >= WARN_EVERY)
+        self.thin(now);
+    }
+
+    fn thin(&mut self, now: Instant) {
+        let presumed = self.presumed();
+        let mut at = 1;
+        while let Some(&(_, next)) = self.waits.get(at + 1)
+            && now.duration_since(next) >= WARN_EVERY
         {
-            self.waits.remove(1);
+            let (before, since) = self.waits[at - 1];
+            let longest_waiting = before <= presumed && self.waits[at].0 > presumed;
+            let gap = next.duration_since(since);
+            if !longest_waiting && gap * 10 <= now.duration_since(next) {
+                self.waits.remove(at);
+            } else {
+                at += 1;
+            }
         }
     }
 
@@ -596,25 +625,29 @@ mod tests {
     #[test]
     fn a_stalled_link_is_late_by_its_whole_wait_however_much_is_written_meanwhile() {
         let start = Instant::now();
-        for every in [1, 7, 30] {
+        for (quiet, every) in [(2, 1), (100, 1), (100, 7), (100, 30)] {
             let mut delivery = Delivery::default();
             delivery.opened(1, SPEAK, 5);
             delivery.newest_is(10, true, start);
             delivery.handed(5, 10, &[10], start);
             delivery.written(1, 10, start + seconds(1));
-            let late: Vec<_> = (1..=1_000)
+            let late: Vec<_> = (1..=2_000)
                 .filter_map(|n| {
-                    let written = if n < 100 { 0 } else { (n - 100) / every + 1 };
+                    let written = if n < quiet {
+                        0
+                    } else {
+                        (n - quiet) / every + 1
+                    };
                     let now = start + seconds(n);
                     delivery.newest_is(10 + written, true, now);
                     delivery.late(now).map(|late| (n, late.waited))
                 })
                 .collect();
-            let whole: Vec<_> = (160..=1_000)
+            let whole: Vec<_> = (quiet + 60..=2_000)
                 .step_by(60)
-                .map(|n| (n, seconds(n - 100)))
+                .map(|n| (n, seconds(n - quiet)))
                 .collect();
-            assert_eq!(late, whole, "a record every {every} s");
+            assert_eq!(late, whole, "a record every {every} s from {quiet} s");
         }
     }
 
@@ -642,6 +675,23 @@ mod tests {
                     "{held} held: told {told} s of {whole} s"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_hello_that_holds_part_of_the_records_is_late_a_minute_after_the_first_it_lacks() {
+        let start = Instant::now();
+        for held in 0..30 {
+            let mut delivery = Delivery::default();
+            delivery.opened(1, SPEAK, 0);
+            for n in 0..held + 59 {
+                delivery.newest_is(n + 1, true, start + seconds(n));
+            }
+            delivery.opened(2, SPEAK, held);
+
+            let late = ticks(&mut delivery, start, held + 59..200, held + 59);
+
+            assert_eq!(late[0].0, held + 60, "{held} held");
         }
     }
 
@@ -709,6 +759,24 @@ mod tests {
             };
             assert_eq!(late_from(5), 60);
             assert_eq!(late_from(6), 90);
+        }
+
+        #[test]
+        fn a_message_leaves_the_records_before_and_after_it_their_own_waits() {
+            let start = Instant::now();
+            let late_from = |held| {
+                let mut delivery = Delivery::default();
+                delivery.opened(1, SPEAK, 5);
+                for (at, newest) in [(0, 6), (10, 7), (20, 8), (30, 9)] {
+                    delivery.newest_is(newest, true, start + seconds(at));
+                }
+                delivery.handed(5, 6, &[6], start + seconds(31));
+                delivery.handed(6, 7, &[6, 7], start + seconds(32));
+                delivery.handed(7, 8, &[7, 8], start + seconds(33));
+                delivery.opened(2, SPEAK, held);
+                first_late(&mut delivery, start, 34, 9)
+            };
+            assert_eq!([5, 6, 7, 8].map(late_from), [60, 70, 80, 90]);
         }
 
         #[test]

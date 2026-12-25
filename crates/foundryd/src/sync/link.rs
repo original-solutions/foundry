@@ -1276,7 +1276,10 @@ mod tests {
     mod factory_delivery {
         use std::sync::atomic::{AtomicBool, Ordering};
 
-        use foundry_proto::factory::{FactoryBody, FactoryRecord, RunEvent, RunId};
+        use foundry_proto::factory::{
+            FactoryBody, FactoryRecord, HostRun, HostRunBody, RunEvent, RunId, VimsRun,
+        };
+        use foundry_proto::messages::HOSTS_SINCE;
         use foundry_proto::settings::{Edit, EditId, Outcome, SharedSettings};
         use tokio::sync::mpsc;
 
@@ -1736,6 +1739,85 @@ mod tests {
         #[tokio::test(start_paused = true)]
         async fn a_peer_whose_links_take_records_that_never_arrive_is_named_until_it_catches_up() {
             warned_while_left_behind(true).await;
+        }
+
+        fn write_host_run(node: &Node) -> u64 {
+            let mut store = node.store.lock().unwrap();
+            let version = store.own_next_factory_version().unwrap();
+            let record = FactoryRecord {
+                owner: node.id,
+                version,
+                body: FactoryBody::HostRun(HostRun {
+                    run: RunId::new("original-solutions/foundry", 2303, 1).unwrap(),
+                    generation: 1,
+                    body: HostRunBody::Vims(VimsRun::default()),
+                }),
+            };
+            assert_eq!(
+                store.apply_factory(&record, node.id).unwrap(),
+                Applied::Stored
+            );
+            version
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_record_its_link_does_not_carry_lends_no_age_to_one_lost_with_the_link() {
+            let logged = Logged::default();
+            let _capture = logged.capture();
+            let (a, b) = pair();
+            let inner = &a.peers.inner;
+            let open = Open {
+                peer: b.id,
+                speak: HOSTS_SINCE - 1,
+                sent: 0,
+                factory_sent: 0,
+            };
+            let left_behind = || {
+                logged
+                    .warnings()
+                    .iter()
+                    .filter(|line| line.contains("undelivered"))
+                    .count()
+            };
+            let mut newest = write_host_run(&a);
+            let (send, mut recv) = mpsc::channel(BUFFER);
+            let link = inner.opened(b.id, open.speak, send.clone());
+            delivery::opened(inner, b.id, link.number, open.speak, 0);
+            let mut cursors = Cursors {
+                sent: 0,
+                factory_sent: Cursor::new(0),
+                settings_sent: None,
+                warned: None,
+                behind: usize::MAX,
+            };
+            let mut carried = Vec::new();
+            for second in 0..200 {
+                if second == 197 {
+                    newest = write_events(&a, &["ok".to_owned()])[0];
+                }
+                inner.heard_from(b.id);
+                delivery::watch(inner, newest);
+                round(inner, &send, &open, &link, &mut cursors).await;
+                while let Ok(text) = recv.try_recv() {
+                    carried.extend(factory_versions(&text));
+                }
+                tokio::time::advance(TICK).await;
+            }
+            assert_eq!(carried, [newest], "the versions the link carried");
+            drop(link);
+
+            let next = inner.opened(b.id, open.speak, send);
+            delivery::opened(inner, b.id, next.number, open.speak, 0);
+
+            assert_eq!(left_behind(), 0, "{:?}", logged.warnings());
+            for (seconds, warnings) in [(55, 0), (5, 1)] {
+                for _ in 0..seconds {
+                    inner.heard_from(b.id);
+                    delivery::watch(inner, newest);
+                    tokio::time::advance(TICK).await;
+                }
+                assert_eq!(left_behind(), warnings, "{:?}", logged.warnings());
+            }
         }
 
         #[tokio::test(start_paused = true)]
