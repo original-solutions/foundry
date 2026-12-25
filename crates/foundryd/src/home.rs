@@ -1,7 +1,6 @@
 use std::ffi::OsString;
-use std::fs::DirBuilder;
 use std::io;
-use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_PORT: u16 = 7433;
@@ -53,11 +52,7 @@ pub(crate) fn make_home(home: &Path) -> Result<(), HomeError> {
         what: format!("cannot {doing} {}", home.display()),
         source,
     };
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(home)
-        .map_err(|error| io_error("make", error))?;
+    crate::private_folder::make(home).map_err(|error| io_error("make", error))?;
     let mode = std::fs::metadata(home)
         .map_err(|error| io_error("read", error))?
         .permissions()

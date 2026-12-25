@@ -489,11 +489,7 @@ fn hide_texts(value: &mut Value, hide: &(dyn Fn(&str) -> String + Send + Sync)) 
 /// The last [`OUTPUT_LIMIT`] bytes of `text`, cut on a character boundary: the whole text when
 /// it is no longer than that.
 pub fn cut_output(text: &str) -> &str {
-    let mut at = text.len().saturating_sub(OUTPUT_LIMIT);
-    while !text.is_char_boundary(at) {
-        at += 1;
-    }
-    &text[at..]
+    crate::tail::tail_bytes(text, OUTPUT_LIMIT)
 }
 
 // The runner's `time.ts`.

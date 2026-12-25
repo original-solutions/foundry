@@ -213,11 +213,7 @@ async fn close(mut socket: WebSocket, code: u16, reason: String) {
 /// boundary.
 pub(super) fn close_reason(reason: &str) -> String {
     let mut reason = redact(reason);
-    let mut end = reason.len().min(REASON_AT_MOST);
-    while !reason.is_char_boundary(end) {
-        end -= 1;
-    }
-    reason.truncate(end);
+    reason.truncate(reason.floor_char_boundary(REASON_AT_MOST));
     reason
 }
 

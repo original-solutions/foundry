@@ -27,6 +27,8 @@ pub mod lister;
 pub mod lock;
 pub mod machine;
 pub mod placement;
+pub mod plain_file;
+mod private_folder;
 pub mod process;
 pub mod raise;
 pub mod redraw;
@@ -41,6 +43,7 @@ pub mod status;
 pub mod storage;
 pub mod store;
 pub mod sync;
+mod tail;
 pub mod tailscale;
 pub mod terminals;
 #[cfg(test)]
