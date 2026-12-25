@@ -119,7 +119,7 @@ crates/foundryd/src/sync/call.rs 139
 crates/foundryd/src/sync/factory.rs 120
 crates/foundryd/src/sync/link.rs 167
 crates/foundryd/src/sync/mod.rs 144
-crates/foundryd/src/sync/relay.rs 75
+crates/foundryd/src/sync/relay.rs 74
 crates/foundryd/src/sync/ws.rs 21
 crates/foundryd/src/tailscale.rs 59
 crates/foundryd/src/terminals.rs 263
