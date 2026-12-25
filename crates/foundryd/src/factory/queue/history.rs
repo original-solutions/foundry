@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use foundry_proto::factory::RunEvent;
 
 use crate::factory::ledger::steps::{
-    QueueFailure, QueueHeldKind, QueueJoinedBy, QueueSteppedOut, QueueUnbuilt, Step,
+    QueueFailure, QueueHeldKind, QueueJoinedBy, QueueResult, QueueSteppedOut, QueueUnbuilt, Step,
 };
 use crate::factory::queue::rules::{Built, Candidate, Content, Failure, Place, StepOut};
 use crate::factory::runs::progress::step_text;
@@ -46,6 +46,9 @@ pub struct Past {
     pub made: Vec<Made>,
     pub named: BTreeMap<u32, String>,
     pub cleared: BTreeSet<u32>,
+    pub passed: BTreeSet<u32>,
+    pub joins: u32,
+    pub put_aside: Option<PutAside>,
     pub merged: Option<String>,
 }
 
@@ -55,12 +58,17 @@ impl Past {
     }
 
     pub fn add(&mut self, other: &Past) {
+        if other.joins > 0 || other.put_aside.is_some() {
+            self.put_aside.clone_from(&other.put_aside);
+        }
+        self.joins += other.joins;
         self.built = self.built.max(other.built);
         self.sent_back += other.sent_back;
         self.made.extend(other.made.iter().cloned());
         self.named
             .extend(other.named.iter().map(|(k, head)| (*k, head.clone())));
         self.cleared.extend(&other.cleared);
+        self.passed.extend(&other.passed);
         if self.merged.is_none() {
             self.merged.clone_from(&other.merged);
         }
@@ -81,7 +89,6 @@ pub struct Now {
     pub candidate: Option<Candidate>,
     pub built_at: Option<Written>,
     pub answered: BTreeSet<u32>,
-    pub put_aside: Option<PutAside>,
 }
 
 impl Now {
@@ -126,7 +133,8 @@ impl History {
         match step {
             Step::QueueJoined { head, by } => {
                 now.leave();
-                now.put_aside = None;
+                past.put_aside = None;
+                past.joins += 1;
                 now.joined = Some((head, by));
             }
             Step::QueueWindow {
@@ -184,8 +192,11 @@ impl History {
                     };
                 }
             }
-            Step::QueueResult { k, .. } => {
+            Step::QueueResult { k, result, .. } => {
                 now.answered.insert(k);
+                if result == QueueResult::Passed {
+                    past.passed.insert(k);
+                }
             }
             Step::QueueSteppedOut { head, k, why } => {
                 if now.building(&head, k).is_some() {
@@ -208,7 +219,7 @@ impl History {
                 words,
             } => {
                 now.leave();
-                now.put_aside = Some(PutAside {
+                past.put_aside = Some(PutAside {
                     head,
                     k,
                     kind,

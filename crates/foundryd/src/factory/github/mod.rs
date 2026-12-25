@@ -318,7 +318,7 @@ const NO_DIRECTOR: &str = "this tracker names no director to post as";
 
 macro_rules! forward_tracker {
     ($to:ident => ALL) => {
-        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, ref_checks);
+        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks);
     };
     ($to:ident => $($method:ident),+ $(,)?) => {
         $($crate::factory::github::forward_tracker!(@ $to $method);)+
@@ -631,6 +631,11 @@ macro_rules! forward_tracker {
     (@ $to:ident has_pull_label) => {
         fn has_pull_label(&self, repo: &str, pr: u64, label: &str) -> ::std::result::Result<bool, $crate::factory::github::TrackerError> {
             $crate::factory::github::Tracker::has_pull_label(self.$to(), repo, pr, label)
+        }
+    };
+    (@ $to:ident queue_refs) => {
+        fn queue_refs(&self, repo: &str) -> ::std::result::Result<Vec<String>, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::queue_refs(self.$to(), repo)
         }
     };
     (@ $to:ident ref_checks) => {
@@ -1036,6 +1041,7 @@ pub trait Tracker: Send + Sync {
         head: &str,
     ) -> Result<Comparison, TrackerError>;
     fn has_pull_label(&self, repo: &str, pr: u64, label: &str) -> Result<bool, TrackerError>;
+    fn queue_refs(&self, repo: &str) -> Result<Vec<String>, TrackerError>;
     fn ref_checks(
         &self,
         repo: &str,
@@ -1448,6 +1454,9 @@ impl<T: Gh> Tracker for T {
     }
     fn has_pull_label(&self, repo: &str, pr: u64, label: &str) -> Result<bool, TrackerError> {
         read::has_pull_label(self, repo, pr, label)
+    }
+    fn queue_refs(&self, repo: &str) -> Result<Vec<String>, TrackerError> {
+        read::queue_refs(self, repo)
     }
     fn ref_checks(
         &self,

@@ -83,7 +83,11 @@ fn a_pull_request_that_joined_waits_and_has_no_candidate() {
     let History { past, now } = told(&[joined(HEAD)]);
     assert_eq!(now.joined, Some((HEAD.into(), QueueJoinedBy::Itself)));
     assert_eq!((now.place, now.candidate), (Place::Waiting, None));
-    assert!(past.is_empty());
+    let once = Past {
+        joins: 1,
+        ..Past::default()
+    };
+    assert_eq!(past, once);
 }
 
 #[test]
@@ -227,17 +231,45 @@ fn one_put_aside_has_a_key_until_it_joins_again() {
         kind: QueueHeldKind::NothingToMerge,
         words: "It adds nothing.".into(),
     };
-    let now = told(&[joined(HEAD), window(2), building(2), held.clone()]).now;
+    let History { past, now } = told(&[joined(HEAD), window(2), building(2), held.clone()]);
     assert_eq!((now.joined, now.candidate), (None, None));
-    let aside = now.put_aside.unwrap();
+    let aside = past.put_aside.unwrap();
     assert_eq!(aside.key(), "nothing-to-merge:2");
     assert_eq!(
         (aside.head.as_str(), aside.words.as_str()),
         (HEAD, "It adds nothing.")
     );
-    let again = told(&[joined(HEAD), window(2), building(2), held, joined(NEXT)]).now;
-    assert_eq!(again.put_aside, None);
-    assert_eq!(again.joined, Some((NEXT.into(), QueueJoinedBy::Itself)));
+    let again = told(&[joined(HEAD), window(2), building(2), held, joined(NEXT)]);
+    assert_eq!(again.past.put_aside, None);
+    assert_eq!(again.now.joined, Some((NEXT.into(), QueueJoinedBy::Itself)));
+}
+
+#[test]
+fn one_put_aside_stays_so_in_the_next_run_until_that_run_joins() {
+    let held = Step::QueueHeld {
+        head: HEAD.into(),
+        k: 2,
+        kind: QueueHeldKind::SentBackTwice,
+        words: "It was sent back twice.".into(),
+    };
+    let first = told(&[joined(HEAD), held.clone()]).past;
+    let with = |second: &[Step]| {
+        let mut all = first.clone();
+        all.add(&told(second).past);
+        all.put_aside.map(|aside| aside.key())
+    };
+    assert_eq!(with(&[]).as_deref(), Some("sent-back-twice:2"));
+    assert_eq!(with(&[joined(NEXT)]), None);
+    let later = Step::QueueHeld {
+        head: NEXT.into(),
+        k: 5,
+        kind: QueueHeldKind::SentBackTwice,
+        words: "It was sent back twice.".into(),
+    };
+    assert_eq!(
+        with(&[joined(NEXT), later]).as_deref(),
+        Some("sent-back-twice:5")
+    );
 }
 
 #[test]
@@ -262,6 +294,7 @@ fn a_cleared_candidate_is_not_left_over_and_a_result_is_known() {
     let History { past, now } = told(&steps);
     assert_eq!(past.left_over().collect::<Vec<_>>(), [(2, HEAD)]);
     assert_eq!(now.answered, BTreeSet::from([1]));
+    assert_eq!(past.passed, BTreeSet::from([1]));
 }
 
 #[test]
@@ -275,6 +308,12 @@ fn the_past_of_two_runs_adds_up() {
         joined(HEAD),
         window(2),
         building(2),
+        built(2),
+        Step::QueueResult {
+            head: HEAD.into(),
+            k: 2,
+            result: QueueResult::Passed,
+        },
         sent,
         Step::MergeRecorded {
             head: HEAD.into(),
@@ -283,7 +322,8 @@ fn the_past_of_two_runs_adds_up() {
     ])
     .past;
     first.add(&second);
-    assert_eq!((first.built, first.sent_back, first.made.len()), (4, 2, 1));
+    assert_eq!((first.built, first.sent_back, first.made.len()), (4, 2, 2));
+    assert_eq!(first.passed, BTreeSet::from([2]));
     assert_eq!(first.merged.as_deref(), Some(TIP));
     assert_eq!(first.left_over().count(), 2);
 }
