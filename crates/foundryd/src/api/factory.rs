@@ -162,7 +162,7 @@ use super::{
     Api, ApiError, blocking, created, director_job, edit_status, no_route, on_store, parse_id,
     unprocessable, unprocessable_field,
 };
-use crate::coordinator::{Coordinator, CoordinatorError};
+use crate::coordinator::{Coordinator, CoordinatorError, fill_unnamed};
 use crate::factory::config::{self, DirectorRefusal, director_refusal};
 use crate::factory::council;
 use crate::factory::file_read::{Git, ReadError, file_read};
@@ -1690,14 +1690,28 @@ impl View {
         }
     }
 
-    async fn held_since(
-        &self,
-        key: SettingKey,
-        stamp: Stamp,
-    ) -> Result<Option<SharedSettings>, ApiError> {
-        let held = on_store(&self.store, |store| store.settings()).await?;
-        let at = held.stamps.get(&StampKey::Setting(key));
-        Ok(at.is_some_and(|at| *at >= stamp).then_some(held))
+    async fn held_since(&self, key: SettingKey, stamp: Stamp) -> Option<SharedSettings> {
+        let key = StampKey::Setting(key);
+        let until = tokio::time::Instant::now() + COPY_WAIT;
+        loop {
+            let held = self.held_after_save().await?;
+            if held.stamps.get(&key).is_some_and(|at| *at >= stamp) {
+                return Some(held);
+            }
+            if tokio::time::Instant::now() >= until {
+                return None;
+            }
+            tokio::time::sleep(COPY_LOOK).await;
+        }
+    }
+
+    async fn held_after_save(&self) -> Option<SharedSettings> {
+        on_store(&self.store, |store| store.settings())
+            .await
+            .inspect_err(|error| {
+                tracing::warn!("a setting was saved, but not read back: {error}");
+            })
+            .ok()
     }
 }
 
@@ -1801,6 +1815,8 @@ async fn run_events(
 
 const TAKE_OVER_TRIES: u32 = 240;
 const TAKE_OVER_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
+const COPY_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+const COPY_LOOK: std::time::Duration = std::time::Duration::from_millis(50);
 const TAKE_OVER_UNSETTLED: &str =
     "a message to the session has not settled yet; try Take over again";
 
@@ -3018,6 +3034,10 @@ impl ProjectEdit {
             machines: self.machines.is_none(),
             director: self.director.is_none(),
             priority: self.priority.is_none(),
+            logins: self
+                .login
+                .as_deref()
+                .is_some_and(|login| !login.trim().is_empty()),
         }
     }
 }
@@ -3295,13 +3315,13 @@ async fn project_factory(
             keeps,
         })
         .await?;
-    let held = view
-        .held_since(SettingKey::ProjectFactory(project), stamp)
-        .await?;
-    if let Some(mut held) = held
-        && let Some(stored) = held.project_factory.remove(&project)
-    {
-        factory = stored;
+    let key = SettingKey::ProjectFactory(project);
+    if let Some(mut held) = view.held_since(key, stamp).await {
+        if let Some(stored) = held.project_factory.remove(&project) {
+            factory = stored;
+        }
+    } else if let Some(held) = view.held_after_save().await {
+        fill_unnamed(&held, &project, &mut factory, &keeps);
     }
     // A login is no secret, but it is hidden like any string while the store reads, and is given in
     // the clear when the rest of the answer is unreadable.
@@ -3438,11 +3458,9 @@ async fn project_host(
             host: host.clone(),
         })
         .await?;
-    // Numbered here, so this machine's copy holds it already, unless the role moved on while
-    // the edit was made: then the answer is the setting as sent.
     let held = view
         .held_since(SettingKey::ProjectHost(project), stamp)
-        .await?;
+        .await;
     if let Some(mut held) = held
         && let Some(stored) = held.project_host.remove(&project)
     {
@@ -11204,6 +11222,7 @@ mod view_tests {
         mod while_the_queue_is_on {
             use super::*;
             use foundry_proto::factory::MergeQueue;
+            use foundry_proto::settings::KeptFactory;
 
             const THROUGH_THE_QUEUE: &str = "This project merges through its queue.";
 
@@ -11522,7 +11541,7 @@ mod view_tests {
 
             #[test]
             fn a_save_keeps_exactly_the_settings_its_body_does_not_name() {
-                use super::super::super::{KeptFactory, ProjectEdit};
+                use super::super::super::ProjectEdit;
 
                 let keeps = |named: Value| {
                     let mut body = json!({"on": true, "paused": false});
@@ -11537,8 +11556,17 @@ mod view_tests {
                     machines: true,
                     director: true,
                     priority: true,
+                    logins: false,
                 };
                 assert_eq!(keeps(json!({})), all);
+                for not_named in [
+                    json!({"logins": ["builder"]}),
+                    json!({"login": ""}),
+                    json!({"login": " "}),
+                    json!({"login": null}),
+                ] {
+                    assert_eq!(keeps(not_named.clone()), all, "{not_named}");
+                }
                 for (named, kept) in [
                     (
                         json!({"merge_queue": "off"}),
@@ -11569,6 +11597,13 @@ mod view_tests {
                         },
                     ),
                     (
+                        json!({"login": "builder"}),
+                        KeptFactory {
+                            logins: true,
+                            ..all
+                        },
+                    ),
+                    (
                         json!({"priority": "normal"}),
                         KeptFactory {
                             priority: false,
@@ -11578,6 +11613,104 @@ mod view_tests {
                 ] {
                     assert_eq!(keeps(named.clone()), kept, "{named}");
                 }
+            }
+
+            const CONFIG: &str = "factory:\n  instructors: [tomkaczocha]\n  base: main\n  \
+                                  provision: [cargo fetch]\n  gate:\n    - cargo test\n  \
+                                  limits: { minutes: 90, gate_retries: 2 }\n  autonomy: pr\n";
+
+            fn answered(answer: &Value) -> ProjectFactory {
+                serde_json::from_value(answer["factory"].clone()).unwrap()
+            }
+
+            fn changed_there(factory: &mut ProjectFactory, limited: MachineId) {
+                factory.logins.push("second-bot".into());
+                factory.merge_queue = MergeQueue::Auto;
+                factory.release_manager = false;
+                factory.machines = [limited].into();
+                factory.priority = Priority::High;
+            }
+
+            fn runs_sql(machine: &Served, sql: &'static str) -> impl Fn() + Send + Sync + 'static {
+                let path = machine._dir.path().join("foundry.db");
+                move || {
+                    rusqlite::Connection::open(&path)
+                        .unwrap()
+                        .execute_batch(sql)
+                        .unwrap();
+                }
+            }
+
+            const TAKES_NO_COPY: &str = "CREATE TRIGGER takes_no_copy BEFORE UPDATE ON settings \
+                                         BEGIN SELECT RAISE(IGNORE); END";
+
+            const UNREADABLE_ONCE_SAVED: &str = "CREATE TRIGGER unreadable_once_saved AFTER UPDATE ON settings \
+                 BEGIN UPDATE settings SET settings = 'unreadable'; END";
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_save_through_a_machine_that_does_not_act_answers_what_the_acting_one_stored()
+            {
+                for takes_the_copy in [true, false] {
+                    let fleet = fleet(2, &format!("https://github.com/{REPO}"), on()).await;
+                    let (acting, other) = (&fleet[0], &fleet[1]);
+                    other.hub.set_tip(REPO, "main", HEAD);
+                    other.hub.put_file(REPO, ".dw/config.yml", HEAD, CONFIG);
+                    let limited = MachineId::random();
+                    let runtime = tokio::runtime::Handle::current();
+                    let coordinator = acting.coordinator.clone();
+                    let store = other.store.clone();
+                    let freeze = runs_sql(other, TAKES_NO_COPY);
+                    while_at(other, At::ConfigRead, move || {
+                        let mut factory = on().unwrap();
+                        changed_there(&mut factory, limited);
+                        let edit = Edit::SetProjectFactory {
+                            project: project_id(),
+                            factory,
+                            keeps: KeptFactory::default(),
+                        };
+                        runtime.block_on(coordinator.edit(edit)).unwrap();
+                        if !takes_the_copy {
+                            changed_in(&store, project_id(), |factory| {
+                                changed_there(factory, limited);
+                            });
+                            freeze();
+                        }
+                    });
+                    let body = json!({
+                        "on": true, "paused": true,
+                        "director": "foundry-director", "login": "softfac-bot",
+                    });
+                    let (status, answer) = other.post(&project_path(), Some(body)).await;
+                    assert_eq!(status, 200, "{answer}");
+                    let mut stored = ProjectFactory {
+                        paused: true,
+                        director: "foundry-director".into(),
+                        ..on().unwrap()
+                    };
+                    changed_there(&mut stored, limited);
+                    assert_eq!(factory_of(acting).unwrap(), stored, "{takes_the_copy}");
+                    assert_eq!(
+                        answered(&answer),
+                        stored.with_legacy_login(),
+                        "{takes_the_copy}"
+                    );
+                }
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_save_that_was_made_is_answered_when_the_settings_cannot_be_read_after_it() {
+                let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                let alone = &fleet[0];
+                runs_sql(alone, UNREADABLE_ONCE_SAVED)();
+                let body = json!({"on": true, "paused": true, "logins": ["softfac-bot"]});
+                let (status, answer) = alone.post(&project_path(), Some(body)).await;
+                assert!(alone.store.lock().unwrap().settings().is_err());
+                assert_eq!(status, 200, "{answer}");
+                let sent = ProjectFactory {
+                    paused: true,
+                    ..on().unwrap()
+                };
+                assert_eq!(answered(&answer), sent.with_legacy_login());
             }
 
             #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

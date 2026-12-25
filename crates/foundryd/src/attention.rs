@@ -2967,7 +2967,10 @@ mod tests {
                     kept: kept.map(SettingValue::ProjectFactory),
                     lost: lost.map(SettingValue::ProjectFactory),
                     lost_stamp: Stamp { seq: 2, by },
-                    queue_stamp: Some(Stamp::NONE),
+                    queue_stamp: Some(foundry_proto::settings::QueueStamp {
+                        held: Stamp::NONE,
+                        lost: Some(Stamp::NONE),
+                    }),
                 },
             );
             let what = world.of(Kind::SettingOverwritten).remove(0).what;

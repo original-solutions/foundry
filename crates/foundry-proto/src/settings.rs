@@ -1567,7 +1567,16 @@ pub struct Overwritten {
     pub lost_stamp: Stamp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
-    pub queue_stamp: Option<Stamp>,
+    pub queue_stamp: Option<QueueStamp>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct QueueStamp {
+    pub held: Stamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub lost: Option<Stamp>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1582,6 +1591,8 @@ pub struct KeptFactory {
     pub director: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub priority: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub logins: bool,
 }
 
 impl KeptFactory {
@@ -1591,6 +1602,7 @@ impl KeptFactory {
         machines: false,
         director: false,
         priority: false,
+        logins: false,
     };
 
     fn is_none(&self) -> bool {
@@ -8666,7 +8678,10 @@ pub(crate) mod tests {
                 kept: Some(SettingValue::ProjectFactory(project_factory())),
                 lost: None,
                 lost_stamp: Stamp::NONE,
-                queue_stamp: Some(Stamp::NONE),
+                queue_stamp: Some(QueueStamp {
+                    held: Stamp::NONE,
+                    lost: None,
+                }),
             };
             settings.overwritten.insert(key.clone(), item.clone());
             let written = serde_json::to_value(&item).unwrap();
@@ -8731,6 +8746,13 @@ pub(crate) mod tests {
                         ..KeptFactory::default()
                     },
                     serde_json::json!({"priority": true}),
+                ),
+                (
+                    KeptFactory {
+                        logins: true,
+                        ..KeptFactory::default()
+                    },
+                    serde_json::json!({"logins": true}),
                 ),
             ] {
                 let edit = saves(keeps);

@@ -168,7 +168,7 @@ export type OpenMessage = { n: number, ended: boolean, };
 
 export type Origin = { "kind": "scheduled", schedule: ScheduleId, slot: EpochMs, } | { "kind": "unknown" };
 
-export type Overwritten = { kept: SettingValue | null, lost: SettingValue | null, lost_stamp: Stamp, queue_stamp?: Stamp, };
+export type Overwritten = { kept: SettingValue | null, lost: SettingValue | null, lost_stamp: Stamp, queue_stamp?: QueueStamp, };
 
 export type Plan = { subscription?: string, tier?: string, };
 
@@ -201,6 +201,8 @@ export type ProviderAccounts = { order?: Array<IdentityKey>, disabled?: Array<Id
 export type QueueHold = { key: string, text: string, };
 
 export type QueueLine = { line?: string, try_again?: boolean, };
+
+export type QueueStamp = { held: Stamp, lost?: Stamp, };
 
 export type ReAddId = string;
 

@@ -8,8 +8,8 @@ use foundry_proto::messages::{
 };
 use foundry_proto::settings::{
     CouncilSettings, DirectorSettings, Edit, EditId, EditValue, Family, Overwritten,
-    ProviderAccounts, Returned, Schedule, SettingKey, SettingValue, SharedSettings, Stamp,
-    StampKey,
+    ProviderAccounts, QueueStamp, Returned, Schedule, SettingKey, SettingValue, SharedSettings,
+    Stamp, StampKey,
 };
 use serde::Serialize;
 
@@ -758,6 +758,7 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
             (seen_b, seen_a)
         };
         let mut lost_queue = None;
+        let mut lost_choice = None;
         let (held, alike) = match (held, &mut lost) {
             (
                 Some(Value::Setting(SettingValue::ProjectFactory(mut kept))),
@@ -769,6 +770,7 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
                     [queue_seen(b, key), queue_seen(a, key)]
                 };
                 let both_chose = !covers(held_seen, lost_at) && !covers(lost_seen, held_at);
+                lost_choice = both_chose.then(|| held_at.min(lost_at));
                 later_queue_first((&mut kept, held_at), (other, lost_at));
                 let queue = QueueSettings::of(&kept);
                 if !both_chose {
@@ -817,8 +819,11 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
             }
         };
         let alike = alike || matches!(key, StampKey::Setting(setting) if setting.is_lesson());
-        let queue_stamp = matches!(key, StampKey::Setting(SettingKey::ProjectFactory(_)))
-            .then(|| queue_seen(a, key).0.max(queue_seen(b, key).0));
+        let queue_stamp =
+            matches!(key, StampKey::Setting(SettingKey::ProjectFactory(_))).then(|| QueueStamp {
+                held: queue_seen(a, key).0.max(queue_seen(b, key).0),
+                lost: lost_choice,
+            });
         if let StampKey::Setting(setting) = key
             && !alike
             && ((!covers(seen_a, sb) && !covers(seen_b, sa))
@@ -844,17 +849,20 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         }
         put(&mut out, key, held, stamp);
     }
-    for (setting, item, stamp) in conflicts {
-        let held_lost = out.overwritten.get(&setting).map(|i| i.lost_stamp);
+    for (setting, mut item, stamp) in conflicts {
         let key = StampKey::Overwritten(setting);
         let held = self::stamp(&out, &key);
-        let replaces = match held_lost {
-            None => true,
-            Some(held_lost) => (stamp, item.lost_stamp) > (held, held_lost),
-        };
-        if replaces {
-            put(&mut out, &key, Some(Value::Item(item)), stamp.max(held));
+        if let Some(there) = out.overwritten.get_mut(key.setting()) {
+            match (stamp, item.lost_stamp).cmp(&(held, there.lost_stamp)) {
+                std::cmp::Ordering::Less => continue,
+                std::cmp::Ordering::Equal => {
+                    settle_items(there, &mut item);
+                    continue;
+                }
+                std::cmp::Ordering::Greater => {}
+            }
         }
+        put(&mut out, &key, Some(Value::Item(item)), stamp.max(held));
     }
     for side in [a, b] {
         for (provider, accounts) in &side.accounts.providers {
