@@ -4092,6 +4092,7 @@ mod the_launch {
                         reason: format!("the reason for {id}"),
                     })
                     .collect(),
+                ..Asked::default()
             }
         }
 
@@ -4336,6 +4337,135 @@ mod the_launch {
                 text.contains("These findings need no change: F1."),
                 "{text}"
             );
+        }
+
+        mod answered_from_foundry {
+            use foundry_proto::factory::{AnswerKind, GivenAnswer};
+
+            use super::*;
+
+            fn stored(rig: &Rig, run: &RunId, kind: AnswerKind, text: &str) {
+                rig.ledger
+                    .run_answers()
+                    .answer(
+                        run,
+                        vec![GivenAnswer {
+                            id: "F1".into(),
+                            kind,
+                            text: text.into(),
+                        }],
+                    )
+                    .unwrap();
+            }
+
+            fn posted(rig: &Rig, run: &RunId) {
+                let id = rig.sim.comment_as(DIRECTOR, "what the board posted");
+                rig.ledger
+                    .run_answers()
+                    .posted(run, &format!("{PULL}#issuecomment-{id}"))
+                    .unwrap();
+            }
+
+            #[test]
+            fn a_fix_reaches_the_next_session_as_its_instruction() {
+                let rig = rig_for_second_attempt();
+                let run = stop(&rig, &asked(&["F1"], &[]));
+                stored(&rig, &run, AnswerKind::Fix, "Widen the change.");
+                posted(&rig, &run);
+                let next = starts(&rig);
+                let text = first_message(rig, &next);
+                assert!(text.contains("F1: Widen the change."), "{text}");
+            }
+
+            #[test]
+            fn a_settled_finding_needs_no_change_in_the_next_session() {
+                let rig = rig_for_second_attempt();
+                let run = stop(&rig, &asked(&["F1"], &[]));
+                stored(&rig, &run, AnswerKind::Settle, "Keep it.");
+                posted(&rig, &run);
+                let next = starts(&rig);
+                let text = first_message(rig, &next);
+                assert!(
+                    text.contains("These findings need no change: F1."),
+                    "{text}"
+                );
+            }
+
+            #[test]
+            fn each_recorded_case_reaches_the_next_session_as_it_was_answered_on_the_board() {
+                let shared: serde_json::Value = serde_json::from_str(include_str!(
+                    "../../../../../../web/src/recorded_decision_cases.json"
+                ))
+                .unwrap();
+                let shared = shared["cases"].as_array().unwrap();
+                assert_eq!(shared.len(), CASES.len());
+                for (case, shared) in CASES.iter().zip(shared) {
+                    let director = shared["director"].as_str().unwrap();
+                    assert!(director.starts_with(case.said), "{director}");
+                    let disputed: Vec<String> =
+                        case.disputed.iter().map(|id| (*id).into()).collect();
+                    let ruled = arbiter::rulings(director, &disputed);
+                    let settled = format!("These findings need no change: {}.", case.asked);
+                    for kind in [AnswerKind::Settle, AnswerKind::Fix] {
+                        let rig = rig_for_second_attempt();
+                        let run = stop(
+                            &rig,
+                            &Asked {
+                                questions: decision::questions(director, &ruled),
+                                decided: decision::decided(&ruled),
+                                ..asked(&[], &[])
+                            },
+                        );
+                        let answer = GivenAnswer {
+                            id: case.asked.into(),
+                            kind,
+                            text: "Said on the board.".into(),
+                        };
+                        rig.ledger.run_answers().answer(&run, vec![answer]).unwrap();
+                        posted(&rig, &run);
+                        let next = starts(&rig);
+                        let text = first_message(rig, &next);
+                        let fix = format!("{}: Said on the board.", case.asked);
+                        assert_eq!(
+                            text.contains(&settled),
+                            kind == AnswerKind::Settle,
+                            "{text}"
+                        );
+                        assert_eq!(text.contains(&fix), kind == AnswerKind::Fix, "{text}");
+                    }
+                }
+            }
+
+            #[test]
+            fn an_answer_that_is_not_posted_yet_starts_nothing() {
+                let rig = rig_for_second_attempt();
+                let run = stop(&rig, &asked(&["F1"], &[]));
+                stored(&rig, &run, AnswerKind::Fix, "Widen the change.");
+                waits(&rig, "F1");
+            }
+
+            #[test]
+            fn the_newest_of_the_board_and_an_instructors_comment_wins() {
+                for (board_last, kept) in [(true, "Widen the change."), (false, "Drop it.")] {
+                    let rig = rig_for_second_attempt();
+                    let run = stop(&rig, &asked(&["F1"], &[]));
+                    stored(&rig, &run, AnswerKind::Fix, "Widen the change.");
+                    if board_last {
+                        rig.sim.comment_as("tom", "fix F1: Drop it.");
+                        posted(&rig, &run);
+                    } else {
+                        posted(&rig, &run);
+                        rig.sim.comment_as("tom", "fix F1: Drop it.");
+                    }
+                    let next = starts(&rig);
+                    let answered = match question::last(&rig.ledger.read(&next).unwrap()) {
+                        Some(question::Told::Answered(answered)) => answered,
+                        other => panic!("{other:?}"),
+                    };
+                    assert_eq!(answered.answers.len(), 1);
+                    assert_eq!(answered.answers[0].text, kept);
+                }
+            }
         }
 
         #[test]

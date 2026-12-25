@@ -18,6 +18,12 @@ export type AgentHeldModel = { model: string, efforts?: Array<string>, };
 
 export type AgentModel = { model: string, effort: string, };
 
+export type AnswerFailure = { part: AnswerPart, reason: string, };
+
+export type AnswerKind = "settle" | "fix";
+
+export type AnswerPart = "post" | "resume";
+
 export type AnswersPerIssue = number;
 
 export type AnyRecord = { "kind": "workspace" } & Rec<Workspace> | { "kind": "terminal" } & Rec<Terminal> | { "kind": "session" } & Rec<Session> | { "kind": "machine_sample" } & Rec<MachineSample>;
@@ -87,6 +93,8 @@ export type GateInfraDetail = { run: RunId, reason: string, failures: number, pa
 export type GatewayKeys = { key: boolean, management: boolean, url?: GatewayUrlSource, };
 
 export type GatewayUrlSource = "stored" | "install" | "none";
+
+export type GivenAnswer = { id: string, kind: AnswerKind, text: string, };
 
 export type HeldAnswer = { text: string, citations?: Array<HeldCitation>, learnings?: Array<HeldLearning>, };
 

@@ -64,6 +64,28 @@ describe("a stuck build session's page", () => {
     expect(shown.queryByRole("button", { name: "Forget" })).toBeNull();
   });
 
+  describe("when the Director asked a question", () => {
+    const pr_url = "https://github.com/o/r/pull/9";
+    const asked = (answer?: { kind: "settle"; text: string; by: string }) => stuck({ code: "arbiter-unsure", decision: { pr_url, questions: [{ id: "f3", question: "Is the risk accepted?", choices: [], ...(answer && { answer }) }] } });
+
+    it("sends the person to the question on the board in place of Retry", async () => {
+      fakeDaemon({ [FEED]: feed });
+      await page([asked()]);
+      const shown = within(screen.getByTestId("terminal-pane"));
+      const said = await shown.findByText((_, node) => node?.tagName === "P" && node.textContent === "The Director asks a question. Answer it on the run's card on the Flow board, or on the pull request.");
+      expect(within(said).getByRole("link", { name: "Flow board" }).getAttribute("href")).toBe(`/?card=${RUN}`);
+      expect(within(said).getByRole("link", { name: "pull request" }).getAttribute("href")).toBe(pr_url);
+      expect(names()).toEqual(["Resume"]);
+    });
+
+    it("offers Retry again once the question is answered", async () => {
+      fakeDaemon({ [FEED]: feed });
+      await page([asked({ kind: "settle", text: "Yes.", by: "ops" })]);
+      await waitFor(() => expect(names()).toEqual(["Retry", "Resume"]));
+      expect(screen.queryByText(/The Director asks a question/)).toBeNull();
+    });
+  });
+
   it("posts the message to the run's resume route, never to unsettle, and says it was asked", async () => {
     const daemon = fakeDaemon({ [FEED]: feed, [RESUME]: () => json(200, { asked: true }) });
     await page([stuck()]);

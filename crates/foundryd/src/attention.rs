@@ -967,6 +967,10 @@ fn run_stuck_todo(code: Option<&StuckCode>, reason: &str) -> &'static str {
             "Read the factory's last comment on the issue, answer it there or fix the cause, then \
              move the issue out of factory:stuck"
         }
+        Some(StuckCode::ArbiterUnsure) => {
+            "Answer the Director's question on the run's card on the Flow board, or as the \
+             factory's last comment on the issue says"
+        }
         _ => {
             "Read the factory's last comment on the issue, fix the cause, then move the issue out of \
              factory:stuck"
@@ -5122,6 +5126,9 @@ mod tests {
         const OTHER_TODO: &str = "Read the factory's last comment on the issue, fix the cause, \
                                   then move the issue out of factory:stuck";
 
+        const UNSURE_TODO: &str = "Answer the Director's question on the run's card on the Flow \
+                                   board, or as the factory's last comment on the issue says";
+
         fn coded_todo(code: Option<StuckCode>, reason: &str) -> String {
             let mut world = World::new();
             let project = world.factory_project(true);
@@ -5142,6 +5149,17 @@ mod tests {
                 assert_eq!(
                     coded_todo(Some(StuckCode::TimeLimit), reason),
                     TIME_LIMIT_TODO,
+                    "{reason}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_run_that_waits_for_an_answer_says_to_answer_its_question_whatever_the_reason_says() {
+            for reason in [TIME_LIMIT, SESSION_WAITING, MODEL_REQUEST_FAILED, "unsure"] {
+                assert_eq!(
+                    coded_todo(Some(StuckCode::ArbiterUnsure), reason),
+                    UNSURE_TODO,
                     "{reason}"
                 );
             }

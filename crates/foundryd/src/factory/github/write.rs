@@ -531,8 +531,12 @@ impl<G: Gh> super::DirectorPoster for GhDirector<G> {
         &self.login
     }
 
+    fn as_posted(&self, text: &str) -> Result<String, TrackerError> {
+        Ok(text::for_comment(&self.shown(text)?))
+    }
+
     fn post_comment(&self, repo: &str, issue: u64, text: &str) -> Result<String, TrackerError> {
-        let body = text::for_comment(&self.shown(text)?);
+        let body = self.as_posted(text)?;
         let url = self.posted(repo, issue, &body, ".html_url")?;
         match url.trim() {
             "" => Err(TrackerError::Other {

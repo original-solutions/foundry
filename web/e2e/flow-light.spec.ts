@@ -19,7 +19,7 @@ test("the Flow board and the top bar are light in the light theme, and an open t
   await expect(card).toBeVisible();
   expect(await background(page.locator("[data-flow]"))).toBe("rgb(245, 246, 247)");
   expect(await background(page.getByRole("banner"))).toBe("rgb(245, 246, 247)");
-  expect(await background(card)).toBe("rgb(255, 255, 255)");
+  await expect(card).toHaveCSS("background-color", "rgb(255, 255, 255)");
 
   await card.click();
   const peek = page.getByRole("complementary", { name: "Peek at light work" });

@@ -27,6 +27,7 @@ use foundry_proto::factory::{RunId, TurnMode};
 
 use super::lifecycle::State;
 use super::lifecycle::approval::{Approval, TextCheck};
+use super::text;
 use super::worker::Target;
 
 pub use fake::{DirectorCall, FakeGitHub, FakeIssue, FakeMerge, FakePull, FakeTracker};
@@ -123,6 +124,10 @@ pub type ArbiterPosting = Arc<dyn Fn() -> Result<Poster, NoPoster> + Send + Sync
 
 pub trait DirectorPoster: Send + Sync + std::fmt::Debug {
     fn login(&self) -> &str;
+
+    fn as_posted(&self, text: &str) -> Result<String, TrackerError> {
+        Ok(text::for_comment(text))
+    }
 
     fn post_comment(&self, repo: &str, issue: u64, text: &str) -> Result<String, TrackerError>;
 

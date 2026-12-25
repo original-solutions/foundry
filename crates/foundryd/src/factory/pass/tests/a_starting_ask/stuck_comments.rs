@@ -472,6 +472,7 @@ mod an_instructors_comment {
             url: "https://github.com/original-solutions/foundry/pull/12".into(),
             questions: vec![],
             decided: vec![],
+            ..Default::default()
         };
         let answered = crate::factory::runs::question::Answered {
             run: RunId::new(REPO, 7, 1).unwrap(),

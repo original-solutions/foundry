@@ -13,7 +13,7 @@ pub const REASON_LIMIT: usize = 500;
 pub const RULING_STOPPED: &str = "the ruling was stopped";
 pub const TIME_LIMIT: Duration = Duration::from_secs(30 * 60);
 
-const SETTLE: &str = "settle ";
+pub(super) const SETTLE: &str = "settle ";
 const STANDS: &str = "Stands:";
 const FIELD: &str = " | ";
 
@@ -148,7 +148,7 @@ fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '-'
 }
 
-fn names(text: &str, id: &str) -> bool {
+pub(super) fn names(text: &str, id: &str) -> bool {
     !id.is_empty()
         && text.match_indices(id).any(|(at, _)| {
             let before = text[..at].chars().next_back();
@@ -300,7 +300,7 @@ pub fn read_comment(
     )
 }
 
-fn last_line(text: &str) -> Option<&str> {
+pub(super) fn last_line(text: &str) -> Option<&str> {
     text.lines().map(str::trim).rfind(|line| !line.is_empty())
 }
 

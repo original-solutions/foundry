@@ -229,6 +229,15 @@ impl Ledger {
         )
     }
 
+    pub fn run_answers(&self) -> crate::factory::run_answers::RunAnswers {
+        crate::factory::run_answers::RunAnswers::new(
+            self.store.clone(),
+            self.me,
+            self.generation,
+            self.hide.clone(),
+        )
+    }
+
     /// The same ledger, stamping events with `wall`.
     pub fn with_wall(self, wall: WallClock) -> Self {
         Self { wall, ..self }
