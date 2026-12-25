@@ -40,8 +40,8 @@ use foundry_proto::factory::{FactoryBody, FactoryRecord};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
     ACCOUNTS_SINCE, AWAY_SINCE, COUNCIL_SETTLE_SINCE, DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE,
-    FACTORY_RESUME_SINCE, HOST_SESSIONS_SINCE, HOSTS_SINCE, PROTOCOL, PeerMessage,
-    QUEUE_RECORD_SINCE, RUN_ANSWER_SINCE,
+    FACTORY_RESUME_SINCE, HOST_SESSIONS_SINCE, HOSTS_SINCE, NEWER_KINDS_SINCE, NewerKinds,
+    PROTOCOL, PeerMessage, QUEUE_RECORD_SINCE, RUN_ANSWER_SINCE,
 };
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
@@ -62,16 +62,9 @@ pub(super) fn is_message(text: &str) -> bool {
         .is_ok_and(|message| message["type"] == "factory_records")
 }
 
-pub(super) async fn versions(
-    inner: &Inner,
-    carries: u16,
-    ask_all_of: Option<MachineId>,
-) -> BTreeMap<MachineId, u64> {
+pub(super) async fn versions(inner: &Inner, carries: u16) -> BTreeMap<MachineId, u64> {
     match on_store(&inner.store, |store| store.factory_versions()).await {
         Ok(mut versions) => {
-            if let Some(peer) = ask_all_of {
-                versions.remove(&peer);
-            }
             let held_back: Vec<&'static str> = HELD_BACK
                 .iter()
                 .filter(|&&(_, since)| since > carries)
@@ -138,12 +131,47 @@ fn owed(speak: u16) -> Option<u16> {
         .max()
 }
 
-pub(super) async fn from_zero(inner: &Inner, peer: MachineId, speak: Option<u16>) -> (bool, u16) {
+fn owes(done: u16, speak: u16) -> bool {
+    owed(speak).is_some_and(|owed| done < owed)
+}
+
+pub(super) struct Asks {
+    peer: MachineId,
+    from_zero: bool,
+    newer_than: Option<u16>,
+    pub(super) carries: u16,
+}
+
+impl Asks {
+    pub(super) fn of(&self, versions: &mut BTreeMap<MachineId, u64>) -> Option<NewerKinds> {
+        let held = if self.from_zero {
+            versions.remove(&self.peer)
+        } else {
+            versions.get(&self.peer).copied()
+        };
+        self.newer_than.map(|done| NewerKinds {
+            done,
+            held: held.unwrap_or(0),
+        })
+    }
+}
+
+pub(super) async fn from_zero(inner: &Inner, peer: MachineId, speak: Option<u16>) -> Asks {
     match on_store(&inner.store, move |store| store.factory_catch_up(peer)).await {
         Ok(held) => {
             let carries = speak.or(held.spoke).unwrap_or(PROTOCOL);
-            let asks = owed(carries).is_some_and(|owed| held.done.is_none_or(|done| done < owed));
-            (asks, carries)
+            let newest = speak.unwrap_or(PROTOCOL);
+            Asks {
+                peer,
+                from_zero: match held.done {
+                    Some(done) => owes(done, carries),
+                    None => owed(carries).is_some(),
+                },
+                newer_than: held
+                    .done
+                    .filter(|&done| newest >= NEWER_KINDS_SINCE && owes(done, newest)),
+                carries,
+            }
         }
         Err(error) => {
             let carries = speak.unwrap_or(PROTOCOL);
@@ -153,7 +181,12 @@ pub(super) async fn from_zero(inner: &Inner, peer: MachineId, speak: Option<u16>
                  its hello names this machine's newest record a protocol {carries} link \
                  carries: {error}"
             );
-            (false, carries)
+            Asks {
+                peer,
+                from_zero: false,
+                newer_than: None,
+                carries,
+            }
         }
     }
 }
@@ -177,23 +210,30 @@ pub(super) async fn spoke(inner: &Inner, peer: MachineId, speak: u16) {
 
 /// A catch-up from zero of a peer's factory records that has not yet run to its end on this
 /// link.
-pub(super) struct Catching {
-    end: u64,
+pub(super) enum Catching {
+    EveryKind { end: u64 },
+    NewerKinds,
 }
 
 impl Catching {
-    pub(super) fn new(asked: bool, speak: u16, end: Option<u64>) -> Option<Self> {
+    pub(super) fn new(asks: &Asks, speak: u16, end: Option<u64>) -> Option<Self> {
+        if speak >= NEWER_KINDS_SINCE && asks.newer_than.is_some() {
+            return Some(Self::NewerKinds);
+        }
         let end = end.filter(|&end| end > 0)?;
-        (asked && speak >= CATCH_UP_SINCE).then_some(Self { end })
+        (asks.from_zero && speak >= CATCH_UP_SINCE).then_some(Self::EveryKind { end })
     }
 
     /// Whether a factory message from `peer` that was taken in full, holding `records`, ends
-    /// the catch-up: a record of the peer's at or above the end was in it.
+    /// the catch-up: it held the peer's record at the end or, for newer kinds alone, none.
     pub(super) fn ends_with<R: ToStore>(&self, peer: MachineId, records: &[R]) -> bool {
-        records
-            .iter()
-            .map(ToStore::record)
-            .any(|record| record.owner == peer && record.version >= self.end)
+        match self {
+            Self::EveryKind { end } => records
+                .iter()
+                .map(ToStore::record)
+                .any(|record| record.owner == peer && record.version >= *end),
+            Self::NewerKinds => records.is_empty(),
+        }
     }
 }
 
@@ -226,6 +266,13 @@ pub(super) struct Cursor {
     more: bool,
     /// When the warning that they cannot be read last went.
     warned: Option<Instant>,
+    only: Option<Only>,
+}
+
+#[derive(Clone)]
+struct Only {
+    kinds: Vec<&'static str>,
+    upto: u64,
 }
 
 impl Cursor {
@@ -237,8 +284,81 @@ impl Cursor {
             pending: Vec::new(),
             more: false,
             warned: None,
+            only: None,
         }
     }
+
+    fn again(asked: NewerKinds, speak: u16) -> Self {
+        let kinds = HELD_BACK
+            .iter()
+            .filter(|&&(_, since)| asked.done < since && since <= speak)
+            .map(|&(kind, _)| kind)
+            .collect();
+        Self {
+            more: true,
+            only: Some(Only {
+                kinds,
+                upto: asked.held,
+            }),
+            ..Self::new(0)
+        }
+    }
+
+    fn waits(&self) -> bool {
+        self.more || !self.pending.is_empty()
+    }
+}
+
+pub(super) struct Feed {
+    own: Cursor,
+    again: Option<Cursor>,
+}
+
+impl Feed {
+    pub(super) fn new(held: u64, newer_kinds: Option<NewerKinds>, speak: u16) -> Self {
+        let asked = newer_kinds.filter(|_| speak >= NEWER_KINDS_SINCE);
+        Self {
+            own: Cursor::new(asked.map_or(held, |asked| asked.held)),
+            again: asked.map(|asked| Cursor::again(asked, speak)),
+        }
+    }
+}
+
+pub(super) async fn feed(
+    inner: &Inner,
+    send: &Sender<String>,
+    peer: MachineId,
+    speak: u16,
+    feed: &mut Feed,
+    room: bool,
+) -> Sent {
+    let before = feed.own.sent;
+    let own = send_own(inner, send, peer, speak, &mut feed.own, room).await;
+    let Some(again) = &mut feed.again else {
+        return own;
+    };
+    if own != Sent::Done {
+        return own;
+    }
+    if feed.own.sent != before {
+        return Sent::More;
+    }
+    let sent = send_own(inner, send, peer, speak, again, room).await;
+    if sent != Sent::Done || again.waits() {
+        return sent;
+    }
+    let ended = match encode_fitting(speak, &[], FACTORY_BATCH_BYTES) {
+        Ok((_, text)) => text,
+        Err(error) => {
+            tracing::warn!("sync: {peer} is not told its catch-up ended: {error}");
+            return Sent::Done;
+        }
+    };
+    if !pieces::send(send, speak, ended).await {
+        return Sent::Closed;
+    }
+    feed.again = None;
+    Sent::Done
 }
 
 /// What one round of [`send_own`] did.
@@ -274,16 +394,19 @@ pub(super) async fn send_own(
     room: bool,
 ) -> Sent {
     if !room {
-        return if cursor.more || !cursor.pending.is_empty() {
+        return if cursor.waits() {
             Sent::More
         } else {
             Sent::Done
         };
     }
     if cursor.pending.is_empty() {
-        let (me, above) = (inner.me, cursor.sent);
-        match on_store(&inner.store, move |store| {
-            store.factory_since(me, above, BATCH)
+        let (me, above, only) = (inner.me, cursor.sent, cursor.only.clone());
+        match on_store(&inner.store, move |store| match only {
+            None => store.factory_since(me, above, BATCH),
+            Some(Only { kinds, upto }) => {
+                store.factory_of_kinds_since(me, &kinds, above, upto, BATCH)
+            }
         })
         .await
         {
@@ -339,7 +462,7 @@ pub(super) async fn send_own(
         return Sent::Closed;
     }
     cursor.sent = cursor.sent.max(newest);
-    if cursor.more || !cursor.pending.is_empty() {
+    if cursor.waits() {
         Sent::More
     } else {
         Sent::Done
@@ -1323,7 +1446,7 @@ mod tests {
                 (HOSTS_SINCE - 1, 1),
                 (MIN_PROTOCOL, 1),
             ] {
-                let named = versions(&peers.inner, speak, None).await;
+                let named = versions(&peers.inner, speak).await;
                 assert_eq!(
                     named,
                     BTreeMap::from([(me, own), (other, 7)]),
@@ -1338,12 +1461,12 @@ mod tests {
             let (_data, peers) = mine(vec![host_session(1), host_workspace(2)]);
             let me = peers.inner.me;
             assert!(
-                versions(&peers.inner, HOST_SESSIONS_SINCE - 1, None)
+                versions(&peers.inner, HOST_SESSIONS_SINCE - 1)
                     .await
                     .is_empty()
             );
             assert_eq!(
-                versions(&peers.inner, HOST_SESSIONS_SINCE, None).await,
+                versions(&peers.inner, HOST_SESSIONS_SINCE).await,
                 BTreeMap::from([(me, 2)])
             );
         }
@@ -1936,7 +2059,7 @@ mod tests {
                 let me = peers.inner.me;
                 for (speak, own) in [(AWAY_SINCE - 1, 1), (AWAY_SINCE, 2)] {
                     assert_eq!(
-                        versions(&peers.inner, speak, None).await,
+                        versions(&peers.inner, speak).await,
                         BTreeMap::from([(me, own)]),
                         "protocol {speak}"
                     );
@@ -2027,6 +2150,84 @@ mod tests {
                 peers(|me| vec![by(me, event(1, 10)), answer(me, 2), by(me, event(3, 10))]);
             assert_eq!(sent_to(&peers, RUN_ANSWER_SINCE - 1).await, (vec![1, 3], 3));
             assert_eq!(sent_to(&peers, RUN_ANSWER_SINCE).await, (vec![1, 2, 3], 3));
+        }
+    }
+
+    mod newer_kinds {
+        use super::run_answers::answer;
+        use super::settle_from_foundry::settle;
+        use super::*;
+
+        fn rewrite(data: &tempfile::TempDir, version: i64, from: &str, to: &str) {
+            let changed = rusqlite::Connection::open(data.path().join("foundry.db"))
+                .unwrap()
+                .execute(
+                    "UPDATE factory_records SET record = replace(record, ?2, ?3)
+                     WHERE version = ?1",
+                    rusqlite::params![version, from, to],
+                )
+                .unwrap();
+            assert_eq!(changed, 1);
+        }
+
+        async fn fed(peers: &Peers, asked: &mut Feed) -> Vec<Vec<u64>> {
+            let (send, mut recv) = tokio::sync::mpsc::channel::<String>(64);
+            let peer = MachineId::random();
+            while feed(&peers.inner, &send, peer, PROTOCOL, asked, true).await == Sent::More {}
+            drop(send);
+            let mut messages = Vec::new();
+            while let Some(text) = recv.recv().await {
+                let message: PeerMessage = serde_json::from_str(&text).unwrap();
+                let PeerMessage::FactoryRecords { records, .. } = message else {
+                    panic!("{text}");
+                };
+                messages.push(records.iter().map(|record| record.version).collect());
+            }
+            messages
+        }
+
+        #[test]
+        fn the_kinds_asked_for_came_after_the_noted_protocol_and_up_to_the_links() {
+            let kinds = |done, speak| {
+                Cursor::again(NewerKinds { done, held: 9 }, speak)
+                    .only
+                    .unwrap()
+                    .kinds
+            };
+            assert_eq!(
+                kinds(QUEUE_RECORD_SINCE - 1, RUN_ANSWER_SINCE),
+                ["queue", "run_answer"]
+            );
+            assert_eq!(kinds(QUEUE_RECORD_SINCE, RUN_ANSWER_SINCE), ["run_answer"]);
+            assert_eq!(
+                kinds(QUEUE_RECORD_SINCE - 1, RUN_ANSWER_SINCE - 1),
+                ["queue"]
+            );
+            assert!(kinds(RUN_ANSWER_SINCE, PROTOCOL).is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_record_that_cannot_be_read_keeps_the_catch_up_open_until_it_can() {
+            let owner = MachineId::random();
+            let (data, peers) = holding_own(vec![
+                event(1, 10),
+                settle(owner, 2),
+                answer(owner, 3),
+                event(4, 10),
+                event(5, 10),
+            ]);
+            let asked = NewerKinds {
+                done: RUN_ANSWER_SINCE - 1,
+                held: 4,
+            };
+            let mut feed = Feed::new(0, Some(asked), PROTOCOL);
+            rewrite(&data, 3, "\"run_answer\"", "\"not_a_kind\"");
+            assert_eq!(fed(&peers, &mut feed).await, [vec![5]]);
+            assert_eq!(fed(&peers, &mut feed).await, [[0; 0]; 0]);
+
+            rewrite(&data, 3, "\"not_a_kind\"", "\"run_answer\"");
+            assert_eq!(fed(&peers, &mut feed).await, [vec![3], vec![]]);
+            assert_eq!(fed(&peers, &mut feed).await, [[0; 0]; 0]);
         }
     }
 
