@@ -3436,6 +3436,7 @@ async fn project_factory(
     view.edit(Edit::SetProjectFactory {
         project,
         factory: factory.clone(),
+        fields: Vec::new(),
     })
     .await?;
     // A login is no secret, but it is hidden like any string while the store reads, and is given in

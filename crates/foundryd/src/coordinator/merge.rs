@@ -29,7 +29,7 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
             Some(Value::Setting(SettingValue::Schedule(schedule)))
         }
         EditValue::Sets(SettingValue::ProjectFactory(mut factory)) => {
-            factory.queue_stamp = queue_stamp(held, &key, &factory, Stamp { seq, by: me });
+            choose_queue(held, edit, &mut factory, Stamp { seq, by: me });
             Some(Value::Setting(SettingValue::ProjectFactory(factory)))
         }
         EditValue::Sets(value) => Some(Value::Setting(value)),
@@ -78,16 +78,21 @@ fn limit_stamp(held: &SharedSettings, next: &Schedule, at: Stamp) -> Stamp {
     }
 }
 
-fn queue_stamp(held: &SharedSettings, key: &StampKey, next: &ProjectFactory, at: Stamp) -> Stamp {
-    let ours = match get(held, key) {
-        Some(Value::Setting(SettingValue::ProjectFactory(ours))) => ours,
-        _ => ProjectFactory::default(),
+fn choose_queue(held: &SharedSettings, edit: &Edit, next: &mut ProjectFactory, at: Stamp) {
+    let Edit::SetProjectFactory {
+        project, fields, ..
+    } = edit
+    else {
+        return;
     };
-    if same_queue(next, &ours) {
+    let unset = ProjectFactory::default();
+    let ours = held.project_factory.get(project).unwrap_or(&unset);
+    (next.merge_queue, next.release_manager) = ours.queue_with(next, fields);
+    next.queue_stamp = if same_queue(next, ours) {
         ours.queue_stamp
     } else {
         at
-    }
+    };
 }
 
 fn same_queue(a: &ProjectFactory, b: &ProjectFactory) -> bool {
@@ -287,7 +292,7 @@ fn keep_pool(held: &SharedSettings, copy: &mut SharedSettings) {
     }
 }
 
-pub(super) fn keep_queue(theirs: &mut ProjectFactory, ours: &ProjectFactory) {
+fn keep_queue(theirs: &mut ProjectFactory, ours: &ProjectFactory) {
     theirs.merge_queue = ours.merge_queue;
     theirs.release_manager = ours.release_manager;
     theirs.queue_stamp = ours.queue_stamp;

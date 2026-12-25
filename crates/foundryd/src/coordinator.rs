@@ -108,7 +108,7 @@ use edit_rules::{
     changes_schedule, changes_schedule_effort, changes_schedule_limit, codex_listing_refusal,
     held_back_for_codex, held_back_for_director, held_back_for_merge_queue, held_back_for_pool,
     held_back_for_relay, held_back_for_schedule_change, held_back_for_schedule_effort,
-    held_back_for_schedule_limit, held_pool, keep_director, keep_merge_queue, keep_schedule_effort,
+    held_back_for_schedule_limit, held_pool, keep_director, keep_schedule_effort,
     passed_on_refusal_of, relay_refusal, template_of, turns_relay_on,
 };
 #[cfg(test)]
@@ -1330,7 +1330,6 @@ impl Coordinator {
     ) -> Result<Edit, Refusal> {
         if let Some(speaks) = from.and_then(|from| lock(&self.speaks).get(&from).copied()) {
             keep_director(held, &mut edit, speaks)?;
-            keep_merge_queue(held, &mut edit, speaks);
         }
         Ok(edit)
     }
@@ -2145,6 +2144,7 @@ mod tests {
             &Edit::SetProjectFactory {
                 project,
                 factory: one.clone(),
+                fields: Vec::new(),
             },
             id(A),
         );
@@ -2184,6 +2184,7 @@ mod tests {
             &Edit::SetProjectFactory {
                 project,
                 factory: one.clone(),
+                fields: Vec::new(),
             },
             id(A),
         );
@@ -2253,6 +2254,7 @@ mod tests {
             &Edit::SetProjectFactory {
                 project,
                 factory: foundry_proto::factory::ProjectFactory::default(),
+                fields: Vec::new(),
             },
             id(A),
         );
@@ -5252,6 +5254,7 @@ mod tests {
                 logins: logins.iter().map(|l| (*l).to_owned()).collect(),
                 ..ProjectFactory::default()
             },
+            fields: Vec::new(),
         };
         let (why, field) = refusal(&h, &with(&["someone"])).await;
         assert_eq!(field, Some("logins"));
@@ -5260,6 +5263,7 @@ mod tests {
         let off = Edit::SetProjectFactory {
             project: portal().id,
             factory: ProjectFactory::default(),
+            fields: Vec::new(),
         };
         numbered_ok(&h, &off).await;
     }
@@ -5461,6 +5465,7 @@ mod tests {
                 logins: vec!["tomkaczocha".into()],
                 ..ProjectFactory::default()
             },
+            fields: Vec::new(),
         };
         numbered_ok(&h, &on).await;
         numbered_ok(&h, &remove_project(1)).await;
@@ -8113,6 +8118,7 @@ mod tests {
             Edit::SetProjectFactory {
                 project: portal().id,
                 factory: factory(on, paused, logins),
+                fields: Vec::new(),
             }
         }
 
@@ -9533,6 +9539,7 @@ mod tests {
             Edit::SetProjectFactory {
                 project: portal().id,
                 factory,
+                fields: Vec::new(),
             }
         }
 
@@ -10306,6 +10313,7 @@ mod tests {
                 &Edit::SetProjectFactory {
                     project: other(),
                     factory: factory(&["builder"], "", "amy"),
+                    fields: Vec::new(),
                 },
                 id(A),
             );
@@ -10440,6 +10448,7 @@ mod tests {
                 &Edit::SetProjectFactory {
                     project: other(),
                     factory: factory(&["builder"], "", "amy"),
+                    fields: Vec::new(),
                 },
                 id(A),
             );
@@ -10517,6 +10526,7 @@ mod tests {
                 &Edit::SetProjectFactory {
                     project: other(),
                     factory: factory(&["builder"], "", "amy"),
+                    fields: Vec::new(),
                 },
                 id(B),
             );
@@ -10554,6 +10564,7 @@ mod tests {
             let edit = Edit::SetProjectFactory {
                 project: project(8, "other").id,
                 factory: paused("boss"),
+                fields: Vec::new(),
             };
             assert_eq!(
                 coordinator.uncarried(id(B), &edit, Held::of(&held, &edit)),
@@ -10635,6 +10646,21 @@ mod tests {
             }
         }
 
+        fn chosen(factory: ProjectFactory) -> Edit {
+            naming(
+                &[ProjectFactory::MERGE_QUEUE, ProjectFactory::RELEASE_MANAGER],
+                factory,
+            )
+        }
+
+        fn naming(names: &[&str], factory: ProjectFactory) -> Edit {
+            Edit::SetProjectFactory {
+                project: portal().id,
+                factory,
+                fields: names.iter().map(|name| (*name).to_owned()).collect(),
+            }
+        }
+
         fn unqueued() -> ProjectFactory {
             factory(&["builder"], "", "boss")
         }
@@ -10662,7 +10688,7 @@ mod tests {
         }
 
         fn in_queue() -> SharedSettings {
-            numbered(&base(), &edit_of(queued(MergeQueue::Press)), id(A))
+            numbered(&base(), &chosen(queued(MergeQueue::Press)), id(A))
         }
 
         fn as_older(settings: &SharedSettings) -> SharedSettings {
@@ -10694,10 +10720,20 @@ mod tests {
         #[tokio::test]
         async fn a_factory_edit_from_a_peer_below_the_queue_keeps_the_held_queue_and_release_manager()
          {
-            for (speaks, expected) in [
-                (Some(BEFORE_QUEUE), (MergeQueue::Press, false)),
-                (Some(QUEUE_RECORD_SINCE), (MergeQueue::Off, true)),
-                (None, (MergeQueue::Off, true)),
+            let sent = paused(unqueued());
+            for (speaks, edit, expected) in [
+                (
+                    Some(BEFORE_QUEUE),
+                    edit_of(sent.clone()),
+                    (MergeQueue::Press, false),
+                ),
+                (None, edit_of(sent.clone()), (MergeQueue::Press, false)),
+                (
+                    Some(QUEUE_RECORD_SINCE),
+                    chosen(sent.clone()),
+                    (MergeQueue::Off, true),
+                ),
+                (None, chosen(sent), (MergeQueue::Off, true)),
             ] {
                 let (_dir, coordinator) = alone_with(&[portal()]);
                 coordinator
@@ -10705,7 +10741,7 @@ mod tests {
                         None,
                         Instant::now(),
                         EditId::random(),
-                        edit_of(queued(MergeQueue::Press)),
+                        chosen(queued(MergeQueue::Press)),
                     )
                     .await
                     .unwrap();
@@ -10714,46 +10750,13 @@ mod tests {
                     lock(&coordinator.speaks).insert(peer, speaks);
                 }
                 coordinator
-                    .edit_from(
-                        Some(peer),
-                        Instant::now(),
-                        EditId::random(),
-                        edit_of(paused(unqueued())),
-                    )
+                    .edit_from(Some(peer), Instant::now(), EditId::random(), edit)
                     .await
                     .unwrap();
                 let stored = coordinator.held().await.unwrap();
                 assert!(at(&stored).paused, "{speaks:?}");
                 assert_eq!(queue_of(at(&stored)), expected, "{speaks:?}");
             }
-        }
-
-        #[tokio::test]
-        async fn an_edit_from_a_machine_below_the_queue_goes_on_with_the_held_queue() {
-            let (_dir, coordinator, _acting, mut there) = acting_peer(QUEUE_RECORD_SINCE).await;
-            let older = MachineId::random();
-            lock(&coordinator.speaks).insert(older, BEFORE_QUEUE);
-            let running = Arc::clone(&coordinator);
-            let task = tokio::spawn(async move {
-                running
-                    .edit_from(
-                        Some(older),
-                        Instant::now(),
-                        EditId::random(),
-                        edit_of(paused(queued(MergeQueue::Auto))),
-                    )
-                    .await
-            });
-            let until = Instant::now() + Duration::from_secs(5);
-            let edit = loop {
-                if let Some(edit) = sent_edits(&mut there).pop() {
-                    break edit;
-                }
-                assert!(Instant::now() < until, "the edit was never sent on");
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            };
-            task.abort();
-            assert_eq!(edit, edit_of(paused(unqueued())));
         }
 
         #[tokio::test]
@@ -10774,7 +10777,7 @@ mod tests {
             for sent in [unmanaged, on, on_with_another_director] {
                 let (_dir, coordinator, acting, mut there) = acting_peer(BEFORE_QUEUE).await;
                 let made = coordinator
-                    .edit_from(None, Instant::now(), EditId::random(), edit_of(sent))
+                    .edit_from(None, Instant::now(), EditId::random(), chosen(sent))
                     .await;
                 let Err(CoordinatorError::Refused { reason, field }) = made else {
                     panic!("{made:?}");
@@ -10797,17 +10800,17 @@ mod tests {
             let (_dir, coordinator) = alone();
             lock(&coordinator.speaks).insert(id(B), BEFORE_QUEUE);
             let held = in_queue();
-            for (sent, uncarried) in [
-                (paused(queued(MergeQueue::Press)), None),
-                (unqueued(), Some(BEFORE_QUEUE)),
+            for (edit, uncarried) in [
+                (chosen(paused(queued(MergeQueue::Press))), None),
+                (edit_of(unqueued()), None),
+                (chosen(unqueued()), Some(BEFORE_QUEUE)),
             ] {
-                let edit = edit_of(sent);
                 assert_eq!(
                     coordinator.uncarried(id(B), &edit, Held::of(&held, &edit)),
                     uncarried
                 );
             }
-            let new = edit_of(unqueued());
+            let new = chosen(unqueued());
             assert_eq!(
                 coordinator.uncarried(id(B), &new, Held::of(&base(), &new)),
                 None
@@ -10853,7 +10856,7 @@ mod tests {
         #[test]
         fn a_save_numbered_by_a_peer_at_the_queue_sets_the_queue_it_says() {
             let held = in_queue();
-            let newer = numbered(&held, &edit_of(unqueued()), id(B));
+            let newer = numbered(&held, &chosen(unqueued()), id(B));
             let speaks = BTreeMap::from([(id(B), QUEUE_RECORD_SINCE)]);
             let (out, _) = with_copy_among(&held, QUEUE_RECORD_SINCE, newer, &speaks);
             assert_eq!(queue_of(at(&out)), (MergeQueue::Off, true));
@@ -10916,7 +10919,7 @@ mod tests {
         fn an_unseen_queue_change_that_comes_through_an_older_peer_is_refused_until_a_newer_one_sends_it()
          {
             let stale = in_queue();
-            let at_a = numbered(&stale, &edit_of(queued(MergeQueue::Auto)), id(A));
+            let at_a = numbered(&stale, &chosen(queued(MergeQueue::Auto)), id(A));
             let (at_c, refused) = from_older(&stale, as_older(&at_a));
             assert_eq!(
                 refused,
@@ -10958,7 +10961,7 @@ mod tests {
                 only(MergeQueue::Auto, true),
                 only(MergeQueue::Off, false),
             ] {
-                let ours = numbered(&base(), &edit_of(set.clone()), id(A));
+                let ours = numbered(&base(), &chosen(set.clone()), id(A));
                 let stored = as_older(&ours);
                 for out in [
                     once_updated(&ours, stored.clone()),
@@ -10994,7 +10997,7 @@ mod tests {
             let save = |held: &SharedSettings, factory: ProjectFactory| {
                 numbered(
                     held,
-                    &edit_of(ProjectFactory {
+                    &chosen(ProjectFactory {
                         queue_stamp: sent,
                         ..factory
                     }),
@@ -11019,6 +11022,51 @@ mod tests {
             assert_eq!(at(&managed).queue_stamp, stamp_of(&managed));
             let first = save(&base(), queued(MergeQueue::Auto));
             assert_eq!(at(&first).queue_stamp, stamp_of(&first));
+        }
+
+        #[test]
+        fn a_pause_saved_from_a_copy_without_the_latest_queue_chooses_no_queue() {
+            let stale = in_queue();
+            let held = numbered(&stale, &chosen(queued(MergeQueue::Auto)), id(A));
+            let unstamped = as_older(&stale);
+            let off = numbered(&held, &chosen(queued(MergeQueue::Off)), id(A));
+            for sent in [at(&stale), at(&unstamped), at(&off)] {
+                let out = numbered(&held, &edit_of(paused(sent.clone())), id(B));
+                assert_eq!(at(&out), &paused(at(&held).clone()));
+                assert!(stamp_of(&out) > stamp_of(&held));
+                for met in [
+                    once_updated(&out, off.clone()),
+                    once_updated(&off, out.clone()),
+                ] {
+                    assert_eq!(queue_of(at(&met)), (MergeQueue::Off, false));
+                }
+            }
+        }
+
+        #[test]
+        fn a_queue_setting_saved_from_a_stale_copy_sets_only_the_setting_it_names() {
+            let stale = in_queue();
+            let held = numbered(&stale, &chosen(queued(MergeQueue::Auto)), id(A));
+            let sent = ProjectFactory {
+                release_manager: true,
+                ..at(&stale).clone()
+            };
+            for (names, queue) in [
+                (
+                    vec![ProjectFactory::RELEASE_MANAGER],
+                    (MergeQueue::Auto, true),
+                ),
+                (
+                    vec![ProjectFactory::MERGE_QUEUE],
+                    (MergeQueue::Press, false),
+                ),
+                (vec!["paused", "not_heard_of"], (MergeQueue::Auto, false)),
+            ] {
+                let out = numbered(&held, &naming(&names, sent.clone()), id(B));
+                assert_eq!(queue_of(at(&out)), queue, "{names:?}");
+                let moved = at(&out).queue_stamp == stamp_of(&out);
+                assert_eq!(moved, queue != queue_of(at(&held)), "{names:?}");
+            }
         }
 
         #[test]
@@ -11049,8 +11097,8 @@ mod tests {
                 (set(MergeQueue::Off, false), set(MergeQueue::Off, true)),
                 (set(MergeQueue::Off, true), set(MergeQueue::Press, false)),
             ] {
-                let start = numbered(&base(), &edit_of(before), id(A));
-                let changed = numbered(&start, &edit_of(after.clone()), id(A));
+                let start = numbered(&base(), &chosen(before), id(A));
+                let changed = numbered(&start, &chosen(after.clone()), id(A));
                 let mut at_b = as_older(&start);
                 for save in [unqueued(), paused(unqueued())] {
                     at_b = numbered(&at_b, &edit_of(save), id(B));
@@ -11078,15 +11126,15 @@ mod tests {
         #[test]
         fn a_queue_set_on_each_side_of_a_split_keeps_the_later_and_shows_the_earlier() {
             let start = in_queue();
-            let early = numbered(&start, &edit_of(queued(MergeQueue::Auto)), id(A));
+            let early = numbered(&start, &chosen(queued(MergeQueue::Auto)), id(A));
             let late = numbered(
                 &numbered(&start, &edit_of(paused(queued(MergeQueue::Press))), id(B)),
-                &edit_of(queued(MergeQueue::Off)),
+                &chosen(queued(MergeQueue::Off)),
                 id(B),
             );
             let mut resaved = early.clone();
             for _ in 0..2 {
-                resaved = numbered(&resaved, &edit_of(queued(MergeQueue::Auto)), id(A));
+                resaved = numbered(&resaved, &chosen(queued(MergeQueue::Auto)), id(A));
             }
             assert!(stamp_of(&resaved) > stamp_of(&late));
             for early in [early, resaved] {
@@ -11108,7 +11156,7 @@ mod tests {
             let start = in_queue();
             let set = (MergeQueue::Auto, false);
             for (chooser, pauser) in [(A, B), (B, A)] {
-                let chosen = numbered(&start, &edit_of(queued(MergeQueue::Auto)), id(chooser));
+                let chosen = numbered(&start, &chosen(queued(MergeQueue::Auto)), id(chooser));
                 let toggled = numbered(
                     &start,
                     &edit_of(paused(queued(MergeQueue::Press))),
@@ -11147,8 +11195,8 @@ mod tests {
         #[test]
         fn a_queue_choice_lost_to_a_machine_that_saw_a_later_save_shows_on_the_overwritten_item() {
             const C: u128 = 3;
-            let start = numbered(&base(), &edit_of(queued(MergeQueue::Auto)), id(A));
-            let at_a = numbered(&start, &edit_of(queued(MergeQueue::Off)), id(A));
+            let start = numbered(&base(), &chosen(queued(MergeQueue::Auto)), id(A));
+            let at_a = numbered(&start, &chosen(queued(MergeQueue::Off)), id(A));
             let mut at_b = start.clone();
             for save in [paused(queued(MergeQueue::Auto)), queued(MergeQueue::Auto)] {
                 at_b = numbered(&at_b, &edit_of(save), id(B));
@@ -11158,7 +11206,7 @@ mod tests {
             assert_eq!(first.overwritten, BTreeMap::new());
             let at_c = numbered(
                 &once_updated(&start, at_b.clone()),
-                &edit_of(queued(MergeQueue::Press)),
+                &chosen(queued(MergeQueue::Press)),
                 id(C),
             );
             let shown = [(MergeQueue::Press, false), (MergeQueue::Off, false)];
@@ -11180,7 +11228,7 @@ mod tests {
             let start = in_queue();
             let save = |factories: &[ProjectFactory], by| {
                 factories.iter().fold(start.clone(), |held, factory| {
-                    numbered(&held, &edit_of(factory.clone()), id(by))
+                    numbered(&held, &chosen(factory.clone()), id(by))
                 })
             };
             let press = queued(MergeQueue::Press);
@@ -11208,7 +11256,7 @@ mod tests {
         fn the_same_queue_set_on_each_side_of_a_split_overwrites_nothing() {
             let start = in_queue();
             let [one, other] =
-                [A, B].map(|by| numbered(&start, &edit_of(queued(MergeQueue::Auto)), id(by)));
+                [A, B].map(|by| numbered(&start, &chosen(queued(MergeQueue::Auto)), id(by)));
             for out in [
                 once_updated(&one, other.clone()),
                 once_updated(&other, one.clone()),
@@ -11313,7 +11361,7 @@ mod tests {
         #[test]
         fn a_later_save_from_an_updated_machine_that_turns_the_queue_off_turns_it_off() {
             let ours = in_queue();
-            let later = numbered(&ours, &edit_of(unqueued()), id(B));
+            let later = numbered(&ours, &chosen(unqueued()), id(B));
             for out in [
                 once_updated(&ours, later.clone()),
                 once_updated(&later, ours.clone()),

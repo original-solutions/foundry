@@ -10,7 +10,9 @@ Copies of the shared settings meet in `merge`, and a copy from a peer is merged 
 
 - A copy from a peer below a family's protocol is taken as holding this machine's copy of that family: its values, stamps, "setting overwritten" items and `seen`. A copy from before `ANSWERS_SINCE` is taken as holding this machine's numbered ids. Otherwise every merge with that peer differs from both copies and takes a new number.
 - A project's factory fields that a peer's protocol is too old to hold, the Director's settings below `DIRECTOR_SETTINGS_SINCE` and the merge queue's settings below `QUEUE_RECORD_SINCE`, are taken as this machine's own copy of them, not as a change that peer made.
-- The merge queue's two settings on a project carry a stamp of their own, `queue_stamp`, as a schedule's limits carry `limit_stamp`. The machine that numbers a save moves it only when the save changes either of the two, whatever stamp the edit carries. A merge gives the settings the pair with the later stamp, whichever copy's save holds the rest. When each side of a split changed the pair, the earlier one shows in the "setting overwritten" item. When one side did, its pair shows on both sides of the item, so the item offers only what was replaced. A build that cannot hold the pair drops the stamp with it, so a copy it stored or a save it numbered before its update has no stamp, reads as older than any choice, and resets nothing. When neither copy has a stamp, a pair that is not the default holds: only a side of an item an older peer relayed is filled in without one.
+- The merge queue's two settings on a project carry a stamp of their own, `queue_stamp`, as a schedule's limits carry `limit_stamp`. A save names in `fields` which of the two it chooses. The machine that numbers it takes only the named ones from the save, keeps its own copy of the rest, and moves the stamp only when that changes the pair. The pair and stamp a save carries are otherwise ignored, so a Pause saved from a copy that is behind, or by a build that cannot hold the pair, chooses no queue.
+- A merge gives a project the queue pair with the later stamp, whichever copy's save holds the rest. When each side of a split changed the pair and the two differ, the earlier one is what a "setting overwritten" item shows as replaced, also when one side had already seen the other's latest save of the project. The item always shows the project's current pair as the one kept, after a merge and after a save. When two items meet, the one that stays shows as replaced the latest choice either holds that differs from the current pair, or the current pair when there is none, so an item offers only a queue that was replaced and its pairs do not depend on the order machines meet in.
+- A build that cannot hold the pair drops the stamp with it, so a copy it stored or a save it numbered before its update has no stamp, reads as older than any choice, and resets nothing. When neither copy has a stamp, a pair that is not the default holds: only a side of an item an older peer relayed is filled in without one.
 - A machine's key that the copy lacks, where the held copy has the same stamp for that machine, is put back, for the same reason.
 - The merged `seq` is the higher of the two, plus one unless the result equals every copy at that `seq`, with each family's `seen` as read. A result that is only the lower copy's settings also takes a new number, so a store holding the top copy still takes the lower copy's edits.
 - When both copies hold a schedule, the later `fired` holds, and a difference only in `fired` or `armed` raises no "setting overwritten" item.
@@ -23,8 +25,10 @@ Copies of the shared settings meet in `merge`, and a copy from a peer is merged 
 - `crates/foundryd/src/coordinator/merge.rs`: `with_copy`
 - `crates/foundryd/src/coordinator/merge.rs`: `keep_keys`
 - `crates/foundryd/src/coordinator/merge.rs`: `keep_project_fields`
-- `crates/foundryd/src/coordinator/merge.rs`: `queue_stamp`
+- `crates/foundryd/src/coordinator/merge.rs`: `choose_queue`
 - `crates/foundryd/src/coordinator/merge.rs`: `later_queue_first`
+- `crates/foundryd/src/coordinator/merge.rs`: `share_queues`
+- `crates/foundry-proto/src/factory.rs`: `queue_with`
 - `crates/foundryd/src/coordinator/merge.rs`: `keep_returned`
 - `crates/foundryd/src/coordinator/merge.rs`: `vouch`
 - `crates/foundryd/src/coordinator/merge.rs`: `known`

@@ -1582,6 +1582,8 @@ pub enum Edit {
     SetProjectFactory {
         project: ProjectId,
         factory: ProjectFactory,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        fields: Vec<String>,
     },
     SetHost {
         settings: HostSettings,
@@ -1698,9 +1700,14 @@ impl Edit {
             Self::SetProjectFactory {
                 project,
                 mut factory,
+                fields,
             } if protocol < crate::messages::LOGINS_SINCE => {
                 factory.legacy_login = true;
-                Self::SetProjectFactory { project, factory }
+                Self::SetProjectFactory {
+                    project,
+                    factory,
+                    fields,
+                }
             }
             other => other,
         }
@@ -2114,8 +2121,8 @@ impl Limits {
 pub(crate) mod tests {
     use super::*;
     use crate::factory::{
-        HostKind, HostOptions, HostSettings, IdentityKey, ProjectHost, Provider, VimsOptions,
-        VimsSettings,
+        HostKind, HostOptions, HostSettings, IdentityKey, MergeQueue, ProjectHost, Provider,
+        VimsOptions, VimsSettings,
     };
     use crate::{assert_round_trip, parse_error};
 
@@ -3700,6 +3707,7 @@ pub(crate) mod tests {
                 Edit::SetProjectFactory {
                     project,
                     factory: project_factory(),
+                    fields: Vec::new(),
                 },
                 StampKey::Setting(SettingKey::ProjectFactory(project)),
                 EditValue::Sets(SettingValue::ProjectFactory(project_factory())),
@@ -3718,9 +3726,60 @@ pub(crate) mod tests {
             Edit::SetProjectFactory {
                 project,
                 factory: project_factory(),
+                fields: Vec::new(),
             }
         );
         parse_error::<Edit>(r#"{"kind":"set_factory","settings":{"poll_seconds":5}}"#);
+    }
+
+    #[test]
+    fn a_project_factory_edit_names_the_queue_settings_it_chooses_and_an_older_one_names_none() {
+        let project = ProjectId::random();
+        let sent = ProjectFactory {
+            merge_queue: MergeQueue::Auto,
+            release_manager: false,
+            ..project_factory()
+        };
+        let edit = |names: &[&str]| Edit::SetProjectFactory {
+            project,
+            factory: sent.clone(),
+            fields: names.iter().map(|name| (*name).to_owned()).collect(),
+        };
+        let named = edit(&["merge_queue"]);
+        assert_round_trip(&named);
+        let json = serde_json::to_value(&named).unwrap();
+        assert_eq!(json["fields"], serde_json::json!(["merge_queue"]));
+        for speaks in [
+            crate::messages::MIN_PROTOCOL,
+            crate::messages::LOGINS_SINCE - 1,
+        ] {
+            let Edit::SetProjectFactory { fields, .. } = named.clone().for_protocol(speaks) else {
+                panic!("{speaks}");
+            };
+            assert_eq!(fields, ["merge_queue"], "{speaks}");
+        }
+        assert!(
+            serde_json::to_value(edit(&[]))
+                .unwrap()
+                .get("fields")
+                .is_none()
+        );
+        let held = project_factory();
+        for (names, queue) in [
+            (&[][..], (MergeQueue::Off, true)),
+            (&["merge_queue"][..], (MergeQueue::Auto, true)),
+            (&["release_manager"][..], (MergeQueue::Off, false)),
+            (
+                &["merge_queue", "release_manager"][..],
+                (MergeQueue::Auto, false),
+            ),
+            (&["paused", "not_heard_of"][..], (MergeQueue::Off, true)),
+        ] {
+            let Edit::SetProjectFactory { fields, .. } = edit(names) else {
+                panic!("{names:?}");
+            };
+            assert_eq!(held.queue_with(&sent, &fields), queue, "{names:?}");
+        }
     }
 
     #[test]

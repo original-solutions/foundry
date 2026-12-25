@@ -2561,6 +2561,23 @@ impl PartialEq for ProjectFactory {
 }
 
 impl ProjectFactory {
+    pub const MERGE_QUEUE: &'static str = "merge_queue";
+    pub const RELEASE_MANAGER: &'static str = "release_manager";
+
+    pub fn queue_with(&self, sent: &ProjectFactory, fields: &[String]) -> (MergeQueue, bool) {
+        let from = |name: &str| {
+            if fields.iter().any(|field| field == name) {
+                sent
+            } else {
+                self
+            }
+        };
+        (
+            from(Self::MERGE_QUEUE).merge_queue,
+            from(Self::RELEASE_MANAGER).release_manager,
+        )
+    }
+
     pub fn first_login(&self) -> &str {
         self.logins.first().map_or("", String::as_str)
     }

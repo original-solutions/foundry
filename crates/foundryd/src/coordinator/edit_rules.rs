@@ -22,7 +22,6 @@ use crate::factory::ledger::events::names::FINISHED;
 use crate::factory::vims::rules::{self, Refusal, VimsAsk, field};
 use crate::store::{Store, StoreError};
 
-use super::merge::keep_queue;
 use super::{Facts, Verdict, fold, holding, known, passed_on_refusal};
 
 pub(super) fn breaks(
@@ -37,7 +36,6 @@ pub(super) fn breaks(
             if let Err(refusal) = keep_director(held, &mut kept, speaks) {
                 return Ok(Verdict::Breaks(refusal));
             }
-            keep_merge_queue(held, &mut kept, speaks);
             keep_schedule_effort(&mut kept, speaks);
             Some(kept)
         }
@@ -379,14 +377,22 @@ pub(super) fn held_back_for_director(edit: &Edit, speaks: u16, held: Held) -> bo
 }
 
 pub(super) fn changes_merge_queue(edit: &Edit, held: Held) -> bool {
-    let Edit::SetProjectFactory { factory, .. } = edit else {
+    let Edit::SetProjectFactory {
+        factory, fields, ..
+    } = edit
+    else {
         return false;
     };
     let unset = ProjectFactory::default();
-    let queue = held
+    let (merge_queue, release_manager) = held
         .queue
         .unwrap_or((unset.merge_queue, unset.release_manager));
-    (factory.merge_queue, factory.release_manager) != queue
+    let ours = ProjectFactory {
+        merge_queue,
+        release_manager,
+        ..unset
+    };
+    ours.queue_with(factory, fields) != (merge_queue, release_manager)
 }
 
 pub(super) fn held_back_for_merge_queue(edit: &Edit, speaks: u16, held: Held) -> bool {
@@ -451,22 +457,16 @@ pub(super) fn keep_director(
     if speaks >= DIRECTOR_SETTINGS_SINCE {
         return Ok(());
     }
-    if let Edit::SetProjectFactory { project, factory } = edit {
+    if let Edit::SetProjectFactory {
+        project, factory, ..
+    } = edit
+    {
         factory.director = held_director(held, project).to_owned();
         if let Some(refusal) = kept_director_refusal(factory, speaks) {
             return Err(refusal);
         }
     }
     Ok(())
-}
-
-pub(super) fn keep_merge_queue(held: &SharedSettings, edit: &mut Edit, speaks: u16) {
-    if speaks < QUEUE_RECORD_SINCE
-        && let Edit::SetProjectFactory { project, factory } = edit
-    {
-        let unset = ProjectFactory::default();
-        keep_queue(factory, held.project_factory.get(project).unwrap_or(&unset));
-    }
 }
 
 fn kept_director_refusal(factory: &ProjectFactory, speaks: u16) -> Option<Refusal> {
@@ -938,7 +938,10 @@ fn host_refusal(
     held: &SharedSettings,
     edit: &Edit,
 ) -> Result<Option<Refusal>, StoreError> {
-    if let Edit::SetProjectFactory { project, factory } = edit {
+    if let Edit::SetProjectFactory {
+        project, factory, ..
+    } = edit
+    {
         return factory_refusal(store, held, *project, factory);
     }
     let why = match edit {

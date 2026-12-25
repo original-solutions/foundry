@@ -2871,6 +2871,7 @@ fn set_project_factory(n: u128, login: &str) -> Edit {
             paused: false,
             ..Default::default()
         },
+        fields: Vec::new(),
     }
 }
 
@@ -3972,6 +3973,7 @@ mod overflow {
                 logins: vec!["fleet-bot".into()],
                 ..ProjectFactory::default()
             },
+            fields: Vec::new(),
         };
         let vims_on = Edit::SetProjectHost {
             project: project(1, "").id,
