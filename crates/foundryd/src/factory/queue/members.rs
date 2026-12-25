@@ -176,6 +176,7 @@ pub(super) fn gather(ctx: &RunContext<'_>, config: &ProjectConfig) -> Result<Gat
             for (_, past) in &runs {
                 whole.add(past);
             }
+            whole.end_landing();
             (pull, whole)
         })
         .collect();

@@ -50,6 +50,7 @@ pub struct Past {
     pub made: Vec<Made>,
     pub named: BTreeMap<u32, String>,
     pub cleared: BTreeSet<u32>,
+    pub landing: Option<u32>,
     pub passed: BTreeSet<u32>,
     pub joins: u32,
     pub put_aside: Option<PutAside>,
@@ -61,7 +62,15 @@ impl Past {
         *self == Past::default()
     }
 
+    pub fn end_landing(&mut self) {
+        if let Some(k) = self.landing.take() {
+            self.cleared.remove(&k);
+        }
+    }
+
     pub fn add(&mut self, other: &Past) {
+        self.end_landing();
+        self.landing = other.landing;
         if other.joins > 0 || other.put_aside.is_some() {
             self.put_aside.clone_from(&other.put_aside);
         }
@@ -137,6 +146,7 @@ impl History {
         match step {
             Step::QueueJoined { head, by } => {
                 now.leave();
+                past.end_landing();
                 past.put_aside = None;
                 past.joins += 1;
                 now.joined = Some((head, by));
@@ -149,6 +159,7 @@ impl History {
                 misses,
                 failed,
             } => {
+                past.end_landing();
                 now.place = Place::Window { entered };
                 now.built_at = None;
                 now.candidate = Some(Candidate {
@@ -205,15 +216,22 @@ impl History {
             Step::QueueSteppedOut { head, k, why } => {
                 if now.building(&head, k).is_some() {
                     now.place = Place::Out(match why {
-                        QueueSteppedOut::Failed { checks } => StepOut::Failed { checks },
+                        QueueSteppedOut::Failed { checks } => {
+                            past.landing = Some(k);
+                            StepOut::Failed { checks }
+                        }
                         QueueSteppedOut::Beside { pull } => StepOut::Beside { pull },
                         QueueSteppedOut::TipRed { checks } => StepOut::TipRed { checks },
                     });
                 }
             }
-            Step::QueueLeft { .. } => now.leave(),
+            Step::QueueLeft { .. } => {
+                now.leave();
+                past.end_landing();
+            }
             Step::QueueSentBack { .. } => {
                 now.leave();
+                past.landing = None;
                 past.sent_back += 1;
             }
             Step::QueueHeld {
@@ -223,6 +241,7 @@ impl History {
                 words,
             } => {
                 now.leave();
+                past.end_landing();
                 past.put_aside = Some(PutAside {
                     head,
                     k,
