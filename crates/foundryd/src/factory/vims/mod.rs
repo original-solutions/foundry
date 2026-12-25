@@ -788,11 +788,7 @@ fn pieces_of(script: &str) -> Vec<&str> {
     let mut pieces = Vec::new();
     let mut rest = script;
     while !rest.is_empty() {
-        let mut end = rest.len().min(ARGUMENT_LIMIT);
-        while !rest.is_char_boundary(end) {
-            end -= 1;
-        }
-        let (piece, tail) = rest.split_at(end);
+        let (piece, tail) = rest.split_at(rest.floor_char_boundary(ARGUMENT_LIMIT));
         pieces.push(piece);
         rest = tail;
     }

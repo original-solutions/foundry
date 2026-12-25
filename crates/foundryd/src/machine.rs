@@ -244,10 +244,7 @@ pub(crate) fn cut(reason: String) -> String {
     if reason.len() <= REASON_AT_MOST {
         return reason;
     }
-    let mut end = REASON_AT_MOST - '…'.len_utf8();
-    while !reason.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = reason.floor_char_boundary(REASON_AT_MOST - '…'.len_utf8());
     format!("{}…", &reason[..end])
 }
 

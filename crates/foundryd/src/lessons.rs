@@ -1,8 +1,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::fs::{self, DirBuilder, File};
+use std::fs::{self, File};
 use std::io::{self, Read as _};
 use std::ops::Range;
-use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -16,6 +15,7 @@ use futures::future::BoxFuture;
 use tokio::sync::mpsc;
 
 use crate::lock::lock;
+use crate::private_folder;
 use crate::skills::HubSkillText;
 use crate::skills::deliver::plugin;
 use crate::skills::hub::Found;
@@ -72,8 +72,8 @@ pub fn prepare_hub(folder: &Path, skills: &[Found], settings: &SharedSettings) -
         return Ok(());
     }
     let grouped = held_by_skill(settings);
-    make_dir(&folder.join(DELIVERED))?;
-    make_dir(&folder.join(LESSONS))?;
+    private_folder::make(&folder.join(DELIVERED))?;
+    private_folder::make(&folder.join(LESSONS))?;
     for found in skills {
         let name = found.skill.name.as_str();
         let lessons = lessons_for(&grouped, name, found.skill.alias.as_deref());
@@ -193,8 +193,8 @@ fn prepare_counted(
     let grouped = held_by_skill(settings);
     let delivered_dir = folder.join(DELIVERED);
     let lessons_dir = folder.join(LESSONS);
-    let _ = make_dir(&delivered_dir);
-    let _ = make_dir(&lessons_dir);
+    let _ = private_folder::make(&delivered_dir);
+    let _ = private_folder::make(&lessons_dir);
     let mut every = true;
     for (name, _) in skills {
         let lessons = grouped.get(name.as_str()).map(Vec::as_slice).unwrap_or(&[]);
@@ -225,10 +225,10 @@ fn prepare_one(folder: &Path, name: &str, lessons: &[&str]) -> io::Result<()> {
     };
     let text = delivered(name, uploaded.as_deref(), lessons);
     let copy = delivered_copy(folder, name);
-    make_dir(&folder.join(DELIVERED))?;
+    private_folder::make(&folder.join(DELIVERED))?;
     fs::write(&copy, &text)?;
-    let written =
-        make_dir(&folder.join(LESSONS)).and_then(|()| fs::write(lessons_file(folder, name), &text));
+    let written = private_folder::make(&folder.join(LESSONS))
+        .and_then(|()| fs::write(lessons_file(folder, name), &text));
     if written.is_err() {
         let _ = fs::remove_file(&copy);
     }
@@ -282,10 +282,6 @@ fn delivered(name: &str, uploaded: Option<&[u8]>, lessons: &[&str]) -> String {
         text.push('\n');
     }
     text
-}
-
-fn make_dir(dir: &Path) -> io::Result<()> {
-    DirBuilder::new().recursive(true).mode(0o700).create(dir)
 }
 
 pub fn holds(file: &str, lesson: &str) -> bool {
@@ -788,7 +784,7 @@ pub fn write_here_command(on: bool) -> std::process::ExitCode {
         eprintln!("foundryd lessons write-here: set FOUNDRY_HOME or HOME");
         return std::process::ExitCode::FAILURE;
     };
-    match make_dir(&data).and_then(|()| set_write_here(&data, on)) {
+    match private_folder::make(&data).and_then(|()| set_write_here(&data, on)) {
         Ok(()) if on => {
             println!(
                 "foundryd lessons write-here: this machine writes the fleet's lessons to its skills source folders"
@@ -989,7 +985,7 @@ fn append_to(
             return Err(io::Error::other("references is not a folder"));
         }
         Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => make_dir(&references)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => private_folder::make(&references)?,
         Err(error) => return Err(error),
     }
     if !fs::canonicalize(&references)?.starts_with(fs::canonicalize(source)?) {

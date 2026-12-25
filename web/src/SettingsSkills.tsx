@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import type { MachineHeld } from "./api";
 import type { MachineView } from "./fleet";
 import type { HeldLesson } from "./generated/rest";
@@ -11,6 +11,7 @@ import { LockedReason } from "./SettingsFactory";
 import { Page, type PageProps } from "./SettingsRow";
 import { finds, wordsOf } from "./findSkills";
 import { FindSkill, Marked } from "./SkillFinder";
+import { useCopyCommand } from "./useCopyCommand";
 
 const LESSON_LINES = 3;
 const NO_WRITER = "No machine writes lessons. Run foundryd lessons write-here on on the machine that holds your skills source.";
@@ -126,28 +127,15 @@ function Library({ rows, fresh, lessonReason }: { rows: HubRow[]; fresh: Map<str
 
 function LibraryRow({ row, words, lessons, lessonReason }: { row: HubRow; words: string[]; lessons: HeldLesson[]; lessonReason: string | undefined }) {
   const [open, setOpen] = useState(false);
-  const [copied, setCopied] = useState<"copied" | "selected" | null>(null);
-  const command = useRef<HTMLElement>(null);
+  const { copied, command, copy, forget } = useCopyCommand();
   useEffect(() => {
     if (copied !== "copied") return;
-    const back = setTimeout(() => setCopied(null), 2000);
+    const back = setTimeout(forget, 2000);
     return () => clearTimeout(back);
-  }, [copied]);
+  }, [copied, forget]);
   const any = lessons.length > 0;
   const text = `/${row.name}`;
   const firstLine = row.description.split("\n")[0];
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied("copied");
-    } catch {
-      const range = document.createRange();
-      if (command.current) range.selectNodeContents(command.current);
-      window.getSelection()?.removeAllRanges();
-      window.getSelection()?.addRange(range);
-      setCopied("selected");
-    }
-  };
   return (
     <li aria-label={row.name} data-skill={row.name} className="border-b border-(--set-border) py-3.5">
       <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
@@ -172,7 +160,7 @@ function LibraryRow({ row, words, lessons, lessonReason }: { row: HubRow; words:
             <code ref={command} className="font-mono text-(--set-text)">
               {text}
             </code>
-            <button type="button" onClick={() => void copy()} aria-label={`${copied === "copied" ? "Copied" : "Copy"} ${text}`} className={button}>
+            <button type="button" onClick={() => void copy(text)} aria-label={`${copied === "copied" ? "Copied" : "Copy"} ${text}`} className={button}>
               {copied === "copied" ? "Copied" : "Copy"}
             </button>
           </p>

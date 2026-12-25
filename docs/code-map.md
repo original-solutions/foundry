@@ -66,6 +66,8 @@ Where each part of Foundry lives. `crates/foundryd/tests/no_comments.rs` checks 
 | `crates/foundryd/src/lock.rs` | Takes a mutex's lock, also after a panic poisoned it. |
 | `crates/foundryd/src/machine.rs` | Load, memory and disk samples, and the machine limits. |
 | `crates/foundryd/src/placement.rs` | Picks a machine for a workspace, or says why none fits, and holds requests that wait. |
+| `crates/foundryd/src/plain_file.rs` | Reads a file from a worktree without following a link. The daemon and `foundryd review-round` read what a factory session leaves through it. |
+| `crates/foundryd/src/private_folder.rs` | Makes a folder only this user can open, and closes one that was open to others. Every module that keeps a private folder makes it here. |
 | `crates/foundryd/src/process.rs` | Runs a child process with a time bound and kills its process group when the bound passes. |
 | `crates/foundryd/src/raise.rs` | The attention item and the `Source` port a module raises items through, so the gateway, placement and skills raise theirs without naming what decides the list. |
 | `crates/foundryd/src/sandbox.rs` | Whether this machine can start the sandbox a factory session's commands run in: the `bwrap` and `socat` check, and the reason a machine that fails it gives. `crates/foundryd/src/factory/held.rs` runs it on a timer, and a session start runs it again. |
@@ -79,6 +81,7 @@ Where each part of Foundry lives. `crates/foundryd/tests/no_comments.rs` checks 
 | `crates/foundryd/src/storage.rs` | What fills this machine's disk, measured once an hour and kept in the store. `crates/foundryd/src/workspaces/storage.rs` says which folders are live worktrees, build files and unclaimed. |
 | `crates/foundryd/src/store/mod.rs` | The SQLite schema, migrations and record upsert. |
 | `crates/foundryd/src/sync/mod.rs` | Peer links, record exchange and catch-up. `crates/foundryd/src/sync/relay.rs` carries a terminal of another machine over a link of its own. |
+| `crates/foundryd/src/tail.rs` | The last bytes of a text, cut on a character boundary. |
 | `crates/foundryd/src/tailscale.rs` | This machine's Tailscale addresses and the entry it lists itself under. |
 | `crates/foundryd/src/terminals.rs` | Starts holders, reattaches to them after a restart, relays their bytes. `crates/foundryd/src/redraw.rs` turns the bytes a holder kept into the screen they leave, at a viewer's size. |
 | `crates/foundryd/src/update.rs` | Readies newer releases to install and rolls back a trial that does not stay up. |

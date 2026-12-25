@@ -1108,11 +1108,7 @@ impl Worker for FleetWorker {
             return Err(WorkerError::Failed(reason(&answer)));
         }
         let text = String::from_utf8_lossy(&answer.body);
-        let mut at = text.len().saturating_sub(TAIL_LIMIT);
-        while !text.is_char_boundary(at) {
-            at += 1;
-        }
-        Ok(text[at..].to_owned())
+        Ok(crate::tail::tail_bytes(&text, TAIL_LIMIT).to_owned())
     }
 
     fn end_sessions(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {

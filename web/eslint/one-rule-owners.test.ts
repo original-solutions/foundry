@@ -253,6 +253,21 @@ tester.run("one-rule-owners: the attention routes", rule, {
   ],
 });
 
+const copyCommand = [{ messageId: "copyCommand" }];
+
+tester.run("one-rule-owners: copying a command", rule, {
+  valid: [
+    { code: "const { copied, command, copy } = useCopyCommand();", filename: elsewhere },
+    { code: "await navigator.clipboard.writeText(url);", filename: elsewhere },
+    { code: "range.selectNodeContents(command.current);", filename: "/repo/web/src/useCopyCommand.ts" },
+  ],
+  invalid: [
+    { code: "if (command.current) range.selectNodeContents(command.current);", filename: elsewhere, errors: copyCommand },
+    { code: "document.createRange()['selectNodeContents'](node);", filename: elsewhere, errors: copyCommand },
+    { code: "range?.selectNodeContents(node);", filename: "/repo/web/src/other/useCopyCommand.ts", errors: copyCommand },
+  ],
+});
+
 const web = join(import.meta.dirname, "..");
 const sources = (dir: string): string[] =>
   readdirSync(join(web, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? sources(`${dir}${e.name}/`) : /\.tsx?$/.test(e.name) ? [`${dir}${e.name}`] : []));

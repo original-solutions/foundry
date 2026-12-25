@@ -12,7 +12,6 @@
 //! workspace route is carried to the machine that owns the workspace ([`super::carry`]).
 
 use std::io::{self, Write as _};
-use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -335,10 +334,7 @@ pub(super) fn plain_name(name: &str) -> String {
 /// is taken, and returns the path written. Never overwrites a file. The folder is made readable
 /// by this user only: a screenshot can show anything.
 pub(super) fn write_new(folder: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(folder)?;
+    crate::private_folder::make(folder)?;
     let (stem, ext) = match name.rfind('.') {
         Some(dot) => (&name[..dot], &name[dot..]),
         None => (name, ""),

@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -12,7 +11,10 @@ use futures::future::BoxFuture;
 use tokio::time::Instant;
 
 use super::diff_facts::{FACTS_LIMIT, facts, fill, git, run};
-use super::session_job::{self, Look, Running, Unprepared, plain_factory, remove_stale, write_new};
+use super::session_job::{
+    self, Look, Running, Unprepared, first_lines, holds_result, look_at, plain_factory, put_result,
+    remove_stale, write_new,
+};
 use crate::factory::council::{
     self, BodyParts, COUNCIL_BODY_PATH, COUNCIL_PATCH_PATH, Ids, Next, NoVerdict, Site, Verdict,
 };
@@ -273,22 +275,6 @@ impl CouncilHost for LiveCouncil {
     }
 }
 
-async fn look_at<T>(turn_text: impl Fn() -> T, running: impl FnOnce() -> bool) -> Look
-where
-    T: Future<Output = Option<String>>,
-{
-    if let Some(message) = turn_text().await {
-        return Look::Ended(message);
-    }
-    if running() {
-        return Look::Running;
-    }
-    match turn_text().await {
-        Some(message) => Look::Ended(message),
-        None => Look::Gone,
-    }
-}
-
 struct Scratch {
     path: PathBuf,
     armed: bool,
@@ -393,37 +379,17 @@ async fn notes(copy: &Path, base: &str) -> Result<Option<String>, String> {
 }
 
 async fn held(worktree: &Path, head: &str, run: &str) -> bool {
-    let path = worktree.join(RESULT_PATH);
-    let plain = tokio::fs::symlink_metadata(&path)
-        .await
-        .is_ok_and(|found| found.file_type().is_file());
-    plain
-        && tokio::fs::read_to_string(&path).await.is_ok_and(|text| {
-            matches!(
-                read_result(&text, run, head),
-                Some(CouncilReviewRead::Done(_))
-            )
-        })
+    holds_result(worktree, RESULT_PATH, |text| {
+        matches!(
+            read_result(text, run, head),
+            Some(CouncilReviewRead::Done(_))
+        )
+    })
+    .await
 }
 
 pub(crate) fn read_result(text: &str, run: &str, head: &str) -> Option<CouncilReviewRead> {
-    if !super::arbiter::names_head(text, head) {
-        return None;
-    }
-    let mut lines = text.splitn(3, '\n');
-    lines.next()?;
-    if lines.next()?.strip_prefix("run ")? != run {
-        return None;
-    }
-    serde_json::from_str(lines.next()?).ok()
-}
-
-async fn write_result(worktree: &Path, text: &str) -> Result<(), String> {
-    plain_factory(worktree).await?;
-    write_new(worktree, RESULT_WRITING, text.as_bytes()).await?;
-    tokio::fs::rename(worktree.join(RESULT_WRITING), worktree.join(RESULT_PATH))
-        .await
-        .map_err(|error| format!("{RESULT_PATH} cannot be written: {error}"))
+    session_job::json_result(text, run, head)
 }
 
 async fn snapshot(worktree: &Path) -> Result<Vec<u8>, String> {
@@ -714,8 +680,8 @@ impl Job {
             self.remember(read);
             return done;
         };
-        let text = format!("head {}\nrun {}\n{json}\n", self.start.head, self.start.run);
-        match write_result(worktree, &text).await {
+        let text = format!("{}{json}\n", first_lines(&self.start.head, &self.start.run));
+        match put_result(worktree, RESULT_PATH, RESULT_WRITING, &text).await {
             Ok(()) => {
                 lock(&self.remembered).remove(&self.workspace);
             }

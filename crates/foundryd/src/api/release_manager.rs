@@ -5,10 +5,9 @@ use std::time::Duration;
 
 use foundry_proto::ids::{SessionId, WorkspaceId};
 
-use super::arbiter::names_head;
 use super::session_job::{
-    self, Heard, Kind, Reader, Running, SessionHost, plain_factory, remove_stale, write_new,
-    write_result,
+    self, Heard, Kind, Reader, Running, SessionHost, head_line, holds_result, names_head,
+    plain_factory, remove_stale, write_new, write_result,
 };
 use crate::factory::messages::Message;
 use crate::factory::release_manager::{self, Candidate};
@@ -78,14 +77,10 @@ pub(crate) async fn write_files(worktree: &Path, files: &Files) -> Result<(), St
 }
 
 async fn held(worktree: &Path, head: &str) -> bool {
-    let path = worktree.join(RESULT_PATH);
-    let plain = tokio::fs::symlink_metadata(&path)
-        .await
-        .is_ok_and(|found| found.file_type().is_file());
-    plain
-        && tokio::fs::read_to_string(&path)
-            .await
-            .is_ok_and(|text| read_result(&text, head).is_some())
+    holds_result(worktree, RESULT_PATH, |text| {
+        read_result(text, head).is_some()
+    })
+    .await
 }
 
 pub(crate) fn read_result(text: &str, head: &str) -> Option<ReleaseManagerResult> {
@@ -214,7 +209,7 @@ impl Job {
                 return false;
             }
         };
-        let text = format!("head {}\n{json}\n", self.start.head);
+        let text = format!("{}{json}\n", head_line(&self.start.head));
         match write_result::<ReleaseManager>(worktree, &text).await {
             Ok(()) => true,
             Err(error) => {

@@ -1,4 +1,3 @@
-use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::Path;
 use std::process::Command;
 
@@ -58,11 +57,8 @@ pub(crate) fn read(codex: &[String], home: &Path, clock: &dyn Clock) -> Result<C
 }
 
 fn private(folder: &Path) -> std::io::Result<()> {
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(folder)?;
-    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))
+    crate::private_folder::make(folder)?;
+    crate::private_folder::close_to_others(folder)
 }
 
 fn version_in(printed: &str) -> Result<String, String> {
@@ -144,6 +140,7 @@ fn cut(text: &str, chars: usize) -> String {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
     use std::path::PathBuf;
 
     use super::*;
