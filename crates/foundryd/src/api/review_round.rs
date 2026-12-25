@@ -2324,6 +2324,79 @@ pub(super) mod tests {
             assert!(read_as_posted_before_done(&rig, &head).await);
         }
 
+        fn prepare_ends(rig: &Rig, last: &str) {
+            let script = std::fs::read_to_string(&rig.host.program).unwrap();
+            let prepare = "[ \"$2\" = prepare ] && exit 0\n";
+            assert!(script.contains(prepare));
+            let ends = format!("[ \"$2\" = prepare ] && {last}\n");
+            std::fs::write(&rig.host.program, script.replace(prepare, &ends)).unwrap();
+        }
+
+        #[tokio::test]
+        async fn a_result_left_from_before_a_prepare_that_wrote_none_is_not_read_as_posted() {
+            for (last, why) in [
+                ("exit 1", "review-round prepare exited 1"),
+                ("exit 2", "review-round prepare exited 2"),
+                ("exit 9", "review-round prepare exited 9"),
+                ("kill -9 $$", &exited("prepare", None)),
+            ] {
+                let rig = Rig::new(0);
+                prepare_ends(&rig, last);
+                let (base, head) = committed(&rig);
+                rig.write(REVIEW_RESULT, &verdict("open", &head));
+                begin(&rig, &base, &head);
+                let read = ended(&rig, &head).await;
+                assert_eq!(
+                    read,
+                    ReviewRead {
+                        why: Some(why.to_owned()),
+                        posted: Some(false),
+                        ..ReviewRead::from(ReviewState::Done)
+                    },
+                    "prepare ended with {last}"
+                );
+                assert!(rig.host.started.lock().unwrap().is_empty());
+            }
+        }
+
+        #[tokio::test]
+        async fn a_result_left_from_before_a_prepare_that_could_not_be_spawned_is_not_read_as_posted()
+         {
+            let rig = Rig::new(0);
+            let (base, head) = committed(&rig);
+            rig.write(REVIEW_RESULT, &verdict("open", &head));
+            std::fs::remove_file(&rig.host.program).unwrap();
+            begin(&rig, &base, &head);
+            let read = ended(&rig, &head).await;
+            assert_eq!(read.state, ReviewState::Done);
+            assert_eq!(read.why, Some(exited("prepare", None)));
+            assert_eq!(read.posted, Some(false));
+        }
+
+        #[tokio::test]
+        async fn a_prepare_that_failed_and_wrote_its_own_result_says_nothing_about_posting() {
+            let rig = Rig::new(0);
+            prepare_ends(&rig, "exit 4");
+            let (base, head) = committed(&rig);
+            rig.write(REVIEW_RESULT, &format!("commit: {head}\nexit: 4\n"));
+            begin(&rig, &base, &head);
+            let read = ended(&rig, &head).await;
+            assert_eq!(read.why, Some(exited("prepare", Some(4))));
+            assert_eq!(read.posted, None);
+        }
+
+        #[tokio::test]
+        async fn a_failing_round_that_prepare_replayed_is_read_as_posted() {
+            let rig = Rig::new(0);
+            prepare_ends(&rig, "exit 14");
+            let (base, head) = committed(&rig);
+            rig.write(REVIEW_RESULT, &verdict("open", &head));
+            begin(&rig, &base, &head);
+            let read = ended(&rig, &head).await;
+            assert_eq!((read.why, read.posted), (None, None));
+            assert!(read.diff_facts.is_some());
+        }
+
         #[tokio::test]
         async fn a_round_with_no_verdict_answers_neither_facts_nor_a_reason() {
             for result in [None, Some(format!("commit: {HEAD}\nexit: 9\n"))] {
