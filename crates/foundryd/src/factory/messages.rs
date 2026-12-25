@@ -347,17 +347,13 @@ pub fn session_may_exist_note(what: &str, command_id: &str) -> String {
 /// How the first line of a stuck session's message begins when gh acts as another account.
 pub const WRONG_ACCOUNT_PREFIX: &str = "the session's gh account is ";
 
-/// What a resumed launch continues from. The worktree is made from `branch`. `TimeLimit`,
-/// `Interrupted`, `ApiError` and `Sandbox` continue an earlier run (`run`); `ExistingPr`
-/// continues the open pull request at `pr_url` that an earlier attempt opened. A feedback round
-/// and a failed re-gate continue the run's own pull request with text of their own below, so
-/// they have their own messages, [`feedback`] and [`regate`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResumeFrom {
     TimeLimit { run: RunId, branch: String },
     Interrupted { run: RunId, branch: String },
     ApiError { run: RunId, branch: String },
     Sandbox { run: RunId, branch: String },
+    EndedBadly { run: RunId, branch: String },
     ExistingPr { branch: String, pr_url: String },
 }
 
@@ -406,6 +402,10 @@ fn resume_paragraph(from: &ResumeFrom) -> String {
         ),
         ResumeFrom::Sandbox { run, branch } => format!(
             "A previous attempt of this issue ({run}) stopped while it waited for the sandbox to start on its machine. The worktree already holds the commits pushed before that: continue from them, do not start over. {}",
+            push_words(branch)
+        ),
+        ResumeFrom::EndedBadly { run, branch } => format!(
+            "A previous attempt of this issue ({run}) stopped when its session ended before it reported a result. The worktree already holds the commits pushed before that: continue from them, do not start over. {}",
             push_words(branch)
         ),
         ResumeFrom::ExistingPr { branch, pr_url } => format!(
@@ -1888,6 +1888,7 @@ mod tests {
             "interrupted" => ResumeFrom::Interrupted { run, branch },
             "api-error" => ResumeFrom::ApiError { run, branch },
             "sandbox" => ResumeFrom::Sandbox { run, branch },
+            "ended-badly" => ResumeFrom::EndedBadly { run, branch },
             other => panic!("not an earlier run: {other}"),
         }
     }
@@ -2178,6 +2179,17 @@ mod tests {
         }
 
         #[test]
+        fn adds_the_session_ended_badly_paragraph_which_names_the_branch_to_push_to() {
+            assert_eq!(
+                resumed_body(&earlier_run("ended-badly")),
+                format!(
+                    "{}\n\nA previous attempt of this issue (acme__widgets__42__1) stopped when its session ended before it reported a result. The worktree already holds the commits pushed before that: continue from them, do not start over. {PUSH_WORDS}\n\n{IDENTITY_WORDS}",
+                    opening()
+                )
+            );
+        }
+
+        #[test]
         fn tells_a_fresh_launch_and_every_kind_of_resume_to_stay_on_the_launched_branch() {
             let pr = "https://github.com/acme/widgets/pull/50";
             let mut launches = vec![
@@ -2189,6 +2201,7 @@ mod tests {
                 earlier_run("interrupted"),
                 earlier_run("api-error"),
                 earlier_run("sandbox"),
+                earlier_run("ended-badly"),
                 existing_pr(pr),
             ];
             for from in &resumes {
@@ -3872,6 +3885,7 @@ mod tests {
                 earlier_run("interrupted"),
                 earlier_run("api-error"),
                 earlier_run("sandbox"),
+                earlier_run("ended-badly"),
             ] {
                 messages.push(resumed(&repo, issue, "rawphp", &from, None, &path));
             }
