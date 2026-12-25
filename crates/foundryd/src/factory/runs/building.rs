@@ -603,7 +603,7 @@ pub(crate) fn note_machine_wait(
     cause: CauseStep,
     refused: &placing::Refused,
 ) -> Result<(), RunError> {
-    if refused.allowed == placing::Allowed::Any {
+    if refused.allowed == placing::Allowed::Any && !refused.unheard {
         return end_machine_wait(ctx, run, cause);
     }
     if waits_for_a_machine(&ctx.ledger.read(run)?) {

@@ -108,10 +108,13 @@ pub struct InLine {
     pub of: usize,
 }
 
+pub const NOT_HEARD: &str = "has not heard from the coordinator for over 5 minutes";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct For<'a> {
     login: &'a str,
     allowed: Option<BTreeSet<MachineId>>,
+    heard: Option<ProjectId>,
 }
 
 impl<'a> For<'a> {
@@ -119,6 +122,7 @@ impl<'a> For<'a> {
         For {
             login,
             allowed: None,
+            heard: None,
         }
     }
 
@@ -131,7 +135,25 @@ impl<'a> For<'a> {
                 .filter(|machine| allowed.contains(machine))
                 .collect()
         });
-        For { login, allowed }
+        For {
+            login,
+            allowed,
+            heard: None,
+        }
+    }
+
+    pub fn heard_in(self, project: ProjectId) -> Self {
+        For {
+            heard: Some(project),
+            ..self
+        }
+    }
+
+    fn unheard(&self, held: Option<&MachineHeld>, need: Need) -> bool {
+        !matches!(need, Need::Gate | Need::Thread { .. })
+            && self
+                .heard
+                .is_some_and(|project| held.is_some_and(|held| held.unheard.contains(&project)))
     }
 
     fn allowed(&self, need: Need) -> Option<&BTreeSet<MachineId>> {
@@ -365,12 +387,13 @@ pub struct Refused {
     pub paused: bool,
     pub gates: usize,
     pub all_gates: bool,
+    pub unheard: bool,
     pub allowed: Allowed,
 }
 
 impl Refused {
     pub fn waits(&self) -> bool {
-        self.busy || self.paused || self.allowed != Allowed::Any
+        self.busy || self.paused || self.unheard || self.allowed != Allowed::Any
     }
 
     pub fn of_allowed_machines(&self) -> Option<String> {
@@ -476,6 +499,7 @@ pub fn could_take<'a>(
                 && !paused.contains(machine)
                 && allowed.is_none_or(|allowed| allowed.contains(machine))
                 && not_held(view.held(target), view.protocol(target), who.login, need).is_none()
+                && !who.unheard(view.held(target), need)
         })
         .collect()
 }
@@ -607,6 +631,7 @@ fn pick(
     let mut candidates = Vec::new();
     let mut gate_kept: BTreeSet<MachineId> = BTreeSet::new();
     let mut held_back = false;
+    let mut unheard = false;
     for sample in &samples {
         let machine = sample.owner;
         let target = Target::Machine(machine);
@@ -639,6 +664,13 @@ fn pick(
                 machine,
                 format!("{}: {why}", settings.machine_name(machine)),
             );
+        } else if online && who.unheard(view.held(target), need) {
+            refused.insert(
+                machine,
+                format!("{}: {NOT_HEARD}", settings.machine_name(machine)),
+            );
+            held_back = true;
+            unheard = true;
         } else if online
             && for_gates.machines.contains(&machine)
             && !settings.paused.contains(&machine)
@@ -750,6 +782,7 @@ fn pick(
         kept_for: kept_names,
         busy,
         paused,
+        unheard,
         allowed: match allowed {
             Some(_) => Allowed::Waiting,
             None => Allowed::Any,
@@ -4483,7 +4516,6 @@ mod tests {
             assert!(refused.paused && refused.busy);
         }
     }
-}
 
     mod not_heard_from_the_coordinator {
         use super::*;
@@ -4596,3 +4628,4 @@ mod tests {
             assert!(refused.unheard && !refused.paused);
         }
     }
+}
