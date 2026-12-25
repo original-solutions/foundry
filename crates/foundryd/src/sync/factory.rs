@@ -1174,6 +1174,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_cursor_tells_the_last_record_read_from_the_last_one_the_link_carried() {
+        let (_data, peers) = holding_own(vec![event(1, 10), event(2, 10), host_run(3)]);
+        let (send, _recv) = tokio::sync::mpsc::channel::<String>(64);
+        for (speak, carried) in [(HOSTS_SINCE - 1, 2), (HOSTS_SINCE, 3)] {
+            let mut cursor = Cursor::new(0);
+            let peer = MachineId::random();
+            while send_own(&peers.inner, &send, peer, speak, &mut cursor, true).await == Sent::More
+            {
+            }
+            assert_eq!(
+                (cursor.sent(), cursor.carried()),
+                (3, carried),
+                "protocol {speak}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn a_batch_of_only_host_run_records_sends_nothing_to_a_link_before_protocol_8_and_moves_on()
      {
         let count = u64::try_from(BATCH).unwrap() + 5;

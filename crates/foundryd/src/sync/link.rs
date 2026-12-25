@@ -1687,6 +1687,36 @@ mod tests {
                 logged.warnings()
             );
         }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_peer_that_went_offline_with_records_waiting_is_not_named() {
+            let logged = Logged::default();
+            let _capture = logged.capture();
+            let (a, b) = pair();
+            let first = write_events(&a, &["ok".to_owned()])[0];
+            let links = drive(&a, &b, |mut from, to| async move {
+                while let Some(text) = from.recv().await {
+                    if to.send(text).await.is_err() {
+                        return;
+                    }
+                }
+            });
+            let running = a.peers.clone();
+            let watch = tokio::spawn(async move { running.run().await });
+            assert!(delivered(&a, &b, first, Duration::from_secs(10)).await);
+
+            links.abort();
+            let newest = write_events(&a, &["ok".to_owned()])[0];
+            tokio::time::sleep(Duration::from_secs(200)).await;
+
+            watch.abort();
+            assert_eq!(held(&b, a.id), first, "the peer took {newest} offline");
+            assert!(
+                !logged.text().contains("undelivered"),
+                "{:?}",
+                logged.warnings()
+            );
+        }
     }
 
     mod protocol_floor {
