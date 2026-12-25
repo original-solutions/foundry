@@ -21,8 +21,8 @@ use foundry_proto::director_thread::{
 };
 use foundry_proto::factory::{
     AccountRecord, CouncilSettleRecord, DirectorRecord, FactoryBody, FactoryRecord, FactoryStatus,
-    HostRun, HostRunBody, HostSession, MachineHeld, ManualWorkspace, ResumeAsk, RunAnswerRecord,
-    RunEvent, RunId, SessionTurn,
+    HostRun, HostRunBody, HostSession, MachineHeld, ManualWorkspace, QueueRecord, ResumeAsk,
+    RunAnswerRecord, RunEvent, RunId, SessionTurn,
 };
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, SessionId, WorkspaceId};
 use foundry_proto::record::AnyRecord;
@@ -93,6 +93,13 @@ pub struct StoredDirector {
     pub owner: MachineId,
     pub version: u64,
     pub record: DirectorRecord,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredQueue {
+    pub owner: MachineId,
+    pub version: u64,
+    pub record: QueueRecord,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1533,6 +1540,39 @@ impl Store {
         Ok(held)
     }
 
+    pub fn queue_record(&self, project: ProjectId) -> Result<Option<StoredQueue>, StoreError> {
+        let (from, to) = range(&project.to_string());
+        let mut query = self.db.read(
+            "SELECT id, owner, version, record FROM factory_records
+             WHERE kind = 'queue' AND id >= ?1 AND id < ?2",
+        )?;
+        let rows = query.query_map(params![from, to], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                (
+                    parse_machine(1, &row.get::<_, String>(1)?)?,
+                    from_sql(row.get::<_, i64>(2)?),
+                    row.get::<_, String>(3)?,
+                ),
+            ))
+        })?;
+        let mut picked = highest_generations(rows, |id| {
+            let (project, generation) = id.rsplit_once('/')?;
+            Some((project, generation.parse().unwrap_or(u64::MAX)))
+        })?;
+        let Some((id, (owner, version, json))) = picked.pop() else {
+            return Ok(None);
+        };
+        match decode_row("queue", &id, &json)? {
+            FactoryBody::Queue(record) => Ok(Some(StoredQueue {
+                owner,
+                version,
+                record,
+            })),
+            other => Err(wrong_kind_of("queue", &id, &other)),
+        }
+    }
+
     pub fn forget_away_records_before(&mut self, before: EpochMs) -> Result<usize, StoreError> {
         let before = i64::try_from(before.0).unwrap_or(i64::MAX);
         self.db.write(Touched::Fleet, |tx| {
@@ -2671,6 +2711,7 @@ fn apply_factory_in_tx(
         | FactoryBody::HostSession(HostSession { generation, .. })
         | FactoryBody::Director(DirectorRecord { generation, .. })
         | FactoryBody::ResumeAsk(ResumeAsk { generation, .. })
+        | FactoryBody::Queue(QueueRecord { generation, .. })
         | FactoryBody::RunAnswer(RunAnswerRecord { generation, .. }) => {
             to_sql("generation", *generation)?;
         }
@@ -4608,6 +4649,119 @@ mod away {
         spoil(&store, 1, "record = 'spoiled'");
 
         assert_eq!(store.forget_away_records_before(EpochMs(1_000)).unwrap(), 1);
+    }
+}
+
+#[cfg(test)]
+mod queue_records {
+    use foundry_proto::factory::{
+        FactoryBody, FactoryRecord, QueuePlace, QueuePress, QueueRecord, RunId,
+    };
+    use foundry_proto::ids::{MachineId, ProjectId};
+    use tempfile::TempDir;
+
+    use crate::store::{Applied, Store};
+
+    fn open() -> (TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("foundry.db")).unwrap();
+        (dir, store)
+    }
+
+    fn queue(project: ProjectId, generation: u64) -> QueueRecord {
+        let run = RunId::new("acme/app", 7, 1).unwrap();
+        QueueRecord {
+            order: vec![QueuePlace {
+                run: run.clone(),
+                head: "a".repeat(40),
+                why: "it is the oldest".into(),
+            }],
+            next: vec![run.clone()],
+            presses: vec![QueuePress {
+                run,
+                head: "a".repeat(40),
+                waives: vec!["title".into()],
+            }],
+            try_again: true,
+            ..QueueRecord::new(project, generation)
+        }
+    }
+
+    fn apply(store: &mut Store, owner: MachineId, version: u64, record: QueueRecord) -> Applied {
+        let record = FactoryRecord {
+            owner,
+            version,
+            body: FactoryBody::Queue(record),
+        };
+        store.apply_factory(&record, owner).unwrap()
+    }
+
+    #[test]
+    fn a_projects_record_is_the_one_of_its_highest_generation() {
+        let (_dir, mut store) = open();
+        let (first, second) = (MachineId::random(), MachineId::random());
+        let (project, other) = (ProjectId::random(), ProjectId::random());
+        assert_eq!(store.queue_record(project).unwrap(), None);
+        for (owner, version, record) in [
+            (first, 40, queue(project, 9)),
+            (second, 2, queue(project, 10)),
+            (first, 41, queue(other, 11)),
+        ] {
+            assert_eq!(apply(&mut store, owner, version, record), Applied::Stored);
+        }
+        let held = store.queue_record(project).unwrap().unwrap();
+        assert_eq!((held.owner, held.version), (second, 2));
+        assert_eq!(held.record, queue(project, 10));
+        assert_eq!(
+            store.queue_record(other).unwrap().unwrap().record,
+            queue(other, 11)
+        );
+    }
+
+    #[test]
+    fn a_record_is_taken_only_from_its_owner_and_only_when_its_version_is_newer() {
+        let (_dir, mut store) = open();
+        let (owner, other) = (MachineId::random(), MachineId::random());
+        let project = ProjectId::random();
+        let held = queue(project, 3);
+        let changed = QueueRecord {
+            presses: Vec::new(),
+            ..held.clone()
+        };
+        assert_eq!(apply(&mut store, owner, 5, held.clone()), Applied::Stored);
+        assert_eq!(
+            apply(&mut store, other, 9, changed.clone()),
+            Applied::NotOwner
+        );
+        for stale in [4, 5] {
+            assert_eq!(
+                apply(&mut store, owner, stale, changed.clone()),
+                Applied::Stale
+            );
+        }
+        assert_eq!(store.queue_record(project).unwrap().unwrap().record, held);
+        assert_eq!(
+            apply(&mut store, owner, 6, changed.clone()),
+            Applied::Stored
+        );
+        assert_eq!(
+            store.queue_record(project).unwrap().unwrap().record,
+            changed
+        );
+    }
+
+    #[test]
+    fn a_generation_the_store_cannot_order_is_refused() {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let project = ProjectId::random();
+        let record = FactoryRecord {
+            owner,
+            version: 1,
+            body: FactoryBody::Queue(queue(project, u64::MAX)),
+        };
+        assert!(store.apply_factory(&record, owner).is_err());
+        assert_eq!(store.queue_record(project).unwrap(), None);
     }
 }
 

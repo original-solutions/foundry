@@ -469,6 +469,8 @@ pub enum FactoryBody {
     DirectorSaved(DirectorSaved),
     #[serde(rename = "council_settle")]
     CouncilSettle(CouncilSettleRecord),
+    #[serde(rename = "queue")]
+    Queue(QueueRecord),
     #[serde(rename = "run_answer")]
     RunAnswer(RunAnswerRecord),
 }
@@ -494,6 +496,7 @@ impl FactoryBody {
             Self::DirectorSummary(_) => "director_summary",
             Self::DirectorSaved(_) => "director_saved",
             Self::CouncilSettle(_) => "council_settle",
+            Self::Queue(_) => "queue",
             Self::RunAnswer(_) => "run_answer",
         }
     }
@@ -512,6 +515,7 @@ impl FactoryBody {
             | Self::DirectorSummary(_)
             | Self::DirectorSaved(_) => crate::messages::DIRECTOR_THREAD_SINCE,
             Self::CouncilSettle(_) => crate::messages::COUNCIL_SETTLE_SINCE,
+            Self::Queue(_) => crate::messages::QUEUE_RECORD_SINCE,
             Self::RunAnswer(_) => crate::messages::RUN_ANSWER_SINCE,
             Self::RunEvent(_) | Self::Status(_) | Self::Held(_) | Self::Turn(_) => {
                 crate::messages::MIN_PROTOCOL
@@ -539,6 +543,7 @@ impl FactoryBody {
             | Self::ScheduleEvent(_)
             | Self::AwayPost(_)
             | Self::CouncilSettle(_)
+            | Self::Queue(_)
             | Self::RunAnswer(_) => None,
         }
     }
@@ -587,6 +592,7 @@ impl FactoryRecord {
             FactoryBody::CouncilSettle(settle) => {
                 format!("{}/{}/{}", settle.run, settle.finding, self.owner)
             }
+            FactoryBody::Queue(queue) => format!("{}/{}", queue.project, queue.generation),
             FactoryBody::RunAnswer(answer) => format!("{}/{}", answer.run, answer.generation),
         };
         FactoryKey {
@@ -784,6 +790,49 @@ pub struct DirectorRecord {
     pub apps: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused_label: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueRecord {
+    pub project: ProjectId,
+    pub generation: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<QueuePlace>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub next: Vec<RunId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub presses: Vec<QueuePress>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub try_again: bool,
+}
+
+impl QueueRecord {
+    pub fn new(project: ProjectId, generation: u64) -> Self {
+        Self {
+            project,
+            generation,
+            order: Vec::new(),
+            next: Vec::new(),
+            presses: Vec::new(),
+            try_again: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueuePlace {
+    pub run: RunId,
+    pub head: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueuePress {
+    pub run: RunId,
+    pub head: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waives: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -2541,7 +2590,41 @@ impl Priority {
     }
 }
 
-#[derive(Clone, Debug, Default, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum MergeQueue {
+    Press,
+    Auto,
+    #[default]
+    #[serde(other)]
+    Off,
+}
+
+impl MergeQueue {
+    pub fn is_off(&self) -> bool {
+        *self == Self::Off
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(default)]
+pub struct ProjectQueue {
+    pub merge_queue: MergeQueue,
+    pub release_manager: bool,
+}
+
+impl Default for ProjectQueue {
+    fn default() -> Self {
+        Self {
+            merge_queue: MergeQueue::Off,
+            release_manager: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq)]
 #[cfg_attr(
     any(test, feature = "ts"),
     derive(ts_rs::TS),
@@ -2555,7 +2638,15 @@ pub struct ProjectFactory {
     pub arbiter: String,
     pub director: String,
     pub machines: BTreeSet<MachineId>,
+    pub merge_queue: MergeQueue,
+    pub release_manager: bool,
     pub legacy_login: bool,
+}
+
+impl Default for ProjectFactory {
+    fn default() -> Self {
+        ProjectFactoryRead::default().into()
+    }
 }
 
 impl PartialEq for ProjectFactory {
@@ -2568,6 +2659,8 @@ impl PartialEq for ProjectFactory {
             arbiter,
             director,
             machines,
+            merge_queue,
+            release_manager,
             legacy_login: _,
         } = self;
         *on == other.on
@@ -2577,10 +2670,44 @@ impl PartialEq for ProjectFactory {
             && *arbiter == other.arbiter
             && *director == other.director
             && *machines == other.machines
+            && *merge_queue == other.merge_queue
+            && *release_manager == other.release_manager
     }
 }
 
 impl ProjectFactory {
+    pub const MERGE_QUEUE: &'static str = "merge_queue";
+    pub const RELEASE_MANAGER: &'static str = "release_manager";
+
+    pub fn queue(&self) -> ProjectQueue {
+        ProjectQueue {
+            merge_queue: self.merge_queue,
+            release_manager: self.release_manager,
+        }
+    }
+
+    pub fn with_queue(self, queue: ProjectQueue) -> Self {
+        Self {
+            merge_queue: queue.merge_queue,
+            release_manager: queue.release_manager,
+            ..self
+        }
+    }
+
+    pub fn queue_with(&self, sent: &ProjectFactory, fields: &[String]) -> ProjectQueue {
+        let from = |name: &str| {
+            if fields.iter().any(|field| field == name) {
+                sent
+            } else {
+                self
+            }
+        };
+        ProjectQueue {
+            merge_queue: from(Self::MERGE_QUEUE).merge_queue,
+            release_manager: from(Self::RELEASE_MANAGER).release_manager,
+        }
+    }
+
     pub fn first_login(&self) -> &str {
         self.logins.first().map_or("", String::as_str)
     }
@@ -2601,6 +2728,8 @@ struct ProjectFactoryRead {
     arbiter: String,
     director: String,
     machines: BTreeSet<MachineId>,
+    merge_queue: MergeQueue,
+    release_manager: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -2626,21 +2755,26 @@ struct ProjectFactoryWrite<'a> {
     #[serde(skip_serializing_if = "is_any_machine")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<MachineId>>"))]
     machines: &'a BTreeSet<MachineId>,
+    #[serde(skip_serializing_if = "MergeQueue::is_off")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<MergeQueue>"))]
+    merge_queue: MergeQueue,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    release_manager: Option<bool>,
 }
 
 fn is_any_machine(machines: &&BTreeSet<MachineId>) -> bool {
     machines.is_empty()
 }
 
-impl<'de> Deserialize<'de> for ProjectFactory {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let read = ProjectFactoryRead::deserialize(deserializer)?;
+impl From<ProjectFactoryRead> for ProjectFactory {
+    fn from(read: ProjectFactoryRead) -> Self {
         let logins = match (read.logins, read.login) {
             (Some(logins), _) => logins,
             (None, Some(login)) if !login.is_empty() => vec![login],
             (None, _) => Vec::new(),
         };
-        Ok(Self {
+        Self {
             on: read.on,
             logins,
             paused: read.paused,
@@ -2648,8 +2782,16 @@ impl<'de> Deserialize<'de> for ProjectFactory {
             arbiter: read.arbiter,
             director: read.director,
             machines: read.machines,
+            merge_queue: read.merge_queue,
+            release_manager: read.release_manager.unwrap_or(true),
             legacy_login: false,
-        })
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ProjectFactory {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        ProjectFactoryRead::deserialize(deserializer).map(Self::from)
     }
 }
 
@@ -2673,6 +2815,8 @@ impl Serialize for ProjectFactory {
             arbiter: &self.arbiter,
             director: &self.director,
             machines: &self.machines,
+            merge_queue: self.merge_queue,
+            release_manager: (!self.release_manager).then_some(false),
         }
         .serialize(serializer)
     }
@@ -3448,6 +3592,11 @@ pub(crate) mod tests {
             FactoryRecord {
                 owner,
                 version: 14,
+                body: FactoryBody::Queue(queue_records::queue()),
+            },
+            FactoryRecord {
+                owner,
+                version: 15,
                 body: FactoryBody::RunAnswer(run_answers::given()),
             },
         ]
@@ -4137,6 +4286,7 @@ pub(crate) mod tests {
             "schedule_event",
             "away_post",
             "council_settle",
+            "queue",
             "run_answer",
         ];
         assert_eq!(records().len(), kinds.len());
@@ -5102,6 +5252,8 @@ pub(crate) mod tests {
             director: String::new(),
             machines: BTreeSet::new(),
             legacy_login: false,
+            merge_queue: MergeQueue::Off,
+            release_manager: true,
         };
         assert_eq!(setting.with_legacy_login(), setting);
         assert_eq!(setting, setting.with_legacy_login());
@@ -5118,6 +5270,8 @@ pub(crate) mod tests {
             director: String::new(),
             machines: BTreeSet::new(),
             legacy_login: false,
+            merge_queue: MergeQueue::Off,
+            release_manager: true,
         };
         let changed = [
             ProjectFactory {
@@ -5482,6 +5636,7 @@ pub(crate) mod tests {
                     crate::messages::AWAY_SINCE
                 }
                 FactoryBody::CouncilSettle(_) => crate::messages::COUNCIL_SETTLE_SINCE,
+                FactoryBody::Queue(_) => crate::messages::QUEUE_RECORD_SINCE,
                 FactoryBody::RunAnswer(_) => crate::messages::RUN_ANSWER_SINCE,
                 _ => MIN_PROTOCOL,
             };
@@ -8254,6 +8409,163 @@ pub(crate) mod tests {
                 serde_json::from_str::<RunAnswerRecord>(&later).unwrap(),
                 answer
             );
+        }
+    }
+
+    pub(crate) mod queue_records {
+        use super::*;
+
+        pub(crate) fn queue() -> QueueRecord {
+            QueueRecord {
+                project: ProjectId("d61d4e76-6be5-4d1b-b609-1f62d2a1faad".parse().unwrap()),
+                generation: 4,
+                order: vec![QueuePlace {
+                    run: new_run("original-solutions/foundry", 2101, 1),
+                    head: "a".repeat(40),
+                    why: "unblocks 3 issues".into(),
+                }],
+                next: vec![
+                    new_run("original-solutions/foundry", 2103, 1),
+                    new_run("original-solutions/foundry", 2101, 1),
+                ],
+                presses: vec![QueuePress {
+                    run: new_run("original-solutions/foundry", 2102, 2),
+                    head: "b".repeat(40),
+                    waives: vec!["path:.github/workflows/check.yml".into()],
+                }],
+                try_again: true,
+            }
+        }
+
+        #[test]
+        fn a_queue_record_is_keyed_by_its_project_and_generation_and_needs_queue_record_since() {
+            let record = FactoryRecord {
+                owner: MachineId::random(),
+                version: 5,
+                body: FactoryBody::Queue(queue()),
+            };
+            let key = record.key();
+            assert_eq!(key.kind, "queue");
+            assert_eq!(key.id, "d61d4e76-6be5-4d1b-b609-1f62d2a1faad/4");
+            assert_eq!(record.body.since(), crate::messages::QUEUE_RECORD_SINCE);
+            assert_eq!(record.body.place(), None);
+            assert_round_trip(&record);
+        }
+
+        #[test]
+        fn the_order_the_marks_and_the_presses_keep_their_order_on_the_wire() {
+            let json = serde_json::to_value(queue()).unwrap();
+            assert_eq!(json["order"][0]["why"], "unblocks 3 issues", "{json}");
+            assert_eq!(
+                json["next"],
+                serde_json::json!([
+                    "original-solutions__foundry__2103__1",
+                    "original-solutions__foundry__2101__1"
+                ])
+            );
+            assert_eq!(
+                json["presses"][0]["waives"],
+                serde_json::json!(["path:.github/workflows/check.yml"])
+            );
+            assert_eq!(json["try_again"], true);
+        }
+
+        #[test]
+        fn a_queue_nobody_touched_writes_only_its_project_and_generation() {
+            let bare = r#"{"project":"d61d4e76-6be5-4d1b-b609-1f62d2a1faad","generation":4}"#;
+            let queue: QueueRecord = serde_json::from_str(bare).unwrap();
+            assert_eq!(queue, QueueRecord::new(queue.project, 4));
+            assert_eq!(serde_json::to_string(&queue).unwrap(), bare);
+        }
+    }
+
+    mod merge_queue_setting {
+        use super::*;
+
+        fn read(json: &str) -> ProjectFactory {
+            serde_json::from_str(json).unwrap()
+        }
+
+        #[test]
+        fn a_setting_from_before_the_queue_reads_it_off_with_the_release_manager_on() {
+            let old = read(r#"{"on":true,"logins":["a"],"paused":false,"priority":"normal"}"#);
+            assert_eq!(old.merge_queue, MergeQueue::Off);
+            assert!(old.release_manager);
+            assert_eq!(ProjectFactory::default().merge_queue, MergeQueue::Off);
+            assert!(ProjectFactory::default().release_manager);
+        }
+
+        #[test]
+        fn a_setting_at_its_defaults_writes_none_of_the_queue_fields() {
+            let json = serde_json::to_value(ProjectFactory::default()).unwrap();
+            assert!(json.get("merge_queue").is_none(), "{json}");
+            assert!(json.get("release_manager").is_none(), "{json}");
+        }
+
+        #[test]
+        fn the_queue_choice_of_a_project_round_trips_and_reads_its_defaults_when_left_out() {
+            let read = |json: &str| serde_json::from_str::<ProjectQueue>(json).unwrap();
+            assert_eq!(read("{}"), ProjectQueue::default());
+            assert_eq!(ProjectQueue::default(), ProjectFactory::default().queue());
+            let choice = ProjectQueue {
+                merge_queue: MergeQueue::Press,
+                release_manager: false,
+            };
+            assert_round_trip(&choice);
+            assert_eq!(ProjectFactory::default().with_queue(choice).queue(), choice);
+            assert_eq!(
+                read(r#"{"merge_queue":"later","release_manager":false,"more":1}"#),
+                ProjectQueue {
+                    merge_queue: MergeQueue::Off,
+                    release_manager: false,
+                }
+            );
+        }
+
+        #[test]
+        fn each_mode_and_a_release_manager_turned_off_round_trip() {
+            for (mode, word) in [
+                (MergeQueue::Off, "off"),
+                (MergeQueue::Press, "press"),
+                (MergeQueue::Auto, "auto"),
+            ] {
+                assert_eq!(serde_json::to_value(mode).unwrap(), word);
+                assert_eq!(
+                    read(&format!(r#"{{"merge_queue":"{word}"}}"#)).merge_queue,
+                    mode
+                );
+                let setting = ProjectFactory {
+                    merge_queue: mode,
+                    release_manager: false,
+                    ..ProjectFactory::default()
+                };
+                let json = serde_json::to_value(&setting).unwrap();
+                assert_eq!(json["release_manager"], false);
+                assert_eq!(read(&json.to_string()), setting);
+            }
+        }
+
+        #[test]
+        fn a_mode_from_a_later_build_reads_as_off_and_leaves_the_rest_of_the_setting() {
+            let later = read(r#"{"on":true,"merge_queue":"later","release_manager":false}"#);
+            assert_eq!(later.merge_queue, MergeQueue::Off);
+            assert!(later.on);
+            assert!(!later.release_manager);
+        }
+
+        #[test]
+        fn settings_that_differ_only_in_the_queue_are_not_equal() {
+            let base = ProjectFactory::default();
+            let queued = ProjectFactory {
+                merge_queue: MergeQueue::Auto,
+                ..base.clone()
+            };
+            let unmanaged = ProjectFactory {
+                release_manager: false,
+                ..base.clone()
+            };
+            assert_ne!(base, queued);
+            assert_ne!(base, unmanaged);
         }
     }
 

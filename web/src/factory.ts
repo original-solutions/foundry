@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext, useEffect, useRef } from "react";
-import { factoryOverview, type FactoryOverview, type FactorySettings, type FactoryStatus, type FactoryWaiting, type ProjectFactory, type RunParts } from "./api";
+import { factoryOverview, type FactoryOverview, type FactorySettings, type FactoryStatus, type FactoryWaiting, type ProjectFactory, type RunParts, type Workspace } from "./api";
 import { plural } from "./labels";
 import { localTimes } from "./localTimes";
 import { RETRY_EVERY } from "./poll";
@@ -90,8 +90,8 @@ export function namesRun(name: string): boolean {
 
 const RELEASE_MANAGER_WORKSPACE = "fac/release-manager";
 
-export function workspaceName(name: string): string {
-  return name === RELEASE_MANAGER_WORKSPACE ? "Release Manager" : name;
+export function workspaceName({ name, branch }: Pick<Workspace, "name" | "branch">): string {
+  return name === RELEASE_MANAGER_WORKSPACE && branch === "" ? "Release Manager" : name;
 }
 
 const GATE_WORKSPACE = /^(fac\/\d+-\d+)-g(\d+)$/;

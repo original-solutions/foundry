@@ -1990,11 +1990,15 @@ pub(crate) fn release_manager_name() -> String {
     format!("{FACTORY_WORKSPACE}release-manager")
 }
 
-pub(crate) fn shown_name(name: &str) -> &str {
-    if name == release_manager_name() {
+pub(crate) fn is_a_persons(workspace: &Workspace) -> bool {
+    workspace.name == release_manager_name() && !workspace.branch.is_empty()
+}
+
+pub(crate) fn shown_name(workspace: &Workspace) -> &str {
+    if workspace.name == release_manager_name() && !is_a_persons(workspace) {
         "Release Manager"
     } else {
-        name
+        &workspace.name
     }
 }
 

@@ -255,7 +255,7 @@ function allSettled(records: AnyRecord[]): SettledRecord[] {
   const workspaces = new Map<string, { name: string; deleted: boolean; project: string }>();
   for (const r of records) {
     if (r.kind === "terminal" && r.deleted) closed.add(r.body.id);
-    if (r.kind === "workspace") workspaces.set(r.body.id, { name: workspaceName(r.body.name), deleted: r.deleted, project: r.body.project });
+    if (r.kind === "workspace") workspaces.set(r.body.id, { name: workspaceName(r.body), deleted: r.deleted, project: r.body.project });
   }
   const found: SettledRecord[] = [];
   for (const r of records) {
@@ -434,7 +434,7 @@ export function fleet(
           }
           list.push({
             id: r.body.id,
-            name: workspaceName(r.body.name),
+            name: workspaceName(r.body),
             branch: r.body.branch === "" ? null : r.body.branch,
             base: r.body.base,
             project: projectNames.get(r.body.project) ?? r.body.project,

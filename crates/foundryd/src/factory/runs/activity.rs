@@ -322,6 +322,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::GateReceiptPassed { .. } => Some(RunActivity::Checks),
         Step::ReviewRequested { .. }
         | Step::ReviewSaved { .. }
+        | Step::ReviewFacts { .. }
         | Step::ReviewSessionRequested { .. }
         | Step::ReviewSessionStarted { .. }
         | Step::CouncilRequested { .. }
@@ -398,6 +399,12 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::MergeSent { .. }
         | Step::MergeRecorded { .. }
         | Step::MergeCommented { .. }
+        | Step::QueueJoined { .. }
+        | Step::QueueBuilding { .. }
+        | Step::QueueBuilt { .. }
+        | Step::QueueResult { .. }
+        | Step::QueueLeft { .. }
+        | Step::QueueSentBack { .. }
         | Step::CouncilSaved { .. }
         | Step::CouncilShadowAsked { .. }
         | Step::CouncilShadowChosen { .. }

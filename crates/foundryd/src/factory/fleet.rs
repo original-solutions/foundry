@@ -733,14 +733,18 @@ fn review_state_read(answer: &Answer) -> Result<ReviewRead, WorkerError> {
     let read = serde_json::from_slice::<ReviewRead>(&answer.body).map_err(|e| {
         WorkerError::Failed(format!("the machine's answer is not a review state: {e}"))
     })?;
+    let shown = |why: String| -> String {
+        crate::secrets::redact(&why)
+            .chars()
+            .take(REVIEW_WHY_CHARS)
+            .collect()
+    };
     Ok(ReviewRead {
-        why: read.why.map(|why| {
-            crate::secrets::redact(&why)
-                .chars()
-                .take(REVIEW_WHY_CHARS)
-                .collect()
-        }),
-        ..read
+        state: read.state,
+        why: read.why.map(shown),
+        diff_facts: read.diff_facts,
+        diff_facts_failed: shown(read.diff_facts_failed),
+        posted: read.posted,
     })
 }
 
@@ -2138,8 +2142,55 @@ mod tests {
                 Ok(ReviewRead {
                     state: ReviewState::Lost,
                     why: Some("the machine has no gateway key".into()),
+                    ..ReviewRead::from(ReviewState::Lost)
                 })
             );
+        }
+
+        mod review_facts {
+            use super::*;
+
+            #[test]
+            fn a_round_that_has_posted_is_read_as_posted_and_silence_is_not() {
+                let read = |body: &str| review_state_read(&answer(200, body)).unwrap();
+                assert_eq!(
+                    read(r#"{"state":"running","posted":true}"#).posted,
+                    Some(true)
+                );
+                assert_eq!(
+                    read(r#"{"state":"done","posted":false}"#).posted,
+                    Some(false)
+                );
+                assert_eq!(read(r#"{"state":"running"}"#).posted, None);
+            }
+
+            #[test]
+            fn the_facts_are_read_whole() {
+                let facts = "3a00".repeat(20_000);
+                let body = serde_json::json!({ "state": "done", "diff_facts": facts }).to_string();
+                let read = review_state_read(&answer(200, &body)).unwrap();
+                assert_eq!(read.diff_facts, Some(facts));
+                assert_eq!(read.diff_facts_failed, "");
+            }
+
+            #[test]
+            fn a_reason_is_read_with_its_secrets_hidden_and_cut_short() {
+                let said = format!(
+                    "fetch https://bot:ghs_secret0123@github.com/a/b failed {}",
+                    "é".repeat(400)
+                );
+                let body =
+                    serde_json::json!({ "state": "done", "diff_facts_failed": said }).to_string();
+                let read = review_state_read(&answer(200, &body)).unwrap();
+                let why = read.diff_facts_failed;
+                assert!(!why.contains("ghs_secret0123"), "{why}");
+                assert!(
+                    why.starts_with("fetch https://***@github.com/a/b failed"),
+                    "{why}"
+                );
+                assert_eq!(why.chars().count(), 200);
+                assert_eq!(read.diff_facts, None);
+            }
         }
 
         #[test]

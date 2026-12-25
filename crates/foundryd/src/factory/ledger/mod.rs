@@ -220,6 +220,15 @@ impl Ledger {
         )
     }
 
+    pub fn queue_records(&self) -> crate::factory::queue_records::QueueRecords {
+        crate::factory::queue_records::QueueRecords::new(
+            self.store.clone(),
+            self.me,
+            self.generation,
+            self.hide.clone(),
+        )
+    }
+
     pub fn run_answers(&self) -> crate::factory::run_answers::RunAnswers {
         crate::factory::run_answers::RunAnswers::new(
             self.store.clone(),

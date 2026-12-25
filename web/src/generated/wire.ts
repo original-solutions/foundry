@@ -160,6 +160,8 @@ export type MachineStatus = "online" | "offline" | "unknown";
 
 export type ManualWorkspace = { workspace: WorkspaceId, owner: MachineId, vims_id?: string, name: string, project: ProjectId, branch: string, source: string, vcpu?: number, power: Power, created?: string, setup_failed?: boolean, removal_asked?: boolean, removed?: boolean, };
 
+export type MergeQueue = "press" | "auto" | "off";
+
 export type Minute = number;
 
 export type NeedsInfoMode = "draft" | "off";
@@ -192,11 +194,13 @@ export type Priority = "high" | "normal" | "low";
 
 export type Project = { id: ProjectId, name: string, repo: string, };
 
-export type ProjectFactory = { on: boolean, logins: Array<string>, login?: string, paused: boolean, priority: Priority, arbiter?: string, director?: string, machines?: Array<MachineId>, };
+export type ProjectFactory = { on: boolean, logins: Array<string>, login?: string, paused: boolean, priority: Priority, arbiter?: string, director?: string, machines?: Array<MachineId>, merge_queue?: MergeQueue, release_manager?: boolean, };
 
 export type ProjectHost = { on: boolean, paused: boolean, login: string, } & ({ "kind": "vims" } & VimsOptions);
 
 export type ProjectId = string;
+
+export type ProjectQueue = { merge_queue: MergeQueue, release_manager: boolean, };
 
 export type ProposedLearning = { project: ProjectId, text: string, quotes?: Array<DirectorQuote>, };
 
@@ -264,9 +268,9 @@ export type SessionTask = { "kind": "manual" } | { "kind": "factory", run: RunId
 
 export type SettingKey = string;
 
-export type SettingValue = { "setting": "machine", "value": Machine } | { "setting": "priority", "value": Array<MachineId> } | { "setting": "project", "value": Project } | { "setting": "limits", "value": Limits } | { "setting": "factory", "value": FactorySettings } | { "setting": "project_factory", "value": ProjectFactory } | { "setting": "host", "value": HostSettings } | { "setting": "project_host", "value": ProjectHost } | { "setting": "schedule", "value": Schedule } | { "setting": "skill", "value": Skill } | { "setting": "lesson", "value": Lesson } | { "setting": "account_order", "value": Array<IdentityKey> } | { "setting": "account_disabled", "value": Array<IdentityKey> } | { "setting": "account_removed", "value": Array<IdentityKey> } | { "setting": "account_defaults", "value": SessionDefaults } | { "setting": "director", "value": DirectorSettings } | { "setting": "learning", "value": Learning } | { "setting": "paused" } | { "setting": "council", "value": CouncilSettings } | { "setting": "away", "value": AwaySettings };
+export type SettingValue = { "setting": "machine", "value": Machine } | { "setting": "priority", "value": Array<MachineId> } | { "setting": "project", "value": Project } | { "setting": "limits", "value": Limits } | { "setting": "factory", "value": FactorySettings } | { "setting": "project_factory", "value": ProjectFactory } | { "setting": "host", "value": HostSettings } | { "setting": "project_host", "value": ProjectHost } | { "setting": "schedule", "value": Schedule } | { "setting": "skill", "value": Skill } | { "setting": "lesson", "value": Lesson } | { "setting": "account_order", "value": Array<IdentityKey> } | { "setting": "account_disabled", "value": Array<IdentityKey> } | { "setting": "account_removed", "value": Array<IdentityKey> } | { "setting": "account_defaults", "value": SessionDefaults } | { "setting": "director", "value": DirectorSettings } | { "setting": "learning", "value": Learning } | { "setting": "paused" } | { "setting": "council", "value": CouncilSettings } | { "setting": "away", "value": AwaySettings } | { "setting": "project_queue", "value": ProjectQueue };
 
-export type SharedSettings = { seq: number, machines: Array<Machine>, priority: Array<MachineId>, projects: Array<Project>, limits: { [key in MachineId]: Limits }, stamps: { [key in StampKey]?: Stamp }, seen: { [key in MachineId]: number }, overwritten: { [key in SettingKey]?: Overwritten }, numbered: { [key in EditId]: Stamp }, factory?: FactorySettings, pool_stamp?: Stamp, project_factory?: { [key in ProjectId]: ProjectFactory }, factory_seen?: { [key in MachineId]: number }, host?: { [key in HostKind]?: HostSettings }, project_host?: { [key in ProjectId]: ProjectHost }, host_seen?: { [key in MachineId]: number }, schedules?: { [key in ScheduleId]: Schedule }, schedule_seen?: { [key in MachineId]: number }, skills?: { [key in SkillId]: Skill }, skill_seen?: { [key in MachineId]: number }, lessons?: { [key in LessonId]: Lesson }, lesson_seen?: { [key in MachineId]: number }, accounts?: AccountSettings, account_seen?: { [key in MachineId]: number }, director?: DirectorSettings, director_seen?: { [key in MachineId]: number }, learnings?: { [key in ProjectId]: { [key in number]: Learning } }, learning_seen?: { [key in MachineId]: number }, paused?: Array<MachineId>, pause_seen?: { [key in MachineId]: number }, council?: CouncilSettings, council_seen?: { [key in MachineId]: number }, away?: AwaySettings, away_seen?: { [key in MachineId]: number }, codex_seen?: { [key in MachineId]: number }, };
+export type SharedSettings = { seq: number, machines: Array<Machine>, priority: Array<MachineId>, projects: Array<Project>, limits: { [key in MachineId]: Limits }, stamps: { [key in StampKey]?: Stamp }, seen: { [key in MachineId]: number }, overwritten: { [key in SettingKey]?: Overwritten }, numbered: { [key in EditId]: Stamp }, factory?: FactorySettings, pool_stamp?: Stamp, project_factory?: { [key in ProjectId]: ProjectFactory }, factory_seen?: { [key in MachineId]: number }, host?: { [key in HostKind]?: HostSettings }, project_host?: { [key in ProjectId]: ProjectHost }, host_seen?: { [key in MachineId]: number }, schedules?: { [key in ScheduleId]: Schedule }, schedule_seen?: { [key in MachineId]: number }, skills?: { [key in SkillId]: Skill }, skill_seen?: { [key in MachineId]: number }, lessons?: { [key in LessonId]: Lesson }, lesson_seen?: { [key in MachineId]: number }, accounts?: AccountSettings, account_seen?: { [key in MachineId]: number }, director?: DirectorSettings, director_seen?: { [key in MachineId]: number }, learnings?: { [key in ProjectId]: { [key in number]: Learning } }, learning_seen?: { [key in MachineId]: number }, paused?: Array<MachineId>, pause_seen?: { [key in MachineId]: number }, council?: CouncilSettings, council_seen?: { [key in MachineId]: number }, away?: AwaySettings, away_seen?: { [key in MachineId]: number }, codex_seen?: { [key in MachineId]: number }, queue_seen?: { [key in MachineId]: number }, };
 
 export type Skill = { id: SkillId, name: string, description: string, digest: string, size: number, files: number, };
 

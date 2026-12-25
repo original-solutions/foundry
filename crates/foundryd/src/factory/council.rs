@@ -5,7 +5,6 @@ use foundry_proto::settings::CouncilLens;
 
 use crate::factory::github::read::is_instructor;
 use crate::factory::ledger::Ledger;
-use crate::factory::ledger::events::{Event, names};
 use crate::factory::ledger::read::CouncilHistory;
 use crate::factory::ledger::steps::{
     CouncilKind, CouncilSeatEnd, CouncilSettle, CouncilSite, PERSON_AT_FOUNDRY, RoundKind, Step,
@@ -596,16 +595,6 @@ pub struct Record {
     settled: Vec<Settle>,
 }
 
-fn step_of(event: &RunEvent) -> Option<Step> {
-    if event.event != names::STEP_CHANGED {
-        return None;
-    }
-    match Event::from_parts(&event.event, &event.data)? {
-        Event::StepChanged { step } => Some(Step::parse(&step)),
-        _ => None,
-    }
-}
-
 pub(super) fn site_of(site: Option<&CouncilSite>) -> Site {
     site.map_or(Site::None, |site| Site::At {
         path: site.path.clone(),
@@ -650,7 +639,7 @@ impl Record {
     pub fn of((events, settles): &CouncilHistory, pr: u64, kind: CouncilKind) -> Record {
         let mut record = Record::new(pr, kind);
         for event in events {
-            if let Some(step) = step_of(event) {
+            if let Some(step) = Step::of(event) {
                 record.fold(&step, event.ms);
             }
         }
@@ -788,7 +777,7 @@ pub fn open_at_stop((events, settles): &CouncilHistory, run: &RunId, pr: u64) ->
     let mut saved = Record::new(pr, CouncilKind::Review);
     let mut left_open_here = Vec::new();
     for event in events {
-        let Some(step) = step_of(event) else {
+        let Some(step) = Step::of(event) else {
             continue;
         };
         saved.fold(&step, event.ms);
@@ -984,7 +973,7 @@ pub fn reviews(
     Ok(ledger
         .issue_events(repo, issue)?
         .iter()
-        .filter_map(step_of)
+        .filter_map(Step::of)
         .filter_map(|step| match step {
             Step::CouncilSaved {
                 pr: of,
@@ -1001,7 +990,7 @@ pub fn reviews(
 
 pub fn marks(events: &[RunEvent]) -> Vec<Mark> {
     let mut marks: Vec<Mark> = Vec::new();
-    for step in events.iter().filter_map(step_of) {
+    for step in events.iter().filter_map(Step::of) {
         match step {
             Step::CouncilSaved {
                 kind: CouncilKind::Review,
@@ -1445,6 +1434,15 @@ pub enum Mergeable {
     Unknown { passes: u32 },
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Standing {
+    pub own: Option<bool>,
+    pub open: Option<bool>,
+    pub draft: Option<bool>,
+    pub same_repo: Option<bool>,
+    pub targets_default: Option<bool>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MergeFacts {
     pub clean_pass: Option<bool>,
@@ -1574,7 +1572,11 @@ fn condition_3(facts: &MergeFacts) -> Condition {
     if let Some(found) = flag(facts.built_on_vims, WHAT_MACHINE, false, BUILT_ON_VIMS) {
         return found;
     }
-    let Some(checks) = &facts.checks else {
+    checks_condition(facts.checks.as_deref())
+}
+
+pub fn checks_condition(checks: Option<&[RequiredCheck]>) -> Condition {
+    let Some(checks) = checks else {
         return unread(WHAT_CHECKS);
     };
     if checks.is_empty() {
@@ -1663,14 +1665,24 @@ fn condition_6(facts: &MergeFacts, files: Option<&[FileFact]>) -> Condition {
 }
 
 fn condition_7(facts: &MergeFacts) -> Condition {
+    standing_condition(&Standing {
+        own: facts.own,
+        open: facts.open,
+        draft: facts.draft,
+        same_repo: facts.same_repo,
+        targets_default: facts.targets_default,
+    })
+}
+
+pub fn standing_condition(pull: &Standing) -> Condition {
     first_failure(
         [
-            flag(facts.own, WHAT_PULL_REQUEST, true, NOT_OWN),
-            flag(facts.open, WHAT_PULL_REQUEST, true, CLOSED),
-            flag(facts.draft, WHAT_PULL_REQUEST, false, DRAFT),
-            flag(facts.same_repo, WHAT_PULL_REQUEST, true, OTHER_REPOSITORY),
+            flag(pull.own, WHAT_PULL_REQUEST, true, NOT_OWN),
+            flag(pull.open, WHAT_PULL_REQUEST, true, CLOSED),
+            flag(pull.draft, WHAT_PULL_REQUEST, false, DRAFT),
+            flag(pull.same_repo, WHAT_PULL_REQUEST, true, OTHER_REPOSITORY),
             flag(
-                facts.targets_default,
+                pull.targets_default,
                 WHAT_PULL_REQUEST,
                 true,
                 NOT_DEFAULT_BRANCH,
@@ -1693,12 +1705,16 @@ fn condition_8(facts: &MergeFacts) -> Condition {
     ) {
         return found;
     }
-    let Some(rulesets) = &facts.rulesets else {
-        return unread(WHAT_RULESETS);
-    };
-    if rulesets.is_empty() {
+    if facts.rulesets.as_ref().is_some_and(Vec::is_empty) {
         return fail(NO_RULESET);
     }
+    bypass_condition(facts.rulesets.as_deref())
+}
+
+pub fn bypass_condition(rulesets: Option<&[Ruleset]>) -> Condition {
+    let Some(rulesets) = rulesets else {
+        return unread(WHAT_RULESETS);
+    };
     for ruleset in rulesets {
         match ruleset.current_user_can_bypass.as_deref() {
             None => return fail(&with_name(RULESET_SILENT, &ruleset.name)),
@@ -1722,7 +1738,11 @@ fn condition_9(facts: &MergeFacts) -> Condition {
 }
 
 fn condition_10(facts: &MergeFacts) -> Condition {
-    match (facts.unresolved_threads, facts.changes_requested) {
+    reviews_condition(facts.unresolved_threads, facts.changes_requested)
+}
+
+pub fn reviews_condition(threads: Option<u32>, changes_requested: Option<u32>) -> Condition {
+    match (threads, changes_requested) {
         (None, _) => unread(WHAT_THREADS),
         (Some(threads), _) if threads > 0 => fail(UNRESOLVED_THREAD),
         (_, None) => unread(WHAT_REVIEWS),
@@ -1821,12 +1841,13 @@ pub fn decide(facts: &MergeFacts) -> Decision {
     Decision::Merge
 }
 
-enum Touch {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Touch {
     Path(String),
     Link(String),
 }
 
-fn is_protected_path(path: &str, prefixes: &[String]) -> bool {
+pub fn is_protected_path(path: &str, prefixes: &[String]) -> bool {
     let lower = path.to_lowercase();
     let segments: Vec<&str> = lower.split('/').collect();
     if segments
@@ -1848,24 +1869,27 @@ fn is_link_mode(mode: &str) -> bool {
     mode == "120000" || mode == "160000"
 }
 
-fn touch(files: &[FileFact], prefixes: &[String]) -> Option<Touch> {
+pub fn touched(files: &[FileFact], prefixes: &[String]) -> Vec<Touch> {
+    let mut found = Vec::new();
     for file in files {
-        let paths = if file.old_path == file.new_path {
-            vec![&file.old_path]
-        } else {
-            vec![&file.old_path, &file.new_path]
-        };
-        if let Some(path) = paths
-            .into_iter()
-            .find(|path| is_protected_path(path, prefixes))
-        {
-            return Some(Touch::Path(path.clone()));
-        }
-        if is_link_mode(&file.old_mode) || is_link_mode(&file.new_mode) {
-            return Some(Touch::Link(file.new_path.clone()));
+        let old = Some(&file.old_path).filter(|old| **old != file.new_path);
+        let paths = old.into_iter().chain([&file.new_path]);
+        let before = found.len();
+        found.extend(
+            paths
+                .filter(|path| is_protected_path(path, prefixes))
+                .map(|path| Touch::Path(path.clone())),
+        );
+        let link = is_link_mode(&file.old_mode) || is_link_mode(&file.new_mode);
+        if found.len() == before && link {
+            found.push(Touch::Link(file.new_path.clone()));
         }
     }
-    None
+    found
+}
+
+fn touch(files: &[FileFact], prefixes: &[String]) -> Option<Touch> {
+    touched(files, prefixes).into_iter().next()
 }
 
 pub fn protected(files: &[FileFact], prefixes: &[String]) -> Option<String> {

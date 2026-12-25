@@ -970,9 +970,12 @@ mod gate_sessions;
 mod parallel_review_with_ci;
 mod placement;
 mod recovery;
+mod review_facts;
 mod review_sessions;
 mod review_stages;
 mod shadow;
+mod the_pass_the_queue_reads;
+mod what_the_queue_reads;
 
 use gate_local::gate_a_failed_attempt_goes_back_into_the_session;
 use gate_sessions::gate_session_in_ci;

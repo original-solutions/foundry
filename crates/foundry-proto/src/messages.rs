@@ -105,7 +105,8 @@ pub const RULING_UNSEEN_SINCE: u16 = 56;
 pub const DIRECTOR_QUESTION_SINCE: u16 = 57;
 pub const RELEASE_MANAGER_SINCE: u16 = 58;
 pub const ALLOWED_MACHINES_SINCE: u16 = 59;
-pub const RUN_ANSWER_SINCE: u16 = 60;
+pub const QUEUE_RECORD_SINCE: u16 = 60;
+pub const RUN_ANSWER_SINCE: u16 = 61;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -1796,6 +1797,7 @@ mod legacy_login_tests {
             edit: Edit::SetProjectFactory {
                 project: ProjectId::random(),
                 factory: factory.clone(),
+                fields: Vec::new(),
             }
             .for_protocol(protocol),
         }
@@ -1940,7 +1942,11 @@ mod legacy_login_tests {
         let edit = serde_json::to_value(PeerMessage::Edit {
             protocol: LOGINS_SINCE - 1,
             id: None,
-            edit: Edit::SetProjectFactory { project, factory },
+            edit: Edit::SetProjectFactory {
+                project,
+                factory,
+                fields: Vec::new(),
+            },
         })
         .unwrap();
         assert!(edit["edit"]["factory"].get("login").is_none());
@@ -1955,7 +1961,11 @@ mod legacy_login_tests {
         let copy = shared.for_protocol(LOGINS_SINCE - 1);
         assert!(copy.project_factory[&project].legacy_login);
         assert!(!shared.project_factory[&project].legacy_login);
-        let edit = Edit::SetProjectFactory { project, factory };
+        let edit = Edit::SetProjectFactory {
+            project,
+            factory,
+            fields: Vec::new(),
+        };
         let marked = |edit: Edit| match edit {
             Edit::SetProjectFactory { factory, .. } => factory.legacy_login,
             other => panic!("not a project factory edit: {other:?}"),
@@ -2045,12 +2055,23 @@ mod allowed_machines_tests {
 }
 
 #[cfg(test)]
+mod queue_record_tests {
+    use super::*;
+
+    #[test]
+    fn a_queue_record_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(QUEUE_RECORD_SINCE, ALLOWED_MACHINES_SINCE + 1);
+        const { assert!(PROTOCOL >= QUEUE_RECORD_SINCE) };
+    }
+}
+
+#[cfg(test)]
 mod run_answer_tests {
     use super::*;
 
     #[test]
     fn an_answer_given_in_foundry_is_the_newest_thing_this_build_speaks() {
-        assert_eq!(RUN_ANSWER_SINCE, ALLOWED_MACHINES_SINCE + 1);
+        assert_eq!(RUN_ANSWER_SINCE, QUEUE_RECORD_SINCE + 1);
         const { assert!(PROTOCOL >= RUN_ANSWER_SINCE) };
     }
 }

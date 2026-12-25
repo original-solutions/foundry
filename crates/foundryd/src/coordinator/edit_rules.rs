@@ -2,13 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{
     AccountKind, HostKind, HostOptions, HostSettings, IdentityKey, PoolMode, ProjectFactory,
-    ProjectHost, Provider,
+    ProjectHost, ProjectQueue, Provider,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
     AGENT_PROVIDERS_SINCE, ALLOWED_MACHINES_SINCE, AWAY_SINCE, DIRECTOR_SETTINGS_SINCE,
-    HOST_GATES_SINCE, LESSONS_SINCE, OVERFLOW_SINCE, POOL_SINCE, RELAY_TURNS_SINCE,
-    SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE, SCHEDULES_SINCE,
+    HOST_GATES_SINCE, LESSONS_SINCE, OVERFLOW_SINCE, POOL_SINCE, QUEUE_RECORD_SINCE,
+    RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE, SCHEDULES_SINCE,
 };
 use foundry_proto::settings::{
     CODEX_KEYS, Edit, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Project, ProviderAccounts,
@@ -321,6 +321,7 @@ pub(super) struct Held<'a> {
     pub pool: PoolMode,
     pub director: &'a str,
     pub machines: Option<&'a BTreeSet<MachineId>>,
+    pub queue: Option<ProjectQueue>,
     pub schedule_effort: Option<&'a str>,
     pub codex: Option<&'a SharedSettings>,
 }
@@ -335,6 +336,13 @@ impl<'a> Held<'a> {
             Edit::SetProjectFactory { project, .. } => held_machines(settings, project),
             _ => None,
         };
+        let queue = match edit {
+            Edit::SetProjectFactory { project, .. } => settings
+                .project_factory
+                .get(project)
+                .map(ProjectFactory::queue),
+            _ => None,
+        };
         let schedule_effort = match edit {
             Edit::ChangeSchedule { id, .. } => settings
                 .schedules
@@ -346,6 +354,7 @@ impl<'a> Held<'a> {
             pool: held_pool(settings),
             director,
             machines,
+            queue,
             schedule_effort,
             codex: (adds_codex(settings, edit) || CODEX_KEYS.contains(edit.key().setting()))
                 .then_some(settings),
@@ -395,6 +404,26 @@ pub(super) fn changes_machines(edit: &Edit, held: Held) -> bool {
 pub(super) fn held_back_for_machines(edit: &Edit, speaks: u16, held: Held) -> bool {
     changes_machines(edit, held)
         && speaks < ALLOWED_MACHINES_SINCE
+        && speaks >= edit.key().setting().since()
+}
+
+pub(super) fn changes_merge_queue(edit: &Edit, held: Held) -> bool {
+    let Edit::SetProjectFactory {
+        factory, fields, ..
+    } = edit
+    else {
+        return false;
+    };
+    let queue = held.queue.unwrap_or_default();
+    ProjectFactory::default()
+        .with_queue(queue)
+        .queue_with(factory, fields)
+        != queue
+}
+
+pub(super) fn held_back_for_merge_queue(edit: &Edit, speaks: u16, held: Held) -> bool {
+    changes_merge_queue(edit, held)
+        && speaks < QUEUE_RECORD_SINCE
         && speaks >= edit.key().setting().since()
 }
 
@@ -452,7 +481,10 @@ pub(super) fn keep_machines(held: &SharedSettings, edit: &mut Edit, speaks: u16)
     if speaks >= ALLOWED_MACHINES_SINCE {
         return;
     }
-    if let Edit::SetProjectFactory { project, factory } = edit {
+    if let Edit::SetProjectFactory {
+        project, factory, ..
+    } = edit
+    {
         factory.machines = held_machines(held, project).cloned().unwrap_or_default();
     }
 }
@@ -465,7 +497,10 @@ pub(super) fn keep_director(
     if speaks >= DIRECTOR_SETTINGS_SINCE {
         return Ok(());
     }
-    if let Edit::SetProjectFactory { project, factory } = edit {
+    if let Edit::SetProjectFactory {
+        project, factory, ..
+    } = edit
+    {
         factory.director = held_director(held, project).to_owned();
         if let Some(refusal) = kept_director_refusal(factory, speaks) {
             return Err(refusal);
@@ -510,7 +545,7 @@ pub(super) fn passed_on_refusal_of(
              protocol {speaks}: the pool setting needs protocol {POOL_SINCE}"
         );
     }
-    if held_back_for_director(edit, speaks, held) {
+    if speaks < DIRECTOR_SETTINGS_SINCE && held_back_for_director(edit, speaks, held) {
         return format!(
             "cannot pass a project's Director login on to {acting}, the acting coordinator, \
              which speaks protocol {speaks}: the Director login needs protocol {DIRECTOR_SETTINGS_SINCE}"
@@ -521,6 +556,13 @@ pub(super) fn passed_on_refusal_of(
             "cannot pass a project's allowed machines on to {acting}, the acting coordinator, \
              which speaks protocol {speaks}: the allowed machines need protocol \
              {ALLOWED_MACHINES_SINCE}"
+        );
+    }
+    if held_back_for_merge_queue(edit, speaks, held) {
+        return format!(
+            "cannot pass a project's merge queue settings on to {acting}, the acting coordinator, \
+             which speaks protocol {speaks}: the merge queue settings need protocol \
+             {QUEUE_RECORD_SINCE}"
         );
     }
     if held_back_for_schedule_change(edit, speaks) {
@@ -943,7 +985,10 @@ fn host_refusal(
     held: &SharedSettings,
     edit: &Edit,
 ) -> Result<Option<Refusal>, StoreError> {
-    if let Edit::SetProjectFactory { project, factory } = edit {
+    if let Edit::SetProjectFactory {
+        project, factory, ..
+    } = edit
+    {
         return factory_refusal(store, held, *project, factory);
     }
     let why = match edit {

@@ -1,10 +1,10 @@
-use super::events::CauseStep;
+use super::events::{CauseStep, Event, names};
 
 use std::convert::Infallible;
 use std::fmt;
 use std::str::FromStr;
 
-use foundry_proto::factory::{Provider, RunId};
+use foundry_proto::factory::{Provider, RunEvent, RunId};
 use foundry_proto::ids::{MachineId, SessionId};
 use foundry_proto::settings::CouncilLens;
 use uuid::Uuid;
@@ -108,6 +108,88 @@ impl fmt::Display for MergeHeld {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueueJoinedBy {
+    Press,
+    Itself,
+}
+
+impl QueueJoinedBy {
+    fn parse(text: &str) -> Option<QueueJoinedBy> {
+        match text {
+            "press" => Some(QueueJoinedBy::Press),
+            "itself" => Some(QueueJoinedBy::Itself),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for QueueJoinedBy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            QueueJoinedBy::Press => "press",
+            QueueJoinedBy::Itself => "itself",
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QueueResult {
+    Passed,
+    Failed { checks: String },
+    NoResult { what: String },
+}
+
+impl QueueResult {
+    fn parse(text: &str) -> Option<QueueResult> {
+        match text.split_once(' ') {
+            None => (text == "passed").then_some(QueueResult::Passed),
+            Some(("failed", checks)) => Some(QueueResult::Failed {
+                checks: words(checks)?,
+            }),
+            Some(("no-result", what)) => Some(QueueResult::NoResult { what: words(what)? }),
+            Some(_) => None,
+        }
+    }
+}
+
+impl fmt::Display for QueueResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            QueueResult::Passed => f.write_str("passed"),
+            QueueResult::Failed { checks } => write!(f, "failed {checks}"),
+            QueueResult::NoResult { what } => write!(f, "no-result {what}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QueueSentBack {
+    Conflict,
+    Checks { names: String },
+}
+
+impl QueueSentBack {
+    fn parse(text: &str) -> Option<QueueSentBack> {
+        match text.split_once(' ') {
+            None => (text == "conflict").then_some(QueueSentBack::Conflict),
+            Some(("checks", names)) => Some(QueueSentBack::Checks {
+                names: words(names)?,
+            }),
+            Some(_) => None,
+        }
+    }
+}
+
+impl fmt::Display for QueueSentBack {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            QueueSentBack::Conflict => f.write_str("conflict"),
+            QueueSentBack::Checks { names } => write!(f, "checks {names}"),
+        }
+    }
+}
+
 impl CouncilKind {
     fn parse(text: &str) -> Option<CouncilKind> {
         match text {
@@ -151,6 +233,14 @@ pub struct CouncilSeatEnd {
     pub ready: bool,
     pub win: Option<Win>,
     pub risk: Option<Risk>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewedDiff {
+    pub diff_facts: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub diff_facts_failed: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -260,10 +350,7 @@ fn council_found(text: &str) -> Option<CouncilFound> {
 
 fn council_end(text: &str) -> Option<CouncilEnd> {
     let end: CouncilEnd = serde_json::from_str(text).ok()?;
-    let facts_ok = end
-        .diff_facts
-        .as_ref()
-        .is_none_or(|facts| facts.len().is_multiple_of(2) && facts.bytes().all(is_lower_hex));
+    let facts_ok = end.diff_facts.as_deref().is_none_or(is_facts);
     let seats_ok = !end.seats.is_empty()
         && end
             .seats
@@ -274,6 +361,18 @@ fn council_end(text: &str) -> Option<CouncilEnd> {
 
 fn is_lower_hex(byte: u8) -> bool {
     matches!(byte, b'0'..=b'9' | b'a'..=b'f')
+}
+
+fn is_facts(text: &str) -> bool {
+    text.len().is_multiple_of(2) && text.bytes().all(is_lower_hex)
+}
+
+fn reviewed_diff(text: &str) -> Option<ReviewedDiff> {
+    let diff: ReviewedDiff = serde_json::from_str(text).ok()?;
+    diff.diff_facts
+        .as_deref()
+        .is_none_or(is_facts)
+        .then_some(diff)
 }
 
 fn council_outcome(text: &str) -> Option<CouncilOutcome> {
@@ -484,6 +583,11 @@ pub enum Step {
     ReviewPassed {
         k: u32,
     },
+    ReviewFacts {
+        k: u32,
+        head: String,
+        diff: ReviewedDiff,
+    },
     RulingRequested {
         k: u32,
         head: String,
@@ -576,6 +680,34 @@ pub enum Step {
     },
     MergeCommented {
         head: String,
+    },
+    QueueJoined {
+        head: String,
+        by: QueueJoinedBy,
+    },
+    QueueBuilding {
+        head: String,
+        k: u32,
+    },
+    QueueBuilt {
+        head: String,
+        k: u32,
+        commit: String,
+        tree: String,
+        on: String,
+    },
+    QueueResult {
+        head: String,
+        k: u32,
+        result: QueueResult,
+    },
+    QueueLeft {
+        head: String,
+        why: String,
+    },
+    QueueSentBack {
+        head: String,
+        why: QueueSentBack,
     },
     RulingUnseen {
         k: u32,
@@ -888,6 +1020,16 @@ pub enum ReadResult {
 impl Step {
     pub fn parse(text: &str) -> Step {
         parse_gate(text).unwrap_or_else(|| Step::Unknown(text.to_owned()))
+    }
+
+    pub fn of(event: &RunEvent) -> Option<Step> {
+        if event.event != names::STEP_CHANGED {
+            return None;
+        }
+        match Event::from_parts(&event.event, &event.data)? {
+            Event::StepChanged { step } => Some(Step::parse(&step)),
+            _ => None,
+        }
     }
 }
 
@@ -1409,6 +1551,15 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("review-passed", Some(rest)) => Some(Step::ReviewPassed {
             k: canonical(rest)?,
         }),
+        ("review-facts", Some(rest)) => {
+            let mut part = rest.splitn(3, ' ');
+            let (k, head, diff) = (part.next()?, part.next()?, part.next()?);
+            Some(Step::ReviewFacts {
+                k: canonical(k)?,
+                head: is_commit_id(head).then(|| head.to_owned())?,
+                diff: reviewed_diff(diff)?,
+            })
+        }
         ("ruling-requested", Some(rest)) => {
             let part: Vec<&str> = rest.split(' ').collect();
             let [k, head, machine, ids] = part[..] else {
@@ -1673,6 +1824,56 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("merge-commented", Some(head)) => Some(Step::MergeCommented {
             head: commit(head)?,
         }),
+        ("queue-joined", Some(rest)) => {
+            let (head, by) = rest.split_once(' ')?;
+            Some(Step::QueueJoined {
+                head: commit(head)?,
+                by: QueueJoinedBy::parse(by)?,
+            })
+        }
+        ("queue-building", Some(rest)) => {
+            let (head, k) = rest.split_once(' ')?;
+            Some(Step::QueueBuilding {
+                head: commit(head)?,
+                k: queue_build(k)?,
+            })
+        }
+        ("queue-built", Some(rest)) => {
+            let part: Vec<&str> = rest.split(' ').collect();
+            let [head, k, made, tree, on] = part[..] else {
+                return None;
+            };
+            Some(Step::QueueBuilt {
+                head: commit(head)?,
+                k: queue_build(k)?,
+                commit: commit(made)?,
+                tree: commit(tree)?,
+                on: commit(on)?,
+            })
+        }
+        ("queue-result", Some(rest)) => {
+            let (head, rest) = rest.split_once(' ')?;
+            let (k, result) = rest.split_once(' ')?;
+            Some(Step::QueueResult {
+                head: commit(head)?,
+                k: queue_build(k)?,
+                result: QueueResult::parse(result)?,
+            })
+        }
+        ("queue-left", Some(rest)) => {
+            let (head, why) = rest.split_once(' ')?;
+            Some(Step::QueueLeft {
+                head: commit(head)?,
+                why: words(why)?,
+            })
+        }
+        ("queue-sent-back", Some(rest)) => {
+            let (head, why) = rest.split_once(' ')?;
+            Some(Step::QueueSentBack {
+                head: commit(head)?,
+                why: QueueSentBack::parse(why)?,
+            })
+        }
         ("council-saved", Some(rest)) => {
             let part: Vec<&str> = rest.splitn(6, ' ').collect();
             let [pr, kind, review, head, base, json] = part[..] else {
@@ -1750,6 +1951,14 @@ fn parse_round(name: &str, rest: &str) -> Option<Step> {
     }
 }
 
+fn words(text: &str) -> Option<String> {
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+fn queue_build(text: &str) -> Option<u32> {
+    canonical::<u32>(text).filter(|k| *k > 0)
+}
+
 fn commit(text: &str) -> Option<String> {
     is_commit_id(text).then(|| text.to_owned())
 }
@@ -1794,8 +2003,34 @@ impl FromStr for Step {
 }
 
 pub const FACTS_TOO_LARGE: &str = "the diff's facts were too large to keep";
+const FACTS_NOT_HEX: &str = "the worker's diff facts are not lowercase hex";
 
 impl Step {
+    pub fn review_facts(k: u32, head: &str, facts: Result<String, String>) -> Step {
+        let of = |facts: Result<String, String>| {
+            let (diff_facts, diff_facts_failed) = match facts {
+                Ok(facts) => (Some(facts), String::new()),
+                Err(why) => (None, why),
+            };
+            Step::ReviewFacts {
+                k,
+                head: head.to_owned(),
+                diff: ReviewedDiff {
+                    diff_facts,
+                    diff_facts_failed,
+                },
+            }
+        };
+        if facts.as_deref().is_ok_and(|facts| !is_facts(facts)) {
+            return of(Err(FACTS_NOT_HEX.to_owned()));
+        }
+        let step = of(facts);
+        if step.to_string().len() <= super::OUTPUT_LIMIT {
+            return step;
+        }
+        of(Err(FACTS_TOO_LARGE.to_owned()))
+    }
+
     pub fn council_ended(k: u32, end: CouncilEnd) -> Step {
         let step = Step::CouncilEnded { k, end };
         if step.to_string().len() <= super::OUTPUT_LIMIT {
@@ -1973,6 +2208,10 @@ impl fmt::Display for Step {
                 }
             }
             Step::ReviewPassed { k } => write!(f, "review-passed {k}"),
+            Step::ReviewFacts { k, head, diff } => {
+                let json = serde_json::to_string(diff).map_err(|_| fmt::Error)?;
+                write!(f, "review-facts {k} {head} {json}")
+            }
             Step::RulingRequested {
                 k,
                 head,
@@ -2251,6 +2490,20 @@ impl fmt::Display for Step {
             Step::MergeSent { head } => write!(f, "merge-sent {head}"),
             Step::MergeRecorded { head, sha } => write!(f, "merge-recorded {head} {sha}"),
             Step::MergeCommented { head } => write!(f, "merge-commented {head}"),
+            Step::QueueJoined { head, by } => write!(f, "queue-joined {head} {by}"),
+            Step::QueueBuilding { head, k } => write!(f, "queue-building {head} {k}"),
+            Step::QueueBuilt {
+                head,
+                k,
+                commit,
+                tree,
+                on,
+            } => write!(f, "queue-built {head} {k} {commit} {tree} {on}"),
+            Step::QueueResult { head, k, result } => {
+                write!(f, "queue-result {head} {k} {result}")
+            }
+            Step::QueueLeft { head, why } => write!(f, "queue-left {head} {why}"),
+            Step::QueueSentBack { head, why } => write!(f, "queue-sent-back {head} {why}"),
             Step::Unknown(text) => f.write_str(text),
         }
     }
@@ -2339,7 +2592,7 @@ mod tests {
     mod typed {
         use super::super::{
             CouncilEnd, CouncilKind, CouncilSeatEnd, CouncilSettle, CouncilSite, MergeHeld,
-            QueuedKind, ReadResult, RoundKind, Step,
+            QueuedKind, ReadResult, ReviewedDiff, RoundKind, Step,
         };
         use super::super::{
             council_forms, director_forms, end_forms, gate_forms, launch_forms, merge_forms,
@@ -2490,6 +2743,7 @@ mod tests {
                 Step::CouncilBase { .. } => "CouncilBase",
                 Step::CouncilStarted { .. } => "CouncilStarted",
                 Step::CouncilEnded { .. } => "CouncilEnded",
+                Step::ReviewFacts { .. } => "ReviewFacts",
                 Step::CouncilPosted { .. } => "CouncilPosted",
                 Step::CouncilShadowAsked { .. } => "CouncilShadowAsked",
                 Step::CouncilShadowChosen { .. } => "CouncilShadowChosen",
@@ -2501,6 +2755,12 @@ mod tests {
                 Step::MergeSent { .. } => "MergeSent",
                 Step::MergeRecorded { .. } => "MergeRecorded",
                 Step::MergeCommented { .. } => "MergeCommented",
+                Step::QueueJoined { .. } => "QueueJoined",
+                Step::QueueBuilding { .. } => "QueueBuilding",
+                Step::QueueBuilt { .. } => "QueueBuilt",
+                Step::QueueResult { .. } => "QueueResult",
+                Step::QueueLeft { .. } => "QueueLeft",
+                Step::QueueSentBack { .. } => "QueueSentBack",
                 Step::Unknown(_) => "Unknown",
             }
         }
@@ -2511,7 +2771,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 135);
+            assert_eq!(distinct.len(), 136);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -2680,6 +2940,22 @@ mod tests {
                         clean: true,
                         diff_facts: Some("3a00".into()),
                         diff_facts_failed: String::new(),
+                    },
+                },
+                Step::ReviewFacts {
+                    k: 3,
+                    head: "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567".into(),
+                    diff: ReviewedDiff {
+                        diff_facts: Some("3a00".into()),
+                        diff_facts_failed: String::new(),
+                    },
+                },
+                Step::ReviewFacts {
+                    k: 4,
+                    head: "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567".into(),
+                    diff: ReviewedDiff {
+                        diff_facts: None,
+                        diff_facts_failed: "the copy is shallow".into(),
                     },
                 },
                 Step::CouncilPosted { k: 3, comment: 99 },
@@ -3193,12 +3469,151 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 135);
+            assert_eq!(named.len(), 136);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
             for (name, parsed) in &named {
                 assert_eq!(name, parsed);
+            }
+        }
+
+        mod queue_steps {
+            use super::super::super::{QueueJoinedBy, QueueResult, QueueSentBack, queue_forms};
+            use super::*;
+
+            const HEAD: &str = "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567";
+            const COMMIT: &str = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567";
+            const TREE: &str = "1b2c3d4e5f60718293a4b5c6d7e8f90123456789";
+            const ON: &str = "2c3d4e5f60718293a4b5c6d7e8f901234567890a";
+
+            #[test]
+            fn each_step_of_the_queue_is_written_as_its_own_words() {
+                let head = || HEAD.to_owned();
+                let result = |k, result| Step::QueueResult {
+                    head: head(),
+                    k,
+                    result,
+                };
+                let back = |why| Step::QueueSentBack { head: head(), why };
+                let steps = [
+                    (
+                        Step::QueueJoined {
+                            head: head(),
+                            by: QueueJoinedBy::Press,
+                        },
+                        format!("queue-joined {HEAD} press"),
+                    ),
+                    (
+                        Step::QueueJoined {
+                            head: head(),
+                            by: QueueJoinedBy::Itself,
+                        },
+                        format!("queue-joined {HEAD} itself"),
+                    ),
+                    (
+                        Step::QueueBuilding { head: head(), k: 2 },
+                        format!("queue-building {HEAD} 2"),
+                    ),
+                    (
+                        Step::QueueBuilt {
+                            head: head(),
+                            k: 2,
+                            commit: COMMIT.into(),
+                            tree: TREE.into(),
+                            on: ON.into(),
+                        },
+                        format!("queue-built {HEAD} 2 {COMMIT} {TREE} {ON}"),
+                    ),
+                    (
+                        result(2, QueueResult::Passed),
+                        format!("queue-result {HEAD} 2 passed"),
+                    ),
+                    (
+                        result(
+                            2,
+                            QueueResult::Failed {
+                                checks: "web tests, rust".into(),
+                            },
+                        ),
+                        format!("queue-result {HEAD} 2 failed web tests, rust"),
+                    ),
+                    (
+                        result(
+                            3,
+                            QueueResult::NoResult {
+                                what: "GitHub did not answer".into(),
+                            },
+                        ),
+                        format!("queue-result {HEAD} 3 no-result GitHub did not answer"),
+                    ),
+                    (
+                        Step::QueueLeft {
+                            head: head(),
+                            why: "the head moved".into(),
+                        },
+                        format!("queue-left {HEAD} the head moved"),
+                    ),
+                    (
+                        back(QueueSentBack::Conflict),
+                        format!("queue-sent-back {HEAD} conflict"),
+                    ),
+                    (
+                        back(QueueSentBack::Checks {
+                            names: "web tests".into(),
+                        }),
+                        format!("queue-sent-back {HEAD} checks web tests"),
+                    ),
+                ];
+                for (step, text) in steps {
+                    assert_eq!(step.to_string(), text);
+                    assert_eq!(Step::parse(&text), step);
+                }
+            }
+
+            #[test]
+            fn every_accepted_form_parses_to_its_variant_and_prints_back_byte_for_byte() {
+                for (name, text) in queue_forms::ACCEPTED {
+                    let step = Step::parse(text);
+                    assert_eq!(variant(&step), *name, "{text:?}");
+                    assert_eq!(step.to_string(), *text);
+                }
+            }
+
+            #[test]
+            fn every_rejected_form_is_unknown_and_prints_back_whole() {
+                for (_, text) in queue_forms::REJECTED {
+                    let step = Step::parse(text);
+                    assert_eq!(step, Step::Unknown((*text).to_owned()), "{text:?}");
+                    assert_eq!(step.to_string(), *text);
+                }
+            }
+
+            #[test]
+            fn a_build_that_has_no_such_step_reads_it_as_unknown_and_keeps_it_whole() {
+                for (_, text) in queue_forms::ACCEPTED {
+                    let later = text.replacen("queue-", "queue-later-", 1);
+                    let step = Step::parse(&later);
+                    assert_eq!(step, Step::Unknown(later.clone()));
+                    assert_eq!(step.to_string(), later);
+                }
+            }
+
+            #[test]
+            fn an_old_ledger_never_parses_as_a_step_of_the_queue() {
+                let old = gate_forms::ACCEPTED
+                    .iter()
+                    .chain(end_forms::ACCEPTED)
+                    .chain(round_forms::ACCEPTED)
+                    .chain(launch_forms::ACCEPTED)
+                    .chain(send_forms::ACCEPTED)
+                    .chain(director_forms::ACCEPTED)
+                    .chain(council_forms::ACCEPTED)
+                    .chain(merge_forms::ACCEPTED);
+                for (name, text) in old {
+                    assert_eq!(variant(&Step::parse(text)), *name, "{text:?}");
+                    assert!(!queue_forms::NAMES.contains(name), "{text:?}");
+                }
             }
         }
     }
@@ -4009,6 +4424,72 @@ mod tests {
                 );
                 assert_eq!(parsed.to_string(), *text);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod review_facts {
+    use super::*;
+    use crate::factory::ledger::OUTPUT_LIMIT;
+
+    const HEAD: &str = "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567";
+
+    fn recorded(facts: Result<String, String>) -> ReviewedDiff {
+        let step = Step::review_facts(3, HEAD, facts);
+        assert_eq!(Step::parse(&step.to_string()), step);
+        match step {
+            Step::ReviewFacts { k: 3, head, diff } if head == HEAD => diff,
+            other => panic!("not the facts of round 3: {other:?}"),
+        }
+    }
+
+    fn failed(why: &str) -> ReviewedDiff {
+        ReviewedDiff {
+            diff_facts: None,
+            diff_facts_failed: why.to_owned(),
+        }
+    }
+
+    #[test]
+    fn facts_that_fit_the_ledgers_cut_are_kept_and_one_byte_more_leaves_the_reason() {
+        let bare = Step::review_facts(3, HEAD, Ok(String::new()))
+            .to_string()
+            .len();
+        let room = (OUTPUT_LIMIT - bare) / 2;
+        let fits = "ab".repeat(room);
+        assert!(OUTPUT_LIMIT - (bare + fits.len()) < 2);
+        assert_eq!(recorded(Ok(fits.clone())).diff_facts, Some(fits));
+        assert_eq!(
+            recorded(Ok("ab".repeat(room + 1))),
+            failed("the diff's facts were too large to keep")
+        );
+    }
+
+    #[test]
+    fn a_failure_keeps_its_reason() {
+        assert_eq!(
+            recorded(Err("the copy is shallow".into())),
+            failed("the copy is shallow")
+        );
+    }
+
+    #[test]
+    fn facts_that_are_not_lowercase_hex_are_not_kept() {
+        for text in ["3a0", "3A00", "zz", "3a 0"] {
+            assert_eq!(
+                recorded(Ok(text.into())),
+                failed("the worker's diff facts are not lowercase hex"),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_step_cut_to_its_end_by_the_ledger_is_not_read_as_facts() {
+        let whole = Step::review_facts(3, HEAD, Ok("ab".repeat(40))).to_string();
+        for at in 1..whole.len() {
+            assert_eq!(Step::parse(&whole[at..]), Step::Unknown(whole[at..].into()));
         }
     }
 }
@@ -5755,6 +6236,7 @@ pub(crate) mod council_forms {
         "CouncilBase",
         "CouncilStarted",
         "CouncilEnded",
+        "ReviewFacts",
         "CouncilPosted",
         "CouncilShadowAsked",
         "CouncilShadowChosen",
@@ -5791,6 +6273,18 @@ pub(crate) mod council_forms {
         (
             "CouncilEnded",
             r#"council-ended 2 {"seats":[{"lens":"intent","model":"opus","effort":"high","ready":false,"win":"low","risk":"medium"}],"clean":false,"diff_facts":"3a00"}"#,
+        ),
+        (
+            "ReviewFacts",
+            r#"review-facts 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 {"diff_facts":"3a00"}"#,
+        ),
+        (
+            "ReviewFacts",
+            r#"review-facts 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 {"diff_facts":""}"#,
+        ),
+        (
+            "ReviewFacts",
+            r#"review-facts 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 {"diff_facts":null,"diff_facts_failed":"the copy is shallow"}"#,
         ),
         (
             "CouncilEnded",
@@ -5947,6 +6441,35 @@ pub(crate) mod council_forms {
         (
             "CouncilBase",
             r#"council-base 02 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"#,
+        ),
+        ("ReviewFacts", "review-facts"),
+        (
+            "ReviewFacts",
+            "review-facts 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
+        ),
+        (
+            "ReviewFacts",
+            r#"review-facts 02 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 {"diff_facts":"3a00"}"#,
+        ),
+        (
+            "ReviewFacts",
+            r#"review-facts 2 nothead {"diff_facts":"3a00"}"#,
+        ),
+        (
+            "ReviewFacts",
+            r#"review-facts 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 {"diff_facts":"3a0"}"#,
+        ),
+        (
+            "ReviewFacts",
+            r#"review-facts 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 {"diff_facts":"3A00"}"#,
+        ),
+        (
+            "ReviewFacts",
+            r#"review-facts 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 {"diff_facts":"3a00"#,
+        ),
+        (
+            "ReviewFacts",
+            r#"review-facts 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 {"diff_facts":"3a00","token":"x"}"#,
         ),
         ("CouncilEnded", r#"council-ended 2"#),
         (
@@ -6107,6 +6630,198 @@ pub(crate) mod merge_forms {
     fn every_form_is_tagged_with_one_of_the_names_and_every_name_has_an_accepted_and_a_rejected_form()
      {
         for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
+            assert!(NAMES.contains(tag), "{tag}: {text:?}");
+        }
+        for name in NAMES {
+            assert!(ACCEPTED.iter().any(|(tag, _)| tag == name), "{name}");
+            assert!(REJECTED.iter().any(|(tag, _)| tag == name), "{name}");
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod queue_forms {
+    pub(crate) const NAMES: &[&str] = &[
+        "QueueJoined",
+        "QueueBuilding",
+        "QueueBuilt",
+        "QueueResult",
+        "QueueLeft",
+        "QueueSentBack",
+    ];
+
+    pub(crate) const ACCEPTED: &[(&str, &str)] = &[
+        (
+            "QueueJoined",
+            "queue-joined 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 press",
+        ),
+        (
+            "QueueJoined",
+            "queue-joined 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 itself",
+        ),
+        (
+            "QueueBuilding",
+            "queue-building 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1",
+        ),
+        (
+            "QueueBuilt",
+            "queue-built 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 12 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567 1b2c3d4e5f60718293a4b5c6d7e8f90123456789 2c3d4e5f60718293a4b5c6d7e8f901234567890a",
+        ),
+        (
+            "QueueResult",
+            "queue-result 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 passed",
+        ),
+        (
+            "QueueResult",
+            "queue-result 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 failed rust, web",
+        ),
+        (
+            "QueueResult",
+            "queue-result 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 no-result no checks after 60 minutes",
+        ),
+        (
+            "QueueLeft",
+            "queue-left 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 it was taken out",
+        ),
+        (
+            "QueueSentBack",
+            "queue-sent-back 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 conflict",
+        ),
+        (
+            "QueueSentBack",
+            "queue-sent-back 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 checks rust",
+        ),
+    ];
+
+    pub(crate) const REJECTED: &[(&str, &str)] = &[
+        ("QueueJoined", "queue-joined"),
+        (
+            "QueueJoined",
+            "queue-joined 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
+        ),
+        (
+            "QueueJoined",
+            "queue-joined 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 ",
+        ),
+        (
+            "QueueJoined",
+            "queue-joined 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 someone",
+        ),
+        (
+            "QueueJoined",
+            "queue-joined 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 press again",
+        ),
+        ("QueueJoined", "queue-joined main press"),
+        (
+            "QueueBuilding",
+            "queue-building 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
+        ),
+        (
+            "QueueBuilding",
+            "queue-building 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0",
+        ),
+        (
+            "QueueBuilding",
+            "queue-building 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 01",
+        ),
+        (
+            "QueueBuilding",
+            "queue-building 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 2",
+        ),
+        ("QueueBuilding", "queue-building main 1"),
+        (
+            "QueueBuilt",
+            "queue-built 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567 1b2c3d4e5f60718293a4b5c6d7e8f90123456789",
+        ),
+        (
+            "QueueBuilt",
+            "queue-built 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567 1b2c3d4e5f60718293a4b5c6d7e8f90123456789 main",
+        ),
+        (
+            "QueueBuilt",
+            "queue-built 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567 tree 2c3d4e5f60718293a4b5c6d7e8f901234567890a",
+        ),
+        (
+            "QueueBuilt",
+            "queue-built 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 main 1b2c3d4e5f60718293a4b5c6d7e8f90123456789 2c3d4e5f60718293a4b5c6d7e8f901234567890a",
+        ),
+        (
+            "QueueBuilt",
+            "queue-built main 1 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567 1b2c3d4e5f60718293a4b5c6d7e8f90123456789 2c3d4e5f60718293a4b5c6d7e8f901234567890a",
+        ),
+        (
+            "QueueBuilt",
+            "queue-built 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567 1b2c3d4e5f60718293a4b5c6d7e8f90123456789 2c3d4e5f60718293a4b5c6d7e8f901234567890a",
+        ),
+        (
+            "QueueBuilt",
+            "queue-built 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567 1b2c3d4e5f60718293a4b5c6d7e8f90123456789 2c3d4e5f60718293a4b5c6d7e8f901234567890a 2c3d4e5f60718293a4b5c6d7e8f901234567890a",
+        ),
+        (
+            "QueueResult",
+            "queue-result 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 passed",
+        ),
+        (
+            "QueueResult",
+            "queue-result 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0 passed",
+        ),
+        (
+            "QueueResult",
+            "queue-result 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1",
+        ),
+        (
+            "QueueResult",
+            "queue-result 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 passed rust",
+        ),
+        (
+            "QueueResult",
+            "queue-result 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 failed",
+        ),
+        (
+            "QueueResult",
+            "queue-result 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 failed ",
+        ),
+        (
+            "QueueResult",
+            "queue-result 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 no-result",
+        ),
+        (
+            "QueueResult",
+            "queue-result 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 no-result ",
+        ),
+        ("QueueResult", "queue-result main 1 passed"),
+        (
+            "QueueLeft",
+            "queue-left 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
+        ),
+        (
+            "QueueLeft",
+            "queue-left 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 ",
+        ),
+        ("QueueLeft", "queue-left main it was taken out"),
+        (
+            "QueueSentBack",
+            "queue-sent-back 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
+        ),
+        (
+            "QueueSentBack",
+            "queue-sent-back 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 conflict rust",
+        ),
+        (
+            "QueueSentBack",
+            "queue-sent-back 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 checks",
+        ),
+        (
+            "QueueSentBack",
+            "queue-sent-back 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 checks ",
+        ),
+        ("QueueSentBack", "queue-sent-back main conflict"),
+    ];
+
+    #[test]
+    fn every_form_is_tagged_with_one_of_the_names_and_every_name_has_an_accepted_and_a_rejected_form()
+     {
+        for (tag, text) in ACCEPTED.iter().chain(REJECTED) {
             assert!(NAMES.contains(tag), "{tag}: {text:?}");
         }
         for name in NAMES {

@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::factory::{
     AgentModel, FactorySettings, HostKind, HostSettings, IdentityKey, Priority, ProjectFactory,
-    ProjectHost, Provider,
+    ProjectHost, ProjectQueue, Provider,
 };
 use crate::hex::Hex;
 use crate::ids::{LessonId, MachineId, ProjectId, ScheduleId, SessionId, SkillId};
@@ -180,6 +180,12 @@ pub struct SharedSettings {
         ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
     )]
     pub codex_seen: Box<BTreeMap<MachineId, u64>>,
+    #[serde(default, skip_serializing_if = "is_unseen")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
+    )]
+    pub queue_seen: Box<BTreeMap<MachineId, u64>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -994,6 +1000,7 @@ impl SharedSettings {
             Family::Council => &self.council_seen,
             Family::Away => &self.away_seen,
             Family::Codex => &self.codex_seen,
+            Family::Queue => &self.queue_seen,
         }
     }
 
@@ -1011,6 +1018,7 @@ impl SharedSettings {
             Family::Council => &mut self.council_seen,
             Family::Away => &mut self.away_seen,
             Family::Codex => &mut self.codex_seen,
+            Family::Queue => &mut self.queue_seen,
         }
     }
 
@@ -1041,6 +1049,11 @@ impl SharedSettings {
             Family::Away => self.away = None,
             Family::Codex => {
                 self.accounts.providers.remove(&Provider::Codex);
+            }
+            Family::Queue => {
+                for factory in self.project_factory.values_mut() {
+                    *factory = std::mem::take(factory).with_queue(ProjectQueue::default());
+                }
             }
         }
         self.seen_mut(family).clear();
@@ -1174,6 +1187,7 @@ pub enum SettingKey {
     Paused(MachineId),
     Council,
     Away,
+    ProjectQueue(ProjectId),
 }
 
 pub const CODEX_KEYS: [SettingKey; 3] = [
@@ -1196,10 +1210,11 @@ pub enum Family {
     Council,
     Away,
     Codex,
+    Queue,
 }
 
 impl Family {
-    pub const ALL: [Family; 12] = [
+    pub const ALL: [Family; 13] = [
         Family::Factory,
         Family::Host,
         Family::Schedule,
@@ -1212,6 +1227,7 @@ impl Family {
         Family::Council,
         Family::Away,
         Family::Codex,
+        Family::Queue,
     ];
 
     pub fn since(self) -> u16 {
@@ -1228,6 +1244,7 @@ impl Family {
             Family::Council => crate::messages::COUNCIL_SETTINGS_SINCE,
             Family::Away => crate::messages::AWAY_SINCE,
             Family::Codex => crate::messages::AGENT_PROVIDERS_SINCE,
+            Family::Queue => crate::messages::QUEUE_RECORD_SINCE,
         }
     }
 
@@ -1245,6 +1262,7 @@ impl Family {
             Family::Council => "council",
             Family::Away => "away",
             Family::Codex => "Codex account",
+            Family::Queue => "merge queue",
         }
     }
 }
@@ -1270,6 +1288,7 @@ impl SettingKey {
             Self::Paused(_) => Some(Family::Pause),
             Self::Council => Some(Family::Council),
             Self::Away => Some(Family::Away),
+            Self::ProjectQueue(_) => Some(Family::Queue),
         }
     }
 
@@ -1367,6 +1386,7 @@ impl fmt::Display for SettingKey {
             Self::Paused(id) => write!(f, "paused:{id}"),
             Self::Council => f.write_str("council"),
             Self::Away => f.write_str("away"),
+            Self::ProjectQueue(id) => write!(f, "merge_queue:{id}"),
         }
     }
 }
@@ -1393,6 +1413,7 @@ impl FromStr for SettingKey {
             "limits" => Ok(Self::Limits(MachineId(id(rest)?))),
             "paused" => Ok(Self::Paused(MachineId(id(rest)?))),
             "factory" => Ok(Self::ProjectFactory(ProjectId(id(rest)?))),
+            "merge_queue" => Ok(Self::ProjectQueue(ProjectId(id(rest)?))),
             "schedule" => Ok(Self::Schedule(ScheduleId(id(rest)?))),
             "skill" => Ok(Self::Skill(SkillId(id(rest)?))),
             "lesson" => rest
@@ -1536,6 +1557,7 @@ pub enum SettingValue {
     Paused,
     Council(CouncilSettings),
     Away(AwaySettings),
+    ProjectQueue(ProjectQueue),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1582,6 +1604,8 @@ pub enum Edit {
     SetProjectFactory {
         project: ProjectId,
         factory: ProjectFactory,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        fields: Vec<String>,
     },
     SetHost {
         settings: HostSettings,
@@ -1698,9 +1722,14 @@ impl Edit {
             Self::SetProjectFactory {
                 project,
                 mut factory,
+                fields,
             } if protocol < crate::messages::LOGINS_SINCE => {
                 factory.legacy_login = true;
-                Self::SetProjectFactory { project, factory }
+                Self::SetProjectFactory {
+                    project,
+                    factory,
+                    fields,
+                }
             }
             other => other,
         }
@@ -2114,8 +2143,8 @@ impl Limits {
 pub(crate) mod tests {
     use super::*;
     use crate::factory::{
-        HostKind, HostOptions, HostSettings, IdentityKey, ProjectHost, Provider, VimsOptions,
-        VimsSettings,
+        HostKind, HostOptions, HostSettings, IdentityKey, MergeQueue, ProjectHost, ProjectQueue,
+        Provider, VimsOptions, VimsSettings,
     };
     use crate::{assert_round_trip, parse_error};
 
@@ -2391,6 +2420,7 @@ pub(crate) mod tests {
             SettingKey::Paused(MachineId::random()),
             SettingKey::Council,
             SettingKey::Away,
+            SettingKey::ProjectQueue(ProjectId::random()),
         ];
         assert!(plain.iter().all(SettingKey::is_plain));
         assert!(not_plain.iter().all(|key| !key.is_plain()));
@@ -2403,7 +2433,8 @@ pub(crate) mod tests {
         use crate::messages::{
             ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, AWAY_SINCE, COUNCIL_SETTINGS_SINCE,
             DIRECTOR_SETTINGS_SINCE, HOSTS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE,
-            MACHINE_PAUSE_SINCE, MIN_PROTOCOL, PROTOCOL, SCHEDULES_SINCE, SKILLS_SINCE,
+            MACHINE_PAUSE_SINCE, MIN_PROTOCOL, PROTOCOL, QUEUE_RECORD_SINCE, SCHEDULES_SINCE,
+            SKILLS_SINCE,
         };
 
         fn variant(key: &SettingKey) -> (&'static str, Option<Family>) {
@@ -2435,10 +2466,11 @@ pub(crate) mod tests {
                 SettingKey::Paused(_) => ("paused", Some(Family::Pause)),
                 SettingKey::Council => ("council", Some(Family::Council)),
                 SettingKey::Away => ("away", Some(Family::Away)),
+                SettingKey::ProjectQueue(_) => ("project_queue", Some(Family::Queue)),
             }
         }
 
-        const VARIANTS: usize = 23;
+        const VARIANTS: usize = 24;
 
         fn account_values(held: &ProviderAccounts) -> usize {
             usize::from(!held.order.is_empty())
@@ -2492,6 +2524,14 @@ pub(crate) mod tests {
                         .map_or(0, account_values),
                     &settings.codex_seen,
                 ),
+                Family::Queue => (
+                    settings
+                        .project_factory
+                        .values()
+                        .filter(|factory| factory.queue() != ProjectQueue::default())
+                        .count(),
+                    &settings.queue_seen,
+                ),
             };
             (values, (**seen).clone())
         }
@@ -2499,6 +2539,7 @@ pub(crate) mod tests {
         fn every_key_and_family() -> SharedSettings {
             let mut settings = super::away::settings_with_away();
             super::account_setting::hold_codex(&mut settings);
+            super::project_queue::hold_queue(&mut settings);
             let (mac, vps) = (settings.machines[0].id, settings.machines[1].id);
             let project = settings.projects[0].id;
             let plain = [
@@ -2607,6 +2648,7 @@ pub(crate) mod tests {
                     Family::Council,
                     Family::Away,
                     Family::Codex,
+                    Family::Queue,
                 ]
             );
             assert_eq!(
@@ -2624,6 +2666,7 @@ pub(crate) mod tests {
                     COUNCIL_SETTINGS_SINCE,
                     AWAY_SINCE,
                     AGENT_PROVIDERS_SINCE,
+                    QUEUE_RECORD_SINCE,
                 ]
             );
             assert_eq!(
@@ -2640,7 +2683,8 @@ pub(crate) mod tests {
                     "machine pause",
                     "council",
                     "away",
-                    "Codex account"
+                    "Codex account",
+                    "merge queue"
                 ]
             );
             for family in Family::ALL {
@@ -2705,8 +2749,15 @@ pub(crate) mod tests {
                 let mut copy = settings.clone();
                 copy.clear_family(family);
                 assert_eq!(held(&copy, family), (0, BTreeMap::new()), "{family:?}");
+                let inside = |other| (family, other) == (Family::Factory, Family::Queue);
                 for other in Family::ALL.into_iter().filter(|other| *other != family) {
-                    assert_eq!(held(&copy, other), held(&settings, other), "{family:?}");
+                    let before = held(&settings, other);
+                    let after = held(&copy, other);
+                    if inside(other) {
+                        assert_eq!(after, (0, before.1), "{family:?}");
+                    } else {
+                        assert_eq!(after, before, "{family:?}");
+                    }
                 }
                 assert_eq!(copy.stamps, settings.stamps, "{family:?}");
                 assert_eq!(copy.overwritten, settings.overwritten, "{family:?}");
@@ -2896,6 +2947,7 @@ pub(crate) mod tests {
             away: None,
             away_seen: Box::default(),
             codex_seen: Box::default(),
+            queue_seen: Box::default(),
         }
     }
 
@@ -3700,6 +3752,7 @@ pub(crate) mod tests {
                 Edit::SetProjectFactory {
                     project,
                     factory: project_factory(),
+                    fields: Vec::new(),
                 },
                 StampKey::Setting(SettingKey::ProjectFactory(project)),
                 EditValue::Sets(SettingValue::ProjectFactory(project_factory())),
@@ -3718,9 +3771,138 @@ pub(crate) mod tests {
             Edit::SetProjectFactory {
                 project,
                 factory: project_factory(),
+                fields: Vec::new(),
             }
         );
         parse_error::<Edit>(r#"{"kind":"set_factory","settings":{"poll_seconds":5}}"#);
+    }
+
+    mod project_queue {
+        use super::*;
+        use crate::messages::QUEUE_RECORD_SINCE;
+
+        pub(super) fn hold_queue(settings: &mut SharedSettings) {
+            let by = settings.machines[0].id;
+            let project = *settings.project_factory.keys().next().unwrap();
+            let factory = settings.project_factory.get_mut(&project).unwrap();
+            factory.merge_queue = MergeQueue::Press;
+            factory.release_manager = false;
+            let key = SettingKey::ProjectQueue(project);
+            for stamped in [
+                StampKey::Setting(key.clone()),
+                StampKey::Overwritten(key.clone()),
+            ] {
+                settings.stamps.insert(stamped, Stamp { seq: 91, by });
+            }
+            settings.overwritten.insert(
+                key,
+                Overwritten {
+                    kept: Some(SettingValue::ProjectQueue(factory.queue())),
+                    lost: Some(SettingValue::ProjectQueue(ProjectQueue::default())),
+                    lost_stamp: Stamp { seq: 1, by },
+                },
+            );
+            *settings.queue_seen = [(by, 91)].into();
+        }
+
+        #[test]
+        fn a_copy_for_an_older_peer_holds_nothing_of_the_queue_and_a_current_one_all_of_it() {
+            let bare = settings_with_factory();
+            let mut settings = bare.clone();
+            hold_queue(&mut settings);
+            assert_ne!(settings, bare);
+            assert_round_trip(&settings);
+            assert_eq!(settings.for_protocol(QUEUE_RECORD_SINCE), settings);
+            assert_eq!(
+                settings.for_protocol(QUEUE_RECORD_SINCE - 1),
+                bare.for_protocol(QUEUE_RECORD_SINCE - 1)
+            );
+        }
+
+        #[test]
+        fn a_queue_key_is_named_merge_queue_and_its_project() {
+            let project = ProjectId::random();
+            let key = SettingKey::ProjectQueue(project);
+            assert_eq!(key.to_string(), format!("merge_queue:{project}"));
+            assert_eq!(key.to_string().parse(), Ok(key.clone()));
+            for bad in ["merge_queue".to_owned(), "merge_queue:nope".to_owned()] {
+                assert!(bad.parse::<SettingKey>().is_err(), "{bad}");
+            }
+            assert_eq!(key.since(), QUEUE_RECORD_SINCE);
+            assert_eq!(
+                serde_json::to_value(SettingValue::ProjectQueue(ProjectQueue::default())).unwrap(),
+                serde_json::json!({
+                    "setting": "project_queue",
+                    "value": {"merge_queue": "off", "release_manager": true},
+                })
+            );
+        }
+
+        #[test]
+        fn queue_seen_is_written_by_that_name_and_only_when_it_holds_a_mark() {
+            let mut settings = settings_with_factory();
+            let bare = serde_json::to_value(&settings).unwrap();
+            assert!(bare.get("queue_seen").is_none(), "{bare}");
+            hold_queue(&mut settings);
+            let by = settings.machines[0].id;
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["queue_seen"][by.to_string()], 91, "{json}");
+        }
+    }
+
+    #[test]
+    fn a_project_factory_edit_names_the_queue_settings_it_chooses_and_an_older_one_names_none() {
+        let project = ProjectId::random();
+        let sent = ProjectFactory {
+            merge_queue: MergeQueue::Auto,
+            release_manager: false,
+            ..project_factory()
+        };
+        let edit = |names: &[&str]| Edit::SetProjectFactory {
+            project,
+            factory: sent.clone(),
+            fields: names.iter().map(|name| (*name).to_owned()).collect(),
+        };
+        let named = edit(&["merge_queue"]);
+        assert_round_trip(&named);
+        let json = serde_json::to_value(&named).unwrap();
+        assert_eq!(json["fields"], serde_json::json!(["merge_queue"]));
+        for speaks in [
+            crate::messages::MIN_PROTOCOL,
+            crate::messages::LOGINS_SINCE - 1,
+        ] {
+            let Edit::SetProjectFactory { fields, .. } = named.clone().for_protocol(speaks) else {
+                panic!("{speaks}");
+            };
+            assert_eq!(fields, ["merge_queue"], "{speaks}");
+        }
+        assert!(
+            serde_json::to_value(edit(&[]))
+                .unwrap()
+                .get("fields")
+                .is_none()
+        );
+        let held = project_factory();
+        for (names, queue) in [
+            (&[][..], (MergeQueue::Off, true)),
+            (&["merge_queue"][..], (MergeQueue::Auto, true)),
+            (&["release_manager"][..], (MergeQueue::Off, false)),
+            (
+                &["merge_queue", "release_manager"][..],
+                (MergeQueue::Auto, false),
+            ),
+            (&["paused", "not_heard_of"][..], (MergeQueue::Off, true)),
+        ] {
+            let Edit::SetProjectFactory { fields, .. } = edit(names) else {
+                panic!("{names:?}");
+            };
+            let chosen = held.queue_with(&sent, &fields);
+            assert_eq!(
+                (chosen.merge_queue, chosen.release_manager),
+                queue,
+                "{names:?}"
+            );
+        }
     }
 
     #[test]
@@ -7850,7 +8032,7 @@ pub(crate) mod tests {
         #[test]
         fn a_machine_pause_is_a_family_of_its_own_named_machine_pause_and_before_the_council() {
             assert_eq!(Family::ALL[8], Family::Pause);
-            assert_eq!(Family::ALL.len(), 12);
+            assert_eq!(Family::ALL.len(), 13);
             assert_eq!(Family::Pause.name(), "machine pause");
             assert_eq!(Family::Pause.since(), MACHINE_PAUSE_SINCE);
             assert!(Family::Learning.since() < Family::Pause.since());

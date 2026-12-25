@@ -1482,7 +1482,7 @@ struct ReadWindow<'a> {
     floor: &'a str,
 }
 
-pub(super) fn waiting(events: &[RunEvent]) -> bool {
+pub(in crate::factory) fn waiting(events: &[RunEvent]) -> bool {
     round_pending(events) || conflicts_pending(events) || ReadLog::read(events).found
 }
 

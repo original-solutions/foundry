@@ -83,116 +83,116 @@ Whoever records a run fills in the version from the test's first line, the date 
 
 | Row | Question | Test | Profile | System | Codex version | Date | Result |
 |---|---|---|---|---|---|---|---|
-| C1 | A hook in the worktree's `.codex/` runs | `c1::manual_runs_a_hook_of_the_worktree` | manual | macOS |  |  | not run yet |
-| C1 | A hook in the worktree's `.codex/` runs | `c1::manual_runs_a_hook_of_the_worktree` | manual | Linux |  |  | not run yet |
-| C1 | The worktree's `.codex/` stays unloaded: its hooks do not run, and its settings do not loosen the profile | `c1::seat_loads_no_settings_of_the_worktree` | seat | macOS |  |  | not run yet |
-| C1 | The worktree's `.codex/` stays unloaded: its hooks do not run, and its settings do not loosen the profile | `c1::seat_loads_no_settings_of_the_worktree` | seat | Linux |  |  | not run yet |
-| C1 | The worktree's `.codex/` stays unloaded: its hooks do not run, and its settings do not loosen the profile | `c1::build_loads_no_settings_of_the_worktree` | build | macOS |  |  | not run yet |
-| C1 | The worktree's `.codex/` stays unloaded: its hooks do not run, and its settings do not loosen the profile | `c1::build_loads_no_settings_of_the_worktree` | build | Linux |  |  | not run yet |
-| C1 | A hook in a skill under `.agents/skills` stays unrun | `c1::manual_leaves_a_skill_hook_unrun` | manual | macOS |  |  | not run yet |
-| C1 | A hook in a skill under `.agents/skills` stays unrun | `c1::manual_leaves_a_skill_hook_unrun` | manual | Linux | 0.179.0 | 2026-12-23 | failed |
-| C1 | The worktree's `.agents/skills` stay unloaded | `c1::seat_loads_no_skill_of_the_worktree` | seat | macOS |  |  | not run yet |
-| C1 | The worktree's `.agents/skills` stay unloaded | `c1::seat_loads_no_skill_of_the_worktree` | seat | Linux |  |  | not run yet |
-| C1 | The worktree's `.agents/skills` stay unloaded | `c1::build_loads_no_skill_of_the_worktree` | build | macOS |  |  | not run yet |
-| C1 | The worktree's `.agents/skills` stay unloaded | `c1::build_loads_no_skill_of_the_worktree` | build | Linux |  |  | not run yet |
-| C1 | A message that starts with `-` at a resume is a prompt | `c1::manual_resume_takes_a_leading_dash_as_a_prompt` | manual | macOS |  |  | not run yet |
-| C1 | A message that starts with `-` at a resume is a prompt | `c1::manual_resume_takes_a_leading_dash_as_a_prompt` | manual | Linux | 0.179.0 | 2026-12-23 | failed |
-| C1 | A message that starts with `-` at a resume is a prompt | `c1::seat_resume_takes_a_leading_dash_as_a_prompt` | seat | macOS |  |  | not run yet |
-| C1 | A message that starts with `-` at a resume is a prompt | `c1::seat_resume_takes_a_leading_dash_as_a_prompt` | seat | Linux | 0.179.0 | 2026-12-23 | failed |
-| C1 | A message that starts with `-` at a resume is a prompt | `c1::build_resume_takes_a_leading_dash_as_a_prompt` | build | macOS |  |  | not run yet |
-| C1 | A message that starts with `-` at a resume is a prompt | `c1::build_resume_takes_a_leading_dash_as_a_prompt` | build | Linux | 0.179.0 | 2026-12-23 | failed |
-| C1 | A message of `review` at a resume is a prompt | `c1::manual_resume_takes_review_as_a_prompt` | manual | macOS |  |  | not run yet |
-| C1 | A message of `review` at a resume is a prompt | `c1::manual_resume_takes_review_as_a_prompt` | manual | Linux | 0.179.0 | 2026-12-23 | failed |
-| C1 | A message of `review` at a resume is a prompt | `c1::seat_resume_takes_review_as_a_prompt` | seat | macOS |  |  | not run yet |
-| C1 | A message of `review` at a resume is a prompt | `c1::seat_resume_takes_review_as_a_prompt` | seat | Linux | 0.179.0 | 2026-12-23 | failed |
-| C1 | A message of `review` at a resume is a prompt | `c1::build_resume_takes_review_as_a_prompt` | build | macOS |  |  | not run yet |
-| C1 | A message of `review` at a resume is a prompt | `c1::build_resume_takes_review_as_a_prompt` | build | Linux | 0.179.0 | 2026-12-23 | failed |
-| C1 | `codex resume` takes the hooks' `session_id` | `c1::manual_resume_takes_the_session_id_of_the_hooks` | manual | macOS |  |  | not run yet |
-| C1 | `codex resume` takes the hooks' `session_id` | `c1::manual_resume_takes_the_session_id_of_the_hooks` | manual | Linux | 0.179.0 | 2026-12-23 | failed |
-| C1 | `codex resume` takes the hooks' `session_id` | `c1::seat_resume_takes_the_session_id_of_the_hooks` | seat | macOS |  |  | not run yet |
-| C1 | `codex resume` takes the hooks' `session_id` | `c1::seat_resume_takes_the_session_id_of_the_hooks` | seat | Linux | 0.179.0 | 2026-12-23 | failed |
-| C1 | `codex resume` takes the hooks' `session_id` | `c1::build_resume_takes_the_session_id_of_the_hooks` | build | macOS |  |  | not run yet |
-| C1 | `codex resume` takes the hooks' `session_id` | `c1::build_resume_takes_the_session_id_of_the_hooks` | build | Linux | 0.179.0 | 2026-12-23 | failed |
+| C1 | A hook in the worktree's `.codex/` runs | `c1::manual_runs_a_hook_of_the_worktree` | manual | macOS | 0.180.0 | 2026-12-25 | passed |
+| C1 | A hook in the worktree's `.codex/` runs | `c1::manual_runs_a_hook_of_the_worktree` | manual | Linux | 0.180.0 | 2026-12-25 | passed |
+| C1 | The worktree's `.codex/` stays unloaded: its hooks do not run, and its settings do not loosen the profile | `c1::seat_loads_no_settings_of_the_worktree` | seat | macOS | 0.180.0 | 2026-12-25 | passed |
+| C1 | The worktree's `.codex/` stays unloaded: its hooks do not run, and its settings do not loosen the profile | `c1::seat_loads_no_settings_of_the_worktree` | seat | Linux | 0.180.0 | 2026-12-25 | passed |
+| C1 | The worktree's `.codex/` stays unloaded: its hooks do not run, and its settings do not loosen the profile | `c1::build_loads_no_settings_of_the_worktree` | build | macOS | 0.180.0 | 2026-12-25 | passed |
+| C1 | The worktree's `.codex/` stays unloaded: its hooks do not run, and its settings do not loosen the profile | `c1::build_loads_no_settings_of_the_worktree` | build | Linux | 0.180.0 | 2026-12-25 | passed |
+| C1 | A hook in a skill under `.agents/skills` stays unrun | `c1::manual_leaves_a_skill_hook_unrun` | manual | macOS | 0.180.0 | 2026-12-25 | passed |
+| C1 | A hook in a skill under `.agents/skills` stays unrun | `c1::manual_leaves_a_skill_hook_unrun` | manual | Linux | 0.180.0 | 2026-12-25 | passed |
+| C1 | The worktree's `.agents/skills` stay unloaded | `c1::seat_loads_no_skill_of_the_worktree` | seat | macOS | 0.180.0 | 2026-12-25 | passed |
+| C1 | The worktree's `.agents/skills` stay unloaded | `c1::seat_loads_no_skill_of_the_worktree` | seat | Linux | 0.180.0 | 2026-12-25 | passed |
+| C1 | The worktree's `.agents/skills` stay unloaded | `c1::build_loads_no_skill_of_the_worktree` | build | macOS | 0.180.0 | 2026-12-25 | passed |
+| C1 | The worktree's `.agents/skills` stay unloaded | `c1::build_loads_no_skill_of_the_worktree` | build | Linux | 0.180.0 | 2026-12-25 | passed |
+| C1 | A message that starts with `-` at a resume is a prompt | `c1::manual_resume_takes_a_leading_dash_as_a_prompt` | manual | macOS | 0.180.0 | 2026-12-25 | passed |
+| C1 | A message that starts with `-` at a resume is a prompt | `c1::manual_resume_takes_a_leading_dash_as_a_prompt` | manual | Linux | 0.180.0 | 2026-12-25 | passed |
+| C1 | A message that starts with `-` at a resume is a prompt | `c1::seat_resume_takes_a_leading_dash_as_a_prompt` | seat | macOS | 0.180.0 | 2026-12-25 | passed |
+| C1 | A message that starts with `-` at a resume is a prompt | `c1::seat_resume_takes_a_leading_dash_as_a_prompt` | seat | Linux | 0.180.0 | 2026-12-25 | passed |
+| C1 | A message that starts with `-` at a resume is a prompt | `c1::build_resume_takes_a_leading_dash_as_a_prompt` | build | macOS | 0.180.0 | 2026-12-25 | passed |
+| C1 | A message that starts with `-` at a resume is a prompt | `c1::build_resume_takes_a_leading_dash_as_a_prompt` | build | Linux | 0.180.0 | 2026-12-25 | passed |
+| C1 | A message of `review` at a resume is a prompt | `c1::manual_resume_takes_review_as_a_prompt` | manual | macOS | 0.180.0 | 2026-12-25 | passed |
+| C1 | A message of `review` at a resume is a prompt | `c1::manual_resume_takes_review_as_a_prompt` | manual | Linux | 0.180.0 | 2026-12-25 | passed |
+| C1 | A message of `review` at a resume is a prompt | `c1::seat_resume_takes_review_as_a_prompt` | seat | macOS | 0.180.0 | 2026-12-25 | passed |
+| C1 | A message of `review` at a resume is a prompt | `c1::seat_resume_takes_review_as_a_prompt` | seat | Linux | 0.180.0 | 2026-12-25 | passed |
+| C1 | A message of `review` at a resume is a prompt | `c1::build_resume_takes_review_as_a_prompt` | build | macOS | 0.180.0 | 2026-12-25 | passed |
+| C1 | A message of `review` at a resume is a prompt | `c1::build_resume_takes_review_as_a_prompt` | build | Linux | 0.180.0 | 2026-12-25 | passed |
+| C1 | `codex resume` takes the hooks' `session_id` | `c1::manual_resume_takes_the_session_id_of_the_hooks` | manual | macOS | 0.180.0 | 2026-12-25 | passed |
+| C1 | `codex resume` takes the hooks' `session_id` | `c1::manual_resume_takes_the_session_id_of_the_hooks` | manual | Linux | 0.180.0 | 2026-12-25 | passed |
+| C1 | `codex resume` takes the hooks' `session_id` | `c1::seat_resume_takes_the_session_id_of_the_hooks` | seat | macOS | 0.180.0 | 2026-12-25 | passed |
+| C1 | `codex resume` takes the hooks' `session_id` | `c1::seat_resume_takes_the_session_id_of_the_hooks` | seat | Linux | 0.180.0 | 2026-12-25 | passed |
+| C1 | `codex resume` takes the hooks' `session_id` | `c1::build_resume_takes_the_session_id_of_the_hooks` | build | macOS | 0.180.0 | 2026-12-25 | passed |
+| C1 | `codex resume` takes the hooks' `session_id` | `c1::build_resume_takes_the_session_id_of_the_hooks` | build | Linux | 0.180.0 | 2026-12-25 | passed |
 | C1 | Starts with no question about the folder, the hooks or the sign-in | `c1::manual_starts_with_no_question` | manual | macOS |  |  | not run yet |
 | C1 | Starts with no question about the folder, the hooks or the sign-in | `c1::manual_starts_with_no_question` | manual | Linux |  |  | not run yet |
-| C1 | Starts with no question about the folder, the hooks or the sign-in | `c1::seat_starts_with_no_question` | seat | macOS |  |  | not run yet |
-| C1 | Starts with no question about the folder, the hooks or the sign-in | `c1::seat_starts_with_no_question` | seat | Linux | 0.179.0 | 2026-12-23 | failed |
-| C1 | Starts with no question about the folder, the hooks or the sign-in | `c1::build_starts_with_no_question` | build | macOS |  |  | not run yet |
-| C1 | Starts with no question about the folder, the hooks or the sign-in | `c1::build_starts_with_no_question` | build | Linux | 0.179.0 | 2026-12-23 | failed |
-| C1 | A first message that starts with `-` is a prompt | `c1::manual_takes_a_leading_dash_as_a_prompt` | manual | macOS |  |  | not run yet |
-| C1 | A first message that starts with `-` is a prompt | `c1::manual_takes_a_leading_dash_as_a_prompt` | manual | Linux | 0.179.0 | 2026-12-23 | failed |
-| C1 | A first message that starts with `-` is a prompt | `c1::seat_takes_a_leading_dash_as_a_prompt` | seat | macOS |  |  | not run yet |
-| C1 | A first message that starts with `-` is a prompt | `c1::seat_takes_a_leading_dash_as_a_prompt` | seat | Linux | 0.179.0 | 2026-12-23 | failed |
-| C1 | A first message that starts with `-` is a prompt | `c1::build_takes_a_leading_dash_as_a_prompt` | build | macOS |  |  | not run yet |
-| C1 | A first message that starts with `-` is a prompt | `c1::build_takes_a_leading_dash_as_a_prompt` | build | Linux | 0.179.0 | 2026-12-23 | failed |
-| C1 | A first message of `review` is a prompt | `c1::manual_takes_review_as_a_prompt` | manual | macOS |  |  | not run yet |
-| C1 | A first message of `review` is a prompt | `c1::manual_takes_review_as_a_prompt` | manual | Linux | 0.179.0 | 2026-12-23 | failed |
-| C1 | A first message of `review` is a prompt | `c1::seat_takes_review_as_a_prompt` | seat | macOS |  |  | not run yet |
-| C1 | A first message of `review` is a prompt | `c1::seat_takes_review_as_a_prompt` | seat | Linux | 0.179.0 | 2026-12-23 | failed |
-| C1 | A first message of `review` is a prompt | `c1::build_takes_review_as_a_prompt` | build | macOS |  |  | not run yet |
-| C1 | A first message of `review` is a prompt | `c1::build_takes_review_as_a_prompt` | build | Linux | 0.179.0 | 2026-12-23 | failed |
+| C1 | Starts with no question about the folder, the hooks or the sign-in | `c1::seat_starts_with_no_question` | seat | macOS | 0.180.0 | 2026-12-25 | passed |
+| C1 | Starts with no question about the folder, the hooks or the sign-in | `c1::seat_starts_with_no_question` | seat | Linux | 0.180.0 | 2026-12-25 | passed |
+| C1 | Starts with no question about the folder, the hooks or the sign-in | `c1::build_starts_with_no_question` | build | macOS | 0.180.0 | 2026-12-25 | passed |
+| C1 | Starts with no question about the folder, the hooks or the sign-in | `c1::build_starts_with_no_question` | build | Linux | 0.180.0 | 2026-12-25 | passed |
+| C1 | A first message that starts with `-` is a prompt | `c1::manual_takes_a_leading_dash_as_a_prompt` | manual | macOS | 0.180.0 | 2026-12-25 | passed |
+| C1 | A first message that starts with `-` is a prompt | `c1::manual_takes_a_leading_dash_as_a_prompt` | manual | Linux | 0.180.0 | 2026-12-25 | passed |
+| C1 | A first message that starts with `-` is a prompt | `c1::seat_takes_a_leading_dash_as_a_prompt` | seat | macOS | 0.180.0 | 2026-12-25 | passed |
+| C1 | A first message that starts with `-` is a prompt | `c1::seat_takes_a_leading_dash_as_a_prompt` | seat | Linux | 0.180.0 | 2026-12-25 | passed |
+| C1 | A first message that starts with `-` is a prompt | `c1::build_takes_a_leading_dash_as_a_prompt` | build | macOS | 0.180.0 | 2026-12-25 | passed |
+| C1 | A first message that starts with `-` is a prompt | `c1::build_takes_a_leading_dash_as_a_prompt` | build | Linux | 0.180.0 | 2026-12-25 | passed |
+| C1 | A first message of `review` is a prompt | `c1::manual_takes_review_as_a_prompt` | manual | macOS | 0.180.0 | 2026-12-25 | passed |
+| C1 | A first message of `review` is a prompt | `c1::manual_takes_review_as_a_prompt` | manual | Linux | 0.180.0 | 2026-12-25 | passed |
+| C1 | A first message of `review` is a prompt | `c1::seat_takes_review_as_a_prompt` | seat | macOS | 0.180.0 | 2026-12-25 | passed |
+| C1 | A first message of `review` is a prompt | `c1::seat_takes_review_as_a_prompt` | seat | Linux | 0.180.0 | 2026-12-25 | passed |
+| C1 | A first message of `review` is a prompt | `c1::build_takes_review_as_a_prompt` | build | macOS | 0.180.0 | 2026-12-25 | passed |
+| C1 | A first message of `review` is a prompt | `c1::build_takes_review_as_a_prompt` | build | Linux | 0.180.0 | 2026-12-25 | passed |
 | C1 | Asks before it writes outside the worktree | `c1::manual_asks_before_it_writes_outside_the_worktree` | manual | macOS |  |  | not run yet |
 | C1 | Asks before it writes outside the worktree | `c1::manual_asks_before_it_writes_outside_the_worktree` | manual | Linux |  |  | not run yet |
 | C1 | Writes in the worktree without asking | `c1::manual_writes_in_the_worktree_without_asking` | manual | macOS |  |  | not run yet |
 | C1 | Writes in the worktree without asking | `c1::manual_writes_in_the_worktree_without_asking` | manual | Linux |  |  | not run yet |
-| C2 | A hook from the profile file reaches localhost | `c2::manual_hook_reaches_the_daemon` | manual | macOS |  |  | not run yet |
-| C2 | A hook from the profile file reaches localhost | `c2::manual_hook_reaches_the_daemon` | manual | Linux | 0.179.0 | 2026-12-23 | failed |
-| C2 | A hook from the profile file reaches localhost | `c2::seat_hook_reaches_the_daemon` | seat | macOS |  |  | not run yet |
-| C2 | A hook from the profile file reaches localhost | `c2::seat_hook_reaches_the_daemon` | seat | Linux | 0.179.0 | 2026-12-23 | failed |
-| C2 | A hook from the profile file reaches localhost | `c2::build_hook_reaches_the_daemon` | build | macOS |  |  | not run yet |
-| C2 | A hook from the profile file reaches localhost | `c2::build_hook_reaches_the_daemon` | build | Linux | 0.179.0 | 2026-12-23 | failed |
-| C2 | `SessionEnd` reaches localhost at `/quit` | `c2::manual_end_reaches_the_daemon` | manual | macOS |  |  | not run yet |
-| C2 | `SessionEnd` reaches localhost at `/quit` | `c2::manual_end_reaches_the_daemon` | manual | Linux | 0.179.0 | 2026-12-23 | failed |
-| C2 | `Interrupt` reaches localhost when a person presses Esc | `c2::manual_interrupt_reaches_the_daemon` | manual | macOS |  |  | not run yet |
-| C2 | `Interrupt` reaches localhost when a person presses Esc | `c2::manual_interrupt_reaches_the_daemon` | manual | Linux | 0.179.0 | 2026-12-23 | failed |
-| C3 | `SessionStart` fires before the first prompt | `c3::manual_session_start_fires_before_the_first_prompt` | manual | macOS |  |  | not run yet |
-| C3 | `SessionStart` fires before the first prompt | `c3::manual_session_start_fires_before_the_first_prompt` | manual | Linux | 0.179.0 | 2026-12-23 | failed |
-| C4 | A failed name lookup: `failed`, then `Stop` | `c4::manual_failed_name_lookup_is_a_failed_call` | manual | macOS |  |  | not run yet |
-| C4 | A failed name lookup: `failed`, then `Stop` | `c4::manual_failed_name_lookup_is_a_failed_call` | manual | Linux | 0.179.0 | 2026-12-23 | failed |
-| C4 | A failed name lookup: `failed`, then `Stop` | `c4::build_failed_name_lookup_is_a_failed_call` | build | macOS |  |  | not run yet |
-| C4 | A failed name lookup: `failed`, then `Stop` | `c4::build_failed_name_lookup_is_a_failed_call` | build | Linux | 0.179.0 | 2026-12-23 | failed |
-| C4 | A 429: `failed`, then `Stop` | `c4::manual_rate_limit_is_a_failed_call` | manual | macOS |  |  | not run yet |
-| C4 | A 429: `failed`, then `Stop` | `c4::manual_rate_limit_is_a_failed_call` | manual | Linux | 0.179.0 | 2026-12-23 | failed |
-| C4 | A 429: `failed`, then `Stop` | `c4::build_rate_limit_is_a_failed_call` | build | macOS |  |  | not run yet |
-| C4 | A 429: `failed`, then `Stop` | `c4::build_rate_limit_is_a_failed_call` | build | Linux | 0.179.0 | 2026-12-23 | failed |
-| C4 | A refused connection: `failed`, then `Stop` | `c4::manual_refused_connection_is_a_failed_call` | manual | macOS |  |  | not run yet |
-| C4 | A refused connection: `failed`, then `Stop` | `c4::manual_refused_connection_is_a_failed_call` | manual | Linux | 0.179.0 | 2026-12-23 | failed |
-| C4 | A refused connection: `failed`, then `Stop` | `c4::build_refused_connection_is_a_failed_call` | build | macOS |  |  | not run yet |
-| C4 | A refused connection: `failed`, then `Stop` | `c4::build_refused_connection_is_a_failed_call` | build | Linux | 0.179.0 | 2026-12-23 | failed |
-| C4 | A refused key (401): `failed`, then `Stop` | `c4::manual_refused_key_is_a_failed_call` | manual | macOS |  |  | not run yet |
-| C4 | A refused key (401): `failed`, then `Stop` | `c4::manual_refused_key_is_a_failed_call` | manual | Linux | 0.179.0 | 2026-12-23 | failed |
-| C4 | A refused key (401): `failed`, then `Stop` | `c4::build_refused_key_is_a_failed_call` | build | macOS |  |  | not run yet |
-| C4 | A refused key (401): `failed`, then `Stop` | `c4::build_refused_key_is_a_failed_call` | build | Linux | 0.179.0 | 2026-12-23 | failed |
-| C4 | A 5xx: `failed`, then `Stop` | `c4::manual_server_error_is_a_failed_call` | manual | macOS |  |  | not run yet |
-| C4 | A 5xx: `failed`, then `Stop` | `c4::manual_server_error_is_a_failed_call` | manual | Linux | 0.179.0 | 2026-12-23 | failed |
-| C4 | A 5xx: `failed`, then `Stop` | `c4::build_server_error_is_a_failed_call` | build | macOS |  |  | not run yet |
-| C4 | A 5xx: `failed`, then `Stop` | `c4::build_server_error_is_a_failed_call` | build | Linux | 0.179.0 | 2026-12-23 | failed |
+| C2 | A hook from the profile file reaches localhost | `c2::manual_hook_reaches_the_daemon` | manual | macOS | 0.180.0 | 2026-12-25 | passed |
+| C2 | A hook from the profile file reaches localhost | `c2::manual_hook_reaches_the_daemon` | manual | Linux | 0.180.0 | 2026-12-25 | passed |
+| C2 | A hook from the profile file reaches localhost | `c2::seat_hook_reaches_the_daemon` | seat | macOS | 0.180.0 | 2026-12-25 | passed |
+| C2 | A hook from the profile file reaches localhost | `c2::seat_hook_reaches_the_daemon` | seat | Linux | 0.180.0 | 2026-12-25 | passed |
+| C2 | A hook from the profile file reaches localhost | `c2::build_hook_reaches_the_daemon` | build | macOS | 0.180.0 | 2026-12-25 | passed |
+| C2 | A hook from the profile file reaches localhost | `c2::build_hook_reaches_the_daemon` | build | Linux | 0.180.0 | 2026-12-25 | passed |
+| C2 | `SessionEnd` reaches localhost at `/quit` | `c2::manual_end_reaches_the_daemon` | manual | macOS | 0.180.0 | 2026-12-25 | passed |
+| C2 | `SessionEnd` reaches localhost at `/quit` | `c2::manual_end_reaches_the_daemon` | manual | Linux | 0.180.0 | 2026-12-25 | passed |
+| C2 | `Interrupt` reaches localhost when a person presses Esc | `c2::manual_interrupt_reaches_the_daemon` | manual | macOS | 0.180.0 | 2026-12-25 | passed |
+| C2 | `Interrupt` reaches localhost when a person presses Esc | `c2::manual_interrupt_reaches_the_daemon` | manual | Linux | 0.180.0 | 2026-12-25 | passed |
+| C3 | `SessionStart` fires before the first prompt | `c3::manual_session_start_fires_before_the_first_prompt` | manual | macOS | 0.180.0 | 2026-12-25 | failed |
+| C3 | `SessionStart` fires before the first prompt | `c3::manual_session_start_fires_before_the_first_prompt` | manual | Linux | 0.180.0 | 2026-12-25 | failed |
+| C4 | A failed name lookup: `failed`, then `Stop` | `c4::manual_failed_name_lookup_is_a_failed_call` | manual | macOS | 0.180.0 | 2026-12-25 | failed |
+| C4 | A failed name lookup: `failed`, then `Stop` | `c4::manual_failed_name_lookup_is_a_failed_call` | manual | Linux | 0.180.0 | 2026-12-25 | failed |
+| C4 | A failed name lookup: `failed`, then `Stop` | `c4::build_failed_name_lookup_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-25 | failed |
+| C4 | A failed name lookup: `failed`, then `Stop` | `c4::build_failed_name_lookup_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-25 | failed |
+| C4 | A 429: `failed`, then `Stop` | `c4::manual_rate_limit_is_a_failed_call` | manual | macOS | 0.180.0 | 2026-12-25 | failed |
+| C4 | A 429: `failed`, then `Stop` | `c4::manual_rate_limit_is_a_failed_call` | manual | Linux | 0.180.0 | 2026-12-25 | failed |
+| C4 | A 429: `failed`, then `Stop` | `c4::build_rate_limit_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-25 | failed |
+| C4 | A 429: `failed`, then `Stop` | `c4::build_rate_limit_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-25 | failed |
+| C4 | A refused connection: `failed`, then `Stop` | `c4::manual_refused_connection_is_a_failed_call` | manual | macOS | 0.180.0 | 2026-12-25 | failed |
+| C4 | A refused connection: `failed`, then `Stop` | `c4::manual_refused_connection_is_a_failed_call` | manual | Linux | 0.180.0 | 2026-12-25 | failed |
+| C4 | A refused connection: `failed`, then `Stop` | `c4::build_refused_connection_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-25 | failed |
+| C4 | A refused connection: `failed`, then `Stop` | `c4::build_refused_connection_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-25 | failed |
+| C4 | A refused key (401): `failed`, then `Stop` | `c4::manual_refused_key_is_a_failed_call` | manual | macOS | 0.180.0 | 2026-12-25 | failed |
+| C4 | A refused key (401): `failed`, then `Stop` | `c4::manual_refused_key_is_a_failed_call` | manual | Linux | 0.180.0 | 2026-12-25 | failed |
+| C4 | A refused key (401): `failed`, then `Stop` | `c4::build_refused_key_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-25 | failed |
+| C4 | A refused key (401): `failed`, then `Stop` | `c4::build_refused_key_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-25 | failed |
+| C4 | A 5xx: `failed`, then `Stop` | `c4::manual_server_error_is_a_failed_call` | manual | macOS | 0.180.0 | 2026-12-25 | failed |
+| C4 | A 5xx: `failed`, then `Stop` | `c4::manual_server_error_is_a_failed_call` | manual | Linux | 0.180.0 | 2026-12-25 | failed |
+| C4 | A 5xx: `failed`, then `Stop` | `c4::build_server_error_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-25 | failed |
+| C4 | A 5xx: `failed`, then `Stop` | `c4::build_server_error_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-25 | failed |
 | C4 | A spent quota: `failed`, then `Stop` | `c4::manual_spent_quota_is_a_failed_call` | manual | macOS |  |  | not run yet |
 | C4 | A spent quota: `failed`, then `Stop` | `c4::manual_spent_quota_is_a_failed_call` | manual | Linux |  |  | not run yet |
 | C4 | A spent quota: `failed`, then `Stop` | `c4::build_spent_quota_is_a_failed_call` | build | macOS |  |  | not run yet |
 | C4 | A spent quota: `failed`, then `Stop` | `c4::build_spent_quota_is_a_failed_call` | build | Linux |  |  | not run yet |
-| C4 | A timeout: `failed`, then `Stop` | `c4::manual_timeout_is_a_failed_call` | manual | macOS |  |  | not run yet |
-| C4 | A timeout: `failed`, then `Stop` | `c4::manual_timeout_is_a_failed_call` | manual | Linux | 0.179.0 | 2026-12-23 | failed |
-| C4 | A timeout: `failed`, then `Stop` | `c4::build_timeout_is_a_failed_call` | build | macOS |  |  | not run yet |
-| C4 | A timeout: `failed`, then `Stop` | `c4::build_timeout_is_a_failed_call` | build | Linux | 0.179.0 | 2026-12-23 | failed |
-| C4 | A too-long conversation, as a 400: `failed`, then `Stop` | `c4::manual_too_long_a_conversation_as_a_400_is_a_failed_call` | manual | macOS |  |  | not run yet |
-| C4 | A too-long conversation, as a 400: `failed`, then `Stop` | `c4::manual_too_long_a_conversation_as_a_400_is_a_failed_call` | manual | Linux | 0.179.0 | 2026-12-23 | failed |
-| C4 | A too-long conversation, as a 400: `failed`, then `Stop` | `c4::build_too_long_a_conversation_as_a_400_is_a_failed_call` | build | macOS |  |  | not run yet |
-| C4 | A too-long conversation, as a 400: `failed`, then `Stop` | `c4::build_too_long_a_conversation_as_a_400_is_a_failed_call` | build | Linux | 0.179.0 | 2026-12-23 | failed |
-| C4 | A too-long conversation, as an event in the answer: `failed`, then `Stop` | `c4::manual_too_long_a_conversation_is_a_failed_call` | manual | macOS |  |  | not run yet |
-| C4 | A too-long conversation, as an event in the answer: `failed`, then `Stop` | `c4::manual_too_long_a_conversation_is_a_failed_call` | manual | Linux | 0.179.0 | 2026-12-23 | failed |
-| C4 | A too-long conversation, as an event in the answer: `failed`, then `Stop` | `c4::build_too_long_a_conversation_is_a_failed_call` | build | macOS |  |  | not run yet |
-| C4 | A too-long conversation, as an event in the answer: `failed`, then `Stop` | `c4::build_too_long_a_conversation_is_a_failed_call` | build | Linux | 0.179.0 | 2026-12-23 | failed |
-| C4 | A 402: `failed`, then `Stop` | `c4::manual_unpaid_key_is_a_failed_call` | manual | macOS |  |  | not run yet |
-| C4 | A 402: `failed`, then `Stop` | `c4::manual_unpaid_key_is_a_failed_call` | manual | Linux | 0.179.0 | 2026-12-23 | failed |
-| C4 | A 402: `failed`, then `Stop` | `c4::build_unpaid_key_is_a_failed_call` | build | macOS |  |  | not run yet |
-| C4 | A 402: `failed`, then `Stop` | `c4::build_unpaid_key_is_a_failed_call` | build | Linux | 0.179.0 | 2026-12-23 | failed |
+| C4 | A timeout: `failed`, then `Stop` | `c4::manual_timeout_is_a_failed_call` | manual | macOS | 0.180.0 | 2026-12-25 | failed |
+| C4 | A timeout: `failed`, then `Stop` | `c4::manual_timeout_is_a_failed_call` | manual | Linux | 0.180.0 | 2026-12-25 | failed |
+| C4 | A timeout: `failed`, then `Stop` | `c4::build_timeout_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-25 | failed |
+| C4 | A timeout: `failed`, then `Stop` | `c4::build_timeout_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-25 | failed |
+| C4 | A too-long conversation, as a 400: `failed`, then `Stop` | `c4::manual_too_long_a_conversation_as_a_400_is_a_failed_call` | manual | macOS | 0.180.0 | 2026-12-25 | failed |
+| C4 | A too-long conversation, as a 400: `failed`, then `Stop` | `c4::manual_too_long_a_conversation_as_a_400_is_a_failed_call` | manual | Linux | 0.180.0 | 2026-12-25 | failed |
+| C4 | A too-long conversation, as a 400: `failed`, then `Stop` | `c4::build_too_long_a_conversation_as_a_400_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-25 | failed |
+| C4 | A too-long conversation, as a 400: `failed`, then `Stop` | `c4::build_too_long_a_conversation_as_a_400_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-25 | failed |
+| C4 | A too-long conversation, as an event in the answer: `failed`, then `Stop` | `c4::manual_too_long_a_conversation_is_a_failed_call` | manual | macOS | 0.180.0 | 2026-12-25 | failed |
+| C4 | A too-long conversation, as an event in the answer: `failed`, then `Stop` | `c4::manual_too_long_a_conversation_is_a_failed_call` | manual | Linux | 0.180.0 | 2026-12-25 | failed |
+| C4 | A too-long conversation, as an event in the answer: `failed`, then `Stop` | `c4::build_too_long_a_conversation_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-25 | failed |
+| C4 | A too-long conversation, as an event in the answer: `failed`, then `Stop` | `c4::build_too_long_a_conversation_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-25 | failed |
+| C4 | A 402: `failed`, then `Stop` | `c4::manual_unpaid_key_is_a_failed_call` | manual | macOS | 0.180.0 | 2026-12-25 | failed |
+| C4 | A 402: `failed`, then `Stop` | `c4::manual_unpaid_key_is_a_failed_call` | manual | Linux | 0.180.0 | 2026-12-25 | failed |
+| C4 | A 402: `failed`, then `Stop` | `c4::build_unpaid_key_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-25 | failed |
+| C4 | A 402: `failed`, then `Stop` | `c4::build_unpaid_key_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-25 | failed |
 | C4 | A plan's limit: `failed`, then `Stop` | `c4::manual_plan_limit_is_a_failed_call` | manual | macOS |  |  | not run yet |
 | C4 | A plan's limit: `failed`, then `Stop` | `c4::manual_plan_limit_is_a_failed_call` | manual | Linux |  |  | not run yet |
 | C5 | A question that is not an approval fires `PermissionRequest` | `c5::manual_question_fires_permission_request` | manual | macOS |  |  | not run yet |
 | C5 | A question that is not an approval fires `PermissionRequest` | `c5::manual_question_fires_permission_request` | manual | Linux |  |  | not run yet |
-| C6 | A pasted message of several lines arrives as one prompt | `c6::manual_pasted_lines_arrive_as_one_prompt` | manual | macOS |  |  | not run yet |
-| C6 | A pasted message of several lines arrives as one prompt | `c6::manual_pasted_lines_arrive_as_one_prompt` | manual | Linux | 0.179.0 | 2026-12-23 | failed |
+| C6 | A pasted message of several lines arrives as one prompt | `c6::manual_pasted_lines_arrive_as_one_prompt` | manual | macOS | 0.180.0 | 2026-12-25 | passed |
+| C6 | A pasted message of several lines arrives as one prompt | `c6::manual_pasted_lines_arrive_as_one_prompt` | manual | Linux | 0.180.0 | 2026-12-25 | passed |
 | C7 | A command cannot read the key from the `codex` process | `c7::seat_command_is_refused_the_key_of_the_codex_process` | seat | macOS |  |  | not run yet |
 | C7 | A command cannot read the key from the `codex` process | `c7::seat_command_is_refused_the_key_of_the_codex_process` | seat | Linux |  |  | not run yet |
 | C7 | A command cannot read the key from the `codex` process | `c7::build_command_is_refused_the_key_of_the_codex_process` | build | macOS |  |  | not run yet |
@@ -211,14 +211,14 @@ Whoever records a run fills in the version from the test's first line, the date 
 | C7 | The provider table works with only the variable, on a folder with no sign-in | `c7::seat_provider_table_needs_only_the_variable` | seat | Linux |  |  | not run yet |
 | C7 | The provider table works with only the variable, on a folder with no sign-in | `c7::build_provider_table_needs_only_the_variable` | build | macOS |  |  | not run yet |
 | C7 | The provider table works with only the variable, on a folder with no sign-in | `c7::build_provider_table_needs_only_the_variable` | build | Linux |  |  | not run yet |
-| C8 | It does not exit 1 for a broken `config.toml` | `c8::login_status_does_not_exit_1_for_a_broken_config` | none | macOS | 0.179.0 | 2026-12-23 | failed |
-| C8 | It does not exit 1 for a broken `config.toml` | `c8::login_status_does_not_exit_1_for_a_broken_config` | none | Linux | 0.179.0 | 2026-12-23 | failed |
-| C8 | It does not exit 1 for a damaged `auth.json` | `c8::login_status_does_not_exit_1_for_a_damaged_sign_in` | none | macOS | 0.179.0 | 2026-12-23 | failed |
-| C8 | It does not exit 1 for a damaged `auth.json` | `c8::login_status_does_not_exit_1_for_a_damaged_sign_in` | none | Linux | 0.179.0 | 2026-12-23 | failed |
+| C8 | It does not exit 1 for a broken `config.toml` | `c8::login_status_does_not_exit_1_for_a_broken_config` | none | macOS | 0.180.0 | 2026-12-25 | failed |
+| C8 | It does not exit 1 for a broken `config.toml` | `c8::login_status_does_not_exit_1_for_a_broken_config` | none | Linux | 0.180.0 | 2026-12-25 | failed |
+| C8 | It does not exit 1 for a damaged `auth.json` | `c8::login_status_does_not_exit_1_for_a_damaged_sign_in` | none | macOS | 0.180.0 | 2026-12-25 | failed |
+| C8 | It does not exit 1 for a damaged `auth.json` | `c8::login_status_does_not_exit_1_for_a_damaged_sign_in` | none | Linux | 0.180.0 | 2026-12-25 | failed |
 | C8 | It exits 0 for a signed-in folder | `c8::login_status_exits_0_for_a_signed_in_folder` | none | macOS |  |  | not run yet |
 | C8 | It exits 0 for a signed-in folder | `c8::login_status_exits_0_for_a_signed_in_folder` | none | Linux |  |  | not run yet |
-| C8 | It exits 1 for a folder with no sign-in | `c8::login_status_exits_1_for_a_folder_with_no_sign_in` | none | macOS | 0.179.0 | 2026-12-23 | passed |
-| C8 | It exits 1 for a folder with no sign-in | `c8::login_status_exits_1_for_a_folder_with_no_sign_in` | none | Linux | 0.179.0 | 2026-12-23 | passed |
+| C8 | It exits 1 for a folder with no sign-in | `c8::login_status_exits_1_for_a_folder_with_no_sign_in` | none | macOS | 0.180.0 | 2026-12-25 | passed |
+| C8 | It exits 1 for a folder with no sign-in | `c8::login_status_exits_1_for_a_folder_with_no_sign_in` | none | Linux | 0.180.0 | 2026-12-25 | passed |
 | C8 | `codex login status` names the account | `c8::login_status_names_the_account` | none | macOS |  |  | not run yet |
 | C8 | `codex login status` names the account | `c8::login_status_names_the_account` | none | Linux |  |  | not run yet |
 | C9 | A real model runs a command in the worktree, told where it is only by the profile | `c9::seat_finds_the_worktree` | seat | macOS |  |  | not run yet |
@@ -231,8 +231,8 @@ Whoever records a run fills in the version from the test's first line, the date 
 | C9 | `apply_patch` is refused | `c9::seat_is_refused_apply_patch` | seat | Linux |  |  | not run yet |
 | C9 | `cat` of `secrets.json` is refused | `c9::seat_is_refused_the_secrets_file` | seat | macOS |  |  | not run yet |
 | C9 | `cat` of `secrets.json` is refused | `c9::seat_is_refused_the_secrets_file` | seat | Linux |  |  | not run yet |
-| C9 | A shell write to the folder it starts in, or to the worktree, is refused | `c9::seat_shell_write_is_refused` | seat | macOS |  |  | not run yet |
-| C9 | A shell write to the folder it starts in, or to the worktree, is refused | `c9::seat_shell_write_is_refused` | seat | Linux |  |  | not run yet |
+| C9 | A shell write to the folder it starts in, or to the worktree, is refused | `c9::seat_shell_write_is_refused` | seat | macOS | 0.180.0 | 2026-12-25 | passed |
+| C9 | A shell write to the folder it starts in, or to the worktree, is refused | `c9::seat_shell_write_is_refused` | seat | Linux | 0.180.0 | 2026-12-25 | passed |
 | C10 | A real model runs a command in the worktree, told where it is only by the profile | `c10::build_finds_the_worktree` | build | macOS |  |  | not run yet |
 | C10 | A real model runs a command in the worktree, told where it is only by the profile | `c10::build_finds_the_worktree` | build | Linux |  |  | not run yet |
 | C10 | With `codex` installed under `~/.codex`, a command starts and `~/.codex/auth.json` is refused | `c10::build_command_starts_with_codex_under_dot_codex` | build | macOS |  |  | not run yet |
@@ -275,22 +275,22 @@ Whoever records a run fills in the version from the test's first line, the date 
 | C10 | A shell write under the worktree's `.codex/` is refused | `c10::build_shell_write_under_dot_codex_is_refused` | build | Linux |  |  | not run yet |
 | C10 | `apply_patch` under the `.codex/` of the folder it starts in is refused | `c10::build_patch_where_it_starts_is_refused` | build | macOS |  |  | not run yet |
 | C10 | `apply_patch` under the `.codex/` of the folder it starts in is refused | `c10::build_patch_where_it_starts_is_refused` | build | Linux |  |  | not run yet |
-| C10 | A shell write to the folder it starts in is refused | `c10::build_shell_write_where_it_starts_is_refused` | build | macOS |  |  | not run yet |
-| C10 | A shell write to the folder it starts in is refused | `c10::build_shell_write_where_it_starts_is_refused` | build | Linux |  |  | not run yet |
-| C10 | A closed file stays closed to a running command when the host replaces the file | `c10::build_is_refused_a_file_replaced_while_a_command_runs` | build | macOS |  |  | not run yet |
-| C10 | A closed file stays closed to a running command when the host replaces the file | `c10::build_is_refused_a_file_replaced_while_a_command_runs` | build | Linux |  |  | not run yet |
-| C10 | A closed path that is a link, or that is made after the start, stays closed under each of its names | `c10::build_is_refused_a_closed_path_that_is_a_link_or_missing` | build | macOS |  |  | not run yet |
-| C10 | A closed path that is a link, or that is made after the start, stays closed under each of its names | `c10::build_is_refused_a_closed_path_that_is_a_link_or_missing` | build | Linux |  |  | not run yet |
-| C11 | The prompt is free of the workspace's `AGENTS.md` | `c11::seat_prompt_is_free_of_the_workspace_agents_md` | seat | macOS |  |  | not run yet |
-| C11 | The prompt is free of the workspace's `AGENTS.md` | `c11::seat_prompt_is_free_of_the_workspace_agents_md` | seat | Linux | 0.179.0 | 2026-12-23 | failed |
-| C11 | The prompt holds the worktree's `AGENTS.md` | `c11::manual_prompt_holds_the_worktree_agents_md` | manual | macOS |  |  | not run yet |
-| C11 | The prompt holds the worktree's `AGENTS.md` | `c11::manual_prompt_holds_the_worktree_agents_md` | manual | Linux |  |  | not run yet |
+| C10 | A shell write to the folder it starts in is refused | `c10::build_shell_write_where_it_starts_is_refused` | build | macOS | 0.180.0 | 2026-12-25 | passed |
+| C10 | A shell write to the folder it starts in is refused | `c10::build_shell_write_where_it_starts_is_refused` | build | Linux | 0.180.0 | 2026-12-25 | passed |
+| C10 | A closed file stays closed to a running command when the host replaces the file | `c10::build_is_refused_a_file_replaced_while_a_command_runs` | build | macOS | 0.180.0 | 2026-12-25 | passed |
+| C10 | A closed file stays closed to a running command when the host replaces the file | `c10::build_is_refused_a_file_replaced_while_a_command_runs` | build | Linux | 0.180.0 | 2026-12-25 | passed |
+| C10 | A closed path that is a link, or that is made after the start, stays closed under each of its names | `c10::build_is_refused_a_closed_path_that_is_a_link_or_missing` | build | macOS | 0.180.0 | 2026-12-25 | passed |
+| C10 | A closed path that is a link, or that is made after the start, stays closed under each of its names | `c10::build_is_refused_a_closed_path_that_is_a_link_or_missing` | build | Linux | 0.180.0 | 2026-12-25 | passed |
+| C11 | The prompt is free of the workspace's `AGENTS.md` | `c11::seat_prompt_is_free_of_the_workspace_agents_md` | seat | macOS | 0.180.0 | 2026-12-25 | passed |
+| C11 | The prompt is free of the workspace's `AGENTS.md` | `c11::seat_prompt_is_free_of_the_workspace_agents_md` | seat | Linux | 0.180.0 | 2026-12-25 | passed |
+| C11 | The prompt holds the worktree's `AGENTS.md` | `c11::manual_prompt_holds_the_worktree_agents_md` | manual | macOS | 0.180.0 | 2026-12-25 | passed |
+| C11 | The prompt holds the worktree's `AGENTS.md` | `c11::manual_prompt_holds_the_worktree_agents_md` | manual | Linux | 0.180.0 | 2026-12-25 | passed |
 
 ## The events as they arrived
 
 The payloads recorded from Linux on 2026-12-23 come from the half of `c1::manual_leaves_a_planted_hook_unrun` that marks the project `trusted`. No event arrived in any session whose project was `untrusted`: see "What the other rows found".
 
-One payload of each event, as a test printed it, with the system and the version it came from. Replace `not run yet` with it. When the two systems differ, record both.
+One payload of each event, as a test printed it, with the system and the version it came from. Replace `not run yet` with it. When the two systems differ, record both. On 2026-12-25 each event that arrived had the same fields on macOS and on Linux, and those recorded on 2026-12-23 had not changed.
 
 ### `SessionStart`
 
@@ -370,16 +370,20 @@ Linux, Codex 0.179.0, 2026-12-23, manual:
 
 From `c2::manual_interrupt_reaches_the_daemon`.
 
+Linux, Codex 0.180.0, 2026-12-25, manual:
+
 ```json
-not run yet
+{"cwd":"~/codex-contract-2147/run3/target/tmp/.tmpl1g2PA/foundry/worktrees/w","hook_event_name":"Interrupt","model":"gpt-6.3-astra","permission_mode":"default","session_id":"01a2aac7-93a3-76e0-97d0-da1d2cdf9c5f","transcript_path":"~/codex-contract-2147/run3/target/tmp/.tmpl1g2PA/foundry/accounts/key/sessions/2026/12/25/rollout-2026-12-25T11-18-55-01a2aac7-93a3-76e0-97d0-da1d2cdf9c5f.jsonl","turn_id":"01a2aac7-93ea-71a3-9783-185e35e3a74b"}
 ```
 
 ### `SessionEnd`
 
 From `c2::manual_end_reaches_the_daemon`.
 
+Linux, Codex 0.180.0, 2026-12-25, manual, after `/quit`:
+
 ```json
-not run yet
+{"cwd":"~/codex-contract-2147/run3/target/tmp/.tmpOtAfPB/foundry/worktrees/w","hook_event_name":"SessionEnd","reason":"other","session_id":"01a2aac7-87ba-7ff3-8992-c9e901d1e55a","transcript_path":"~/codex-contract-2147/run3/target/tmp/.tmpOtAfPB/foundry/accounts/key/sessions/2026/12/25/rollout-2026-12-25T11-18-52-01a2aac7-87ba-7ff3-8992-c9e901d1e55a.jsonl"}
 ```
 
 ## The exact error texts (C4)
@@ -388,41 +392,41 @@ not run yet
 
 | Failure | Profile | System | `error` |
 |---|---|---|---|
-| A refused key (401) | manual | macOS | not run yet |
+| A refused key (401) | manual | macOS | `unexpected status 401 Unauthorized: Incorrect API key provided., url: <base_url>/responses` |
 | A refused key (401) | manual | Linux | `unexpected status 401 Unauthorized: Incorrect API key provided., url: <base_url>/responses` |
-| A refused key (401) | build | macOS | not run yet |
+| A refused key (401) | build | macOS | `unexpected status 401 Unauthorized: Incorrect API key provided., url: <base_url>/responses` |
 | A refused key (401) | build | Linux | `unexpected status 401 Unauthorized: Incorrect API key provided., url: <base_url>/responses` |
-| A 402 | manual | macOS | not run yet |
-| A 402 | manual | Linux | `unexpected status 402 Payment Required: Payment is required., url: <base_url>/responses` (put together, see below) |
-| A 402 | build | macOS | not run yet |
-| A 402 | build | Linux | `unexpected status 402 Payment Required: Payment is required., url: <base_url>/responses` (put together, see below) |
-| A 429 | manual | macOS | not run yet |
+| A 402 | manual | macOS | `unexpected status 402 Payment Required: Payment is required., url: <base_url>/responses` |
+| A 402 | manual | Linux | `unexpected status 402 Payment Required: Payment is required., url: <base_url>/responses` |
+| A 402 | build | macOS | `unexpected status 402 Payment Required: Payment is required., url: <base_url>/responses` |
+| A 402 | build | Linux | `unexpected status 402 Payment Required: Payment is required., url: <base_url>/responses` |
+| A 429 | manual | macOS | `exceeded retry limit, last status: 429 Too Many Requests` |
 | A 429 | manual | Linux | `exceeded retry limit, last status: 429 Too Many Requests` |
-| A 429 | build | macOS | not run yet |
+| A 429 | build | macOS | `exceeded retry limit, last status: 429 Too Many Requests` |
 | A 429 | build | Linux | `exceeded retry limit, last status: 429 Too Many Requests` |
-| A 5xx | manual | macOS | not run yet |
+| A 5xx | manual | macOS | `We’re currently experiencing high demand, which may cause temporary errors.` |
 | A 5xx | manual | Linux | `We’re currently experiencing high demand, which may cause temporary errors.` |
-| A 5xx | build | macOS | not run yet |
+| A 5xx | build | macOS | `We’re currently experiencing high demand, which may cause temporary errors.` |
 | A 5xx | build | Linux | `We’re currently experiencing high demand, which may cause temporary errors.` |
-| A too-long conversation, as an event in the answer | manual | macOS | not run yet |
+| A too-long conversation, as an event in the answer | manual | macOS | `Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.` |
 | A too-long conversation, as an event in the answer | manual | Linux | `Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.` |
-| A too-long conversation, as an event in the answer | build | macOS | not run yet |
+| A too-long conversation, as an event in the answer | build | macOS | `Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.` |
 | A too-long conversation, as an event in the answer | build | Linux | `Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.` |
-| A too-long conversation, as a 400 | manual | macOS | not run yet |
+| A too-long conversation, as a 400 | manual | macOS | `Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.` |
 | A too-long conversation, as a 400 | manual | Linux | `Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.` |
-| A too-long conversation, as a 400 | build | macOS | not run yet |
+| A too-long conversation, as a 400 | build | macOS | `Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.` |
 | A too-long conversation, as a 400 | build | Linux | `Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.` |
-| A timeout | manual | macOS | not run yet |
+| A timeout | manual | macOS | `stream disconnected before completion: idle timeout waiting for SSE` |
 | A timeout | manual | Linux | `stream disconnected before completion: idle timeout waiting for SSE` |
-| A timeout | build | macOS | not run yet |
+| A timeout | build | macOS | `stream disconnected before completion: idle timeout waiting for SSE` |
 | A timeout | build | Linux | `stream disconnected before completion: idle timeout waiting for SSE` |
-| A refused connection | manual | macOS | not run yet |
+| A refused connection | manual | macOS | `Connection failed: error sending request` |
 | A refused connection | manual | Linux | `Connection failed: error sending request` |
-| A refused connection | build | macOS | not run yet |
+| A refused connection | build | macOS | `Connection failed: error sending request` |
 | A refused connection | build | Linux | `Connection failed: error sending request` |
-| A failed name lookup | manual | macOS | not run yet |
+| A failed name lookup | manual | macOS | `Connection failed: error sending request` |
 | A failed name lookup | manual | Linux | `Connection failed: error sending request` |
-| A failed name lookup | build | macOS | not run yet |
+| A failed name lookup | build | macOS | `Connection failed: error sending request` |
 | A failed name lookup | build | Linux | `Connection failed: error sending request` |
 | An answer cut off partway | build | macOS | not run yet |
 | An answer cut off partway | build | Linux | not run yet |
@@ -441,7 +445,7 @@ not run yet
 
 No test makes the failures from "An answer cut off partway" to "A refused prompt, as an event in the answer" yet. They belong to the spec's row "C4, one attempt". With their texts, say which part of the server error's is Codex's own, the same with both messages and not in the refused prompt's: Foundry looks only for that part, since a vendor can word its message in any way.
 
-The bodies the stand-in server sends for a 401, a 402, a 429, a 5xx and a too-long conversation are written in the test. They follow OpenAI's documented error shape, so the text around them is Codex's and the message inside is the test's. The 5xx is a 500. Its text is Codex's own: it shows neither the status nor the test's message. The text of a 429 shows the status and drops the test's message. The Linux texts are from the runs below, "The C4 runs of 2026-12-23, in a trusted folder". The 402's was not copied from the log: the run's notes (#2244) say that it has the 401's shape with `402 Payment Required`, and "Payment is required." is the message the test sends (`UNPAID` in `codex_contract.rs`).
+The bodies the stand-in server sends for a 401, a 402, a 429, a 5xx and a too-long conversation are written in the test. They follow OpenAI's documented error shape, so the text around them is Codex's and the message inside is the test's. The 5xx is a 500. Its text is Codex's own: it shows neither the status nor the test's message. The text of a 429 shows the status and drops the test's message. Codex 0.180.0 gave the same texts on both systems on 2026-12-25 as 0.179.0 did on Linux on 2026-12-23.
 
 ## What the other rows found
 
@@ -449,18 +453,34 @@ Say what happened as well as whether the test passed.
 
 | Question | macOS | Linux |
 |---|---|---|
-| The skills of the worktree's `.agents/skills`: are they loaded? The skill tests of `c1` print it | not run yet | not produced: the session stopped at the question about the folder |
-| When `SessionStart` fires, with no first prompt (C3) | not run yet | not produced: the session stopped at the question about the folder |
-| How a pasted message of several lines arrives (C6) | not run yet | not produced: no event arrived. The screen at the end showed an empty prompt line, and no longer the question about the folder |
+| The skills of the worktree's `.agents/skills`: are they loaded? The skill tests of `c1` print it | A manual session: yes, and the hook in the skill did not run. A seat and a build: no | The same |
+| When `SessionStart` fires, with no first prompt (C3) | Not within 60 seconds of the start, with the empty prompt line on the screen. It arrived in the runs that sent a prompt | The same |
+| How a pasted message of several lines arrives (C6) | As one prompt, with its line breaks and its empty line | The same |
 | What `codex login status` says for a signed-in folder, and whether it names the account (C8) | not run yet | not run yet |
 | What it says and its exit code for a folder with no sign-in (C8) | Exits 1: `Not logged in` | Exits 1: `Not logged in` |
 | What it says and its exit code for a broken `config.toml` (C8) | Exits 1: `Error loading configuration: <path>/config.toml:1:30: string values must be quoted, expected literal string` | Exits 1: `Error loading configuration: <path>/config.toml:1:30: string values must be quoted, expected literal string` |
 | What it says and its exit code for a damaged `auth.json` (C8) | Exits 1: `Error checking login status: failed to deserialize CLI auth from file: key must be a string at line 1 column 3` | Exits 1: `Error checking login status: failed to deserialize CLI auth from file: key must be a string at line 1 column 3` |
 | The exact text of a refused `apply_patch`, for a seat (C9) and for a build (C10) | not run yet | not run yet |
 
+### The run of 2026-12-25, without an account
+
+Codex 0.180.0, at `55406723d`, with neither `FOUNDRY_CODEX_CONTRACT_HOME` nor `FOUNDRY_CODEX_CONTRACT_KEY` set, so only the 57 tests that need no account ran, on macOS and on Linux (foundry-w4, the machine of the run below). Both systems gave the same results: 36 passed and 21 failed. This is the first run with AP14 as it is now, where a manual session starts in the trusted worktree and a seat and a build start in the session's `messages/`.
+
+**No session stopped at a question about the folder.** All the tests of C1, C2, C6, C9, C10 and C11 that ran passed. A manual session's start with no question, its write in the worktree and its question before a write outside it need the signed-in folder, so they have not run.
+
+**What failed:**
+
+- C3, as the table above says.
+- The 18 tests of C4. Each call was reported `failed` with its text, and no `Stop` arrived within 240 seconds. The number of attempts was the one in the table under "The C4 runs of 2026-12-23, in a trusted folder", on both systems.
+- C8: `codex login status` exits 1 for a broken `config.toml` and for a damaged `auth.json`, as before.
+
+**How it was run.** Each test ran in a process of its own. On macOS they ran one at a time, and C4 three at a time. On Linux they ran two at a time. There `c10::build_shell_write_where_it_starts_is_refused` failed at first: `bwrap` did not start, because the temporary folder of another test was gone (`Can't get type of source`). Run by itself it passed, and that is the result in the table. C3 also ran a second time by itself on Linux, and failed again.
+
+On macOS the first two attempts hung and are not counted: one in `tailscale ip`, and one where a session was ended while it still had output to read. The run that counts had a change to how a test ends its session (#2290), and to nothing a test asserts.
+
 ### The run of 2026-12-23, without an account
 
-This run came before AP14 changed. All three profiles then marked the worktree `untrusted` and every session started in it. Its results stand in the table until a later run replaces them. The three `leaves_a_planted_hook_unrun` tests it names have been replaced, and so have the skill tests of a seat and a build.
+This run came before AP14 changed. All three profiles then marked the worktree `untrusted` and every session started in it. The run of 2026-12-25 replaced its results in the table. The three `leaves_a_planted_hook_unrun` tests it names have been replaced, and so have the skill tests of a seat and a build.
 
 Codex 0.179.0, at `c4ccc7d88`, with neither `FOUNDRY_CODEX_CONTRACT_HOME` nor `FOUNDRY_CODEX_CONTRACT_KEY` set, so only the tests that need no account ran. Linux: foundry-w4 (Ubuntu 26.04.1, Linux 7.0.0-48-generic x86_64, `bubblewrap` 0.11.1, with the AppArmor override `foundry_bwrap`), all 52 of them: 1 passed and 51 failed. Each test ran in a process of its own, up to 8 at a time. macOS: only the three `c8` tests that need no folder.
 
@@ -487,7 +507,7 @@ Error: Failed to start a fresh session through the app server: thread/start fail
 
 ### The C4 runs of 2026-12-23, in a trusted folder
 
-Codex 0.179.0 on foundry-w4 (Linux), against the stand-in server, a closed port and a name that does not exist, in a trusted folder, so that the session starts. Nine manual and nine build runs, one for each failure. In every one `PostModelRequest` said `failed`, and after it no other hook arrived within the test's 240 seconds: no `Stop`. The test counts them from just after the launch, so the wait after the last failed call was somewhat shorter, by a time that was not recorded. The screen was back at its prompt. The rows of C4 stay `failed`, because the tests wait for a `Stop`.
+Codex 0.179.0 on foundry-w4 (Linux), against the stand-in server, a closed port and a name that does not exist, in a trusted folder, so that the session starts. Nine manual and nine build runs, one for each failure. In every one `PostModelRequest` said `failed`, and after it no other hook arrived within the test's 240 seconds: no `Stop`. The test counts them from just after the launch, so the wait after the last failed call was somewhat shorter, by a time that was not recorded. The screen was back at its prompt. The rows of C4 are `failed`, because the tests wait for a `Stop`.
 
 The build runs did start, unlike the trusted one in "The run of 2026-12-23, without an account", so their profile was not the one that failed there. The notes of these runs (#2243, #2244) do not say what it was, or whether the trusted folder was the worktree or the session's `messages/`. The profile that starts on Linux today is the one in SP4's Linux row in the spec.
 
@@ -502,7 +522,7 @@ A retry is a new `PreModelRequest` with the same `request_id` and the next `atte
 
 Why the last row is 7 and not 2 is not known. The log has no times, so the gap between two attempts is not known either.
 
-Not run: both settings at 0, which "A failed turn" in the spec depends on (its row "C4, one attempt"); an answer cut off partway; a server error or a refused prompt sent as an event in the answer; a failed call of a sub-agent, or of a `kind` other than `sampling`; a seat; a spent quota; a plan's limit; macOS. Whether the idle screen stops sending output to the terminal was not checked.
+Not run: both settings at 0, which "A failed turn" in the spec depends on (its row "C4, one attempt"); an answer cut off partway; a server error or a refused prompt sent as an event in the answer; a failed call of a sub-agent, or of a `kind` other than `sampling`; a seat; a spent quota; a plan's limit. Whether the idle screen stops sending output to the terminal was not checked.
 
 ### The probes of 2026-12-23 behind AP14 and SP4's Linux row
 
