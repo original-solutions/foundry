@@ -10906,7 +10906,7 @@ mod tests {
             held.overwritten.insert(
                 key,
                 Overwritten {
-                    kept: Some(SettingValue::ProjectFactory(queued(MergeQueue::Press))),
+                    kept: Some(SettingValue::ProjectFactory(at(&held).clone())),
                     lost: Some(SettingValue::ProjectFactory(queued(MergeQueue::Auto))),
                     lost_stamp: Stamp { seq: 1, by },
                 },
@@ -11253,6 +11253,78 @@ mod tests {
         }
 
         #[test]
+        fn a_three_way_split_shows_the_latest_choice_replaced_and_no_queue_when_none_was() {
+            const C: u128 = 3;
+            let press = queued(MergeQueue::Press);
+            let auto = queued(MergeQueue::Auto);
+            let off = queued(MergeQueue::Off);
+            let pause = |held: &SharedSettings, by| {
+                let mut next = at(held).clone();
+                next.paused = !next.paused;
+                numbered(held, &edit_of(next), by)
+            };
+            let save = |choices: &[Option<&ProjectFactory>], by| {
+                choices.iter().fold(in_queue(), |held, choice| {
+                    let next = choice.map(|choice| ProjectFactory {
+                        paused: at(&held).paused,
+                        ..choice.clone()
+                    });
+                    match next {
+                        Some(next) => numbered(&held, &chosen(next), id(by)),
+                        None => pause(&held, id(by)),
+                    }
+                })
+            };
+            let split = |a: &[_], b: &[_], c: &[_]| [save(a, A), save(b, B), save(c, C)];
+            let cases = [
+                (
+                    split(&[Some(&auto)], &[None], &[None, None]),
+                    [&auto, &auto],
+                ),
+                (
+                    split(&[Some(&auto), None], &[None], &[None, None, None, None]),
+                    [&auto, &auto],
+                ),
+                (
+                    split(&[Some(&auto)], &[Some(&auto), None], &[None, Some(&off)]),
+                    [&off, &auto],
+                ),
+                (
+                    split(&[Some(&off)], &[Some(&auto), None], &[None, Some(&auto)]),
+                    [&auto, &off],
+                ),
+                (
+                    split(&[Some(&press)], &[Some(&auto)], &[None, None, None]),
+                    [&auto, &auto],
+                ),
+            ];
+            for (n, (copies, shown)) in cases.into_iter().enumerate() {
+                for out in among([&copies[0], &copies[1], &copies[2]]) {
+                    assert_eq!(queue_of(at(&out)), queue_of(shown[0]), "case {n}");
+                    assert_eq!(item_queues(&out), shown.map(queue_of), "case {n}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_queue_chosen_after_a_split_shows_as_the_one_kept_on_the_overwritten_item() {
+            let at_a = numbered(&in_queue(), &chosen(queued(MergeQueue::Auto)), id(A));
+            let at_b = numbered(&in_queue(), &chosen(paused(queued(MergeQueue::Off))), id(B));
+            let met = once_updated(&at_a, at_b);
+            let (auto, off) = ((MergeQueue::Auto, false), (MergeQueue::Off, false));
+            assert_eq!(item_queues(&met), [auto, off]);
+            let later = numbered(&met, &chosen(queued(MergeQueue::Press)), id(A));
+            assert_eq!(item_queues(&later), [(MergeQueue::Press, false), off]);
+            assert_eq!(once_updated(&later, later.clone()), later);
+            for out in [
+                once_updated(&met, later.clone()),
+                once_updated(&later, met.clone()),
+            ] {
+                assert_eq!(out.overwritten, later.overwritten);
+            }
+        }
+
+        #[test]
         fn the_same_queue_set_on_each_side_of_a_split_overwrites_nothing() {
             let start = in_queue();
             let [one, other] =
@@ -11331,6 +11403,10 @@ mod tests {
                 [Stamp::NONE, Stamp::NONE],
             ] {
                 let mut ours = in_queue();
+                ours.project_factory
+                    .get_mut(&portal().id)
+                    .unwrap()
+                    .queue_stamp = kept_stamp;
                 ours.stamps
                     .insert(StampKey::Overwritten(key.clone()), Stamp { seq: 2, by });
                 ours.overwritten.insert(

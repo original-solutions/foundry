@@ -27,7 +27,7 @@ Copies of the shared settings meet in `merge`, and a copy from a peer is merged 
 - `crates/foundryd/src/coordinator/merge.rs`: `keep_project_fields`
 - `crates/foundryd/src/coordinator/merge.rs`: `choose_queue`
 - `crates/foundryd/src/coordinator/merge.rs`: `later_queue_first`
-- `crates/foundryd/src/coordinator/merge.rs`: `share_queues`
+- `crates/foundryd/src/coordinator/merge.rs`: `show_queue`
 - `crates/foundry-proto/src/factory.rs`: `queue_with`
 - `crates/foundryd/src/coordinator/merge.rs`: `keep_returned`
 - `crates/foundryd/src/coordinator/merge.rs`: `vouch`
