@@ -469,6 +469,11 @@ const HAS_EVENT_OF: &str = "SELECT CASE WHEN EXISTS (SELECT 1 FROM factory_recor
 /// of the owner's index.
 const HIGHEST_VERSION: &str = "SELECT MAX(version) FROM factory_records WHERE owner = ?1";
 
+const OF_KINDS_SINCE: &str = "SELECT record FROM factory_records
+     WHERE +owner = ?1 AND kind IN (SELECT value FROM json_each(?2))
+       AND version > ?3 AND version <= ?4
+     ORDER BY version LIMIT ?5";
+
 /// The run event stored as `json`. A row that holds another kind of record is an error.
 fn run_event(json: &str) -> Result<RunEvent, StoreError> {
     let record: FactoryRecord = serde_json::from_str(json)?;
@@ -960,6 +965,29 @@ impl Store {
         let rows = query.query_map(params![owner.to_string(), version, limit], |row| {
             row.get::<_, String>(0)
         })?;
+        let mut records = Vec::new();
+        for json in rows {
+            records.push(serde_json::from_str(&json?)?);
+        }
+        Ok(records)
+    }
+
+    pub fn factory_of_kinds_since(
+        &self,
+        owner: MachineId,
+        kinds: &[&str],
+        version: u64,
+        upto: u64,
+        limit: usize,
+    ) -> Result<Vec<FactoryRecord>, StoreError> {
+        let [version, upto] = [version, upto].map(|at| i64::try_from(at).unwrap_or(i64::MAX));
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let kinds = serde_json::to_string(kinds)?;
+        let mut query = self.db.read(OF_KINDS_SINCE)?;
+        let rows = query.query_map(
+            params![owner.to_string(), kinds, version, upto, limit],
+            |row| row.get::<_, String>(0),
+        )?;
         let mut records = Vec::new();
         for json in rows {
             records.push(serde_json::from_str(&json?)?);
@@ -3173,6 +3201,71 @@ mod run_read_tests {
                 .any(|step| step.contains("factory_records_by_owner (owner=? AND version>?)")),
             "{steps:?}"
         );
+    }
+
+    mod newer_kinds {
+        use foundry_proto::factory::RunAnswerRecord;
+
+        use super::super::OF_KINDS_SINCE;
+        use super::*;
+
+        fn answer(owner: MachineId, version: u64, number: u64) -> FactoryRecord {
+            FactoryRecord {
+                owner,
+                version,
+                body: FactoryBody::RunAnswer(RunAnswerRecord {
+                    run: RunId::new("acme/app", number, 1).unwrap(),
+                    generation: 1,
+                    answers: Vec::new(),
+                    logins: Vec::new(),
+                    posted: None,
+                    resumed: false,
+                    failed: None,
+                }),
+            }
+        }
+
+        #[test]
+        fn a_read_of_some_kinds_gives_one_owners_records_of_them_above_and_up_to_a_version() {
+            let (_dir, mut store) = open();
+            let (owner, other) = (MachineId::random(), MachineId::random());
+            let run = run("acme/app", 7, 1);
+            for version in [1, 3, 5] {
+                put(&mut store, owner, version, &run, 1, "launched", json!({}));
+            }
+            for version in [2, 4, 6, 8] {
+                store
+                    .apply_factory(&answer(owner, version, version), owner)
+                    .unwrap();
+            }
+            store.apply_factory(&answer(other, 3, 30), other).unwrap();
+            let read = |kinds: &[&str], above, upto, limit| -> Vec<u64> {
+                let records = store
+                    .factory_of_kinds_since(owner, kinds, above, upto, limit)
+                    .unwrap();
+                assert!(records.iter().all(|record| record.owner == owner));
+                records.iter().map(|record| record.version).collect()
+            };
+
+            assert_eq!(read(&["run_answer"], 0, 8, 10), [2, 4, 6, 8]);
+            assert_eq!(read(&["run_answer"], 2, 6, 10), [4, 6]);
+            assert_eq!(read(&["run_answer"], 0, 8, 2), [2, 4]);
+            assert_eq!(read(&["run_answer", "run_event"], 1, 4, 10), [2, 3, 4]);
+            assert_eq!(read(&["queue"], 0, 8, 10), [0; 0]);
+            assert_eq!(read(&[], 0, 8, 10), [0; 0]);
+        }
+
+        #[test]
+        fn a_read_of_some_kinds_seeks_the_kinds_and_not_the_owners_whole_history() {
+            let (_dir, store) = open();
+            let steps = plan(&store, OF_KINDS_SINCE);
+            assert!(
+                steps.iter().any(|step| step.starts_with(
+                    "SEARCH factory_records USING INDEX sqlite_autoindex_factory_records_1 (kind=?"
+                )),
+                "{steps:?}"
+            );
+        }
     }
 
     mod away_posts {

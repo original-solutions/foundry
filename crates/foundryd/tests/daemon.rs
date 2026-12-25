@@ -1091,6 +1091,7 @@ async fn the_daemons_peer_route_refuses_a_link_with_no_key_proof() {
         machine: peer,
         versions: Default::default(),
         factory_versions: Default::default(),
+        newer_kinds: None,
     };
     socket
         .send(Message::text(serde_json::to_string(&hello).unwrap()))
@@ -1449,6 +1450,7 @@ async fn keyed_peer_link(fixture: &mut Fixture) -> (Conn, MachineId, TempDir) {
         machine: peer_id,
         versions: Default::default(),
         factory_versions: Default::default(),
+        newer_kinds: None,
     };
     conn.send
         .send(serde_json::to_string(&hello).unwrap())

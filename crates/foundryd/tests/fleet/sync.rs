@@ -107,6 +107,7 @@ fn hello_holding(
         machine,
         versions,
         factory_versions: Default::default(),
+        newer_kinds: None,
     }
 }
 
@@ -1012,6 +1013,7 @@ fn hello_factory(
         machine,
         versions,
         factory_versions,
+        newer_kinds: None,
     }
 }
 
@@ -2900,6 +2902,364 @@ mod host_sessions {
             lock(&a.store).factory_versions().unwrap(),
             BTreeMap::from([(liar, 2)])
         );
+    }
+}
+
+mod newer_kinds {
+    use foundry_proto::factory::RunAnswerRecord;
+    use foundry_proto::messages::{NEWER_KINDS_SINCE, NewerKinds, RUN_ANSWER_SINCE};
+
+    use super::*;
+
+    const BEFORE_ANSWERS: u16 = RUN_ANSWER_SINCE - 1;
+    const OLDER: u16 = NEWER_KINDS_SINCE - 1;
+
+    fn answer(issue: u64) -> FactoryBody {
+        FactoryBody::RunAnswer(RunAnswerRecord {
+            run: RunId::new("original-solutions/foundry", issue, 1).unwrap(),
+            generation: 1,
+            answers: Vec::new(),
+            logins: Vec::new(),
+            posted: None,
+            resumed: false,
+            failed: None,
+        })
+    }
+
+    fn event(step: u64) -> FactoryBody {
+        let run = RunId::new("original-solutions/foundry", 358, 1).unwrap();
+        run_event(&run, &format!("step-{step}"))
+    }
+
+    fn by(owner: MachineId, version: u64, body: FactoryBody) -> FactoryRecord {
+        FactoryRecord {
+            owner,
+            version,
+            body,
+        }
+    }
+
+    fn asking(
+        protocol: u16,
+        peer: MachineId,
+        held: BTreeMap<MachineId, u64>,
+        asked: Option<NewerKinds>,
+    ) -> PeerMessage {
+        PeerMessage::Hello {
+            protocol,
+            machine: peer,
+            versions: BTreeMap::new(),
+            factory_versions: held,
+            newer_kinds: asked,
+        }
+    }
+
+    async fn link(daemon: &Daemon, hello: &PeerMessage) -> (Conn, serde_json::Value) {
+        let mut conn = raw_link(&daemon.peers);
+        send(&conn, hello).await;
+        let hello = next(&mut conn).await.expect("the daemon's hello");
+        (conn, hello)
+    }
+
+    fn messages_of_none(messages: &[serde_json::Value]) -> usize {
+        messages
+            .iter()
+            .filter(|m| m["type"] == "factory_records" && m["records"] == serde_json::json!([]))
+            .count()
+    }
+
+    fn asked_newer(done: u16, held: u64) -> serde_json::Value {
+        serde_json::json!({ "done": done, "held": held })
+    }
+
+    fn done(daemon: &Daemon, peer: MachineId) -> Option<u16> {
+        lock(&daemon.store).factory_catch_up(peer).unwrap().done
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_caught_up_before_a_kind_is_sent_only_that_kind_below_the_version_it_holds() {
+        let peer = MachineId::random();
+        let fleet = Fleet::start_with(1, &[peer]);
+        let a = &fleet.daemons[0];
+        write_factory(a, event(1));
+        let newer = write_factory(a, answer(2));
+        let mut held = 0;
+        for step in 3..=(BATCH as u64 + 50) {
+            held = write_factory(a, event(step)).version;
+        }
+        let above = [write_factory(a, event(9_001)), write_factory(a, answer(3))];
+
+        for versions in [BTreeMap::new(), BTreeMap::from([(a.id, held)])] {
+            let asked = NewerKinds {
+                done: BEFORE_ANSWERS,
+                held,
+            };
+            let (mut conn, _) = link(a, &asking(PROTOCOL, peer, versions, Some(asked))).await;
+            let messages = messages_for(&mut conn, Duration::from_secs(10)).await;
+            assert_eq!(
+                factory_records_in(&messages),
+                [above[0].clone(), above[1].clone(), newer.clone()]
+            );
+            assert_eq!(messages_of_none(&messages), 1);
+            let last = messages
+                .iter()
+                .rfind(|m| m["type"] == "factory_records")
+                .unwrap();
+            assert_eq!(last["records"], serde_json::json!([]));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_record_written_while_newer_kinds_are_sent_again_goes_before_the_rest_of_them() {
+        let peer = MachineId::random();
+        let fleet = Fleet::start_with(1, &[peer]);
+        let a = &fleet.daemons[0];
+        let again = 3 * BATCH as u64;
+        for issue in 1..=again {
+            write_factory(a, answer(issue));
+        }
+        let held = write_factory(a, event(1)).version;
+
+        let asked = NewerKinds {
+            done: BEFORE_ANSWERS,
+            held,
+        };
+        let (mut conn, _) = link(a, &asking(PROTOCOL, peer, BTreeMap::new(), Some(asked))).await;
+        let first = loop {
+            let message = next(&mut conn).await.expect("the link stays open");
+            if message["type"] == "factory_records" {
+                break message;
+            }
+        };
+        let written = write_factory(a, event(2));
+        let rest = messages_for(&mut conn, Duration::from_secs(20)).await;
+
+        let mut sent = factory_records_in(&[first]);
+        assert!(sent.len() < again as usize, "{}", sent.len());
+        let before = sent.len();
+        sent.extend(factory_records_in(&rest));
+        assert_eq!(sent[before], written);
+        sent.remove(before);
+        let versions: Vec<u64> = sent.iter().map(|record| record.version).collect();
+        assert_eq!(versions, (1..=again).collect::<Vec<_>>());
+        assert_eq!(messages_of_none(&rest), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_with_no_record_of_the_newer_kinds_still_ends_the_catch_up() {
+        let peer = MachineId::random();
+        let fleet = Fleet::start_with(1, &[peer]);
+        let a = &fleet.daemons[0];
+        write_factory(a, answer(1));
+        let held = write_factory(a, event(2)).version;
+
+        let asked = NewerKinds {
+            done: RUN_ANSWER_SINCE,
+            held,
+        };
+        let (mut conn, _) = link(a, &asking(PROTOCOL, peer, BTreeMap::new(), Some(asked))).await;
+        let messages = messages_for(&mut conn, Duration::from_secs(5)).await;
+        assert_eq!(factory_records_in(&messages), []);
+        assert_eq!(messages_of_none(&messages), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_below_newer_kinds_since_or_that_names_none_is_sent_records_as_before() {
+        let peer = MachineId::random();
+        let fleet = Fleet::start_with(1, &[peer]);
+        let a = &fleet.daemons[0];
+        let all = [
+            write_factory(a, event(1)),
+            write_factory(a, answer(2)),
+            write_factory(a, event(3)),
+        ];
+        let asked = NewerKinds {
+            done: BEFORE_ANSWERS,
+            held: 3,
+        };
+
+        for (protocol, asked) in [(OLDER, Some(asked)), (OLDER, None), (PROTOCOL, None)] {
+            for held in [0, 2] {
+                let versions = BTreeMap::from([(a.id, held)]);
+                let (mut conn, _) = link(a, &asking(protocol, peer, versions, asked)).await;
+                let messages = messages_for(&mut conn, Duration::from_secs(5)).await;
+                assert_eq!(factory_records_in(&messages), all[held as usize..]);
+                assert_eq!(messages_of_none(&messages), 0, "{protocol} {asked:?}");
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_accepting_end_asks_only_for_newer_kinds_until_a_message_of_no_records_ends_it() {
+        let peer = MachineId::random();
+        let fleet = Fleet::start_with(1, &[peer]);
+        let a = &fleet.daemons[0];
+        let held = [by(peer, 1, event(1)), by(peer, 3, event(3))];
+        hold(a, peer, &held);
+        lock(&a.store)
+            .factory_caught_up(peer, BEFORE_ANSWERS)
+            .unwrap();
+        let (missed, written) = (by(peer, 2, answer(2)), by(peer, 4, event(4)));
+
+        let (mut conn, hello) = link_as(a, peer, 3).await;
+        assert_eq!(hello["newer_kinds"], asked_newer(BEFORE_ANSWERS, 3));
+        send_factory(&mut conn, std::slice::from_ref(&written)).await;
+        assert!(
+            lock(&a.store)
+                .factory_since(peer, 0, BATCH)
+                .unwrap()
+                .contains(&written)
+        );
+        drop(conn);
+        assert_eq!(done(a, peer), Some(BEFORE_ANSWERS));
+
+        let (mut conn, hello) = link_as(a, peer, 4).await;
+        assert_eq!(hello["newer_kinds"], asked_newer(BEFORE_ANSWERS, 4));
+        send_factory(&mut conn, std::slice::from_ref(&missed)).await;
+        assert_eq!(done(a, peer), Some(BEFORE_ANSWERS));
+        send_factory(&mut conn, &[]).await;
+        assert_eq!(done(a, peer), Some(PROTOCOL));
+        drop(conn);
+        let [one, three] = held;
+        assert_eq!(
+            lock(&a.store).factory_since(peer, 0, BATCH).unwrap(),
+            [one, missed, three, written]
+        );
+
+        let (_conn, hello) = link_as(a, peer, 4).await;
+        assert_eq!(hello.get("newer_kinds"), None, "{hello}");
+        assert_eq!(asked_above(&hello, peer), 4, "{hello}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_catch_up_whose_link_refused_a_factory_message_is_asked_for_again() {
+        let peer = MachineId::random();
+        let fleet = Fleet::start_with(1, &[peer]);
+        let a = &fleet.daemons[0];
+        hold(a, peer, &events_of(peer, 3));
+        lock(&a.store)
+            .factory_caught_up(peer, BEFORE_ANSWERS)
+            .unwrap();
+
+        let (mut conn, _) = link_as(a, peer, 3).await;
+        let unreadable = serde_json::json!({
+            "type": "factory_records", "protocol": PROTOCOL, "records": [{ "kind": "run_answer" }],
+        });
+        conn.send.send(unreadable.to_string()).await.unwrap();
+        send_factory(&mut conn, &[]).await;
+        drop(conn);
+
+        let (_conn, hello) = link_as(a, peer, 3).await;
+        assert_eq!(hello["newer_kinds"], asked_newer(BEFORE_ANSWERS, 3));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_accepting_end_asks_a_peer_below_newer_kinds_since_for_every_record_as_before() {
+        let peer = MachineId::random();
+        let fleet = Fleet::start_with(1, &[peer]);
+        let a = &fleet.daemons[0];
+        hold(a, peer, &events_of(peer, 3));
+        lock(&a.store)
+            .factory_caught_up(peer, BEFORE_ANSWERS)
+            .unwrap();
+
+        let older = hello_factory(OLDER, peer, BTreeMap::new(), [(peer, 3)].into());
+        let (mut conn, hello) = link(a, &older).await;
+        assert_eq!(hello.get("newer_kinds"), None, "{hello}");
+        assert_eq!(asked_above(&hello, peer), 0, "{hello}");
+        send_factory(&mut conn, &[]).await;
+        assert_eq!(done(a, peer), Some(BEFORE_ANSWERS));
+        send_factory(&mut conn, &events_of(peer, 3)).await;
+        assert_eq!(done(a, peer), Some(OLDER));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_end_with_no_catch_up_noted_asks_for_every_record_and_names_no_newer_kinds() {
+        let peer = MachineId::random();
+        let fleet = Fleet::start_with(1, &[peer]);
+        let a = &fleet.daemons[0];
+        hold(a, peer, &events_of(peer, 3));
+
+        let (mut conn, hello) = link_as(a, peer, 3).await;
+        assert_eq!(hello.get("newer_kinds"), None, "{hello}");
+        assert_eq!(asked_above(&hello, peer), 0, "{hello}");
+        send_factory(&mut conn, &[]).await;
+        assert_eq!(done(a, peer), None);
+        send_factory(&mut conn, &events_of(peer, 3)).await;
+        assert_eq!(done(a, peer), Some(PROTOCOL));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dialing_end_asks_only_for_newer_kinds_until_a_message_of_no_records_ends_it() {
+        let (me, peer) = (MachineId::random(), MachineId::random());
+        let (daemon, mut tap) = tapped(&[me, peer], false);
+        hold(&daemon, peer, &events_of(peer, 3));
+        lock(&daemon.store)
+            .factory_caught_up(peer, BEFORE_ANSWERS)
+            .unwrap();
+        let reply = hello_factory(PROTOCOL, peer, BTreeMap::new(), [(peer, 4)].into());
+
+        let (mut conn, hello) = dialed_hello(&mut tap, peer).await;
+        assert_eq!(hello["newer_kinds"], asked_newer(BEFORE_ANSWERS, 3));
+        send(&conn, &reply).await;
+        send_factory(&mut conn, &[by(peer, 4, event(4))]).await;
+        drop(conn);
+        assert_eq!(done(&daemon, peer), Some(BEFORE_ANSWERS));
+
+        let (mut conn, hello) = dialed_hello(&mut tap, peer).await;
+        assert_eq!(hello["newer_kinds"], asked_newer(BEFORE_ANSWERS, 4));
+        send(&conn, &reply).await;
+        send_factory(&mut conn, &[]).await;
+        drop(conn);
+
+        let (_conn, hello) = dialed_hello(&mut tap, peer).await;
+        assert_eq!(hello.get("newer_kinds"), None, "{hello}");
+        assert_eq!(asked_above(&hello, peer), 4, "{hello}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dialing_end_asks_a_peer_below_newer_kinds_since_for_every_record_as_before() {
+        let (me, peer) = (MachineId::random(), MachineId::random());
+        let (daemon, mut tap) = tapped(&[me, peer], false);
+        hold(&daemon, peer, &events_of(peer, 3));
+        lock(&daemon.store)
+            .factory_caught_up(peer, BEFORE_ANSWERS)
+            .unwrap();
+        lock(&daemon.store).note_factory_link(peer, OLDER).unwrap();
+        let reply = hello_factory(OLDER, peer, BTreeMap::new(), [(peer, 3)].into());
+
+        let (mut conn, hello) = dialed_hello(&mut tap, peer).await;
+        assert_eq!(hello["newer_kinds"], asked_newer(BEFORE_ANSWERS, 3));
+        assert_eq!(asked_above(&hello, peer), 0, "{hello}");
+        send(&conn, &reply).await;
+        send_factory(&mut conn, &[]).await;
+        assert_eq!(done(&daemon, peer), Some(BEFORE_ANSWERS));
+        send_factory(&mut conn, &events_of(peer, 3)).await;
+        assert_eq!(done(&daemon, peer), Some(OLDER));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_machine_that_updates_receives_the_newer_kind_and_notes_the_catch_up_done() {
+        let fleet = Fleet::start(2);
+        fleet.cut(1);
+        let (a, b) = (&fleet.daemons[0], &fleet.daemons[1]);
+        let newer = write_factory(a, answer(1));
+        let held: Vec<_> = (2..=40).map(|step| write_factory(a, event(step))).collect();
+        hold(b, a.id, &held);
+        for (daemon, peer) in [(a, b.id), (b, a.id)] {
+            lock(&daemon.store)
+                .factory_caught_up(peer, BEFORE_ANSWERS)
+                .unwrap();
+        }
+
+        fleet.heal(1);
+        until(Duration::from_secs(20), "both ends are caught up", || {
+            done(b, a.id) == Some(PROTOCOL) && done(a, b.id) == Some(PROTOCOL)
+        })
+        .await;
+        let records = lock(&b.store).factory_since(a.id, 0, BATCH).unwrap();
+        assert_eq!(records[0], newer);
+        assert_eq!(records[1..], held);
     }
 }
 

@@ -156,6 +156,7 @@ mod tests {
                 machine: peer,
                 versions: BTreeMap::new(),
                 factory_versions: BTreeMap::new(),
+                newer_kinds: None,
             };
             let nothing = PeerMessage::Records {
                 protocol: PROTOCOL,
