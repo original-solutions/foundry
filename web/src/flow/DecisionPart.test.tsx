@@ -330,8 +330,8 @@ describe("answering_the_director", () => {
     it("says so and gives each line to paste, with no button that would fail", async () => {
       await show(ROLLBACK, { [read(ROLLBACK)]: says({ ...ROLLBACK.told, cannot_post: WHY }) });
       expect((await screen.findByRole("alert")).textContent).toBe(`Foundry cannot post the answer: ${WHY}`);
-      expect(screen.getAllByRole("listitem").map((line) => line.textContent)).toEqual(["settle f3: The documented rollback restriction is accepted.", "fix f3: <instruction>"]);
-      expect(screen.getByText(paragraph("An instructor can answer on the pull request: paste one line for each question there, then set factory:ready on the issue."))).toBeDefined();
+      expect(screen.getAllByRole("listitem").map((line) => line.textContent)).toEqual(["settle f3: The documented rollback restriction is accepted.", "fix f3: <instruction>", "settle f3: <reason>"]);
+      expect(screen.getByText(paragraph("An instructor can answer on the pull request: paste one line for each question there, with your own words in place of <instruction> or <reason>, then set factory:ready on the issue."))).toBeDefined();
       expect(screen.queryByRole("form")).toBeNull();
       expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
     });

@@ -4392,6 +4392,51 @@ mod the_launch {
             }
 
             #[test]
+            fn each_recorded_case_reaches_the_next_session_as_it_was_answered_on_the_board() {
+                let shared: serde_json::Value = serde_json::from_str(include_str!(
+                    "../../../../../../web/src/recorded_decision_cases.json"
+                ))
+                .unwrap();
+                let shared = shared["cases"].as_array().unwrap();
+                assert_eq!(shared.len(), CASES.len());
+                for (case, shared) in CASES.iter().zip(shared) {
+                    let director = shared["director"].as_str().unwrap();
+                    assert!(director.starts_with(case.said), "{director}");
+                    let disputed: Vec<String> =
+                        case.disputed.iter().map(|id| (*id).into()).collect();
+                    let ruled = arbiter::rulings(director, &disputed);
+                    let settled = format!("These findings need no change: {}.", case.asked);
+                    for kind in [AnswerKind::Settle, AnswerKind::Fix] {
+                        let rig = rig_for_second_attempt();
+                        let run = stop(
+                            &rig,
+                            &Asked {
+                                questions: decision::questions(director, &ruled),
+                                decided: decision::decided(&ruled),
+                                ..asked(&[], &[])
+                            },
+                        );
+                        let answer = GivenAnswer {
+                            id: case.asked.into(),
+                            kind,
+                            text: "Said on the board.".into(),
+                        };
+                        rig.ledger.run_answers().answer(&run, vec![answer]).unwrap();
+                        posted(&rig, &run);
+                        let next = starts(&rig);
+                        let text = first_message(rig, &next);
+                        let fix = format!("{}: Said on the board.", case.asked);
+                        assert_eq!(
+                            text.contains(&settled),
+                            kind == AnswerKind::Settle,
+                            "{text}"
+                        );
+                        assert_eq!(text.contains(&fix), kind == AnswerKind::Fix, "{text}");
+                    }
+                }
+            }
+
+            #[test]
             fn an_answer_that_is_not_posted_yet_starts_nothing() {
                 let rig = rig_for_second_attempt();
                 let run = stop(&rig, &asked(&["F1"], &[]));

@@ -178,7 +178,7 @@ function Pasting({ told }: { told: OpenDecision }) {
         <a href={told.pr_url} target="_blank" rel="noreferrer" className="underline underline-offset-2">
           pull request
         </a>
-        {lines ? ": paste this there, then set factory:ready on the issue." : ": paste one line for each question there, then set factory:ready on the issue."}
+        {lines ? ": paste this there, then set factory:ready on the issue." : ": paste one line for each question there, with your own words in place of <instruction> or <reason>, then set factory:ready on the issue."}
       </p>
       {lines ? <Lines lines={lines} /> : told.questions.map((question) => <Lines key={question.id} lines={question.lines} />)}
     </div>

@@ -12488,8 +12488,10 @@ mod view_tests {
         use foundry_proto::factory::AnswerKind;
 
         use super::*;
+        use crate::factory::arbiter;
         use crate::factory::decision::{
-            About, Asked, Choice, ChoiceKind, Decided, Question, SEND_BACK, is_answered_comment,
+            self, About, Asked, Choice, ChoiceKind, Decided, Question, SEND_BACK,
+            is_answered_comment,
         };
         use crate::factory::github::fake::{DirectorCall, FakeIssue, Op, approval_history};
         use crate::factory::ledger::events::Outcome;
@@ -12588,6 +12590,10 @@ mod view_tests {
         }
 
         fn unsure(machine: &Served) {
+            unsure_of(machine, &asked());
+        }
+
+        fn unsure_of(machine: &Served, asked: &Asked) {
             machine.hold(LeaseState::Held { generation: 3 }, Arc::new(AlwaysHeld(3)));
             machine.hub.set_director(Some(DIRECTOR));
             machine.hub.set_tip(REPO, "main", HEAD);
@@ -12616,7 +12622,7 @@ mod view_tests {
             step(
                 machine,
                 &Step::DirectorAsked {
-                    asked: serde_json::to_string(&asked()).unwrap(),
+                    asked: serde_json::to_string(asked).unwrap(),
                 },
             );
             let stop = Stop::new("the Director is unsure");
@@ -12769,6 +12775,87 @@ mod view_tests {
                 })
             );
             assert!(posts(&fleet[0]).is_empty());
+        }
+
+        fn recorded_cases() -> Vec<Value> {
+            let shared: Value = serde_json::from_str(include_str!(
+                "../../../../web/src/recorded_decision_cases.json"
+            ))
+            .unwrap();
+            let cases = shared["cases"].as_array().unwrap().clone();
+            assert_eq!(cases.len(), 4);
+            cases
+        }
+
+        fn asked_in(case: &Value) -> Asked {
+            let told = |field: &str| case[field].as_str().unwrap();
+            let director = told("director");
+            let disputed: Vec<String> = director
+                .lines()
+                .filter_map(|line| line.strip_prefix("FACTORY-RULING: "))
+                .map(|line| line.split(' ').next().unwrap().to_string())
+                .collect();
+            let ruled = arbiter::rulings(director, &disputed);
+            let said = case["told"]["report"].as_str().unwrap();
+            Asked {
+                questions: decision::questions(director, &ruled),
+                decided: decision::decided(&ruled),
+                about: decision::about(&ruled, &[told("finding").to_string()], said),
+                report: decision::report(said),
+                ..asked()
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn the_board_is_told_what_the_shared_recorded_cases_say() {
+            for case in recorded_cases() {
+                let fleet =
+                    fleet(1, &format!("https://github.com/{REPO}"), directed(DIRECTOR)).await;
+                unsure_of(&fleet[0], &asked_in(&case));
+                let (status, shown) = show(&fleet[0]).await;
+                assert_eq!(status, 200, "{shown}");
+                for field in ["questions", "decided", "report"] {
+                    assert_eq!(
+                        shown[field], case["told"][field],
+                        "{} {field}",
+                        case["issue"]
+                    );
+                }
+                let names = |told: &Value| -> Vec<String> {
+                    told.as_object().unwrap().keys().cloned().collect()
+                };
+                assert_eq!(names(&shown), names(&case["told"]), "{}", case["issue"]);
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn each_recorded_case_is_answered_from_the_board_and_resumed() {
+            for case in recorded_cases() {
+                let question = &case["told"]["questions"][0];
+                let id = question["id"].as_str().unwrap();
+                for choice in question["choices"].as_array().unwrap() {
+                    let kind = choice["kind"].as_str().unwrap();
+                    let text = match choice["needs_text"].as_bool().unwrap() {
+                        true => "Widen the change.",
+                        false => choice["text"].as_str().unwrap(),
+                    };
+                    let fleet =
+                        fleet(1, &format!("https://github.com/{REPO}"), directed(DIRECTOR)).await;
+                    unsure_of(&fleet[0], &asked_in(&case));
+                    let sent = json!({ "answers": [{ "id": id, "kind": kind, "text": text }] });
+                    let (status, shown) = fleet[0].post(&path("answer"), Some(sent)).await;
+                    assert_eq!(status, 200, "{shown}");
+                    assert_eq!(shown["given"]["resumed"], true, "{shown}");
+                    let posts = posts(&fleet[0]);
+                    assert_eq!(posts.len(), 1, "{posts:?}");
+                    let line = format!("{kind} {id}: {text}");
+                    assert!(
+                        posts[0].lines().any(|posted| posted == line),
+                        "{line} in {posts:?}"
+                    );
+                    assert!(is_ready(&fleet[0]), "{id} {kind}");
+                }
+            }
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
