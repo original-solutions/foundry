@@ -880,10 +880,10 @@ impl Drop for Session {
         if std::thread::panicking() {
             show(&format!("the end of the screen:\n{}", self.tail()));
         }
-        self.stop.store(true, Ordering::SeqCst);
         let group = nix::unistd::Pid::from_raw(self.child.id() as i32);
         let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
         let _ = self.child.wait();
+        self.stop.store(true, Ordering::SeqCst);
     }
 }
 
@@ -2616,6 +2616,22 @@ mod rig {
         assert_eq!(looked(&name), "outcome=seen");
         drop(holder);
         assert_eq!(looked(&name), "outcome=absent");
+    }
+
+    #[test]
+    fn a_session_that_still_draws_ends_when_it_is_dropped() {
+        let (ended, end) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for _ in 0..5 {
+                let argv = ["/usr/bin/yes", "a line on the screen"].map(OsString::from);
+                let session = Session::spawned(&argv, Path::new("/"), &[]);
+                std::thread::sleep(Duration::from_millis(200));
+                drop(session);
+            }
+            ended.send(()).unwrap();
+        });
+        end.recv_timeout(Duration::from_secs(30))
+            .expect("a session did not end");
     }
 
     #[test]
