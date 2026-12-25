@@ -501,12 +501,10 @@ impl Job {
     }
 
     fn ends(&self, phase: Phase, why: &str) {
-        *lock(&self.progress) = Progress {
-            phase,
-            why: Some(why.to_owned()),
-            facts: None,
-            posted: None,
-        };
+        let mut progress = lock(&self.progress);
+        progress.phase = phase;
+        progress.why = Some(why.to_owned());
+        progress.facts = None;
     }
 
     async fn reviewed(&self, folder: &Folder, worktree: &Path) {
@@ -588,7 +586,11 @@ async fn run(job: Job) {
     let tree = Some(tree.as_path());
     let prepared = child(&program, "prepare", &worktree, tree, &env).await;
     let result = plain_file(&worktree, REVIEW_RESULT);
-    if prepared != Some(0) && !has_verdict(result.as_ref()) {
+    let wrote = wrote_its_result(prepared);
+    if prepared != Some(0) && !(wrote && has_verdict(result.as_ref())) {
+        if result.is_some() && !wrote {
+            job.posted(false);
+        }
         return job.ends(Phase::Done, &exited("prepare", prepared));
     }
     if result.is_some() {
