@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import { readStored, store } from "./storage";
+import { createListeners } from "./listeners";
 
 export type Theme = "dark" | "light";
 export type ThemeChoice = Theme | "system";
@@ -35,7 +36,7 @@ export function applyTheme(theme: Theme, root: HTMLElement = document.documentEl
 }
 
 let unkept: ThemeChoice | undefined;
-const listeners = new Set<() => void>();
+const listeners = createListeners();
 let device: { query: MediaQueryList; stop: () => void } | undefined;
 
 function currentChoice(): ThemeChoice {
@@ -46,13 +47,9 @@ function current(): Theme {
   return shown(currentChoice());
 }
 
-function tell() {
-  for (const listener of listeners) listener();
-}
-
 function deviceChanged() {
   if (currentChoice() === "system") applyTheme(deviceTheme());
-  tell();
+  listeners.tell();
 }
 
 function watchDevice() {
@@ -69,11 +66,11 @@ function unwatchDevice() {
 }
 
 function subscribe(listener: () => void) {
-  listeners.add(listener);
+  const leave = listeners.subscribe(listener);
   watchDevice();
   return () => {
-    listeners.delete(listener);
-    if (listeners.size === 0) unwatchDevice();
+    leave();
+    if (!listeners.any()) unwatchDevice();
   };
 }
 
@@ -92,7 +89,7 @@ export function useDeviceTheme(): Theme {
 export function setTheme(choice: ThemeChoice) {
   unkept = store(KEY, choice) ? undefined : choice;
   applyTheme(shown(choice));
-  tell();
+  listeners.tell();
 }
 
 export function revealTheme(choice: ThemeChoice, from: Element) {

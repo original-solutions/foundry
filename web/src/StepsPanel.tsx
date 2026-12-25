@@ -11,6 +11,7 @@ import { readStored, store } from "./storage";
 import { pathOf } from "./touched";
 import { agoText, kindOf, tally, took, turns, type StepKind, type Turn } from "./trail";
 import { STEPS_EVERY, trailQuery } from "./trailRead";
+import { createListeners } from "./listeners";
 
 export type StepsOf =
   | { kind: "session"; id: string; name: string; title?: string; glyph: Glyph; label: string; workspace?: string }
@@ -233,7 +234,6 @@ const FRESH_ENOUGH = 1000;
 interface SharedClock {
   now: number;
   timer?: ReturnType<typeof setInterval>;
-  listeners: Set<() => void>;
   subscribe: (listener: () => void) => () => void;
   getSnapshot: () => number;
 }
@@ -243,22 +243,22 @@ const clocks = new Map<number, SharedClock>();
 function getClock(every: number): SharedClock {
   const known = clocks.get(every);
   if (known) return known;
+  const listeners = createListeners();
   const clock: SharedClock = {
     now: Date.now(),
-    listeners: new Set(),
     subscribe: (listener) => {
       const at = Date.now();
-      if (clock.listeners.size === 0 || Math.abs(at - clock.now) >= FRESH_ENOUGH) clock.now = at;
-      if (clock.listeners.size === 0) {
+      if (!listeners.any() || Math.abs(at - clock.now) >= FRESH_ENOUGH) clock.now = at;
+      if (!listeners.any()) {
         clock.timer = setInterval(() => {
           clock.now = Date.now();
-          for (const notify of clock.listeners) notify();
+          listeners.tell();
         }, every);
       }
-      clock.listeners.add(listener);
+      const leave = listeners.subscribe(listener);
       return () => {
-        clock.listeners.delete(listener);
-        if (clock.listeners.size > 0) return;
+        leave();
+        if (listeners.any()) return;
         clearInterval(clock.timer);
         clock.timer = undefined;
       };

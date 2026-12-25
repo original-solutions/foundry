@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type { AnswerKind } from "../generated/wire";
+import { createListeners } from "../listeners";
 
 export const OTHER = "other";
 
@@ -8,14 +9,7 @@ export type Picks = Readonly<Record<string, Pick>>;
 
 const NONE: Picks = {};
 const drafts = new Map<string, Picks>();
-const listeners = new Set<() => void>();
-
-const tell = () => listeners.forEach((listener) => listener());
-
-function subscribe(listener: () => void) {
-  listeners.add(listener);
-  return () => void listeners.delete(listener);
-}
+const { subscribe, tell } = createListeners();
 
 export const usePicks = (run: string): Picks => useSyncExternalStore(subscribe, () => drafts.get(run) ?? NONE);
 

@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { type FactoryStatus, type FactoryWaiting, setIssueLabels } from "../api";
+import { createListeners } from "../listeners";
 
 export type LabelChange = { priority?: "high" | "normal"; postponed?: boolean };
 
@@ -20,16 +21,11 @@ let made = 0;
 let queues = new Map<string, Promise<void>>();
 let stalled = new Set<string>();
 let unsure = new Map<string, ReturnType<typeof setTimeout>>();
-const listeners = new Set<() => void>();
+const { subscribe, tell } = createListeners();
 
 function publish(alert: string | undefined) {
   snapshot = { asks: held.map(({ project, issue, change }) => ({ project, issue, change })), alert };
-  for (const listener of listeners) listener();
-}
-
-function subscribe(listener: () => void) {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
+  tell();
 }
 
 export function useLabels(): Labels {

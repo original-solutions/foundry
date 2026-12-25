@@ -5,6 +5,7 @@ import { reloadIfStale } from "./fresh";
 import { EVENTS_SILENT_SECONDS } from "./generated/limits";
 import { remember, type History } from "./samples";
 import { Backoff, socketUrl } from "./socket";
+import { createListeners } from "./listeners";
 
 export interface Link {
   lostAt?: number;
@@ -37,12 +38,9 @@ interface SampleMeta {
 
 function createTelemetryStore() {
   let snapshot: TelemetrySnapshot = EMPTY_TELEMETRY;
-  const listeners = new Set<() => void>();
+  const { subscribe, tell } = createListeners();
   const store: TelemetryStore = {
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
+    subscribe,
     getSnapshot: () => snapshot,
   };
   const update = (records: AnyRecord[], now: number, reset: boolean) => {
@@ -62,7 +60,7 @@ function createTelemetryStore() {
     }
     if (nextSamples === snapshot.samples && !latestChanged) return;
     snapshot = { samples: nextSamples, latest: nextLatest };
-    for (const listener of listeners) listener();
+    tell();
   };
   return { store, update };
 }
