@@ -127,7 +127,7 @@ impl Trackers {
     }
 
     pub(crate) fn credential(&self, repo: &str, logins: &[String]) -> Option<Credential> {
-        let owner = repo.split_once('/').map_or(repo, |(owner, _)| owner);
+        let owner = super::repo_owner(repo);
         let chosen = self
             .app_credential(repo, owner)
             .or_else(|| self.login_credential(logins));
@@ -452,7 +452,7 @@ impl Trackers {
         if let Some(credential) = self.credential(repo, logins) {
             return Ok(credential);
         }
-        let owner = repo.split_once('/').map_or(repo, |(owner, _)| owner);
+        let owner = super::repo_owner(repo);
         if self.mint_backs_off(owner, self.clock.now()) {
             return Err(github::NoPoster::Later(github::TrackerError::Other {
                 kind: github::OtherKind::NoAnswer,

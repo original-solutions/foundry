@@ -203,8 +203,7 @@ pub fn relay(held: &SharedSettings) -> bool {
 
 /// The owner of the GitHub repo that `url` clones, or `None` for any other repo.
 pub fn owner_of(url: &str) -> Option<String> {
-    let repo = github_repo(url)?;
-    repo.split_once('/').map(|(owner, _)| owner.to_owned())
+    github_repo(url).map(|repo| crate::factory::repo_owner(&repo).to_owned())
 }
 
 pub fn on_github(url: &str) -> bool {

@@ -2449,8 +2449,10 @@ async fn resume_here(
         resumed::ask(asking, &of, |settings| {
             let logins = logins_of(settings, project);
             let tracker = github?(of.repo(), &logins)?;
-            let owner = of.repo().split_once('/').map(|(owner, _)| owner)?;
-            let bots = bot.and_then(|bot| bot(owner)).into_iter().collect();
+            let bots = bot
+                .and_then(|bot| bot(of.parts().owner))
+                .into_iter()
+                .collect();
             let identity = FactoryIdentity { logins, bots };
             Some((Box::new(Hiding::new(tracker, hider)), identity))
         })

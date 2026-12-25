@@ -2736,7 +2736,7 @@ impl Counter<'_> {
                 ))));
             }
         };
-        let owner = repo.split_once('/').map_or(repo, |(owner, _)| owner);
+        let owner = crate::factory::repo_owner(repo);
         let ledger = crate::factory::ledger::Ledger::new(
             self.store.clone(),
             self.me,
