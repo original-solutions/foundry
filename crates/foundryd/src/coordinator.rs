@@ -12060,6 +12060,172 @@ mod tests {
             }
         }
 
+        fn after(start: &SharedSettings, by: u128, edits: &[Edit]) -> SharedSettings {
+            edits
+                .iter()
+                .fold(start.clone(), |held, edit| numbered(&held, edit, id(by)))
+        }
+
+        fn both_ways(a: &SharedSettings, b: &SharedSettings) -> [SharedSettings; 2] {
+            [once_updated(a, b.clone()), once_updated(b, a.clone())]
+        }
+
+        fn lost_logins(settings: &SharedSettings) -> Option<Vec<String>> {
+            let item = settings
+                .overwritten
+                .get(&SettingKey::ProjectFactory(portal().id))?;
+            let Some(SettingValue::ProjectFactory(lost)) = &item.lost else {
+                panic!("{item:?}");
+            };
+            (lost.logins != at(settings).logins).then(|| lost.logins.clone())
+        }
+
+        fn dismissing() -> Edit {
+            Edit::Dismiss {
+                setting: SettingKey::ProjectFactory(portal().id),
+            }
+        }
+
+        fn queue_choices(factory: &ProjectFactory, choices: &[MergeQueue]) -> Vec<Edit> {
+            choices
+                .iter()
+                .map(|choice| {
+                    chosen(ProjectFactory {
+                        merge_queue: *choice,
+                        release_manager: false,
+                        ..factory.clone()
+                    })
+                })
+                .collect()
+        }
+
+        #[test]
+        fn a_queue_choice_an_older_relay_dropped_shows_as_overwritten_once_replaced() {
+            const C: u128 = 3;
+            let plain = numbered(&base(), &edit_of(unqueued()), id(A));
+            let at_a = numbered(&plain, &chosen(queued(MergeQueue::Auto)), id(A));
+            let (at_c, refused) =
+                with_copy_among(&plain, BEFORE_QUEUE, as_older(&at_a), &BTreeMap::new());
+            assert_eq!(refused, BTreeSet::new());
+            let later = numbered(&at_c, &chosen(queued(MergeQueue::Press)), id(C));
+            for out in both_ways(&later, &at_a) {
+                assert_eq!(queue_of(at(&out)), (MergeQueue::Press, false));
+                assert_eq!(out.overwritten.len(), 1);
+            }
+        }
+
+        #[test]
+        fn a_dismissed_loss_stays_dismissed_when_both_holders_meet_a_later_queue_choice() {
+            const C: u128 = 3;
+            let start = in_queue();
+            let lost = other_logins(queued(MergeQueue::Off));
+            let at_a = after(
+                &start,
+                A,
+                &[chosen(queued(MergeQueue::Off)), edit_of(lost.clone())],
+            );
+            let at_b = after(
+                &start,
+                B,
+                &[
+                    edit_of(unqueued()),
+                    edit_of(off(unqueued())),
+                    edit_of(paused(unqueued())),
+                ],
+            );
+            let [met, other] = both_ways(&at_a, &at_b);
+            assert_eq!(lost_logins(&met), Some(lost.logins.clone()));
+            assert_eq!(lost_logins(&other), Some(lost.logins));
+            let dismissed = numbered(&met, &dismissing(), id(A));
+            let at_c = after(
+                &once_updated(&start, at_b),
+                C,
+                &queue_choices(
+                    &paused(unqueued()),
+                    &[MergeQueue::Auto, MergeQueue::Press, MergeQueue::Auto],
+                ),
+            );
+            for here in both_ways(&dismissed, &at_c) {
+                for there in both_ways(&other, &at_c) {
+                    for out in both_ways(&here, &there) {
+                        assert_eq!(lost_logins(&out), None);
+                        assert_eq!(queue_of(at(&out)), (MergeQueue::Auto, false));
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn a_dismissed_loss_stays_dismissed_when_another_holder_met_a_later_lost_queue() {
+            const C: u128 = 3;
+            let start = in_queue();
+            let lost = other_logins(queued(MergeQueue::Press));
+            let at_b = after(&start, B, &[edit_of(unqueued()), edit_of(lost.clone())]);
+            let at_a = after(
+                &start,
+                A,
+                &[
+                    chosen(queued(MergeQueue::Off)),
+                    edit_of(off(unqueued())),
+                    edit_of(paused(unqueued())),
+                ],
+            );
+            let met = once_updated(&at_a, at_b.clone());
+            assert_eq!(lost_logins(&met), Some(lost.logins));
+            let dismissed = numbered(&met, &dismissing(), id(A));
+            for from in [&start, &at_b] {
+                let mut pauses = vec![edit_of(paused(unqueued())); 3];
+                pauses.extend(queue_choices(&paused(unqueued()), &[MergeQueue::Auto]));
+                let at_c = after(from, C, &pauses);
+                for joined in both_ways(&met, &at_c) {
+                    for out in both_ways(&joined, &dismissed) {
+                        assert_eq!(lost_logins(&out), None);
+                        assert_eq!(queue_of(at(&out)), (MergeQueue::Auto, false));
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn an_older_peer_that_knew_only_of_a_lost_queue_sends_back_no_dismissal_of_lost_logins() {
+            const C: u128 = 3;
+            let start = in_queue();
+            let lost = other_logins(queued(MergeQueue::Press));
+            let at_b = after(&start, B, &[edit_of(lost.clone())]);
+            let at_a = after(
+                &start,
+                A,
+                &[edit_of(unqueued()), chosen(queued(MergeQueue::Off))],
+            );
+            let at_c = after(
+                &start,
+                C,
+                &[
+                    edit_of(unqueued()),
+                    edit_of(unqueued()),
+                    chosen(queued(MergeQueue::Auto)),
+                ],
+            );
+            let speaks: BTreeMap<_, _> = [A, B, C].map(|by| (id(by), QUEUE_RECORD_SINCE)).into();
+            for queues in both_ways(&at_a, &at_c) {
+                for whole in both_ways(&queues, &at_b) {
+                    assert_eq!(lost_logins(&whole), Some(lost.logins.clone()));
+                    let (first, second) = (as_older(&queues), as_older(&whole));
+                    let kept_first = SharedSettings {
+                        overwritten: first.overwritten.clone(),
+                        ..second.clone()
+                    };
+                    let [met, other] = both_ways(&first, &second);
+                    for mut sent in [kept_first, as_older(&met), as_older(&other)] {
+                        sent.seq += 1;
+                        let (out, _) = with_copy_among(&whole, BEFORE_QUEUE, sent, &speaks);
+                        assert_eq!(lost_logins(&out), Some(lost.logins.clone()));
+                        assert_eq!(queue_of(at(&out)), (MergeQueue::Auto, false));
+                    }
+                }
+            }
+        }
+
         #[test]
         fn a_later_save_from_an_updated_machine_that_turns_the_queue_off_turns_it_off() {
             let ours = in_queue();
