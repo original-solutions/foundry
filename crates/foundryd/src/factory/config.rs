@@ -1711,6 +1711,18 @@ factory:
             }
 
             #[test]
+            fn what_the_file_asks_for_is_kept_where_the_factory_reads_it_as_pr() {
+                let read = |config: ProjectConfig| (config.autonomy, config.autonomy_asked);
+                let as_pr = (Autonomy::Pr, Autonomy::Merge);
+                assert_eq!(read(council_with_merge_yaml("5")), as_pr);
+                assert_eq!(read(merging(Some("shadow"), None, "")), as_pr);
+                let merge = (Autonomy::Merge, Autonomy::Merge);
+                assert_eq!(read(merging(Some("council"), None, "")), merge);
+                let pr = (Autonomy::Pr, Autonomy::Pr);
+                assert_eq!(read(with(Some("council"), None)), pr);
+            }
+
+            #[test]
             fn autonomy_pr_carries_no_autonomy_note() {
                 let c = with(Some("council"), None);
                 assert_eq!(c.autonomy, Autonomy::Pr);
