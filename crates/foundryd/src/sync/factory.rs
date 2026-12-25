@@ -2207,6 +2207,40 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_catch_up_noted_at_the_newest_kind_asks_for_nothing_from_zero() {
+            let (_data, peers) = holding_own(Vec::new());
+            for (done, newer) in [(RUN_ANSWER_SINCE - 1, true), (RUN_ANSWER_SINCE, false)] {
+                let peer = MachineId::random();
+                lock(&peers.inner.store)
+                    .factory_caught_up(peer, done)
+                    .unwrap();
+                for speak in [None, Some(PROTOCOL)] {
+                    let mut versions = BTreeMap::from([(peer, 7)]);
+                    let asked = from_zero(&peers.inner, peer, speak).await.of(&mut versions);
+                    assert_eq!(asked, newer.then_some(NewerKinds { done, held: 7 }));
+                    assert!(newer || versions == BTreeMap::from([(peer, 7)]));
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_round_that_sent_a_new_record_sends_none_again() {
+            let owner = MachineId::random();
+            let (_data, peers) = holding_own(vec![answer(owner, 1), event(2, 10)]);
+            let asked = NewerKinds {
+                done: RUN_ANSWER_SINCE - 1,
+                held: 1,
+            };
+            let mut asked = Feed::new(0, Some(asked), PROTOCOL);
+            let (send, mut recv) = tokio::sync::mpsc::channel::<String>(64);
+            let sent = feed(&peers.inner, &send, owner, PROTOCOL, &mut asked, true).await;
+            assert!(sent == Sent::More);
+            assert!(recv.try_recv().is_ok());
+            assert!(recv.try_recv().is_err());
+            assert_eq!(fed(&peers, &mut asked).await, [vec![1], vec![]]);
+        }
+
+        #[tokio::test]
         async fn a_record_that_cannot_be_read_keeps_the_catch_up_open_until_it_can() {
             let owner = MachineId::random();
             let (data, peers) = holding_own(vec![
