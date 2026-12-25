@@ -397,6 +397,7 @@ async fn speaks(peers: &Peers, old: MachineId, protocol: u16) -> Conn {
             machine: old,
             versions: Default::default(),
             factory_versions: Default::default(),
+            newer_kinds: None,
         },
         PeerMessage::Records {
             protocol,

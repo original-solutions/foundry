@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = PIECES_SINCE;
+pub const PROTOCOL: u16 = NEWER_KINDS_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -108,6 +108,13 @@ pub const ALLOWED_MACHINES_SINCE: u16 = 59;
 pub const QUEUE_RECORD_SINCE: u16 = 60;
 pub const RUN_ANSWER_SINCE: u16 = 61;
 pub const PIECES_SINCE: u16 = 62;
+pub const NEWER_KINDS_SINCE: u16 = 63;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewerKinds {
+    pub done: u16,
+    pub held: u64,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -125,6 +132,8 @@ pub enum PeerMessageOf<R> {
         versions: BTreeMap<MachineId, u64>,
         #[serde(default)]
         factory_versions: BTreeMap<MachineId, u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        newer_kinds: Option<NewerKinds>,
     },
     Records {
         protocol: u16,
@@ -358,12 +367,14 @@ mod tests {
                 machine: MachineId::random(),
                 versions: [(MachineId::random(), 9), (MachineId::random(), 0)].into(),
                 factory_versions: [(MachineId::random(), 3)].into(),
+                newer_kinds: None,
             },
             PeerMessage::Hello {
                 protocol: PROTOCOL,
                 machine: MachineId::random(),
                 versions: BTreeMap::new(),
                 factory_versions: BTreeMap::new(),
+                newer_kinds: None,
             },
             PeerMessage::FactoryRecords {
                 protocol: PROTOCOL,
@@ -1109,6 +1120,7 @@ mod tests {
                 machine: id,
                 versions: [(id, 4)].into(),
                 factory_versions: BTreeMap::new(),
+                newer_kinds: None,
             }
         );
     }
@@ -1121,6 +1133,7 @@ mod tests {
             machine: me,
             versions: [(me, 9)].into(),
             factory_versions: [(me, 2)].into(),
+            newer_kinds: None,
         };
         let json = serde_json::to_value(&hello).unwrap();
         assert_eq!(json["versions"][me.to_string()], 9, "{json}");
@@ -1534,6 +1547,7 @@ mod tests {
                     machine: id,
                     versions: [(id, 4)].into(),
                     factory_versions: BTreeMap::new(),
+                    newer_kinds: None,
                 },
             ),
             (
@@ -1545,6 +1559,7 @@ mod tests {
                     machine: id,
                     versions: BTreeMap::new(),
                     factory_versions: [(id, 6)].into(),
+                    newer_kinds: None,
                 },
             ),
             (
@@ -2104,5 +2119,50 @@ mod piece_tests {
     fn a_message_in_pieces_is_the_newest_thing_this_build_speaks() {
         assert_eq!(PIECES_SINCE, RUN_ANSWER_SINCE + 1);
         const { assert!(PROTOCOL >= PIECES_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod newer_kinds_tests {
+    use super::*;
+
+    fn hello(newer_kinds: Option<NewerKinds>) -> PeerMessage {
+        PeerMessage::Hello {
+            protocol: PROTOCOL,
+            machine: MachineId::random(),
+            versions: BTreeMap::new(),
+            factory_versions: BTreeMap::new(),
+            newer_kinds,
+        }
+    }
+
+    #[test]
+    fn a_catch_up_of_the_newer_kinds_alone_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(NEWER_KINDS_SINCE, PIECES_SINCE + 1);
+        const { assert!(PROTOCOL >= NEWER_KINDS_SINCE) };
+    }
+
+    #[test]
+    fn a_hello_names_its_newer_kinds_only_when_it_asks_for_them() {
+        let none = serde_json::to_value(hello(None)).unwrap();
+        assert_eq!(none.get("newer_kinds"), None);
+        assert!(matches!(
+            serde_json::from_value(none).unwrap(),
+            PeerMessage::Hello {
+                newer_kinds: None,
+                ..
+            }
+        ));
+
+        let asked = NewerKinds { done: 46, held: 9 };
+        let some = serde_json::to_value(hello(Some(asked))).unwrap();
+        assert_eq!(
+            some["newer_kinds"],
+            serde_json::json!({ "done": 46, "held": 9 })
+        );
+        let PeerMessage::Hello { newer_kinds, .. } = serde_json::from_value(some).unwrap() else {
+            panic!("a hello");
+        };
+        assert_eq!(newer_kinds, Some(asked));
     }
 }

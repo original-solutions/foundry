@@ -1832,6 +1832,7 @@ async fn raw_link(rig: &Rig, i: usize, machine: MachineId, protocol: u16) -> Con
         machine,
         versions: Default::default(),
         factory_versions: Default::default(),
+        newer_kinds: None,
     };
     mine.send
         .send(serde_json::to_string(&hello).unwrap())

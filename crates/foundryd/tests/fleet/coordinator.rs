@@ -1200,6 +1200,7 @@ async fn raw_link_speaking(daemon: &Daemon, machine: MachineId, protocol: u16) -
             machine,
             versions: Default::default(),
             factory_versions: Default::default(),
+            newer_kinds: None,
         },
     )
     .await;

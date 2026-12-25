@@ -4814,6 +4814,7 @@ mod tests {
             machine: id(n),
             versions: BTreeMap::new(),
             factory_versions: BTreeMap::new(),
+            newer_kinds: None,
         };
         there
             .send
@@ -9835,6 +9836,7 @@ mod tests {
                     machine: acting,
                     versions: BTreeMap::new(),
                     factory_versions: BTreeMap::new(),
+                    newer_kinds: None,
                 },
                 foundry_proto::messages::PeerMessage::Records {
                     protocol: speaks,

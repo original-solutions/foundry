@@ -548,6 +548,7 @@ async fn hello(
         machine,
         versions,
         factory_versions,
+        newer_kinds: _,
     }) = first
     else {
         tracing::warn!("sync: a link opened without a hello");
@@ -605,6 +606,7 @@ async fn own_hello(
             machine: inner.me,
             versions,
             factory_versions: factory::versions(inner, carries, ask_all_of).await,
+            newer_kinds: None,
         }),
         Err(error) => {
             tracing::warn!("sync: cannot read the versions held: {error}");
@@ -838,6 +840,7 @@ mod tests {
                 machine: peer,
                 versions: BTreeMap::new(),
                 factory_versions: BTreeMap::new(),
+                newer_kinds: None,
             };
             theirs
                 .send
@@ -937,6 +940,7 @@ mod tests {
             machine: peer,
             versions: BTreeMap::new(),
             factory_versions: BTreeMap::new(),
+            newer_kinds: None,
         };
         theirs
             .send
@@ -1061,6 +1065,7 @@ mod tests {
             machine: peer,
             versions: BTreeMap::new(),
             factory_versions: BTreeMap::new(),
+            newer_kinds: None,
         })
         .unwrap()
     }
