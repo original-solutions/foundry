@@ -115,9 +115,11 @@ pub(super) fn archive_old(
 
 fn archive_if_reached(ctx: &RunContext<'_>, workspace: WorkspaceId) -> Result<(), RunError> {
     match ctx.archive(workspace) {
-        Err(RunError::Worker(
-            WorkerError::Unreachable(_) | WorkerError::NotRouted(_) | WorkerError::Gone(_),
-        )) => Ok(()),
+        Err(RunError::Worker(WorkerError::Unreachable(_) | WorkerError::NotRouted(_))) => {
+            ctx.reads().owe_an_archive();
+            Ok(())
+        }
+        Err(RunError::Worker(WorkerError::Gone(_))) => Ok(()),
         done => done,
     }
 }

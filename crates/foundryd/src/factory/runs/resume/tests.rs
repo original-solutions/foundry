@@ -685,6 +685,20 @@ mod a_machine_that_stops_hearing_the_coordinator_before_its_resume_session {
     }
 
     #[test]
+    fn leaves_a_copy_that_is_an_orphan_while_another_is_asked_for() {
+        let (rig, run) = at_the_start(&[project_id()]);
+        let orphaned = || orphans(&rig.view, project_id(), &run, &rig.events(&run));
+        assert_eq!(orphaned(), vec![]);
+        pass(&rig, &run);
+        assert_eq!(orphaned(), vec![fresh()]);
+        rig.worker
+            .on_create(Err(WorkerError::Unreachable("timed out".into())));
+        placed(&rig.ctx(), &run, Target::Machine(m1())).unwrap_err();
+        assert!(read_round(&rig.events(&run)).unwrap().requested);
+        assert_eq!(orphaned(), vec![fresh()]);
+    }
+
+    #[test]
     fn of_another_project_starts_it() {
         let other = ProjectId(uuid::Uuid::from_u128(0x99));
         let (mut rig, run) = at_the_start(&[other]);

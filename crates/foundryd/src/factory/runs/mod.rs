@@ -238,6 +238,7 @@ const PULL_REQUEST_UNREAD: &str = "Reading the pull request…";
 pub struct RunReads {
     runs: BTreeMap<RunId, Kept>,
     pub(super) shadows: shadow::Shadows,
+    archive_owed: bool,
     unanswered: BTreeMap<RunId, Unanswered>,
 }
 
@@ -324,6 +325,14 @@ impl RunReads {
     /// Keeps only the runs `keep` answers true for.
     pub fn retain(&mut self, mut keep: impl FnMut(&RunId) -> bool) {
         self.runs.retain(|run, _| keep(run));
+    }
+
+    pub(super) fn owe_an_archive(&mut self) {
+        self.archive_owed = true;
+    }
+
+    pub(in crate::factory) fn take_owed_archive(&mut self) -> bool {
+        std::mem::take(&mut self.archive_owed)
     }
 
     pub(super) fn not_shown_for(&mut self, run: &RunId, online: bool, now: Duration) -> Duration {

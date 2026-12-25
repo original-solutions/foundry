@@ -2741,6 +2741,12 @@ impl<'a, 'w> Pass<'a, 'w> {
         let world = self.world;
         let now = world.clock.now();
         let online = world.view_online();
+        self.memo.orphans_owed |= self
+            .memo
+            .reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take_owed_archive();
         let heard_again = self.memo.orphans_owed
             || match &self.memo.online {
                 None => true,

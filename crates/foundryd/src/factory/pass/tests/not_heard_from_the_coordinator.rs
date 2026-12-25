@@ -346,6 +346,72 @@ fn a_review_round_is_moved_off_a_machine_that_stops_hearing_and_cannot_be_reache
     assert!(waits.contains(NOT_HEARD), "{waits}");
 }
 
+fn minis_workspace() -> WorkspaceId {
+    WorkspaceId(uuid::Uuid::from_u128(0xf4))
+}
+
+fn left_on_the_builder(made_on_the_mini: bool) -> StoreView {
+    let view = StoreView::builder()
+        .online(me())
+        .online(builder_machine())
+        .online(mini())
+        .sample(sample(builder_machine(), 0))
+        .sample(sample(mini(), 3))
+        .held(builder_machine(), holding(&[project_id()]))
+        .held(mini(), holding(&[]))
+        .workspace(workspace_record(
+            builder_machine(),
+            rounds_workspace(),
+            "fac/8-1-f1",
+        ));
+    if !made_on_the_mini {
+        return view.build();
+    }
+    view.workspace(workspace_record(mini(), minis_workspace(), "fac/8-1-f1"))
+        .build()
+}
+
+#[test]
+fn a_round_s_copy_on_a_machine_that_did_not_answer_is_archived_once_it_answers() {
+    let mut rig = Rig::new();
+    round_on_the_builder(&mut rig);
+    rig.view = made_on_the_builder(&[project_id()]);
+    for _ in 0..3 {
+        rig.worker
+            .inner
+            .on_archive(Err(WorkerError::Unreachable("timed out".into())));
+    }
+    for _ in 0..2 {
+        assert_eq!(pass_reviewed(&mut rig).archived, vec![]);
+    }
+    assert_eq!(pass_reviewed(&mut rig).archived, vec![rounds_workspace()]);
+}
+
+#[test]
+fn a_round_s_copy_left_behind_is_archived_after_the_round_is_made_elsewhere() {
+    let mut rig = Rig::new();
+    let run = round_on_the_builder(&mut rig);
+    add_mini(&mut rig);
+    rig.view = made_on_the_builder(&[project_id()]);
+    for _ in 0..4 {
+        rig.worker
+            .inner
+            .on_archive(Err(WorkerError::Unreachable("timed out".into())));
+    }
+    assert_eq!(pass_reviewed(&mut rig).archived, vec![]);
+    rig.view = left_on_the_builder(false);
+    rig.worker.inner.on_create(Ok(minis_workspace()));
+    let made = format!("feedback-workspace 1 {}", minis_workspace());
+    pass_reviewed(&mut rig);
+    assert_eq!(count(&rig, &run, &made), 1, "{:?}", steps_of(&rig, &run));
+    rig.view = left_on_the_builder(true);
+    let mut archived = Vec::new();
+    for _ in 0..4 {
+        archived.extend(pass_reviewed(&mut rig).archived);
+    }
+    assert_eq!(archived, vec![rounds_workspace()]);
+}
+
 #[test]
 fn a_review_round_whose_machine_stops_hearing_starts_no_session_until_it_hears() {
     let mut rig = Rig::new();

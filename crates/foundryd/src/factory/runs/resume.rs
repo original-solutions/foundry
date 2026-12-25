@@ -295,6 +295,7 @@ use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::record::{Record, Workspace};
 use foundry_proto::state::SessionState;
 
+use super::feedback;
 use super::gating::{self, Interrupted};
 use super::progress::{
     self, Current, Seen, UNREACHABLE_FOR, build_workspaces, feedback_name, highest_feedback_round,
@@ -459,9 +460,9 @@ pub fn placed(ctx: &RunContext<'_>, run: &RunId, target: Target) -> Result<Resum
 /// active one is in the ledger: the newest session's (`session_launched`), the build workspace
 /// before a session starts (`workspace-created`) and the resume workspace being made. A name
 /// whose workspace is being asked for (its create requested, its answer not recorded) is
-/// never an orphan. The names are the build's, the resumes' and the feedback rounds'; a gate's
-/// is the gate's. A feedback workspace is an orphan only when a higher-numbered one shows,
-/// since which one is active is the feedback step's (task 28) to record. Every workspace of a
+/// never an orphan, except on a machine the resume gave up before it asked another. The
+/// names are the build's, the resumes' and the feedback rounds'; a gate's is the gate's. A feedback workspace is an orphan when a higher-numbered one shows, or
+/// when its round gave its machine up and went elsewhere. Every workspace of a
 /// run that ended is an orphan, except those of a stuck run, which are kept to be looked at.
 /// It reads no worker and no clock.
 pub fn orphans(
@@ -516,6 +517,7 @@ pub fn orphans(
             }
         }
     }
+    let feedback = feedback::Round::read(events);
     let scan = scan_of(events);
     let named = named_workspaces(view, project, run, &seen, scan);
     let newest_feedback = named
@@ -531,13 +533,20 @@ pub fn orphans(
             let id = record.body.id;
             let superseded = match kind {
                 Kind::Feedback(k) => {
-                    everything || newest_feedback.is_some_and(|newest| *k < newest)
+                    everything
+                        || newest_feedback.is_some_and(|newest| *k < newest)
+                        || feedback
+                            .as_ref()
+                            .is_some_and(|round| round.left_behind(*k, record.owner, id))
                 }
                 Kind::Build | Kind::Resume(_) => true,
             };
             superseded
                 && !active.contains(&id)
-                && !being_asked.contains(&record.body.name)
+                && (!being_asked.contains(&record.body.name)
+                    || round.as_ref().is_some_and(|round| {
+                        *kind == Kind::Resume(round.k) && round.left_behind(record.owner)
+                    }))
                 && view.online(Target::Machine(record.owner))
         })
         .map(|(_, record)| record.body.id)
@@ -770,6 +779,13 @@ pub(super) struct Round {
     pub(super) ending_sessions: bool,
     /// A session was launched since, and no launch came after it.
     launched: bool,
+}
+
+impl Round {
+    fn left_behind(&self, owner: MachineId) -> bool {
+        self.gave_up.contains(&owner)
+            && matches!(self.target, Some(Target::Machine(target)) if target != owner)
+    }
 }
 
 /// The newest `session_interrupted` line that is a resume, and the steps after it.
