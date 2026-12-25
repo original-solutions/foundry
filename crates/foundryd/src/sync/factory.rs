@@ -34,7 +34,8 @@
 //! [`Freshness`]: crate::factory::status::Freshness
 //! [`Store::own_next_factory_version`]: crate::store::Store::own_next_factory_version
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::time::Duration;
 
 use foundry_proto::factory::{FactoryBody, FactoryRecord};
 use foundry_proto::ids::MachineId;
@@ -46,8 +47,8 @@ use foundry_proto::messages::{
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
 
-use super::link::send_text;
-use super::{BATCH, Inner, TICK, WARN_EVERY, lock, on_store};
+use super::link::{drained_to, send_text};
+use super::{BATCH, Inner, OFFLINE_AFTER, TICK, WARN_EVERY, lock, on_store};
 #[cfg(test)]
 use crate::store::Applied;
 use crate::store::factory::ToStore;
@@ -56,14 +57,19 @@ use crate::store::{Store, StoreError};
 /// The most bytes of records, as JSON, one factory message carries, past its first record. A
 /// record larger than this goes in a message of its own.
 ///
-/// A link queues a factory message only when its queue is empty ([`send_own`]), and the link's
-/// writer takes a message off the queue before it writes it, so anything sent after a factory
-/// message waits behind at most two: one being written and one queued. The other end ends a
-/// link it hears nothing on for [`OFFLINE_AFTER`](super::OFFLINE_AFTER), and a message is heard
-/// only once it has all arrived, so those two cross a path of 70 KB a second in under 8 s:
-/// within that limit even when the two links of a pair share the path. A socket's own send
-/// buffer comes on top of that.
+/// A link queues a factory message only once its writer has taken everything queued before
+/// that round's own messages ([`send_own`]), and the writer takes a message off the queue
+/// before it writes it, so anything sent after a factory message waits behind at most two: one
+/// being written and one queued. The other end ends a link it hears nothing on for
+/// [`OFFLINE_AFTER`], and a message is heard only once it has all arrived, so on a path too
+/// slow to carry this many bytes within that limit, a peer's messages shrink ([`Delivery`]).
 pub const FACTORY_BATCH_BYTES: usize = 256 << 10;
+
+const LEAST_BATCH_BYTES: usize = FACTORY_BATCH_BYTES / 32;
+
+const HEARD_WITHIN: Duration = Duration::from_secs(OFFLINE_AFTER.as_secs() * 2);
+
+const UNDELIVERED_AFTER: Duration = Duration::from_secs(60);
 
 pub(super) fn is_message(text: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(text)
@@ -221,6 +227,33 @@ pub(super) async fn caught_up(inner: &Inner, peer: MachineId, speak: u16) {
     }
 }
 
+pub(super) struct Delivery {
+    budget: usize,
+    sent: u64,
+    held: u64,
+    waiting: Option<Instant>,
+    warned: Option<Instant>,
+}
+
+impl Delivery {
+    fn new() -> Self {
+        Self {
+            budget: FACTORY_BATCH_BYTES,
+            sent: 0,
+            held: 0,
+            waiting: None,
+            warned: None,
+        }
+    }
+
+    fn heard(&mut self, version: u64) {
+        if version > self.held {
+            self.held = version;
+            self.waiting = None;
+        }
+    }
+}
+
 /// Where a link is in sending this machine's factory records.
 pub(super) struct Cursor {
     /// The highest version of this machine's factory records the peer has been sent, or held
@@ -234,6 +267,8 @@ pub(super) struct Cursor {
     more: bool,
     /// When the warning that they cannot be read last went.
     warned: Option<Instant>,
+    took: u64,
+    taken: VecDeque<(u64, Instant)>,
 }
 
 impl Cursor {
@@ -245,7 +280,20 @@ impl Cursor {
             pending: Vec::new(),
             more: false,
             warned: None,
+            took: held,
+            taken: VecDeque::new(),
         }
+    }
+
+    pub(super) fn open(inner: &Inner, peer: MachineId, held: u64) -> Self {
+        let mut deliveries = lock(&inner.deliveries);
+        let delivery = deliveries.entry(peer).or_insert_with(Delivery::new);
+        if held < delivery.sent {
+            delivery.budget = (delivery.budget / 2).max(LEAST_BATCH_BYTES);
+        }
+        delivery.heard(held);
+        delivery.held = held;
+        Self::new(held)
     }
 }
 
@@ -262,32 +310,41 @@ pub(super) enum Sent {
 }
 
 /// Sends one message of this machine's factory records above the cursor to `peer`, on a link
-/// in protocol `speak`: as many as fit in [`FACTORY_BATCH_BYTES`], from a batch of at most
-/// [`BATCH`] read and kept on the cursor until all of it is sent. One message a round, and only
-/// when the link's queue was empty as the round began (`room`), so a long catch-up leaves room
-/// for the link's settings, its check of the machine list and P1's records, and none of them
-/// waits behind more than one factory message. It says [`Sent::More`] while more wait, so the
-/// round comes again once the queue is empty. Nothing goes when nothing is new: the P1 heartbeat keeps the link alive. A record
+/// in protocol `speak`: as many as fit in the peer's byte budget, from a batch of at most
+/// [`BATCH`] read and kept on the cursor until all of it is sent. One message a round, once the
+/// writer has taken all queued before the round's own `ours` messages, waiting up to a [`TICK`]:
+/// so P1's records, settings and heartbeats wait behind at most one factory message, and a
+/// queue never empty still takes factory records in turn. It says [`Sent::More`] while more
+/// wait. Nothing goes when nothing is new: the P1 heartbeat keeps the link alive. A record
 /// of a kind the link's protocol does not carry ([`FactoryBody::since`]) is not sent, and the
 /// cursor moves past it, so a batch of only such records sends no message.
 ///
 /// A factory record of this machine's own that cannot be read stops the send at the batch that
-/// holds it, as it does for P1's records, with a warning once a minute.
+/// holds it, as it does for P1's records, with a warning once a minute, as are records left
+/// unheard by the peer for [`UNDELIVERED_AFTER`] across its links, until it holds them all.
 pub(super) async fn send_own(
     inner: &Inner,
     send: &Sender<String>,
     peer: MachineId,
     speak: u16,
     cursor: &mut Cursor,
-    room: bool,
+    ours: usize,
 ) -> Sent {
-    if !room {
-        return if cursor.more || !cursor.pending.is_empty() {
-            Sent::More
-        } else {
-            Sent::Done
-        };
+    let sent = send_next(inner, send, peer, speak, cursor, ours).await;
+    if sent != Sent::Closed {
+        track(inner, peer, cursor, &sent).await;
     }
+    sent
+}
+
+async fn send_next(
+    inner: &Inner,
+    send: &Sender<String>,
+    peer: MachineId,
+    speak: u16,
+    cursor: &mut Cursor,
+    ours: usize,
+) -> Sent {
     if cursor.pending.is_empty() {
         let (me, above) = (inner.me, cursor.sent);
         match on_store(&inner.store, move |store| {
@@ -317,10 +374,22 @@ pub(super) async fn send_own(
     // A record the link's protocol does not carry is held back before the cut, so a message is
     // never cut short by records it does not hold; the cursor still moves past them.
     cursor.pending.retain(|record| record.body.since() <= speak);
+    if !cursor.pending.is_empty() || cursor.took < cursor.sent {
+        if !drained_to(send, ours).await {
+            return Sent::More;
+        }
+        if cursor.took < cursor.sent {
+            cursor.took = cursor.sent;
+            cursor.taken.push_back((cursor.sent, Instant::now()));
+        }
+    }
+    let budget = lock(&inner.deliveries)
+        .get(&peer)
+        .map_or(FACTORY_BATCH_BYTES, |delivery| delivery.budget);
     let (count, text) = if cursor.pending.is_empty() {
         (0, String::new())
     } else {
-        match encode_fitting(speak, &cursor.pending, FACTORY_BATCH_BYTES) {
+        match encode_fitting(speak, &cursor.pending, budget) {
             Ok(encoded) => encoded,
             Err(error) => {
                 if cursor.warned.is_none_or(|at| at.elapsed() >= WARN_EVERY) {
@@ -352,6 +421,54 @@ pub(super) async fn send_own(
     } else {
         Sent::Done
     }
+}
+
+async fn track(inner: &Inner, peer: MachineId, cursor: &mut Cursor, sent: &Sent) {
+    let now = Instant::now();
+    let warn = {
+        let mut deliveries = lock(&inner.deliveries);
+        let delivery = deliveries.entry(peer).or_insert_with(Delivery::new);
+        while let Some(&(version, at)) = cursor.taken.front()
+            && now.duration_since(at) >= HEARD_WITHIN
+        {
+            cursor.taken.pop_front();
+            delivery.budget = (delivery.budget + delivery.budget / 4).min(FACTORY_BATCH_BYTES);
+            delivery.heard(version);
+        }
+        delivery.sent = delivery.sent.max(cursor.sent);
+        if *sent == Sent::Done && delivery.held >= delivery.sent {
+            delivery.waiting = None;
+            delivery.warned = None;
+            None
+        } else {
+            let since = *delivery.waiting.get_or_insert(now);
+            let waited = now.duration_since(since);
+            if waited >= UNDELIVERED_AFTER
+                && delivery
+                    .warned
+                    .is_none_or(|at| now.duration_since(at) >= WARN_EVERY)
+            {
+                delivery.warned = Some(now);
+                Some((waited, delivery.sent, delivery.held))
+            } else {
+                None
+            }
+        }
+    };
+    let Some((waited, sent, held)) = warn else {
+        return;
+    };
+    let me = inner.me;
+    let newest = on_store(&inner.store, move |store| newest_own(store, me, None))
+        .await
+        .unwrap_or(cursor.read)
+        .max(sent);
+    tracing::warn!(
+        "sync: this machine's factory records have waited {} s undelivered to {peer}: the last \
+         version sent to it is {sent}, it is known to hold {held}, and this machine's newest is \
+         {newest}",
+        waited.as_secs()
+    );
 }
 
 fn encode_fitting(
@@ -1134,7 +1251,7 @@ mod tests {
             MachineId::random(),
             speak,
             &mut cursor,
-            true,
+            usize::MAX,
         )
         .await
             == Sent::More

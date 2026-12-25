@@ -195,6 +195,7 @@ struct Inner {
     next_link: AtomicU64,
     /// Rises each time a factory record is stored: see [`Peers::factory_changes`].
     factory_changed: watch::Sender<u64>,
+    deliveries: Mutex<BTreeMap<MachineId, factory::Delivery>>,
 }
 
 impl Peers {
@@ -216,6 +217,7 @@ impl Peers {
                 links: Mutex::new(BTreeMap::new()),
                 next_link: AtomicU64::new(0),
                 factory_changed: watch::Sender::new(0),
+                deliveries: Mutex::new(BTreeMap::new()),
             }),
         }
     }

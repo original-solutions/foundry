@@ -74,9 +74,9 @@ const CLOSED: &str = "the link closed";
 /// links with ([`links_with`]: it is listed, or this machine's list holds no machine but
 /// itself) or stops taking them. Changed settings go first in each round, so a peer just removed
 /// from the list is sent the copy that removed it before its link closes, and holds its own
-/// removal. New factory records go last, on a link that carries them, one message a round and
-/// only into an empty queue; while more of them wait, the next round starts as soon as the
-/// writer has taken everything queued.
+/// removal. New factory records go last, on a link that carries them, one message a round
+/// behind the round's own ([`factory::send_own`]); while more of them wait, the next round
+/// starts as soon as the writer has taken everything queued.
 ///
 /// The settings go once before the first tick, so no heartbeat precedes them. A round that
 /// is still running when a tick passes, because it waits on the store or on anything else, is
@@ -85,18 +85,20 @@ const CLOSED: &str = "the link closed";
 async fn sending(inner: &Inner, send: &Sender<String>, open: &Open) -> String {
     let mut cursors = Cursors {
         sent: open.sent,
-        factory_sent: Cursor::new(open.factory_sent),
+        factory_sent: Cursor::open(inner, open.peer, open.factory_sent),
         settings_sent: None,
         warned: None,
     };
-    if !send_settings(inner, send, open, &mut cursors.settings_sent).await {
+    if send_settings(inner, send, open, &mut cursors.settings_sent)
+        .await
+        .is_none()
+    {
         return CLOSED.to_owned();
     }
     let mut every = tokio::time::interval(TICK);
     loop {
         every.tick().await;
-        let room = empty(send);
-        let round = round(inner, send, open, &mut cursors, room);
+        let round = round(inner, send, open, &mut cursors);
         tokio::pin!(round);
         let next = loop {
             tokio::select! {
@@ -142,32 +144,27 @@ enum Next {
 }
 
 /// One round of [`sending`]: the changed settings, the check that the peer is still linked with,
-/// this machine's new records, then its new factory records. `room` is whether the writer had
-/// taken everything queued when the round began.
-async fn round(
-    inner: &Inner,
-    send: &Sender<String>,
-    open: &Open,
-    cursors: &mut Cursors,
-    room: bool,
-) -> Next {
-    if !send_settings(inner, send, open, &mut cursors.settings_sent).await {
+/// this machine's new records, then its new factory records, behind the messages the round
+/// queued before them.
+async fn round(inner: &Inner, send: &Sender<String>, open: &Open, cursors: &mut Cursors) -> Next {
+    let Some(settings) = send_settings(inner, send, open, &mut cursors.settings_sent).await else {
         return Next::Closed;
-    }
+    };
     if !links_with(inner, open.peer).await {
         tracing::info!("sync: {} left the machine list; link closed", open.peer);
         return Next::Left;
     }
-    if !send_own(inner, send, open, &mut cursors.sent, &mut cursors.warned).await {
+    let Some(records) = send_own(inner, send, open, &mut cursors.sent, &mut cursors.warned).await
+    else {
         return Next::Closed;
-    }
+    };
     match factory::send_own(
         inner,
         send,
         open.peer,
         open.speak,
         &mut cursors.factory_sent,
-        room,
+        settings + records,
     )
     .await
     {
@@ -191,22 +188,27 @@ fn beat(send: &Sender<String>, open: &Open) -> bool {
     )
 }
 
-/// Whether this end's writer has taken everything queued on `send`. It may still be writing
-/// the last message it took.
-fn empty(send: &Sender<String>) -> bool {
-    send.capacity() == send.max_capacity()
+/// How many messages are queued on `send` that this end's writer has not taken. It may still
+/// be writing the last message it took.
+fn queued(send: &Sender<String>) -> usize {
+    send.max_capacity() - send.capacity()
 }
 
-/// Waits until this end's writer has taken everything queued on `send` ([`empty`]), for at most
-/// a [`TICK`], and says whether it did.
+/// Waits until this end's writer has taken everything queued on `send`, for at most a
+/// [`TICK`], and says whether it did.
 async fn drained(send: &Sender<String>) -> bool {
+    drained_to(send, 0).await
+}
+
+/// Waits up to a [`TICK`] for the writer to take all but the last `left` queued, and says if so.
+pub(super) async fn drained_to(send: &Sender<String>, left: usize) -> bool {
     let start = Instant::now();
     let mut step = 0u32;
     loop {
         if send.is_closed() {
             return false;
         }
-        if empty(send) {
+        if queued(send) <= left {
             return true;
         }
         if start.elapsed() >= TICK {
@@ -230,24 +232,24 @@ async fn drained(send: &Sender<String>) -> bool {
 const DRAIN_POLL: Duration = Duration::from_millis(10);
 
 /// Sends the shared settings this machine holds when a coordinator is set and their `seq` is not
-/// the one last sent on this link (`last`), and says whether the link is still open. The copy is
-/// the one for the link's protocol ([`foundry_proto::settings::SharedSettings::for_protocol`]).
+/// the one last sent on this link (`last`), and says how many messages it queued, or nothing
+/// when closed. The copy is [`foundry_proto::settings::SharedSettings::for_protocol`]'s.
 async fn send_settings(
     inner: &Inner,
     send: &Sender<String>,
     open: &Open,
     last: &mut Option<u64>,
-) -> bool {
+) -> Option<usize> {
     if inner.coordinator().is_none() {
-        return true;
+        return Some(0);
     }
     let prev = *last;
     let settings = match on_store(&inner.store, move |store| store.settings_since(prev)).await {
         Ok(Some(settings)) => settings,
-        Ok(None) => return true,
+        Ok(None) => return Some(0),
         Err(error) => {
             tracing::warn!("sync: cannot read the shared settings to send: {error}");
-            return true;
+            return Some(0);
         }
     };
     let seq = settings.seq;
@@ -256,10 +258,10 @@ async fn send_settings(
         settings: Box::new(settings.for_protocol(open.speak)),
     };
     if !send_message(send, &message).await {
-        return false;
+        return None;
     }
     *last = Some(seq);
-    true
+    Some(1)
 }
 
 /// Takes the peer's messages until the link closes or the peer is silent for
@@ -382,11 +384,10 @@ fn refuse_factory(peer: MachineId, error: &str) -> Instant {
     Instant::now()
 }
 
-/// Sends this machine's records above `sent`, reading and sending one message of at most
-/// [`BATCH`] at a time and moving `sent` past each one sent, and says whether the link is
-/// still open. When nothing was sent, it sends one empty message, the heartbeat, so a read
-/// error never makes this machine look offline. While a round waits, [`sending`] sends the
-/// heartbeat itself.
+/// Sends this machine's records above `sent`, one message of at most [`BATCH`] at a time,
+/// moving `sent` past each, and says how many messages it queued, or nothing when the link
+/// closed. When none was sent, it sends one empty message, the heartbeat, so a read error never
+/// makes this machine look offline; while a round waits, [`sending`] sends it itself.
 ///
 /// A record of this machine's own that cannot be read (one a newer build wrote before a
 /// rollback) stops the send at the batch that holds it: the batches below it go, and nothing
@@ -399,8 +400,8 @@ async fn send_own(
     open: &Open,
     sent: &mut u64,
     warned: &mut Option<Instant>,
-) -> bool {
-    let mut sent_any = false;
+) -> Option<usize> {
+    let mut queued = 0;
     loop {
         let (me, above) = (inner.me, *sent);
         let batch = match on_store(&inner.store, move |store| {
@@ -426,15 +427,18 @@ async fn send_own(
         };
         let full = batch.len() == BATCH;
         if !send_message(send, &records_message(open, batch)).await {
-            return false;
+            return None;
         }
         *sent = newest;
-        sent_any = true;
+        queued += 1;
         if !full {
             break;
         }
     }
-    sent_any || send_message(send, &records_message(open, Vec::new())).await
+    if queued == 0 && !send_message(send, &records_message(open, Vec::new())).await {
+        return None;
+    }
+    Some(queued.max(1))
 }
 
 fn records_message(open: &Open, records: Vec<AnyRecord>) -> PeerMessage {
