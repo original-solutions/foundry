@@ -123,7 +123,7 @@ Use those comments to decide when to go further:
 
 ## Let the factory merge
 
-By default a person merges every pull request. A project can let the factory squash-merge the ones [the council](#review-with-the-council) passed cleanly.
+By default a person merges every pull request. A project can let the factory squash-merge the ones [the council](#review-with-the-council) passed cleanly, as this section says, or [merge through a queue](#merge-through-a-queue).
 
 To turn it on, set both keys under `factory` in the `.dw/config.yml` on the repo's default branch:
 
@@ -193,6 +193,82 @@ The merge is a squash of the commit the council reviewed. The factory then comme
 - A build session holds `GH_TOKEN`, so it could merge its own pull request, and the Flow board's merge route checks the run, not who calls it. The factory's checks cover only the merges the coordinator sends. Give the build session's login no bypass on the ruleset either.
 - After each merge, every other open pull request is behind its base. Each must be updated, which makes a new commit that is gated and reviewed again.
 
+## Merge through a queue
+
+A project can merge its pull requests through a queue. The queue tests each one together with what merges before it, so two pull requests that are green alone and break together do not both land. It is off for every project until you turn it on.
+
+For each pull request the queue makes a candidate: one commit that holds what the default branch will hold once the pull request is squashed onto it. It puts the candidate on a branch named `foundry-queue/<pull request>-<build>`, where the project's required checks run. Three are tested at once, the second built on the first and the third on the second. A pull request merges only when the content GitHub is about to make is the content that passed every required check. The merge is a squash, and the factory comments on the pull request with the command that undoes it.
+
+Set the mode in the project's open row in [Settings → Projects](settings.md#projects):
+
+- `Off`. The board and **Merge** are as [the rest of this page](#let-the-factory-merge) says.
+- `When I press`. Nothing joins until a person presses **Add to queue** on its card.
+- `Automatic`. A pull request joins by itself once it is ready, unless something on it [waits for a person](#what-still-waits-for-a-person).
+
+While the mode is not `Off`, the queue is the only way Foundry merges for that project. Its cards have the [queue's buttons](board.md#a-project-with-a-merge-queue) in place of **Merge**, and an old page that still sends a merge is refused with `This project merges through its queue.` You can still merge on GitHub: the queue then builds again what it was testing, and sends nothing back for it.
+
+### Before you turn the queue on
+
+Foundry refuses `When I press` and `Automatic` until all of these hold, and says which one fails. Turning the queue off is never refused.
+
+- Every machine that could coordinate the fleet, one that is offline too, runs a build that has the queue. Until then the setting says `Waits for <machines> to update.`
+- `factory.autonomy` in the repo's `.dw/config.yml` is `pr`. The queue takes the place of `autonomy: merge`, and the two cannot both be on.
+- The default branch requires at least one status check.
+- No active ruleset on the default branch lets the login that merges bypass it, and none requires branches to be up to date before merging.
+
+Foundry does not check the next two for you:
+
+- Every required check must run on a push to `foundry-queue/**`. Add that branch pattern to the push trigger of its workflow.
+- No workflow should run on a push to `foundry-queue-build/**`, the short-lived branches the queue makes a candidate on. `foundryd factory check` [names each workflow that would](../install.md#check-a-dwconfigyml-before-it-merges).
+
+The queue checks its conditions as it runs too. When one stops holding, it stops, and the line under the header of **Ready for merge** says why.
+
+**Do not downgrade a machine while a queue is on.** A machine on an older build knows nothing of the queue. When one that could coordinate joins the fleet, or goes back to an older build, the queue stops with `Waits for <machine> to update.` and goes on when the machine has updated or left the fleet. Set the queue to `Off` on every project first. A build from before the queue's buttons also cannot read what the queue stored: [the install guide](../install.md#updates) says how to go back.
+
+### What still waits for a person
+
+With `Automatic`, these hold a pull request until a person presses **Add to queue**:
+
+- It changes a [protected path](#let-the-factory-merge).
+- Its gate results list an acceptance criterion that needs a person.
+- An instructor has written on it, or on its issue since it was first set to `factory:ready`. An edit of the issue's body counts, and so does a comment marked as a person's decision.
+- One of its findings, in any run, was settled by the Director's ruling.
+
+What Foundry cannot read holds it too, and so do a problem in the `merge` block of `.dw/config.yml` and a project whose `factory.review` is `off`. The card says which it is.
+
+`Automatic` does not ask for what `autonomy: merge` asks of the council: no clean first turn, no `WIN: high` and `RISK: low`, and no limit on the size of the change. The project's own review must still have passed the commit.
+
+A press covers the holds its card showed, for that commit only. A new commit, or words an instructor writes after the card was drawn, needs a new press.
+
+### The order
+
+The pull requests in the first three places are being tested, and nothing moves one of them. The others wait, in this order:
+
+1. The ones you marked **Merge next**, the earliest mark first.
+2. Any that has waited over 4 hours, the longest first.
+3. The one whose issue blocks the most open issues.
+4. The one that has been ready the longest.
+
+With **Release Manager orders the queue** on, which is the default, a session orders the ones that wait in place of rules 3 and 4. It starts when at least two wait behind the first three, and one has joined, left or changed its commit since its last answer. It reads the code and what each pull request changes, and answers with an order and a reason for each, which the card shows. It holds no GitHub token, and it cannot add, remove or hold back a pull request. The queue never waits for it: with no answer, or one it cannot use, the rules above decide.
+
+### When a check fails
+
+A candidate that fails a required check is built once more, because some failures are chance. When it fails again, the pull request goes back to its build session with the failed checks named, but only when the failure is its own. When it failed on top of one ahead of it that has not merged, it is tested again without that one. A conflict with the default branch goes back at once.
+
+The queue sends a pull request back at most twice, counted over all its runs. After that it waits for a press, in both modes, and a retry does not start the count again.
+
+### When the queue stops or waits
+
+One line under the header of **Ready for merge** says it:
+
+- `Stopped: <check> did not run on a foundry-queue/ branch.` The check did not run, or was cancelled, on two candidates. See that its workflow runs on `foundry-queue/**`, then press **Try again**.
+- `<branch> is red: <checks>`. A required check fails on the default branch itself. The queue tests each pull request alone on it, and merges the first that is green, which is the one that fixes it.
+- `Waiting for <check> for <n> minutes`. A check has run for longer than `limits.checks_minutes`.
+- `Paused`. **Claim new issues** is off, the project's **Factory** switch is off, or the coordinating machine is paused. The queue builds and merges nothing, and keeps every place and press for when the pause ends.
+- `The queue cannot run: <reason>.` or `Waits for <machines> to update.` See [Before you turn the queue on](#before-you-turn-the-queue-on).
+
+When you change `Automatic` to `When I press`, a pull request that joined by itself waits for a press. When you set `Off`, the queue deletes its branches, and **Merge** is back on the cards.
+
 ## Which GitHub credential a project uses
 
 The factory calls GitHub with one credential for each project, and picks it again on each pass, in this order:
@@ -210,7 +286,7 @@ To see which credential a project uses, read the **GitHub credential** line in t
 
 They are in **Settings → Factory**. They apply to every project.
 
-- **Claim new issues**. Off stops every project from claiming new issues. Runs already going carry on.
+- **Claim new issues**. Off stops every project from claiming new issues. Runs already going carry on. A project's [merge queue](#merge-through-a-queue) builds and merges nothing until it is on again.
 - **When the model pool is spent**. What the factory does while the model pool behind the gateway is spent. **Claim as usual**, the default, claims as it always has. **Hold back issues without priority:high** leaves a ready issue that is not labelled `priority:high` in **Up next** while the gateway of the machine holding the project's lease reads every account cooling down, or none enabled, and claims it once that reading clears. An issue labelled `priority:high` is still claimed. A gateway that cannot be read, or whose last reading is more than 30 seconds old, never holds a claim back, and neither does a machine with no gateway. Gates, feedback rounds and runs already going are never held back. The pool line in each project's section shows the pool's state under either setting, so you can watch it before you turn this on.
 - **Model** and **Effort**. What each build, review and gate session starts with. Pick the model from the list, or type another as one word. The list has the aliases `opus`, `sonnet`, `haiku` and `fable`, then the two newest versions of each by full id, such as `claude-opus-5-5`. An alias follows the newest version; an id stays on that version. The effort is one of `low`, `medium`, `high`, `xhigh` and `max`.
 - **Runs at once**. How many issues the factory works on at once, from its claim until its pull request.

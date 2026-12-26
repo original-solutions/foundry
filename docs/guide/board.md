@@ -61,7 +61,7 @@ Each column has a header with its name, a large count and one more fact about it
 - **Up next.** The issues the factory will build, in the order it will claim them: the first card is the next to start. Issues that wait on other issues come after the rest. Point at the column to see when each is likely to start, such as `~20m`; a phone always shows it. The count is the issues that can start, and the header adds `+{n} blocked` for the others.
 - **Building.** A factory run being set up or built, or fixing what the gate or a review sent back, and any workspace you started where an agent is working. The header gives the runs' average time, such as `avg 52 min`.
 - **Gate.** A factory run whose pull request is open and that the factory is gating, or waiting on its required checks. The header reads `gates {held} of {max}`, the gates running against the fleet's limit.
-- **Ready for merge.** A factory run whose gate and required checks passed, and any workspace you started whose branch has an open pull request that is not a draft. Merging or closing the pull request ends the run, and its card leaves. The header says how long the oldest has waited.
+- **Ready for merge.** A factory run whose gate and required checks passed, and any workspace you started whose branch has an open pull request that is not a draft. Merging or closing the pull request ends the run, and its card leaves. The header says how long the oldest has waited. A project can [merge through a queue](#a-project-with-a-merge-queue), and its cards then stand in the queue's order.
 
 Up next shows five cards and Building six. After them a dashed row, such as `3 more ready · 34 blocked` or `10 more building`, shows the rest in place. The other columns show every card. When Foundry cannot read the factory, **Up next** says "Could not read the factory".
 
@@ -98,6 +98,21 @@ A run on Vims shows its Vims workspace in place of a machine and, while it waits
 A workspace you started reads its pull request from the machine that owns it, when the card first shows and when one of its terminals changes. Until that read answers, a failed one makes the card say `PR read failed`.
 
 Right-click a card, or press and hold it on a touch screen, for its menu: its workspace's **Changes in**, **New session in** and **New shell in**, then **New Claude session for #N** and **New shell for #N** (**PR #N** for a pull request), **Open #N on GitHub** and **Copy link to #N** for its issue and its pull request, then **Clear N ended in** and **Archive**. A live factory run at its building step, gating or not, also has **Stop**, which asks first. An **Up next** card lists only the two **New** items, and an alert card has no menu. See [End, clear and archive](sessions.md#end-clear-and-archive) and [Stop a run](factory.md#stop-a-run).
+
+### A project with a merge queue
+
+A project can [merge through a queue](factory.md#merge-through-a-queue). In **Ready for merge**, a line on each of its cards says where the pull request stands, and the buttons that move it take the place of **Merge**:
+
+- `Testing · 1 in the queue`. Its checks run on the queue's own branch. The card has **Open PR**.
+- `4 in the queue`. It waits behind the ones being tested. The reason it has that place follows when there is one, such as `4 in the queue · it blocks two issues`. **Merge next** puts it before the others that wait, and then reads `Marked to merge next`.
+- `Waits for you: ` and what a person must decide, such as `It changes the protected file docs/adr/0001.md.` **Add to queue** asks `Add PR #N to the queue?` first, with a list of what your press lets through and what to know before you merge.
+- `Not in the queue: ` and what it waits for, such as `lint has not finished`. It needs nothing from you.
+
+The cards of a queue stand in its order: the ones being tested, the ones that wait, the ones that wait for you, then the rest.
+
+The peek shows the same line and buttons. For a pull request in the queue it also has **Take out of the queue**, which puts the label `queue:out` on the pull request. It stays out, whichever machine coordinates, until a person presses **Add to queue**.
+
+A line under the column's header says when the queue is paused, waits or has stopped, such as `Stopped: check did not run on a foundry-queue/ branch.` It starts with the project's name when the board shows more than one project. **Try again** beside it starts a stopped queue once you have dealt with the cause. [When the queue stops or waits](factory.md#when-the-queue-stops-or-waits) lists what it can say.
 
 ## Peek at a card
 
