@@ -10,7 +10,7 @@ use foundry_proto::settings::SharedSettings;
 use super::board::{self, Board};
 use super::candidate::{self, Asked as Building, Landings};
 use super::entry::{self, Answer, Asked, Candidate, Facts, Mode, Press, Project};
-use super::history::{Made, Past, PutAside};
+use super::history::{Made, Past};
 use super::landed::{self, Landed};
 use super::members::{self, FactsOf, Failing, Gathered, KeptFacts, Member};
 use super::rules::{
@@ -21,7 +21,7 @@ use crate::factory::github::read::CommitShape;
 use crate::factory::github::{RefCheck, RefCheckState, TrackerError};
 use crate::factory::ledger::events::CauseStep;
 use crate::factory::ledger::steps::{
-    QueueHeldKind, QueueJoinedBy, QueueResult, QueueSentBack, QueueSteppedOut, Step,
+    QueueJoinedBy, QueueResult, QueueSentBack, QueueSteppedOut, Step,
 };
 use crate::factory::queue_records::{OUT_LABEL, QueueError, TAKEN_OUT};
 use crate::factory::runs::{RunContext, RunError, feedback, merging};
@@ -135,9 +135,7 @@ impl Driver<'_, '_> {
             .filter_map(stop_held)
             .map(|stopped| Notice::Stopped(stopped.why))
             .next()?;
-        let branch = self.ctx.reads().queue.branch.clone();
-        let branch = branch.as_deref().unwrap_or("the default branch");
-        board::line(&[stopped], branch)
+        board::line(&[stopped], &self.branch())
     }
 
     fn turn(
@@ -208,13 +206,20 @@ impl Driver<'_, '_> {
     fn show(&self, board: &mut Board, members: &[Member], record: Option<&QueueRecord>) {
         let pulls = members::pulls(self.ctx, members, record, &Checks::new());
         let shown = self.ctx.reads().queue.shown.clone();
-        board.runs = board::runs(members, pulls, record, &shown);
+        let branch = self.branch();
+        board.runs = board::runs(members, pulls, record, &shown, &branch);
+    }
+
+    fn branch(&self) -> String {
+        let branch = self.ctx.reads().queue.branch.clone();
+        branch.unwrap_or_else(|| "the default branch".to_owned())
     }
 
     fn project_stopped(&self, members: &[Member], why: &str) {
+        let branch = self.branch();
         for member in members.iter().filter(|member| !member.joined()) {
             if let Some(head) = &member.head
-                && member.past.standing(head).next().is_none()
+                && board::standing(&member.past, head, &branch).is_empty()
             {
                 self.ctx
                     .reads()
@@ -406,20 +411,8 @@ impl Driver<'_, '_> {
         press: Option<&Press>,
         answer: Answer,
     ) -> Answer {
-        let past = &member.past;
-        let last = past
-            .sent_back_last
-            .as_ref()
-            .filter(|_| past.sent_back >= rules::SENDS_BACK && past.sent_back_twice.is_none())
-            .map(|(k, why)| PutAside {
-                head: head.to_owned(),
-                k: *k,
-                kind: QueueHeldKind::SentBackTwice,
-                words: board::sent_back_last(why, branch),
-            });
-        let mut asides: Vec<entry::Hold> = last
+        let mut asides: Vec<entry::Hold> = board::standing(&member.past, head, branch)
             .iter()
-            .chain(past.standing(head))
             .filter(|aside| !press.is_some_and(|press| press.waives.contains(&aside.key())))
             .map(board::hold)
             .map(|aside| entry::Hold {

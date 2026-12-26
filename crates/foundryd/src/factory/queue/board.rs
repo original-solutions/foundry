@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use foundry_proto::factory::{QueueHold, QueueLine, QueueRecord, RunId, RunQueue, RunQueueState};
 
-use super::history::PutAside;
+use super::history::{Past, PutAside};
 use super::members::Member;
 use super::rules::{self, Hold, Notice, Place, Pull, Snapshot, Stop};
 use crate::factory::ledger::steps::{QueueHeldKind, QueueSentBack};
@@ -104,7 +104,7 @@ pub(super) fn held(why: &Hold, branch: &str) -> (QueueHeldKind, String) {
     }
 }
 
-pub(super) fn sent_back_last(why: &QueueSentBack, branch: &str) -> String {
+fn sent_back_last(why: &QueueSentBack, branch: &str) -> String {
     match why {
         QueueSentBack::Checks { names, .. } => {
             format!("The queue sent it back twice, the last time because it failed: {names}.")
@@ -115,6 +115,21 @@ pub(super) fn sent_back_last(why: &QueueSentBack, branch: &str) -> String {
             )
         }
     }
+}
+
+pub(super) fn standing(past: &Past, head: &str, branch: &str) -> Vec<PutAside> {
+    past.sent_back_last
+        .as_ref()
+        .filter(|_| past.sent_back >= rules::SENDS_BACK && past.sent_back_twice.is_none())
+        .map(|(k, why)| PutAside {
+            head: head.to_owned(),
+            k: *k,
+            kind: QueueHeldKind::SentBackTwice,
+            words: sent_back_last(why, branch),
+        })
+        .into_iter()
+        .chain(past.standing(head).cloned())
+        .collect()
 }
 
 pub(super) fn hold(aside: &PutAside) -> QueueHold {
@@ -154,6 +169,7 @@ pub(super) fn runs(
     pulls: Vec<Pull>,
     record: Option<&QueueRecord>,
     shown: &BTreeMap<RunId, RunQueue>,
+    branch: &str,
 ) -> BTreeMap<RunId, RunQueue> {
     let order = rules::line(&Snapshot {
         pulls,
@@ -187,8 +203,10 @@ pub(super) fn runs(
                         .filter(|shown| shown.head == gated)
                         .cloned()
                         .or_else(|| {
-                            let holds: Vec<QueueHold> =
-                                member.past.standing(gated).map(hold).collect();
+                            let holds: Vec<QueueHold> = standing(&member.past, gated, branch)
+                                .iter()
+                                .map(hold)
+                                .collect();
                             (!holds.is_empty()).then(|| waits(gated, holds))
                         })?
                 },

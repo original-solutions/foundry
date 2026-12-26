@@ -194,7 +194,7 @@ fn a_press_on_one_head_does_not_let_a_later_head_join() {
 mod sent_back_twice_waits_for_a_press {
     use super::*;
 
-    fn round_at(queue: &Queue, pr: u64, moved: &str) {
+    fn round_at(queue: &Queue, pr: u64, moved: &str, round: u32) {
         let run = queue.run(pr);
         queue.heads.borrow_mut().insert(pr, moved.to_owned());
         queue.opened(pr);
@@ -202,7 +202,7 @@ mod sent_back_twice_waits_for_a_press {
         queue.rig.write(
             &run,
             Event::FeedbackRelaunching {
-                n: 1,
+                n: round - 1,
                 branch: branch.clone(),
                 items: vec!["resolve-conflicts".into()],
                 message: "Resolve the conflicts.".into(),
@@ -219,7 +219,7 @@ mod sent_back_twice_waits_for_a_press {
             }),
         );
         queue.rig.moved(&run, State::PrOpen, State::Building);
-        queue.reviewed(&run, pr, moved, 2);
+        queue.reviewed(&run, pr, moved, round);
     }
 
     fn joins(queue: &Queue, pr: u64) -> usize {
@@ -251,7 +251,7 @@ mod sent_back_twice_waits_for_a_press {
         let mut queue = sent_back_in_two_runs();
         let joined = joins(&queue, 12);
         let moved = "8".repeat(40);
-        round_at(&queue, 12, &moved);
+        round_at(&queue, 12, &moved, 2);
         let waits = |queue: &Queue| {
             let board = queue.passes(3);
             let card = queue.card(&board, 12);
@@ -354,7 +354,7 @@ mod sent_back_twice_waits_for_a_press {
         queue.fails_on_the_tip(12);
         is_sent_back(&queue, 12);
         let moved = "6".repeat(40);
-        round_at(&queue, 12, &moved);
+        round_at(&queue, 12, &moved, 2);
         queue
             .rig
             .fake
@@ -366,13 +366,15 @@ mod sent_back_twice_waits_for_a_press {
             .filter(|step| step.starts_with("queue-sent-back"))
             .count();
         assert_eq!(back, 2, "{:?}", queue.steps(12));
+        let resolved = "5".repeat(40);
+        round_at(&queue, 12, &resolved, 3);
         waits_for(
             &queue,
             12,
             "sent-back-twice:3",
             "The queue sent it back twice, the last time because it conflicted with main.",
         );
-        assert_eq!(queue.card(&queue.pass(), 12).head, moved);
+        assert_eq!(queue.card(&queue.pass(), 12).head, resolved);
     }
 
     #[test]
