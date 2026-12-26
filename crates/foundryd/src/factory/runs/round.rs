@@ -99,13 +99,7 @@ pub(super) fn archive_old(
         )?;
     }
     if let Some(old) = old {
-        match ctx.archive(old) {
-            Ok(())
-            | Err(RunError::Worker(
-                WorkerError::Unreachable(_) | WorkerError::NotRouted(_) | WorkerError::Gone(_),
-            )) => {}
-            Err(error) => return Err(error),
-        }
+        archive_if_reached(ctx, old)?;
     }
     if records != Records::Nothing {
         note_step(
@@ -117,6 +111,17 @@ pub(super) fn archive_old(
         )?;
     }
     Ok(())
+}
+
+fn archive_if_reached(ctx: &RunContext<'_>, workspace: WorkspaceId) -> Result<(), RunError> {
+    match ctx.archive(workspace) {
+        Err(RunError::Worker(WorkerError::Unreachable(_) | WorkerError::NotRouted(_))) => {
+            ctx.reads().owe_an_archive();
+            Ok(())
+        }
+        Err(RunError::Worker(WorkerError::Gone(_))) => Ok(()),
+        done => done,
+    }
 }
 
 pub(super) fn stuck_step<S>(end: StuckEnd, stuck: S, abandoned: S, ended: S) -> S {
@@ -338,6 +343,10 @@ pub(super) fn carry_on(
             code,
             stop: Stop::new(reason),
         });
+    }
+    if !sending && ctx.not_heard(target).is_some() {
+        archive_if_reached(ctx, workspace)?;
+        return give_up(ctx, run, kind, k, target);
     }
     let first = first()?;
     ctx.held()?;

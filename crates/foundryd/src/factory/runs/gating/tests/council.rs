@@ -1,5 +1,5 @@
 use super::gate_sessions::gate_session_in_ci::{
-    PASSING, gate_machine, gsession, on_in, receipt_on, view_at,
+    PASSING, built_at, gate_machine, gsession, on_in, receipt_on, view_at,
 };
 use super::*;
 use crate::factory::config::Review;
@@ -495,20 +495,263 @@ mod paused {
     use super::*;
 
     fn waits(flow: &Flow) {
+        waits_as(flow, PAUSED);
+    }
+
+    fn waits_as(flow: &Flow, because: &str) {
         let step = flow.go();
         let GateStep::Waiting { reason } = &step else {
             panic!("{step:?} {:#?}", flow.steps());
         };
-        assert!(reason.starts_with(PAUSED), "{reason}");
+        assert!(reason.starts_with(because), "{reason}");
     }
 
-    fn resumes(mut flow: Flow, stop: impl Fn(&mut Flow), start: impl Fn(&mut Flow)) {
+    fn resumes(flow: Flow, stop: impl Fn(&mut Flow), start: impl Fn(&mut Flow)) {
+        resumes_from(flow, PAUSED, stop, start);
+    }
+
+    fn not_heard() -> String {
+        format!(
+            "waiting for its machine: {}: has not heard from the coordinator for over 5 minutes",
+            machine()
+        )
+    }
+
+    fn stops_hearing(flow: &mut Flow) {
+        flow.rig.view = built_at(
+            &flow.run,
+            SessionState::Idle,
+            Some((flow.k, SessionState::Finished)),
+            None,
+            flow.turn,
+        )
+        .held(
+            machine(),
+            MachineHeld {
+                unheard: vec![project_id()],
+                ..gate_machine()
+            },
+        )
+        .build();
+    }
+
+    #[test]
+    fn a_council_waits_while_its_machine_has_not_heard_from_the_coordinator() {
+        resumes_from(
+            begin(Review::Council),
+            &not_heard(),
+            stops_hearing,
+            |flow| {
+                flow.gate_is(SessionState::Finished);
+            },
+        );
+    }
+
+    #[test]
+    fn a_machine_that_stops_hearing_after_the_request_starts_no_council_until_it_hears() {
+        let mut flow = begin(Review::Council);
+        flow.requested();
+        stops_hearing(&mut flow);
+        waits_as(&flow, &not_heard());
+        waits_as(&flow, &not_heard());
+        assert!(flow.starts().is_empty());
+        assert_eq!(flow.count("machine-waiting"), 1);
+        assert!(!flow.has("machine-wait-over"));
+        flow.gate_is(SessionState::Finished);
+        assert_eq!(flow.go(), GateStep::Running);
+        assert_eq!(flow.starts().len(), 1);
+        assert_eq!(flow.count("machine-waiting"), 1);
+        assert_eq!(flow.count("machine-wait-over"), 1);
+        assert_eq!(flow.count("council-requested "), 1);
+    }
+
+    fn go_in(
+        flow: &Flow,
+        gates_free: u32,
+        room: &dyn placing::GateRoom,
+    ) -> (Result<GateStep, RunError>, u32) {
+        let mut slots = Slots {
+            gates_free,
+            ..open_slots()
+        };
+        let step = advance(&flow.rig.ctx(), &flow.run, &flow.settings, &mut slots, room);
+        (step, slots.gates_free)
+    }
+
+    fn go_with(flow: &Flow, gates_free: u32) -> (GateStep, u32) {
+        let (step, left) = go_in(flow, gates_free, &placing::Alone);
+        (step.unwrap(), left)
+    }
+
+    #[test]
+    fn a_council_that_waits_for_its_machine_to_hear_holds_no_gate_slot_until_it_starts() {
+        let mut flow = begin(Review::Council);
+        flow.requested();
+        assert!(gate_holds_slot(&flow.rig.events(&flow.run)));
+        stops_hearing(&mut flow);
+        for (free, left) in [(0, 1), (0, 0), (1, 1)] {
+            let (step, after) = go_with(&flow, free);
+            assert!(matches!(step, GateStep::Waiting { .. }), "{step:?}");
+            assert_eq!(after, left);
+            assert!(!gate_holds_slot(&flow.rig.events(&flow.run)));
+        }
+        flow.gate_is(SessionState::Finished);
+        let (step, after) = go_with(&flow, 0);
+        assert_eq!(
+            step,
+            GateStep::Waiting {
+                reason: NO_GATE_SLOT.into()
+            }
+        );
+        assert_eq!(after, 0);
+        assert!(flow.starts().is_empty());
+        assert_eq!(go_with(&flow, 1), (GateStep::Running, 0));
+        assert_eq!(flow.starts().len(), 1);
+        assert!(gate_holds_slot(&flow.rig.events(&flow.run)));
+        flow.unspent();
+    }
+
+    mod while_its_checks_pass {
+        use super::*;
+        use crate::factory::ledger::testing::{T0, ticking};
+        use crate::factory::runs::building;
+
+        fn wait_from(flow: &Flow) -> u64 {
+            flow.rig
+                .events(&flow.run)
+                .iter()
+                .find(|event| step_text(event).as_deref() == Some("machine-waiting"))
+                .expect("a wait for the machine")
+                .ms
+        }
+
+        fn unheard() -> Flow {
+            let mut flow = begin(Review::Council);
+            flow.rig.ledger = flow.rig.ledger.clone().with_wall(ticking(T0, 1000));
+            checks(&flow.rig.fake, HEAD, CheckState::Pending);
+            flow.requested();
+            stops_hearing(&mut flow);
+            waits_as(&flow, &not_heard());
+            flow
+        }
+
+        fn waiting_for_a_slot(line: &Line) -> Flow {
+            let mut flow = unheard();
+            flow.gate_is(SessionState::Finished);
+            no_slot(&flow, line);
+            assert_eq!(line.joined(), [Some(wait_from(&flow))]);
+            assert!(!flow.has("gate-passed "));
+            flow
+        }
+
+        fn no_slot(flow: &Flow, line: &Line) {
+            let (step, left) = go_in(flow, 0, line);
+            assert_eq!(
+                step.unwrap(),
+                GateStep::Waiting {
+                    reason: NO_GATE_SLOT.into()
+                }
+            );
+            assert_eq!(left, 0);
+            assert!(flow.starts().is_empty());
+            assert!(!gate_holds_slot(&flow.rig.events(&flow.run)));
+        }
+
+        fn starts_with_a_slot(flow: &Flow) {
+            assert_eq!(go_with(flow, 1), (GateStep::Running, 0));
+            assert_eq!(flow.starts().len(), 1);
+            assert!(gate_holds_slot(&flow.rig.events(&flow.run)));
+        }
+
+        #[test]
+        fn a_council_that_waits_for_a_slot_keeps_its_place_in_the_queue() {
+            let line = Line::default();
+            let flow = waiting_for_a_slot(&line);
+            let from = wait_from(&flow);
+            checks(&flow.rig.fake, HEAD, CheckState::Passed);
+            for _ in 0..3 {
+                no_slot(&flow, &line);
+                assert!(flow.has("gate-passed "));
+                assert_eq!(line.joined(), [Some(from)]);
+                assert!(building::waits_for_a_machine(&flow.rig.events(&flow.run)));
+            }
+            starts_with_a_slot(&flow);
+        }
+
+        #[test]
+        fn a_council_whose_machine_does_not_hear_keeps_the_time_it_waits_from() {
+            let line = Line::default();
+            let mut flow = unheard();
+            let from = wait_from(&flow);
+            checks(&flow.rig.fake, HEAD, CheckState::Passed);
+            waits_as(&flow, &not_heard());
+            assert!(flow.has("gate-passed "));
+            flow.gate_is(SessionState::Finished);
+            no_slot(&flow, &line);
+            assert_eq!(line.joined(), [Some(from)]);
+            starts_with_a_slot(&flow);
+        }
+
+        #[test]
+        fn checks_that_time_out_while_a_council_waits_for_its_machine_to_hear_end_the_run() {
+            let flow = unheard();
+            flow.rig.clock.advance(Duration::from_secs(60 * 60));
+            let (step, left) = go_with(&flow, 0);
+            stuck_as(&flow, &step, "checks-timed-out", "");
+            assert_eq!(left, 0);
+            assert_eq!(flow.count("machine-waiting"), 1);
+        }
+
+        #[test]
+        fn a_failed_read_of_the_pull_request_starts_no_council_without_a_slot() {
+            let line = Line::default();
+            let reads = |flow: &Flow| {
+                let from = flow.rig.fake.calls().len();
+                checks(&flow.rig.fake, HEAD, CheckState::Passed);
+                from
+            };
+            let read = {
+                let flow = waiting_for_a_slot(&line);
+                let from = reads(&flow);
+                no_slot(&flow, &line);
+                line.joined();
+                flow.rig.fake.calls()[from..]
+                    .iter()
+                    .rposition(|(op, _)| *op == Op::PullRequest)
+                    .expect("a read of the pull request")
+            };
+
+            let flow = waiting_for_a_slot(&line);
+            let from = wait_from(&flow);
+            let at = reads(&flow) + read;
+            flow.rig.fake.fail_at(at, false);
+            let (step, left) = go_in(&flow, 0, &line);
+            assert!(matches!(step, Err(RunError::Tracker(_))), "{step:?}");
+            assert_eq!(left, 0);
+            assert!(flow.has("gate-passed "));
+            let events = flow.rig.events(&flow.run);
+            assert!(!gate_holds_slot(&events));
+            assert!(building::waits_for_a_machine(&events));
+            for _ in 0..2 {
+                no_slot(&flow, &line);
+                assert_eq!(line.joined(), [Some(from)]);
+            }
+            starts_with_a_slot(&flow);
+        }
+    }
+
+    fn resumes_from(
+        mut flow: Flow,
+        because: &str,
+        stop: impl Fn(&mut Flow),
+        start: impl Fn(&mut Flow),
+    ) {
         flow.gate_passes();
         flow.gate_is(SessionState::Finished);
         stop(&mut flow);
         let before = flow.steps().len();
         for _ in 0..12 {
-            waits(&flow);
+            waits_as(&flow, because);
             flow.rig.clock.advance(Duration::from_secs(60 * 60));
         }
         assert!(flow.starts().is_empty());

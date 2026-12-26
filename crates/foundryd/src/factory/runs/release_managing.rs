@@ -695,6 +695,7 @@ mod tests {
             paused: false,
             gates: 0,
             all_gates: false,
+            unheard: false,
         });
         assert_eq!(
             desk.ask(),

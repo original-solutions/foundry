@@ -1674,6 +1674,26 @@ describe("flow card activity row", () => {
     expect(within(show(activityCard(activity, "building"))).queryByRole("status")).toBeNull();
   });
 
+  describe("while the run waits for a machine", () => {
+    const why = "the resume waits for a machine: w3: has not heard from the coordinator for over 5 minutes";
+    const note = (card: HTMLElement) => card.querySelector("[data-wait-note]");
+
+    it.each(["building", "gate"] as Column[])("says on a %s card which machine it waits for and why, under the row", (column) => {
+      const card = show(activityCard("waiting_on_machine", column, { note: why }));
+      expect(note(card)?.textContent).toBe(why);
+      const row = within(card).getByRole("status");
+      expect(row.compareDocumentPosition(note(card) as Element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it("shows no line without a note", () => {
+      expect(note(show(activityCard("waiting_on_machine")))).toBeNull();
+    });
+
+    it("shows no note under any other activity", () => {
+      expect(note(show(activityCard("reviewing", "gate", { note: why })))).toBeNull();
+    });
+  });
+
   it("leaves the age out when activity_since is absent", () => {
     const row = within(show(activityCard("reviewing", "gate", { activity_since: undefined }))).getByRole("status");
     expect(row.textContent).toBe("Reviewing the pull request");

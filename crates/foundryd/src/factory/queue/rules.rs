@@ -229,6 +229,7 @@ pub enum StepOut {
     Failed { checks: Vec<String> },
     Beside { pull: u64 },
     TipRed { checks: Vec<String> },
+    Unanswered { out_ms: u64 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -336,6 +337,13 @@ impl Merged {
 }
 
 impl Candidate {
+    fn tries(&self) -> Tries {
+        Tries {
+            failed: self.failed.clone(),
+            misses: self.misses,
+        }
+    }
+
     fn failed_before(&self, content: &Content) -> &[String] {
         self.failed
             .as_ref()
@@ -584,10 +592,7 @@ impl<'a> Pass<'a> {
             return self.hold(pull, why);
         }
         let base = self.base(&candidate.on);
-        let tries = Tries {
-            failed: candidate.failed.clone(),
-            misses: candidate.misses,
-        };
+        let tries = candidate.tries();
         match (&candidate.result, &base) {
             (_, Base::Gone) => self.build_afresh(pull, entered),
             (Built::Refused(words), _) => self.hold(pull, Hold::BuildRefused(words.clone())),
@@ -786,6 +791,10 @@ impl<'a> Pass<'a> {
         let base = self.base(&candidate.on);
         let failed = self.with_state(&candidate.checks, |state| state == CheckState::Failed);
         match out {
+            StepOut::Unanswered { out_ms } => {
+                let since_ms = self.snapshot.now_ms.saturating_sub(*out_ms);
+                (since_ms >= LANDING_MS).then_some(false)
+            }
             StepOut::Beside { pull: beside } => {
                 let there = self.places.iter().any(|(pull, _)| pull == beside);
                 (!there || !self.red.is_empty()).then_some(false)
@@ -859,7 +868,15 @@ impl<'a> Pass<'a> {
         } else {
             self.next_base()
         };
-        self.build(pull, entered, on, Tries::default());
+        self.build(pull, entered, on, self.tries_kept(pull));
+    }
+
+    fn tries_kept(&self, pull: &Pull) -> Tries {
+        let aside = matches!(pull.place, Place::Out(StepOut::Unanswered { .. }));
+        pull.current()
+            .filter(|candidate| aside && self.base(&candidate.on) != Base::Gone)
+            .map(Candidate::tries)
+            .unwrap_or_default()
     }
 
     fn next_base(&self) -> String {

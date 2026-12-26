@@ -39,7 +39,7 @@ fn a_commit_call_github_refuses_holds_it_and_is_no_conflict() {
 }
 
 #[test]
-fn a_build_github_never_answers_is_tried_a_few_times_then_waits_for_a_person() {
+fn a_build_github_never_answers_is_tried_a_few_times_then_steps_aside() {
     let queue = Queue::with(&[12, 13]);
     queue
         .rig
@@ -60,8 +60,8 @@ fn a_build_github_never_answers_is_tried_a_few_times_then_waits_for_a_person() {
     }
     let board = queue.passes(3);
     let card = queue.card(&board, 12);
-    assert_eq!(card.state, RunQueueState::Person, "{:?}", queue.steps(12));
-    assert!(keys(&card)[0].starts_with("build-refused:"), "{card:?}");
+    assert_eq!(card.state, RunQueueState::Waiting, "{:?}", queue.steps(12));
+    assert_eq!(keys(&card), Vec::<&str>::new());
     assert_eq!(queue.card(&board, 13).state, RunQueueState::Testing);
     let asked = merges();
     queue.passes(3);

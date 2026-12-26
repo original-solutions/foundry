@@ -173,6 +173,7 @@ mod an_instructors_comment {
             run: Some(run.clone()),
             origin: None,
             director_thread: false,
+            cut_off: false,
         }
     }
 

@@ -2636,6 +2636,7 @@ fn a_run_call_for_a_deleted_session_is_refused_as_not_here_yet_and_answered_by_n
                         run: None,
                         origin: None,
                         director_thread: false,
+                        cut_off: false,
                     },
                 });
                 // As sync applies B's records on A, and as A keeps its own.

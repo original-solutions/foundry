@@ -7,6 +7,8 @@ use super::members::Member;
 use super::rules::{self, Hold, Notice, Place, Pull, Snapshot, Stop};
 use crate::factory::ledger::steps::QueueHeldKind;
 
+const NOT_ANSWERING: &str = "GitHub is not answering";
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Board {
     pub runs: BTreeMap<RunId, RunQueue>,
@@ -162,6 +164,7 @@ pub(super) fn runs(
                         .position(|pull| *pull == member.pull)
                         .and_then(|at| u32::try_from(at + 1).ok()),
                     next,
+                    why: member.unanswered().then(|| NOT_ANSWERING.to_owned()),
                     ..card(
                         match member.now.place {
                             Place::Window { .. } => RunQueueState::Testing,

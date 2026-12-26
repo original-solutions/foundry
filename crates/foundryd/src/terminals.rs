@@ -68,6 +68,7 @@ pub enum TerminalError {
     Holder {
         id: TerminalId,
         source: protocol::Error,
+        connected: bool,
     },
     #[error(transparent)]
     Store(#[from] StoreError),
@@ -80,7 +81,21 @@ impl TerminalError {
         Self::Holder {
             id,
             source: source.into(),
+            connected: true,
         }
+    }
+
+    pub(crate) fn may_have_reached_the_holder(&self) -> bool {
+        !matches!(
+            self,
+            Self::Start { .. }
+                | Self::Refused { .. }
+                | Self::NotConnected { .. }
+                | Self::Holder {
+                    connected: false,
+                    ..
+                }
+        )
     }
 
     fn for_a_waiter(&self) -> Option<Self> {
@@ -100,9 +115,14 @@ impl TerminalError {
                 id: *id,
                 source: io::Error::new(source.kind(), source.to_string()),
             },
-            Self::Holder { id, source } => Self::Holder {
+            Self::Holder {
+                id,
+                source,
+                connected,
+            } => Self::Holder {
                 id: *id,
                 source: copy_protocol_error(source),
+                connected: *connected,
             },
             Self::Store(_) | Self::Interrupted(_) => return None,
         })
@@ -1216,7 +1236,13 @@ impl Wire {
                 }
                 return Ok(());
             }
-            Err(Unreachable::Failed(e)) => return Err(TerminalError::holder(self.id, e)),
+            Err(Unreachable::Failed(e)) => {
+                return Err(TerminalError::Holder {
+                    id: self.id,
+                    source: e.into(),
+                    connected: false,
+                });
+            }
         };
         self.ask(&mut stream, &[&Request::Close], Answer::End).await
     }
@@ -1260,10 +1286,7 @@ impl Wire {
                 id: self.id,
                 reason,
             }),
-            Ok(Err(source)) => Err(TerminalError::Holder {
-                id: self.id,
-                source,
-            }),
+            Ok(Err(source)) => Err(TerminalError::holder(self.id, source)),
             Err(_) => Err(TerminalError::holder(self.id, no_answer())),
         }
     }
@@ -2353,7 +2376,7 @@ mod tests {
         assert!(
             matches!(
                 &error,
-                TerminalError::Holder { id: h, source: protocol::Error::Io(_) } if *h == id
+                TerminalError::Holder { id: h, source: protocol::Error::Io(_), .. } if *h == id
             ),
             "{error:?}"
         );
@@ -2956,6 +2979,37 @@ mod tests {
         })
         .await;
         assert_eq!(held(&store, setup.me, id).unwrap().body.exit_code, Some(5));
+        holder.abort();
+    }
+
+    #[tokio::test]
+    async fn a_close_that_never_connected_or_was_refused_did_not_reach_the_holder() {
+        let setup = Setup::new();
+        let (terminals, store) = setup.daemon();
+        let (unconnected, _socket, lock_path) = refusing_terminal(&setup, &store);
+        let _lock = take_lock(&lock_path, FlockArg::LockExclusiveNonblock);
+        let refused = put_running(&store, setup.me);
+        let holder = stand_in(
+            setup.socket(refused),
+            vec![(vec![Reply::Refused("not now".into())], true); 8],
+        );
+        terminals.reattach_all().await.unwrap();
+        for id in [unconnected, refused] {
+            let error = terminals.close(id).await.unwrap_err();
+            assert!(!error.may_have_reached_the_holder(), "{error:?}");
+        }
+        holder.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_close_that_is_not_answered_in_time_may_have_reached_the_holder() {
+        let setup = Setup::new();
+        let (terminals, store) = setup.daemon();
+        let id = put_running(&store, setup.me);
+        let holder = stand_in(setup.socket(id), vec![]);
+        terminals.reattach_all().await.unwrap();
+        let error = terminals.close(id).await.unwrap_err();
+        assert!(error.may_have_reached_the_holder(), "{error:?}");
         holder.abort();
     }
 

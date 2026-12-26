@@ -73,6 +73,7 @@ use super::ledger::events::{Cause, CauseStep, Event, Outcome, PrEnd};
 use super::ledger::{Ledger, LedgerError};
 use super::lifecycle::{Action, Event as LifecycleEvent, InvalidTransition, State, transition};
 use super::messages::{self, Message, WorkLeft};
+use super::placing;
 use super::text;
 use super::worker::{FleetView, HostWorker, LeaseLost, Target, Worker, WorkerError};
 use crate::clock::Clock;
@@ -237,6 +238,7 @@ const PULL_REQUEST_UNREAD: &str = "Reading the pull request…";
 pub struct RunReads {
     runs: BTreeMap<RunId, Kept>,
     pub(super) shadows: shadow::Shadows,
+    archive_owed: bool,
     pub(in crate::factory) queue: super::queue::members::Queues,
     unanswered: BTreeMap<RunId, Unanswered>,
 }
@@ -324,6 +326,14 @@ impl RunReads {
     /// Keeps only the runs `keep` answers true for.
     pub fn retain(&mut self, mut keep: impl FnMut(&RunId) -> bool) {
         self.runs.retain(|run, _| keep(run));
+    }
+
+    pub(super) fn owe_an_archive(&mut self) {
+        self.archive_owed = true;
+    }
+
+    pub(in crate::factory) fn take_owed_archive(&mut self) -> bool {
+        std::mem::take(&mut self.archive_owed)
     }
 
     pub(super) fn not_shown_for(&mut self, run: &RunId, online: bool, now: Duration) -> Duration {
@@ -494,6 +504,11 @@ impl RunReads {
 impl<'a> RunContext<'a> {
     pub fn target_name(&self, target: Target) -> String {
         messages::target_name(target, &self.settings.machines)
+    }
+
+    pub(super) fn not_heard(&self, target: Target) -> Option<String> {
+        placing::has_not_heard(self.view.held(target), self.project.id)
+            .then(|| placing::not_heard(&self.target_name(target)))
     }
 
     /// The issue numbered `issue` as the pass's snapshot holds it: `None` with no snapshot, or
@@ -2815,6 +2830,7 @@ pub(crate) mod testing {
                 run: None,
                 origin: None,
                 director_thread: false,
+                cut_off: false,
             },
         }
     }

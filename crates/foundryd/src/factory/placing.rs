@@ -108,10 +108,21 @@ pub struct InLine {
     pub of: usize,
 }
 
+pub const NOT_HEARD: &str = "has not heard from the coordinator for over 5 minutes";
+
+pub(crate) fn has_not_heard(held: Option<&MachineHeld>, project: ProjectId) -> bool {
+    held.is_some_and(|held| held.unheard.contains(&project))
+}
+
+pub(crate) fn not_heard(machine: &str) -> String {
+    format!("{machine}: {NOT_HEARD}")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct For<'a> {
     login: &'a str,
     allowed: Option<BTreeSet<MachineId>>,
+    heard: Option<ProjectId>,
 }
 
 impl<'a> For<'a> {
@@ -119,6 +130,7 @@ impl<'a> For<'a> {
         For {
             login,
             allowed: None,
+            heard: None,
         }
     }
 
@@ -131,7 +143,25 @@ impl<'a> For<'a> {
                 .filter(|machine| allowed.contains(machine))
                 .collect()
         });
-        For { login, allowed }
+        For {
+            login,
+            allowed,
+            heard: None,
+        }
+    }
+
+    pub fn heard_in(self, project: ProjectId) -> Self {
+        For {
+            heard: Some(project),
+            ..self
+        }
+    }
+
+    fn unheard(&self, held: Option<&MachineHeld>, need: Need) -> bool {
+        !matches!(need, Need::Gate | Need::Thread { .. })
+            && self
+                .heard
+                .is_some_and(|project| has_not_heard(held, project))
     }
 
     fn allowed(&self, need: Need) -> Option<&BTreeSet<MachineId>> {
@@ -328,14 +358,18 @@ pub fn place_run<'a>(
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Kept {
+    pub project: ProjectId,
     pub login: String,
     pub name: String,
     pub machines: BTreeSet<MachineId>,
+    pub only_where_heard: bool,
 }
 
 impl Kept {
-    fn wants(&self, machine: MachineId) -> bool {
-        self.machines.is_empty() || self.machines.contains(&machine)
+    fn wants(&self, machine: MachineId, held: &MachineHeld) -> bool {
+        held.logins.contains(&self.login)
+            && (self.machines.is_empty() || self.machines.contains(&machine))
+            && !(self.only_where_heard && has_not_heard(Some(held), self.project))
     }
 }
 
@@ -365,12 +399,13 @@ pub struct Refused {
     pub paused: bool,
     pub gates: usize,
     pub all_gates: bool,
+    pub unheard: bool,
     pub allowed: Allowed,
 }
 
 impl Refused {
     pub fn waits(&self) -> bool {
-        self.busy || self.paused || self.allowed != Allowed::Any
+        self.busy || self.paused || self.unheard || self.allowed != Allowed::Any
     }
 
     pub fn of_allowed_machines(&self) -> Option<String> {
@@ -476,6 +511,7 @@ pub fn could_take<'a>(
                 && !paused.contains(machine)
                 && allowed.is_none_or(|allowed| allowed.contains(machine))
                 && not_held(view.held(target), view.protocol(target), who.login, need).is_none()
+                && !who.unheard(view.held(target), need)
         })
         .collect()
 }
@@ -607,6 +643,7 @@ fn pick(
     let mut candidates = Vec::new();
     let mut gate_kept: BTreeSet<MachineId> = BTreeSet::new();
     let mut held_back = false;
+    let mut unheard = false;
     for sample in &samples {
         let machine = sample.owner;
         let target = Target::Machine(machine);
@@ -639,6 +676,10 @@ fn pick(
                 machine,
                 format!("{}: {why}", settings.machine_name(machine)),
             );
+        } else if online && who.unheard(view.held(target), need) {
+            refused.insert(machine, not_heard(&settings.machine_name(machine)));
+            held_back = true;
+            unheard = true;
         } else if online
             && for_gates.machines.contains(&machine)
             && !settings.paused.contains(&machine)
@@ -750,6 +791,7 @@ fn pick(
         kept_for: kept_names,
         busy,
         paused,
+        unheard,
         allowed: match allowed {
             Some(_) => Allowed::Waiting,
             None => Allowed::Any,
@@ -812,7 +854,7 @@ fn kept_for(machine: MachineId, held: Option<&MachineHeld>, kept: &[Kept]) -> Ve
     };
     let mut names: Vec<String> = Vec::new();
     for keep in kept {
-        if keep.wants(machine) && held.logins.contains(&keep.login) && !names.contains(&keep.name) {
+        if keep.wants(machine, held) && !names.contains(&keep.name) {
             names.push(keep.name.clone());
         }
     }
@@ -1811,9 +1853,11 @@ mod tests {
 
     fn kept(login: &str, name: &str) -> Kept {
         Kept {
+            project: ProjectId::random(),
             login: login.to_owned(),
             name: name.to_owned(),
             machines: BTreeSet::new(),
+            only_where_heard: false,
         }
     }
 
@@ -4481,6 +4525,118 @@ mod tests {
             assert!(!refused.all_gates);
             assert_eq!(refused.gates, 0);
             assert!(refused.paused && refused.busy);
+        }
+    }
+
+    mod not_heard_from_the_coordinator {
+        use super::*;
+
+        fn able() -> MachineHeld {
+            MachineHeld {
+                review: true,
+                ..holds(&[LOGIN], true)
+            }
+        }
+
+        const UNHEARD: &str = "vps: has not heard from the coordinator for over 5 minutes";
+        const EVERY_NEED: [(Need, bool); 8] = [
+            (Need::Run, true),
+            (Need::GateSession, true),
+            (Need::Arbiter, true),
+            (Need::Director, true),
+            (Need::ReleaseManager, true),
+            (Need::Council, true),
+            (Need::Shadow, true),
+            (Need::Gate, false),
+        ];
+
+        fn project() -> ProjectId {
+            ProjectId(uuid::Uuid::from_u128(7))
+        }
+
+        fn who() -> For<'static> {
+            For::any(LOGIN).heard_in(project())
+        }
+
+        fn unheard(projects: &[ProjectId]) -> MachineHeld {
+            MachineHeld {
+                unheard: projects.to_vec(),
+                ..able()
+            }
+        }
+
+        fn view(machines: &[(MachineId, MachineHeld)]) -> StoreView {
+            let mut view = StoreView::builder();
+            for (machine, held) in machines {
+                view = view
+                    .sample(sample(*machine, 0, 0.1))
+                    .held(*machine, held.clone())
+                    .online(*machine);
+            }
+            view.build()
+        }
+
+        fn check(
+            view: &StoreView,
+            settings: &SharedSettings,
+            who: For<'_>,
+            need: Need,
+        ) -> Result<MachineId, Refused> {
+            place_check(view, settings, who, need, &|_| 0, &ForGates::default())
+        }
+
+        #[test]
+        fn a_machine_takes_no_session_until_it_hears_the_coordinator_and_the_work_waits() {
+            let (_, vps, settings) = two();
+            let view = view(&[(vps, unheard(&[project()]))]);
+            for (need, refuses) in EVERY_NEED {
+                let placed = check(&view, &settings, who(), need);
+                let could = could_take(&view, &BTreeSet::new(), who(), need);
+                if !refuses {
+                    assert_eq!((placed, could), (Ok(vps), vec![vps]), "{need:?}");
+                    continue;
+                }
+                let refused = placed.unwrap_err();
+                assert_eq!(refused.reasons, [UNHEARD], "{need:?}");
+                assert!(refused.unheard && refused.waits(), "{need:?}");
+                assert_eq!(could, [], "{need:?}");
+            }
+        }
+
+        #[test]
+        fn the_work_goes_to_a_machine_that_hears_the_coordinator() {
+            let (mac, vps, settings) = two();
+            let view = view(&[(mac, able()), (vps, unheard(&[project()]))]);
+            for (need, _) in EVERY_NEED.into_iter().filter(|(_, refuses)| *refuses) {
+                assert_eq!(check(&view, &settings, who(), need), Ok(mac), "{need:?}");
+            }
+        }
+
+        #[test]
+        fn another_projects_coordinator_does_not_matter() {
+            let (_, vps, settings) = two();
+            let view = view(&[(vps, unheard(&[ProjectId(uuid::Uuid::from_u128(8))]))]);
+            assert_eq!(check(&view, &settings, who(), Need::Run), Ok(vps));
+        }
+
+        #[test]
+        fn a_machine_that_could_not_take_it_anyway_is_named_for_that() {
+            let (_, vps, settings) = two();
+            let mut held = unheard(&[project()]);
+            held.logins.clear();
+            let refused = check(&view(&[(vps, held)]), &settings, who(), Need::Run).unwrap_err();
+            assert_eq!(refused.reasons, ["vps: no token for rawphp"]);
+            assert!(!refused.unheard && !refused.waits());
+        }
+
+        #[test]
+        fn a_paused_machine_beside_it_is_not_what_the_work_waits_for() {
+            let (mac, vps, mut settings) = two();
+            settings.paused.insert(mac);
+            let view = view(&[(mac, able()), (vps, unheard(&[project()]))]);
+            let refused = check(&view, &settings, who(), Need::Run).unwrap_err();
+            assert_eq!(refused.reasons, ["mac: paused", UNHEARD]);
+            assert!(refused.unheard && !refused.paused);
         }
     }
 }

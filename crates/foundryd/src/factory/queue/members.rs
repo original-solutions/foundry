@@ -2,10 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{QueueRecord, RunEvent, RunId, RunQueue};
 
+use super::candidate;
 use super::entry::{Facts, Project};
-use super::history::{self, Made, Now, Past};
+use super::history::{self, Made, Now, Past, Written};
 use super::landed;
-use super::rules::{Built, Candidate, Check, CheckState, Content, Landing, Merged, Place, Pull};
+use super::rules::{
+    Built, Candidate, Check, CheckState, Content, Landing, Merged, Place, Pull, StepOut,
+};
 use crate::factory::config::ProjectConfig;
 use crate::factory::github::read::{CommitShape, Comparison};
 use crate::factory::github::{RefCheck, RefCheckState};
@@ -150,6 +153,14 @@ impl Member {
             && self
                 .joined_under()
                 .is_some_and(|head| self.past.named.get(&k).is_some_and(|named| named == head))
+    }
+
+    pub(super) fn unanswered(&self) -> bool {
+        matches!(self.now.place, Place::Out(StepOut::Unanswered { .. }))
+    }
+
+    pub(super) fn aside_key(&self) -> String {
+        candidate::branch(self.pull, self.at())
     }
 
     pub(super) fn windowed(&self) -> bool {
@@ -358,7 +369,7 @@ pub(super) fn pulls(
                     .and_then(|record| record.next.iter().position(|run| *run == member.run))
                     .and_then(|at| u64::try_from(at).ok()),
                 sent_back: member.past.sent_back,
-                place: member.now.place.clone(),
+                place: place(ctx, member),
                 built: member.past.built,
                 candidate,
                 earlier,
@@ -367,10 +378,22 @@ pub(super) fn pulls(
         .collect()
 }
 
+fn place(ctx: &RunContext<'_>, member: &Member) -> Place {
+    if member.unanswered() {
+        let out_ms = written_ms(ctx, member.now.out_at, &member.aside_key());
+        return Place::Out(StepOut::Unanswered { out_ms });
+    }
+    member.now.place.clone()
+}
+
 pub(super) fn built_ms(ctx: &RunContext<'_>, member: &Member, commit: &str) -> u64 {
-    match member.now.built_at {
-        Some(built) if built.generation == ctx.ledger.generation() => built.ms,
-        _ => first_seen(ctx, commit),
+    written_ms(ctx, member.now.built_at, commit)
+}
+
+fn written_ms(ctx: &RunContext<'_>, at: Option<Written>, key: &str) -> u64 {
+    match at {
+        Some(at) if at.generation == ctx.ledger.generation() => at.ms,
+        _ => first_seen(ctx, key),
     }
 }
 

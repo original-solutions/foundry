@@ -934,6 +934,7 @@ fn holds(login: &str) -> foundry_proto::factory::MachineHeld {
         claude: None,
         hub: None,
         skipped: Vec::new(),
+        unheard: Vec::new(),
     }
 }
 
@@ -3550,6 +3551,7 @@ fn peer_session(owner: MachineId, version: u64, state: SessionState) -> AnyRecor
             run: None,
             origin: None,
             director_thread: false,
+            cut_off: false,
         },
     })
 }

@@ -99,7 +99,7 @@ use crate::factory::messages::{
 use crate::factory::runs::building::SESSION_WAITING;
 use crate::factory::runs::directing::NO_TEXT_TO_EDIT;
 use crate::factory::runs::progress::shown_name;
-use crate::factory::status::{Freshness, SPENT_UNTIL, believed};
+use crate::factory::status::{Freshness, SPENT_UNTIL, believed, factory_on};
 use crate::lock::lock;
 use crate::machine::{Over, over_limits};
 use crate::raise::{Fleet, Item, Kind, Source, title};
@@ -250,17 +250,6 @@ pub struct FactoryFleet<'a> {
 struct OnProject<'a> {
     project: &'a Project,
     believed: Option<(MachineId, &'a FactoryStatus)>,
-}
-
-/// Each project of `settings` whose factory is on.
-fn factory_on(settings: &SharedSettings) -> impl Iterator<Item = &Project> {
-    settings.projects.iter().filter(|project| {
-        settings
-            .project_factory
-            .get(&project.id)
-            .is_some_and(|f| f.on)
-            || settings.project_host.get(&project.id).is_some_and(|h| h.on)
-    })
 }
 
 /// Each project whose factory is on, with its believed status.
@@ -2315,6 +2304,7 @@ mod tests {
                 run: None,
                 origin: None,
                 director_thread: false,
+                cut_off: false,
             };
             self.put_session(owner, body.clone(), false);
             body
@@ -6447,6 +6437,7 @@ mod tests {
             run: None,
             origin: None,
             director_thread: false,
+            cut_off: false,
         };
         world.put_session(me, session.clone(), false);
         assert_eq!(world.of(Kind::SetupFailed).len(), 1);
@@ -6948,6 +6939,7 @@ mod tests {
                 run: None,
                 origin: None,
                 director_thread: false,
+                cut_off: false,
             },
         });
         {
@@ -6995,6 +6987,7 @@ mod tests {
             run: None,
             origin: None,
             director_thread: false,
+            cut_off: false,
         };
         let record = AnyRecord::Session(Record {
             owner: me,
@@ -9901,6 +9894,7 @@ mod tests {
                     run: None,
                     origin: Some(Origin::Scheduled { schedule, slot }),
                     director_thread: false,
+                    cut_off: false,
                 },
             })
         }

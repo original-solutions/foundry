@@ -224,8 +224,11 @@ static SCENES: [&Scene; 10] = [
 ];
 
 impl Scene {
-    fn never_answers(&self, (op, call): &(Op, String)) -> bool {
-        std::ptr::eq(self, &GITHUB_NEVER_ANSWERS_A_LANDING)
+    fn scripts_the_failure_of(&self, (op, call): &(Op, String), lose: bool) -> bool {
+        if std::ptr::eq(self, &unanswered_build::GITHUB_DOES_NOT_ANSWER_A_BUILD) {
+            return unanswered_build::scripts_the_failure_of(*op, call, lose);
+        }
+        lose && std::ptr::eq(self, &GITHUB_NEVER_ANSWERS_A_LANDING)
             && *op == Op::MergeIntoQueueRef
             && call.starts_with(&candidate::landing_branch(13, 2))
     }
@@ -302,11 +305,14 @@ impl Story {
     }
 
     fn lasting(&self, pr: u64) -> Vec<String> {
-        self.steps(pr)
+        let steps = self.steps(pr);
+        let mut lasting: Vec<_> = steps
             .iter()
             .filter(|step| TOLD.contains(&step.split(' ').next().unwrap()))
             .map(|step| kind_of(step))
-            .collect()
+            .collect();
+        lasting.dedup_by(|step, last| step == last && step == unanswered_build::ASIDE);
+        lasting
     }
 
     fn until_it_rests(&mut self) {
@@ -465,7 +471,7 @@ fn the_scene_ends_the_same_wherever_it_stops(scene: &'static Scene) {
             story.queue.rig.fake.fail_at(index, lose);
             let (story, ending) = story.told();
             let at = format!("call {index} {:?} lost {lose}", calls[index]);
-            let scripted = lose && scene.never_answers(&calls[index]);
+            let scripted = scene.scripts_the_failure_of(&calls[index], lose);
             assert_eq!(story.stops, usize::from(!scripted), "{at}");
             story.uses_only_what_was_built(&at);
             assert_eq!(&ending, whole, "{at}");
@@ -571,4 +577,59 @@ fn a_restart_at_any_step_of_a_check_that_never_runs_ends_the_same() {
 #[test]
 fn a_restart_at_any_step_of_a_landing_never_answered_ends_the_same() {
     the_scene_ends_the_same_wherever_it_stops(&GITHUB_NEVER_ANSWERS_A_LANDING);
+}
+
+mod unanswered_build {
+    use super::*;
+
+    pub(super) static GITHUB_DOES_NOT_ANSWER_A_BUILD: Scene = Scene {
+        pulls: &[12, 13],
+        opens: with_both,
+        before_each_pass: |queue| {
+            queue.later(5 * MINUTE);
+            let aside = queue.words(12).contains(&"queue-stepped-out".to_owned());
+            let tree = FakeMerge::Tree("c".repeat(40));
+            merged_onto_the_tip(queue, if aside { tree } else { FakeMerge::NoAnswer });
+        },
+        checks: all_pass,
+        then: &[],
+    };
+
+    pub(super) const ASIDE: &str = "queue-stepped-out unanswered";
+    const TRIES: u32 = 6;
+
+    pub(super) fn scripts_the_failure_of(op: Op, call: &str, lose: bool) -> bool {
+        let names = |k| {
+            [candidate::build_branch(12, k), candidate::branch(12, k)]
+                .iter()
+                .any(|branch| call.split(' ').any(|word| word == branch))
+        };
+        match op {
+            Op::DeleteQueueRef => names(TRIES + 1),
+            _ if names(TRIES) || names(TRIES + 1) => true,
+            Op::MergeIntoQueueRef => lose && (1..TRIES).any(names),
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn it_steps_aside_once_and_is_built_when_github_answers() {
+        let (story, ending) = Story::of(&GITHUB_DOES_NOT_ANSWER_A_BUILD).told();
+        assert_eq!(story.stops, 0);
+        assert_eq!(
+            ending.steps[&12],
+            [
+                "queue-joined itself",
+                ASIDE,
+                "queue-built",
+                "queue-result passed"
+            ]
+        );
+        assert_eq!(story.queue.built(12).unwrap().0, TRIES + 1);
+    }
+
+    #[test]
+    fn a_restart_at_any_step_of_it_ends_the_same() {
+        the_scene_ends_the_same_wherever_it_stops(&GITHUB_DOES_NOT_ANSWER_A_BUILD);
+    }
 }

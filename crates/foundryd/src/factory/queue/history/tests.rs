@@ -203,6 +203,31 @@ fn one_that_steps_out_keeps_its_candidate() {
 }
 
 #[test]
+fn one_github_does_not_answer_for_is_out_since_its_step_until_it_enters_again() {
+    let unanswered = Step::QueueSteppedOut {
+        head: HEAD.into(),
+        k: 1,
+        why: QueueSteppedOut::Unanswered,
+    };
+    let steps = [joined(HEAD), window(1), building(1), unanswered, window(2)];
+    let now = told(&steps[..4]).now;
+    let out = StepOut::Unanswered { out_ms: 0 };
+    assert_eq!(now.place, Place::Out(out));
+    let at = Written {
+        generation: 3,
+        ms: 1003,
+    };
+    assert_eq!(now.out_at, Some(at));
+    assert_eq!(told(&steps).now.out_at, None);
+    let left = Step::QueueLeft {
+        head: HEAD.into(),
+        why: "lint has not finished".into(),
+    };
+    let gone = [&steps[..4], &[left]].concat();
+    assert_eq!(told(&gone).now.out_at, None);
+}
+
+#[test]
 fn one_that_left_or_was_sent_back_is_in_no_place() {
     let left = Step::QueueLeft {
         head: HEAD.into(),

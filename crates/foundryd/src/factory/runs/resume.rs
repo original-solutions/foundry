@@ -295,6 +295,7 @@ use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::record::{Record, Workspace};
 use foundry_proto::state::SessionState;
 
+use super::feedback;
 use super::gating::{self, Interrupted};
 use super::progress::{
     self, Current, Seen, UNREACHABLE_FOR, build_workspaces, feedback_name, highest_feedback_round,
@@ -329,6 +330,11 @@ use crate::workspaces::{Checkout, FactoryTag, Setup};
 
 /// The public reason of a run whose session's machine stayed unreachable.
 pub const MACHINE_UNREACHABLE: &str = "the session's machine has been unreachable for 15 minutes";
+
+pub const CUT_OFF: &str = "the worker had not heard from the coordinator for 10 minutes, so it \
+     ended the session";
+
+const SESSION_CUT_OFF: &str = "session-cut-off";
 
 pub const CLAIM_BRANCH_KEPT: &str = "every allowed machine still keeps this claim's branch in an \
      archived workspace, so the claim cannot be made there again: set factory:ready to claim the \
@@ -454,11 +460,11 @@ pub fn placed(ctx: &RunContext<'_>, run: &RunId, target: Target) -> Result<Resum
 /// active one is in the ledger: the newest session's (`session_launched`), the build workspace
 /// before a session starts (`workspace-created`) and the resume workspace being made. A name
 /// whose workspace is being asked for (its create requested, its answer not recorded) is
-/// never an orphan. The names are the build's, the resumes' and the feedback rounds'; a gate's
-/// is the gate's. A feedback workspace is an orphan only when a higher-numbered one shows,
-/// since which one is active is the feedback step's (task 28) to record. Every workspace of a
-/// run that ended is an orphan, except those of a stuck run, which are kept to be looked at.
-/// It reads no worker and no clock.
+/// never an orphan, except on a machine the resume gave up before it asked another. The
+/// names are the build's, the resumes' and the feedback rounds'; a gate's is the gate's. A
+/// feedback workspace is an orphan when a higher-numbered one shows, or when its round gave its
+/// machine up and went elsewhere. Every workspace of a run that ended is an orphan, except those
+/// of a stuck run, which are kept to be looked at. It reads no worker and no clock.
 pub fn orphans(
     view: &dyn FleetView,
     project: ProjectId,
@@ -511,6 +517,7 @@ pub fn orphans(
             }
         }
     }
+    let feedback = feedback::Round::read(events);
     let scan = scan_of(events);
     let named = named_workspaces(view, project, run, &seen, scan);
     let newest_feedback = named
@@ -526,13 +533,20 @@ pub fn orphans(
             let id = record.body.id;
             let superseded = match kind {
                 Kind::Feedback(k) => {
-                    everything || newest_feedback.is_some_and(|newest| *k < newest)
+                    everything
+                        || newest_feedback.is_some_and(|newest| *k < newest)
+                        || feedback
+                            .as_ref()
+                            .is_some_and(|round| round.left_behind(*k, record.owner, id))
                 }
                 Kind::Build | Kind::Resume(_) => true,
             };
             superseded
                 && !active.contains(&id)
-                && !being_asked.contains(&record.body.name)
+                && (!being_asked.contains(&record.body.name)
+                    || round.as_ref().is_some_and(|round| {
+                        *kind == Kind::Resume(round.k) && round.left_behind(record.owner)
+                    }))
                 && view.online(Target::Machine(record.owner))
         })
         .map(|(_, record)| record.body.id)
@@ -724,6 +738,17 @@ impl Ended {
             ),
         }
     }
+
+    fn cut_off(&self) -> (StuckCode, Stop) {
+        let (_, Stop { session_text, .. }) = self.stop();
+        (
+            StuckCode::SessionEndedBadly,
+            Stop {
+                session_text,
+                ..Stop::new(CUT_OFF)
+            },
+        )
+    }
 }
 
 /// Where the branch of a resume comes from.
@@ -754,6 +779,13 @@ pub(super) struct Round {
     pub(super) ending_sessions: bool,
     /// A session was launched since, and no launch came after it.
     launched: bool,
+}
+
+impl Round {
+    fn left_behind(&self, owner: MachineId) -> bool {
+        self.gave_up.contains(&owner)
+            && matches!(self.target, Some(Target::Machine(target)) if target != owner)
+    }
 }
 
 /// The newest `session_interrupted` line that is a resume, and the steps after it.
@@ -2051,8 +2083,30 @@ fn resumes_this_round(events: &[RunEvent]) -> u64 {
         .map_or(0, |at| at + 1);
     events[round..]
         .iter()
-        .filter(|event| resume_interrupted(event))
+        .filter(|event| resume_interrupted(event) && !interrupted_by_a_cut_off(event))
         .count() as u64
+}
+
+fn interrupted_by_a_cut_off(event: &RunEvent) -> bool {
+    event
+        .cause
+        .as_ref()
+        .is_some_and(|cause| cause["reason"] == SESSION_CUT_OFF)
+}
+
+fn was_cut_off(ctx: &RunContext<'_>, seen: &Seen, ended: &Ended) -> Result<bool, RunError> {
+    let Some(thread) = &seen.thread_id else {
+        return Ok(false);
+    };
+    let unreadable = matches!(ended, Ended::TurnUnreadable(_));
+    Ok(!unreadable && ctx.view.session_cut_off(session_id(thread)?))
+}
+
+fn after_a_cut_off(cut_off: bool, reason: &str) -> String {
+    match cut_off {
+        true => format!("{CUT_OFF}, and {reason}"),
+        false => reason.to_owned(),
+    }
 }
 
 /// The first pass: the cap, the branch, the decision, and the archive of the earlier workspace.
@@ -2076,7 +2130,11 @@ fn decide(
         .as_ref()
         .map_or(0, |interruption| interruption.resumes);
     let used = resumes_this_round(events);
-    let (code, stop) = ended.stop();
+    let cut_off = was_cut_off(ctx, seen, ended)?;
+    let (code, stop) = match cut_off {
+        true => ended.cut_off(),
+        false => ended.stop(),
+    };
     // The machine is gone: nothing can be asked of it, and it ends its own sessions.
     if *ended == Ended::Unreachable {
         at.worktree = None;
@@ -2089,13 +2147,13 @@ fn decide(
         at.worktree = None;
         return stuck(ctx, run, at, code, stop);
     }
-    if used >= ctx.config.limits.interruption_resumes {
+    if !cut_off && used >= ctx.config.limits.interruption_resumes {
         return stuck(ctx, run, at, code, stop);
     }
     // A resume starts a session, which the approval must stand behind.
     if seen.approved_at.is_none() {
         let stop = Stop {
-            reason: CANNOT_CONFIRM.into(),
+            reason: after_a_cut_off(cut_off, CANNOT_CONFIRM),
             detail: Some(recorded_reason(&stop)),
             ..Stop::default()
         };
@@ -2105,7 +2163,7 @@ fn decide(
         Branch::Use(branch) => branch,
         Branch::Refused => {
             let stop = Stop {
-                reason: LAUNCH_FAILED.into(),
+                reason: after_a_cut_off(cut_off, LAUNCH_FAILED),
                 detail: Some(BRANCH_REFUSED.into()),
                 ..Stop::default()
             };
@@ -2124,7 +2182,13 @@ fn decide(
             t3_error: None,
             ended_in_pass: 0,
         },
-        &Cause::new(CauseStep::Advance, "session-interrupted"),
+        &Cause::new(
+            CauseStep::Advance,
+            match cut_off {
+                true => SESSION_CUT_OFF,
+                false => "session-interrupted",
+            },
+        ),
     )?;
     let old = old_workspace(seen)?;
     archive_old(ctx, run, RoundKind::Resume, old, k, Records::Both)?;
