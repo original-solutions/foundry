@@ -348,6 +348,66 @@ mod sent_back_twice_waits_for_a_press {
         never_joined(&queue, &third);
     }
 
+    fn not_held(queue: &Queue, board: &Board) {
+        let card = board.runs.get(&queue.run(12));
+        assert!(
+            card.is_none_or(|card| card.state != RunQueueState::Person
+                && !keys(card)
+                    .iter()
+                    .any(|key| key.starts_with("sent-back-twice"))),
+            "{card:?} {:?}",
+            queue.steps(12)
+        );
+    }
+
+    fn waits_for_its_round(queue: &Queue) {
+        let board = queue.passes(2);
+        let card = queue.card(&board, 12);
+        assert_eq!(card.state, RunQueueState::Out, "{:?}", queue.steps(12));
+        not_held(queue, &board);
+    }
+
+    #[test]
+    fn its_round_still_waits_after_a_restart_while_paused() {
+        let mut queue = sent_back_in_two_runs();
+        waits_for_its_round(&queue);
+        queue.rig.settings.fleet.paused = true;
+        waits_for_its_round(&queue);
+        queue.restart();
+        waits_for_its_round(&queue);
+    }
+
+    #[test]
+    fn its_round_still_waits_after_a_restart_while_the_project_is_stopped() {
+        let mut queue = sent_back_in_two_runs();
+        waits_for_its_round(&queue);
+        queue.rig.fake.put_ruleset(
+            REPO,
+            RULESET,
+            RulesetView {
+                name: "main".into(),
+                current_user_can_bypass: Some("always".into()),
+            },
+        );
+        waits_for_its_round(&queue);
+        queue.restart();
+        waits_for_its_round(&queue);
+    }
+
+    #[test]
+    fn one_merged_after_its_press_is_not_held() {
+        let mut queue = sent_back_in_two_runs();
+        queue.next_run(12);
+        a_press_lets_it_join_again(&queue, 12, "sent-back-twice:4");
+        queue.candidate_says(12, "success");
+        let board = queue.pass();
+        assert!(queue.landed_as(12).is_some(), "{:?}", queue.steps(12));
+        not_held(&queue, &board);
+        not_held(&queue, &queue.passes(2));
+        queue.restart();
+        not_held(&queue, &queue.passes(2));
+    }
+
     #[test]
     fn two_send_backs_in_one_run_hold_it_with_the_second_build_and_cause() {
         let queue = Queue::with(&[12]);
