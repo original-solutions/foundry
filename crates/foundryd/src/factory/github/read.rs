@@ -1487,6 +1487,56 @@ pub fn pull_request_files<G: Gh + ?Sized>(
     Ok(ChangedFiles { files, complete })
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct FileLines {
+    pub filename: String,
+    pub additions: u64,
+    pub deletions: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullChange {
+    pub title: String,
+    pub files: Vec<FileLines>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawTitle {
+    title: String,
+}
+
+pub fn pull_request_change<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    pr: u64,
+) -> Result<PullChange, TrackerError> {
+    let title: RawTitle = gh_json(
+        gh,
+        &[
+            "api".to_owned(),
+            format!("repos/{repo}/pulls/{pr}"),
+            "--jq".to_owned(),
+            "{title}".to_owned(),
+        ],
+        "a pull request with its title",
+    )?;
+    let files = gh_pages(
+        gh,
+        &[
+            "api".to_owned(),
+            format!("repos/{repo}/pulls/{pr}/files?per_page=100"),
+            "--paginate".to_owned(),
+            "--jq".to_owned(),
+            "[.[] | {filename, additions, deletions}]".to_owned(),
+        ],
+        "JSON arrays of changed files with their lines",
+    )?;
+    Ok(PullChange {
+        title: title.title,
+        files,
+    })
+}
+
 /// The id of the GitHub Actions app, as `app.id` on any Actions check run shows.
 pub const ACTIONS_APP_ID: u64 = 15368;
 
@@ -6300,6 +6350,51 @@ mod tests {
             "--jq",
             "[.[] | {filename, previous_filename}]",
         ])
+    }
+
+    #[test]
+    fn pull_request_change_reads_the_title_and_the_lines_of_every_page() {
+        let fake = FakeTracker::answering([
+            Answer::ok(r#"{"title":"feat: a queue"}"#),
+            Answer::ok(format!(
+                "{}\n{}",
+                r#"[{"filename":"a.rs","additions":4,"deletions":0}]"#,
+                r#"[{"filename":"b.rs","additions":1,"deletions":9}]"#
+            )),
+        ]);
+        let lines = |filename: &str, additions, deletions| FileLines {
+            filename: filename.into(),
+            additions,
+            deletions,
+        };
+        assert_eq!(
+            pull_request_change(&fake, REPO, 7).unwrap(),
+            PullChange {
+                title: "feat: a queue".into(),
+                files: vec![lines("a.rs", 4, 0), lines("b.rs", 1, 9)],
+            }
+        );
+        let mut files = files_call();
+        *files.last_mut().unwrap() = "[.[] | {filename, additions, deletions}]".into();
+        assert_eq!(
+            fake.calls(),
+            vec![
+                args(&["api", "repos/rawphp/softfac/pulls/7", "--jq", "{title}"]),
+                files,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_change_github_answers_without_a_title_is_an_unreadable_answer() {
+        let fake = FakeTracker::answering([Answer::ok(r#"{"title":null}"#)]);
+        assert!(matches!(
+            pull_request_change(&fake, REPO, 7),
+            Err(TrackerError::Other {
+                kind: OtherKind::Parse,
+                ..
+            })
+        ));
     }
 
     fn file_entries(count: usize) -> String {

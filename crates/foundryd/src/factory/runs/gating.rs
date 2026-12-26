@@ -2088,6 +2088,7 @@ impl Log {
             | Step::QueueResult { .. }
             | Step::QueueLeft { .. }
             | Step::QueueSentBack { .. }
+            | Step::QueueOrdered { .. }
             | Step::QueueWindow { .. }
             | Step::QueueUnbuilt { .. }
             | Step::QueueSteppedOut { .. }

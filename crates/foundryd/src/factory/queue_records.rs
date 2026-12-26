@@ -1,6 +1,8 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use foundry_proto::factory::{FactoryBody, QueuePress, QueueRecord, QueueStop, RunEvent, RunId};
+use foundry_proto::factory::{
+    FactoryBody, QueuePlace, QueuePress, QueueRecord, QueueStop, RunEvent, RunId,
+};
 use foundry_proto::ids::{MachineId, ProjectId};
 
 use crate::factory::ledger::Hide;
@@ -117,6 +119,21 @@ impl QueueRecords {
         self.change(project, |record| {
             record.presses.retain(|press| press.run != *run);
             record.next.retain(|marked| marked != run);
+            record.order.retain(|place| place.run != *run);
+        })
+    }
+
+    pub fn order(
+        &self,
+        project: ProjectId,
+        edit: impl FnOnce(&mut Vec<QueuePlace>),
+    ) -> Result<Vec<QueuePlace>, QueueError> {
+        self.change(project, |record| {
+            edit(&mut record.order);
+            for place in &mut record.order {
+                place.why = (self.hide)(&place.why);
+            }
+            record.order.clone()
         })
     }
 
@@ -243,6 +260,7 @@ fn drop_finished(store: &Store, record: &mut QueueRecord) -> Result<(), StoreErr
         .next
         .iter()
         .chain(record.presses.iter().map(|press| &press.run))
+        .chain(record.order.iter().map(|place| &place.run))
     {
         if !finished.contains(run) && read_progress(&read::events(store, run)?).finished {
             finished.push(run.clone());
@@ -252,6 +270,7 @@ fn drop_finished(store: &Store, record: &mut QueueRecord) -> Result<(), StoreErr
     record
         .presses
         .retain(|press| !finished.contains(&press.run));
+    record.order.retain(|place| !finished.contains(&place.run));
     Ok(())
 }
 
@@ -260,7 +279,7 @@ fn drop_finished(store: &Store, record: &mut QueueRecord) -> Result<(), StoreErr
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use foundry_proto::factory::{FactoryRecord, QueuePlace, QueueStopWhy};
+    use foundry_proto::factory::{FactoryRecord, QueueStopWhy};
     use tempfile::TempDir;
 
     use super::*;
@@ -588,6 +607,94 @@ mod tests {
         let held = queue.read(project).unwrap().unwrap();
         assert_eq!(held.next, [run(7), run(9)]);
         assert_eq!(held.presses, [pressed(7, HEAD, &[]), pressed(9, HEAD, &[])]);
+    }
+
+    mod the_order {
+        use super::*;
+
+        fn place(issue: u64, why: &str) -> QueuePlace {
+            QueuePlace {
+                run: run(issue),
+                head: HEAD.to_owned(),
+                why: why.to_owned(),
+            }
+        }
+
+        fn given(machine: &Machine, project: ProjectId) -> QueueRecords {
+            let queue = machine.queue(3);
+            queue
+                .order(project, |order| {
+                    *order = vec![
+                        place(9, "it fixes the build"),
+                        place(7, "small"),
+                        place(8, ""),
+                    ];
+                })
+                .unwrap();
+            queue
+        }
+
+        #[test]
+        fn an_order_is_kept_with_its_reasons_and_a_later_coordinator_reads_it() {
+            let machine = machine();
+            let project = ProjectId::random();
+            given(&machine, project);
+            let later = machine.queue(4).adopt(project).unwrap().unwrap();
+            assert_eq!(
+                later.order,
+                [
+                    place(9, "it fixes the build"),
+                    place(7, "small"),
+                    place(8, "")
+                ]
+            );
+        }
+
+        #[test]
+        fn a_secret_in_a_reason_is_never_stored() {
+            let machine = machine();
+            let project = ProjectId::random();
+            let kept = machine
+                .queue(3)
+                .order(project, |order| order.push(place(9, "uses SECRET")))
+                .unwrap();
+            assert_eq!(kept, [place(9, "uses [hidden]")]);
+            let held = machine.queue(3).read(project).unwrap().unwrap();
+            assert_eq!(held.order, kept);
+        }
+
+        #[test]
+        fn one_taken_out_leaves_the_order_and_so_does_one_whose_run_finished() {
+            let machine = machine();
+            let project = ProjectId::random();
+            let queue = given(&machine, project);
+            queue.take_out(project, &run(9)).unwrap();
+            assert_eq!(
+                queue.read(project).unwrap().unwrap().order,
+                [place(7, "small"), place(8, "")]
+            );
+            machine.write(
+                &run(7),
+                &Event::Finished {
+                    outcome: Outcome::PrOpen,
+                    total_ms: 0,
+                    gate_attempts: 0,
+                    review_cycles: None,
+                    pr_url: None,
+                    pr_end: None,
+                },
+            );
+            queue.ask_try_again(project).unwrap();
+            assert_eq!(queue.read(project).unwrap().unwrap().order, [place(8, "")]);
+        }
+
+        #[test]
+        fn clearing_an_order_that_was_never_given_writes_nothing() {
+            let machine = machine();
+            let project = ProjectId::random();
+            assert_eq!(machine.queue(3).order(project, Vec::clear).unwrap(), []);
+            assert_eq!(machine.records(machine.me), []);
+        }
     }
 
     mod stops {
