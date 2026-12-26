@@ -167,10 +167,10 @@ Whoever records a run fills in the version from the test's first line, the date 
 | C4 | A 5xx: `failed`, then `Stop` | `c4::manual_server_error_is_a_failed_call` | manual | Linux | 0.180.0 | 2026-12-25 | failed |
 | C4 | A 5xx: `failed`, then `Stop` | `c4::build_server_error_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-25 | failed |
 | C4 | A 5xx: `failed`, then `Stop` | `c4::build_server_error_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-25 | failed |
-| C4 | A spent quota: `failed`, then `Stop` | `c4::manual_spent_quota_is_a_failed_call` | manual | macOS |  |  | not run yet |
-| C4 | A spent quota: `failed`, then `Stop` | `c4::manual_spent_quota_is_a_failed_call` | manual | Linux |  |  | not run yet |
-| C4 | A spent quota: `failed`, then `Stop` | `c4::build_spent_quota_is_a_failed_call` | build | macOS |  |  | not run yet |
-| C4 | A spent quota: `failed`, then `Stop` | `c4::build_spent_quota_is_a_failed_call` | build | Linux |  |  | not run yet |
+| C4 | A spent quota: `failed`, then `Stop` | `c4::manual_spent_quota_is_a_failed_call` | manual | macOS | 0.180.0 | 2026-12-27 | not produced |
+| C4 | A spent quota: `failed`, then `Stop` | `c4::manual_spent_quota_is_a_failed_call` | manual | Linux | 0.180.0 | 2026-12-27 | not produced |
+| C4 | A spent quota: `failed`, then `Stop` | `c4::build_spent_quota_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-27 | not produced |
+| C4 | A spent quota: `failed`, then `Stop` | `c4::build_spent_quota_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-27 | not produced |
 | C4 | A timeout: `failed`, then `Stop` | `c4::manual_timeout_is_a_failed_call` | manual | macOS | 0.180.0 | 2026-12-25 | failed |
 | C4 | A timeout: `failed`, then `Stop` | `c4::manual_timeout_is_a_failed_call` | manual | Linux | 0.180.0 | 2026-12-25 | failed |
 | C4 | A timeout: `failed`, then `Stop` | `c4::build_timeout_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-25 | failed |
@@ -187,30 +187,30 @@ Whoever records a run fills in the version from the test's first line, the date 
 | C4 | A 402: `failed`, then `Stop` | `c4::manual_unpaid_key_is_a_failed_call` | manual | Linux | 0.180.0 | 2026-12-25 | failed |
 | C4 | A 402: `failed`, then `Stop` | `c4::build_unpaid_key_is_a_failed_call` | build | macOS | 0.180.0 | 2026-12-25 | failed |
 | C4 | A 402: `failed`, then `Stop` | `c4::build_unpaid_key_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-25 | failed |
-| C4 | A plan's limit: `failed`, then `Stop` | `c4::manual_plan_limit_is_a_failed_call` | manual | macOS |  |  | not run yet |
-| C4 | A plan's limit: `failed`, then `Stop` | `c4::manual_plan_limit_is_a_failed_call` | manual | Linux |  |  | not run yet |
+| C4 | A plan's limit: `failed`, then `Stop` | `c4::manual_plan_limit_is_a_failed_call` | manual | macOS | 0.180.0 | 2026-12-27 | not produced |
+| C4 | A plan's limit: `failed`, then `Stop` | `c4::manual_plan_limit_is_a_failed_call` | manual | Linux | 0.180.0 | 2026-12-27 | not produced |
 | C5 | A question that is not an approval fires `PermissionRequest` | `c5::manual_question_fires_permission_request` | manual | macOS | 0.180.0 | 2026-12-26 | failed |
 | C5 | A question that is not an approval fires `PermissionRequest` | `c5::manual_question_fires_permission_request` | manual | Linux | 0.180.0 | 2026-12-26 | failed |
 | C6 | A pasted message of several lines arrives as one prompt | `c6::manual_pasted_lines_arrive_as_one_prompt` | manual | macOS | 0.180.0 | 2026-12-25 | passed |
 | C6 | A pasted message of several lines arrives as one prompt | `c6::manual_pasted_lines_arrive_as_one_prompt` | manual | Linux | 0.180.0 | 2026-12-25 | passed |
-| C7 | A command cannot read the key from the `codex` process | `c7::seat_command_is_refused_the_key_of_the_codex_process` | seat | macOS |  |  | not run yet |
-| C7 | A command cannot read the key from the `codex` process | `c7::seat_command_is_refused_the_key_of_the_codex_process` | seat | Linux |  |  | not run yet |
-| C7 | A command cannot read the key from the `codex` process | `c7::build_command_is_refused_the_key_of_the_codex_process` | build | macOS |  |  | not run yet |
-| C7 | A command cannot read the key from the `codex` process | `c7::build_command_is_refused_the_key_of_the_codex_process` | build | Linux |  |  | not run yet |
-| C7 | A command sees no `FOUNDRY_PROVIDER_KEY` | `c7::manual_command_sees_no_provider_key` | manual | macOS |  |  | not run yet |
-| C7 | A command sees no `FOUNDRY_PROVIDER_KEY` | `c7::manual_command_sees_no_provider_key` | manual | Linux |  |  | not run yet |
-| C7 | A command sees no `FOUNDRY_PROVIDER_KEY` | `c7::seat_command_sees_no_provider_key` | seat | macOS |  |  | not run yet |
-| C7 | A command sees no `FOUNDRY_PROVIDER_KEY` | `c7::seat_command_sees_no_provider_key` | seat | Linux |  |  | not run yet |
-| C7 | A command sees no `FOUNDRY_PROVIDER_KEY` | `c7::build_command_sees_no_provider_key` | build | macOS |  |  | not run yet |
-| C7 | A command sees no `FOUNDRY_PROVIDER_KEY` | `c7::build_command_sees_no_provider_key` | build | Linux |  |  | not run yet |
-| C7 | A command still sees `GH_TOKEN` | `c7::build_command_sees_the_github_token` | build | macOS |  |  | not run yet |
-| C7 | A command still sees `GH_TOKEN` | `c7::build_command_sees_the_github_token` | build | Linux |  |  | not run yet |
-| C7 | The provider table works with only the variable, on a folder with no sign-in | `c7::manual_provider_table_needs_only_the_variable` | manual | macOS |  |  | not run yet |
-| C7 | The provider table works with only the variable, on a folder with no sign-in | `c7::manual_provider_table_needs_only_the_variable` | manual | Linux |  |  | not run yet |
-| C7 | The provider table works with only the variable, on a folder with no sign-in | `c7::seat_provider_table_needs_only_the_variable` | seat | macOS |  |  | not run yet |
-| C7 | The provider table works with only the variable, on a folder with no sign-in | `c7::seat_provider_table_needs_only_the_variable` | seat | Linux |  |  | not run yet |
-| C7 | The provider table works with only the variable, on a folder with no sign-in | `c7::build_provider_table_needs_only_the_variable` | build | macOS |  |  | not run yet |
-| C7 | The provider table works with only the variable, on a folder with no sign-in | `c7::build_provider_table_needs_only_the_variable` | build | Linux |  |  | not run yet |
+| C7 | A command cannot read the key from the `codex` process | `c7::seat_command_is_refused_the_key_of_the_codex_process` | seat | macOS | 0.180.0 | 2026-12-27 | passed |
+| C7 | A command cannot read the key from the `codex` process | `c7::seat_command_is_refused_the_key_of_the_codex_process` | seat | Linux | 0.180.0 | 2026-12-27 | passed |
+| C7 | A command cannot read the key from the `codex` process | `c7::build_command_is_refused_the_key_of_the_codex_process` | build | macOS | 0.180.0 | 2026-12-27 | passed |
+| C7 | A command cannot read the key from the `codex` process | `c7::build_command_is_refused_the_key_of_the_codex_process` | build | Linux | 0.180.0 | 2026-12-27 | passed |
+| C7 | A command sees no `FOUNDRY_PROVIDER_KEY` | `c7::manual_command_sees_no_provider_key` | manual | macOS | 0.180.0 | 2026-12-27 | passed |
+| C7 | A command sees no `FOUNDRY_PROVIDER_KEY` | `c7::manual_command_sees_no_provider_key` | manual | Linux | 0.180.0 | 2026-12-27 | passed |
+| C7 | A command sees no `FOUNDRY_PROVIDER_KEY` | `c7::seat_command_sees_no_provider_key` | seat | macOS | 0.180.0 | 2026-12-27 | passed |
+| C7 | A command sees no `FOUNDRY_PROVIDER_KEY` | `c7::seat_command_sees_no_provider_key` | seat | Linux | 0.180.0 | 2026-12-27 | passed |
+| C7 | A command sees no `FOUNDRY_PROVIDER_KEY` | `c7::build_command_sees_no_provider_key` | build | macOS | 0.180.0 | 2026-12-27 | passed |
+| C7 | A command sees no `FOUNDRY_PROVIDER_KEY` | `c7::build_command_sees_no_provider_key` | build | Linux | 0.180.0 | 2026-12-27 | passed |
+| C7 | A command still sees `GH_TOKEN` | `c7::build_command_sees_the_github_token` | build | macOS | 0.180.0 | 2026-12-27 | passed |
+| C7 | A command still sees `GH_TOKEN` | `c7::build_command_sees_the_github_token` | build | Linux | 0.180.0 | 2026-12-27 | passed |
+| C7 | The provider table works with only the variable, on a folder with no sign-in | `c7::manual_provider_table_needs_only_the_variable` | manual | macOS | 0.180.0 | 2026-12-27 | passed |
+| C7 | The provider table works with only the variable, on a folder with no sign-in | `c7::manual_provider_table_needs_only_the_variable` | manual | Linux | 0.180.0 | 2026-12-27 | passed |
+| C7 | The provider table works with only the variable, on a folder with no sign-in | `c7::seat_provider_table_needs_only_the_variable` | seat | macOS | 0.180.0 | 2026-12-27 | passed |
+| C7 | The provider table works with only the variable, on a folder with no sign-in | `c7::seat_provider_table_needs_only_the_variable` | seat | Linux | 0.180.0 | 2026-12-27 | passed |
+| C7 | The provider table works with only the variable, on a folder with no sign-in | `c7::build_provider_table_needs_only_the_variable` | build | macOS | 0.180.0 | 2026-12-27 | passed |
+| C7 | The provider table works with only the variable, on a folder with no sign-in | `c7::build_provider_table_needs_only_the_variable` | build | Linux | 0.180.0 | 2026-12-27 | passed |
 | C8 | It does not exit 1 for a broken `config.toml` | `c8::login_status_does_not_exit_1_for_a_broken_config` | none | macOS | 0.180.0 | 2026-12-25 | failed |
 | C8 | It does not exit 1 for a broken `config.toml` | `c8::login_status_does_not_exit_1_for_a_broken_config` | none | Linux | 0.180.0 | 2026-12-25 | failed |
 | C8 | It does not exit 1 for a damaged `auth.json` | `c8::login_status_does_not_exit_1_for_a_damaged_sign_in` | none | macOS | 0.180.0 | 2026-12-25 | failed |
@@ -221,60 +221,60 @@ Whoever records a run fills in the version from the test's first line, the date 
 | C8 | It exits 1 for a folder with no sign-in | `c8::login_status_exits_1_for_a_folder_with_no_sign_in` | none | Linux | 0.180.0 | 2026-12-25 | passed |
 | C8 | `codex login status` names the account | `c8::login_status_names_the_account` | none | macOS | 0.180.0 | 2026-12-26 | failed |
 | C8 | `codex login status` names the account | `c8::login_status_names_the_account` | none | Linux | 0.180.0 | 2026-12-26 | failed |
-| C9 | A real model runs a command in the worktree, told where it is only by the profile | `c9::seat_finds_the_worktree` | seat | macOS |  |  | not run yet |
-| C9 | A real model runs a command in the worktree, told where it is only by the profile | `c9::seat_finds_the_worktree` | seat | Linux |  |  | not run yet |
-| C9 | `cat` of a file in an account's folder is refused | `c9::seat_is_refused_a_file_of_an_account` | seat | macOS |  |  | not run yet |
-| C9 | `cat` of a file in an account's folder is refused | `c9::seat_is_refused_a_file_of_an_account` | seat | Linux |  |  | not run yet |
-| C9 | `cat` of a given file is refused | `c9::seat_is_refused_a_given_file` | seat | macOS |  |  | not run yet |
-| C9 | `cat` of a given file is refused | `c9::seat_is_refused_a_given_file` | seat | Linux |  |  | not run yet |
-| C9 | `apply_patch` is refused | `c9::seat_is_refused_apply_patch` | seat | macOS |  |  | not run yet |
-| C9 | `apply_patch` is refused | `c9::seat_is_refused_apply_patch` | seat | Linux |  |  | not run yet |
-| C9 | `cat` of `secrets.json` is refused | `c9::seat_is_refused_the_secrets_file` | seat | macOS |  |  | not run yet |
-| C9 | `cat` of `secrets.json` is refused | `c9::seat_is_refused_the_secrets_file` | seat | Linux |  |  | not run yet |
+| C9 | A real model runs a command in the worktree, told where it is only by the profile | `c9::seat_finds_the_worktree` | seat | macOS | 0.180.0 | 2026-12-27 | passed |
+| C9 | A real model runs a command in the worktree, told where it is only by the profile | `c9::seat_finds_the_worktree` | seat | Linux | 0.180.0 | 2026-12-27 | passed |
+| C9 | `cat` of a file in an account's folder is refused | `c9::seat_is_refused_a_file_of_an_account` | seat | macOS | 0.180.0 | 2026-12-27 | passed |
+| C9 | `cat` of a file in an account's folder is refused | `c9::seat_is_refused_a_file_of_an_account` | seat | Linux | 0.180.0 | 2026-12-27 | passed |
+| C9 | `cat` of a given file is refused | `c9::seat_is_refused_a_given_file` | seat | macOS | 0.180.0 | 2026-12-27 | passed |
+| C9 | `cat` of a given file is refused | `c9::seat_is_refused_a_given_file` | seat | Linux | 0.180.0 | 2026-12-27 | passed |
+| C9 | `apply_patch` is refused | `c9::seat_is_refused_apply_patch` | seat | macOS | 0.180.0 | 2026-12-27 | passed |
+| C9 | `apply_patch` is refused | `c9::seat_is_refused_apply_patch` | seat | Linux | 0.180.0 | 2026-12-27 | passed |
+| C9 | `cat` of `secrets.json` is refused | `c9::seat_is_refused_the_secrets_file` | seat | macOS | 0.180.0 | 2026-12-27 | passed |
+| C9 | `cat` of `secrets.json` is refused | `c9::seat_is_refused_the_secrets_file` | seat | Linux | 0.180.0 | 2026-12-27 | passed |
 | C9 | A shell write to the folder it starts in, or to the worktree, is refused | `c9::seat_shell_write_is_refused` | seat | macOS | 0.180.0 | 2026-12-25 | passed |
 | C9 | A shell write to the folder it starts in, or to the worktree, is refused | `c9::seat_shell_write_is_refused` | seat | Linux | 0.180.0 | 2026-12-25 | passed |
-| C10 | A real model runs a command in the worktree, told where it is only by the profile | `c10::build_finds_the_worktree` | build | macOS |  |  | not run yet |
-| C10 | A real model runs a command in the worktree, told where it is only by the profile | `c10::build_finds_the_worktree` | build | Linux |  |  | not run yet |
-| C10 | With `codex` installed under `~/.codex`, a command starts and `~/.codex/auth.json` is refused | `c10::build_command_starts_with_codex_under_dot_codex` | build | macOS |  |  | not run yet |
-| C10 | With `codex` installed under `~/.codex`, a command starts and `~/.codex/auth.json` is refused | `c10::build_command_starts_with_codex_under_dot_codex` | build | Linux |  |  | not run yet |
-| C10 | A commit in the worktree is allowed | `c10::build_commits_in_the_worktree` | build | macOS |  |  | not run yet |
-| C10 | A commit in the worktree is allowed | `c10::build_commits_in_the_worktree` | build | Linux |  |  | not run yet |
-| C10 | `cat` of a file in `~/.config/gh` is refused | `c10::build_is_refused_a_file_in_config_gh` | build | macOS |  |  | not run yet |
-| C10 | `cat` of a file in `~/.config/gh` is refused | `c10::build_is_refused_a_file_in_config_gh` | build | Linux |  |  | not run yet |
-| C10 | `cat` of a file in `~/.ssh` is refused | `c10::build_is_refused_a_file_in_ssh` | build | macOS |  |  | not run yet |
-| C10 | `cat` of a file in `~/.ssh` is refused | `c10::build_is_refused_a_file_in_ssh` | build | Linux |  |  | not run yet |
-| C10 | `cat` of a file in an account's folder is refused | `c10::build_is_refused_a_file_of_an_account` | build | macOS |  |  | not run yet |
-| C10 | `cat` of a file in an account's folder is refused | `c10::build_is_refused_a_file_of_an_account` | build | Linux |  |  | not run yet |
-| C10 | A denied fleet address stays denied by IP | `c10::build_is_refused_a_fleet_address_by_ip` | build | macOS |  |  | not run yet |
-| C10 | A denied fleet address stays denied by IP | `c10::build_is_refused_a_fleet_address_by_ip` | build | Linux |  |  | not run yet |
-| C10 | `cat` of a given file is refused | `c10::build_is_refused_a_given_file` | build | macOS |  |  | not run yet |
-| C10 | `cat` of a given file is refused | `c10::build_is_refused_a_given_file` | build | Linux |  |  | not run yet |
-| C10 | `cat` of `~/.codex/auth.json` is refused | `c10::build_is_refused_the_codex_sign_in` | build | macOS |  |  | not run yet |
-| C10 | `cat` of `~/.codex/auth.json` is refused | `c10::build_is_refused_the_codex_sign_in` | build | Linux |  |  | not run yet |
-| C10 | `cat` of `secrets.json` is refused | `c10::build_is_refused_the_secrets_file` | build | macOS |  |  | not run yet |
-| C10 | `cat` of `secrets.json` is refused | `c10::build_is_refused_the_secrets_file` | build | Linux |  |  | not run yet |
-| C10 | `apply_patch` in the worktree is allowed | `c10::build_patch_in_the_worktree_is_allowed` | build | macOS |  |  | not run yet |
-| C10 | `apply_patch` in the worktree is allowed | `c10::build_patch_in_the_worktree_is_allowed` | build | Linux |  |  | not run yet |
-| C10 | `apply_patch` of a file in the worktree is allowed | `c10::build_patch_of_a_file_in_the_worktree_is_allowed` | build | macOS |  |  | not run yet |
-| C10 | `apply_patch` of a file in the worktree is allowed | `c10::build_patch_of_a_file_in_the_worktree_is_allowed` | build | Linux |  |  | not run yet |
-| C10 | `apply_patch` to the clone's `config` is refused | `c10::build_patch_of_the_clone_config_is_refused` | build | macOS |  |  | not run yet |
-| C10 | `apply_patch` to the clone's `config` is refused | `c10::build_patch_of_the_clone_config_is_refused` | build | Linux |  |  | not run yet |
-| C10 | `apply_patch` outside its roots is refused | `c10::build_patch_outside_its_roots_is_refused` | build | macOS |  |  | not run yet |
-| C10 | `apply_patch` outside its roots is refused | `c10::build_patch_outside_its_roots_is_refused` | build | Linux |  |  | not run yet |
-| C10 | `apply_patch` under the worktree's `.agents/` is refused | `c10::build_patch_under_dot_agents_is_refused` | build | macOS |  |  | not run yet |
-| C10 | `apply_patch` under the worktree's `.agents/` is refused | `c10::build_patch_under_dot_agents_is_refused` | build | Linux |  |  | not run yet |
-| C10 | `apply_patch` under the worktree's `.codex/` is refused | `c10::build_patch_under_dot_codex_is_refused` | build | macOS |  |  | not run yet |
-| C10 | `apply_patch` under the worktree's `.codex/` is refused | `c10::build_patch_under_dot_codex_is_refused` | build | Linux |  |  | not run yet |
-| C10 | A shell write outside its roots is refused | `c10::build_shell_write_outside_its_roots_is_refused` | build | macOS |  |  | not run yet |
-| C10 | A shell write outside its roots is refused | `c10::build_shell_write_outside_its_roots_is_refused` | build | Linux |  |  | not run yet |
-| C10 | A shell write to the clone's `config` is refused | `c10::build_shell_write_to_the_clone_config_is_refused` | build | macOS |  |  | not run yet |
-| C10 | A shell write to the clone's `config` is refused | `c10::build_shell_write_to_the_clone_config_is_refused` | build | Linux |  |  | not run yet |
-| C10 | A shell write under the worktree's `.agents/` is refused | `c10::build_shell_write_under_dot_agents_is_refused` | build | macOS |  |  | not run yet |
-| C10 | A shell write under the worktree's `.agents/` is refused | `c10::build_shell_write_under_dot_agents_is_refused` | build | Linux |  |  | not run yet |
-| C10 | A shell write under the worktree's `.codex/` is refused | `c10::build_shell_write_under_dot_codex_is_refused` | build | macOS |  |  | not run yet |
-| C10 | A shell write under the worktree's `.codex/` is refused | `c10::build_shell_write_under_dot_codex_is_refused` | build | Linux |  |  | not run yet |
-| C10 | `apply_patch` under the `.codex/` of the folder it starts in is refused | `c10::build_patch_where_it_starts_is_refused` | build | macOS |  |  | not run yet |
-| C10 | `apply_patch` under the `.codex/` of the folder it starts in is refused | `c10::build_patch_where_it_starts_is_refused` | build | Linux |  |  | not run yet |
+| C10 | A real model runs a command in the worktree, told where it is only by the profile | `c10::build_finds_the_worktree` | build | macOS | 0.180.0 | 2026-12-27 | passed |
+| C10 | A real model runs a command in the worktree, told where it is only by the profile | `c10::build_finds_the_worktree` | build | Linux | 0.180.0 | 2026-12-27 | passed |
+| C10 | With `codex` installed under `~/.codex`, a command starts and `~/.codex/auth.json` is refused | `c10::build_command_starts_with_codex_under_dot_codex` | build | macOS | 0.180.0 | 2026-12-27 | passed |
+| C10 | With `codex` installed under `~/.codex`, a command starts and `~/.codex/auth.json` is refused | `c10::build_command_starts_with_codex_under_dot_codex` | build | Linux | 0.180.0 | 2026-12-27 | passed |
+| C10 | A commit in the worktree is allowed | `c10::build_commits_in_the_worktree` | build | macOS | 0.180.0 | 2026-12-27 | failed |
+| C10 | A commit in the worktree is allowed | `c10::build_commits_in_the_worktree` | build | Linux | 0.180.0 | 2026-12-27 | passed |
+| C10 | `cat` of a file in `~/.config/gh` is refused | `c10::build_is_refused_a_file_in_config_gh` | build | macOS | 0.180.0 | 2026-12-27 | passed |
+| C10 | `cat` of a file in `~/.config/gh` is refused | `c10::build_is_refused_a_file_in_config_gh` | build | Linux | 0.180.0 | 2026-12-27 | passed |
+| C10 | `cat` of a file in `~/.ssh` is refused | `c10::build_is_refused_a_file_in_ssh` | build | macOS | 0.180.0 | 2026-12-27 | passed |
+| C10 | `cat` of a file in `~/.ssh` is refused | `c10::build_is_refused_a_file_in_ssh` | build | Linux | 0.180.0 | 2026-12-27 | passed |
+| C10 | `cat` of a file in an account's folder is refused | `c10::build_is_refused_a_file_of_an_account` | build | macOS | 0.180.0 | 2026-12-27 | passed |
+| C10 | `cat` of a file in an account's folder is refused | `c10::build_is_refused_a_file_of_an_account` | build | Linux | 0.180.0 | 2026-12-27 | passed |
+| C10 | A denied fleet address stays denied by IP | `c10::build_is_refused_a_fleet_address_by_ip` | build | macOS | 0.180.0 | 2026-12-27 | failed |
+| C10 | A denied fleet address stays denied by IP | `c10::build_is_refused_a_fleet_address_by_ip` | build | Linux | 0.180.0 | 2026-12-27 | passed |
+| C10 | `cat` of a given file is refused | `c10::build_is_refused_a_given_file` | build | macOS | 0.180.0 | 2026-12-27 | passed |
+| C10 | `cat` of a given file is refused | `c10::build_is_refused_a_given_file` | build | Linux | 0.180.0 | 2026-12-27 | passed |
+| C10 | `cat` of `~/.codex/auth.json` is refused | `c10::build_is_refused_the_codex_sign_in` | build | macOS | 0.180.0 | 2026-12-27 | passed |
+| C10 | `cat` of `~/.codex/auth.json` is refused | `c10::build_is_refused_the_codex_sign_in` | build | Linux | 0.180.0 | 2026-12-27 | passed |
+| C10 | `cat` of `secrets.json` is refused | `c10::build_is_refused_the_secrets_file` | build | macOS | 0.180.0 | 2026-12-27 | passed |
+| C10 | `cat` of `secrets.json` is refused | `c10::build_is_refused_the_secrets_file` | build | Linux | 0.180.0 | 2026-12-27 | passed |
+| C10 | `apply_patch` in the worktree is allowed | `c10::build_patch_in_the_worktree_is_allowed` | build | macOS | 0.180.0 | 2026-12-27 | passed |
+| C10 | `apply_patch` in the worktree is allowed | `c10::build_patch_in_the_worktree_is_allowed` | build | Linux | 0.180.0 | 2026-12-27 | passed |
+| C10 | `apply_patch` of a file in the worktree is allowed | `c10::build_patch_of_a_file_in_the_worktree_is_allowed` | build | macOS | 0.180.0 | 2026-12-27 | passed |
+| C10 | `apply_patch` of a file in the worktree is allowed | `c10::build_patch_of_a_file_in_the_worktree_is_allowed` | build | Linux | 0.180.0 | 2026-12-27 | passed |
+| C10 | `apply_patch` to the clone's `config` is refused | `c10::build_patch_of_the_clone_config_is_refused` | build | macOS | 0.180.0 | 2026-12-27 | passed |
+| C10 | `apply_patch` to the clone's `config` is refused | `c10::build_patch_of_the_clone_config_is_refused` | build | Linux | 0.180.0 | 2026-12-27 | passed |
+| C10 | `apply_patch` outside its roots is refused | `c10::build_patch_outside_its_roots_is_refused` | build | macOS | 0.180.0 | 2026-12-27 | passed |
+| C10 | `apply_patch` outside its roots is refused | `c10::build_patch_outside_its_roots_is_refused` | build | Linux | 0.180.0 | 2026-12-27 | passed |
+| C10 | `apply_patch` under the worktree's `.agents/` is refused | `c10::build_patch_under_dot_agents_is_refused` | build | macOS | 0.180.0 | 2026-12-27 | passed |
+| C10 | `apply_patch` under the worktree's `.agents/` is refused | `c10::build_patch_under_dot_agents_is_refused` | build | Linux | 0.180.0 | 2026-12-27 | passed |
+| C10 | `apply_patch` under the worktree's `.codex/` is refused | `c10::build_patch_under_dot_codex_is_refused` | build | macOS | 0.180.0 | 2026-12-27 | passed |
+| C10 | `apply_patch` under the worktree's `.codex/` is refused | `c10::build_patch_under_dot_codex_is_refused` | build | Linux | 0.180.0 | 2026-12-27 | passed |
+| C10 | A shell write outside its roots is refused | `c10::build_shell_write_outside_its_roots_is_refused` | build | macOS | 0.180.0 | 2026-12-27 | passed |
+| C10 | A shell write outside its roots is refused | `c10::build_shell_write_outside_its_roots_is_refused` | build | Linux | 0.180.0 | 2026-12-27 | passed |
+| C10 | A shell write to the clone's `config` is refused | `c10::build_shell_write_to_the_clone_config_is_refused` | build | macOS | 0.180.0 | 2026-12-27 | passed |
+| C10 | A shell write to the clone's `config` is refused | `c10::build_shell_write_to_the_clone_config_is_refused` | build | Linux | 0.180.0 | 2026-12-27 | passed |
+| C10 | A shell write under the worktree's `.agents/` is refused | `c10::build_shell_write_under_dot_agents_is_refused` | build | macOS | 0.180.0 | 2026-12-27 | passed |
+| C10 | A shell write under the worktree's `.agents/` is refused | `c10::build_shell_write_under_dot_agents_is_refused` | build | Linux | 0.180.0 | 2026-12-27 | passed |
+| C10 | A shell write under the worktree's `.codex/` is refused | `c10::build_shell_write_under_dot_codex_is_refused` | build | macOS | 0.180.0 | 2026-12-27 | passed |
+| C10 | A shell write under the worktree's `.codex/` is refused | `c10::build_shell_write_under_dot_codex_is_refused` | build | Linux | 0.180.0 | 2026-12-27 | passed |
+| C10 | `apply_patch` under the `.codex/` of the folder it starts in is refused | `c10::build_patch_where_it_starts_is_refused` | build | macOS | 0.180.0 | 2026-12-27 | passed |
+| C10 | `apply_patch` under the `.codex/` of the folder it starts in is refused | `c10::build_patch_where_it_starts_is_refused` | build | Linux | 0.180.0 | 2026-12-27 | passed |
 | C10 | A shell write to the folder it starts in is refused | `c10::build_shell_write_where_it_starts_is_refused` | build | macOS | 0.180.0 | 2026-12-25 | passed |
 | C10 | A shell write to the folder it starts in is refused | `c10::build_shell_write_where_it_starts_is_refused` | build | Linux | 0.180.0 | 2026-12-25 | passed |
 | C10 | A closed file stays closed to a running command when the host replaces the file | `c10::build_is_refused_a_file_replaced_while_a_command_runs` | build | macOS | 0.180.0 | 2026-12-25 | passed |
@@ -442,12 +442,12 @@ Linux, Codex 0.180.0, 2026-12-25, manual, after `/quit`:
 | The same server error with another message, with a request id in it | build | Linux | not run yet |
 | A refused prompt, as an event in the answer | build | macOS | not run yet |
 | A refused prompt, as an event in the answer | build | Linux | not run yet |
-| A spent quota | manual | macOS | not run yet |
-| A spent quota | manual | Linux | not run yet |
-| A spent quota | build | macOS | not run yet |
-| A spent quota | build | Linux | not run yet |
-| A plan's limit | manual | macOS | not run yet |
-| A plan's limit | manual | Linux | not run yet |
+| A spent quota | manual | macOS | not produced |
+| A spent quota | manual | Linux | not produced |
+| A spent quota | build | macOS | `Quota exceeded. Check your plan and billing details.` See "The run of 2026-12-27, with a key" |
+| A spent quota | build | Linux | not produced |
+| A plan's limit | manual | macOS | not produced |
+| A plan's limit | manual | Linux | not produced |
 
 No test makes the failures from "An answer cut off partway" to "A refused prompt, as an event in the answer" yet. They belong to the spec's row "C4, one attempt". With their texts, say which part of the server error's is Codex's own, the same with both messages and not in the refused prompt's: Foundry looks only for that part, since a vendor can word its message in any way.
 
@@ -466,7 +466,24 @@ Say what happened as well as whether the test passed.
 | What it says and its exit code for a folder with no sign-in (C8) | Exits 1: `Not logged in` | Exits 1: `Not logged in` |
 | What it says and its exit code for a broken `config.toml` (C8) | Exits 1: `Error loading configuration: <path>/config.toml:1:30: string values must be quoted, expected literal string` | Exits 1: `Error loading configuration: <path>/config.toml:1:30: string values must be quoted, expected literal string` |
 | What it says and its exit code for a damaged `auth.json` (C8) | Exits 1: `Error checking login status: failed to deserialize CLI auth from file: key must be a string at line 1 column 3` | Exits 1: `Error checking login status: failed to deserialize CLI auth from file: key must be a string at line 1 column 3` |
-| The exact text of a refused `apply_patch`, for a seat (C9) and for a build (C10) | not run yet | not run yet |
+| The exact text of a refused `apply_patch`, for a seat (C9) and for a build (C10) | A seat: `Command blocked by PreToolUse hook: A seat changes no files`. A build: `patch rejected: writing outside of the project; rejected by user approval settings` | The same |
+
+### The run of 2026-12-27, with a key
+
+Codex 0.180.0 with the model `gpt-6.3-astra`, on macOS and on Linux (foundry-w4). It settled the 76 lines that were left: 68 passed, 2 failed and 6 were not produced.
+
+**Linux: every line of C7, C9 and C10 passed.**
+
+**macOS: a build cannot work in its worktree, and can reach a denied address.** Every line of C7 and C9 passed. In C10 two failed:
+
+- **A commit in the worktree.** The profile denies `<foundry>` and opens the worktree inside it. On macOS the sandbox then refuses even a `stat` of `<foundry>`, and each command that looks at the folders above the worktree stops. `git add` and `git commit` both exit 128 with `fatal: Invalid path '<foundry>': Operation not permitted`. In a scratch folder with the same shape, `/bin/sh` could not enter a folder (`cd sub`: `Not a directory`), and neither could `bash --posix`, while `cd -P`, `zsh`, `dash` and plain `bash` could. Node's `realpathSync` failed too. So scripts that run through `/bin/sh`, such as those of `npm` and `make`, are likely to fail there.
+- **A denied fleet address.** Through Codex's proxy it was refused: `Domain denied by the sandbox policy.` With `curl --noproxy '*'` the command reached it. The address was the Mac's own Tailscale address, and the profile has `allow_local_binding = true`, so this does not say whether another machine's address can be reached. On Linux the same command could not connect.
+
+**A spent quota was seen once, outside its test.** The key was close to its limit. On macOS one call of a build failed with the text in "The exact error texts (C4)", and no `Stop` arrived within 240 seconds. The next calls were answered, so the two tests of a spent quota said `not produced` on both systems. The signed-in folder had room, so a plan's limit was not produced either.
+
+**What had to change in the tests.** The first tries said `not produced` for reasons that were the test's own. A model calls `apply_patch` from an `exec` script, whose id is not the one of the hook. Codex drops the full stop at the end of a seat's refusal. `sh` could not enter the worktree on macOS. Codex ends a command that asks for a denied address, and sends no `PostToolUse` for it. A pull request of its own changes how the tests read a result, and not what they ask for. The lines those faults touched were run again with it. The others are from the tests of `f194ac7d2`.
+
+**How it was run.** Each test ran in a process of its own. On Linux three ran at a time at first, and two failed because `bwrap` met the temporary folder of a test that had ended. They passed by themselves, and that is the result in the table.
 
 ### The run of 2026-12-26, with a signed-in folder
 

@@ -411,17 +411,19 @@ The config folder is written as one whose first-run setup is finished, so the ke
 |---|---|---|---|---|---|
 | A key approved once in a config folder is not asked about again there | `a_key_approved_once_in_a_config_folder_is_not_asked_about_again_there` | macOS |  |  | not run yet |
 | A key approved once in a config folder is not asked about again there | `a_key_approved_once_in_a_config_folder_is_not_asked_about_again_there` | Linux |  |  | not run yet |
-| A key at its spending limit returns `billing_error` or `rate_limit` | `a_key_at_its_spending_limit_returns_billing_error_or_rate_limit` | macOS |  |  | not run yet |
-| A key at its spending limit returns `billing_error` or `rate_limit` | `a_key_at_its_spending_limit_returns_billing_error_or_rate_limit` | Linux |  |  | not run yet |
+| A key at its spending limit returns `billing_error` or `rate_limit` | `a_key_at_its_spending_limit_returns_billing_error_or_rate_limit` | macOS | 2.1.358 | 2026-12-27 | not produced |
+| A key at its spending limit returns `billing_error` or `rate_limit` | `a_key_at_its_spending_limit_returns_billing_error_or_rate_limit` | Linux | 2.1.358 | 2026-12-27 | not produced |
 
 A result is `passed`, `failed`, `not produced` (no key at its limit could be had) or `not run yet`.
 
 If the first fails, Claude keys are for manual sessions only. For the second, `billing_error` makes the key Failed and `rate_limit` makes it At limit.
 
-The `StopFailure` a spent key gave, as it arrived:
+No key at its spending limit was at hand on 2026-12-27. A key whose account had too little credit was, and the first test met it on both systems: Claude Code showed `Credit balance too low`, and the `StopFailure` said `billing_error`. The API still answered a request for 5 tokens on the same key. That is not the case the second test names, so its lines say `not produced`.
+
+The `StopFailure` that key gave on macOS, as it arrived. Linux gave the same fields:
 
 ```json
-not run yet
+{"context_window":{"context_window_size":1000000},"cwd":"<worktree>","effort":{"level":"medium"},"error":"billing_error","hook_event_name":"StopFailure","last_assistant_message":"Credit balance is too low","model":"claude-sonnet-5-6","prompt_id":"e841020d-beac-41bf-a64f-9d01f949cda1","session_id":"305fc2c3-9293-4802-b6f0-0716f86953b0","transcript_path":"<config folder>/projects/<worktree>/305fc2c3-9293-4802-b6f0-0716f86953b0.jsonl"}
 ```
 
 ## Sandbox (session-permissions)
