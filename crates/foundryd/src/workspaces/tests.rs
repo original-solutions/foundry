@@ -10090,6 +10090,266 @@ mod fetch_ahead {
         }
     }
 
+    mod reuses_the_clones_objects {
+        use super::*;
+
+        async fn cloned() -> Ahead {
+            let t = Ahead::with(Some(secrets_with_token()));
+            t.setup.factory_on(t.remote.project, "rawphp");
+            for n in 0..5 {
+                t.remote.push("main", &[(&format!("{n}.md"), "history\n")]);
+            }
+            t.setup.create(&t.remote, "main", "first").await;
+            t.clock.advance(LONG_AGO);
+            t
+        }
+
+        fn restart(t: &mut Ahead) {
+            t.setup.workspaces = Workspaces::with_git_within(
+                t.setup.me,
+                t.setup.store.clone(),
+                t.setup.data.path(),
+                t.setup.terminals.clone(),
+                GIT_WITHIN,
+            )
+            .with_git(&t.setup.data.path().join("git-wrapper.sh"))
+            .with_clock(t.clock.clone())
+            .with_secrets(secrets_with_token());
+        }
+
+        async fn limit_git_to(t: &mut Ahead, limit: Duration) {
+            let deadline = Instant::now() + WAIT;
+            loop {
+                if let Some(inner) = Arc::get_mut(&mut t.setup.workspaces.inner) {
+                    inner.git_within = limit;
+                    return;
+                }
+                assert!(Instant::now() < deadline, "the workspaces stay shared");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+
+        fn count_downloads(t: &Ahead) {
+            let data = t.setup.data.path();
+            t.wrap(&format!(
+                "case \"$(pwd -P)\" in */fetches/*) case \" $* \" in *\" ls-remote \"*) \
+                 git count-objects -v > '{}';; *\"+refs/heads/\"*) git count-objects -v > '{}';; \
+                 esac;; esac",
+                data.join("after").display(),
+                data.join("before").display()
+            ));
+        }
+
+        fn downloaded(t: &Ahead) -> u64 {
+            let count = |name: &str| -> u64 {
+                std::fs::read_to_string(t.setup.data.path().join(name))
+                    .unwrap()
+                    .lines()
+                    .filter_map(|line| {
+                        line.strip_prefix("count:")
+                            .or_else(|| line.strip_prefix("in-pack:"))
+                    })
+                    .map(|n| n.trim().parse::<u64>().unwrap())
+                    .sum()
+            };
+            count("after") - count("before")
+        }
+
+        fn lent(t: &Ahead, mark: usize) -> Vec<(bool, PathBuf, String)> {
+            t.calls_since(mark, "fetch")
+                .into_iter()
+                .filter(|(_, dir, args)| {
+                    dir.to_string_lossy().contains("/fetches/") && !args.contains("+refs/heads/")
+                })
+                .collect()
+        }
+
+        fn kept_refs(t: &Ahead) -> Vec<String> {
+            lock(&t.setup.workspaces.inner.kept)[&t.remote.project]
+                .refs
+                .keys()
+                .cloned()
+                .collect()
+        }
+
+        #[tokio::test]
+        async fn the_first_round_downloads_only_what_the_clone_lacks() {
+            let t = cloned().await;
+            t.remote.push("main", &[("A.md", "a\n")]);
+            count_downloads(&t);
+
+            t.round().await;
+
+            assert_eq!(downloaded(&t), 3);
+            assert_eq!(t.origin("main"), t.setup.remote_at(&t.remote, "main"));
+        }
+
+        #[tokio::test]
+        async fn the_first_round_after_a_restart_downloads_only_what_the_clone_lacks() {
+            let mut t = cloned().await;
+            t.round().await;
+            restart(&mut t);
+            t.remote.push("main", &[("A.md", "a\n")]);
+            t.clock.advance(LONG_AGO);
+            count_downloads(&t);
+
+            t.round().await;
+
+            assert_eq!(downloaded(&t), 3);
+            assert_eq!(t.origin("main"), t.setup.remote_at(&t.remote, "main"));
+        }
+
+        #[tokio::test]
+        async fn a_round_after_one_stopped_by_the_time_limit_downloads_only_what_the_clone_lacks() {
+            let mut t = cloned().await;
+            t.round().await;
+            t.remote.push("main", &[("A.md", "a\n")]);
+            t.clock.advance(LONG_AGO);
+            let was = t.origin("main");
+            let release = t.hold_downloads(":");
+            limit_git_to(&mut t, Duration::from_secs(4)).await;
+            let logs = Logged::default();
+            let guard = logs.capture();
+            t.round().await;
+            drop(guard);
+            assert!(
+                logs.text().contains("did not finish within 4 s"),
+                "{}",
+                logs.text()
+            );
+            assert_eq!(t.origin("main"), was);
+            limit_git_to(&mut t, GIT_WITHIN).await;
+            std::fs::write(&release, "").unwrap();
+            t.clock.advance(LONG_AGO);
+            count_downloads(&t);
+
+            t.round().await;
+
+            assert_eq!(downloaded(&t), 3);
+            assert_eq!(t.origin("main"), t.setup.remote_at(&t.remote, "main"));
+        }
+
+        #[tokio::test]
+        async fn a_round_whose_kept_objects_were_dropped_downloads_only_what_the_clone_lacks() {
+            let t = cloned().await;
+            t.round().await;
+            let kept = t
+                .setup
+                .data
+                .path()
+                .join("fetches")
+                .join(format!("{}-ahead.objects", t.remote.project));
+            std::os::unix::fs::symlink("/dev/null", kept.join("pack/planted.pack")).unwrap();
+            t.remote.push("main", &[("A.md", "a\n")]);
+            t.clock.advance(LONG_AGO);
+            count_downloads(&t);
+
+            t.round().await;
+
+            assert_eq!(downloaded(&t), 3);
+        }
+
+        #[tokio::test]
+        async fn the_clone_is_read_without_the_token_and_only_by_a_round_with_nothing_kept() {
+            let t = cloned().await;
+            let configs = t.setup.data.path().join("configs");
+            t.wrap(&format!(
+                "case \"$(pwd -P)\" in */fetches/*) cat config >> '{}';; esac",
+                configs.display()
+            ));
+
+            let mark = t.mark();
+            t.round().await;
+            let first = lent(&t, mark);
+            let mark = t.mark();
+            t.clock.advance(LONG_AGO);
+            t.round().await;
+
+            let clone = t.setup.clone_of(t.remote.project);
+            assert_eq!(first.len(), 1, "{first:#?}");
+            let (token, _, args) = &first[0];
+            assert!(!token, "{args}");
+            assert!(args.contains(&*clone.to_string_lossy()), "{args}");
+            assert_eq!(lent(&t, mark), Vec::new());
+            let configs = std::fs::read_to_string(&configs).unwrap()
+                + &std::fs::read_to_string(clone.join("config")).unwrap();
+            assert!(configs.contains("bare = true"), "{configs}");
+            assert!(!configs.contains(TOKEN), "{configs}");
+        }
+
+        #[tokio::test]
+        async fn a_ref_planted_in_the_clone_is_neither_kept_nor_moved() {
+            let t = cloned().await;
+            let clone = t.setup.clone_of(t.remote.project);
+            let mine = git(
+                &clone,
+                &[
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.invalid",
+                    "commit-tree",
+                    "-m",
+                    "planted",
+                    &format!("{}^{{tree}}", t.origin("main")),
+                ],
+            );
+            git(
+                &clone,
+                &["update-ref", "refs/remotes/origin/planted", mine.trim()],
+            );
+
+            t.round().await;
+
+            assert_eq!(kept_refs(&t), ["refs/remotes/origin/main"]);
+            assert_eq!(t.origin("planted"), mine.trim());
+        }
+
+        #[tokio::test]
+        async fn a_clone_that_cannot_lend_its_objects_leaves_the_round_to_download_all() {
+            let t = cloned().await;
+            t.remote.push("main", &[("A.md", "a\n")]);
+            t.wrap(
+                "case \"$(pwd -P)\" in */fetches/*) case \" $* \" in *\"+refs/heads/\"*) ;; \
+                 *\" fetch \"*) echo 'fatal: broken clone' >&2; exit 128;; esac;; esac",
+            );
+            count_downloads(&t);
+            let logs = Logged::default();
+            let _guard = logs.capture();
+
+            t.round().await;
+
+            let all = git(&t.remote.bare, &["rev-list", "--objects", "--all"]);
+            assert_eq!(downloaded(&t), all.lines().count() as u64);
+            assert_eq!(t.origin("main"), t.setup.remote_at(&t.remote, "main"));
+            assert!(logs.text().contains("broken clone"), "{}", logs.text());
+            assert!(!logs.text().contains("background fetch failed"));
+        }
+
+        #[tokio::test]
+        async fn a_clone_with_no_refs_is_not_asked_for_its_objects() {
+            let t = cloned().await;
+            let clone = t.setup.clone_of(t.remote.project);
+            for reference in t
+                .setup
+                .workspaces
+                .inner
+                .tracked(&clone)
+                .await
+                .unwrap()
+                .keys()
+            {
+                git(&clone, &["update-ref", "-d", reference]);
+            }
+
+            let mark = t.mark();
+            t.round().await;
+
+            assert_eq!(lent(&t, mark), Vec::new());
+            assert_eq!(t.origin("main"), t.setup.remote_at(&t.remote, "main"));
+        }
+    }
+
     #[tokio::test]
     async fn a_manual_create_within_two_minutes_of_a_background_fetch_runs_no_fetch() {
         let t = Ahead::new();
