@@ -16,11 +16,12 @@
 //! Code that measures an age takes an [`Arc<dyn Clock>`]: [`system()`] in the daemon, a
 //! [`FakeClock`] that the test moves in tests.
 
-use crate::lock::lock;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use nix::time::{ClockId, clock_gettime};
+
+use crate::lock::lock;
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 compile_error!("foundryd knows a clock that counts through sleep only on Linux and macOS");

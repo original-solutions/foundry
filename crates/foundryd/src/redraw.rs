@@ -1,4 +1,3 @@
-use crate::lock::lock;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -17,6 +16,8 @@ use foundry_holder::scrollback::MAX_LINES;
 use foundry_proto::messages::TerminalSize;
 use ring::digest::{SHA256, digest};
 use tokio::sync::{Semaphore, watch};
+
+use crate::lock::lock;
 
 const DRAWN_COLS: std::ops::RangeInclusive<u16> = 2..=500;
 const DRAWN_ROWS: std::ops::RangeInclusive<u16> = 1..=300;

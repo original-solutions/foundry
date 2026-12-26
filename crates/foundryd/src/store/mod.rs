@@ -5,7 +5,6 @@
 //! a record arriving late or twice changes nothing. Records are ordered by version, never by
 //! a time: two machines' clocks may disagree.
 
-use crate::lock::lock;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -20,6 +19,8 @@ use foundry_proto::record::{AnyRecord, MachineSample, Record, Session, Terminal,
 use foundry_proto::settings::SharedSettings;
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
+
+use crate::lock::lock;
 
 pub mod cleanups;
 mod db;

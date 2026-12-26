@@ -14,7 +14,6 @@
 //! answers go through [`finish`], so a scripted failure reads as the real `vims`'s would. Every
 //! call is recorded, in order.
 
-use crate::lock::lock;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard};
 
@@ -28,6 +27,8 @@ use super::{ARGUMENT_LIMIT, ARGUMENT_RULE, Call, Exec, KEY_FLAG, Tty, Vims, Vims
 mod workspace;
 
 use workspace::Kept;
+
+use crate::lock::lock;
 pub use workspace::KeptSession;
 
 /// What the fake answers one call with.
