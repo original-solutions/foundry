@@ -415,6 +415,26 @@ mod unanswered {
         assert_eq!(builds(NOW + 1, Vec::new()), [0; 0]);
     }
 
+    fn kept(on: &str, why: StepOut) -> (Option<Failure>, u32) {
+        let aside = with(testing(5, on, Vec::new()), |c| {
+            c.failed = failure(5, &["lint"]);
+            c.misses = 1;
+        });
+        match actions(&snapshot(vec![out(aside, why)])).as_slice() {
+            [Action::Build { failed, misses, .. }] => (failed.clone(), *misses),
+            other => panic!("one build was expected, not {other:?}"),
+        }
+    }
+
+    #[test]
+    fn it_keeps_the_failure_it_was_rebuilt_for_while_its_base_stands() {
+        let out_ms = NOW - LANDING_MS;
+        let silent = || StepOut::Unanswered { out_ms };
+        assert_eq!(kept("tip", silent()), (failure(5, &["lint"]), 1));
+        assert_eq!(kept("an old tip", silent()), (None, 0));
+        assert_eq!(kept("tip", StepOut::Beside { pull: 9 }), (None, 0));
+    }
+
     #[test]
     fn one_behind_it_is_built_while_it_waits() {
         assert_eq!(builds(NOW, vec![waiting(7)]), [7]);
