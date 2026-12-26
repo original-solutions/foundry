@@ -1777,7 +1777,12 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_retries_writes_and_
     }
 
     fn waiting_after_a_failed_session() -> (Rig, RunId) {
-        let (mut rig, run, _hub) = on();
+        let (rig, run, _) = waiting_on_its_pull_request();
+        (rig, run)
+    }
+
+    fn waiting_on_its_pull_request() -> (Rig, RunId, Arc<Hub>) {
+        let (mut rig, run, hub) = on();
         placed(&mut rig, &run, 1);
         assert!(gate_holds_slot(&rig.events(&run)));
         hears(&mut rig, &run, (1, SessionState::Failed), false);
@@ -1785,7 +1790,7 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_retries_writes_and_
         assert!(matches!(step, GateStep::Waiting { .. }), "{step:?}");
         assert_eq!(free, 1);
         assert!(!gate_holds_slot(&rig.events(&run)));
-        (rig, run)
+        (rig, run, hub)
     }
 
     #[test]
@@ -1825,6 +1830,41 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_retries_writes_and_
         assert!(gate_holds_slot(&rig.events(&run)));
         assert_eq!(step_count(&rig, &run, "machine-wait-over"), 1);
         assert_eq!(step_count(&rig, &run, "gate-session-retried"), 1);
+    }
+
+    #[test]
+    fn a_pull_request_that_ends_while_its_gate_waits_for_a_slot_ends_the_run() {
+        for state in ["CLOSED", "MERGED"] {
+            let (mut rig, run, hub) = waiting_on_its_pull_request();
+            hears(&mut rig, &run, (1, SessionState::Failed), true);
+            let (step, _) = go_with(&rig, &run, 0);
+            assert!(matches!(step, GateStep::Waiting { .. }), "{step:?}");
+            hub.set_state(state);
+            assert_eq!(go_with(&rig, &run, 0), (GateStep::Ended, 0), "{state}");
+            assert!(rig.finished(&run), "{state}");
+            let last = rig.events(&run).pop().unwrap();
+            assert_eq!(last.data["pr_end"], state.to_lowercase());
+            assert_eq!(starts(&rig).len(), 1, "{state}");
+        }
+    }
+
+    #[test]
+    fn a_head_that_moves_while_its_gate_waits_for_a_slot_drops_the_old_gate_with_no_slot() {
+        let (mut rig, run, hub) = waiting_on_its_pull_request();
+        hears(&mut rig, &run, (1, SessionState::Failed), true);
+        hub.set_head(MOVED);
+        let (_, left) = go_with(&rig, &run, 0);
+        assert_eq!(left, 0);
+        assert!(archived(&rig).contains(&gate_ws(1)));
+        assert!(
+            has_step(&rig, &run, "gate-moved-while-pending 1 ")
+                || has_step(&rig, &run, "gate-head-moved 1 ")
+        );
+        assert!(!gate_holds_slot(&rig.events(&run)));
+        go_with(&rig, &run, 0);
+        assert!(has_step(&rig, &run, "ci-waiting 2 "));
+        assert_eq!(go_with(&rig, &run, 0), (GateStep::Queued, 0));
+        assert_eq!(starts(&rig).len(), 1);
     }
 
     #[test]

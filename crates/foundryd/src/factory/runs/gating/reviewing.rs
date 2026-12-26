@@ -1,6 +1,6 @@
 use super::{
     ARCHIVE_TRIES, Archive, GATE_CUT_OFF, Gate, GateStep, Kind, LEFT_GONE, LEFT_UNREACHABLE, Log,
-    Mode, Req, ReqKind, SavedRound, WAITS_TO_HEAR, end_call, end_session_in,
+    Mode, NO_GATE_SLOT, Req, ReqKind, SavedRound, WAITS_TO_HEAR, end_call, end_session_in,
     end_surfacing_refusal_in, live, session_shown, stop_council_in, waiting_to_hear,
 };
 use std::sync::Arc;
@@ -22,6 +22,7 @@ use crate::factory::ledger::steps::{CouncilEnd, CouncilKind, CouncilSeatEnd, Ses
 use crate::factory::messages::{self, Message, prepare_output_tail};
 use crate::factory::placing;
 use crate::factory::review::{self, Outcome, Saved, Stuck};
+use crate::factory::runs::activity::read_machine_waits;
 use crate::factory::runs::building;
 use crate::factory::runs::progress::{PassRecord, parse_machine};
 use crate::factory::runs::stuck::StuckCode;
@@ -594,17 +595,35 @@ impl Gate<'_, '_> {
     }
 
     pub(super) fn waits_to_hear(&self, machine: MachineId) -> Result<Option<GateStep>, RunError> {
-        let Some(reason) = self.ctx.not_heard(Target::Machine(machine)) else {
+        let unheard = self.ctx.not_heard(Target::Machine(machine));
+        let slot_wait = self.slot_wait.get();
+        if unheard.is_none() && slot_wait.is_none() {
             building::end_machine_wait(self.ctx, self.run, CauseStep::Gate)?;
             return Ok(None);
-        };
+        }
         let events = self.ctx.ledger.read(self.run)?;
         if !waiting_to_hear(&events) || !building::waits_for_a_machine(&events) {
             building::end_machine_wait(self.ctx, self.run, CauseStep::Gate)?;
             building::write_machine_wait(self.ctx, self.run, &self.cause(WAITS_TO_HEAR))?;
         }
+        if let Some(reason) = unheard {
+            return Ok(Some(GateStep::Waiting {
+                reason: format!("waiting for its machine: {reason}"),
+            }));
+        }
+        if let Some((attempt, need)) = slot_wait {
+            self.room.wait(placing::GateWait {
+                run: self.run,
+                attempt,
+                need,
+                room: false,
+                login: &self.ctx.project.fleet_login,
+                since: read_machine_waits(&self.ctx.ledger.read(self.run)?).open,
+                now: self.ctx.ledger.now_ms(),
+            });
+        }
         Ok(Some(GateStep::Waiting {
-            reason: format!("waiting for its machine: {reason}"),
+            reason: NO_GATE_SLOT.into(),
         }))
     }
 

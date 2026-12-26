@@ -333,6 +333,7 @@ mod reviewing;
 pub(super) use reviewing::{COUNCIL_LOST, CouncilOf, SEAT_SILENT, reviewed_by_review_gate};
 mod send_back;
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -343,7 +344,7 @@ use foundry_proto::messages::CREATE_LOGIN_SINCE;
 use foundry_proto::settings::{CouncilLens, SharedSettings};
 use foundry_proto::state::{SessionState, TerminalState};
 
-use super::activity::{aside, read_machine_waits};
+use super::activity::aside;
 use super::binding;
 use super::building::finish_posted_questions;
 use super::progress::{
@@ -475,6 +476,7 @@ pub fn advance(
         url: last.url,
         session: session_id(&thread)?,
         read: None,
+        slot_wait: Cell::new(None),
     };
     // A closed issue is a person's move, or the run's own merged pull request, which ends the
     // run here unless a recorded pass has the gate finish it.
@@ -2575,6 +2577,7 @@ struct Gate<'a, 'c> {
     url: String,
     session: SessionId,
     read: Option<Issue>,
+    slot_wait: Cell<Option<(u32, placing::Need)>>,
 }
 
 impl<'a, 'c> Gate<'a, 'c> {
@@ -2596,6 +2599,7 @@ impl<'a, 'c> Gate<'a, 'c> {
             url: last.url,
             session: session_id(thread)?,
             read: None,
+            slot_wait: Cell::new(None),
         }))
     }
 }
@@ -2955,9 +2959,7 @@ impl Gate<'_, '_> {
             Some(State::Building) => {}
             _ => return Ok(GateStep::NotReady),
         }
-        if let Some(step) = self.slot_once_heard(&log, slots)? {
-            return Ok(step);
-        }
+        self.slot_once_heard(&log, slots)?;
         let pass = seen
             .pass
             .clone()
@@ -3024,13 +3026,12 @@ impl Gate<'_, '_> {
         }
     }
 
-    fn slot_once_heard(&self, log: &Log, slots: &mut Slots) -> Result<Option<GateStep>, RunError> {
-        let events = self.ctx.ledger.read(self.run)?;
-        if !waiting_to_hear(&events) {
-            return Ok(None);
+    fn slot_once_heard(&self, log: &Log, slots: &mut Slots) -> Result<(), RunError> {
+        if !waiting_to_hear(&self.ctx.ledger.read(self.run)?) {
+            return Ok(());
         }
         let Some((kind, req)) = log.in_flight().last() else {
-            return Ok(None);
+            return Ok(());
         };
         let unheard = |(_, req): (ReqKind, &Req)| {
             req.machine
@@ -3038,28 +3039,18 @@ impl Gate<'_, '_> {
                 .is_ok_and(|target| self.ctx.not_heard(target).is_some())
         };
         if log.in_flight().any(unheard) {
-            return Ok(None);
+            return Ok(());
         }
         if slots.gates_free == 0 {
-            self.room.wait(placing::GateWait {
-                run: self.run,
-                attempt: req.attempt,
-                need: match kind {
-                    ReqKind::Gate => placing::Need::Gate,
-                    ReqKind::Review => self.session_need(),
-                },
-                room: false,
-                login: &self.ctx.project.fleet_login,
-                since: read_machine_waits(&events).open,
-                now: self.ctx.ledger.now_ms(),
-            });
-            return Ok(Some(GateStep::Waiting {
-                reason: NO_GATE_SLOT.into(),
-            }));
+            let need = match kind {
+                ReqKind::Gate => placing::Need::Gate,
+                ReqKind::Review => self.session_need(),
+            };
+            self.slot_wait.set(Some((req.attempt, need)));
+            return Ok(());
         }
         slots.gates_free -= 1;
-        super::building::write_machine_wait_over(self.ctx, self.run, &self.cause(HEARS_AGAIN))?;
-        Ok(None)
+        super::building::write_machine_wait_over(self.ctx, self.run, &self.cause(HEARS_AGAIN))
     }
 
     // ----- placing and reading a gate -----
