@@ -52,16 +52,39 @@ pub fn activity_now(events: &[RunEvent]) -> (Option<RunActivity>, Option<u64>) {
     let mut ci_pending = false;
     let mut live_reviews: BTreeSet<u32> = BTreeSet::new();
     let mut resolved: Vec<(Option<RunActivity>, u64)> = Vec::new();
+    let mut session_started = false;
+    let mut building = false;
     for event in events {
-        if event.event == names::STATE_CHANGED
-            && let Some(Event::StateChanged {
-                to: State::Building,
-                ..
-            }) = Event::from_parts(&event.event, &event.data)
-        {
-            ci_pending = false;
-            live_reviews.clear();
-            continue;
+        match event.event.as_str() {
+            names::SESSION_LAUNCHED => {
+                session_started = true;
+                continue;
+            }
+            names::SESSION_INTERRUPTED => {
+                session_started = false;
+                if std::mem::take(&mut building) {
+                    resolved.push((Some(RunActivity::SettingUp), event.ms));
+                }
+                continue;
+            }
+            names::STATE_CHANGED => {
+                building = false;
+                let started = std::mem::take(&mut session_started);
+                if let Some(Event::StateChanged {
+                    to: State::Building,
+                    ..
+                }) = Event::from_parts(&event.event, &event.data)
+                {
+                    ci_pending = false;
+                    live_reviews.clear();
+                    if started {
+                        building = true;
+                        resolved.push((Some(RunActivity::Building), event.ms));
+                    }
+                }
+                continue;
+            }
+            _ => {}
         }
         let Some(text) = step_text(event) else {
             continue;
@@ -70,6 +93,8 @@ pub fn activity_now(events: &[RunEvent]) -> (Option<RunActivity>, Option<u64>) {
         if aside(&step) {
             continue;
         }
+        session_started = false;
+        building = false;
         let activity = match &step {
             Step::CiWaiting { .. } => {
                 ci_pending = true;
