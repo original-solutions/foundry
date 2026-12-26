@@ -49,3 +49,20 @@ fn one_marked_merge_next_is_built_first_and_its_card_says_so() {
     assert_eq!(queue.built(15).unwrap().3, TIP);
     assert_eq!(queue.built(12), None);
 }
+
+#[test]
+fn two_marked_merge_next_are_built_in_the_order_they_were_marked() {
+    let queue = Queue::with(&[12, 13, 14, 15]);
+    let records = queue.rig.ledger.queue_records();
+    records.next(project_id(), &run_of(15, 1)).unwrap();
+    records.next(project_id(), &run_of(14, 1)).unwrap();
+    let board = queue.passes(2);
+    for (pull, place) in [(15, 1), (14, 2)] {
+        let card = queue.card(&board, pull);
+        assert!(card.next, "{card:?}");
+        assert_eq!(card.place, Some(place), "#{pull}");
+    }
+    let on = queue.built(15).unwrap().1;
+    assert_eq!(queue.built(14).unwrap().3, on);
+    assert_eq!(queue.built(12), None);
+}

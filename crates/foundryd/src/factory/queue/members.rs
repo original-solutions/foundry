@@ -34,7 +34,7 @@ pub struct Queues {
 #[derive(Clone, Debug)]
 pub(super) struct Failing {
     pub(super) head: String,
-    pub(super) since_ms: u64,
+    pub(super) waited_ms: u64,
     pub(super) last_ms: u64,
     pub(super) times: u32,
 }

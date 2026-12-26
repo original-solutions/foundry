@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{
@@ -39,7 +40,12 @@ pub fn drive(
     shared: &SharedSettings,
     me: MachineId,
 ) -> Result<Board, RunError> {
-    let driver = Driver { ctx, shared, me };
+    let driver = Driver {
+        ctx,
+        shared,
+        me,
+        unanswered: Cell::new(false),
+    };
     let mut board = Board::default();
     let done = match ctx.settings.project.merge_queue {
         MergeQueue::Press => driver.go(Mode::Press, &mut board),
@@ -54,6 +60,7 @@ struct Driver<'a, 'b> {
     ctx: &'a RunContext<'b>,
     shared: &'a SharedSettings,
     me: MachineId,
+    unanswered: Cell<bool>,
 }
 
 type Checks = BTreeMap<u64, Vec<RefCheck>>;
@@ -143,7 +150,7 @@ impl Driver<'_, '_> {
             .tracker()?
             .branch_tip(self.ctx.repo(), &project.branch)?;
         for member in &mut gathered.members {
-            let judged = self.judge(&project, record, mode, member);
+            let judged = self.asked(self.judge(&project, record, mode, member));
             self.settled(&format!("#{} judged", member.pull), judged)?;
         }
         self.show(board, &gathered.members, record);
@@ -203,7 +210,9 @@ impl Driver<'_, '_> {
             return Ok(());
         };
         let why = candidate::said(self.ctx, why);
-        self.write(member, &Step::QueueLeft { head, why })
+        self.write(member, &Step::QueueLeft { head, why })?;
+        self.ctx.reads().queue.failing.remove(&member.pull);
+        Ok(())
     }
 
     fn shows(&self, member: &Member, card: foundry_proto::factory::RunQueue) {
@@ -487,13 +496,21 @@ impl Driver<'_, '_> {
             else {
                 continue;
             };
-            let acted = self.act(project, member, action, &checks);
+            let acted = self.asked(self.act(project, member, action, &checks));
             self.settled(&format!("#{pull}"), acted)?;
             member.read_again(self.ctx, self.ctx.config)?;
         }
         self.forget(&commit, &gathered.members);
         let line = board::line(&notices, &project.branch);
-        Ok(line.or_else(|| (!unread.is_empty()).then(|| board::says(NOT_ANSWERED))))
+        let waits = !unread.is_empty() || self.unanswered.get();
+        Ok(line.or_else(|| waits.then(|| board::says(NOT_ANSWERED))))
+    }
+
+    fn asked(&self, done: Result<(), RunError>) -> Result<(), RunError> {
+        if matches!(done, Err(RunError::Tracker(_))) {
+            self.unanswered.set(true);
+        }
+        done
     }
 
     fn act(
@@ -596,6 +613,7 @@ impl Driver<'_, '_> {
             && failing.times > 1
             && now_ms.saturating_sub(failing.last_ms) < BETWEEN_ASKS_MS
         {
+            self.unanswered.set(true);
             return Ok(());
         }
         let error = match candidate::build(self.ctx, member, asked) {
@@ -607,12 +625,15 @@ impl Driver<'_, '_> {
             Err(error) => error,
         };
         let failing = Failing {
-            since_ms: failing.as_ref().map_or(now_ms, |failing| failing.since_ms),
+            waited_ms: failing.as_ref().map_or(0, |failing| {
+                let since = now_ms.saturating_sub(failing.last_ms);
+                failing.waited_ms + since.min(BETWEEN_ASKS_MS)
+            }),
             last_ms: now_ms,
             times: failing.as_ref().map_or(1, |failing| failing.times + 1),
             head: head.clone(),
         };
-        if now_ms.saturating_sub(failing.since_ms) >= LANDING_MS {
+        if failing.waited_ms >= LANDING_MS {
             candidate::write(
                 self.ctx,
                 &member.run,
@@ -625,9 +646,9 @@ impl Driver<'_, '_> {
                 },
             )?;
             self.ctx.reads().queue.failing.remove(&member.pull);
-        } else {
-            self.ctx.reads().queue.failing.insert(member.pull, failing);
+            return Ok(());
         }
+        self.ctx.reads().queue.failing.insert(member.pull, failing);
         Err(error)
     }
 
@@ -792,6 +813,9 @@ impl Driver<'_, '_> {
             .retain(|commit, _| last.contains(commit.as_str()));
         queue.passed.retain(|commit, _| commits.contains(commit));
         queue.landings.retain(|key, _| built.contains(key));
+        queue
+            .failing
+            .retain(|pull, _| members.iter().any(|member| member.pull == *pull));
         queue
             .facts
             .retain(|run, _| members.iter().any(|member| member.run == *run));

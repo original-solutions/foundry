@@ -142,3 +142,153 @@ fn a_pass_github_does_not_answer_keeps_the_line_of_a_stopped_queue() {
         assert_eq!((line.line.as_deref(), line.try_again), (said, true));
     }
 }
+
+const WAITS: &str = "Waiting for GitHub to answer";
+
+fn never_builds() -> Queue {
+    let queue = Queue::with(&[12]);
+    let silent = FakeMerge::NoAnswer;
+    queue.rig.fake.put_merge(REPO, TIP, &head(12), silent);
+    queue
+}
+
+fn said(board: Board) -> (Option<String>, bool) {
+    board
+        .line
+        .map_or((None, false), |line| (line.line, line.try_again))
+}
+
+#[test]
+fn a_build_github_never_answers_says_so_on_every_pass_between_the_tries() {
+    let queue = never_builds();
+    for pass in 0..6 {
+        let board = queue.try_pass().unwrap();
+        assert_eq!(said(board), (Some(WAITS.into()), false), "pass {pass}");
+    }
+    assert_eq!(queue.calls(Op::MergeIntoQueueRef).len(), 2);
+}
+
+#[test]
+fn one_whose_state_github_does_not_give_says_so_on_the_board() {
+    let queue = Queue::with(&[12, 13]);
+    assert_eq!(queue.passes(2).line, None);
+    let line = no_answer(&queue, Op::HasPullLabel);
+    assert_eq!(line.line.as_deref(), Some(WAITS));
+    assert_eq!(queue.pass().line, None);
+}
+
+#[test]
+fn time_with_no_try_does_not_count_towards_giving_up_on_a_build() {
+    let queue = never_builds();
+    queue.try_pass().unwrap();
+    for _ in 0..3 {
+        queue.later(30 * MINUTE);
+        let board = queue.try_pass().unwrap();
+        assert_eq!(queue.card(&board, 12).state, RunQueueState::Testing);
+    }
+    let steps = queue.steps(12);
+    assert!(
+        !steps.iter().any(|step| step.starts_with("queue-unbuilt")),
+        "{steps:?}"
+    );
+}
+
+#[test]
+fn one_that_left_and_joined_again_gets_every_try_of_a_build_again() {
+    let queue = never_builds();
+    queue.try_pass().unwrap();
+    for _ in 0..4 {
+        queue.later(2 * MINUTE);
+        queue.try_pass().unwrap();
+    }
+    queue.head_says(12, CheckState::Pending);
+    queue.later(2 * MINUTE);
+    queue.try_pass().unwrap();
+    let words = queue.words(12);
+    assert!(words.contains(&"queue-left".to_owned()), "{words:?}");
+    queue.head_says(12, CheckState::Passed);
+    for _ in 0..3 {
+        queue.later(2 * MINUTE);
+        queue.try_pass().unwrap();
+    }
+    let steps = queue.steps(12);
+    assert!(
+        !steps.iter().any(|step| step.starts_with("queue-unbuilt")),
+        "{steps:?}"
+    );
+}
+
+fn tip_unanswered(queue: &Queue) -> (Option<String>, bool) {
+    let fake = &queue.rig.fake;
+    let start = fake.calls().len();
+    queue.pass();
+    let calls = fake.calls();
+    let read = calls[start..]
+        .iter()
+        .position(|(op, text)| *op == Op::RefChecks && text.contains(TIP))
+        .unwrap();
+    fake.fail_at(calls.len() + read, false);
+    said(queue.try_pass().unwrap())
+}
+
+#[test]
+fn a_pass_that_cannot_read_the_tip_says_so_on_the_board() {
+    let queue = Queue::with(&[12, 13]);
+    queue.main_says(TIP, "running");
+    queue.passes(2);
+    assert_eq!(tip_unanswered(&queue), (Some(WAITS.into()), false));
+    assert_eq!(queue.pass().line, None);
+}
+
+#[test]
+fn a_pass_that_cannot_read_the_tip_keeps_the_line_of_a_stopped_queue() {
+    let mut queue = board_lines::stopped_queue();
+    queue.main_says(TIP, "running");
+    queue.restart();
+    let stopped = board_lines::NEVER_RAN;
+    assert_eq!(tip_unanswered(&queue), (Some(stopped.into()), true));
+}
+
+fn in_the_store(queue: &Queue, statement: &str) {
+    rusqlite::Connection::open(queue.rig._dir.path().join("foundry.db"))
+        .unwrap()
+        .execute_batch(statement)
+        .unwrap();
+}
+
+#[test]
+fn a_pass_that_cannot_read_the_queues_own_record_says_it_did_not_finish() {
+    let queue = Queue::with(&[12, 13]);
+    queue.passes(2);
+    in_the_store(&queue, "ALTER TABLE factory_records RENAME TO kept_away");
+    let board = queue.try_pass().unwrap();
+    let did_not = "Waiting: the last pass could not finish";
+    assert_eq!(said(board), (Some(did_not.into()), false));
+    in_the_store(&queue, "ALTER TABLE kept_away RENAME TO factory_records");
+    assert_eq!(queue.pass().line, None);
+}
+
+#[test]
+fn a_pass_that_cannot_read_the_ledgers_says_it_did_not_finish() {
+    let mut queue = Queue::with(&[12, 13]);
+    queue.passes(2);
+    queue.ends(&run_of(12, 1));
+    queue.restart();
+    in_the_store(&queue, "DROP INDEX factory_records_run_event_name");
+    let board = queue.try_pass().unwrap();
+    let did_not = "Waiting: the last pass could not finish";
+    assert_eq!(said(board), (Some(did_not.into()), false));
+}
+
+#[test]
+fn a_branch_of_an_ended_run_that_is_not_deleted_is_deleted_on_the_next_pass() {
+    let queue = Queue::with(&[12, 13]);
+    queue.passes(2);
+    queue.ends(&run_of(12, 1));
+    queue.ends(&run_of(13, 1));
+    queue.rig.fake.fail(Op::DeleteQueueRef, 1);
+    queue.try_pass().unwrap();
+    assert_eq!(queue.refs(), ["foundry-queue/12-1"]);
+    queue.pass();
+    assert_eq!(queue.refs(), Vec::<String>::new());
+}
