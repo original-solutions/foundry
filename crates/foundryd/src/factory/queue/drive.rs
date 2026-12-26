@@ -62,6 +62,13 @@ pub fn drive(
     Ok(board)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    MayKeep,
+    Afresh,
+    Live,
+}
+
 struct Driver<'a, 'b> {
     ctx: &'a RunContext<'b>,
     shared: &'a SharedSettings,
@@ -93,7 +100,7 @@ impl Driver<'_, '_> {
         if !runs.is_empty() {
             let blocks = BTreeMap::new();
             let mut gathered = members::gather(self.ctx, self.ctx.config, &blocks, Some(&runs))?;
-            done &= self.finish_sent(&mut gathered)?;
+            done &= self.finish_sent(&mut gathered)?.over;
             for member in &mut gathered.members {
                 if member.now.sending.is_some() && member.past.merged.is_none() {
                     continue;
@@ -154,7 +161,7 @@ impl Driver<'_, '_> {
         let mut gathered = members::gather(self.ctx, self.ctx.config, &blocks, None)?;
         let finished = self.finish_sent(&mut gathered)?;
         self.show(board, &gathered.members, record);
-        if !finished {
+        if !finished.answered {
             board.line = self
                 .stop_kept(record)
                 .or_else(|| Some(board::says(NOT_ANSWERED)));
@@ -189,7 +196,7 @@ impl Driver<'_, '_> {
             if member.past.merged.is_some() {
                 continue;
             }
-            let judged = self.asked(self.judge(&project, record, mode, member));
+            let judged = self.asked(self.judge(&project, record, mode, member, Reading::MayKeep));
             self.settled(&format!("#{} judged", member.pull), judged)?;
         }
         self.show(board, &gathered.members, record);
@@ -268,6 +275,7 @@ impl Driver<'_, '_> {
         record: Option<&QueueRecord>,
         mode: Mode,
         member: &mut Member,
+        reading: Reading,
     ) -> Result<(), RunError> {
         if feedback::sent_back_unasked(&member.events) {
             self.ask_a_round(member)?;
@@ -311,10 +319,10 @@ impl Driver<'_, '_> {
             let answer = entry::judge(facts, mode, press.as_ref(), tested.as_candidate());
             self.with_put_aside(member, &head, press.as_ref(), answer)
         };
-        let (mut facts, kept) = self.facts(project, member, &head, true)?;
+        let (mut facts, kept) = self.facts(project, member, &head, reading)?;
         let mut answer = answers(&facts);
         if kept && answer == Answer::In && member.joined_under() != Some(head.as_str()) {
-            (facts, _) = self.facts(project, member, &head, false)?;
+            (facts, _) = self.facts(project, member, &head, Reading::Afresh)?;
             answer = answers(&facts);
         }
         if let Some(fault) = facts.fault()
@@ -363,7 +371,7 @@ impl Driver<'_, '_> {
         project: &Project,
         member: &Member,
         head: &str,
-        may_keep: bool,
+        reading: Reading,
     ) -> Result<(Facts, bool), RunError> {
         let repo = self.ctx.repo();
         let issue = member.run.issue();
@@ -376,7 +384,7 @@ impl Driver<'_, '_> {
             issue_updated: snapped.map(|issue| issue.updated_at.clone()),
         };
         let now_ms = self.ctx.ledger.now_ms();
-        if may_keep && !member.windowed() {
+        if reading == Reading::MayKeep && !member.windowed() {
             let reads = self.ctx.reads();
             let kept = reads.queue.facts.get(&member.run).filter(|kept| {
                 kept.of == of && now_ms.saturating_sub(kept.read_ms) < BETWEEN_ASKS_MS
@@ -394,7 +402,7 @@ impl Driver<'_, '_> {
                 pr: member.pull,
                 run: &member.run,
                 issue_events: &issue_events,
-                issue_open: snapped.is_some(),
+                issue_open: snapped.is_some() && reading != Reading::Live,
             },
         );
         let mut reads = self.ctx.reads();
@@ -557,6 +565,9 @@ impl Driver<'_, '_> {
             }
             self.settled(&about, acted)?;
             member.read_again(self.ctx, self.ctx.config)?;
+            if member.now.sending.is_some() {
+                break;
+            }
             if member.past.merged.is_some() {
                 let read = self.asked(self.read_what_landed(&commit, gathered));
                 self.settled(&format!("#{pull} landed"), read)?;

@@ -19,6 +19,9 @@ use crate::factory::runs::testing::HeldFor;
 const THIRD_TREE: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 const WAITING_13: &str = "Waiting for GitHub to merge #13 onto main";
 const CONFIG_PATH: &str = ".dw/config.yml";
+const PAST: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+const LANDED_UNTESTED: &str = "#12 landed on a commit it was not tested on";
+const NOT_SAID: &str = "GitHub did not say whether it merged.";
 
 fn first() -> Queue {
     let queue = Queue::with(&[12]);
@@ -1065,6 +1068,38 @@ fn a_merge_whose_tip_moved_unseen_stands_and_the_window_is_built_on_it() {
     assert!(queue.landed_as(13).is_some(), "{:?}", queue.steps(13));
 }
 
+fn landed_untested_then_main_moves_on() -> (Queue, String) {
+    let queue = both();
+    queue.config_at(MOVED, CONFIG);
+    queue.rig.fake.move_tip_before_send(REPO, "main", MOVED);
+    let board = queue.pass();
+    assert_eq!(said(&board), Some(LANDED_UNTESTED));
+    let landed = queue.landed_as(12).unwrap();
+    queue.main_is_at(PAST);
+    queue.main_says(PAST, "success");
+    (queue, landed)
+}
+
+#[test]
+fn an_untested_landing_main_has_moved_past_is_said_until_its_own_checks_finish() {
+    let (queue, landed) = landed_untested_then_main_moves_on();
+    queue.main_says(&landed, "running");
+    assert_eq!(said(&queue.passes(3)), Some(LANDED_UNTESTED));
+    queue.main_says(&landed, "success");
+    assert_eq!(said(&queue.passes(2)), None);
+}
+
+#[test]
+fn an_untested_landing_main_has_moved_past_with_no_run_is_said_for_the_checks_minutes() {
+    let (queue, _) = landed_untested_then_main_moves_on();
+    let checks = queue.rig.config.limits.checks_minutes * MINUTE;
+    assert_eq!(said(&queue.pass()), Some(LANDED_UNTESTED));
+    queue.later(checks - MINUTE);
+    assert_eq!(said(&queue.pass()), Some(LANDED_UNTESTED));
+    queue.later(MINUTE);
+    assert_eq!(said(&queue.pass()), None);
+}
+
 #[test]
 fn an_untested_landing_on_a_red_tip_is_said_by_the_pass_that_made_it() {
     let queue = Queue::with(&[12]);
@@ -1105,4 +1140,229 @@ fn a_merge_a_person_makes_in_mid_window_builds_the_rest_again_and_blames_nobody(
     }
     assert_eq!(queue.built(12).unwrap().3, landed);
     assert_eq!(sent(&queue, 13), Vec::<String>::new());
+}
+
+mod after_a_send_with_no_answer {
+    use super::*;
+    use crate::factory::github::{IssueSnapshot, SnapshotIssue};
+
+    fn queue_is(queue: &mut Queue, mode: MergeQueue) {
+        queue.rig.settings.project.merge_queue = mode;
+    }
+
+    fn all_steps(queue: &Queue, pr: u64) -> Vec<String> {
+        queue.rig.steps(&run_of(pr, 1))
+    }
+
+    fn at(steps: &[String], step: &str) -> usize {
+        let found = steps.iter().position(|one| one.starts_with(step));
+        found.unwrap_or_else(|| panic!("no {step}: {steps:?}"))
+    }
+
+    #[test]
+    fn a_lost_send_the_queue_was_turned_off_after_still_needs_a_press_when_it_is_on_again() {
+        let mut queue = first();
+        queue.rig.fake.fail(Op::SquashMerge, 1);
+        queue.try_pass().unwrap();
+        queue_is(&mut queue, MergeQueue::Off);
+        queue.passes(2);
+        let steps = all_steps(&queue, 12);
+        let held = format!("merge-held {}", head(12));
+        assert!(at(&steps, &held) < at(&steps, "queue-left "), "{steps:?}");
+        queue_is(&mut queue, MergeQueue::Auto);
+        let board = queue.passes(3);
+        is_held(&queue, &board, 12, "answer-lost:1", NOT_SAID);
+        assert_eq!(sent(&queue, 12).len(), 1);
+        a_press_that_names_it_lets_it_merge(&queue, 12, "answer-lost:1");
+    }
+
+    #[test]
+    fn a_lost_send_taken_out_by_the_pass_that_reads_it_back_still_needs_a_press() {
+        let queue = first();
+        queue.rig.fake.fail(Op::SquashMerge, 1);
+        queue.try_pass().unwrap();
+        let label = |out| {
+            let fake = &queue.rig.fake;
+            fake.quietly(|| fake.set_pull_label(REPO, 12, OUT_LABEL, out))
+        };
+        label(true).unwrap();
+        queue.passes(2);
+        assert!(queue.words(12).contains(&"queue-left".to_owned()));
+        label(false).unwrap();
+        let board = queue.passes(3);
+        is_held(&queue, &board, 12, "answer-lost:1", NOT_SAID);
+        assert_eq!(sent(&queue, 12).len(), 1);
+        a_press_that_names_it_lets_it_merge(&queue, 12, "answer-lost:1");
+    }
+
+    #[test]
+    fn a_merge_made_before_the_queue_was_turned_off_is_recorded_and_commented_once() {
+        let faults: [&[Op]; 3] = [&[], &[Op::PullToMerge], &[Op::CommentOnPr]];
+        for fails in faults {
+            let mut queue = both();
+            queue.rig.fake.lose(Op::SquashMerge, 1);
+            queue.try_pass().unwrap();
+            queue_is(&mut queue, MergeQueue::Off);
+            for op in fails {
+                queue.rig.fake.fail(*op, 1);
+            }
+            passes_with_faults(&queue, 5);
+            let landed = queue.landed_as(12).unwrap();
+            let steps = merge_steps(&queue, 12);
+            let recorded = format!("merge-recorded {} {landed}", head(12));
+            assert!(steps.contains(&recorded), "{fails:?}: {steps:?}");
+            let text = council::merged_text(&landed);
+            assert_eq!(comments(&queue, 12), [text], "{fails:?}");
+            assert_eq!(sent(&queue, 12).len(), 1, "{fails:?}");
+            let calls = queue.rig.fake.calls().len();
+            passes_with_faults(&queue, 2);
+            assert_eq!(queue.rig.fake.calls().len(), calls, "{fails:?}");
+        }
+    }
+
+    #[test]
+    fn a_send_not_made_before_the_queue_was_turned_off_is_held_and_then_leaves() {
+        for read_fails in [false, true] {
+            let mut queue = both();
+            queue.rig.fake.fail(Op::SquashMerge, 1);
+            queue.try_pass().unwrap();
+            queue_is(&mut queue, MergeQueue::Off);
+            if read_fails {
+                queue.rig.fake.fail(Op::PullToMerge, 1);
+                passes_with_faults(&queue, 1);
+                let words = queue.words(12);
+                assert!(!words.contains(&"queue-left".to_owned()), "{words:?}");
+            }
+            passes_with_faults(&queue, 3);
+            let steps = all_steps(&queue, 12);
+            let held = format!("merge-held {}", head(12));
+            assert!(at(&steps, &held) < at(&steps, "queue-left "), "{steps:?}");
+            assert_eq!(queue.landed_as(12), None);
+            assert_eq!(sent(&queue, 12).len(), 1);
+        }
+    }
+
+    #[test]
+    fn nothing_is_sent_or_built_while_github_has_not_said_what_a_send_did() {
+        for made in [false, true] {
+            let queue = both();
+            let fake = &queue.rig.fake;
+            if made {
+                fake.lose(Op::SquashMerge, 1);
+            } else {
+                fake.fail(Op::SquashMerge, 1);
+            }
+            queue.try_pass().unwrap();
+            let built = [12, 13].map(|pr| queue.built(pr));
+            let refs = queue.refs();
+            fake.fail(Op::PullToMerge, 1);
+            queue.later(MINUTE / 2);
+            let board = queue.try_pass().unwrap();
+            assert_eq!(said(&board), Some("Waiting for GitHub to answer"));
+            assert_eq!(queue.calls(Op::SquashMerge).len(), 1, "made: {made}");
+            assert_eq!([12, 13].map(|pr| queue.built(pr)), built);
+            assert_eq!(queue.refs(), refs);
+            queue.tests_only(|| drop(queue.pass()));
+            assert_eq!(sent(&queue, 12).len(), 1, "made: {made}");
+            if made {
+                let landed = queue.landed_as(12).unwrap();
+                let recorded = format!("merge-recorded {} {landed}", head(12));
+                assert!(merge_steps(&queue, 12).contains(&recorded));
+            } else {
+                is_held(&queue, &queue.pass(), 12, "answer-lost:1", NOT_SAID);
+                assert_eq!(sent(&queue, 12).len(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn on_a_red_tip_a_lost_answer_sends_no_other_pull_request_in_the_same_pass() {
+        let queue = Queue::with(&[12, 13, 14]);
+        queue.passes(3);
+        queue.candidate_says(12, "success");
+        queue.pass();
+        let landed = queue.landed_as(12).unwrap();
+        queue.main_says(&landed, "failure");
+        queue.passes(2);
+        assert_ne!(queue.built(13).unwrap().3, landed);
+        assert_eq!(queue.built(14).unwrap().3, landed);
+        queue.candidate_says(13, "success");
+        queue.candidate_says(14, "success");
+        queue.rig.fake.fail(Op::SquashMerge, 1);
+        queue.try_pass().unwrap();
+        assert_eq!(sent(&queue, 13).len(), 1);
+        assert_eq!(sent(&queue, 14), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_refusal_is_judged_by_the_tip_it_met_and_not_by_one_that_moves_later() {
+        for tip_unread in [false, true] {
+            let queue = first();
+            let reason = "At least 1 approving review is required";
+            queue.rig.fake.refuse_merge(REPO, 12, reason);
+            if tip_unread {
+                let unread = |fake: &FakeGitHub| fake.fail(Op::BranchTip, 1);
+                queue.rig.fake.before(Op::SquashMerge, unread);
+            }
+            queue.try_pass().unwrap();
+            queue.main_is_at(MOVED);
+            queue.main_says(MOVED, "success");
+            let board = queue.passes(3);
+            let text = format!("GitHub refused the merge: {reason}");
+            is_held(&queue, &board, 12, "merge-refused:1", &text);
+            assert_eq!(sent(&queue, 12).len(), 1);
+            assert!(
+                queue
+                    .steps(12)
+                    .iter()
+                    .any(|step| step.starts_with("queue-refused "))
+            );
+            queue.rig.fake.accept_merge(REPO, 12);
+            a_press_that_names_it_lets_it_merge(&queue, 12, "merge-refused:1");
+        }
+    }
+
+    #[test]
+    fn a_refusal_that_says_the_tip_moved_keeps_its_place_when_the_tip_is_not_read() {
+        let queue = both();
+        queue.config_at(MOVED, CONFIG);
+        queue.rig.fake.move_tip_during_send(REPO, "main", MOVED);
+        let unread = |fake: &FakeGitHub| fake.fail(Op::BranchTip, 1);
+        queue.rig.fake.before(Op::SquashMerge, unread);
+        queue.try_pass().unwrap();
+        queue.main_says(MOVED, "success");
+        queue.passes(2);
+        assert!(!queue.words(12).contains(&"queue-held".to_owned()));
+        passes_until_its_tested(&queue, 12);
+        assert!(queue.landed_as(12).is_some(), "{:?}", queue.steps(12));
+        assert_eq!(sent(&queue, 12).len(), 2);
+    }
+
+    #[test]
+    fn an_issue_closed_since_the_passs_snapshot_stops_the_send() {
+        let issue = issue_of(12);
+        let mut queue = both();
+        queue.rig.snapshot = Some(Arc::new(IssueSnapshot {
+            read_at: std::time::Duration::ZERO,
+            label_writes: 0,
+            issues: vec![SnapshotIssue {
+                number: issue,
+                title: "Make it faster".into(),
+                body: "Do the thing.".into(),
+                updated_at: LABELED_AT.into(),
+                author: Some("tom".into()),
+                assignees: vec![LOGIN.into()],
+                labels: vec!["factory:pr-open".into()],
+            }],
+            cut: false,
+        }));
+        queue.rig.fake.set_closed(REPO, issue, true);
+        queue.pass();
+        assert_eq!(sent(&queue, 12), Vec::<String>::new());
+        assert!(
+            queue.last_step(12).starts_with("queue-left "),
+            "{:?}",
+            queue.steps(12)
+        );
+    }
 }

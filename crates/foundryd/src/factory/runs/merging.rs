@@ -62,10 +62,35 @@ pub fn next_step(
     settings: Settings<'_>,
     me: MachineId,
 ) -> Result<Next, RunError> {
-    if !queued(&*settings()?, ctx.project.id) {
+    if !queued(&*settings()?, ctx.project.id) && !queue_left_unfinished(events) {
         return advance(ctx, run, events, settings, me);
     }
     finish(ctx, run, events)
+}
+
+fn queue_left_unfinished(events: &[RunEvent]) -> bool {
+    last_sent(events).is_some_and(|sent| {
+        let past = Past::read(events, &sent.head);
+        sent.from_queue && !past.held && !past.commented
+    })
+}
+
+struct LastSent {
+    head: String,
+    from_queue: bool,
+}
+
+fn last_sent(events: &[RunEvent]) -> Option<LastSent> {
+    let (mut last, mut from_queue) = (None, false);
+    for text in events.iter().filter_map(step_text) {
+        match Step::parse(&text) {
+            Step::QueueJoined { .. } => from_queue = true,
+            Step::QueueLeft { .. } => from_queue = false,
+            Step::MergeSent { head } => last = Some(LastSent { head, from_queue }),
+            _ => {}
+        }
+    }
+    last
 }
 
 pub(in crate::factory) fn finish(
@@ -73,16 +98,9 @@ pub(in crate::factory) fn finish(
     run: &RunId,
     events: &[RunEvent],
 ) -> Result<Next, RunError> {
-    let sent =
-        events
-            .iter()
-            .rev()
-            .filter_map(step_text)
-            .find_map(|text| match Step::parse(&text) {
-                Step::MergeSent { head } => Some(head),
-                _ => None,
-            });
-    let (Some(head), Some(opened)) = (sent, read_progress(events).last_pr) else {
+    let (Some(LastSent { head, .. }), Some(opened)) =
+        (last_sent(events), read_progress(events).last_pr)
+    else {
         return Ok(Next::Later(None));
     };
     let sending = Sending {
@@ -891,7 +909,7 @@ mod merging {
     };
     use crate::factory::github::{NoPoster, TrackerError};
     use crate::factory::ledger::events::{Event, names};
-    use crate::factory::ledger::steps::{ReadResult, Ruled, Ruling};
+    use crate::factory::ledger::steps::{QueueJoinedBy, ReadResult, Ruled, Ruling};
     use crate::factory::runs::activity::merge_note;
     use crate::factory::runs::gating::GateStep;
     use crate::factory::runs::gating::tests::council::{
@@ -2500,6 +2518,50 @@ mod merging {
                 assert_eq!(flow.undo_comments().len(), 1);
                 assert!(flow.merges().is_empty());
             });
+        }
+
+        fn joined() -> Step {
+            Step::QueueJoined {
+                head: HEAD.into(),
+                by: QueueJoinedBy::Press,
+            }
+        }
+
+        fn left() -> Step {
+            Step::QueueLeft {
+                head: HEAD.into(),
+                why: "the queue is off".into(),
+            }
+        }
+
+        #[test]
+        fn a_merge_sent_after_the_queue_was_left_is_not_the_queues_to_finish() {
+            let mut flow = ready();
+            flow.rig.config.autonomy = Autonomy::Pr;
+            flow.wrote(&joined());
+            flow.wrote(&left());
+            flow.sent();
+            flow.rig.fake.merged_by(REPO, PR, factory(), SQUASHED_AS);
+            assert_eq!(finishes(&flow), LATER);
+            assert_eq!(flow.count("merge-recorded "), 0);
+        }
+
+        #[test]
+        fn a_merge_the_queue_sent_is_recorded_and_commented_once_after_it_is_turned_off() {
+            for autonomy in [Autonomy::Merge, Autonomy::Pr] {
+                let mut flow = ready();
+                flow.rig.config.autonomy = autonomy;
+                flow.wrote(&joined());
+                flow.sent();
+                flow.wrote(&left());
+                flow.rig.fake.merged_by(REPO, PR, factory(), SQUASHED_AS);
+                assert_eq!(finishes(&flow), Next::Held(None));
+                assert_eq!(finishes(&flow), LATER);
+                assert_eq!(finishes(&flow), LATER);
+                assert_eq!(flow.count("merge-recorded "), 1);
+                assert_eq!(flow.undo_comments().len(), 1);
+                assert!(flow.merges().is_empty());
+            }
         }
 
         #[test]

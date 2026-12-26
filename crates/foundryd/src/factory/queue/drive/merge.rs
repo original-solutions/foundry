@@ -1,14 +1,17 @@
 use foundry_proto::factory::{MergeQueue, QueueStop, QueueStopWhy};
 
-use super::{Driver, MINUTE_MS, refused};
+use super::{Driver, MINUTE_MS, Reading, refused};
 use crate::factory::github::RefCheckState;
 use crate::factory::ledger::steps::Step;
+use crate::factory::queue::board;
 use crate::factory::queue::candidate::{self, Landings};
 use crate::factory::queue::entry::{self, Mode, Project};
 use crate::factory::queue::members::{self, Gathered, Member};
-use crate::factory::queue::rules::{Landed, Notice, Pauses};
+use crate::factory::queue::rules::{Hold, Landed, Notice, Pauses};
 use crate::factory::runs::RunError;
 use crate::factory::runs::merging::{self, Answered, Next, Sending};
+
+const BASE_MOVED: &str = "Base branch was modified";
 
 pub(super) struct Front<'a> {
     pub(super) head: &'a str,
@@ -17,13 +20,21 @@ pub(super) struct Front<'a> {
     pub(super) waited_ms: u64,
 }
 
+pub(super) struct Finished {
+    pub(super) answered: bool,
+    pub(super) over: bool,
+}
+
 pub(super) fn about(pull: u64) -> String {
     format!("#{pull} merge")
 }
 
 impl Driver<'_, '_> {
-    pub(super) fn finish_sent(&self, gathered: &mut Gathered) -> Result<bool, RunError> {
-        let mut answered = true;
+    pub(super) fn finish_sent(&self, gathered: &mut Gathered) -> Result<Finished, RunError> {
+        let mut finished = Finished {
+            answered: true,
+            over: true,
+        };
         for member in &mut gathered.members {
             if member.now.sending.is_none() && member.past.merged.is_none() {
                 continue;
@@ -36,9 +47,11 @@ impl Driver<'_, '_> {
             });
             self.settled(&about(member.pull), told)?;
             member.read_again(self.ctx, self.ctx.config)?;
-            answered &= over || member.now.sending.is_none() || member.past.merged.is_some();
+            finished.over &= over;
+            finished.answered &=
+                over || member.now.sending.is_none() || member.past.merged.is_some();
         }
-        Ok(answered)
+        Ok(finished)
     }
 
     pub(super) fn merge(
@@ -74,17 +87,39 @@ impl Driver<'_, '_> {
             Answered::Merged(Next::Held(Some(why)) | Next::Later(Some(why)))
             | Answered::Lost(why) => Err(RunError::Invalid(why)),
             Answered::Merged(_) => Ok(()),
-            Answered::Refused(words) => candidate::write(
-                self.ctx,
-                &member.run,
-                &Step::QueueRefused {
-                    head: front.head.to_owned(),
-                    k: front.k,
-                    tip,
-                    words,
-                },
-            ),
+            Answered::Refused(words) => self.refused(project, member, front, words),
         }
+    }
+
+    fn refused(
+        &self,
+        project: &Project,
+        member: &Member,
+        front: &Front<'_>,
+        words: String,
+    ) -> Result<(), RunError> {
+        let tip = self
+            .ctx
+            .tracker()?
+            .branch_tip(self.ctx.repo(), &project.branch);
+        let moved = words.contains(BASE_MOVED) || tip.is_ok_and(|now| now != front.tip);
+        if !moved {
+            let (kind, words) = board::held(&Hold::MergeRefused(words.clone()), &project.branch);
+            let held = Step::QueueHeld {
+                head: front.head.to_owned(),
+                k: front.k,
+                kind,
+                words,
+            };
+            candidate::write(self.ctx, &member.run, &held)?;
+        }
+        let refused = Step::QueueRefused {
+            head: front.head.to_owned(),
+            k: front.k,
+            tip: front.tip.to_owned(),
+            words,
+        };
+        candidate::write(self.ctx, &member.run, &refused)
     }
 
     fn judged_again(&self, project: &Project, member: &mut Member) -> Result<bool, RunError> {
@@ -114,7 +149,7 @@ impl Driver<'_, '_> {
             .queue_records()
             .adopt(self.ctx.project.id)
             .map_err(refused)?;
-        self.judge(project, record.as_ref(), mode, member)?;
+        self.judge(project, record.as_ref(), mode, member, Reading::Live)?;
         Ok(true)
     }
 

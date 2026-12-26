@@ -6,6 +6,7 @@ use crate::factory::ledger::steps::{
     MergeHeld, QueueFailure, QueueHeldKind, QueueJoinedBy, QueueResult, QueueSteppedOut,
     QueueUnbuilt, Step,
 };
+use crate::factory::queue::board;
 use crate::factory::queue::rules::{Built, Candidate, Content, Failure, Place, Sent, StepOut};
 use crate::factory::runs::progress::step_text;
 
@@ -251,8 +252,17 @@ impl History {
                 }
             }
             Step::QueueLeft { .. } => {
+                let sent = now.candidate.take();
                 now.leave();
                 past.end_landing();
+                if let Some(lost) = sent.filter(|at| matches!(at.sent, Some(Sent::Lost))) {
+                    past.put_aside = Some(PutAside {
+                        head: lost.head,
+                        k: lost.build,
+                        kind: QueueHeldKind::AnswerLost,
+                        words: board::ANSWER_LOST.to_owned(),
+                    });
+                }
             }
             Step::QueueSentBack { .. } => {
                 now.leave();
