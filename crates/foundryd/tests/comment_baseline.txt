@@ -61,7 +61,7 @@ crates/foundryd/src/factory/lifecycle/mod.rs 5
 crates/foundryd/src/factory/lifecycle/state.rs 47
 crates/foundryd/src/factory/messages.rs 289
 crates/foundryd/src/factory/mod.rs 365
-crates/foundryd/src/factory/pass.rs 554
+crates/foundryd/src/factory/pass.rs 553
 crates/foundryd/src/factory/placing.rs 113
 crates/foundryd/src/factory/runs/building.rs 601
 crates/foundryd/src/factory/runs/feedback.rs 732
