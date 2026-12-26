@@ -14,7 +14,8 @@ use crate::factory::runs::gating::{self, GatePass};
 use crate::factory::runs::merging::{self, Of, SettledByRuling, read_or_fault};
 use crate::factory::text::{sanitize, sha256};
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests;
 
 pub const WAITS_TO_BE_ADDED: &str = "It waits to be added.";

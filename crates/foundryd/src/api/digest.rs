@@ -67,7 +67,8 @@ async fn digest(
     hidden::answer(served.secrets, &digest).await
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod route {
     use std::sync::{Arc, Mutex};
 

@@ -109,19 +109,22 @@ impl Trackers {
         }
     }
 
-    #[cfg(all(test, not(macos_check)))]
+    #[cfg(test)]
+    #[cfg(not(macos_check))]
     pub(crate) fn with_wall(mut self, wall: crate::factory::ledger::WallClock) -> Self {
         self.wall = wall;
         self
     }
 
-    #[cfg(all(test, not(macos_check)))]
+    #[cfg(test)]
+    #[cfg(not(macos_check))]
     pub(crate) fn with_program(mut self, program: impl Into<PathBuf>) -> Self {
         self.program = Some(program.into());
         self
     }
 
-    #[cfg(all(test, not(macos_check)))]
+    #[cfg(test)]
+    #[cfg(not(macos_check))]
     pub(crate) fn budget(&self, label: &str) -> Arc<Mutex<github::LoginBudget>> {
         self.budgets.of(label)
     }
@@ -588,7 +591,8 @@ pub(super) fn token_mark_in(secrets: &dyn Secrets, login: &str) -> Result<Option
     }))
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod arbiter {
     use std::sync::{Arc, Mutex};
 
@@ -716,7 +720,8 @@ mod arbiter {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod director {
     use std::fs;
     use std::sync::{Arc, Mutex};
@@ -1050,7 +1055,8 @@ mod director {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod project_connection {
     use std::sync::Arc;
 

@@ -596,5 +596,6 @@ fn describe_denial(denial: &Value) -> String {
     line.chars().take(DENIED_LIMIT).collect()
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests;

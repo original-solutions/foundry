@@ -478,7 +478,8 @@ pub(crate) mod testing {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use foundry_proto::factory::{HostKind, HostSettings, VimsSettings};
     use foundry_proto::settings::SharedSettings;

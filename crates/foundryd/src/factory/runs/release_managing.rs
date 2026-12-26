@@ -399,7 +399,8 @@ fn wrote(read: &ReleaseManagerRead, started_at: &str) -> bool {
     receipt::read_only_session_wrote(started_at, head, &read.status)
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;

@@ -26,7 +26,8 @@ use crate::factory::ledger::steps::{
 use crate::factory::queue_records::{OUT_LABEL, QueueError, TAKEN_OUT};
 use crate::factory::runs::{RunContext, RunError, feedback, merging};
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests;
 
 const TAKEN_OUT_WORDS: &str = "It was taken out of the queue.";

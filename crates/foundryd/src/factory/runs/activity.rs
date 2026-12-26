@@ -455,7 +455,8 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use foundry_proto::factory::{RunActivity, RunEvent, RunId};
 
@@ -616,7 +617,8 @@ mod tests {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod truthful_activities {
     use foundry_proto::factory::{RunActivity, RunEvent, RunId};
     use foundry_proto::ids::SessionId;
@@ -937,7 +939,8 @@ mod truthful_activities {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod arbiter_ruling {
     use foundry_proto::factory::{RunActivity, RunEvent, RunId, RunRuling, RunRulingFinding};
 
@@ -1400,7 +1403,8 @@ mod arbiter_ruling {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod parallel_review_activity {
     use foundry_proto::factory::{RunActivity, RunEvent, RunId};
 

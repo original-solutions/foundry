@@ -19,7 +19,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 use foundry_proto::factory::FactoryRecord;
 use foundry_proto::factory::{CouncilSettleRecord, FactoryBody, RunEvent, RunId};
 use foundry_proto::ids::MachineId;
@@ -286,7 +287,8 @@ impl Ledger {
         self.write_telling(run, event, cause, None)
     }
 
-    #[cfg(all(test, not(macos_check)))]
+    #[cfg(test)]
+    #[cfg(not(macos_check))]
     pub(crate) fn fail(&self, op: crate::store::Op, times: usize) {
         self.store.lock().unwrap().fail(op, times);
     }
@@ -1124,7 +1126,8 @@ pub(crate) mod testing {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use std::collections::BTreeSet;
 

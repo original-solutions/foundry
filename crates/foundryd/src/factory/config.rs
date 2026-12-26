@@ -900,7 +900,8 @@ pub fn workflows_on_queue_build(config: &Path) -> Vec<String> {
         .collect()
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use super::*;
 
@@ -2774,8 +2775,8 @@ factory:
             let lost: Vec<String> = macos_modules().intersection(&left_out).cloned().collect();
             assert!(
                 lost.is_empty(),
-                "MACOS_MODULES names {lost:?}, whose tests macos-check does not compile: change \
-                 their cfg(all(test, {LEFT_OUT})) back to cfg(test)"
+                "MACOS_MODULES names {lost:?}, whose tests macos-check does not compile: take the \
+                 cfg({LEFT_OUT}) attributes out of them"
             );
         }
 

@@ -2024,7 +2024,8 @@ pub fn diff_facts(raw: &[u8]) -> Result<Vec<FileFact>, Unreadable> {
     Ok(files)
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use std::collections::BTreeSet;
 

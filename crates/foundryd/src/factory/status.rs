@@ -352,7 +352,8 @@ impl crate::sync::HearsStatuses for Freshness {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use std::collections::BTreeSet;
     use std::sync::Arc;

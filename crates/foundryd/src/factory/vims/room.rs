@@ -140,7 +140,8 @@ pub fn room_left(limit: u32, used: u32, vcpu: u32) -> Result<(), String> {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use foundry_proto::factory::VimsOptions;
 

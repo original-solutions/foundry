@@ -380,7 +380,8 @@ fn one_line(text: &str) -> String {
     cut.trim_end().to_string()
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use super::*;
     use std::path::Path;

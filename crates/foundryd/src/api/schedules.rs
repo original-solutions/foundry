@@ -497,7 +497,8 @@ async fn edit(schedules: &Schedules, edit: Edit) -> Result<(), ApiError> {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};

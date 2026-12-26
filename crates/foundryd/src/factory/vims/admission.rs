@@ -742,7 +742,8 @@ impl Book {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use super::*;
 
@@ -1171,7 +1172,8 @@ mod tests {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod granted {
     use std::collections::HashSet;
     use std::sync::{Arc, Mutex};

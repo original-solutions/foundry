@@ -2787,7 +2787,8 @@ impl Counter<'_> {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use std::cell::OnceCell;
     use std::collections::{BTreeMap, BTreeSet};

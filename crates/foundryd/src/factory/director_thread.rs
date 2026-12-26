@@ -244,7 +244,8 @@ impl DirectorThread {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use std::sync::{Arc, Mutex};
 

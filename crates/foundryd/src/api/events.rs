@@ -704,7 +704,8 @@ async fn send(socket: &mut WebSocket, message: &UiMessage) -> bool {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod factory_events {
     use std::net::SocketAddr;
     use std::sync::{Arc, Mutex};

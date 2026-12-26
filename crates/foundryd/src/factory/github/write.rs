@@ -1424,7 +1424,8 @@ pub fn set_pull_label<G: Gh + ?Sized>(
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use std::sync::Arc;
 
@@ -3387,7 +3388,8 @@ mod tests {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod finding_a_stop_comment {
     use super::*;
 
@@ -3431,7 +3433,8 @@ mod finding_a_stop_comment {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod as_posted_body_form {
     use super::as_posted_body;
 
@@ -3444,7 +3447,8 @@ mod as_posted_body_form {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod proposing_a_file {
     use std::sync::Arc;
 
@@ -3733,7 +3737,8 @@ mod proposing_a_file {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod merge_from_the_board {
     use serde_json::json;
 
@@ -4114,7 +4119,8 @@ mod merge_from_the_board {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod director {
     use super::GhDirector;
     use std::sync::Arc;
@@ -4487,7 +4493,8 @@ mod director {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod council {
     use std::sync::Arc;
 
@@ -4597,7 +4604,8 @@ mod council {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod merge_queue {
     use super::super::fake::FakeTracker;
     use super::super::gh::Answer;

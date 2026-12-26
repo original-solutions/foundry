@@ -172,7 +172,8 @@ pub fn check(order: &[Placed], waiting: &[u64]) -> Result<(), &'static str> {
     Ok(())
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use super::*;
 

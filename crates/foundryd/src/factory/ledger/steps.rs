@@ -2846,7 +2846,8 @@ impl RoundKind {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     mod typed {
         use super::super::{
@@ -4702,7 +4703,8 @@ mod tests {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod review_facts {
     use super::*;
     use crate::factory::ledger::OUTPUT_LIMIT;
@@ -4768,7 +4770,8 @@ mod review_facts {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 pub(crate) mod gate_forms {
     pub(crate) const ACCEPTED: &[(&str, &str)] = &[
         (
@@ -5305,7 +5308,8 @@ pub(crate) mod gate_forms {
     ];
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod needs_person_through_the_ledger_hide {
     use super::Step;
     use crate::factory::ledger::testing::hiding;
@@ -5344,7 +5348,8 @@ mod needs_person_through_the_ledger_hide {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 pub(crate) mod end_forms {
     pub(crate) const NAMES: &[&str] = &[
         "GateSessionRequested",
@@ -5786,7 +5791,8 @@ pub(crate) mod end_forms {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 pub(crate) mod round_forms {
     pub(crate) const NAMES: &[&str] = &[
         "RoundArchiving",
@@ -6215,7 +6221,8 @@ pub(crate) mod round_forms {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 pub(crate) mod launch_forms {
     pub(crate) const NAMES: &[&str] = &[
         "LaunchSending",
@@ -6436,7 +6443,8 @@ pub(crate) mod launch_forms {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 pub(crate) mod director_forms {
     pub(crate) const NAMES: &[&str] = &["DirectorAccepted", "DirectorAsked", "DirectorAnswered"];
 
@@ -6501,7 +6509,8 @@ pub(crate) mod director_forms {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 pub(crate) mod council_forms {
     pub(crate) const NAMES: &[&str] = &[
         "CouncilFinding",
@@ -6775,7 +6784,8 @@ pub(crate) mod council_forms {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 pub(crate) mod merge_forms {
     pub(crate) const NAMES: &[&str] = &[
         "MergeWaiting",
@@ -6913,7 +6923,8 @@ pub(crate) mod merge_forms {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 pub(crate) mod queue_forms {
     pub(crate) const NAMES: &[&str] = &[
         "QueueJoined",
@@ -7309,7 +7320,8 @@ pub(crate) mod queue_forms {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 pub(crate) mod send_forms {
     pub(crate) const NAMES: &[&str] = &[
         "SendIntent",

@@ -712,7 +712,8 @@ fn step(block: &Value) -> Option<DirectorStep> {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     mod director_thread {
         use std::path::{Path, PathBuf};

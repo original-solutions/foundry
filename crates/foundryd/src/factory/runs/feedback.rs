@@ -2011,7 +2011,8 @@ fn resend_first(
     })
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use std::cell::Cell;
     use std::time::Duration;

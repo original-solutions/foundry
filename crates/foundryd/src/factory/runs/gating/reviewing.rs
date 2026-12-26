@@ -2024,7 +2024,8 @@ impl RunContext<'_> {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod review_exit_reasons {
     use super::exit_reason;
     use crate::workspaces::review_result::ReviewExit;

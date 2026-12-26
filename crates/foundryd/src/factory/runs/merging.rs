@@ -820,7 +820,8 @@ impl Of<'_> {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 #[allow(clippy::module_inception)]
 mod merging {
     use crate::factory::config::Review;

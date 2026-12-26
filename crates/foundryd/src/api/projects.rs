@@ -604,7 +604,8 @@ fn tracker_refused(retrier: &dyn Retrier, e: &TrackerError) -> ApiError {
     ApiError::Rejected(status_of(e), retrier.hide(&e.to_string()))
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use std::collections::BTreeMap;
     use std::time::Duration;

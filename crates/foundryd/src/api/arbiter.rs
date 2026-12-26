@@ -630,7 +630,8 @@ fn write_questions(result: &mut String, message: &str, rulings: &[Ruling]) {
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::{Path, PathBuf};

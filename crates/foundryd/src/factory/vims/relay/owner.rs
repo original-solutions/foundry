@@ -442,12 +442,14 @@ impl Owner {
         self.session.power
     }
 
-    #[cfg(all(test, not(macos_check)))]
+    #[cfg(test)]
+    #[cfg(not(macos_check))]
     pub(super) fn set_keyboard(&mut self, keyboard: Keyboard) {
         self.session.keyboard = keyboard;
     }
 
-    #[cfg(all(test, not(macos_check)))]
+    #[cfg(test)]
+    #[cfg(not(macos_check))]
     pub(super) fn set_state(&mut self, state: SessionState) {
         self.session.state = state;
     }
@@ -1009,7 +1011,8 @@ impl Owner {
         Detach::Failed(reason)
     }
 
-    #[cfg(all(test, not(macos_check)))]
+    #[cfg(test)]
+    #[cfg(not(macos_check))]
     pub(super) fn keyed(
         &self,
         step: &SessionStep,
@@ -2295,5 +2298,6 @@ fn read_kept(dir: &Path) -> Option<Kept> {
         .ok()
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests;

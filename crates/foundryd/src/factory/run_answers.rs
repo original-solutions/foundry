@@ -181,7 +181,8 @@ pub fn tried_under(record: &RunAnswerRecord, login: &str) -> bool {
         .any(|tried| tried.eq_ignore_ascii_case(login))
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod the_run_answers {
     use foundry_proto::factory::AnswerKind;
 

@@ -8,7 +8,8 @@ use crate::factory::ledger::steps::{
 use crate::factory::queue::rules::{Built, Candidate, Content, Failure, Place, StepOut};
 use crate::factory::runs::progress::step_text;
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

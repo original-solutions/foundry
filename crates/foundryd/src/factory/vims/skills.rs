@@ -29,7 +29,8 @@ pub fn vims_exec(dir: &str, key: &str, tar: Vec<u8>) -> Exec {
     .timeout(Some(LIMIT.as_secs()))
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use std::collections::BTreeSet;
     use std::fs;

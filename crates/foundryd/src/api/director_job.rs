@@ -607,7 +607,8 @@ fn transcript_at(
     })
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod director_thread {
     use std::net::SocketAddr;
     use std::path::{Path, PathBuf};

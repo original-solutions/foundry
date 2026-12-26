@@ -479,7 +479,8 @@ fn field<T: DeserializeOwned + Serialize>(
     }
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use std::io;
     use std::sync::Mutex;

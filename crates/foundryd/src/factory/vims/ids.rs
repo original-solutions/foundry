@@ -63,7 +63,8 @@ pub fn setup_terminal(run: &RunId, role: Role) -> TerminalId {
     ))
 }
 
-#[cfg(all(test, not(macos_check)))]
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use foundry_proto::factory::RunId;
     use foundry_proto::ids::{SessionId, TerminalId, WorkspaceId};
