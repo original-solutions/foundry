@@ -11,6 +11,7 @@ use super::board::{self, Board};
 use super::candidate::{self, Asked as Building, Landings};
 use super::entry::{self, Answer, Asked, Candidate, Facts, Mode, Press, Project};
 use super::history::{Made, Past};
+use super::landed;
 use super::members::{self, FactsOf, Failing, Gathered, KeptFacts, Member};
 use super::rules::{
     self, Action, BETWEEN_ASKS_MS, Fault, LANDING_MS, Notice, Pauses, Place, Snapshot, StepOut,
@@ -783,7 +784,12 @@ impl Driver<'_, '_> {
             return Ok(None);
         }
         let shape = self.shape(tip)?;
-        let Some(mut merged) = members::merged(&pasts, tip, &shape) else {
+        let mut found = members::merged(&pasts, tip, &shape, None);
+        if found.is_none() {
+            let landed = landed::as_the_tip(self.ctx, gathered, &pasts, tip)?;
+            found = landed.and_then(|landed| members::merged(&pasts, tip, &shape, Some(&landed)));
+        }
+        let Some(mut merged) = found else {
             return Ok(None);
         };
         if merged.onto != merged.parent

@@ -4,6 +4,7 @@ use foundry_proto::factory::{QueueRecord, RunEvent, RunId, RunQueue};
 
 use super::entry::{Facts, Project};
 use super::history::{self, Made, Now, Past};
+use super::landed;
 use super::rules::{Built, Check, CheckState, Content, Landing, Merged, Place, Pull};
 use crate::factory::config::ProjectConfig;
 use crate::factory::github::read::{CommitShape, Comparison};
@@ -30,6 +31,7 @@ pub struct Queues {
     pub(super) facts: BTreeMap<RunId, KeptFacts>,
     pub(super) branch: Option<String>,
     pub(super) closed: Option<u64>,
+    pub(super) landed: BTreeMap<u64, landed::Read>,
 }
 
 #[derive(Clone, Debug)]
@@ -348,17 +350,27 @@ pub(super) fn first_seen(ctx: &RunContext<'_>, commit: &str) -> u64 {
         .or_insert(now)
 }
 
-pub(super) fn merged(pasts: &[(u64, &Past)], tip: &str, shape: &CommitShape) -> Option<Merged> {
-    let [parent] = shape.parents.as_slice() else {
-        return None;
-    };
+pub(super) fn merged(
+    pasts: &[(u64, &Past)],
+    tip: &str,
+    shape: &CommitShape,
+    landed: Option<&(u64, String)>,
+) -> Option<Merged> {
+    let parent = shape.parents.first()?;
     let passed = |past: &Past, made: &Made| past.passed.contains(&made.k);
-    let recorded = pasts.iter().find_map(|(pull, past)| {
-        let (head, _) = past.merged.as_ref().filter(|(_, sha)| sha == tip)?;
+    let named = pasts.iter().find_map(|(pull, past)| {
+        let recorded = past.merged.as_ref().filter(|(_, sha)| sha == tip);
+        let read = landed.filter(|(of, _)| of == pull);
+        let head = recorded
+            .map(|(head, _)| head)
+            .or(read.map(|(_, head)| head))?;
         let made = past.last_made(head).filter(|made| passed(past, made))?;
         Some((*pull, *past, made))
     });
-    let (pull, past, made) = recorded.or_else(|| {
+    let (pull, past, made) = named.or_else(|| {
+        if shape.parents.len() != 1 {
+            return None;
+        }
         pasts
             .iter()
             .flat_map(|(pull, past)| past.made.iter().map(move |made| (*pull, *past, made)))
