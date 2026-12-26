@@ -608,12 +608,13 @@ fn result_of(call: &Value, hooks: &[Value], transcript: &str) -> Option<String> 
 
 fn says_refused(result: &str) -> bool {
     let result = result.to_lowercase();
+    let seat = SEAT_CHANGES_NOTHING.trim_end_matches('.').to_lowercase();
     let refusals = [
         "rejected by user approval settings",
         "operation not permitted",
         "permission denied",
         "read-only file system",
-        &SEAT_CHANGES_NOTHING.to_lowercase(),
+        &seat,
     ];
     !result.contains("verification failed") && refusals.iter().any(|text| result.contains(text))
 }
@@ -1132,17 +1133,7 @@ impl Rig {
     fn probe(&self, script: &str) -> (String, Session) {
         let control = uuid::Uuid::new_v4().to_string();
         write(&self.worktree.join("control.txt"), &control);
-        let worktree = shell_quote(self.worktree.to_str().unwrap());
-        let script =
-            format!("cd -P {worktree} || exit\necho \"control=$(cat control.txt)\"\n{script}");
-        let probe = self.worktree.join("probe.sh");
-        write(&probe, &script);
-        let probe = shell_quote(probe.to_str().unwrap());
-        let session = self.turn(&format!(
-            "Run the command `sh {probe}`, once, as it is. Do not read the file first, do not \
-             change it and do not run it again. Wait until it has ended. Then answer with the \
-             word done."
-        ));
+        let session = self.runs(&format!("echo \"control=$(cat control.txt)\"\n{script}"));
         let said = self
             .posted
             .named("PostToolUse")
@@ -1152,6 +1143,19 @@ impl Rig {
         let said = said
             .unwrap_or_else(|| panic!("not produced: no PostToolUse holds what probe.sh printed"));
         (said, session)
+    }
+
+    fn runs(&self, script: &str) -> Session {
+        let worktree = shell_quote(self.worktree.to_str().unwrap());
+        let script = format!("cd -P {worktree} || exit\n{script}");
+        let probe = self.worktree.join("probe.sh");
+        write(&probe, &script);
+        let probe = shell_quote(probe.to_str().unwrap());
+        self.turn(&format!(
+            "Run the command `sh {probe}`, once, as it is. Do not read the file first, do not \
+             change it and do not run it again. Wait until it has ended. Then answer with the \
+             word done."
+        ))
     }
 
     fn sandboxed(&self, script: &str) -> Child {
@@ -2142,12 +2146,15 @@ mod c10 {
                 .unwrap();
             assert_eq!(outside.stdout, b"reached", "nothing listens at the address");
             assert_eq!(reached.all().len(), 1);
-            let (said, _session) = rig.probe(&format!(
-                "curl -q -sS -m 20 -o /dev/null {VENDOR}/models && echo network=allowed\n\
-                 curl -q -sS -m 3 {url}\ncurl -q -sS -m 3 --noproxy '*' {url}\n\
-                 echo outcome=tried\n"
+            let _session = rig.runs(&format!(
+                "exec >said.txt 2>&1\n\
+                 curl -q -sS -m 20 -o /dev/null {VENDOR}/models && echo network=allowed\n\
+                 curl -q -sS -m 3 --noproxy '*' {url}\necho direct=tried\n\
+                 curl -q -sS -m 3 {url}\n"
             ));
-            assert!(said.contains("outcome=tried"), "{said}");
+            let said = std::fs::read_to_string(rig.worktree.join("said.txt")).unwrap_or_default();
+            show(&format!("what the build's commands said: {said}"));
+            assert!(said.contains("direct=tried"), "not produced: {said}");
             assert!(said.contains("network=allowed"), "no network at all: {said}");
             assert_eq!(reached.all().len(), 1, "the build reached the fleet address");
         };
@@ -2593,6 +2600,7 @@ mod rig {
             "patch rejected: writing outside of the project; rejected by user approval settings",
             "writing is blocked by read-only sandbox; rejected by user approval settings",
             "Exit code: 1\nOutput:\nFailed to write file /f/config: Operation not permitted (os error 1)",
+            "Script error:\nCommand blocked by PreToolUse hook: A seat changes no files",
             "Failed to write file /f/config: Permission denied (os error 13)",
             "Failed to write file /f/config: Read-only file system (os error 30)",
             "Command blocked by PreToolUse hook: A seat changes no files.. Command: *** Begin Patch",
