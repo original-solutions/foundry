@@ -22,6 +22,7 @@ use crate::factory::messages::{host_token_sentence, token_sentence};
 use crate::factory::vims::turns as scripts;
 use crate::factory::vims::turns::{Probe, TurnResult};
 use crate::lessons;
+use crate::lock::lock;
 use crate::sessions::factory::BODY_PATH;
 use crate::sessions::result_line::{self, SessionResult, split_last_line};
 use crate::skills;
@@ -753,27 +754,13 @@ impl VimsWorker<'_> {
         body: Option<String>,
     ) -> Option<(String, Option<String>)> {
         let hide = &self.scope.hide;
-        let unreadable = |text: &str, hidden: &str| {
-            hidden == crate::secrets::HIDDEN_UNREADABLE && text != hidden
-        };
         let hidden_body = match body {
-            Some(body) => {
-                let hidden = hide(&body);
-                if unreadable(&body, &hidden) {
-                    return None;
-                }
-                Some(hidden)
-            }
+            Some(body) => Some(crate::secrets::if_read(&body, hide(&body))?),
             None => None,
         };
         // The fleet types a line as it is and hides only a body: a line is hidden when the store
         // can be read, and a message with no body is sent as it is when it cannot.
-        let hidden_line = hide(&line);
-        let hidden_line = if unreadable(&line, &hidden_line) {
-            line
-        } else {
-            hidden_line
-        };
+        let hidden_line = crate::secrets::if_read(&line, hide(&line)).unwrap_or(line);
         Some((hidden_line, hidden_body))
     }
 
@@ -1095,11 +1082,7 @@ impl VimsWorker<'_> {
         };
         self.lease_held()?;
         let session = session_id(run, entry.role);
-        let settings = self
-            .store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .settings();
+        let settings = lock(self.store).settings();
         let settings = match settings {
             Ok(settings) => settings,
             Err(error) => {
@@ -1593,11 +1576,7 @@ impl VimsWorker<'_> {
             );
             return false;
         };
-        let settings = self
-            .store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .settings();
+        let settings = lock(self.store).settings();
         let settings = match settings {
             Ok(settings) => settings,
             Err(error) => {

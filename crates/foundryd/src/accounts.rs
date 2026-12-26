@@ -824,11 +824,7 @@ impl Inner {
     }
 
     async fn left_removed(&self, provider: Provider, identity: &IdentityKey) {
-        let mut changes = self
-            .store
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .changes();
+        let mut changes = lock(&self.store).changes();
         loop {
             let held = identity.clone();
             let still = on_store(&self.store, move |store| {

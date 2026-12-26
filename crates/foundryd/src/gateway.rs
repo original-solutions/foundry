@@ -19,7 +19,7 @@
 //! URL reaches an item or a log line.
 
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use foundry_proto::factory::{GatewayUrlSource, KeysMode};
@@ -28,6 +28,7 @@ use tokio::time::MissedTickBehavior;
 
 use crate::clock::Clock;
 use crate::join::Keys;
+use crate::lock::lock;
 use crate::raise::{Fleet, Item, Kind, Source};
 use crate::secrets::{GATEWAY, GATEWAY_MANAGEMENT, GATEWAY_URL, Secrets, SecretsError, redact};
 use crate::session_keys::{SessionKeys, path_of, sign};
@@ -402,33 +403,24 @@ impl Reader {
     }
 
     pub fn pool_reading(&self) -> Option<PoolReading> {
-        self.pool_reading
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        lock(&self.pool_reading)
             .as_ref()
             .map(|(_, reading)| reading.clone())
     }
 
     pub fn pool_epoch(&self) -> Option<(String, u64)> {
-        self.pool_reading
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        lock(&self.pool_reading)
             .as_ref()
             .map(|(url, reading)| (url.clone(), reading.keys_epoch))
     }
 
     fn keep_reading(&self, reading: Option<(String, PoolReading)>) {
-        *self
-            .pool_reading
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = reading;
+        *lock(&self.pool_reading) = reading;
     }
 
     /// The newest health read, or `None` before the first read ends.
     pub fn health(&self) -> Option<Health> {
-        self.health
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        lock(&self.health)
             .as_ref()
             .map(|(health, _)| health.clone())
     }
@@ -438,18 +430,11 @@ impl Reader {
     }
 
     fn url(&self) -> Option<String> {
-        self.url
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        lock(&self.url).clone()
     }
 
     pub fn pool(&self, now: Duration) -> Pool {
-        let kept = self
-            .health
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let kept = lock(&self.health).clone();
         if let Some((Health::UrlUnreadable, _)) = kept {
             return unknown("the gateway URL cannot be read");
         }
@@ -517,7 +502,7 @@ impl Reader {
                 Some((health, self.clock.now()))
             }
         };
-        *self.health.lock().unwrap_or_else(PoisonError::into_inner) = kept;
+        *lock(&self.health) = kept;
     }
 
     fn read_blocking(&self) -> Option<(Health, Duration)> {
@@ -556,9 +541,9 @@ impl Reader {
 
     fn read_url(&self) -> Result<Option<String>, SecretsError> {
         let read = url_now(self.install.clone(), Some(&*self.secrets))?.map(|(url, _)| url);
-        let mut url = self.url.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut url = lock(&self.url);
         if *url != read {
-            *self.key.lock().unwrap_or_else(PoisonError::into_inner) = Key::Unread;
+            *lock(&self.key) = Key::Unread;
             self.keep_reading(None);
             url.clone_from(&read);
         }
@@ -567,7 +552,7 @@ impl Reader {
 
     /// One read: the key as held, read from the store when it is not, then the gateway.
     fn read_key_then_gateway(&self, url: &str) -> Health {
-        let mut held = self.key.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = lock(&self.key);
         let key = match &*held {
             Key::Held(key) => Ok(Some(key.clone())),
             Key::Unreadable { at } if at.elapsed() < self.retry_unreadable => {
@@ -613,7 +598,7 @@ impl Reader {
     /// equal [`Key::Refused`] stays on its backoff, since the gateway bans an address after five
     /// refused keys. Gives whether it cleared the cache.
     pub fn stored(&self, value: &str) -> bool {
-        let mut held = self.key.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = lock(&self.key);
         let clear = match &*held {
             Key::Unread => false,
             Key::Unreadable { .. } => true,

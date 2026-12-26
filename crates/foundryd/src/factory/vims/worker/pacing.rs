@@ -14,6 +14,7 @@
 use super::ends::{Rounds, attempt_of, key_at, reached};
 use super::*;
 use crate::factory::vims::admission::{self, Admitted, RoomAsk};
+use crate::lock::lock;
 
 pub(super) enum Hold {
     ForRoom(String),
@@ -178,10 +179,7 @@ impl VimsWorker<'_> {
         sizes: Sizes,
         exclude: Option<WorkspaceId>,
     ) -> Result<u32, String> {
-        let others = self
-            .store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        let others = lock(self.store)
             .host_runs_beside(&self.scope.repo)
             .map_err(|error| {
                 format!("the other Vims projects' host runs could not be read: {error}")
@@ -227,12 +225,7 @@ impl VimsWorker<'_> {
     }
 
     pub(super) fn forget_stops_gone(&self) {
-        let others = match self
-            .store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .host_runs_beside(&self.scope.repo)
-        {
+        let others = match lock(self.store).host_runs_beside(&self.scope.repo) {
             Ok(others) => others,
             Err(error) => {
                 tracing::warn!(
@@ -409,11 +402,7 @@ impl VimsWorker<'_> {
         let Some(room) = &self.paced else {
             return false;
         };
-        let granted = self
-            .granted
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(run);
+        let granted = lock(&self.granted).contains(run);
         // The reason, and whether it is a hold for room, which `limits.minutes` leaves out.
         let why = if !granted {
             Some((NO_SLOT.to_owned(), false))

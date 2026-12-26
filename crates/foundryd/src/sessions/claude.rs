@@ -8,7 +8,7 @@ use std::io::{self, Write as _};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use foundry_proto::factory::{
@@ -29,6 +29,7 @@ use crate::claude_auth::{CONFIG_DIR_VAR, LoggedOut, logged_in};
 use crate::codex_auth;
 use crate::file_stamp::FileStamp;
 use crate::git_auth::ASKPASS;
+use crate::lock::lock;
 use crate::secrets::Secrets;
 use crate::store::{Store, StoreError};
 use crate::sync::on_store;
@@ -1864,13 +1865,13 @@ impl Login {
     }
 
     pub fn logged_out(&self) -> Option<LoggedOut> {
-        self.last.lock().unwrap_or_else(PoisonError::into_inner).1
+        lock(&self.last).1
     }
 
     async fn ask(&self) -> Answer {
         let began = self.began.fetch_add(1, Ordering::SeqCst) + 1;
         let answer = logged_in(&self.claude, None).await;
-        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut last = lock(&self.last);
         if began > last.0 {
             *last = (began, answer.as_ref().err().copied());
         }
@@ -2070,7 +2071,7 @@ impl Login {
                 held.default_answer(answer).await;
             }
         } else {
-            self.last.lock().unwrap_or_else(PoisonError::into_inner).1 = None;
+            lock(&self.last).1 = None;
         }
         let Some(held) = self.held.get() else {
             return;
@@ -2112,12 +2113,7 @@ impl Login {
         if self.install.is_some() && self.held.get().is_none() {
             return std::future::pending().await;
         }
-        let mut changes = self.held.get().map(|held| {
-            held.store
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .changes()
-        });
+        let mut changes = self.held.get().map(|held| lock(&held.store).changes());
         self.removals().await;
         let mut every = tokio::time::interval(self.every);
         every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -2257,16 +2253,14 @@ pub fn curl_token(path: &Path) -> Option<String> {
     })
 }
 
-/// [`mark_trusted`] while holding `lock`, so two marks made by this process never read the file
+/// [`mark_trusted`] while holding `one_at_a_time`, so two marks made by this process never read the file
 /// at the same time and one overwrite the other.
 pub fn mark_trusted_locked(
-    lock: &std::sync::Mutex<()>,
+    one_at_a_time: &std::sync::Mutex<()>,
     claude_json: &Path,
     worktree: &Path,
 ) -> Result<(), SessionError> {
-    let _held = lock
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _held = lock(one_at_a_time);
     mark_trusted(claude_json, worktree)
 }
 
@@ -2347,14 +2341,9 @@ fn mark_trusted_with(
     };
     if let Ok(meta) = std::fs::metadata(&target) {
         let stamp = FileStamp::of(&meta);
-        if trust_cache()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .is_some_and(|cached| {
-                cached.target == target && cached.stamp == stamp && cached.keys.contains(key)
-            })
-        {
+        if lock(trust_cache()).as_ref().is_some_and(|cached| {
+            cached.target == target && cached.stamp == stamp && cached.keys.contains(key)
+        }) {
             return Ok(());
         }
     }
@@ -2386,12 +2375,11 @@ fn mark_trusted_with(
                     .ok()
                     .is_some_and(|m| FileStamp::of(&m) == stamp)
             {
-                *trust_cache().lock().unwrap_or_else(PoisonError::into_inner) =
-                    Some(TrustedCache {
-                        target,
-                        stamp,
-                        keys: trusted_keys_of(&state),
-                    });
+                *lock(trust_cache()) = Some(TrustedCache {
+                    target,
+                    stamp,
+                    keys: trusted_keys_of(&state),
+                });
             }
             return Ok(());
         }
@@ -5616,13 +5604,9 @@ mod claude_logged_out {
         std::fs::create_dir_all(&worktree).unwrap();
         let claude_json = dir.path().join("claude.json");
         let held = || {
-            trust_cache()
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .as_ref()
-                .is_some_and(|cached| {
-                    Some(&cached.target) == std::fs::canonicalize(&claude_json).ok().as_ref()
-                })
+            lock(trust_cache()).as_ref().is_some_and(|cached| {
+                Some(&cached.target) == std::fs::canonicalize(&claude_json).ok().as_ref()
+            })
         };
 
         mark_trusted(&claude_json, &worktree).unwrap();

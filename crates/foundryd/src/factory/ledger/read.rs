@@ -16,6 +16,7 @@ use serde_json::Value;
 
 use super::Ledger;
 use super::events::{CAUSE_FIELDS, CHECK_FIELDS, RESUMED_FROM_FIELDS, fields as fields_of, names};
+use crate::lock::lock;
 use crate::store::{Store, StoreError};
 
 impl Ledger {
@@ -25,20 +26,14 @@ impl Ledger {
         let store = self.lock();
         let revision = store.revision()?;
         {
-            let cache = self
-                .cache
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let cache = lock(&self.cache);
             if let Some(hit) = cache.at(revision).and_then(|c| c.events.get(run)) {
                 return Ok(hit.clone());
             }
         }
         let read = events(&store, run)?;
         {
-            let mut cache = self
-                .cache
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut cache = lock(&self.cache);
             cache
                 .at_mut(revision)
                 .events
