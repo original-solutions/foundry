@@ -1,0 +1,74 @@
+name: measure-2326
+
+on:
+  push:
+    branches: ['fac/2326-1']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: '0'
+
+jobs:
+  macos-check:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      MACOS_MODULES: secrets|service|clock|update|tailscale|dashboard|daemon|workspaces|terminals|process|sessions|skills
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: cargo-nextest@0.9.151
+      - name: start the sampler
+        run: |
+          sysctl hw.memsize hw.ncpu vm.swapusage
+          vm_stat | tee vm-before.txt
+          cat > "$RUNNER_TEMP/sample.sh" <<'SH'
+          while :; do
+            echo "== $(date -u +%H:%M:%S) $(sysctl -n vm.swapusage)"
+            vm_stat | grep -E 'Pages (free|active|wired|occupied by compressor)|Swapins|Swapouts'
+            ps -axo rss=,etime=,comm= | sort -rn | head -3
+            for pid in $(pgrep -x rustc); do
+              top -l 1 -pid "$pid" -stats pid,command,mem,cmprs | tail -1
+            done
+            sleep 10
+          done
+          SH
+          nohup bash "$RUNNER_TEMP/sample.sh" > samples.txt 2>&1 &
+      - name: cargo clippy on the macOS targets
+        run: >-
+          cargo clippy -p foundryd -p foundry-holder --lib --bins
+          --test daemon --test cli --test service --test update --test holder
+          --locked -- -D warnings
+      - name: cargo build -p foundry-holder -p foundry-fake-agent --locked
+        run: cargo build -p foundry-holder -p foundry-fake-agent --locked
+      - name: compile the macOS-sensitive tests
+        run: |
+          date -u +%H:%M:%S; sysctl vm.swapusage; vm_stat | grep -E 'Swapins|Swapouts'
+          cargo nextest run -p foundryd -p foundry-holder --locked --lib --bins \
+            --test daemon --test cli --test service --test update --test holder \
+            -E "not binary_id(foundryd) or test(/^($MACOS_MODULES)::/)" --no-run
+          date -u +%H:%M:%S; sysctl vm.swapusage; vm_stat | grep -E 'Swapins|Swapouts'
+      - name: list the macOS-sensitive tests
+        run: |
+          cargo nextest list -p foundryd -p foundry-holder --locked --lib --bins \
+            --test daemon --test cli --test service --test update --test holder \
+            -E "not binary_id(foundryd) or test(/^($MACOS_MODULES)::/)" \
+            --message-format oneline | sort > list.txt
+          wc -l list.txt
+      - name: print the samples
+        if: always()
+        run: cat samples.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: measure
+          path: |
+            samples.txt
+            list.txt
+            vm-before.txt
