@@ -2721,6 +2721,84 @@ factory:
         }
     }
 
+    mod the_tests_macos_check_leaves_out {
+        use super::*;
+
+        const CHECK: &str = include_str!("../../../../.github/workflows/check.yml");
+        const LEFT_OUT: &str = concat!("not(macos_", "check)");
+        const SETS_IT: &str = "--cfg macos_check";
+
+        fn modules_left_out(dir: &std::path::Path) -> BTreeSet<String> {
+            let mut left_out = BTreeSet::new();
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if holds(&path) {
+                    let module = path.file_stem().unwrap().to_str().unwrap();
+                    left_out.insert(module.to_string());
+                }
+            }
+            left_out
+        }
+
+        fn holds(path: &std::path::Path) -> bool {
+            if path.is_dir() {
+                return std::fs::read_dir(path)
+                    .unwrap()
+                    .any(|entry| holds(&entry.unwrap().path()));
+            }
+            path.extension().is_some_and(|e| e == "rs")
+                && std::fs::read_to_string(path).unwrap().contains(LEFT_OUT)
+        }
+
+        fn macos_modules() -> BTreeSet<String> {
+            let tree: Value = serde_yaml_ng::from_str(CHECK).unwrap();
+            let modules = tree["jobs"]["macos-check"]["steps"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .find_map(|step| step["env"]["MACOS_MODULES"].as_str())
+                .expect("a macos-check step sets MACOS_MODULES");
+            modules.split('|').map(str::to_string).collect()
+        }
+
+        #[test]
+        fn none_is_in_a_module_macos_check_runs() {
+            let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+            let left_out = modules_left_out(&src);
+            for module in ["api", "factory"] {
+                assert!(
+                    left_out.contains(module),
+                    "no test in {module} is left out: {left_out:?}"
+                );
+            }
+            let lost: Vec<String> = macos_modules().intersection(&left_out).cloned().collect();
+            assert!(
+                lost.is_empty(),
+                "MACOS_MODULES names {lost:?}, whose tests macos-check does not compile: change \
+                 their cfg(all(test, {LEFT_OUT})) back to cfg(test)"
+            );
+        }
+
+        #[test]
+        fn only_the_macos_check_job_leaves_them_out() {
+            let workflows =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows");
+            let mut setters = Vec::new();
+            for file in std::fs::read_dir(workflows).unwrap() {
+                let path = file.unwrap().path();
+                let text = std::fs::read_to_string(&path).unwrap();
+                let name = path.file_name().unwrap().to_str().unwrap().to_string();
+                setters.extend(text.matches(SETS_IT).map(|_| name.clone()));
+            }
+            assert_eq!(setters, ["check.yml"]);
+            let tree: Value = serde_yaml_ng::from_str(CHECK).unwrap();
+            assert_eq!(
+                tree["jobs"]["macos-check"]["env"]["RUSTFLAGS"].as_str(),
+                Some(SETS_IT)
+            );
+        }
+    }
+
     mod a_merge_queue_candidate {
         use super::*;
 
