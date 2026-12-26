@@ -47,28 +47,42 @@ fn a_press_lets_it_join_again(queue: &Queue, pr: u64, key: &str) {
     assert!(queue.built(pr).map(|built| built.0) > before);
 }
 
+fn never_joined(queue: &Queue, run: &RunId) {
+    let steps = queue.steps_of(run);
+    assert!(
+        !steps
+            .iter()
+            .any(|step| step.starts_with("queue-joined") || step.starts_with("queue-building")),
+        "{steps:?}"
+    );
+}
+
+const FAILED_LAST: &str = "The queue sent it back twice, the last time because it failed: lint.";
+
 #[test]
 fn one_sent_back_once_in_each_of_two_runs_is_held_the_third_time() {
     let mut queue = sent_back_in_two_runs();
     let third = queue.next_run(12);
-    queue.fails_on_the_tip(12);
-    let held = queue.steps_of(&third);
-    assert!(
-        !held.iter().any(|step| step.starts_with("queue-sent-back")),
-        "{held:?}"
-    );
-    let words = "The queue sent it back twice, and it failed again: lint.";
-    waits_for(&queue, 12, "sent-back-twice:6", words);
+    waits_for(&queue, 12, "sent-back-twice:4", FAILED_LAST);
+    never_joined(&queue, &third);
+    assert_eq!(queue.built(12), None);
     queue.restart();
-    waits_for(&queue, 12, "sent-back-twice:6", words);
-    a_press_lets_it_join_again(&queue, 12, "sent-back-twice:6");
+    waits_for(&queue, 12, "sent-back-twice:4", FAILED_LAST);
+    never_joined(&queue, &third);
+    a_press_lets_it_join_again(&queue, 12, "sent-back-twice:4");
 }
 
 #[test]
 fn a_new_run_does_not_clear_that_it_was_sent_back_twice() {
     let queue = sent_back_in_two_runs();
     queue.next_run(12);
+    a_press_lets_it_join_again(&queue, 12, "sent-back-twice:4");
     queue.fails_on_the_tip(12);
+    let held = queue.steps(12);
+    assert!(
+        !held.iter().any(|step| step.starts_with("queue-sent-back")),
+        "{held:?}"
+    );
     queue.next_run(12);
     waits_for(
         &queue,
@@ -87,6 +101,8 @@ fn one_that_conflicts_after_two_send_backs_is_held_with_that_said() {
         .rig
         .fake
         .put_merge(REPO, TIP, &head(12), FakeMerge::Conflict);
+    waits_for(&queue, 12, "sent-back-twice:4", FAILED_LAST);
+    queue.press(12, &["sent-back-twice:4"]);
     waits_for(
         &queue,
         12,
@@ -145,6 +161,7 @@ fn one_github_refused_to_build_waits_for_a_person_and_stops_no_other() {
 fn a_press_on_one_head_does_not_let_a_later_head_join() {
     let mut queue = sent_back_in_two_runs();
     queue.next_run(12);
+    a_press_lets_it_join_again(&queue, 12, "sent-back-twice:4");
     queue.fails_on_the_tip(12);
     a_press_lets_it_join_again(&queue, 12, "sent-back-twice:6");
     let moved = "9".repeat(40);
@@ -172,6 +189,359 @@ fn a_press_on_one_head_does_not_let_a_later_head_join() {
     let board = queue.passes(2);
     assert_eq!(queue.card(&board, 12).state, RunQueueState::Testing);
     assert_eq!(queue.steps(12)[1], format!("queue-joined {moved} press"));
+}
+
+mod sent_back_twice_waits_for_a_press {
+    use super::*;
+
+    fn round_at(queue: &Queue, pr: u64, moved: &str, round: u32) {
+        let run = queue.run(pr);
+        queue.heads.borrow_mut().insert(pr, moved.to_owned());
+        queue.opened(pr);
+        let branch = format!("fac/{}-1", issue_of(pr));
+        queue.rig.write(
+            &run,
+            Event::FeedbackRelaunching {
+                n: round - 1,
+                branch: branch.clone(),
+                items: vec!["resolve-conflicts".into()],
+                message: "Resolve the conflicts.".into(),
+            },
+        );
+        queue.told(
+            &run,
+            "session_launched",
+            json!({
+                "base": "main", "branch": branch, "model": "opus", "model_instance": null,
+                "model_options": null, "resumed_from": null,
+                "thread_id": "00000000-0000-0000-0000-0000000005e6", "title": "Make it faster",
+                "worktree": "00000000-0000-0000-0000-000000000a11",
+            }),
+        );
+        queue.rig.moved(&run, State::PrOpen, State::Building);
+        queue.reviewed(&run, pr, moved, round);
+    }
+
+    fn joins(queue: &Queue, pr: u64) -> usize {
+        queue
+            .steps(pr)
+            .iter()
+            .filter(|step| step.starts_with("queue-joined"))
+            .count()
+    }
+
+    #[test]
+    fn one_sent_back_once_joins_its_next_run_by_itself() {
+        let queue = Queue::with(&[12]);
+        queue.fails_on_the_tip(12);
+        is_sent_back(&queue, 12);
+        queue.next_run(12);
+        let board = queue.passes(2);
+        assert_eq!(queue.card(&board, 12).state, RunQueueState::Testing);
+        assert!(
+            queue
+                .steps(12)
+                .contains(&format!("queue-joined {} itself", head(12)))
+        );
+        assert!(queue.built(12).is_some());
+    }
+
+    #[test]
+    fn a_new_head_on_the_same_run_after_two_send_backs_waits_too() {
+        let mut queue = sent_back_in_two_runs();
+        let joined = joins(&queue, 12);
+        let moved = "8".repeat(40);
+        round_at(&queue, 12, &moved, 2);
+        let waits = |queue: &Queue| {
+            let board = queue.passes(3);
+            let card = queue.card(&board, 12);
+            assert_eq!(card.state, RunQueueState::Person, "{:?}", queue.steps(12));
+            assert_eq!(
+                (card.head.as_str(), keys(&card)),
+                (moved.as_str(), vec!["sent-back-twice:4"])
+            );
+            assert_eq!(card.holds[0].text, FAILED_LAST);
+            assert_eq!(joins(queue, 12), joined);
+            assert_eq!(queue.refs(), Vec::<String>::new());
+        };
+        waits(&queue);
+        queue.restart();
+        waits(&queue);
+        queue.press(12, &["sent-back-twice:2"]);
+        waits(&queue);
+        queue.press(12, &["sent-back-twice:4"]);
+        let board = queue.passes(2);
+        assert_eq!(queue.card(&board, 12).state, RunQueueState::Testing);
+        assert!(
+            queue
+                .steps(12)
+                .contains(&format!("queue-joined {moved} press"))
+        );
+    }
+
+    #[test]
+    fn the_hold_gives_a_conflict_when_that_was_the_last_send_back() {
+        let queue = Queue::with(&[12]);
+        queue.fails_on_the_tip(12);
+        queue.next_run(12);
+        queue
+            .rig
+            .fake
+            .put_merge(REPO, TIP, &head(12), FakeMerge::Conflict);
+        queue.passes(3);
+        is_sent_back(&queue, 12);
+        let third = queue.next_run(12);
+        waits_for(
+            &queue,
+            12,
+            "sent-back-twice:3",
+            "The queue sent it back twice, the last time because it conflicted with main.",
+        );
+        never_joined(&queue, &third);
+    }
+
+    #[test]
+    fn a_press_on_the_held_head_lets_a_later_head_wait_for_its_own() {
+        let queue = sent_back_in_two_runs();
+        queue.next_run(12);
+        a_press_lets_it_join_again(&queue, 12, "sent-back-twice:4");
+        let moved = "7".repeat(40);
+        queue.next_run_at(12, &moved);
+        let board = queue.passes(3);
+        let card = queue.card(&board, 12);
+        assert_eq!(card.state, RunQueueState::Person, "{:?}", queue.steps(12));
+        assert_eq!(
+            (card.head.as_str(), keys(&card)),
+            (moved.as_str(), vec!["sent-back-twice:4"])
+        );
+        assert_eq!(joins(&queue, 12), 0);
+    }
+
+    #[test]
+    fn the_hold_stays_on_the_board_while_paused_and_after_a_restart_while_paused() {
+        let mut queue = sent_back_in_two_runs();
+        let third = queue.next_run(12);
+        waits_for(&queue, 12, "sent-back-twice:4", FAILED_LAST);
+        queue.rig.settings.fleet.paused = true;
+        waits_for(&queue, 12, "sent-back-twice:4", FAILED_LAST);
+        queue.restart();
+        waits_for(&queue, 12, "sent-back-twice:4", FAILED_LAST);
+        never_joined(&queue, &third);
+    }
+
+    #[test]
+    fn the_hold_stays_on_the_board_when_the_project_stops() {
+        let mut queue = sent_back_in_two_runs();
+        let third = queue.next_run(12);
+        waits_for(&queue, 12, "sent-back-twice:4", FAILED_LAST);
+        queue.rig.fake.put_ruleset(
+            REPO,
+            RULESET,
+            RulesetView {
+                name: "main".into(),
+                current_user_can_bypass: Some("always".into()),
+            },
+        );
+        waits_for(&queue, 12, "sent-back-twice:4", FAILED_LAST);
+        queue.restart();
+        waits_for(&queue, 12, "sent-back-twice:4", FAILED_LAST);
+        never_joined(&queue, &third);
+    }
+
+    fn not_held(queue: &Queue, board: &Board) {
+        let card = board.runs.get(&queue.run(12));
+        assert!(
+            card.is_none_or(|card| card.state != RunQueueState::Person
+                && !keys(card)
+                    .iter()
+                    .any(|key| key.starts_with("sent-back-twice"))),
+            "{card:?} {:?}",
+            queue.steps(12)
+        );
+    }
+
+    fn waits_for_its_round(queue: &Queue) {
+        let board = queue.passes(2);
+        let card = queue.card(&board, 12);
+        assert_eq!(card.state, RunQueueState::Out, "{:?}", queue.steps(12));
+        not_held(queue, &board);
+    }
+
+    #[test]
+    fn its_round_still_waits_after_a_restart_while_paused() {
+        let mut queue = sent_back_in_two_runs();
+        waits_for_its_round(&queue);
+        queue.rig.settings.fleet.paused = true;
+        waits_for_its_round(&queue);
+        queue.restart();
+        waits_for_its_round(&queue);
+    }
+
+    #[test]
+    fn its_round_still_waits_after_a_restart_while_the_project_is_stopped() {
+        let mut queue = sent_back_in_two_runs();
+        waits_for_its_round(&queue);
+        queue.rig.fake.put_ruleset(
+            REPO,
+            RULESET,
+            RulesetView {
+                name: "main".into(),
+                current_user_can_bypass: Some("always".into()),
+            },
+        );
+        waits_for_its_round(&queue);
+        queue.restart();
+        waits_for_its_round(&queue);
+    }
+
+    #[test]
+    fn one_merged_after_its_press_is_not_held() {
+        let mut queue = sent_back_in_two_runs();
+        queue.next_run(12);
+        a_press_lets_it_join_again(&queue, 12, "sent-back-twice:4");
+        queue.candidate_says(12, "success");
+        let board = queue.pass();
+        assert!(queue.landed_as(12).is_some(), "{:?}", queue.steps(12));
+        not_held(&queue, &board);
+        not_held(&queue, &queue.passes(2));
+        queue.restart();
+        not_held(&queue, &queue.passes(2));
+    }
+
+    fn held_again_after_its_press() -> Queue {
+        let queue = sent_back_in_two_runs();
+        queue.next_run(12);
+        a_press_lets_it_join_again(&queue, 12, "sent-back-twice:4");
+        queue.fails_on_the_tip(12);
+        queue
+    }
+
+    #[test]
+    fn one_merged_after_a_press_on_its_written_hold_is_not_held() {
+        let mut queue = held_again_after_its_press();
+        a_press_lets_it_join_again(&queue, 12, "sent-back-twice:6");
+        queue.candidate_says(12, "success");
+        let board = queue.pass();
+        assert!(queue.landed_as(12).is_some(), "{:?}", queue.steps(12));
+        not_held(&queue, &board);
+        not_held(&queue, &queue.passes(2));
+        queue.rig.settings.fleet.paused = true;
+        queue.restart();
+        not_held(&queue, &queue.passes(2));
+    }
+
+    #[test]
+    fn its_round_still_waits_beside_a_written_hold_after_a_restart_while_paused() {
+        let mut queue = held_again_after_its_press();
+        let run = queue.run(12);
+        queue.rig.write(
+            &run,
+            Event::StepChanged {
+                step: Step::ConflictsAsked.to_string(),
+            },
+        );
+        waits_for_its_round(&queue);
+        queue.rig.settings.fleet.paused = true;
+        queue.restart();
+        waits_for_its_round(&queue);
+    }
+
+    #[test]
+    fn its_round_still_waits_beside_a_written_hold_after_a_restart_while_the_project_is_stopped() {
+        let mut queue = held_again_after_its_press();
+        let run = queue.run(12);
+        queue.rig.write(
+            &run,
+            Event::StepChanged {
+                step: Step::ConflictsAsked.to_string(),
+            },
+        );
+        waits_for_its_round(&queue);
+        queue.rig.fake.put_ruleset(
+            REPO,
+            RULESET,
+            RulesetView {
+                name: "main".into(),
+                current_user_can_bypass: Some("always".into()),
+            },
+        );
+        queue.restart();
+        waits_for_its_round(&queue);
+    }
+
+    #[test]
+    fn a_second_send_back_whose_round_is_not_yet_asked_waits_for_it_after_a_restart_while_paused() {
+        let mut queue = Queue::with(&[12]);
+        queue.fails_on_the_tip(12);
+        is_sent_back(&queue, 12);
+        let second = queue.next_run(12);
+        queue.rig.settings.fleet.paused = true;
+        queue.rig.write(
+            &second,
+            Event::StepChanged {
+                step: format!("queue-sent-back {} checks lint", head(12)),
+            },
+        );
+        queue.restart();
+        waits_for_its_round(&queue);
+        queue.rig.settings.fleet.paused = false;
+        waits_for_its_round(&queue);
+        never_joined(&queue, &second);
+    }
+
+    #[test]
+    fn two_send_backs_in_one_run_hold_it_with_the_second_build_and_cause() {
+        let queue = Queue::with(&[12]);
+        queue.fails_on_the_tip(12);
+        is_sent_back(&queue, 12);
+        let moved = "6".repeat(40);
+        round_at(&queue, 12, &moved, 2);
+        queue
+            .rig
+            .fake
+            .put_merge(REPO, TIP, &moved, FakeMerge::Conflict);
+        queue.passes(3);
+        let back = queue
+            .steps(12)
+            .iter()
+            .filter(|step| step.starts_with("queue-sent-back"))
+            .count();
+        assert_eq!(back, 2, "{:?}", queue.steps(12));
+        let resolved = "5".repeat(40);
+        round_at(&queue, 12, &resolved, 3);
+        waits_for(
+            &queue,
+            12,
+            "sent-back-twice:3",
+            "The queue sent it back twice, the last time because it conflicted with main.",
+        );
+        assert_eq!(queue.card(&queue.pass(), 12).head, resolved);
+    }
+
+    #[test]
+    fn under_press_it_waits_for_the_press_and_the_hold() {
+        let mut queue = sent_back_in_two_runs();
+        queue.rig.settings.project.merge_queue = MergeQueue::Press;
+        let third = queue.next_run(12);
+        let board = queue.passes(3);
+        let card = queue.card(&board, 12);
+        assert_eq!(card.state, RunQueueState::Person, "{:?}", queue.steps(12));
+        assert_eq!(keys(&card), ["sent-back-twice:4", "press"]);
+        queue.press(12, &["press"]);
+        let board = queue.passes(2);
+        let card = queue.card(&board, 12);
+        assert_eq!(card.state, RunQueueState::Person, "{:?}", queue.steps(12));
+        assert_eq!(keys(&card), ["sent-back-twice:4"]);
+        never_joined(&queue, &third);
+        queue.press(12, &["press", "sent-back-twice:4"]);
+        let board = queue.passes(2);
+        assert_eq!(queue.card(&board, 12).state, RunQueueState::Testing);
+        assert!(
+            queue
+                .steps(12)
+                .contains(&format!("queue-joined {} press", head(12)))
+        );
+    }
 }
 
 mod candidate_files {

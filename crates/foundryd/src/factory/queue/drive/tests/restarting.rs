@@ -158,6 +158,7 @@ static ONE_FAILS_AFTER_TWO_SEND_BACKS: Scene = Scene {
     opens: || {
         let queue = holds::sent_back_in_two_runs();
         queue.next_run(12);
+        queue.press(12, &["sent-back-twice:4"]);
         queue
     },
     before_each_pass: |_| {},

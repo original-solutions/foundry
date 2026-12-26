@@ -146,9 +146,7 @@ impl Driver<'_, '_> {
 
     fn stop_kept(&self, record: Option<&QueueRecord>) -> Option<QueueLine> {
         let stopped = still_stopped(record).next()?;
-        let branch = self.ctx.reads().queue.branch.clone();
-        let branch = branch.as_deref().unwrap_or("the default branch");
-        board::line(&[stopped], branch)
+        board::line(&[stopped], &self.branch())
     }
 
     fn turn(
@@ -229,13 +227,20 @@ impl Driver<'_, '_> {
     fn show(&self, board: &mut Board, members: &[Member], record: Option<&QueueRecord>) {
         let pulls = members::pulls(self.ctx, members, record, &Checks::new());
         let shown = self.ctx.reads().queue.shown.clone();
-        board.runs = board::runs(members, pulls, record, &shown);
+        let branch = self.branch();
+        board.runs = board::runs(members, pulls, record, &shown, &branch);
+    }
+
+    fn branch(&self) -> String {
+        let branch = self.ctx.reads().queue.branch.clone();
+        branch.unwrap_or_else(|| "the default branch".to_owned())
     }
 
     fn project_stopped(&self, members: &[Member], why: &str) {
+        let branch = self.branch();
         for member in members.iter().filter(|member| !member.joined()) {
             if let Some(head) = &member.head
-                && member.past.standing(head).next().is_none()
+                && board::standing(member, head, &branch).is_empty()
             {
                 self.ctx
                     .reads()
@@ -317,7 +322,7 @@ impl Driver<'_, '_> {
         let tested = self.tested(member, &head)?;
         let answers = |facts: &Facts| {
             let answer = entry::judge(facts, mode, press.as_ref(), tested.as_candidate());
-            self.with_put_aside(member, &head, press.as_ref(), answer)
+            self.with_put_aside(member, &head, &project.branch, press.as_ref(), answer)
         };
         let (mut facts, kept) = self.facts(project, member, &head, reading)?;
         let mut answer = answers(&facts);
@@ -424,12 +429,12 @@ impl Driver<'_, '_> {
         &self,
         member: &Member,
         head: &str,
+        branch: &str,
         press: Option<&Press>,
         answer: Answer,
     ) -> Answer {
-        let mut asides: Vec<entry::Hold> = member
-            .past
-            .standing(head)
+        let mut asides: Vec<entry::Hold> = board::standing(member, head, branch)
+            .iter()
             .filter(|aside| !press.is_some_and(|press| press.waives.contains(&aside.key())))
             .map(board::hold)
             .map(|aside| entry::Hold {

@@ -2,10 +2,12 @@ use std::collections::BTreeMap;
 
 use foundry_proto::factory::{QueueHold, QueueLine, QueueRecord, RunId, RunQueue, RunQueueState};
 
+use super::entry;
 use super::history::PutAside;
 use super::members::Member;
 use super::rules::{self, Hold, Notice, Place, Pull, Snapshot, Stop};
-use crate::factory::ledger::steps::QueueHeldKind;
+use crate::factory::ledger::steps::{QueueHeldKind, QueueSentBack};
+use crate::factory::runs::feedback;
 
 pub(super) const ANSWER_LOST: &str = "GitHub did not say whether it merged.";
 const NOT_ANSWERING: &str = "GitHub is not answering";
@@ -108,6 +110,62 @@ pub(super) fn held(why: &Hold, branch: &str) -> (QueueHeldKind, String) {
     }
 }
 
+fn sent_back_last(why: &QueueSentBack, branch: &str) -> String {
+    match why {
+        QueueSentBack::Checks { names, .. } => {
+            format!("The queue sent it back twice, the last time because it failed: {names}.")
+        }
+        QueueSentBack::Conflict => {
+            format!(
+                "The queue sent it back twice, the last time because it conflicted with {branch}."
+            )
+        }
+    }
+}
+
+fn sent_back_twice(member: &Member, head: &str, branch: &str) -> Option<PutAside> {
+    let past = &member.past;
+    past.sent_back_last
+        .as_ref()
+        .filter(|_| past.sent_back >= rules::SENDS_BACK && past.sent_back_twice.is_none())
+        .map(|(k, why)| PutAside {
+            head: head.to_owned(),
+            k: *k,
+            kind: QueueHeldKind::SentBackTwice,
+            words: sent_back_last(why, branch),
+        })
+}
+
+fn round_due(member: &Member) -> bool {
+    feedback::waiting(&member.events) || feedback::sent_back_unasked(&member.events)
+}
+
+fn with_written(member: &Member, derived: Option<PutAside>, head: &str) -> Vec<PutAside> {
+    if member.past.merged.is_some() {
+        return Vec::new();
+    }
+    derived
+        .into_iter()
+        .chain(member.past.standing(head).cloned())
+        .collect()
+}
+
+pub(super) fn standing(member: &Member, head: &str, branch: &str) -> Vec<PutAside> {
+    let derived = sent_back_twice(member, head, branch).filter(|_| !round_due(member));
+    with_written(member, derived, head)
+}
+
+fn at_rest(member: &Member, head: &str, branch: &str) -> Option<RunQueue> {
+    let asides = with_written(member, sent_back_twice(member, head, branch), head);
+    if asides.is_empty() {
+        return None;
+    }
+    if round_due(member) {
+        return Some(out(head, entry::ROUND_WAITING));
+    }
+    Some(waits(head, asides.iter().map(hold).collect()))
+}
+
 pub(super) fn hold(aside: &PutAside) -> QueueHold {
     QueueHold {
         key: aside.key(),
@@ -145,6 +203,7 @@ pub(super) fn runs(
     pulls: Vec<Pull>,
     record: Option<&QueueRecord>,
     shown: &BTreeMap<RunId, RunQueue>,
+    branch: &str,
 ) -> BTreeMap<RunId, RunQueue> {
     let order = rules::line(&Snapshot {
         pulls,
@@ -177,11 +236,7 @@ pub(super) fn runs(
                         .get(&member.run)
                         .filter(|shown| shown.head == gated)
                         .cloned()
-                        .or_else(|| {
-                            let holds: Vec<QueueHold> =
-                                member.past.standing(gated).map(hold).collect();
-                            (!holds.is_empty()).then(|| waits(gated, holds))
-                        })?
+                        .or_else(|| at_rest(member, gated, branch))?
                 },
             };
             Some((member.run.clone(), card))

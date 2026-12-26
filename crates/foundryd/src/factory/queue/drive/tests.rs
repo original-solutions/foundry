@@ -281,30 +281,44 @@ impl Queue {
             json!({"pr": pr, "url": format!("https://github.com/{REPO}/pull/{pr}")}),
         );
         step("turn-read 1".into());
-        step(format!("ci-waiting 1 {head} 1 0 main"));
-        step(format!(
-            "gate-session-requested 1 1 {head} main 00000000-0000-0000-0000-000000000002 [\"It works.\"]"
-        ));
-        step("gate-created 1 00000000-0000-0000-0000-000000000b01".into());
-        step("gate-session-started 1 00000000-0000-0000-0000-0000000006e1".into());
-        step("gate-receipt-passed 1".into());
-        self.told(&run, "gate_command", json!({"attempt": 1, "command": "required check lint", "duration_ms": 0, "exit_code": 0}));
-        self.told(&run, "gate_finished", json!({"attempt": 1, "total_ms": 0}));
-        step(format!("gate-passed {head} 2"));
-        step(format!(
-            "council-requested 1 2 {head} 00000000-0000-0000-0000-000000000002 00000000-0000-0000-0000-000000000b01 1"
-        ));
-        step(format!("council-base 2 {TIP}"));
-        step("council-started 2".into());
-        step(format!("council-ended 2 {COUNCIL}"));
-        step(format!(
-            r#"council-saved {pr} review 1 {head} {TIP} {{"clean":true,"open":[],"closed":[],"settled":[]}}"#
-        ));
-        step("council-posted 2 1".into());
-        step("gate-ready-marked 1".into());
-        step("build-session-ended".into());
-        self.rig.moved(&run, State::Building, State::PrOpen);
+        self.reviewed(&run, pr, &head, 1);
         run
+    }
+
+    fn reviewed(&self, run: &RunId, pr: u64, head: &str, round: u32) {
+        let (gate, council) = (2 * round - 1, 2 * round);
+        let step = |text: String| self.rig.step(run, &text);
+        step(format!("ci-waiting {round} {head} 1 0 main"));
+        step(format!(
+            "gate-session-requested {round} {gate} {head} main 00000000-0000-0000-0000-000000000002 [\"It works.\"]"
+        ));
+        step(format!(
+            "gate-created {gate} 00000000-0000-0000-0000-000000000b0{round}"
+        ));
+        step(format!(
+            "gate-session-started {gate} 00000000-0000-0000-0000-0000000006e{round}"
+        ));
+        step(format!("gate-receipt-passed {gate}"));
+        self.told(run, "gate_command", json!({"attempt": round, "command": "required check lint", "duration_ms": 0, "exit_code": 0}));
+        self.told(
+            run,
+            "gate_finished",
+            json!({"attempt": round, "total_ms": 0}),
+        );
+        step(format!("gate-passed {head} {council}"));
+        step(format!(
+            "council-requested {round} {council} {head} 00000000-0000-0000-0000-000000000002 00000000-0000-0000-0000-000000000b0{round} {round}"
+        ));
+        step(format!("council-base {council} {TIP}"));
+        step(format!("council-started {council}"));
+        step(format!("council-ended {council} {COUNCIL}"));
+        step(format!(
+            r#"council-saved {pr} review {round} {head} {TIP} {{"clean":true,"open":[],"closed":[],"settled":[]}}"#
+        ));
+        step(format!("council-posted {council} {round}"));
+        step(format!("gate-ready-marked {round}"));
+        step("build-session-ended".into());
+        self.rig.moved(run, State::Building, State::PrOpen);
     }
 
     fn told(&self, run: &RunId, name: &str, data: serde_json::Value) {
