@@ -389,7 +389,7 @@ impl Relay {
 }
 
 impl Relay {
-    #[cfg(test)]
+    #[cfg(all(test, not(macos_check)))]
     pub(super) fn settle_cut_off(&self) -> BTreeSet<WorkspaceId> {
         let passed = self.settle_these(None);
         passed.pending.union(&passed.unnamed).copied().collect()
@@ -1589,7 +1589,7 @@ pub async fn drive(mut manual: Manual) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};

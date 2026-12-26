@@ -3733,7 +3733,7 @@ pub(crate) fn blocked_by(repo: &str, blockers: &[super::github::Blocker], suffix
 }
 
 /// GitHub in memory for the pass's tests and the service's: many issues of one repo.
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 pub(crate) mod testing {
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -4445,5 +4445,5 @@ pub(crate) fn claim_mode(shared: &SharedSettings, host: Option<HostKind>) -> Tur
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests;

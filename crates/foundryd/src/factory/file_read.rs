@@ -280,7 +280,7 @@ fn status_paths(porcelain: &str) -> Vec<String> {
     paths
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     use tempfile::TempDir;
 

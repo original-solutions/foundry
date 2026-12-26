@@ -43,7 +43,7 @@ fn shown(mut changes: Changes) -> Changes {
     changes
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     use crate::workspaces::{Commit, FileChange, FileStatus};
 

@@ -2511,5 +2511,5 @@ fn moved_claim(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests;

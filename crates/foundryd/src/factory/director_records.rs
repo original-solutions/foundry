@@ -442,7 +442,7 @@ pub fn newest_decided(
         .collect())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     use std::sync::{Arc, Mutex};
 

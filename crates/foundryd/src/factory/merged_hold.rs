@@ -135,7 +135,7 @@ fn tell_and_move(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     use std::sync::Arc;
 

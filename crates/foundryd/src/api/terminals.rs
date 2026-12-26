@@ -217,7 +217,7 @@ pub(super) fn close_reason(reason: &str) -> String {
     reason
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod relay_terminal {
     use std::sync::{Arc, Mutex};
 

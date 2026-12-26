@@ -900,7 +900,7 @@ pub fn workflows_on_queue_build(config: &Path) -> Vec<String> {
         .collect()
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     use super::*;
 

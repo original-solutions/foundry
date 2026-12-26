@@ -15,7 +15,7 @@ pub fn of(body: &str) -> Option<String> {
     (first.to_lowercase() != "none.").then(|| first.to_string())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     use super::*;
 

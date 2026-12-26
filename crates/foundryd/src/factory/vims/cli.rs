@@ -435,7 +435,7 @@ impl Vims for SignedIn {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     use std::ffi::OsStr;
     use std::fs;

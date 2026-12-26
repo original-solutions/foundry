@@ -2195,7 +2195,7 @@ pub(super) fn watched_text_stop(
     Ok(answer)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     use foundry_proto::ids::MachineId;
     use serde_json::{Value, json};

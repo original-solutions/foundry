@@ -89,7 +89,7 @@ pub(super) fn check(
     None
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     use super::{Unbound, check, does_not_exist, not_a_draft};
     use crate::factory::github::{MergeState, Mergeable, PullRequest};

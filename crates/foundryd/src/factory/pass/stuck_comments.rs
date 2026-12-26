@@ -419,7 +419,7 @@ impl Pass<'_, '_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod a_refused_ask_is_worded {
     use super::*;
     use crate::factory::github::OtherKind;

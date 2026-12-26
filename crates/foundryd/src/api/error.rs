@@ -258,7 +258,7 @@ pub(crate) fn edit_status(error: &CoordinatorError) -> StatusCode {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod account_refusal {
     use super::*;
 
@@ -312,7 +312,7 @@ mod account_refusal {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod typed_refusal {
     use super::*;
     use crate::placement::Refusal;
@@ -400,7 +400,7 @@ mod typed_refusal {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod refusal_log {
     use super::*;
     use crate::test_log::Logged;

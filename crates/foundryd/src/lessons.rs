@@ -711,6 +711,7 @@ impl Queue {
     }
 
     #[cfg(test)]
+    #[cfg_attr(macos_check, allow(dead_code))]
     pub(crate) fn drain(&mut self) -> Vec<Lesson> {
         std::iter::from_fn(|| self.receiver.try_recv().ok())
             .map(|queued| queued.lesson)

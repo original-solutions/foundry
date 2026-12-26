@@ -113,7 +113,7 @@ pub fn failed_tail(command: &str, code: i32, output: &str) -> String {
     tail
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     use foundry_proto::state::TerminalState;
 

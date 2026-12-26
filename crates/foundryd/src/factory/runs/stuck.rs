@@ -63,7 +63,7 @@ impl From<SessionStuck> for StuckCode {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     use super::{StuckCode, launch_failed, setup_failed};
     use crate::factory::ledger::steps::{RoundKind, SessionStuck};

@@ -238,5 +238,5 @@ impl Schedule {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests;

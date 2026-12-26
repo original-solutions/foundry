@@ -435,7 +435,7 @@ impl Councils {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, not(macos_check)))]
     pub(crate) fn with_limits(
         mut self,
         look_every: Duration,
@@ -957,7 +957,7 @@ fn done(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 pub(crate) mod test_hosts {
     use super::*;
 
@@ -1049,7 +1049,7 @@ pub(crate) mod test_hosts {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 pub(crate) mod review_base_fetch {
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
@@ -1317,7 +1317,7 @@ pub(crate) mod review_base_fetch {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     use super::test_hosts::Unfound;
     use std::collections::HashSet;

@@ -40,7 +40,7 @@ impl<'a> Calls<'a> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     use super::Calls;
     use crate::factory::runs::RunError;

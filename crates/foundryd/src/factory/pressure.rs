@@ -97,7 +97,7 @@ fn zone_from(tz: Option<&str>, read: impl Fn(&str) -> Option<Vec<u8>>) -> TimeZo
         .unwrap_or(TimeZone::UTC)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     use std::time::Duration;
 

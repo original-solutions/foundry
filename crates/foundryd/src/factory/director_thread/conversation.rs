@@ -1024,7 +1024,7 @@ async fn while_acting(driver: &Driver, part: impl Part, every: Duration) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicU64, Ordering};

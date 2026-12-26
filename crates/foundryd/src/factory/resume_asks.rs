@@ -220,7 +220,7 @@ pub fn count_starting(ledger: &Ledger, repo: &str) -> Result<u32, StoreError> {
     Ok(started)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod the_resume_asks {
     use super::*;
 

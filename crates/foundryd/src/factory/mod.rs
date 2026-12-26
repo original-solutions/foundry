@@ -415,7 +415,7 @@ impl Leases {
     }
 
     /// The lease of `project`, while this machine runs it.
-    #[cfg(test)]
+    #[cfg(all(test, not(macos_check)))]
     pub(crate) fn of(&self, project: ProjectId) -> Option<Leased> {
         lock(&self.held).get(&project).cloned()
     }
@@ -436,7 +436,7 @@ impl Leases {
     }
 
     /// The projects held.
-    #[cfg(test)]
+    #[cfg(all(test, not(macos_check)))]
     pub(crate) fn projects(&self) -> Vec<ProjectId> {
         lock(&self.held).keys().copied().collect()
     }
@@ -1891,7 +1891,7 @@ impl Factory<Daemon> {
 }
 
 /// Test doubles of the leases handle, shared by its tests and the factory routes' tests.
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 pub(crate) mod testing {
     use std::sync::Arc;
 
@@ -1916,7 +1916,7 @@ pub(crate) mod testing {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Condvar, Mutex};
@@ -8269,7 +8269,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod issue_url_owner {
     use super::*;
 

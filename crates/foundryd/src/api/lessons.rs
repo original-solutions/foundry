@@ -85,7 +85,7 @@ async fn remove(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};

@@ -150,7 +150,7 @@ pub fn marked(body: &str, attempt: u32) -> bool {
     body.trim_start().starts_with(OPENING) && body.lines().any(|l| l.trim() == line)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     use super::*;
 

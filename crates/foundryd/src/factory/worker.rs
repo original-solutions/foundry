@@ -965,7 +965,7 @@ pub struct StoreView {
 pub struct KeptView(Option<((u64, i64), MachineId, StoreView)>);
 
 impl StoreView {
-    #[cfg(test)]
+    #[cfg(all(test, not(macos_check)))]
     pub fn speaking(mut self, machine: MachineId, protocol: u16) -> Self {
         self.protocols.insert(machine, protocol);
         self
@@ -1330,7 +1330,7 @@ impl FleetViewBuilder {
     }
 
     /// Marks `machine` online.
-    #[cfg(test)]
+    #[cfg(all(test, not(macos_check)))]
     pub fn online(mut self, machine: MachineId) -> Self {
         self.view.online.insert(machine);
         self.view
@@ -1340,7 +1340,7 @@ impl FleetViewBuilder {
         self
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, not(macos_check)))]
     pub fn protocol_unknown(mut self, machine: MachineId) -> Self {
         self.view.protocols.remove(&machine);
         self
@@ -2724,7 +2724,7 @@ impl HostWorker for FakeWorker {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     use foundry_proto::factory::{FactoryBody, FactoryRecord};
 
@@ -6414,7 +6414,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod agent_providers {
     use foundry_proto::factory::Provider;
     use foundry_proto::settings::CouncilLens;

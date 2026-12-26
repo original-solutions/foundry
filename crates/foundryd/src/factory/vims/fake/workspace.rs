@@ -478,7 +478,7 @@ fn events(data: &[u8]) -> impl Iterator<Item = Value> + '_ {
         .filter(Value::is_object)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     use std::cell::Cell;
 

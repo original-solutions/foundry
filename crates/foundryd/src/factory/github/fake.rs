@@ -2877,7 +2877,7 @@ impl Commenting for FakeGitHub {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     use super::*;
     use crate::factory::github::OtherKind;
@@ -3003,7 +3003,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod fake_tracker_as_gh {
     use std::sync::Arc;
 
@@ -3073,7 +3073,7 @@ mod fake_tracker_as_gh {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod fake_github {
     use std::sync::Arc;
     use std::time::Duration;
@@ -3763,7 +3763,7 @@ mod fake_github {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod fake_github_typed_calls {
     use std::sync::Arc;
 
@@ -4208,7 +4208,7 @@ mod fake_github_typed_calls {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod merge_from_the_board {
     use std::sync::Arc;
 
@@ -4271,7 +4271,7 @@ mod merge_from_the_board {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod fake_github_director {
     use std::sync::Arc;
 
@@ -4415,7 +4415,7 @@ mod fake_github_director {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod director_without_its_token {
     use std::sync::Arc;
 
@@ -4436,7 +4436,7 @@ mod director_without_its_token {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod fake_github_issue_labels {
     use std::sync::Arc;
 
@@ -4509,7 +4509,7 @@ mod fake_github_issue_labels {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod council {
     use super::*;
 
@@ -4545,7 +4545,7 @@ mod council {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod merge_queue {
     use std::sync::Arc;
 

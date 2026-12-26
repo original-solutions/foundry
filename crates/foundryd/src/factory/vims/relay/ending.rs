@@ -13,7 +13,7 @@ use crate::clock::Clock;
 use crate::factory::vims::{Change, OpState, Operation, Streams, VimsError};
 use crate::store::{Applied, Store};
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests;
 
 const REMOVE_ATTEMPT: &str = "remove-attempt";

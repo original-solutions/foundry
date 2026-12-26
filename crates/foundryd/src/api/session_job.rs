@@ -493,7 +493,7 @@ pub(super) fn json_result<T: DeserializeOwned>(text: &str, run: &str, head: &str
     serde_json::from_str(lines.next()?).ok()
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod shared_host_and_result {
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};

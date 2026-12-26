@@ -1980,7 +1980,7 @@ fn wrote(read: &RulingRead, started_at: &str) -> bool {
     receipt::read_only_session_wrote(started_at, head, &read.status)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod job_failures {
     use super::failure;
     use crate::factory::arbiter::Failure;
@@ -2001,7 +2001,7 @@ mod job_failures {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod director_token_missing {
     use foundry_proto::factory::{RunEvent, RunId};
 
@@ -2105,7 +2105,7 @@ mod director_token_missing {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod refused_start {
     use foundry_proto::factory::{RunEvent, RunId};
 
@@ -2144,7 +2144,7 @@ mod refused_start {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod director_words {
     use super::{NOT_ON_RECORD, RULED_AGAIN_REASON, UNSURE_REASON};
 
@@ -2165,7 +2165,7 @@ mod director_words {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod dispute_across_resumes_and_rounds {
     use foundry_proto::factory::{RunEvent, RunId};
     use foundry_proto::settings::DisputedFindingMode;

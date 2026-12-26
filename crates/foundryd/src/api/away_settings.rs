@@ -121,7 +121,7 @@ async fn save(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::io;

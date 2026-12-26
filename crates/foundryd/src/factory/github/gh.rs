@@ -1016,7 +1016,7 @@ impl Gh for GhCli {
 }
 
 /// Fake `gh` programs, for the tests of the crate that run a real [`GhCli`].
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 pub(crate) mod testing {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
@@ -1082,7 +1082,7 @@ echo ok"#,
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     use std::collections::BTreeMap;
     use std::fs;

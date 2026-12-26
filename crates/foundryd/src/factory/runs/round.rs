@@ -665,7 +665,7 @@ pub(super) fn send_first(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     use foundry_proto::factory::{RunEvent, RunId};
     use serde_json::json;
@@ -953,7 +953,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod owner {
     use std::fs;
     use std::path::PathBuf;

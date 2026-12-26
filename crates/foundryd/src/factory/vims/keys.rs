@@ -148,7 +148,7 @@ fn hashed(text: &str) -> String {
     format!("h{}", &crate::factory::text::sha256(text)[..32])
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     use foundry_proto::factory::RunId;
 

@@ -75,5 +75,8 @@ debug-assertions = false
 overflow-checks = false
 debug = false
 
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(macos_check)'] }
+
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"

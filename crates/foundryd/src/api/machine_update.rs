@@ -170,7 +170,7 @@ fn stops_once_written(stop: Stop) -> Body {
     }))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     use std::fs;
     use std::net::SocketAddr;

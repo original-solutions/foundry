@@ -34,7 +34,7 @@ impl JobFailure {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     use super::JobFailure;
 

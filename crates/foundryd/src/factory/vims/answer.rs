@@ -634,7 +634,7 @@ pub(super) fn text(value: &Value, paths: &[&[&str]]) -> Option<String> {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod workspace_id {
     use super::*;
 
@@ -658,7 +658,7 @@ mod workspace_id {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod op_state {
     use super::*;
 

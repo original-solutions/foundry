@@ -948,7 +948,7 @@ fn python_can_review(version: &str) -> bool {
     major.zip(minor).is_some_and(|version| version >= (3, 11))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};

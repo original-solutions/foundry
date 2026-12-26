@@ -326,7 +326,7 @@ pub fn transition(state: State, event: &Event) -> Result<(State, Vec<Action>), I
     Ok(row)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     use super::*;
     use crate::factory::lifecycle::approval::Refusal;

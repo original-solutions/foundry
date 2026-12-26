@@ -6,7 +6,7 @@ use super::schedule::Gate;
 use super::scripts::EXIT_NOT_OWNER;
 use super::{Relay, lock};
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests;
 
 const NOT_SIGNED_IN: &str = "Vims is not signed in on this machine";

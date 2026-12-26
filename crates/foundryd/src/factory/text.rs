@@ -363,7 +363,7 @@ pub fn sha256(text: &str) -> String {
     foundry_proto::hex::encode(digest::digest(&digest::SHA256, text.as_bytes()).as_ref())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     use super::*;
     use crate::sessions::brief::HIDDEN;

@@ -19,7 +19,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 use foundry_proto::factory::FactoryRecord;
 use foundry_proto::factory::{CouncilSettleRecord, FactoryBody, RunEvent, RunId};
 use foundry_proto::ids::MachineId;
@@ -286,7 +286,7 @@ impl Ledger {
         self.write_telling(run, event, cause, None)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, not(macos_check)))]
     pub(crate) fn fail(&self, op: crate::store::Op, times: usize) {
         self.store.lock().unwrap().fail(op, times);
     }
@@ -614,6 +614,7 @@ pub fn duration(ms: u64) -> String {
 
 /// What the ledger's tests share: a store, clocks the test moves, and the runner's samples.
 #[cfg(test)]
+#[cfg_attr(macos_check, allow(dead_code))]
 pub(crate) mod testing {
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -1123,7 +1124,7 @@ pub(crate) mod testing {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     use std::collections::BTreeSet;
 

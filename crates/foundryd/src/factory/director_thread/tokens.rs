@@ -4,7 +4,7 @@ pub fn estimated_tokens(text: &str) -> usize {
     text.chars().count().div_ceil(CHARS_A_TOKEN)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     mod director_thread {
         use super::super::estimated_tokens;

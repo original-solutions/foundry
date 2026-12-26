@@ -277,7 +277,7 @@ async fn rename(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests {
     use std::collections::BTreeMap;
     use std::io;

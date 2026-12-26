@@ -394,5 +394,5 @@ pub fn settings(kind: &Kind, folder: &str, repo: &str) -> Value {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(macos_check)))]
 mod tests;
