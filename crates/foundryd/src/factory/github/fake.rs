@@ -1010,10 +1010,12 @@ struct Hub {
     hooks: Vec<Hook>,
 }
 
+type HookRun = Box<dyn FnOnce(&FakeGitHub) + Send>;
+
 struct Hook {
     op: Op,
     after: bool,
-    run: Option<Box<dyn FnOnce(&FakeGitHub) + Send>>,
+    run: Option<HookRun>,
 }
 
 impl std::fmt::Debug for Hook {
@@ -4816,6 +4818,27 @@ mod merge_queue {
         assert_ne!(last, landed);
         assert_eq!(tip(&hub, "main"), last);
         assert_eq!(tree_of(&hub, &last), second_tree);
+    }
+
+    #[test]
+    fn a_stacked_branch_takes_part_of_the_one_below_out_only_where_its_history_holds_it() {
+        let trees = |stacked: bool| {
+            let hub = hub();
+            if stacked {
+                hub.stack_reverting_part(REPO, SECOND, HEAD);
+            }
+            let (below, _) = candidate(&hub, "1-1", TIP, HEAD);
+            let (_, after_a_squash) = candidate(&hub, "2-1", &below, SECOND);
+            let (two_parents, _) = merged(&hub, BUILD, TIP, HEAD);
+            let build = "foundry-queue-build/2-2";
+            let (_, after_a_merge) = merged(&hub, build, &two_parents, SECOND);
+            (after_a_squash, after_a_merge)
+        };
+        let (plain_squash, plain_merge) = trees(false);
+        assert_eq!(plain_squash, plain_merge);
+        let (after_a_squash, after_a_merge) = trees(true);
+        assert_eq!(after_a_squash, plain_squash);
+        assert_ne!(after_a_merge, plain_merge);
     }
 
     #[test]

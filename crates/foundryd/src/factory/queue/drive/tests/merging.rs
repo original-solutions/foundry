@@ -635,8 +635,8 @@ fn a_comment_that_was_posted_is_never_posted_again() {
         passes_with_faults(&queue, 3);
         let landed = queue.landed_as(12).unwrap();
         let text = council::merged_text(&landed);
-        assert_eq!(comments(&queue, 12), [text.clone()]);
         assert!(text.contains(&format!("git revert {landed}")));
+        assert_eq!(comments(&queue, 12), [text]);
     }
     for stop in [FakeGitHub::stop_before, FakeGitHub::stop_after] {
         let mut queue = both();
