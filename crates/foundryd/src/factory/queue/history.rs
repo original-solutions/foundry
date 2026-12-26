@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use foundry_proto::factory::RunEvent;
 
 use crate::factory::ledger::steps::{
-    QueueFailure, QueueHeldKind, QueueJoinedBy, QueueResult, QueueSteppedOut, QueueUnbuilt, Step,
+    QueueFailure, QueueHeldKind, QueueJoinedBy, QueueResult, QueueSentBack, QueueSteppedOut,
+    QueueUnbuilt, Step,
 };
 use crate::factory::queue::rules::{Built, Candidate, Content, Failure, Place, StepOut};
 use crate::factory::runs::progress::step_text;
@@ -43,6 +44,7 @@ pub struct Written {
 pub struct Past {
     pub built: u32,
     pub sent_back: u32,
+    pub sent_back_last: Option<(u32, QueueSentBack)>,
     pub made: Vec<Made>,
     pub named: BTreeMap<u32, String>,
     pub cleared: BTreeSet<u32>,
@@ -77,6 +79,9 @@ impl Past {
         self.joins += other.joins;
         self.built = self.built.max(other.built);
         self.sent_back += other.sent_back;
+        if other.sent_back_last.is_some() {
+            self.sent_back_last.clone_from(&other.sent_back_last);
+        }
         self.made.extend(other.made.iter().cloned());
         self.named
             .extend(other.named.iter().map(|(k, head)| (*k, head.clone())));
@@ -252,10 +257,15 @@ impl History {
                 now.leave();
                 past.end_landing();
             }
-            Step::QueueSentBack { .. } => {
+            Step::QueueSentBack { why, .. } => {
+                let k = now
+                    .candidate
+                    .as_ref()
+                    .map_or(past.built, |candidate| candidate.build);
                 now.leave();
                 past.landing = None;
                 past.sent_back += 1;
+                past.sent_back_last = Some((k, why));
             }
             Step::QueueHeld {
                 head,

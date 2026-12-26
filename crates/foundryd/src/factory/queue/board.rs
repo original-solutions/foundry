@@ -5,7 +5,7 @@ use foundry_proto::factory::{QueueHold, QueueLine, QueueRecord, RunId, RunQueue,
 use super::history::PutAside;
 use super::members::Member;
 use super::rules::{self, Hold, Notice, Place, Pull, Snapshot, Stop};
-use crate::factory::ledger::steps::QueueHeldKind;
+use crate::factory::ledger::steps::{QueueHeldKind, QueueSentBack};
 
 const NOT_ANSWERING: &str = "GitHub is not answering";
 
@@ -101,6 +101,19 @@ pub(super) fn held(why: &Hold, branch: &str) -> (QueueHeldKind, String) {
             QueueHeldKind::NoLanding,
             format!("GitHub did not merge it onto {branch} for 10 minutes."),
         ),
+    }
+}
+
+pub(super) fn sent_back_last(why: &QueueSentBack, branch: &str) -> String {
+    match why {
+        QueueSentBack::Checks { names, .. } => {
+            format!("The queue sent it back twice, the last time because it failed: {names}.")
+        }
+        QueueSentBack::Conflict => {
+            format!(
+                "The queue sent it back twice, the last time because it conflicted with {branch}."
+            )
+        }
     }
 }
 

@@ -10,7 +10,7 @@ use foundry_proto::settings::SharedSettings;
 use super::board::{self, Board};
 use super::candidate::{self, Asked as Building, Landings};
 use super::entry::{self, Answer, Asked, Candidate, Facts, Mode, Press, Project};
-use super::history::{Made, Past};
+use super::history::{Made, Past, PutAside};
 use super::landed::{self, Landed};
 use super::members::{self, FactsOf, Failing, Gathered, KeptFacts, Member};
 use super::rules::{
@@ -21,7 +21,7 @@ use crate::factory::github::read::CommitShape;
 use crate::factory::github::{RefCheck, RefCheckState, TrackerError};
 use crate::factory::ledger::events::CauseStep;
 use crate::factory::ledger::steps::{
-    QueueJoinedBy, QueueResult, QueueSentBack, QueueSteppedOut, Step,
+    QueueHeldKind, QueueJoinedBy, QueueResult, QueueSentBack, QueueSteppedOut, Step,
 };
 use crate::factory::queue_records::{OUT_LABEL, QueueError, TAKEN_OUT};
 use crate::factory::runs::{RunContext, RunError, feedback, merging};
@@ -295,7 +295,7 @@ impl Driver<'_, '_> {
         let tested = self.tested(member, &head)?;
         let answers = |facts: &Facts| {
             let answer = entry::judge(facts, mode, press.as_ref(), tested.as_candidate());
-            self.with_put_aside(member, &head, press.as_ref(), answer)
+            self.with_put_aside(member, &head, &project.branch, press.as_ref(), answer)
         };
         let (mut facts, kept) = self.facts(project, member, &head, true)?;
         let mut answer = answers(&facts);
@@ -402,12 +402,24 @@ impl Driver<'_, '_> {
         &self,
         member: &Member,
         head: &str,
+        branch: &str,
         press: Option<&Press>,
         answer: Answer,
     ) -> Answer {
-        let mut asides: Vec<entry::Hold> = member
-            .past
-            .standing(head)
+        let past = &member.past;
+        let last = past
+            .sent_back_last
+            .as_ref()
+            .filter(|_| past.sent_back >= rules::SENDS_BACK && past.sent_back_twice.is_none())
+            .map(|(k, why)| PutAside {
+                head: head.to_owned(),
+                k: *k,
+                kind: QueueHeldKind::SentBackTwice,
+                words: board::sent_back_last(why, branch),
+            });
+        let mut asides: Vec<entry::Hold> = last
+            .iter()
+            .chain(past.standing(head))
             .filter(|aside| !press.is_some_and(|press| press.waives.contains(&aside.key())))
             .map(board::hold)
             .map(|aside| entry::Hold {
