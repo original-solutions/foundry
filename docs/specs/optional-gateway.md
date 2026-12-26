@@ -8,7 +8,7 @@ Status: approved 2026-12-03. Drafted from a brainstorm the same day. Claude, Gem
 
 Foundry is open source, but a session cannot start without a model gateway. `Sessions::gateway_now` refuses every start, manual or factory, when `FOUNDRY_GATEWAY_URL` or the `gateway` secret is missing (`crates/foundryd/src/sessions/mod.rs:910`). `launch` then sets `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` on every child (`mod.rs:946`), and those override any login Claude Code has. Someone with plain Claude Code and no CLIProxyAPI cannot use Foundry at all.
 
-This is step 1 of three. Step 2 adds Codex CLI for manual sessions. Step 3 adds Grok Build. Gemini (`agy`) waits until it has a hook that says it needs a person. Each later step gets its own spec. This one changes Claude only.
+This is step 1 of three. Step 2 adds Codex CLI for manual sessions. Step 3 adds Grok Build. Gemini (`agy`) waits for its own spec: it says when it needs a person ([antigravity-contract.md](../antigravity-contract.md)). Each later step gets its own spec. This one changes Claude only.
 
 ## Goal
 

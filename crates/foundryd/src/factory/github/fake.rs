@@ -8,7 +8,7 @@
 //! and a label write it answers well is counted for its repo, as the `gh` seam counts it.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{RunId, TurnMode};
@@ -37,6 +37,7 @@ use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::approval::Approval;
 use crate::factory::text::sha256;
 use crate::factory::worker::Target;
+use crate::lock::lock;
 use crate::workspaces::{Checks, PrState, Review};
 
 /// A tracker that answers from a script and records every call.
@@ -103,7 +104,7 @@ impl FakeTracker {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Script> {
-        self.script.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.script)
     }
 }
 
@@ -179,10 +180,7 @@ impl TextChecked {
 
     /// Each text check's `since` and instructors, in order.
     pub fn checked(&self) -> Vec<(String, Vec<String>)> {
-        self.checked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        lock(&self.checked).clone()
     }
 
     fn fake_ref(&self) -> &FakeTracker {
@@ -215,10 +213,7 @@ impl Tracker for TextChecked {
         instructors: &[String],
         _: &[String],
     ) -> Result<TextCheck, TrackerError> {
-        self.checked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push((since.to_owned(), instructors.to_vec()));
+        lock(&self.checked).push((since.to_owned(), instructors.to_vec()));
         self.check.clone()
     }
 }
@@ -1070,7 +1065,7 @@ struct FakeDirector {
 
 impl FakeDirector {
     fn lock(&self) -> std::sync::MutexGuard<'_, Hub> {
-        self.hub.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.hub)
     }
 
     fn call<T>(
@@ -1844,7 +1839,7 @@ impl FakeGitHub {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Hub> {
-        self.hub.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.hub)
     }
 
     fn edit(&self, repo: &str, change: impl FnOnce(&mut Repo)) {

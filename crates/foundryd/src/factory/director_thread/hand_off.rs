@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use foundry_proto::director_thread::{
     DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage, DirectorMessageId,
@@ -18,6 +18,7 @@ use super::{DirectorThread, settles_before};
 use crate::factory::ledger::{Hide, WallClock, format_ts, parse_ts};
 use crate::factory::text::{sanitize, unverified_block};
 use crate::factory::worker::WorkerError;
+use crate::lock::lock;
 use crate::store::{Store, StoreError};
 
 pub const PART_TOKENS: usize = 100_000;
@@ -675,10 +676,6 @@ fn answer(last_message: &str, named: &Named) -> Result<Answer, String> {
         });
     }
     Ok(Answer { summary, learnings })
-}
-
-fn lock(store: &Arc<Mutex<Store>>) -> std::sync::MutexGuard<'_, Store> {
-    store.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]

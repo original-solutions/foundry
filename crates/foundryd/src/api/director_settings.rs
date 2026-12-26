@@ -232,7 +232,7 @@ async fn wait_for_added(
     stamp: Stamp,
     within: Duration,
 ) -> Option<Added> {
-    let mut changes = store.lock().ok()?.changes();
+    let mut changes = crate::lock::lock(store).changes();
     let look = async {
         loop {
             let settings = on_store(store, |store| store.settings()).await.ok()?;
@@ -1538,6 +1538,30 @@ mod tests {
                 stamped(&served, project, 7, stamp);
             };
             let (found, ()) = tokio::join!(waiting, arriving);
+            assert_eq!(
+                found.map(|added| (added.project, added.number)),
+                Some((project, 7))
+            );
+        }
+
+        #[tokio::test]
+        async fn the_wait_finds_a_held_number_after_a_panic_poisoned_the_store() {
+            let served = Served::new().await;
+            let project = served.project();
+            let stamp = Stamp {
+                seq: 500,
+                by: MachineId::random(),
+            };
+            stamped(&served, project, 7, stamp);
+            let store = served.store.clone();
+            let panicked = std::thread::spawn(move || {
+                let _held = store.lock().unwrap();
+                panic!("panics while holding the store");
+            })
+            .join();
+            assert!(panicked.is_err());
+            assert!(served.store.is_poisoned());
+            let found = wait_for_added(&served.store, stamp, Duration::from_secs(5)).await;
             assert_eq!(
                 found.map(|added| (added.project, added.number)),
                 Some((project, 7))

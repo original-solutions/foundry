@@ -4284,12 +4284,13 @@ where
 #[cfg(not(macos_check))]
 pub(crate) mod case_sensitive {
     use std::collections::BTreeMap;
-    use std::sync::{Mutex, PoisonError};
+    use std::sync::Mutex;
 
     use serde_json::{Value, json};
 
     use crate::factory::github::gh::finish;
     use crate::factory::github::{Answer, Gh, TrackerError};
+    use crate::lock::lock;
 
     pub(crate) struct CaseSensitive {
         repo: &'static str,
@@ -4317,10 +4318,7 @@ pub(crate) mod case_sensitive {
         }
 
         pub(crate) fn calls(&self) -> Vec<Vec<String>> {
-            self.calls
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone()
+            lock(&self.calls).clone()
         }
 
         fn name_answer(&self, owner: &str, name: &str) -> Answer {
@@ -4348,10 +4346,7 @@ pub(crate) mod case_sensitive {
 
     impl Gh for CaseSensitive {
         fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
-            self.calls
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(args.to_vec());
+            lock(&self.calls).push(args.to_vec());
             let given: BTreeMap<&str, &str> = args
                 .iter()
                 .skip(3)

@@ -416,15 +416,11 @@ impl<G: Gh> GhDirector<G> {
     }
 
     fn shown(&self, text: &str) -> Result<String, TrackerError> {
-        let hidden = self.hide(text);
-        if hidden == crate::secrets::HIDDEN_UNREADABLE && text != hidden {
-            return Err(TrackerError::Other {
-                kind: OtherKind::NoAnswer,
-                message: "the secret store could not be read, so nothing it holds could be hidden"
-                    .into(),
-            });
-        }
-        Ok(hidden)
+        crate::secrets::if_read(text, self.hide(text)).ok_or_else(|| TrackerError::Other {
+            kind: OtherKind::NoAnswer,
+            message: "the secret store could not be read, so nothing it holds could be hidden"
+                .into(),
+        })
     }
 
     fn without_token(&self, error: TrackerError) -> TrackerError {

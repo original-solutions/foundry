@@ -1,4 +1,4 @@
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use foundry_proto::ids::{MachineId, WorkspaceId};
@@ -18,6 +18,7 @@ use crate::factory::worker::{
     CreateWorkspace, FleetView, Guard, LeaseLost, ReleaseManagerRead, ReleaseManagerResult,
     ReleaseManagerStart, ReleaseManagerState, Target, Worker, WorkerError,
 };
+use crate::lock::lock;
 use crate::workspaces::{Checkout, FactoryTag, Setup};
 
 pub const TAG: &str = "release-manager";
@@ -90,12 +91,7 @@ pub struct Asker<'a> {
 }
 
 pub fn holding(asked: &Mutex<Option<Asked>>) -> u32 {
-    u32::from(
-        asked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_some(),
-    )
+    u32::from(lock(asked).is_some())
 }
 
 enum Reading {
@@ -279,7 +275,7 @@ impl Asker<'_> {
     }
 
     fn reading(&self, asked: &Asked, read: ReleaseManagerRead) -> Reading {
-        let wrote = wrote(&read, &asked.commit);
+        let wrote = receipt::read_only_job_wrote(&asked.commit, &read.head, &read.status);
         let result = match read.state {
             ReleaseManagerState::Running => return Reading::Running,
             ReleaseManagerState::Unknown => return Reading::Unseen,
@@ -386,17 +382,12 @@ impl Asker<'_> {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Option<Asked>> {
-        self.asked.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(self.asked)
     }
 
     fn warn(&self, what: &str, error: &str) {
         tracing::warn!(project = %self.project.id, "factory: {what}: {error}");
     }
-}
-
-fn wrote(read: &ReleaseManagerRead, started_at: &str) -> bool {
-    let head = (!read.head.is_empty()).then_some(read.head.as_str());
-    receipt::read_only_session_wrote(started_at, head, &read.status)
 }
 
 #[cfg(test)]
@@ -899,19 +890,34 @@ mod tests {
 
     #[test]
     fn a_read_with_an_empty_head_is_no_commit_and_its_paths_still_count() {
-        let wrote = |head: &str, status: &[&str]| {
-            let read = ReleaseManagerRead {
-                state: ReleaseManagerState::Running,
-                head: head.into(),
-                status: status.iter().map(|path| path.to_string()).collect(),
-            };
-            super::wrote(&read, TIP)
-        };
-        assert!(!wrote("", &[]));
-        assert!(wrote("", &["README.md"]));
-        assert!(!wrote(TIP, &[]));
-        assert!(wrote(TIP, &["README.md"]));
-        assert!(wrote(&"f".repeat(40), &[]));
+        for (head, status, wrote) in [
+            (String::new(), vec![], false),
+            (String::new(), vec!["README.md".to_owned()], true),
+            (TIP.to_owned(), vec![], false),
+            (TIP.to_owned(), vec!["README.md".to_owned()], true),
+            ("f".repeat(40), vec![], true),
+        ] {
+            let desk = Desk::started();
+            desk.worker.on_release_manager_state(Ok(ReleaseManagerRead {
+                state: answered(),
+                head: head.clone(),
+                status: status.clone(),
+            }));
+            let answer = desk.follow();
+            if wrote {
+                assert_eq!(
+                    answer,
+                    Answer::NoAnswer(WROTE.into()),
+                    "{head:?} {status:?}"
+                );
+            } else {
+                assert!(
+                    matches!(answer, Answer::Order(_)),
+                    "{head:?} {status:?}: {answer:?}"
+                );
+            }
+            desk.ended();
+        }
     }
 
     #[test]

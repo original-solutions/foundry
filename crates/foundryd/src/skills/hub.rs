@@ -144,9 +144,7 @@ static LISTED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new()
 
 #[cfg(test)]
 pub fn times_listed(hub: &Path) -> usize {
-    LISTED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    crate::lock::lock(&LISTED)
         .iter()
         .filter(|listed| *listed == hub)
         .count()
@@ -154,10 +152,7 @@ pub fn times_listed(hub: &Path) -> usize {
 
 pub fn list(hub: &Path) -> Option<Listing> {
     #[cfg(test)]
-    LISTED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .push(hub.to_path_buf());
+    crate::lock::lock(&LISTED).push(hub.to_path_buf());
     Hub::default().check(hub)
 }
 

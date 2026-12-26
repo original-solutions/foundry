@@ -29,7 +29,7 @@ use crate::factory::messages::{self, prepare_session_text};
 use crate::factory::placing::{self, Slots};
 use crate::factory::receipt;
 use crate::factory::worker::{
-    CreateWorkspace, RulingRead, RulingStart, RulingState, RulingStop, Target, WorkerError,
+    CreateWorkspace, RulingStart, RulingState, RulingStop, Target, WorkerError,
 };
 use crate::secrets::is_login;
 use crate::sessions::factory::BODY_PATH;
@@ -1669,7 +1669,7 @@ impl Arbiter<'_, '_> {
                 work,
             );
         }
-        if wrote(&read, &ask.head) {
+        if receipt::read_only_job_wrote(&ask.head, &read.head, &read.status) {
             self.ctx.end_sessions(workspace)?;
             return self.asked_could_not_rule(
                 log,
@@ -1973,11 +1973,6 @@ fn failure(code: &str) -> Failure {
             Failure::WorkerLost
         }
     }
-}
-
-fn wrote(read: &RulingRead, started_at: &str) -> bool {
-    let head = (!read.head.is_empty()).then_some(read.head.as_str());
-    receipt::read_only_session_wrote(started_at, head, &read.status)
 }
 
 #[cfg(test)]

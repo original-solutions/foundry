@@ -1,4 +1,4 @@
-# 164. A merge queue on `auto` merges without the council's evidence
+# 165. A merge queue on `auto` merges without the council's evidence
 
 Status: accepted, 2026-12-27
 

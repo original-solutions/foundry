@@ -1,4 +1,4 @@
-export const OWNERS = { ended: "src/labels.ts", workspaceName: "src/factory.ts", runStep: "src/factory.ts", relayState: "src/fleet.ts", upNext: "src/factory.ts", offline: "src/fleet.ts", ranked: "src/fleet.ts", releases: "src/fleet.ts", checksPending: "src/shippingRead.ts", quietGlyph: "src/labels.ts", attentionCall: "src/attention/attention.ts", copyCommand: "src/useCopyCommand.ts", listeners: "src/listeners.ts" };
+export const OWNERS = { ended: "src/labels.ts", workspaceName: "src/factory.ts", runStep: "src/factory.ts", relayState: "src/fleet.ts", upNext: "src/factory.ts", offline: "src/fleet.ts", ranked: "src/fleet.ts", releases: "src/fleet.ts", checksPending: "src/shippingRead.ts", quietGlyph: "src/labels.ts", attentionCall: "src/attention/attention.ts", copyCommand: "src/useCopyCommand.ts", listeners: "src/listeners.ts", timeLimit: "src/api.ts" };
 
 export const FAKE_DAEMON = "src/test-utils.tsx";
 
@@ -81,6 +81,10 @@ const comparesMember = (node, value, name) => {
 
 const isListener = (type) => type.type === "TSFunctionType" && type.params.length === 0;
 
+const isNamed = (node, name) => (node.type === "Identifier" ? node.name === name : memberNamed(node, name));
+
+const abortsLater = (node, keys) => isNamed(node.callee, "setTimeout") && node.arguments.length > 0 && holds(node.arguments[0], (n) => memberNamed(n, "abort"), keys);
+
 const calledWith = (node, method) => node.callee.type === "MemberExpression" && propertyName(node.callee) === method && node.arguments.length > 0;
 
 export default {
@@ -101,6 +105,7 @@ export default {
       attentionCall: `The daemon's attention routes are called only from ${OWNERS.attentionCall}: read the list with allAttention.`,
       copyCommand: `A command is copied, or selected when the clipboard is refused, by useCopyCommand in ${OWNERS.copyCommand}.`,
       listeners: `Who listens to a store, and telling them, is kept by createListeners in ${OWNERS.listeners}.`,
+      timeLimit: `A timer that gives up on a request is kept by within in ${OWNERS.timeLimit}.`,
     },
     schema: [],
   },
@@ -157,6 +162,7 @@ export default {
         const keys = context.sourceCode.visitorKeys;
         if (!owns("offline") && calledWith(node, "filter") && holds(node.arguments[0], isOfflineTest, keys)) context.report({ node, messageId: "offline" });
         if (!owns("ranked") && (calledWith(node, "sort") || calledWith(node, "toSorted")) && holds(node.arguments[0], (n) => memberNamed(n, "rank"), keys)) context.report({ node, messageId: "ranked" });
+        if (!owns("timeLimit") && abortsLater(node, keys)) context.report({ node, messageId: "timeLimit" });
         const callee = node.callee;
         if (callee.type === "MemberExpression" && !callee.computed && MEMBERSHIP.has(callee.property.name) && node.arguments.some(isStep)) step(node);
       },

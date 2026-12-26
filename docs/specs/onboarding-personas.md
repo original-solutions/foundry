@@ -31,7 +31,7 @@ The goal: each persona installs Foundry, signs in, adds a project, runs a manual
 | PB | Claude API | Anthropic Console account | Claude Code, Console login through `claude auth login` |
 | PC | Open-source model key | An API key from a provider with an Anthropic-compatible endpoint, or their own proxy | Claude Code, the endpoint set as the machine's gateway |
 | PD | ChatGPT | A ChatGPT plan, optionally an OpenAI API key | Codex CLI |
-| PE | Gemini | A Google account, optionally a Gemini API key | Antigravity (`agy`) or Gemini CLI |
+| PE | Gemini | A Google account, optionally a Gemini API key | Antigravity (`agy`). Gemini CLI is not supported ([agent-providers.md](agent-providers.md), decided by Tom on 2026-12-27) |
 
 ## Where each persona stands today
 
@@ -164,7 +164,7 @@ J6 and J7 pass.
 
 ### Phase 4: Gemini
 
-Reuses phase 3's agent support for `agy` or Gemini CLI once it has a hook that says it needs a person (`optional-gateway.md`). Its spec checks that the CLI needs no Node at run time on the machine, or records why it is an exception to the one-binary invariant.
+Reuses phase 3's agent support for `agy`. [antigravity-contract.md](../antigravity-contract.md) records that it says when it needs a person and runs with no Node, and lists what its spec must settle.
 
 J8 passes.
 
@@ -178,7 +178,7 @@ J8 passes.
 | OP-T5 | OP1, OP5, OP6, #1875, #1876, #1877, #1878 |
 | OP9 | #1864 |
 | Phase 3 | `session-permissions.md` approved |
-| Phase 4 | phase 3, a needs-a-person hook in the CLI |
+| Phase 4 | phase 3, a spec for `agy` |
 | Linux checks in J2, J3, J4, J5, J7, J8 and Tom's runbook | gain session permissions SP6's sandbox needs once it lands |
 | `review: council` in J3 and J5 | council.md's CN11 exit criteria, and every machine at `COUNCIL_REVIEW_SINCE` |
 

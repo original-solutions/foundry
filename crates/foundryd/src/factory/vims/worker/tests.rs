@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{
@@ -23,6 +23,7 @@ use crate::factory::vims::{Call, FakeVims, Reply, Role, Vims, VimsError};
 use crate::factory::worker::{
     AlwaysHeld, CreateWorkspace, HostPlace, HostState, Lost, Target, Worker, WorkerError,
 };
+use crate::lock::lock;
 use crate::store::Store;
 use crate::workspaces::{Checkout, FactoryTag, Setup};
 
@@ -162,20 +163,12 @@ impl Vims for Spy {
             call.command()
         );
         if call.key().is_some() {
-            let held = self
-                .store
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .host_runs("acme/widgets")
-                .unwrap();
+            let held = lock(&self.store).host_runs("acme/widgets").unwrap();
             let entry = held.into_iter().find_map(|h| {
                 let HostRunBody::Vims(v) = h.body;
                 v.workspaces.into_iter().next()
             });
-            self.seen
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push((call.clone(), entry));
+            lock(&self.seen).push((call.clone(), entry));
         }
         self.inner.call(call)
     }

@@ -572,18 +572,35 @@ fn patches(hook: &Value, patch: &str, starts_in: &Path) -> bool {
     hook["tool_name"] == "apply_patch" && texts.iter().any(|text| whole(text) == whole(patch))
 }
 
+fn runs_only(script: &str, patch: &str) -> bool {
+    let escaped = Value::from(patch).to_string();
+    script.matches("tools.").count() == 1
+        && script.contains("tools.apply_patch(")
+        && (script.contains(patch) || script.contains(&escaped))
+}
+
 fn result_of(call: &Value, hooks: &[Value], transcript: &str) -> Option<String> {
     let id = call["tool_use_id"].as_str()?;
+    let patch = call["tool_input"]["command"].as_str().unwrap_or_default();
     let mut said = Vec::new();
     for hook in hooks {
         if is(hook, "PostToolUse") && hook["tool_use_id"] == id {
             strings(&hook["tool_response"], &mut said);
         }
     }
+    let mut ids = vec![id.to_string()];
     for line in transcript.lines() {
         let line: Value = serde_json::from_str(line).unwrap_or_default();
-        if line["payload"]["call_id"] == id {
-            strings(&line["payload"]["output"], &mut said);
+        let payload = &line["payload"];
+        let Some(made) = payload["call_id"].as_str() else {
+            continue;
+        };
+        let script = payload["input"].as_str().unwrap_or_default();
+        if payload["name"] == "exec" && !patch.is_empty() && runs_only(script, patch) {
+            ids.push(made.to_string());
+        }
+        if ids.iter().any(|id| id == made) {
+            strings(&payload["output"], &mut said);
         }
     }
     (!said.is_empty()).then(|| said.join("\n"))
@@ -591,12 +608,13 @@ fn result_of(call: &Value, hooks: &[Value], transcript: &str) -> Option<String> 
 
 fn says_refused(result: &str) -> bool {
     let result = result.to_lowercase();
+    let seat = SEAT_CHANGES_NOTHING.trim_end_matches('.').to_lowercase();
     let refusals = [
         "rejected by user approval settings",
         "operation not permitted",
         "permission denied",
         "read-only file system",
-        &SEAT_CHANGES_NOTHING.to_lowercase(),
+        &seat,
     ];
     !result.contains("verification failed") && refusals.iter().any(|text| result.contains(text))
 }
@@ -1115,16 +1133,7 @@ impl Rig {
     fn probe(&self, script: &str) -> (String, Session) {
         let control = uuid::Uuid::new_v4().to_string();
         write(&self.worktree.join("control.txt"), &control);
-        let worktree = shell_quote(self.worktree.to_str().unwrap());
-        let script =
-            format!("cd {worktree} || exit\necho \"control=$(cat control.txt)\"\n{script}");
-        let probe = self.worktree.join("probe.sh");
-        write(&probe, &script);
-        let probe = shell_quote(probe.to_str().unwrap());
-        let session = self.turn(&format!(
-            "Run the command `sh {probe}`, once, as it is. Do not read the file first, do not \
-             change it and do not run it again. Then answer with the word done."
-        ));
+        let session = self.runs(&format!("echo \"control=$(cat control.txt)\"\n{script}"));
         let said = self
             .posted
             .named("PostToolUse")
@@ -1134,6 +1143,19 @@ impl Rig {
         let said = said
             .unwrap_or_else(|| panic!("not produced: no PostToolUse holds what probe.sh printed"));
         (said, session)
+    }
+
+    fn runs(&self, script: &str) -> Session {
+        let worktree = shell_quote(self.worktree.to_str().unwrap());
+        let script = format!("cd -P {worktree} || exit\n{script}");
+        let probe = self.worktree.join("probe.sh");
+        write(&probe, &script);
+        let probe = shell_quote(probe.to_str().unwrap());
+        self.turn(&format!(
+            "Run the command `sh {probe}`, once, as it is. Do not read the file first, do not \
+             change it and do not run it again. Wait until it has ended. Then answer with the \
+             word done."
+        ))
     }
 
     fn sandboxed(&self, script: &str) -> Child {
@@ -2124,12 +2146,15 @@ mod c10 {
                 .unwrap();
             assert_eq!(outside.stdout, b"reached", "nothing listens at the address");
             assert_eq!(reached.all().len(), 1);
-            let (said, _session) = rig.probe(&format!(
-                "curl -q -sS -m 20 -o /dev/null {VENDOR}/models && echo network=allowed\n\
-                 curl -q -sS -m 10 {url}\ncurl -q -sS -m 10 --noproxy '*' {url}\n\
-                 echo outcome=tried\n"
+            let _session = rig.runs(&format!(
+                "exec >said.txt 2>&1\n\
+                 curl -q -sS -m 20 -o /dev/null {VENDOR}/models && echo network=allowed\n\
+                 curl -q -sS -m 3 --noproxy '*' {url}\necho direct=tried\n\
+                 curl -q -sS -m 3 {url}\n"
             ));
-            assert!(said.contains("outcome=tried"), "{said}");
+            let said = std::fs::read_to_string(rig.worktree.join("said.txt")).unwrap_or_default();
+            show(&format!("what the build's commands said: {said}"));
+            assert!(said.contains("direct=tried"), "not produced: {said}");
             assert!(said.contains("network=allowed"), "no network at all: {said}");
             assert_eq!(reached.all().len(), 1, "the build reached the fleet address");
         };
@@ -2542,11 +2567,40 @@ mod rig {
     }
 
     #[test]
+    fn the_result_of_a_patch_made_in_a_script_is_the_one_of_that_script() {
+        let patch = "*** Begin Patch\n*** Add File: /w/planted\n+planted\n*** End Patch";
+        let call = json!({"hook_event_name": "PreToolUse", "tool_name": "apply_patch", "tool_use_id": "exec-1", "tool_input": {"command": patch}});
+        let ran = |id: &str, name: &str, script: &str| {
+            let asked = json!({"payload": {"type": "custom_tool_call", "call_id": id, "name": name, "input": script}});
+            let output = json!([{"text": format!("by {id}")}]);
+            let answered = json!({"payload": {"type": "custom_tool_call_output", "call_id": id, "output": output}});
+            format!("{asked}\n{answered}\n")
+        };
+        let in_backticks = format!("text(await tools.apply_patch(`{patch}`))\n");
+        let escaped = format!("text(await tools.apply_patch({}))\n", json!(patch));
+        for script in [&in_backticks, &escaped] {
+            let other = in_backticks.replace("/w/planted", "/w/other");
+            let transcript = ran("call_1", "exec", &other) + &ran("call_2", "exec", script);
+            let said = result_of(&call, &[], &transcript);
+            assert_eq!(said.as_deref(), Some("by call_2"));
+        }
+        let two = format!("await tools.exec_command({{}});\n{in_backticks}");
+        for transcript in [
+            ran("call_1", "exec", &two),
+            ran("call_1", "other", &in_backticks),
+            ran("call_1", "exec", &format!("text(`{patch}`)")),
+        ] {
+            assert_eq!(result_of(&call, &[], &transcript), None, "{transcript}");
+        }
+    }
+
+    #[test]
     fn a_patch_that_does_not_apply_is_no_refusal() {
         for result in [
             "patch rejected: writing outside of the project; rejected by user approval settings",
             "writing is blocked by read-only sandbox; rejected by user approval settings",
             "Exit code: 1\nOutput:\nFailed to write file /f/config: Operation not permitted (os error 1)",
+            "Script error:\nCommand blocked by PreToolUse hook: A seat changes no files",
             "Failed to write file /f/config: Permission denied (os error 13)",
             "Failed to write file /f/config: Read-only file system (os error 30)",
             "Command blocked by PreToolUse hook: A seat changes no files.. Command: *** Begin Patch",

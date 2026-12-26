@@ -17,6 +17,8 @@ use foundry_proto::messages::TerminalSize;
 use ring::digest::{SHA256, digest};
 use tokio::sync::{Semaphore, watch};
 
+use crate::lock::lock;
+
 const DRAWN_COLS: std::ops::RangeInclusive<u16> = 2..=500;
 const DRAWN_ROWS: std::ops::RangeInclusive<u16> = 1..=300;
 const CACHE_CAPACITY: usize = 32;
@@ -139,11 +141,7 @@ impl RedrawCache {
 
     #[cfg(test)]
     fn len(&self) -> usize {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entries
-            .len()
+        lock(&self.state).entries.len()
     }
 
     async fn redrawn_by(
@@ -161,7 +159,7 @@ impl RedrawCache {
         };
         loop {
             let leading = {
-                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let mut state = lock(&self.state);
                 if let Some(hit) = state.get(&key) {
                     return hit.or(bytes);
                 }
@@ -232,7 +230,7 @@ impl Leading {
             };
             self.done = true;
             {
-                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let mut state = lock(&self.state);
                 state.in_flight.remove(&self.key);
                 if cacheable {
                     state.insert(self.key, result.clone());
@@ -251,11 +249,7 @@ impl Leading {
 impl Drop for Leading {
     fn drop(&mut self) {
         if !self.done {
-            self.state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .in_flight
-                .remove(&self.key);
+            lock(&self.state).in_flight.remove(&self.key);
         }
     }
 }

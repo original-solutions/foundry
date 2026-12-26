@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use foundry_proto::factory::{
     FactoryBody, QueuePlace, QueuePress, QueueRecord, QueueStop, RunEvent, RunId,
@@ -9,7 +9,8 @@ use crate::factory::ledger::Hide;
 use crate::factory::ledger::read;
 use crate::factory::ledger::steps::Step;
 use crate::factory::runs::progress::read_progress;
-use crate::secrets::HIDDEN_UNREADABLE;
+use crate::lock::lock;
+use crate::secrets::if_read;
 use crate::store::{Applied, Store, StoreError};
 
 pub const OUT_LABEL: &str = "queue:out";
@@ -88,13 +89,9 @@ impl QueueRecords {
     ) -> Result<Press, QueueError> {
         let mut kept: Vec<String> = Vec::new();
         for key in waives {
-            let hidden = (self.hide)(&key);
+            let hidden = if_read(&key, (self.hide)(&key)).ok_or(QueueError::SecretsUnreadable)?;
             if hidden != key {
-                return Err(if hidden == HIDDEN_UNREADABLE {
-                    QueueError::SecretsUnreadable
-                } else {
-                    QueueError::SecretInKey
-                });
+                return Err(QueueError::SecretInKey);
             }
             if key != TAKEN_OUT && !kept.contains(&key) {
                 kept.push(key);
@@ -136,10 +133,8 @@ impl QueueRecords {
 
     pub fn reasoned(&self, mut places: Vec<QueuePlace>) -> Result<Order, QueueError> {
         for place in &mut places {
-            place.why = (self.hide)(&place.why);
-            if place.why == HIDDEN_UNREADABLE {
-                return Err(QueueError::ReasonUnreadable);
-            }
+            place.why =
+                if_read(&place.why, (self.hide)(&place.why)).ok_or(QueueError::ReasonUnreadable)?;
         }
         Ok(Order(places))
     }
@@ -255,7 +250,7 @@ impl QueueRecords {
     }
 
     fn lock(&self) -> MutexGuard<'_, Store> {
-        self.store.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.store)
     }
 }
 
@@ -445,7 +440,7 @@ mod tests {
         assert!(matches!(secret, QueueError::SecretInKey), "{secret}");
         assert!(!secret.to_string().contains("SECRET"));
         let unreadable = machine
-            .hiding(3, |_| HIDDEN_UNREADABLE.to_owned())
+            .hiding(3, |_| crate::secrets::HIDDEN_UNREADABLE.to_owned())
             .press(run(7), HEAD.into(), keys(&["title"]))
             .unwrap_err();
         assert!(
@@ -638,6 +633,7 @@ mod tests {
 
     mod the_order {
         use super::*;
+        use crate::secrets::HIDDEN_UNREADABLE;
 
         fn place(issue: u64, why: &str) -> QueuePlace {
             QueuePlace {
@@ -696,6 +692,13 @@ mod tests {
                 refused.to_string(),
                 "the secret store could not be read, so the order was not recorded"
             );
+        }
+
+        #[test]
+        fn a_reason_that_is_the_unread_text_itself_is_taken_when_the_secrets_were_read() {
+            let machine = machine();
+            let order = machine.queue(3).reasoned(vec![place(9, HIDDEN_UNREADABLE)]);
+            assert_eq!(order.unwrap().places(), [place(9, HIDDEN_UNREADABLE)]);
         }
 
         #[test]

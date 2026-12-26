@@ -347,8 +347,8 @@ use foundry_proto::state::{SessionState, TerminalState};
 use super::binding;
 use super::building::finish_posted_questions;
 use super::progress::{
-    CHECKS_TIMED_OUT, CiWaiting, PassRecord, Seen, ci_waiting_of, is_lost, read_is_green,
-    read_progress, resume_interrupted, step_text,
+    CHECKS_TIMED_OUT, CiWaiting, PassRecord, Seen, ci_waiting_of, is_lost, parse_machine,
+    read_is_green, read_progress, resume_interrupted, step_text,
 };
 use super::resume::ResumeStep;
 use super::round::stuck_step;
@@ -628,7 +628,7 @@ pub fn gate_work(events: &[RunEvent]) -> GateWork {
     }
     work.machine = log
         .in_flight()
-        .find_map(|(_, req)| uuid::Uuid::parse_str(&req.machine).ok().map(MachineId));
+        .find_map(|(_, req)| parse_machine(&req.machine));
     work
 }
 
@@ -981,16 +981,13 @@ pub fn interrupted(
     let gone = if kind == ReqKind::Review {
         gate.gate_machine_gone(&req)
     } else {
-        uuid::Uuid::parse_str(&req.machine)
-            .ok()
-            .map(MachineId)
-            .and_then(|machine| {
-                gate::could_not_run(
-                    None,
-                    ctx.view.unreachable_for(Target::Machine(machine)),
-                    None,
-                )
-            })
+        parse_machine(&req.machine).and_then(|machine| {
+            gate::could_not_run(
+                None,
+                ctx.view.unreachable_for(Target::Machine(machine)),
+                None,
+            )
+        })
     };
     if gone.is_none() {
         match gate.archive_gate(kind, &req, Mode::Place)? {

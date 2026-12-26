@@ -284,6 +284,24 @@ tester.run("one-rule-owners: a store's listeners", rule, {
   ],
 });
 
+const timeLimit = [{ messageId: "timeLimit" }];
+
+tester.run("one-rule-owners: giving up on a request", rule, {
+  valid: [
+    { code: "const answer = await within(WAIT_MS, signal, (signal) => post(path, body, { signal }));", filename: elsewhere },
+    { code: "sending.current?.abort();", filename: elsewhere },
+    { code: "setTimeout(() => setCopied(false), 2000);", filename: elsewhere },
+    { code: "post(path, body, { signal: AbortSignal.timeout(ms) });", filename: elsewhere },
+    { code: "const timer = setTimeout(() => stop.abort(), ms);", filename: "/repo/web/src/api.ts" },
+  ],
+  invalid: [
+    { code: "const timer = setTimeout(() => { late = true; stop.abort(); }, USAGE_WAIT_MS);", filename: elsewhere, errors: timeLimit },
+    { code: "window.setTimeout(() => stop['abort'](), 10);", filename: elsewhere, errors: timeLimit },
+    { code: "setTimeout(stop.abort, 10);", filename: elsewhere, errors: timeLimit },
+    { code: "const timer = setTimeout(() => stop.abort(), ms);", filename: "/repo/web/src/flow/api.ts", errors: timeLimit },
+  ],
+});
+
 const web = join(import.meta.dirname, "..");
 const sources = (dir: string): string[] =>
   readdirSync(join(web, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? sources(`${dir}${e.name}/`) : /\.tsx?$/.test(e.name) ? [`${dir}${e.name}`] : []));

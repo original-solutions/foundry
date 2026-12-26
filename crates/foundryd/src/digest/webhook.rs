@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv6Addr;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::away::{AwayPost, Posted};
@@ -16,6 +16,7 @@ use super::shape::{Digest, DigestHeld, DigestNeed, DigestRun, DigestSlot, Since,
 use crate::attention::Attention;
 use crate::clock::Clock;
 use crate::coordinator::Coordinator;
+use crate::lock::lock;
 use crate::raise::{self, Fleet, Item, Kind, Source};
 use crate::schedule::{GAP, HOLD};
 use crate::secrets::{NOTIFY_WEBHOOK, Secrets};
@@ -158,7 +159,7 @@ impl Poster {
     }
 
     fn hold(&self) -> std::sync::MutexGuard<'_, Hold> {
-        self.hold.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.hold)
     }
 
     async fn acting(&self) -> Result<bool, StoreError> {
@@ -290,9 +291,7 @@ impl Poster {
     }
 
     fn held(&self) -> std::sync::MutexGuard<'_, Option<AwayPost>> {
-        self.unrecorded
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        lock(&self.unrecorded)
     }
 
     async fn record(&self) -> Result<(), String> {
@@ -463,7 +462,7 @@ pub struct Failing(Mutex<Told>);
 
 impl Failing {
     fn told(&self) -> std::sync::MutexGuard<'_, Told> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.0)
     }
 
     pub(crate) fn failed(&self, words: String) {

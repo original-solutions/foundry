@@ -16,6 +16,7 @@ use crate::factory::vims::relay::schedule::Gate;
 use crate::factory::vims::relay::scripts::{self as relay_scripts, Kind, Launch};
 use crate::factory::vims::relay::sends::{Queued, TurnRead};
 use crate::factory::vims::relay::{Relay, UNSIZED_VCPU};
+use crate::lock::lock;
 use crate::sessions::factory::BODY_PATH;
 
 fn marked(n: u32, line: &str, body: Option<&String>) -> String {
@@ -251,11 +252,7 @@ impl VimsWorker<'_> {
                 }
                 continue;
             }
-            let record = self
-                .store
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .newest_host_session(session);
+            let record = lock(self.store).newest_host_session(session);
             let ran = || relay.launched(&run, session);
             let Unowned::Run { vims, power } = unowned(&run, &entry, record, ran) else {
                 continue;
@@ -294,11 +291,7 @@ impl VimsWorker<'_> {
 
     fn not_the_runs(&self, relay: &Relay, run: &RunId, entry: &VimsWorkspace) -> bool {
         let session = session_id(run, entry.role);
-        let record = self
-            .store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .newest_host_session(session);
+        let record = lock(self.store).newest_host_session(session);
         let unrecorded = matches!(record, Ok(None));
         let ran = || relay.launched(run, session);
         unrecorded && matches!(unowned(run, entry, record, ran), Unowned::NotRun)
@@ -311,12 +304,7 @@ impl VimsWorker<'_> {
     }
 
     fn relay_acted(&self, run: &RunId) -> Option<u64> {
-        let events = self
-            .store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .run_events(run)
-            .ok()?;
+        let events = lock(self.store).run_events(run).ok()?;
         Some(
             events
                 .iter()

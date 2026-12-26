@@ -101,20 +101,12 @@ impl Db {
         work: impl FnOnce(&Transaction<'_>) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
         #[cfg(test)]
-        self.wrote
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
+        crate::lock::lock(&self.wrote).clear();
         let before = self.conn.total_changes();
         let tx = self.conn.transaction()?;
         let done = work(&tx)?;
         #[cfg(test)]
-        for table in self
-            .wrote
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-        {
+        for table in crate::lock::lock(&self.wrote).iter() {
             assert!(
                 touched.allows(table),
                 "a write declared {touched:?} changed {table}"
@@ -183,9 +175,7 @@ fn watch_tables(mut conn: Connection) -> (Connection, Wrote) {
     conn.update_hook(Some(
         move |_: rusqlite::hooks::Action, db: &str, table: &str, _: i64| {
             if db == "main" {
-                into.lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(table.to_owned());
+                crate::lock::lock(&into).insert(table.to_owned());
             }
         },
     ))

@@ -197,7 +197,7 @@ mod stuck_comments;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{
@@ -230,8 +230,8 @@ use super::runs::feedback::{self, FeedbackStep};
 use super::runs::gating::{self, GateStep};
 use super::runs::merging;
 use super::runs::progress::{
-    Seen, build_name, read_placement, read_progress, release_manager_name, session_of,
-    stuck_machine, workspaces_of,
+    Seen, build_name, parse_machine, read_placement, read_progress, release_manager_name,
+    session_of, stuck_machine, workspaces_of,
 };
 use super::runs::release_managing;
 use super::runs::resume::{self, ResumeStep};
@@ -249,6 +249,7 @@ use super::stuck_rounds;
 use super::worker::{FleetView, Guard, HostPlace, HostState, Target, Turn, Worker};
 use crate::clock::Clock;
 use crate::gateway::{Pool, PoolView};
+use crate::lock::lock;
 use crate::store::factory::StoredDirector;
 use crate::store::{Applied, Store, StoreError};
 pub use book::Book;
@@ -507,17 +508,11 @@ impl BlockerRead {
 
 impl Memo {
     fn drop_asked(&self) -> bool {
-        self.asked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-            .is_some()
+        lock(&self.asked).take().is_some()
     }
 
     fn asked_too_long(&self, now: Duration) -> bool {
-        self.asked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        lock(&self.asked)
             .as_ref()
             .is_some_and(|asked| asked.late(now))
     }
@@ -530,7 +525,7 @@ impl Memo {
     }
 
     fn tell(&self, issues: Option<Arc<IssueSnapshot>>) {
-        *self.issues.lock().unwrap_or_else(PoisonError::into_inner) = issues;
+        *lock(&self.issues) = issues;
     }
 
     fn kept_blocked(&self, repo: &str, issue: u64, now: Duration) -> Option<String> {
@@ -978,12 +973,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
 
 impl Memo {
     fn shadows_made(&self) -> BTreeSet<String> {
-        let mut made = self
-            .reads
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .shadows
-            .made();
+        let mut made = lock(&self.reads).shadows.made();
         if release_managing::holding(&self.asked) > 0 {
             made.insert(release_manager_name());
         }
@@ -1010,7 +1000,7 @@ impl World<'_> {
     }
 
     fn newest(&self) -> Result<Arc<SharedSettings>, RunError> {
-        let store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+        let store = lock(self.store);
         Ok(store.settings_shared()?)
     }
 }
@@ -1019,7 +1009,7 @@ impl World<'_> {
 /// of the newest status this machine wrote for the project, so it rises across a restart.
 fn next_pass(world: &World<'_>, memo: &mut Memo) -> u64 {
     let last = *memo.pass.get_or_insert_with(|| {
-        let store = world.store.lock().unwrap_or_else(PoisonError::into_inner);
+        let store = lock(world.store);
         store
             .statuses(world.project.id)
             .ok()
@@ -1164,7 +1154,7 @@ fn write(world: &World<'_>, report: &mut PassReport, mut status: FactoryStatus) 
     } else {
         None
     };
-    let mut store = world.store.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut store = lock(world.store);
     if let Err(error) = store_status(&mut store, world.me, status.clone()) {
         tracing::warn!(project = %status.project, "factory: {error}");
     }
@@ -1640,11 +1630,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             .resume_asks()
             .of_project(&self.world.project.repo)?;
         asks.retain(|held| held.record.starting());
-        self.memo
-            .reads
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .retain_unanswered(&asks);
+        lock(&self.memo.reads).retain_unanswered(&asks);
         let mut moved = false;
         let mut resumed = BTreeSet::new();
         for held in asks {
@@ -1705,11 +1691,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         // The issues every listing below reads: one search a minute, or after a label write.
         self.refresh()?;
         // What the run steps keep is for the unfinished runs only.
-        self.memo
-            .reads
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .retain(|run| known.iter().any(|k| k.info.id == *run));
+        lock(&self.memo.reads).retain(|run| known.iter().any(|k| k.info.id == *run));
 
         let (moved, just_resumed) = self.resume_asks()?;
         if moved {
@@ -2808,12 +2790,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         let world = self.world;
         let now = world.clock.now();
         let online = world.view_online();
-        self.memo.orphans_owed |= self
-            .memo
-            .reads
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take_owed_archive();
+        self.memo.orphans_owed |= lock(&self.memo.reads).take_owed_archive();
         let heard_again = self.memo.orphans_owed
             || match &self.memo.online {
                 None => true,
@@ -2837,11 +2814,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             }
         }
         let repo = world.project.repo.clone();
-        let runs = world
-            .store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .runs_of(&repo)?;
+        let runs = lock(world.store).runs_of(&repo)?;
         let mut owed = false;
         let after = self.memo.sweep_after.clone();
         for run in runs {
@@ -2852,11 +2825,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             // them for its own sake.
             let finished = in_sweep
                 && (self.memo.finished.contains_key(&run)
-                    || world
-                        .store
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .run_has_event(&run, names::FINISHED)?);
+                    || lock(world.store).run_has_event(&run, names::FINISHED)?);
             if finished {
                 let ctx = self.ctx(self.config);
                 match stop::reconcile(&ctx, &run) {
@@ -2922,11 +2891,7 @@ impl<'a, 'w> Pass<'a, 'w> {
     }
 
     fn merge_note(&self, run: &RunId, events: &[RunEvent]) -> Option<String> {
-        let reads = self
-            .memo
-            .reads
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let reads = lock(&self.memo.reads);
         let merging = self.config.autonomy == Autonomy::Merge && !reads.merge_left(run);
         merging
             .then(|| super::runs::activity::merge_note(events))
@@ -3069,21 +3034,10 @@ impl<'a, 'w> Pass<'a, 'w> {
                         gate_machine: gate_work.machine,
                         gate_attempt: gating::gate_attempt(&k.events, &k.seen),
                         conflict: state == Some(State::PrOpen)
-                            && self
-                                .memo
-                                .reads
-                                .lock()
-                                .unwrap_or_else(PoisonError::into_inner)
-                                .conflicting(&run),
+                            && lock(&self.memo.reads).conflicting(&run),
                         merge_note: self.merge_note(&run, &k.events),
                         merge_blocked: (state == Some(State::PrOpen))
-                            .then(|| {
-                                self.memo
-                                    .reads
-                                    .lock()
-                                    .unwrap_or_else(PoisonError::into_inner)
-                                    .merge_blocked(&run)
-                            })
+                            .then(|| lock(&self.memo.reads).merge_blocked(&run))
                             .flatten(),
                         queue: self.queue.runs.remove(&run),
                         run,
@@ -3407,10 +3361,7 @@ impl<'a, 'w> Pass<'a, 'w> {
     fn see_finished(&mut self, unfinished: &BTreeSet<RunId>) -> Result<(), Ended> {
         let world = self.world;
         let repo = &world.project.repo;
-        let unseen: BTreeSet<RunId> = world
-            .store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        let unseen: BTreeSet<RunId> = lock(world.store)
             .runs_of(repo)?
             .into_iter()
             .filter(|id| !unfinished.contains(id) && !self.memo.finished.contains_key(id))
@@ -3492,10 +3443,7 @@ impl<'a, 'w> Pass<'a, 'w> {
 
     fn finishing_of(&self, run: &RunId) -> Option<Finishing> {
         let world = self.world;
-        let found = finishing(
-            &world.store.lock().unwrap_or_else(PoisonError::into_inner),
-            run,
-        );
+        let found = finishing(&lock(world.store), run);
         match found {
             Ok(found) => found,
             Err(error) => {
@@ -3646,12 +3594,7 @@ impl PassResults {
 fn live_machine_of(seen: &Seen) -> Option<MachineId> {
     super::runs::progress::run_machine(seen)
         .as_deref()
-        .and_then(machine_id)
-}
-
-/// A machine id as the ledger writes one.
-fn machine_id(text: &str) -> Option<MachineId> {
-    uuid::Uuid::parse_str(text).ok().map(MachineId)
+        .and_then(parse_machine)
 }
 
 /// Whether a ready issue carries [`PRIORITY_HIGH`], in any case, as the whole name.
@@ -3755,13 +3698,14 @@ pub(crate) fn blocked_by(repo: &str, blockers: &[super::github::Blocker], suffix
 pub(crate) mod testing {
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::{Arc, Mutex};
 
     use serde_json::{Value, json};
 
     use crate::factory::github::gh::label_write_of;
     use crate::factory::github::{OtherKind, TrackerError};
     use crate::factory::runs::testing::approval_answer;
+    use crate::lock::lock;
 
     pub(crate) const REPO: &str = "rawphp/softfac";
     pub(crate) const LOGIN: &str = "softfac-bot";
@@ -3866,7 +3810,7 @@ pub(crate) mod testing {
         }
 
         pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, HubState> {
-            self.state.lock().unwrap_or_else(PoisonError::into_inner)
+            lock(&self.state)
         }
 
         /// An open issue with `labels`, nobody assigned.
