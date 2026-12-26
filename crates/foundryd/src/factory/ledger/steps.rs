@@ -7002,6 +7002,10 @@ pub(crate) mod queue_forms {
             "queue-stepped-out 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 tip-red [\"rust\"]",
         ),
         (
+            "QueueSteppedOut",
+            "queue-stepped-out 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 unanswered",
+        ),
+        (
             "QueueHeld",
             "queue-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 3 sent-back-twice It waits for you",
         ),
@@ -7238,6 +7242,14 @@ pub(crate) mod queue_forms {
         (
             "QueueSteppedOut",
             "queue-stepped-out 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 beside 014",
+        ),
+        (
+            "QueueSteppedOut",
+            "queue-stepped-out 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 unanswered ",
+        ),
+        (
+            "QueueSteppedOut",
+            "queue-stepped-out 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 unanswered 14",
         ),
         (
             "QueueSteppedOut",
