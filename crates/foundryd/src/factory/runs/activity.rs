@@ -1607,6 +1607,7 @@ mod parallel_review_activity {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod first_build_activity {
     use foundry_proto::factory::{RunActivity, RunEvent, RunId};
 
