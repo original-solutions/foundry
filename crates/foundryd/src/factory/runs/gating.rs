@@ -344,7 +344,6 @@ use foundry_proto::messages::CREATE_LOGIN_SINCE;
 use foundry_proto::settings::{CouncilLens, SharedSettings};
 use foundry_proto::state::{SessionState, TerminalState};
 
-use super::activity::aside;
 use super::binding;
 use super::building::finish_posted_questions;
 use super::progress::{
@@ -498,7 +497,10 @@ pub fn advance(
         Closing::OwnMerge(_) | Closing::Open => {}
     }
     let free = slots.gates_free;
-    let step = gate.pass(&events, slots)?;
+    let step = gate.pass(&events, slots);
+    let kept = gate.keep_waiting(&events);
+    let step = step?;
+    kept?;
     let held = gate_holds_slot(&events) || slots.gates_free < free;
     if held && gate_waits_to_hear(&ctx.ledger.read(run)?) {
         slots.gates_free += 1;
@@ -795,20 +797,35 @@ fn gate_waits_to_hear(events: &[RunEvent]) -> bool {
 }
 
 fn waiting_to_hear(events: &[RunEvent]) -> bool {
-    events
+    waits_to_hear_since(events).is_some()
+}
+
+fn waits_to_hear_since(events: &[RunEvent]) -> Option<u64> {
+    let marks: Vec<(usize, bool)> = events
         .iter()
-        .rev()
-        .filter_map(|event| Some((event, cause_of(event)?)))
+        .enumerate()
+        .filter_map(|(at, event)| Some((at, cause_of(event)?)))
         .filter(|(_, cause)| cause.step == CauseStep::Gate)
-        .find_map(|(event, cause)| match cause.reason.as_str() {
-            WAITS_TO_HEAR => Some(true),
-            HEARS_AGAIN => Some(false),
-            _ => {
-                let step = step_text(event).map(|text| Step::parse(&text));
-                (!step.as_ref().is_some_and(aside)).then_some(false)
-            }
+        .filter_map(|(at, cause)| match cause.reason.as_str() {
+            WAITS_TO_HEAR => Some((at, true)),
+            HEARS_AGAIN => Some((at, false)),
+            _ => None,
         })
-        .unwrap_or(false)
+        .collect();
+    if !marks.last()?.1 {
+        return None;
+    }
+    let now = to_start(events);
+    marks.into_iter().fold(None, |since, (at, waits)| {
+        let same = waits && to_start(&events[..=at]) == now;
+        same.then(|| since.unwrap_or(events[at].ms))
+    })
+}
+
+fn to_start(events: &[RunEvent]) -> Option<(ReqKind, u32, bool)> {
+    let log = Log::read(events);
+    let (kind, req) = log.in_flight().last()?;
+    Some((kind, req.k, req.review_started || req.session_id.is_some()))
 }
 
 fn cause_of(event: &RunEvent) -> Option<Cause> {
@@ -2577,7 +2594,7 @@ struct Gate<'a, 'c> {
     url: String,
     session: SessionId,
     read: Option<Issue>,
-    slot_wait: Cell<Option<(u32, placing::Need)>>,
+    slot_wait: Cell<Option<(u32, placing::Need, u64)>>,
 }
 
 impl<'a, 'c> Gate<'a, 'c> {
@@ -3027,9 +3044,9 @@ impl Gate<'_, '_> {
     }
 
     fn slot_once_heard(&self, log: &Log, slots: &mut Slots) -> Result<(), RunError> {
-        if !waiting_to_hear(&self.ctx.ledger.read(self.run)?) {
+        let Some(since) = waits_to_hear_since(&self.ctx.ledger.read(self.run)?) else {
             return Ok(());
-        }
+        };
         let Some((kind, req)) = log.in_flight().last() else {
             return Ok(());
         };
@@ -3046,11 +3063,25 @@ impl Gate<'_, '_> {
                 ReqKind::Gate => placing::Need::Gate,
                 ReqKind::Review => self.session_need(),
             };
-            self.slot_wait.set(Some((req.attempt, need)));
+            self.slot_wait.set(Some((req.attempt, need, since)));
             return Ok(());
         }
         slots.gates_free -= 1;
         super::building::write_machine_wait_over(self.ctx, self.run, &self.cause(HEARS_AGAIN))
+    }
+
+    fn keep_waiting(&self, before: &[RunEvent]) -> Result<(), RunError> {
+        if !super::building::waits_for_a_machine(before) {
+            return Ok(());
+        }
+        let events = self.ctx.ledger.read(self.run)?;
+        let ended = events.iter().skip(before.len()).any(|event| {
+            step_text(event).is_some_and(|text| Step::parse(&text) == Step::MachineWaitOver)
+        });
+        if ended || !gate_waits_to_hear(&events) || super::building::waits_for_a_machine(&events) {
+            return Ok(());
+        }
+        super::building::write_machine_wait(self.ctx, self.run, &self.cause(WAITS_TO_HEAR))
     }
 
     // ----- placing and reading a gate -----

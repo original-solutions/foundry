@@ -22,7 +22,6 @@ use crate::factory::ledger::steps::{CouncilEnd, CouncilKind, CouncilSeatEnd, Ses
 use crate::factory::messages::{self, Message, prepare_output_tail};
 use crate::factory::placing;
 use crate::factory::review::{self, Outcome, Saved, Stuck};
-use crate::factory::runs::activity::read_machine_waits;
 use crate::factory::runs::building;
 use crate::factory::runs::progress::{PassRecord, parse_machine};
 use crate::factory::runs::stuck::StuckCode;
@@ -611,14 +610,14 @@ impl Gate<'_, '_> {
                 reason: format!("waiting for its machine: {reason}"),
             }));
         }
-        if let Some((attempt, need)) = slot_wait {
+        if let Some((attempt, need, since)) = slot_wait {
             self.room.wait(placing::GateWait {
                 run: self.run,
                 attempt,
                 need,
                 room: false,
                 login: &self.ctx.project.fleet_login,
-                since: read_machine_waits(&self.ctx.ledger.read(self.run)?).open,
+                since: Some(since),
                 now: self.ctx.ledger.now_ms(),
             });
         }
