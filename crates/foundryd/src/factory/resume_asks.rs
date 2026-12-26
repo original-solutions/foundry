@@ -7,7 +7,7 @@ use foundry_proto::ids::{MachineId, SessionId};
 
 use crate::factory::ledger::{Hide, Ledger};
 use crate::lock::lock;
-use crate::secrets::HIDDEN_UNREADABLE;
+use crate::secrets::if_read;
 use crate::store::factory::StoredResumeAsk;
 use crate::store::{Applied, Store, StoreError};
 
@@ -135,8 +135,7 @@ impl ResumeAsks {
         let Some(text) = text else {
             return Some(None);
         };
-        let hidden = (self.hide)(text);
-        (hidden != HIDDEN_UNREADABLE || text == HIDDEN_UNREADABLE).then_some(Some(hidden))
+        if_read(text, (self.hide)(text)).map(Some)
     }
 
     fn record(&self, new: New, message: Option<String>, state: ResumeState) -> ResumeAsk {

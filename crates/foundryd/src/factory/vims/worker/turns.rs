@@ -754,27 +754,13 @@ impl VimsWorker<'_> {
         body: Option<String>,
     ) -> Option<(String, Option<String>)> {
         let hide = &self.scope.hide;
-        let unreadable = |text: &str, hidden: &str| {
-            hidden == crate::secrets::HIDDEN_UNREADABLE && text != hidden
-        };
         let hidden_body = match body {
-            Some(body) => {
-                let hidden = hide(&body);
-                if unreadable(&body, &hidden) {
-                    return None;
-                }
-                Some(hidden)
-            }
+            Some(body) => Some(crate::secrets::if_read(&body, hide(&body))?),
             None => None,
         };
         // The fleet types a line as it is and hides only a body: a line is hidden when the store
         // can be read, and a message with no body is sent as it is when it cannot.
-        let hidden_line = hide(&line);
-        let hidden_line = if unreadable(&line, &hidden_line) {
-            line
-        } else {
-            hidden_line
-        };
+        let hidden_line = crate::secrets::if_read(&line, hide(&line)).unwrap_or(line);
         Some((hidden_line, hidden_body))
     }
 

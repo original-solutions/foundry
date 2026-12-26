@@ -1592,15 +1592,14 @@ impl View {
 
     async fn hidden_text(&self, text: String) -> Result<String, ApiError> {
         let hidden = self.hide(text.clone()).await;
-        if hidden == secrets::HIDDEN_UNREADABLE && text != hidden {
-            return Err(ApiError::Rejected(
+        secrets::if_read(&text, hidden).ok_or_else(|| {
+            ApiError::Rejected(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "the secret store could not be read, so nothing was done: the answer must have \
                  the known secrets hidden"
                     .to_owned(),
-            ));
-        }
-        Ok(hidden)
+            )
+        })
     }
 
     /// The answer to a write that was made, as a value: `value` hidden with `"unreadable":

@@ -8,7 +8,7 @@ use foundry_proto::ids::MachineId;
 use crate::factory::ledger::Hide;
 use crate::factory::resume_asks::SECRETS_UNREADABLE;
 use crate::lock::lock;
-use crate::secrets::HIDDEN_UNREADABLE;
+use crate::secrets::if_read;
 use crate::store::{Applied, Store, StoreError};
 
 #[derive(Debug, thiserror::Error)]
@@ -135,8 +135,7 @@ impl RunAnswers {
     }
 
     fn hidden(&self, text: &str) -> Option<String> {
-        let hidden = (self.hide)(text);
-        (hidden != HIDDEN_UNREADABLE || text == HIDDEN_UNREADABLE).then_some(hidden)
+        if_read(text, (self.hide)(text))
     }
 
     fn held(&self, store: &Store, run: &RunId) -> Result<Option<RunAnswerRecord>, RunAnswerError> {
@@ -310,7 +309,7 @@ mod the_run_answers {
     fn an_answer_is_not_stored_while_the_secrets_to_hide_cannot_be_read() {
         let (_dir, answers) = opened(1);
         let blind = RunAnswers {
-            hide: Arc::new(|_| HIDDEN_UNREADABLE.to_owned()),
+            hide: Arc::new(|_| crate::secrets::HIDDEN_UNREADABLE.to_owned()),
             ..answers.clone()
         };
         assert!(matches!(

@@ -3293,4 +3293,66 @@ mod rules_still_copied_after_161 {
             assert_eq!(takes_a_result_by_hand(&read(source)), 0, "{source}");
         }
     }
+
+    fn judges_the_placeholder(tokens: &[String]) -> usize {
+        let is_path =
+            |token: &str| token == "::" || token.starts_with(|c: char| c.is_alphanumeric());
+        let compares =
+            |pair: &[String]| matches!(pair, [a, b] if b == "=" && matches!(a.as_str(), "=" | "!"));
+        tokens
+            .iter()
+            .enumerate()
+            .filter(|(_, token)| *token == "HIDDEN_UNREADABLE")
+            .filter(|(at, _)| {
+                let path = tokens[..*at]
+                    .iter()
+                    .rev()
+                    .take_while(|t| is_path(t))
+                    .count();
+                let from = *at - path;
+                compares(&tokens[from.saturating_sub(2)..from])
+                    || tokens.get(at + 1..at + 3).is_some_and(compares)
+            })
+            .count()
+    }
+
+    #[test]
+    fn only_the_secret_store_says_whether_a_text_was_read_to_be_hidden() {
+        assert_eq!(
+            counted(judges_the_placeholder),
+            pinned(&[("secrets.rs", 2)]),
+            "ask secrets::if_read whether the store was read"
+        );
+        assert_eq!(
+            counted(|tokens| count(tokens, &["HIDDEN_UNREADABLE"]))
+                .into_keys()
+                .collect::<BTreeSet<_>>(),
+            set(&[
+                "api/factory.rs",
+                "api/hidden.rs",
+                "secrets.rs",
+                "sessions/turns.rs",
+            ]),
+            "ask secrets::if_read whether the store was read; the others only show the placeholder"
+        );
+    }
+
+    #[test]
+    fn each_way_to_judge_the_placeholder_is_seen() {
+        for source in [
+            "fn f() { if hidden == crate::secrets::HIDDEN_UNREADABLE && text != hidden {} }",
+            "fn f() { hidden != HIDDEN_UNREADABLE }",
+            "fn f() { HIDDEN_UNREADABLE == hidden }",
+            "fn f() { secrets::HIDDEN_UNREADABLE != hidden }",
+        ] {
+            assert_eq!(judges_the_placeholder(&read(source)), 1, "{source}");
+        }
+        for source in [
+            "fn f() { return crate::secrets::HIDDEN_UNREADABLE.to_owned(); }",
+            "pub const HIDDEN_UNREADABLE: &str = \"x\";",
+            "fn f() { *text = secrets::HIDDEN_UNREADABLE.to_owned(); }",
+        ] {
+            assert_eq!(judges_the_placeholder(&read(source)), 0, "{source}");
+        }
+    }
 }

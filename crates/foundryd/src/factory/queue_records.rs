@@ -8,7 +8,7 @@ use crate::factory::ledger::read;
 use crate::factory::ledger::steps::Step;
 use crate::factory::runs::progress::read_progress;
 use crate::lock::lock;
-use crate::secrets::HIDDEN_UNREADABLE;
+use crate::secrets::if_read;
 use crate::store::{Applied, Store, StoreError};
 
 pub const OUT_LABEL: &str = "queue:out";
@@ -76,13 +76,9 @@ impl QueueRecords {
     ) -> Result<Press, QueueError> {
         let mut kept: Vec<String> = Vec::new();
         for key in waives {
-            let hidden = (self.hide)(&key);
+            let hidden = if_read(&key, (self.hide)(&key)).ok_or(QueueError::SecretsUnreadable)?;
             if hidden != key {
-                return Err(if hidden == HIDDEN_UNREADABLE {
-                    QueueError::SecretsUnreadable
-                } else {
-                    QueueError::SecretInKey
-                });
+                return Err(QueueError::SecretInKey);
             }
             if key != TAKEN_OUT && !kept.contains(&key) {
                 kept.push(key);
@@ -400,7 +396,7 @@ mod tests {
         assert!(matches!(secret, QueueError::SecretInKey), "{secret}");
         assert!(!secret.to_string().contains("SECRET"));
         let unreadable = machine
-            .hiding(3, |_| HIDDEN_UNREADABLE.to_owned())
+            .hiding(3, |_| crate::secrets::HIDDEN_UNREADABLE.to_owned())
             .press(run(7), HEAD.into(), keys(&["title"]))
             .unwrap_err();
         assert!(

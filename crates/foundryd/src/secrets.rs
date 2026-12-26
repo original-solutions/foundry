@@ -429,6 +429,10 @@ pub fn hide_known(text: &str, secrets: &dyn Secrets) -> String {
     }
 }
 
+pub fn if_read(text: &str, hidden: String) -> Option<String> {
+    (hidden != HIDDEN_UNREADABLE || text == HIDDEN_UNREADABLE).then_some(hidden)
+}
+
 #[derive(Clone)]
 pub struct Hider {
     whole: Vec<Pattern>,
