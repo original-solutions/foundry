@@ -9826,4 +9826,37 @@ mod tests {
             assert_eq!(world.seen().feedback_relaunches, 1);
         }
     }
+
+    mod first_build_activity {
+        use foundry_proto::factory::RunActivity;
+
+        use super::*;
+        use crate::factory::runs::activity::live_activity;
+
+        #[test]
+        fn the_events_a_feedback_round_writes_never_read_as_building_before_its_session_is_sent() {
+            let mut world = World::reviewed();
+            world.round();
+            let events = world.events();
+            let moved = events
+                .iter()
+                .rposition(|e| e.event == "state_changed")
+                .unwrap();
+            assert_eq!(events[moved].data["from"], "pr-open");
+            assert_eq!(events[moved].data["to"], "building");
+            let launched = events
+                .iter()
+                .rposition(|e| e.event == "session_launched")
+                .unwrap();
+            assert!(moved < launched);
+            for upto in moved + 1..=launched {
+                assert_ne!(
+                    live_activity(&events[..upto]).0,
+                    Some(RunActivity::Building),
+                    "{}",
+                    events[upto - 1].event
+                );
+            }
+        }
+    }
 }

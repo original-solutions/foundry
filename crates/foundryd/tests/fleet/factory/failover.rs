@@ -2078,3 +2078,81 @@ fn the_fleet_worker_refuses_a_host_and_does_nothing_for_the_four_host_calls() {
         },
     );
 }
+
+mod first_build_activity {
+    use super::*;
+
+    async fn polled(rig: &Rig, run: &RunId, what: &str, done: impl Fn(&Value) -> bool) -> Value {
+        let start = tokio::time::Instant::now();
+        loop {
+            let view = rig.get(0, "/api/factory").await;
+            let live = view["projects"][0]["status"]["runs"]
+                .as_array()
+                .and_then(|runs| runs.iter().find(|r| r["run"] == run.to_string()))
+                .cloned()
+                .unwrap_or(Value::Null);
+            if done(&live) {
+                return live;
+            }
+            assert!(
+                start.elapsed() < WAIT,
+                "{what}: {live:#}, with the events {:?}",
+                names(&rig.events(0, run))
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    #[test]
+    fn a_run_reads_as_set_up_until_its_first_session_has_started_and_then_as_building() {
+        isolated(
+            module_path!(),
+            "a_run_reads_as_set_up_until_its_first_session_has_started_and_then_as_building",
+            || async {
+                let rig = Rig::start(RigOptions {
+                    config: config(
+                        &["while [ ! -e {marks}/set-up ]; do sleep 0.1; done"],
+                        &["test -f feature.txt"],
+                        2,
+                    ),
+                    ..RigOptions::default()
+                })
+                .await;
+                let run = run_of(12, 1);
+                rig.h.github.pull(101, "fac/12-1", 12);
+                rig.h.script(12, &waits_then_opens(12, 101));
+                rig.h.ready(12, "Make the widgets faster");
+
+                polled(&rig, &run, "the run is set up", |live| {
+                    live["activity"] == "setting_up"
+                })
+                .await;
+                assert!(
+                    rig.events(0, &run)
+                        .iter()
+                        .all(|e| e.event != "session_launched"),
+                    "no session has started: {:?}",
+                    names(&rig.events(0, &run))
+                );
+
+                std::fs::write(rig.h.marks.join("set-up"), "").unwrap();
+                marked(&rig, "launched-12").await;
+                let live = polled(&rig, &run, "the run is building", |live| {
+                    live["activity"] == "building"
+                })
+                .await;
+
+                let events = rig.events(0, &run);
+                let moved = events
+                    .iter()
+                    .find(|e| e.event == "state_changed" && e.data["to"] == "building")
+                    .unwrap_or_else(|| panic!("the state moved: {:?}", names(&events)));
+                assert_eq!(live["activity_since"], moved.ms, "{live:#}");
+
+                release(&rig, 12);
+                rig.h.reaches(12, "factory:pr-open").await;
+                rig.h.no_unknown_calls();
+            },
+        );
+    }
+}

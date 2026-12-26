@@ -52,16 +52,39 @@ pub fn activity_now(events: &[RunEvent]) -> (Option<RunActivity>, Option<u64>) {
     let mut ci_pending = false;
     let mut live_reviews: BTreeSet<u32> = BTreeSet::new();
     let mut resolved: Vec<(Option<RunActivity>, u64)> = Vec::new();
+    let mut session_started = false;
+    let mut building = false;
     for event in events {
-        if event.event == names::STATE_CHANGED
-            && let Some(Event::StateChanged {
-                to: State::Building,
-                ..
-            }) = Event::from_parts(&event.event, &event.data)
-        {
-            ci_pending = false;
-            live_reviews.clear();
-            continue;
+        match event.event.as_str() {
+            names::SESSION_LAUNCHED => {
+                session_started = true;
+                continue;
+            }
+            names::SESSION_INTERRUPTED => {
+                session_started = false;
+                if std::mem::take(&mut building) {
+                    resolved.push((Some(RunActivity::SettingUp), event.ms));
+                }
+                continue;
+            }
+            names::STATE_CHANGED => {
+                building = false;
+                let started = std::mem::take(&mut session_started);
+                if let Some(Event::StateChanged {
+                    to: State::Building,
+                    ..
+                }) = Event::from_parts(&event.event, &event.data)
+                {
+                    ci_pending = false;
+                    live_reviews.clear();
+                    if started {
+                        building = true;
+                        resolved.push((Some(RunActivity::Building), event.ms));
+                    }
+                }
+                continue;
+            }
+            _ => {}
         }
         let Some(text) = step_text(event) else {
             continue;
@@ -70,6 +93,7 @@ pub fn activity_now(events: &[RunEvent]) -> (Option<RunActivity>, Option<u64>) {
         if aside(&step) {
             continue;
         }
+        building = false;
         let activity = match &step {
             Step::CiWaiting { .. } => {
                 ci_pending = true;
@@ -1574,5 +1598,299 @@ mod parallel_review_activity {
             step(40, &Step::CouncilPosted { k: 2, comment: 9 }),
         ];
         assert_eq!(activity_now(&events), (Some(RunActivity::Checks), Some(40)));
+    }
+}
+
+#[cfg(test)]
+mod first_build_activity {
+    use foundry_proto::factory::{RunActivity, RunEvent, RunId};
+
+    use super::activity_now;
+    use crate::factory::ledger::events::{Event, names};
+    use crate::factory::lifecycle::State;
+
+    const SESSION: &str = "5b0f8a52-7c4e-4a8e-9d55-0b5e8f1f6a10";
+    const HEAD: &str = "cb6b77800000000000000000000000000000000a";
+    const MACHINE: &str = "00000000-0000-0000-0000-000000000002";
+
+    #[derive(Default)]
+    struct Ledger(Vec<RunEvent>);
+
+    impl Ledger {
+        fn event(mut self, ms: u64, name: &str, data: serde_json::Value) -> Self {
+            self.0.push(RunEvent {
+                run: RunId::new("o/foundry", 7, 1).unwrap(),
+                generation: 1,
+                ts: String::new(),
+                ms,
+                event: name.into(),
+                data,
+                cause: None,
+            });
+            self
+        }
+
+        fn step(self, ms: u64, text: &str) -> Self {
+            let (name, data) = Event::StepChanged { step: text.into() }.parts();
+            self.event(ms, name, data)
+        }
+
+        fn launched(self, ms: u64) -> Self {
+            self.event(
+                ms,
+                names::SESSION_LAUNCHED,
+                serde_json::json!({ "thread_id": SESSION }),
+            )
+        }
+
+        fn interrupted(self, ms: u64) -> Self {
+            self.event(
+                ms,
+                names::SESSION_INTERRUPTED,
+                serde_json::json!({ "resumes": 1, "relaunch": false, "branch": null }),
+            )
+        }
+
+        fn moved(self, ms: u64, from: State, to: State) -> Self {
+            let (name, data) = Event::StateChanged { from, to }.parts();
+            self.event(ms, name, data)
+        }
+
+        fn now(&self) -> (Option<RunActivity>, Option<u64>) {
+            activity_now(&self.0)
+        }
+
+        fn at(&self, ms: u64) -> (Option<RunActivity>, Option<u64>) {
+            let upto: Vec<RunEvent> = self.0.iter().filter(|e| e.ms <= ms).cloned().collect();
+            activity_now(&upto)
+        }
+    }
+
+    fn sent() -> Ledger {
+        Ledger::default()
+            .step(1, "approved 2026-12-11T18:00:00Z")
+            .step(2, "workspace-requested fac/7-1")
+            .step(3, "launch-sending")
+            .launched(4)
+    }
+
+    fn first_build() -> Ledger {
+        sent().moved(5, State::Triage, State::Building)
+    }
+
+    fn in_pr_open() -> Ledger {
+        first_build()
+            .step(6, "turn-read 1")
+            .step(7, &format!("gate-passed {HEAD} 1"))
+            .moved(8, State::Building, State::PrOpen)
+    }
+
+    const SETTING_UP: (Option<RunActivity>, Option<u64>) = (Some(RunActivity::SettingUp), Some(1));
+
+    #[test]
+    fn a_first_build_is_building_since_its_state_moved() {
+        assert_eq!(
+            Ledger::default()
+                .step(1, "launch-sending")
+                .launched(2)
+                .moved(3, State::Triage, State::Building)
+                .now(),
+            (Some(RunActivity::Building), Some(3))
+        );
+        assert_eq!(
+            first_build().now(),
+            (Some(RunActivity::Building), Some(5)),
+            "not since the claim"
+        );
+    }
+
+    #[test]
+    fn a_first_build_is_set_up_since_its_first_step_until_its_state_moves() {
+        for ms in 1..=4 {
+            assert_eq!(first_build().at(ms), SETTING_UP, "at {ms}");
+        }
+    }
+
+    #[test]
+    fn a_first_build_whose_turn_is_read_is_still_building_since_its_state_moved() {
+        assert_eq!(
+            first_build().step(6, "turn-read 1").now(),
+            (Some(RunActivity::Building), Some(5))
+        );
+    }
+
+    #[test]
+    fn a_step_after_the_state_moved_says_what_it_always_said() {
+        let rows = [
+            (
+                format!("gate-requested 1 1 {HEAD} {HEAD} {MACHINE}"),
+                RunActivity::GateRunning,
+            ),
+            (
+                format!("ci-waiting 1 {HEAD} 6 3827778 main"),
+                RunActivity::Checks,
+            ),
+            ("resume-requested 1".to_owned(), RunActivity::SettingUp),
+        ];
+        for (text, activity) in rows {
+            assert_eq!(
+                first_build().step(6, &text).now(),
+                (Some(activity), Some(6)),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_step_that_says_nothing_after_the_state_moved_still_says_nothing() {
+        assert_eq!(
+            first_build().step(6, "feedback-read 6 3827778").now(),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn a_state_that_moves_with_no_session_started_is_not_building() {
+        assert_eq!(
+            Ledger::default()
+                .step(1, "launch-sending")
+                .moved(2, State::Triage, State::Building)
+                .now(),
+            SETTING_UP
+        );
+    }
+
+    #[test]
+    fn a_feedback_round_is_not_building_before_its_session_is_sent() {
+        let ledger = in_pr_open()
+            .moved(9, State::PrOpen, State::Building)
+            .step(10, "feedback-archiving 1 none")
+            .step(11, "feedback-archive-asked 1")
+            .step(12, "feedback-requested 1")
+            .step(13, &format!("feedback-workspace 1 {MACHINE}"))
+            .step(14, "feedback-sending 1")
+            .launched(15);
+        for ms in 9..=14 {
+            assert_ne!(ledger.at(ms).0, Some(RunActivity::Building), "at {ms}");
+        }
+        assert_eq!(ledger.at(14).0, Some(RunActivity::SettingUp));
+    }
+
+    #[test]
+    fn a_feedback_round_is_set_up_after_its_session_starts_until_its_next_step() {
+        let ledger = in_pr_open()
+            .moved(9, State::PrOpen, State::Building)
+            .step(10, "feedback-requested 1")
+            .step(11, "feedback-sending 1")
+            .launched(12)
+            .step(13, "turn-read 1");
+        assert_eq!(ledger.at(12), (Some(RunActivity::SettingUp), Some(10)));
+        assert_eq!(ledger.now(), (Some(RunActivity::Building), Some(13)));
+    }
+
+    #[test]
+    fn a_resume_is_set_up_after_its_session_starts_until_its_next_step() {
+        let ledger = first_build()
+            .interrupted(6)
+            .step(7, "resume-requested 1")
+            .step(8, "resume-sending 1")
+            .launched(9)
+            .step(10, "turn-read 1");
+        assert_eq!(ledger.at(9), (Some(RunActivity::SettingUp), Some(6)));
+        assert_eq!(ledger.now(), (Some(RunActivity::Building), Some(10)));
+    }
+
+    #[test]
+    fn a_launch_message_sent_again_after_the_move_is_set_up_again() {
+        assert_eq!(
+            first_build().step(6, "launch-resent 1").now(),
+            (Some(RunActivity::SettingUp), Some(6))
+        );
+    }
+
+    #[test]
+    fn a_feedback_round_that_chose_its_machine_first_is_set_up_as_its_state_moves() {
+        let ledger = in_pr_open()
+            .step(9, &format!("feedback-machine 1 {MACHINE}"))
+            .moved(10, State::PrOpen, State::Building);
+        assert_eq!(ledger.now(), (Some(RunActivity::SettingUp), Some(9)));
+    }
+
+    #[test]
+    fn a_second_feedback_round_is_not_building_on_the_launch_of_the_first() {
+        let ledger = in_pr_open()
+            .moved(9, State::PrOpen, State::Building)
+            .step(10, "feedback-sending 1")
+            .launched(11)
+            .moved(12, State::Building, State::PrOpen)
+            .moved(13, State::PrOpen, State::Building);
+        assert_ne!(ledger.now().0, Some(RunActivity::Building));
+    }
+
+    #[test]
+    fn a_resume_whose_decision_moved_the_state_is_not_building_before_its_session_is_sent() {
+        let ledger = first_build()
+            .interrupted(6)
+            .step(7, "resume-archiving 1 none")
+            .step(8, "resume-archive-asked 1")
+            .step(9, "resume-requested 1")
+            .step(10, &format!("resume-workspace 1 {MACHINE}"))
+            .step(11, "resume-sending 1")
+            .launched(12);
+        for ms in 6..=11 {
+            assert_eq!(
+                ledger.at(ms),
+                (Some(RunActivity::SettingUp), Some(6)),
+                "at {ms}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_owed_resume_that_moves_the_state_itself_is_not_building() {
+        let ledger = sent()
+            .interrupted(5)
+            .moved(6, State::Triage, State::Building)
+            .step(7, "resume-archiving 1 none")
+            .step(8, "resume-sending 1");
+        for ms in 5..=8 {
+            assert_eq!(ledger.at(ms), SETTING_UP, "at {ms}");
+        }
+    }
+
+    #[test]
+    fn an_interruption_after_a_later_step_changes_nothing() {
+        assert_eq!(
+            first_build().step(6, "turn-read 1").interrupted(7).now(),
+            (Some(RunActivity::Building), Some(5))
+        );
+    }
+
+    #[test]
+    fn a_stuck_run_a_person_resumed_is_building_once_its_session_is_back() {
+        let ledger = Ledger::default()
+            .step(1, "approved 2026-12-11T18:00:00Z")
+            .launched(2)
+            .event(3, names::COMMENT_FLOOR, serde_json::json!({ "id": 9 }))
+            .moved(4, State::Stuck, State::Building);
+        assert_eq!(ledger.at(3), SETTING_UP);
+        assert_eq!(ledger.now(), (Some(RunActivity::Building), Some(4)));
+    }
+
+    #[test]
+    fn an_interruption_after_the_run_left_building_does_not_set_it_up() {
+        let ledger = first_build()
+            .moved(6, State::Building, State::Stuck)
+            .interrupted(7);
+        assert_eq!(ledger.now(), (Some(RunActivity::Building), Some(5)));
+    }
+
+    #[test]
+    fn a_step_between_the_launch_and_the_move_does_not_hide_the_build() {
+        let ledger = sent()
+            .step(5, "launch-resent 1")
+            .moved(6, State::Triage, State::Building);
+        assert_eq!(ledger.at(5), SETTING_UP);
+        assert_eq!(ledger.now(), (Some(RunActivity::Building), Some(6)));
     }
 }
