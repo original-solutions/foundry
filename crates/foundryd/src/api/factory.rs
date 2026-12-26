@@ -6350,12 +6350,15 @@ mod view_tests {
         pooled: Pooled,
         tracker: Lent,
         heard: Heard,
+        arrives: Arrives,
         addr: SocketAddr,
         tasks: Vec<JoinHandle<()>>,
         _dir: TempDir,
     }
 
     type Heard = Arc<Mutex<Vec<(String, bool, Option<String>)>>>;
+
+    type Arrives = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
 
     type Asked = Arc<Mutex<Vec<(String, Vec<String>)>>>;
 
@@ -6502,6 +6505,7 @@ mod view_tests {
             let addr = listener.local_addr().unwrap();
             peers.serve_calls(addr, crate::api::carries);
             let heard: Heard = Arc::default();
+            let arrives: Arrives = Arc::default();
             let app = view_router(View {
                 store: store.clone(),
                 peers: peers.clone(),
@@ -6523,20 +6527,25 @@ mod view_tests {
                 )))),
             })
             .layer(axum::middleware::from_fn({
-                let heard = heard.clone();
+                let (heard, arrives) = (heard.clone(), arrives.clone());
                 move |request: axum::extract::Request, next: axum::middleware::Next| {
-                    let heard = heard.clone();
+                    let (heard, arrives) = (heard.clone(), arrives.clone());
                     async move {
                         let content_type = request
                             .headers()
                             .get(axum::http::header::CONTENT_TYPE)
                             .and_then(|value| value.to_str().ok())
                             .map(str::to_owned);
+                        let carried = request.headers().contains_key(CARRIED);
                         heard.lock().unwrap().push((
                             request.uri().path().to_owned(),
-                            request.headers().contains_key(CARRIED),
+                            carried,
                             content_type,
                         ));
+                        let happens = arrives.lock().unwrap().take_if(|_| carried);
+                        if let Some(happens) = happens {
+                            happens();
+                        }
                         next.run(request).await
                     }
                 }
@@ -6565,6 +6574,7 @@ mod view_tests {
                 pooled,
                 tracker,
                 heard,
+                arrives,
                 addr,
                 tasks,
                 _dir: dir,
@@ -11797,7 +11807,7 @@ mod view_tests {
         mod while_the_queue_is_on {
             use super::*;
             use foundry_proto::factory::MergeQueue;
-            use foundry_proto::settings::{KeptFactory, SettingKey, StampKey};
+            use foundry_proto::settings::{KeptFactory, SettingKey, Stamp, StampKey};
 
             const THROUGH_THE_QUEUE: &str = "This project merges through its queue.";
 
@@ -11819,6 +11829,21 @@ mod view_tests {
 
             fn queued_in(store: &Mutex<Store>, project: ProjectId, mode: MergeQueue) {
                 changed_in(store, project, |factory| factory.merge_queue = mode);
+            }
+
+            fn chosen_by(store: &Mutex<Store>, by: MachineId, mode: MergeQueue) {
+                let mut store = store.lock().unwrap();
+                let mut settings = store.settings().unwrap();
+                settings.seq += 1;
+                let at = Stamp {
+                    seq: settings.seq,
+                    by,
+                };
+                let key = SettingKey::ProjectQueue(project_id());
+                settings.stamps.insert(StampKey::Setting(key), at);
+                let factory = settings.project_factory.get_mut(&project_id());
+                factory.unwrap().merge_queue = mode;
+                assert!(store.apply_settings(settings).unwrap());
             }
 
             fn off() -> Option<ProjectFactory> {
@@ -11878,12 +11903,19 @@ mod view_tests {
                 ready_run(holder, 3, Some(HEAD));
                 pull_at(holder, HEAD);
                 until(|| other.statuses().len() == 1).await;
-                queued(holder, MergeQueue::Auto);
+                let (store, by) = (holder.store.clone(), holder.me);
+                *holder.arrives.lock().unwrap() = Some(Box::new(move || {
+                    chosen_by(&store, by, MergeQueue::Auto);
+                }));
                 assert!(factory_of(other).unwrap().merge_queue.is_off());
 
                 let (status, answer) = other.post(&merge_path(), None).await;
                 assert_eq!(status, 409, "{answer}");
                 assert_eq!(error_of(&answer), THROUGH_THE_QUEUE);
+                assert_eq!(
+                    holder.heard.lock().unwrap().clone(),
+                    [(merge_path(), true, None)]
+                );
                 assert_eq!(holder.hub.calls(), []);
                 assert_eq!(other.hub.calls(), []);
             }

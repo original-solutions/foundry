@@ -2754,6 +2754,7 @@ mod tests {
             machine,
             versions: Default::default(),
             factory_versions: BTreeMap::new(),
+            newer_kinds: None,
         })
         .unwrap()
     }

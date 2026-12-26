@@ -158,4 +158,6 @@
 - [156. A job's result file, a file a session can replace and a private folder each have one owner](0156-a-job-result-a-session-file-and-a-private-folder-each-have-one-owner.md)
 - [157. An answer given on the board is a record that is stored, posted, then resumed](0157-an-answer-given-on-the-board-is-a-record-that-is-stored-posted-then-resumed.md)
 - [158. A large message on a record link goes in pieces](0158-a-large-message-on-a-record-link-goes-in-pieces.md)
-- [159. A rule two modules share has one owner](0159-a-rule-two-modules-share-has-one-owner.md)
+- [159. A catch-up asks only for the factory record kinds that are new](0159-a-catch-up-asks-only-for-the-factory-record-kinds-that-are-new.md)
+- [160. A factory message goes once the last one has left, and a peer left behind is named](0160-a-factory-message-goes-once-the-last-one-has-left-and-a-peer-left-behind-is-named.md)
+- [161. A rule two modules share has one owner](0161-a-rule-two-modules-share-has-one-owner.md)

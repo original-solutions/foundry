@@ -61,6 +61,7 @@ pub use crate::terminals::RelaySessions;
 use crate::terminals::Terminals;
 
 pub mod call;
+mod delivery;
 pub mod factory;
 mod link;
 mod pieces;
@@ -193,6 +194,7 @@ struct Inner {
     /// Each open record link past its hellos, by peer and link number.
     links: Mutex<BTreeMap<MachineId, BTreeMap<u64, Link>>>,
     next_link: AtomicU64,
+    deliveries: Mutex<BTreeMap<MachineId, delivery::Delivery>>,
     /// Rises each time a factory record is stored: see [`Peers::factory_changes`].
     factory_changed: watch::Sender<u64>,
 }
@@ -215,6 +217,7 @@ impl Peers {
                 freshness: Mutex::new(None),
                 links: Mutex::new(BTreeMap::new()),
                 next_link: AtomicU64::new(0),
+                deliveries: Mutex::new(BTreeMap::new()),
                 factory_changed: watch::Sender::new(0),
             }),
         }
@@ -447,7 +450,7 @@ impl Peers {
         let heard = lock(&self.inner.heard);
         heard
             .iter()
-            .filter(|(_, at)| now.duration_since(**at) < OFFLINE_AFTER)
+            .filter(|(_, at)| is_recent(**at, now))
             .map(|(id, _)| *id)
             .chain([self.inner.me])
             .collect()
@@ -574,6 +577,12 @@ impl Inner {
         lock(&self.heard).insert(peer, Instant::now());
     }
 
+    fn hears(&self, peer: MachineId, now: Instant) -> bool {
+        lock(&self.heard)
+            .get(&peer)
+            .is_some_and(|at| is_recent(*at, now))
+    }
+
     fn coordinator(&self) -> Option<Arc<dyn Coordinates>> {
         lock(&self.coordinator).as_ref().and_then(Weak::upgrade)
     }
@@ -594,6 +603,10 @@ impl Inner {
     }
 }
 
+fn is_recent(heard: Instant, now: Instant) -> bool {
+    now.duration_since(heard) < OFFLINE_AFTER
+}
+
 /// An open link in [`Inner::links`], removed when this drops.
 struct Opened<'a> {
     inner: &'a Inner,
@@ -603,6 +616,7 @@ struct Opened<'a> {
 
 impl Drop for Opened<'_> {
     fn drop(&mut self) {
+        delivery::closed(self.inner, self.peer, self.number);
         let mut links = lock(&self.inner.links);
         if let Some(open) = links.get_mut(&self.peer) {
             open.remove(&self.number);
