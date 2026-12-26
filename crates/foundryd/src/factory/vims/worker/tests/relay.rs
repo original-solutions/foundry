@@ -3731,6 +3731,319 @@ mod launched_without_a_record {
     }
 }
 
+mod a_session_ended_without_a_result {
+    use foundry_proto::factory::{HostKind, RunEvent};
+
+    use super::hold::idle;
+    use super::*;
+    use crate::clock::Clock;
+    use crate::factory::github::FakeIssue;
+    use crate::factory::ledger::events::Event;
+    use crate::factory::ledger::list::holds_slot;
+    use crate::factory::lifecycle::State;
+    use crate::factory::runs::RunContext;
+    use crate::factory::runs::resume::{self, ResumeStep};
+    use crate::factory::runs::testing::{LABELED_AT, LOGIN, Rig as RunRig, approval_history};
+    use crate::factory::worker::HostedView;
+
+    const REPO: &str = "acme/widgets";
+    const ISSUE: u64 = 7;
+    const BRANCH: &str = "fac/7-1";
+    const REASON: &str = "the session on Vims ended without a result";
+
+    struct Run {
+        relayed: Relayed,
+        rig: RunRig,
+    }
+
+    impl Run {
+        fn building(relayed: Relayed) -> Self {
+            let mut rig = RunRig::on_fake();
+            rig.fake.add_repo(REPO, "main");
+            rig.fake.put_issue(
+                REPO,
+                ISSUE,
+                FakeIssue {
+                    title: "Make it faster".into(),
+                    body: "Do the thing.".into(),
+                    author: Some("tom".into()),
+                    labels: vec!["factory:ready".into()],
+                    history: approval_history(LABELED_AT, "tom", &[]),
+                    ..FakeIssue::default()
+                },
+            );
+            rig.project.repo = REPO.into();
+            rig.project.id = project();
+            let run = run();
+            rig.step(&run, &format!("approved {LABELED_AT}"));
+            rig.write(
+                &run,
+                Event::Claimed {
+                    machine: me().to_string(),
+                    github_user: LOGIN.into(),
+                },
+            );
+            rig.moved(&run, State::Ready, State::Triage);
+            rig.step(&run, "launch-model opus");
+            rig.step(&run, &format!("workspace-requested {BRANCH}"));
+            rig.step(&run, &format!("workspace-created {}", build_id()));
+            rig.step(&run, "approval-rechecked");
+            rig.write(
+                &run,
+                Event::SessionLaunched {
+                    thread_id: session().to_string(),
+                    worktree: Some(build_id().to_string()),
+                    branch: Some(BRANCH.into()),
+                    model_instance: None,
+                    model: Some("opus".into()),
+                    model_options: None,
+                    resumed_from: None,
+                    base: Some("main".into()),
+                    title: Some("Make it faster".into()),
+                },
+            );
+            rig.moved(&run, State::Triage, State::Building);
+            rig.fake.set_labels(REPO, ISSUE, &["factory:building"]);
+            rig.fake.set_assignees(REPO, ISSUE, &[LOGIN]);
+            Self { relayed, rig }
+        }
+
+        fn events(&self) -> Vec<RunEvent> {
+            self.rig.events(&run())
+        }
+
+        fn interrupted(&self) -> bool {
+            self.rig
+                .names(&run())
+                .iter()
+                .any(|name| name == "session_interrupted")
+        }
+
+        fn pass(&self, relay: &Arc<Relay>, vims: Option<&dyn Vims>) -> ResumeStep {
+            let runs = self.relayed.rig.worker().snapshot().to_vec();
+            let view = VimsView::read(
+                vims,
+                &self.relayed.rig.state,
+                &runs,
+                project(),
+                me(),
+                self.rig.clock.now(),
+            )
+            .with_relay(relay, &runs, project(), me());
+            let view = HostedView {
+                fleet: &self.rig.view,
+                host: Some((HostKind::Vims, &view)),
+            };
+            resume::advance(
+                &RunContext {
+                    view: &view,
+                    ..self.rig.ctx()
+                },
+                &run(),
+            )
+            .unwrap()
+        }
+
+        fn passes_for(&self, relay: &Arc<Relay>, vims: Option<&dyn Vims>, seconds: u64) {
+            for _ in 0..=(seconds / 20) {
+                self.pass(relay, vims);
+                self.rig.clock.advance(Duration::from_secs(20));
+            }
+        }
+
+        fn vims(&self) -> Option<&dyn Vims> {
+            Some(self.relayed.rig.spy.as_ref())
+        }
+
+        fn is_resumed(&self, relay: &Arc<Relay>) {
+            assert!(!self.interrupted());
+            self.passes_for(relay, self.vims(), 60);
+            assert!(self.interrupted(), "{:?}", self.rig.names(&run()));
+        }
+
+        fn is_left_alone(&self, relay: &Arc<Relay>, vims: Option<&dyn Vims>, seconds: u64) {
+            let before = self.events();
+            self.passes_for(relay, vims, seconds);
+            assert_eq!(self.events(), before);
+        }
+
+        fn holds_slot(&self) -> bool {
+            self.rig
+                .ctx()
+                .ledger
+                .runs(REPO)
+                .unwrap()
+                .iter()
+                .any(|info| info.id == run() && holds_slot(info))
+        }
+    }
+
+    fn restarted(relayed: &Relayed, generation: u64) -> Arc<Relay> {
+        let relay = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        relayed.worker_at(generation, &relay).tidy();
+        relay
+    }
+
+    fn slept(relayed: &Relayed) {
+        idle(relayed);
+        relayed.rig.fake.sleep(WS);
+        relayed.ticks(4);
+    }
+
+    fn ended(relayed: &Relayed) {
+        slept(relayed);
+        relayed.worker().end_sessions(build_id()).unwrap();
+    }
+
+    fn attempted(relayed: &Relayed, step: &str) -> bool {
+        relayed.rig.entry().attempts.contains_key(step)
+    }
+
+    fn stopped_with_its_turn_ended(relayed: &Relayed) {
+        assert!(attempted(relayed, "end-turn:1"));
+        assert!(attempted(relayed, "stop"));
+    }
+
+    fn refused_once(relayed: &Relayed) -> Arc<Relay> {
+        slept(relayed);
+        let relay = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let worker = relayed.worker_at(4, &relay);
+        worker.tidy();
+        match worker.end_sessions(build_id()) {
+            Err(WorkerError::Unreachable(why)) => {
+                assert_eq!(why, "the session's owner is not ready to end it");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(!attempted(relayed, "end-turn:1"));
+        relay
+    }
+
+    #[test]
+    fn is_resumed_after_a_restart_when_its_workspace_is_stopped() {
+        let relayed = Relayed::new();
+        ended(&relayed);
+        relayed.worker().keep(build_id()).unwrap();
+        stopped_with_its_turn_ended(&relayed);
+        let run = Run::building(relayed);
+        run.is_resumed(&restarted(&run.relayed, 4));
+    }
+
+    #[test]
+    fn is_resumed_with_no_restart_when_its_workspace_is_stopped() {
+        let relayed = Relayed::new();
+        ended(&relayed);
+        relayed.worker().keep(build_id()).unwrap();
+        let run = Run::building(relayed);
+        run.is_resumed(&run.relayed.relay);
+    }
+
+    #[test]
+    fn is_resumed_after_a_restart_that_came_before_its_workspace_was_stopped() {
+        let relayed = Relayed::new();
+        ended(&relayed);
+        assert!(!attempted(&relayed, "stop"));
+        let run = Run::building(relayed);
+        run.is_resumed(&restarted(&run.relayed, 4));
+    }
+
+    #[test]
+    fn is_resumed_when_only_its_stop_was_recorded_and_has_nothing_left_to_end() {
+        let relayed = Relayed::new();
+        slept(&relayed);
+        relayed.worker().keep(build_id()).unwrap();
+        assert!(!attempted(&relayed, "end-turn:1"));
+        let run = Run::building(relayed);
+        let relay = restarted(&run.relayed, 4);
+        run.is_resumed(&relay);
+        let ended = run.relayed.worker_at(4, &relay).end_sessions(build_id());
+        assert!(ended.is_ok(), "{ended:?}");
+    }
+
+    #[test]
+    fn is_resumed_when_its_end_was_first_refused_and_the_restart_came_after() {
+        let relayed = Relayed::new();
+        let relay = refused_once(&relayed);
+        relayed.tick(&relay, 1);
+        let worker = relayed.worker_at(4, &relay);
+        worker.end_sessions(build_id()).unwrap();
+        worker.keep(build_id()).unwrap();
+        stopped_with_its_turn_ended(&relayed);
+        let run = Run::building(relayed);
+        run.is_resumed(&restarted(&run.relayed, 5));
+    }
+
+    #[test]
+    fn is_shown_again_after_a_restart_when_its_end_was_only_refused() {
+        let relayed = Relayed::new();
+        refused_once(&relayed);
+        let relay = restarted(&relayed, 5);
+        relayed.tick(&relay, 4);
+        assert!(relayed.view(&relay).session_state(session()).is_some());
+        relayed
+            .worker_at(5, &relay)
+            .end_sessions(build_id())
+            .unwrap();
+        assert!(attempted(&relayed, "end-turn:1"));
+    }
+
+    #[test]
+    fn goes_stuck_saying_so_and_frees_its_slot_once_the_resumes_are_used() {
+        let relayed = Relayed::new();
+        ended(&relayed);
+        relayed.worker().keep(build_id()).unwrap();
+        let mut run = Run::building(relayed);
+        run.rig.config.limits.interruption_resumes = 0;
+        assert!(run.holds_slot());
+        run.passes_for(&restarted(&run.relayed, 4), run.vims(), 60);
+        assert!(!run.interrupted());
+        let comments = run.rig.fake.comments(REPO, ISSUE);
+        assert!(
+            comments.iter().any(|comment| comment.contains(REASON)),
+            "{comments:?}"
+        );
+        assert_eq!(
+            run.rig.fake.labels(REPO, ISSUE),
+            vec!["factory:stuck".to_owned()]
+        );
+        assert!(!run.holds_slot());
+    }
+
+    #[test]
+    fn asleep_between_turns_is_left_alone_before_and_after_a_restart() {
+        let relayed = Relayed::new();
+        slept(&relayed);
+        let run = Run::building(relayed);
+        run.is_left_alone(&run.relayed.relay, run.vims(), 1200);
+        let relay = restarted(&run.relayed, 4);
+        run.is_left_alone(&relay, run.vims(), 1200);
+        run.relayed.tick(&relay, 4);
+        run.is_left_alone(&relay, run.vims(), 1200);
+    }
+
+    #[test]
+    fn a_vims_that_does_not_answer_is_not_an_ended_session() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        relayed.rig.fake.when("show", WS, Reply::timeout());
+        relayed.ticks(4);
+        let run = Run::building(relayed);
+        run.is_left_alone(&run.relayed.relay, None, 600);
+        run.is_left_alone(&restarted(&run.relayed, 4), None, 600);
+    }
+
+    #[test]
+    fn a_stop_vims_has_not_answered_is_waited_for_and_then_resumed() {
+        let relayed = Relayed::new();
+        ended(&relayed);
+        relayed.worker().keep(build_id()).unwrap();
+        let run = Run::building(relayed);
+        let relay = restarted(&run.relayed, 4);
+        run.is_left_alone(&relay, None, 600);
+        run.is_resumed(&relay);
+    }
+}
+
 mod end_not_running {
     use super::hold::idle;
     use super::*;
