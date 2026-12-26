@@ -186,13 +186,13 @@ use super::feedback;
 use super::gating;
 use super::progress::{
     Live, Seen, is_lost, kept_workspace, live_workspaces, pending_relaunch, read_progress,
-    step_text, watched_text_stop,
+    step_text, text_stop, watched_text_stop,
 };
 use super::stuck::StuckCode;
 use super::{
-    Closing, MergeAnswer, Progress, RunContext, RunError, Stop, StuckEnd, abandon, closed_issue,
-    closed_issue_live, end_own_merge, end_run, finish_decision, finish_reason, go_stuck,
-    issue_detail, machine_gone, moved_on_by_closing, progress_from, recorded_code,
+    Closing, MergeAnswer, Progress, RunContext, RunError, Stop, StuckEnd, TextAnswer, abandon,
+    closed_issue, closed_issue_live, end_own_merge, end_run, finish_decision, finish_reason,
+    go_stuck, issue_detail, machine_gone, moved_on_by_closing, progress_from, recorded_code,
     recorded_decision, session_id, without_session, workspace_id,
 };
 use crate::factory::github::{
@@ -828,6 +828,19 @@ fn persons_move(ctx: &RunContext<'_>, detail: &IssueDetail) -> Option<(StuckCode
         return Some((StuckCode::AssigneeChanged, ASSIGNEE_CHANGED));
     }
     None
+}
+
+pub(super) fn standing_cause(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    seen: &Seen,
+) -> Result<TextAnswer, RunError> {
+    let text = text_stop(ctx, run.issue(), seen)?;
+    if text.is_some() || !committed(seen) {
+        return Ok(text);
+    }
+    let detail = issue_detail(ctx, run.issue())?.live(ctx)?;
+    Ok(persons_move(ctx, &detail))
 }
 
 /// Whether no transition of the factory's own is in flight for a building run: no questions

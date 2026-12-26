@@ -307,6 +307,7 @@ use super::round::{
     self, NoApproval, Records, RoundLaunch, RoundStep, archive_old, decision_detail, note_step,
     run_base, stuck_step, unreachable_long,
 };
+use super::stop::standing_cause;
 use super::stuck::StuckCode;
 use super::{
     Closing, Progress, RunContext, RunError, Stop, abandon, closed_issue, end_own_merge,
@@ -2159,6 +2160,10 @@ fn decide(
         return stuck(ctx, run, at, code, stop);
     }
     if *ended == Ended::OnVims {
+        let (code, stop) = match standing_cause(ctx, run, seen)? {
+            Some((code, reason)) => (code, Stop::new(reason)),
+            None => (code, stop),
+        };
         return stuck(ctx, run, at, code, stop);
     }
     if !cut_off && used >= ctx.config.limits.interruption_resumes {
