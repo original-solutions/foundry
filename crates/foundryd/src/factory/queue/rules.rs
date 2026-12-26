@@ -336,6 +336,13 @@ impl Merged {
 }
 
 impl Candidate {
+    fn tries(&self) -> Tries {
+        Tries {
+            failed: self.failed.clone(),
+            misses: self.misses,
+        }
+    }
+
     fn failed_before(&self, content: &Content) -> &[String] {
         self.failed
             .as_ref()
@@ -584,10 +591,7 @@ impl<'a> Pass<'a> {
             return self.hold(pull, why);
         }
         let base = self.base(&candidate.on);
-        let tries = Tries {
-            failed: candidate.failed.clone(),
-            misses: candidate.misses,
-        };
+        let tries = candidate.tries();
         match (&candidate.result, &base) {
             (_, Base::Gone) => self.build_afresh(pull, entered),
             (Built::Refused(words), _) => self.hold(pull, Hold::BuildRefused(words.clone())),
@@ -860,7 +864,15 @@ impl<'a> Pass<'a> {
         } else {
             self.next_base()
         };
-        self.build(pull, entered, on, Tries::default());
+        self.build(pull, entered, on, self.tries_kept(pull));
+    }
+
+    fn tries_kept(&self, pull: &Pull) -> Tries {
+        let aside = matches!(pull.place, Place::Out(StepOut::Unanswered { .. }));
+        pull.current()
+            .filter(|candidate| aside && self.base(&candidate.on) != Base::Gone)
+            .map(Candidate::tries)
+            .unwrap_or_default()
     }
 
     fn next_base(&self) -> String {
