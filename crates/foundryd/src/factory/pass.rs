@@ -230,8 +230,8 @@ use super::runs::feedback::{self, FeedbackStep};
 use super::runs::gating::{self, GateStep};
 use super::runs::merging;
 use super::runs::progress::{
-    Seen, build_name, read_placement, read_progress, release_manager_name, session_of,
-    stuck_machine, workspaces_of,
+    Seen, build_name, parse_machine, read_placement, read_progress, release_manager_name,
+    session_of, stuck_machine, workspaces_of,
 };
 use super::runs::release_managing;
 use super::runs::resume::{self, ResumeStep};
@@ -3579,12 +3579,7 @@ impl PassResults {
 fn live_machine_of(seen: &Seen) -> Option<MachineId> {
     super::runs::progress::run_machine(seen)
         .as_deref()
-        .and_then(machine_id)
-}
-
-/// A machine id as the ledger writes one.
-fn machine_id(text: &str) -> Option<MachineId> {
-    uuid::Uuid::parse_str(text).ok().map(MachineId)
+        .and_then(parse_machine)
 }
 
 /// Whether a ready issue carries [`PRIORITY_HIGH`], in any case, as the whole name.

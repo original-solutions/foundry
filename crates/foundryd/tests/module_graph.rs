@@ -3373,4 +3373,49 @@ mod rules_still_copied_after_161 {
             assert_eq!(judges_the_placeholder(&read(source)), 0, "{source}");
         }
     }
+
+    fn reads_a_machine_id(tokens: &[String]) -> usize {
+        count(
+            tokens,
+            &[".", "ok", "(", ")", ".", "map", "(", "MachineId", ")"],
+        ) + count(tokens, &["MachineId", "(", "Uuid", "::", "parse_str"])
+            + count(
+                tokens,
+                &["MachineId", "(", "uuid", "::", "Uuid", "::", "parse_str"],
+            )
+    }
+
+    #[test]
+    fn the_factory_reads_a_machine_id_from_its_ledger_in_one_place() {
+        let readers: BTreeMap<String, usize> = counted(reads_a_machine_id)
+            .into_iter()
+            .filter(|(path, _)| path.starts_with("factory/"))
+            .collect();
+        assert_eq!(
+            readers,
+            pinned(&[
+                ("factory/ledger/steps.rs", 1),
+                ("factory/runs/progress.rs", 1)
+            ]),
+            "ask runs::progress::parse_machine; steps.rs takes only an id written as the ledger writes it"
+        );
+    }
+
+    #[test]
+    fn each_way_to_read_a_machine_id_is_seen() {
+        for source in [
+            "fn f() { uuid::Uuid::parse_str(text).ok().map(MachineId) }",
+            "fn f() { uuid::Uuid::parse_str(&req.machine)\n.ok()\n.map(MachineId) }",
+            "fn f() { MachineId(Uuid::parse_str(text).ok()?) }",
+            "fn f() { MachineId(uuid::Uuid::parse_str(text).ok()?) }",
+        ] {
+            assert_eq!(reads_a_machine_id(&read(source)), 1, "{source}");
+        }
+        for source in [
+            "fn f() { parse_machine(&req.machine) }",
+            "fn f() { uuid::Uuid::parse_str(text).ok().map(SessionId) }",
+        ] {
+            assert_eq!(reads_a_machine_id(&read(source)), 0, "{source}");
+        }
+    }
 }
