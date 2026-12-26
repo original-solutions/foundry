@@ -542,6 +542,7 @@ struct Repo {
     commits: BTreeMap<String, CommitShape>,
     trees: BTreeMap<String, Contents>,
     scripted_merges: BTreeMap<(String, String), FakeMerge>,
+    stacked: BTreeMap<String, String>,
     comparisons: BTreeMap<(String, String), Option<Comparison>>,
     test_merges: BTreeMap<u64, TestMerge>,
     move_before_send: Option<(String, String)>,
@@ -662,6 +663,7 @@ pub enum FakeMerge {
 struct Contents {
     root: String,
     heads: BTreeSet<String>,
+    reverts: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -689,6 +691,7 @@ impl Repo {
         let contents = Contents {
             root: sha.to_owned(),
             heads: BTreeSet::new(),
+            reverts: BTreeSet::new(),
         };
         let shape = CommitShape {
             tree: self.keep_tree(contents),
@@ -710,6 +713,12 @@ impl Repo {
             &["tree", &contents.root]
                 .into_iter()
                 .chain(contents.heads.iter().map(String::as_str))
+                .chain(
+                    contents
+                        .reverts
+                        .iter()
+                        .flat_map(|head| ["part reverted by", head.as_str()]),
+                )
                 .collect::<Vec<_>>(),
         );
         self.trees.insert(id.clone(), contents);
@@ -748,6 +757,17 @@ impl Repo {
         let base = self.learn(onto).tree;
         let mut contents = self.trees[&base].clone();
         let fresh = contents.heads.insert(head.to_owned());
+        if let Some(below) = self.stacked.get(head)
+            && (self.holds(onto, below) || !contents.heads.contains(below))
+        {
+            contents.reverts.insert(head.to_owned());
+        }
+        if fresh {
+            let stacked = &self.stacked;
+            contents
+                .reverts
+                .retain(|above| stacked.get(above).is_none_or(|below| below != head));
+        }
         match tree {
             Some(id) => {
                 self.trees.entry(id.clone()).or_insert(contents);
@@ -1069,7 +1089,7 @@ impl FakeDirector {
         let hook = self.lock().take_hook(op, after);
         if let Some(hook) = hook {
             assert!(hook.run.is_none(), "{op:?} takes a stop and no change");
-            std::panic::panic_any(Stopped);
+            std::panic::resume_unwind(Box::new(Stopped));
         }
     }
 }
@@ -1404,6 +1424,19 @@ impl FakeGitHub {
         self.edit(repo, |at| {
             at.scripted_merges
                 .insert((onto.to_owned(), head.to_owned()), merge);
+        });
+    }
+
+    pub fn forget_faults(&self) {
+        let mut hub = self.lock();
+        hub.fails.clear();
+        hub.loses.clear();
+        hub.hooks.clear();
+    }
+
+    pub fn stack_reverting_part(&self, repo: &str, above: &str, below: &str) {
+        self.edit(repo, |at| {
+            at.stacked.insert(above.to_owned(), below.to_owned());
         });
     }
 
@@ -1795,7 +1828,7 @@ impl FakeGitHub {
         match hook {
             None => {}
             Some(Hook { run: Some(run), .. }) => self.quietly(|| run(self)),
-            Some(Hook { run: None, .. }) => std::panic::panic_any(Stopped),
+            Some(Hook { run: None, .. }) => std::panic::resume_unwind(Box::new(Stopped)),
         }
     }
 

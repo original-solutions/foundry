@@ -23,6 +23,7 @@ mod board_lines;
 mod building;
 mod cleaning;
 mod failing;
+mod histories;
 mod holds;
 mod joining;
 mod landed_untested;
