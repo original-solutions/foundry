@@ -86,6 +86,18 @@ describe("Machines", () => {
     expect(within(card("laptop")).queryByText("This machine")).toBeNull();
   });
 
+  it("moves the time since a machine was last heard on, second by second", async () => {
+    vi.useFakeTimers();
+    try {
+      await show();
+      expect(within(card("studio")).getByText(/heard 4 s ago/)).toBeDefined();
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
+      expect(within(card("studio")).getByText(/heard 6 s ago/)).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows the version each machine runs and the release waiting on it, or that its version is unknown", async () => {
     const withVersion = { ...records[0], body: { ...records[0].body, version: "0.9.0", update_ready: "v0.9.1" } } as (typeof records)[number];
     await renderApp(<Machines machines={live([withVersion, ...records.slice(1)], twoMachines, {}, [ME])} history={{}} here={ME} connected />);
@@ -554,7 +566,7 @@ describe("the Vims pool card", () => {
 });
 
 describe("what fills each disk", () => {
-  const at = () => Math.floor(Date.now() / 1000) - 24 * 60;
+  const at = () => Math.floor(Date.now() / 1000) - 24 * 60 - 30;
   const measured = (over: Partial<Measured> = {}): Measured => ({ at: at(), size: 500e9, worktrees: 60e9, build_files: 90e9, clones: 12.5e9, foundry: 2.5e9, other: 235e9, free: 100e9, unread: 0, ...over });
   const storage = (answer: Partial<StorageAnswer>) => () => json(200, { measured: null, workspaces: [], unclaimed: [], outside: [], ...answer } satisfies StorageAnswer);
   const both = [sample(ME, 1), sample(OTHER, 1)];
