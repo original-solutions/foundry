@@ -163,3 +163,4 @@
 - [161. A rule two modules share has one owner](0161-a-rule-two-modules-share-has-one-owner.md)
 - [162. A session on Vims whose end was asked for and that cannot be read has ended](0162-a-session-on-vims-whose-end-was-asked-for-and-that-cannot-be-read-has-ended.md)
 - [163. macos-check does not compile the factory and API tests](0163-macos-check-does-not-compile-the-factory-and-api-tests.md)
+- [164. A merge queue on `auto` merges without the council's evidence](0164-a-merge-queue-on-auto-merges-without-the-councils-evidence.md)

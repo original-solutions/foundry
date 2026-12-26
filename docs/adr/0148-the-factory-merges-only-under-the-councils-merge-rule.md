@@ -1,6 +1,6 @@
 # 148. The factory merges a pull request only under the council's merge rule
 
-Status: accepted, 2026-12-23
+Status: accepted, 2026-12-23. Amended by [ADR 0164](0164-a-merge-queue-on-auto-merges-without-the-councils-evidence.md): a project whose merge queue is on `auto` merges on the queue's own evidence.
 
 ## Context
 
