@@ -1592,13 +1592,13 @@ fn ended(
             });
         return Ok(match shown {
             None => not_shown(ctx, run, seen),
-            Some(_) if ctx.view.session_ended(session) => {
-                shown_now();
-                Some(Ended::OnVims)
-            }
             Some(record) => {
                 shown_now();
-                unreachable_long(ctx, record.owner).then_some(Ended::Unreachable)
+                if ctx.view.session_ended(session) {
+                    Some(Ended::OnVims)
+                } else {
+                    unreachable_long(ctx, record.owner).then_some(Ended::Unreachable)
+                }
             }
         });
     };

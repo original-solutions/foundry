@@ -3789,7 +3789,7 @@ impl VimsView {
                     },
                 });
                 terminals.insert(terminal, as_terminal(&state.setup(id)));
-                if online && !is_gate(w.role) && (ending(w) || turns::turns_ending(w)) {
+                if online && (ending(w) || turns::turns_ending(w)) {
                     ended.insert(session_id(&host.run, w.role));
                 }
                 if let Some(seen) = turns::read_session(reading, state, host, w, project, me) {
