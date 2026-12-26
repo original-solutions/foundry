@@ -162,6 +162,17 @@ mod tests {
     }
 
     #[test]
+    fn one_that_joined_or_changed_in_the_window_is_a_reason_once_it_waits() {
+        for (tested, waits) in [(&[][..], ("t", "1")), (&[("t", "1")], ("t", "2"))] {
+            let mut told = Told::of(heads(&[("a", "1")]), heads(tested));
+            told.note(heads(&[("a", "1")]), heads(&[waits]));
+            assert!(!told.changed, "{waits:?} is tested");
+            told.note(heads(&[("a", "1"), waits]), Heads::new());
+            assert!(told.changed, "{waits:?} waits");
+        }
+    }
+
+    #[test]
     fn one_that_moved_into_the_window_and_merged_is_no_reason() {
         let mut told = Told::of(heads(&[("a", "1"), ("b", "1")]), Heads::new());
         told.note(heads(&[("b", "1")]), heads(&[("a", "1")]));

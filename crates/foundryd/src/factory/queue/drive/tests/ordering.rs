@@ -1,5 +1,6 @@
 use super::order::waits_for;
 use super::*;
+use crate::factory::github::FakeMerge;
 use crate::factory::github::read::IssueSnapshot;
 use crate::factory::queue_records::OUT_LABEL;
 use crate::factory::release_manager::{Candidate, ChangedPath, Placed};
@@ -244,6 +245,31 @@ mod asked {
     }
 
     #[test]
+    fn one_that_stepped_out_until_one_ahead_leaves_waits_behind_the_window() {
+        let queue = Queue::with(&[12]);
+        queue.pass();
+        let (_, ahead, ..) = queue.built(12).unwrap();
+        let conflicts = |pull: u64| {
+            let fake = &queue.rig.fake;
+            fake.put_merge(REPO, &ahead, &head(pull), FakeMerge::Conflict);
+            queue.ready(pull);
+        };
+        conflicts(13);
+        conflicts(14);
+        queue.passes(3);
+        for pull in [13, 14] {
+            let words = queue.words(pull);
+            assert!(words.contains(&"queue-stepped-out".to_owned()), "{words:?}");
+        }
+        queue.manager.orders(&[14, 13]);
+        queue.pass();
+        assert_eq!(queue.manager.asked(), [[13, 14]]);
+        conflicts(15);
+        queue.passes(2);
+        assert_eq!(queue.manager.asked(), [vec![13, 14], vec![14, 13, 15]]);
+    }
+
+    #[test]
     fn a_restart_asks_again_only_when_no_order_was_given() {
         for answered in [false, true] {
             let mut queue = Queue::with(&[12, 13, 14, 15, 16]);
@@ -437,6 +463,15 @@ mod stopped {
         queue.rig.settings.project.release_manager = true;
         queue.pass();
         assert_eq!(queue.manager.asked().len(), 3);
+    }
+
+    #[test]
+    fn the_pass_that_finds_the_switch_off_uses_the_rule_order() {
+        let mut queue = asked_with_an_order();
+        queue.rig.settings.project.release_manager = false;
+        let board = queue.pass();
+        assert_eq!(line(&queue, &board), [12, 16, 15, 13, 14, 17]);
+        assert_eq!(queue.card(&board, 13).why, None);
     }
 
     #[test]
