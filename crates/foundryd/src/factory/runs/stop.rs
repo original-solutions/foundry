@@ -836,7 +836,7 @@ pub(super) fn standing_cause(
     seen: &Seen,
 ) -> Result<TextAnswer, RunError> {
     let text = text_stop(ctx, run.issue(), seen)?;
-    if text.is_some() || !committed(seen) {
+    if text.is_some() {
         return Ok(text);
     }
     let detail = issue_detail(ctx, run.issue())?.live(ctx)?;
