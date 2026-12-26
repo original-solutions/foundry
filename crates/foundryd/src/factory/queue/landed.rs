@@ -69,7 +69,7 @@ pub(super) fn as_the_tip(
             return Ok(Some((pull, head)));
         }
     }
-    unread.map_or(Ok(None), |fault| Err(fault.into()))
+    unread.map_or(Ok(None), Err)
 }
 
 fn read(ctx: &RunContext<'_>, pull: u64, tip: &str, kept: Option<&Read>) -> Result<Read, RunError> {
