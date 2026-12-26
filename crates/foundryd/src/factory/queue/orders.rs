@@ -49,10 +49,15 @@ impl Told {
         };
         let came = waiting.iter().any(|(run, head)| !was(run, head));
         let went = self.waiting.iter().any(|(run, head)| !is(run, head));
+        let known = others
+            .iter()
+            .filter(|(run, head)| was(run, head))
+            .map(|(run, head)| (run.clone(), head.clone()))
+            .collect();
         *self = Told {
             changed: self.changed || came || went,
             waiting,
-            others,
+            others: known,
         };
     }
 }
