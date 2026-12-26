@@ -162,3 +162,4 @@
 - [160. A factory message goes once the last one has left, and a peer left behind is named](0160-a-factory-message-goes-once-the-last-one-has-left-and-a-peer-left-behind-is-named.md)
 - [161. A rule two modules share has one owner](0161-a-rule-two-modules-share-has-one-owner.md)
 - [162. A session on Vims whose end was asked for and that cannot be read has ended](0162-a-session-on-vims-whose-end-was-asked-for-and-that-cannot-be-read-has-ended.md)
+- [163. macos-check does not compile the factory and API tests](0163-macos-check-does-not-compile-the-factory-and-api-tests.md)
