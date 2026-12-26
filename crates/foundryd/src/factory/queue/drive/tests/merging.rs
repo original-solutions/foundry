@@ -15,7 +15,7 @@ use crate::factory::github::{
 use crate::factory::ledger::events::{Cause, CauseStep};
 use crate::factory::queue::entry::{NOT_AT_PR_OPEN, ROUND_WAITING};
 use crate::factory::queue_records::OUT_LABEL;
-use crate::factory::runs::testing::HeldFor;
+use crate::factory::runs::{self, testing::HeldFor};
 
 const THIRD_TREE: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 const WAITING_13: &str = "Waiting for GitHub to merge #13 onto main";
@@ -1099,44 +1099,50 @@ fn a_fix_lands_on(queue: &Queue, onto: &str) -> String {
 #[test]
 fn a_stop_tried_again_stays_cleared_when_main_moves_and_the_coordinator_restarts() {
     let text = "Stopped: #12 landed with content that was not tested.";
+    let mut cases = Vec::new();
     for pressed_first in [false, true] {
         for passes_between in [0, 1] {
             for fixes in [1, 2] {
-                let case = format!("{pressed_first}, {passes_between}, {fixes}");
-                let mut queue = both();
-                queue.rig.fake.before(Op::SquashMerge, |fake| {
-                    let other = FakeMerge::Tree(OTHER_TREE.into());
-                    fake.put_merge(REPO, TIP, &head(12), other);
-                });
-                assert_eq!(said(&queue.pass()), Some(text), "{case}");
-                let landed = queue.landed_as(12).unwrap();
-                queue.main_says(&landed, "success");
-                let press = |queue: &Queue| {
-                    let records = queue.rig.ledger.queue_records();
-                    records.ask_try_again(project_id()).unwrap();
-                };
-                if pressed_first {
-                    press(&queue);
-                    if passes_between > 0 {
-                        queue.passes(passes_between);
-                    }
-                }
-                let mut tip = landed;
-                for _ in 0..fixes {
-                    tip = a_fix_lands_on(&queue, &tip);
-                }
-                if !pressed_first {
-                    if passes_between > 0 {
-                        assert_eq!(said(&queue.passes(passes_between)), Some(text), "{case}");
-                    }
-                    press(&queue);
-                }
-                assert_eq!(said(&queue.passes(2)), None, "{case}");
-                queue.restart();
-                assert_eq!(said(&queue.passes(2)), None, "{case}: restarted");
-                assert_eq!(queue.built(13).unwrap().3, tip, "{case}");
+                cases.extend([false, true].map(|e| (pressed_first, passes_between, fixes, e)));
             }
         }
+    }
+    for case @ (pressed_first, passes_between, fixes, ended) in cases {
+        let mut queue = both();
+        queue.rig.fake.before(Op::SquashMerge, |fake| {
+            let other = FakeMerge::Tree(OTHER_TREE.into());
+            fake.put_merge(REPO, TIP, &head(12), other);
+        });
+        assert_eq!(said(&queue.pass()), Some(text), "{case:?}");
+        let landed = queue.landed_as(12).unwrap();
+        queue.main_says(&landed, "success");
+        if ended {
+            queue.ends(&queue.run(12));
+        }
+        let press = |queue: &Queue| {
+            let records = queue.rig.ledger.queue_records();
+            records.ask_try_again(project_id()).unwrap();
+        };
+        if pressed_first {
+            press(&queue);
+            if passes_between > 0 {
+                queue.passes(passes_between);
+            }
+        }
+        let mut tip = landed;
+        for _ in 0..fixes {
+            tip = a_fix_lands_on(&queue, &tip);
+        }
+        if !pressed_first {
+            if passes_between > 0 {
+                assert_eq!(said(&queue.passes(passes_between)), Some(text), "{case:?}");
+            }
+            press(&queue);
+        }
+        assert_eq!(said(&queue.passes(2)), None, "{case:?}");
+        queue.restart();
+        assert_eq!(said(&queue.passes(2)), None, "{case:?}: restarted");
+        assert_eq!(queue.built(13).unwrap().3, tip, "{case:?}");
     }
 }
 
@@ -1315,6 +1321,33 @@ mod after_a_send_with_no_answer {
             let calls = queue.rig.fake.calls().len();
             passes_with_faults(&queue, 2);
             assert_eq!(queue.rig.fake.calls().len(), calls, "{fails:?}");
+        }
+    }
+
+    #[test]
+    fn a_comment_tried_by_the_runs_own_step_waits_a_pass_and_is_then_posted_by_the_queue() {
+        for mode in [MergeQueue::Auto, MergeQueue::Off] {
+            let mut queue = both();
+            queue.rig.fake.lose(Op::SquashMerge, 1);
+            queue.try_pass().unwrap();
+            queue_is(&mut queue, mode);
+            queue.rig.fake.fail(Op::CouncilPost, 1);
+            let run = queue.run(12);
+            for _ in 0..2 {
+                let events = queue.rig.ledger.read(&run).unwrap();
+                let settings = || Ok(queue.newest());
+                runs::merging::next_step(&queue.rig.ctx(), &run, &events, &settings, me()).unwrap();
+            }
+            let commented = |queue: &Queue| {
+                let posts = queue.calls(Op::CouncilPost).into_iter();
+                let on_it = posts.filter(|post| post.starts_with("12 ")).count();
+                (on_it, comments(queue, 12).len())
+            };
+            assert_eq!(commented(&queue), (1, 0), "{mode:?}");
+            passes_with_faults(&queue, 1);
+            assert_eq!(commented(&queue), (1, 0), "{mode:?}: the same pass");
+            passes_with_faults(&queue, 3);
+            assert_eq!(commented(&queue), (2, 1), "{mode:?}: a later pass");
         }
     }
 
