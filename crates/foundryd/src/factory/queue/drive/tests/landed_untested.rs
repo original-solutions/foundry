@@ -8,7 +8,7 @@ fn passed(prs: &[u64]) -> Queue {
     for pr in prs {
         queue.candidate_says(*pr, "success");
     }
-    queue.pass();
+    queue.tests_only(|| drop(queue.pass()));
     queue
 }
 
@@ -210,7 +210,7 @@ fn rebuilt_after_the_branch_moved(says: Option<&str>) -> Queue {
     assert_eq!((k, on.as_str()), (2, MOVED), "{:?}", queue.steps(12));
     if let Some(says) = says {
         queue.candidate_says(12, says);
-        queue.pass();
+        queue.tests_only(|| drop(queue.pass()));
     }
     queue
 }
@@ -297,7 +297,7 @@ fn twelve_that_passed_and_ended() -> Queue {
         for pr in three {
             queue.candidate_says(*pr, "success");
         }
-        queue.pass();
+        queue.tests_only(|| drop(queue.pass()));
         for pr in three {
             queue.ends(&run_of(*pr, 1));
         }

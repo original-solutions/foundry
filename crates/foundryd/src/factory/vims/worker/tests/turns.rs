@@ -5176,3 +5176,46 @@ mod lessons {
         }
     }
 }
+
+mod a_session_shown_as_ended {
+    use super::*;
+
+    fn is_shown_ended_only_while_vims_answers(rig: &Rig) {
+        rig.fake.on("github", Reply::ok(tom()));
+        let view = view_with(rig, &rig.state);
+        assert_eq!(seen(&view), (None, None));
+        assert!(view.session_ended(session()));
+        rig.fake.on("github", Reply::timeout());
+        assert!(!view_with(rig, &rig.state).session_ended(session()));
+    }
+
+    #[test]
+    fn is_a_headless_one_whose_workspace_was_kept() {
+        let rig = Rig::new();
+        ended_with(&rig, &result_json("one done"));
+        rig.on("stop", r#"{"id":"wsp_1","status":"stopped"}"#);
+        rig.worker().keep(build_id()).unwrap();
+        is_shown_ended_only_while_vims_answers(&rig);
+    }
+
+    #[test]
+    fn is_a_headless_one_whose_only_ending_step_is_its_removal() {
+        let rig = Rig::new();
+        ended_with(&rig, &result_json("one done"));
+        rig.worker()
+            .write_entry(&run(), Role::Build, |entry| {
+                entry.attempts.insert(Step::Remove.to_string(), 1);
+            })
+            .unwrap();
+        is_shown_ended_only_while_vims_answers(&rig);
+    }
+
+    #[test]
+    fn is_not_a_headless_one_whose_turn_ended_and_whose_end_nobody_asked_for() {
+        let rig = Rig::new();
+        ended_with(&rig, &result_json("one done"));
+        let view = view_with(&rig, &rig.state);
+        assert_eq!(seen(&view).0, Some(SessionState::Idle));
+        assert!(!view.session_ended(session()));
+    }
+}

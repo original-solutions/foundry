@@ -1855,7 +1855,9 @@ impl<'a, 'w> Pass<'a, 'w> {
         if let Err(error) = shadow::drive(&self.ctx(self.config), world.shared, &room, world.me) {
             ending(error)?;
         }
-        match drive::drive(&self.ctx(self.config), world.shared, world.me) {
+        match drive::drive(&self.ctx(self.config), world.shared, world.me, &|| {
+            world.newest()
+        }) {
             Ok(mut board) => {
                 self.results.queue = board.line.take();
                 self.queue = board;

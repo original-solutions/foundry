@@ -7,6 +7,7 @@ use super::members::Member;
 use super::rules::{self, Hold, Notice, Place, Pull, Snapshot, Stop};
 use crate::factory::ledger::steps::{QueueHeldKind, QueueSentBack};
 
+pub(super) const ANSWER_LOST: &str = "GitHub did not say whether it merged.";
 const NOT_ANSWERING: &str = "GitHub is not answering";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -93,13 +94,16 @@ pub(super) fn held(why: &Hold, branch: &str) -> (QueueHeldKind, String) {
             QueueHeldKind::MergeRefused,
             format!("GitHub refused the merge: {words}"),
         ),
-        Hold::AnswerLost => (
-            QueueHeldKind::AnswerLost,
-            "GitHub did not say whether it merged.".to_owned(),
-        ),
+        Hold::AnswerLost => (QueueHeldKind::AnswerLost, ANSWER_LOST.to_owned()),
         Hold::NoLanding => (
             QueueHeldKind::NoLanding,
             format!("GitHub did not merge it onto {branch} for 10 minutes."),
+        ),
+        Hold::OtherTree { landing, candidate } => (
+            QueueHeldKind::OtherTree,
+            format!(
+                "GitHub's merge of it onto {branch} has tree {landing}, and its candidate built there has tree {candidate}."
+            ),
         ),
     }
 }

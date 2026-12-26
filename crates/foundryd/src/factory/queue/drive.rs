@@ -7,8 +7,9 @@ use foundry_proto::factory::{
 use foundry_proto::ids::MachineId;
 use foundry_proto::settings::SharedSettings;
 
+use self::merge::Front;
 use super::board::{self, Board};
-use super::candidate::{self, Asked as Building, Landings};
+use super::candidate::{self, Asked as Building};
 use super::entry::{self, Answer, Asked, Candidate, Facts, Mode, Press, Project};
 use super::history::{Made, Past};
 use super::landed::{self, Landed};
@@ -29,6 +30,8 @@ use crate::factory::runs::{RunContext, RunError, feedback, merging};
 #[cfg(test)]
 mod tests;
 
+mod merge;
+
 const TAKEN_OUT_WORDS: &str = "It was taken out of the queue.";
 const TAKEN_OUT_WHY: &str = "it was taken out of the queue";
 const TURNED_OFF_WHY: &str = "the queue was turned off";
@@ -40,11 +43,13 @@ pub fn drive(
     ctx: &RunContext<'_>,
     shared: &SharedSettings,
     me: MachineId,
+    newest: merging::Settings<'_>,
 ) -> Result<Board, RunError> {
     let driver = Driver {
         ctx,
         shared,
         me,
+        newest,
         unanswered: Cell::new(false),
     };
     let mut board = Board::default();
@@ -57,10 +62,18 @@ pub fn drive(
     Ok(board)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    MayKeep,
+    Afresh,
+    Live,
+}
+
 struct Driver<'a, 'b> {
     ctx: &'a RunContext<'b>,
     shared: &'a SharedSettings,
     me: MachineId,
+    newest: merging::Settings<'a>,
     unanswered: Cell<bool>,
 }
 
@@ -87,7 +100,11 @@ impl Driver<'_, '_> {
         if !runs.is_empty() {
             let blocks = BTreeMap::new();
             let mut gathered = members::gather(self.ctx, self.ctx.config, &blocks, Some(&runs))?;
+            done &= self.finish_sent(&mut gathered)?.over;
             for member in &mut gathered.members {
+                if member.now.sending.is_some() && member.past.merged.is_none() {
+                    continue;
+                }
                 let left = self.leave(member, TURNED_OFF_WHY);
                 done &= left.is_ok();
                 self.settled(&format!("#{} left", member.pull), left)?;
@@ -128,13 +145,7 @@ impl Driver<'_, '_> {
     }
 
     fn stop_kept(&self, record: Option<&QueueRecord>) -> Option<QueueLine> {
-        let stopped = record
-            .into_iter()
-            .flat_map(|record| record.stops.iter().cloned())
-            .filter(|stop| !stop.tried_again)
-            .filter_map(stop_held)
-            .map(|stopped| Notice::Stopped(stopped.why))
-            .next()?;
+        let stopped = still_stopped(record).next()?;
         board::line(&[stopped], &self.branch())
     }
 
@@ -146,8 +157,15 @@ impl Driver<'_, '_> {
     ) -> Result<(), RunError> {
         let blocks = members::blocked(self.ctx);
         let mut gathered = members::gather(self.ctx, self.ctx.config, &blocks, None)?;
+        let finished = self.finish_sent(&mut gathered)?;
         self.show(board, &gathered.members, record);
-        let pauses = self.pauses();
+        if !finished.answered {
+            board.line = self
+                .stop_kept(record)
+                .or_else(|| Some(board::says(NOT_ANSWERED)));
+            return Ok(());
+        }
+        let pauses = self.pauses(self.shared);
         if pauses != Pauses::default() {
             board.line = Some(board::paused());
             return Ok(());
@@ -173,7 +191,10 @@ impl Driver<'_, '_> {
             .tracker()?
             .branch_tip(self.ctx.repo(), &project.branch)?;
         for member in &mut gathered.members {
-            let judged = self.asked(self.judge(&project, record, mode, member));
+            if member.past.merged.is_some() {
+                continue;
+            }
+            let judged = self.asked(self.judge(&project, record, mode, member, Reading::MayKeep));
             self.settled(&format!("#{} judged", member.pull), judged)?;
         }
         self.show(board, &gathered.members, record);
@@ -184,8 +205,8 @@ impl Driver<'_, '_> {
         self.settled("branches", cleaned)
     }
 
-    fn pauses(&self) -> Pauses {
-        let pauses = merging::pauses(self.ctx, self.shared, self.me);
+    fn pauses(&self, shared: &SharedSettings) -> Pauses {
+        let pauses = merging::pauses(self.ctx, shared, self.me);
         Pauses {
             factory: pauses.factory,
             project: !pauses.switch_on,
@@ -259,6 +280,7 @@ impl Driver<'_, '_> {
         record: Option<&QueueRecord>,
         mode: Mode,
         member: &mut Member,
+        reading: Reading,
     ) -> Result<(), RunError> {
         if feedback::sent_back_unasked(&member.events) {
             self.ask_a_round(member)?;
@@ -302,10 +324,10 @@ impl Driver<'_, '_> {
             let answer = entry::judge(facts, mode, press.as_ref(), tested.as_candidate());
             self.with_put_aside(member, &head, &project.branch, press.as_ref(), answer)
         };
-        let (mut facts, kept) = self.facts(project, member, &head, true)?;
+        let (mut facts, kept) = self.facts(project, member, &head, reading)?;
         let mut answer = answers(&facts);
         if kept && answer == Answer::In && member.joined_under() != Some(head.as_str()) {
-            (facts, _) = self.facts(project, member, &head, false)?;
+            (facts, _) = self.facts(project, member, &head, Reading::Afresh)?;
             answer = answers(&facts);
         }
         if let Some(fault) = facts.fault()
@@ -354,7 +376,7 @@ impl Driver<'_, '_> {
         project: &Project,
         member: &Member,
         head: &str,
-        may_keep: bool,
+        reading: Reading,
     ) -> Result<(Facts, bool), RunError> {
         let repo = self.ctx.repo();
         let issue = member.run.issue();
@@ -367,7 +389,7 @@ impl Driver<'_, '_> {
             issue_updated: snapped.map(|issue| issue.updated_at.clone()),
         };
         let now_ms = self.ctx.ledger.now_ms();
-        if may_keep && !member.windowed() {
+        if reading == Reading::MayKeep && !member.windowed() {
             let reads = self.ctx.reads();
             let kept = reads.queue.facts.get(&member.run).filter(|kept| {
                 kept.of == of && now_ms.saturating_sub(kept.read_ms) < BETWEEN_ASKS_MS
@@ -385,7 +407,7 @@ impl Driver<'_, '_> {
                 pr: member.pull,
                 run: &member.run,
                 issue_events: &issue_events,
-                issue_open: snapped.is_some(),
+                issue_open: snapped.is_some() && reading != Reading::Live,
             },
         );
         let mut reads = self.ctx.reads();
@@ -474,10 +496,15 @@ impl Driver<'_, '_> {
         let (checks, unread) = self.answers(project, &mut gathered.members)?;
         let records = self.ctx.ledger.queue_records();
         self.ctx.held()?;
+        self.read_what_landed(&commit, gathered)?;
+        let behind = self.behind_a_stop(&commit, record)?;
+        let here = |pull: u64| gathered.members.iter().any(|member| member.pull == pull);
         let stops = records
             .stops(self.ctx.project.id, |stop| {
                 stop.tip == commit
-                    || (!stop.tried_again && matches!(stop.why, QueueStopWhy::OtherContent { .. }))
+                    || behind.contains(&stop.tip)
+                    || matches!(stop.why, QueueStopWhy::OtherContent { pull, .. }
+                        if !stop.tried_again || here(pull))
             })
             .map_err(refused)?;
         let merged = match self.merged(&commit, gathered)? {
@@ -506,7 +533,9 @@ impl Driver<'_, '_> {
             },
         });
         let mut notices = decision.notices;
-        for action in decision.actions {
+        let (last, first): (Vec<Action>, Vec<Action>) =
+            decision.actions.into_iter().partition(merges);
+        for action in first.into_iter().chain(last) {
             if let Action::Stop(stop) = action {
                 self.ctx.held()?;
                 records
@@ -532,11 +561,29 @@ impl Driver<'_, '_> {
             else {
                 continue;
             };
+            let about = if merges(&action) && member.windowed() {
+                merge::about(pull)
+            } else {
+                format!("#{pull}")
+            };
             let acted = self.asked(self.act(project, member, action, &checks));
-            self.settled(&format!("#{pull}"), acted)?;
+            if acted.is_ok() {
+                self.settled(&merge::about(pull), Ok(()))?;
+            }
+            self.settled(&about, acted)?;
             member.read_again(self.ctx, self.ctx.config)?;
+            if member.now.sending.is_some() {
+                break;
+            }
+            if member.past.merged.is_some() {
+                let read = self.asked(self.read_what_landed(&commit, gathered));
+                self.settled(&format!("#{pull} landed"), read)?;
+                notices.retain(|notice| !matches!(notice, Notice::TipRed { .. }));
+                notices.extend(still_stopped(records.read(self.ctx.project.id)?.as_ref()));
+            }
         }
         self.forget(&commit, &gathered.members);
+        notices.extend(self.untested_behind(project, &commit)?);
         let line = board::line(&notices, &project.branch);
         let waits = !unread.is_empty() || self.unanswered.get();
         Ok(line.or_else(|| waits.then(|| board::says(NOT_ANSWERED))))
@@ -552,11 +599,12 @@ impl Driver<'_, '_> {
     fn act(
         &self,
         project: &Project,
-        member: &Member,
+        member: &mut Member,
         action: Action,
         checks: &Checks,
     ) -> Result<(), RunError> {
-        let write = |step: &Step| candidate::write(self.ctx, &member.run, step);
+        let run = member.run.clone();
+        let write = |step: &Step| candidate::write(self.ctx, &run, step);
         match action {
             Action::Build {
                 entered,
@@ -583,17 +631,18 @@ impl Driver<'_, '_> {
                 tip,
                 waited_ms,
                 ..
-            } => candidate::ask_landing(
-                self.ctx,
-                member,
-                &Landings {
+            } => {
+                let front = Front {
                     head: &head,
                     k: build,
                     tip: &tip,
                     waited_ms,
-                    branch: &project.branch,
-                },
-            ),
+                };
+                if !member.windowed() {
+                    return self.ask_landing(project, member, &front);
+                }
+                self.merge(project, member, &front)
+            }
             Action::StepOut { why, .. } => write(&Step::QueueSteppedOut {
                 head: member.joined_under().unwrap_or_default().to_owned(),
                 k: member.at(),
@@ -631,7 +680,18 @@ impl Driver<'_, '_> {
                     words,
                 })
             }
-            Action::Merge { .. } | Action::Stop(_) => Ok(()),
+            Action::Merge {
+                head, build, tip, ..
+            } => {
+                let front = Front {
+                    head: &head,
+                    k: build,
+                    tip: &tip,
+                    waited_ms: 0,
+                };
+                self.merge(project, member, &front)
+            }
+            Action::Stop(_) => Ok(()),
         }
     }
 
@@ -789,17 +849,7 @@ impl Driver<'_, '_> {
     }
 
     fn merged(&self, tip: &str, gathered: &Gathered) -> Result<Landing, RunError> {
-        let pasts: Vec<(u64, &Past)> = gathered
-            .ended
-            .iter()
-            .map(|(pull, past)| (*pull, past))
-            .chain(
-                gathered
-                    .members
-                    .iter()
-                    .map(|member| (member.pull, &member.past)),
-            )
-            .collect();
+        let pasts = gathered.pasts();
         if pasts.iter().all(|(_, past)| past.passed.is_empty()) {
             return Ok(Landing::Known(None));
         }
@@ -812,16 +862,40 @@ impl Driver<'_, '_> {
                 Landed::NotAllRead => return Ok(Landing::NotAllRead),
             };
         }
-        let Some(mut merged) = found else {
-            return Ok(Landing::Known(None));
-        };
+        let merged = found
+            .map(|merged| self.as_built(&pasts, merged))
+            .transpose()?;
+        Ok(Landing::Known(merged))
+    }
+
+    fn as_built(
+        &self,
+        pasts: &[(u64, &Past)],
+        mut merged: rules::Merged,
+    ) -> Result<rules::Merged, RunError> {
         if merged.onto != merged.parent
-            && let Some(tree) = members::tree_of(&pasts, &merged.onto)
+            && let Some(tree) = members::tree_of(pasts, &merged.onto)
             && self.shape(&merged.parent)?.tree == tree
         {
             merged.onto.clone_from(&merged.parent);
         }
-        Ok(Landing::Known(Some(merged)))
+        Ok(merged)
+    }
+
+    fn behind_a_stop(
+        &self,
+        tip: &str,
+        record: Option<&QueueRecord>,
+    ) -> Result<Vec<String>, RunError> {
+        let left = record.is_some_and(|record| {
+            record.stops.iter().any(|stop| {
+                stop.tip != tip && matches!(stop.why, QueueStopWhy::OtherContent { .. })
+            })
+        });
+        if left {
+            return Ok(self.shape(tip)?.parents);
+        }
+        Ok(Vec::new())
     }
 
     fn shape(&self, commit: &str) -> Result<CommitShape, RunError> {
@@ -859,13 +933,26 @@ impl Driver<'_, '_> {
         let queue = &mut reads.queue;
         let parents = queue.shapes.get(tip).map(|shape| shape.parents.clone());
         commits.extend(parents.into_iter().flatten());
+        let sent = members.iter().filter_map(|member| {
+            let (_, sha) = member.past.merged.as_ref()?;
+            Some(sha.clone())
+        });
+        commits.extend(sent);
+        commits.extend(queue.untested.iter().map(|(_, sha)| sha.clone()));
+        queue.verified.retain(|sha| commits.contains(sha));
         queue.seen.retain(|commit, _| commits.contains(commit));
         queue.shapes.retain(|commit, _| commits.contains(commit));
         queue
             .compared
             .retain(|commit, _| last.contains(commit.as_str()));
         queue.passed.retain(|commit, _| commits.contains(commit));
-        queue.landings.retain(|key, _| built.contains(key));
+        queue.landings.retain(|key, landing| {
+            built.contains(key)
+                || landing.tip == tip
+                    && members
+                        .iter()
+                        .any(|member| member.asked_under(key.0, key.1))
+        });
         queue
             .failing
             .retain(|pull, _| members.iter().any(|member| member.pull == *pull));
@@ -993,6 +1080,10 @@ impl Driver<'_, '_> {
     }
 }
 
+fn merges(action: &Action) -> bool {
+    matches!(action, Action::Merge { .. } | Action::AskLanding { .. })
+}
+
 enum Tested {
     None,
     Unread,
@@ -1071,8 +1162,9 @@ fn pull_of(action: &Action) -> Option<u64> {
         | Action::AskLanding { pull, .. }
         | Action::StepOut { pull, .. }
         | Action::SendBack { pull, .. }
-        | Action::Hold { pull, .. } => Some(*pull),
-        Action::Merge { .. } | Action::Stop(_) => None,
+        | Action::Hold { pull, .. }
+        | Action::Merge { pull, .. } => Some(*pull),
+        Action::Stop(_) => None,
     }
 }
 
@@ -1082,6 +1174,15 @@ fn stop_kept(stop: &Stop) -> QueueStopWhy {
         Stop::TipCheck { check, candidates } => QueueStopWhy::TipCheck { check, candidates },
         Stop::OtherContent { pull, commit } => QueueStopWhy::OtherContent { pull, commit },
     }
+}
+
+fn still_stopped(record: Option<&QueueRecord>) -> impl Iterator<Item = Notice> + '_ {
+    record
+        .into_iter()
+        .flat_map(|record| record.stops.iter().cloned())
+        .filter(|stop| !stop.tried_again)
+        .filter_map(stop_held)
+        .map(|stopped| Notice::Stopped(stopped.why))
 }
 
 fn stop_held(stop: QueueStop) -> Option<Stopped> {

@@ -307,6 +307,7 @@ use super::round::{
     self, NoApproval, Records, RoundLaunch, RoundStep, archive_old, decision_detail, note_step,
     run_base, stuck_step, unreachable_long,
 };
+use super::stop::standing_cause;
 use super::stuck::StuckCode;
 use super::{
     Closing, Progress, RunContext, RunError, Stop, abandon, closed_issue, end_own_merge,
@@ -335,6 +336,8 @@ pub const CUT_OFF: &str = "the worker had not heard from the coordinator for 10 
      ended the session";
 
 const SESSION_CUT_OFF: &str = "session-cut-off";
+
+pub const SESSION_ON_VIMS_ENDED: &str = "the session on Vims ended without a result";
 
 pub const CLAIM_BRANCH_KEPT: &str = "every allowed machine still keeps this claim's branch in an \
      archived workspace, so the claim cannot be made there again: set factory:ready to claim the \
@@ -653,6 +656,7 @@ enum Ended {
         what: &'static str,
         text: Option<String>,
     },
+    OnVims,
     /// Its machine has been unreachable for 15 minutes.
     Unreachable,
     /// Its process ended and the turn after the newest read could not be read for
@@ -691,6 +695,10 @@ impl Ended {
                     session_text: text.clone(),
                     ..Stop::default()
                 },
+            ),
+            Ended::OnVims => (
+                StuckCode::SessionEndedBadly,
+                Stop::new(SESSION_ON_VIMS_ENDED),
             ),
             Ended::Unreachable => (
                 StuckCode::MachineUnreachable,
@@ -1587,7 +1595,11 @@ fn ended(
             None => not_shown(ctx, run, seen),
             Some(record) => {
                 shown_now();
-                unreachable_long(ctx, record.owner).then_some(Ended::Unreachable)
+                if ctx.view.session_ended(session) {
+                    Some(Ended::OnVims)
+                } else {
+                    unreachable_long(ctx, record.owner).then_some(Ended::Unreachable)
+                }
             }
         });
     };
@@ -2145,6 +2157,13 @@ fn decide(
     // Its workspace is kept, as any stuck run's is.
     if ASK_NOTHING_MORE.contains(&code) {
         at.worktree = None;
+        return stuck(ctx, run, at, code, stop);
+    }
+    if *ended == Ended::OnVims {
+        let (code, stop) = match standing_cause(ctx, run, seen)? {
+            Some((code, reason)) => (code, Stop::new(reason)),
+            None => (code, stop),
+        };
         return stuck(ctx, run, at, code, stop);
     }
     if !cut_off && used >= ctx.config.limits.interruption_resumes {

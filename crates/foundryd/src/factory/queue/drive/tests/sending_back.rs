@@ -8,7 +8,7 @@ fn two_that_break_together() -> Queue {
     queue.passes(2);
     queue.candidate_says(12, "success");
     queue.candidate_says(13, "failure");
-    queue.pass();
+    queue.tests_only(|| drop(queue.pass()));
     assert_eq!(queue.built(13).unwrap().0, 2, "{:?}", queue.steps(13));
     queue.candidate_says(13, "failure");
     queue
@@ -30,7 +30,8 @@ fn sent_back(queue: &Queue, pr: u64) -> Vec<QueueSentBack> {
 #[test]
 fn one_that_fails_on_a_pull_request_ahead_is_not_sent_back_while_that_one_has_not_merged() {
     let queue = two_that_break_together();
-    let board = queue.passes(4);
+    let mut board = Board::default();
+    queue.tests_only(|| board = queue.passes(4));
     assert_eq!(sent_back(&queue, 13), []);
     let card = queue.card(&board, 13);
     assert_eq!(card.state, RunQueueState::Waiting);
@@ -42,7 +43,7 @@ fn one_that_fails_on_a_pull_request_ahead_is_not_sent_back_while_that_one_has_no
 #[test]
 fn one_that_failed_twice_on_a_pull_request_that_then_merged_at_its_candidate_is_sent_back() {
     let queue = two_that_break_together();
-    queue.pass();
+    queue.tests_only(|| drop(queue.pass()));
     let landed = queue.merges_at_its_candidate(12);
     queue.ends(&run_of(12, 1));
     let (k, commit, ..) = queue.built(13).unwrap();
