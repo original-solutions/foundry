@@ -688,16 +688,16 @@ fn a_merge_that_lands_on_its_own_parent_with_another_tree_stops_the_queue() {
         let other = FakeMerge::Tree(OTHER_TREE.into());
         fake.put_merge(REPO, TIP, &head(12), other);
     });
-    queue.pass();
+    let board = queue.pass();
     let landed = queue.landed_as(12).unwrap();
     let shape = queue.rig.fake.commit_shape(REPO, &landed).unwrap();
     assert_eq!(
         (shape.parents, shape.tree),
         (vec![TIP.into()], OTHER_TREE.into())
     );
-    let board = queue.passes(3);
     let text = "Stopped: #12 landed with content that was not tested.";
     assert_eq!(said(&board), Some(text));
+    assert_eq!(said(&queue.passes(3)), Some(text));
     assert_eq!(sent(&queue, 13), Vec::<String>::new());
     assert_eq!(queue.built(13), built);
     assert_eq!(sent(&queue, 12).len(), 1);
@@ -708,13 +708,13 @@ fn a_merge_whose_tip_moved_unseen_stands_and_the_window_is_built_on_it() {
     let queue = both();
     queue.config_at(MOVED, CONFIG);
     queue.rig.fake.move_tip_before_send(REPO, "main", MOVED);
-    queue.pass();
+    let board = queue.pass();
     let landed = queue.landed_as(12).unwrap();
     let shape = queue.rig.fake.commit_shape(REPO, &landed).unwrap();
     assert_eq!(shape.parents, [MOVED]);
-    let board = queue.passes(2);
     let text = "#12 landed on a commit it was not tested on";
     assert_eq!(said(&board), Some(text));
+    assert_eq!(said(&queue.passes(2)), Some(text));
     let (k, _, _, on) = queue.built(13).unwrap();
     assert_eq!((k, on), (2, landed.clone()));
     assert_eq!(sent(&queue, 12).len(), 1);
@@ -725,6 +725,21 @@ fn a_merge_whose_tip_moved_unseen_stands_and_the_window_is_built_on_it() {
     queue.candidate_says(13, "success");
     queue.pass();
     assert!(queue.landed_as(13).is_some(), "{:?}", queue.steps(13));
+}
+
+#[test]
+fn an_untested_landing_on_a_red_tip_is_said_by_the_pass_that_made_it() {
+    let queue = Queue::with(&[12]);
+    queue.main_says(TIP, "failure");
+    let board = queue.passes(3);
+    assert_eq!(said(&board), Some("main is red: lint"));
+    queue.config_at(MOVED, CONFIG);
+    queue.rig.fake.move_tip_before_send(REPO, "main", MOVED);
+    queue.candidate_says(12, "success");
+    let board = queue.pass();
+    assert!(queue.landed_as(12).is_some(), "{:?}", queue.steps(12));
+    let text = "#12 landed on a commit it was not tested on";
+    assert_eq!(said(&board), Some(text));
 }
 
 fn a_person_merges(queue: &Queue, pr: u64) -> String {

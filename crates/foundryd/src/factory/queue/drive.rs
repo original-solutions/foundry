@@ -138,13 +138,7 @@ impl Driver<'_, '_> {
     }
 
     fn stop_kept(&self, record: Option<&QueueRecord>) -> Option<QueueLine> {
-        let stopped = record
-            .into_iter()
-            .flat_map(|record| record.stops.iter().cloned())
-            .filter(|stop| !stop.tried_again)
-            .filter_map(stop_held)
-            .map(|stopped| Notice::Stopped(stopped.why))
-            .next()?;
+        let stopped = still_stopped(record).next()?;
         let branch = self.ctx.reads().queue.branch.clone();
         let branch = branch.as_deref().unwrap_or("the default branch");
         board::line(&[stopped], branch)
@@ -524,7 +518,6 @@ impl Driver<'_, '_> {
             },
         });
         let mut notices = decision.notices;
-        notices.extend(self.untested_behind(project, &commit)?);
         let (last, first): (Vec<Action>, Vec<Action>) =
             decision.actions.into_iter().partition(merges);
         for action in first.into_iter().chain(last) {
@@ -567,9 +560,12 @@ impl Driver<'_, '_> {
             if member.past.merged.is_some() {
                 let read = self.asked(self.read_what_landed(&commit, gathered));
                 self.settled(&format!("#{pull} landed"), read)?;
+                notices.retain(|notice| !matches!(notice, Notice::TipRed { .. }));
+                notices.extend(still_stopped(records.read(self.ctx.project.id)?.as_ref()));
             }
         }
         self.forget(&commit, &gathered.members);
+        notices.extend(self.untested_behind(project, &commit)?);
         let line = board::line(&notices, &project.branch);
         let waits = !unread.is_empty() || self.unanswered.get();
         Ok(line.or_else(|| waits.then(|| board::says(NOT_ANSWERED))))
@@ -1153,6 +1149,15 @@ fn stop_kept(stop: &Stop) -> QueueStopWhy {
         Stop::TipCheck { check, candidates } => QueueStopWhy::TipCheck { check, candidates },
         Stop::OtherContent { pull, commit } => QueueStopWhy::OtherContent { pull, commit },
     }
+}
+
+fn still_stopped(record: Option<&QueueRecord>) -> impl Iterator<Item = Notice> + '_ {
+    record
+        .into_iter()
+        .flat_map(|record| record.stops.iter().cloned())
+        .filter(|stop| !stop.tried_again)
+        .filter_map(stop_held)
+        .map(|stopped| Notice::Stopped(stopped.why))
 }
 
 fn stop_held(stop: QueueStop) -> Option<Stopped> {
