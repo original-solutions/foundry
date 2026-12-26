@@ -10450,6 +10450,76 @@ mod fetch_ahead {
             assert_eq!(lent(&t, mark), Vec::new());
             assert_eq!(t.origin("main"), t.setup.remote_at(&t.remote, "main"));
         }
+
+        fn failing(t: &Ahead) -> bool {
+            lock(&t.setup.workspaces.inner.failing).contains(&t.remote.project)
+        }
+
+        #[tokio::test]
+        async fn a_round_after_a_failed_one_asks_the_remote_with_the_token_before_it_borrows() {
+            let t = cloned().await;
+            let down = t.setup.data.path().join("down");
+            t.wrap(&format!(
+                "case \"$(pwd -P)\" in */fetches/*) case \" $* \" in *\" ls-remote \"*|*\"+refs/heads/\"*) \
+                 [ -n \"$FOUNDRY_GIT_TOKEN\" ] && [ ! -e '{}' ] || {{ echo 'fatal: refused' >&2; exit 128; }};; \
+                 esac;; esac",
+                down.display()
+            ));
+            std::fs::write(&down, "").unwrap();
+            t.round().await;
+            assert!(failing(&t));
+            std::fs::remove_file(&down).unwrap();
+            t.remote.push("main", &[("A.md", "a\n")]);
+            t.clock.advance(LONG_AGO);
+
+            let mark = t.mark();
+            t.round().await;
+
+            let calls: Vec<(bool, String)> = t
+                .setup
+                .git_calls()
+                .into_iter()
+                .skip(mark)
+                .filter(|(_, dir, ..)| dir.to_string_lossy().contains("/fetches/"))
+                .map(|(token, _, args, ..)| (token, args))
+                .collect();
+            let named = |args: &str, command: &str| args.split_whitespace().any(|a| a == command);
+            let asked = calls
+                .iter()
+                .position(|(_, args)| named(args, "ls-remote"))
+                .unwrap_or_else(|| panic!("the remote was never asked: {calls:#?}"));
+            let borrowed = calls
+                .iter()
+                .position(|(_, args)| named(args, "fetch") && !args.contains("+refs/heads/"))
+                .unwrap_or_else(|| panic!("the clone never lent: {calls:#?}"));
+            assert!(asked < borrowed, "{calls:#?}");
+            assert!(calls[asked].0, "{calls:#?}");
+            assert_eq!(t.origin("main"), t.setup.remote_at(&t.remote, "main"));
+        }
+
+        #[tokio::test]
+        async fn a_round_whose_landing_failed_leaves_its_download_to_the_next() {
+            let t = cloned().await;
+            t.remote.push("main", &[("A.md", "a\n")]);
+            let clone = t.setup.clone_of(t.remote.project);
+            let held = clone.join("refs/remotes/origin/main.lock");
+            std::fs::create_dir_all(held.parent().unwrap()).unwrap();
+            std::fs::write(&held, "").unwrap();
+            t.round().await;
+            std::fs::remove_file(&held).unwrap();
+            assert!(failing(&t));
+            t.remote.push("main", &[("B.md", "b\n")]);
+            t.clock.advance(LONG_AGO);
+            count_downloads(&t);
+
+            let mark = t.mark();
+            t.round().await;
+
+            assert_eq!(lent(&t, mark), Vec::new());
+            assert_eq!(downloaded(&t), 3);
+            assert_eq!(t.origin("main"), t.setup.remote_at(&t.remote, "main"));
+            assert!(!failing(&t));
+        }
     }
 
     #[tokio::test]

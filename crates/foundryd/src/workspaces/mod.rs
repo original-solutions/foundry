@@ -1565,20 +1565,25 @@ impl Inner {
             let (after, default) = self.download_ahead(staging, repo, auth.as_ref()).await?;
             let project_lock = self.lock(project);
             let held = project_lock.lock().await;
-            if self.fetch_generation(project) == generation && self.origin_url(clone).await? == repo
-            {
-                self.land_moved(clone, staging, &before, &after).await?;
-                if let Some(branch) = &default {
-                    self.point_origin_head(clone, branch).await?;
+            let landing = async {
+                if self.fetch_generation(project) == generation
+                    && self.origin_url(clone).await? == repo
+                {
+                    self.land_moved(clone, staging, &before, &after).await?;
+                    if let Some(branch) = &default {
+                        self.point_origin_head(clone, branch).await?;
+                    }
+                    let landed = self
+                        .tracked(clone)
+                        .await?
+                        .into_iter()
+                        .filter(|(reference, at)| after.get(reference) == Some(at))
+                        .collect();
+                    self.record_fetch(project, repo, started, default, landed);
                 }
-                let landed = self
-                    .tracked(clone)
-                    .await?
-                    .into_iter()
-                    .filter(|(reference, at)| after.get(reference) == Some(at))
-                    .collect();
-                self.record_fetch(project, repo, started, default, landed);
+                Ok(())
             }
+            .await;
             drop(held);
             self.keep_from(staging, &kept).await?;
             lock(&self.kept).insert(
@@ -1588,7 +1593,7 @@ impl Inner {
                     refs: after,
                 },
             );
-            Ok(())
+            landing
         })
         .await
     }
