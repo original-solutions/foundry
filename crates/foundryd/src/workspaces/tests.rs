@@ -9977,6 +9977,16 @@ mod fetch_ahead {
         fn with(secrets: Option<Arc<dyn Secrets>>) -> Self {
             let mut setup = Setup::with_git_log(secrets.clone());
             let clock = setup.clock.clone();
+            setup.workspaces = Self::workspaces(&setup, secrets);
+            let remote = setup.project(&[("README.md", "hello\n")]);
+            Self {
+                setup,
+                clock,
+                remote,
+            }
+        }
+
+        fn workspaces(setup: &Setup, secrets: Option<Arc<dyn Secrets>>) -> Workspaces {
             let workspaces = Workspaces::with_git_within(
                 setup.me,
                 setup.store.clone(),
@@ -9985,16 +9995,10 @@ mod fetch_ahead {
                 GIT_WITHIN,
             )
             .with_git(&setup.data.path().join("git-wrapper.sh"))
-            .with_clock(clock.clone());
-            setup.workspaces = match secrets {
+            .with_clock(setup.clock.clone());
+            match secrets {
                 Some(secrets) => workspaces.with_secrets(secrets),
                 None => workspaces,
-            };
-            let remote = setup.project(&[("README.md", "hello\n")]);
-            Self {
-                setup,
-                clock,
-                remote,
             }
         }
 
@@ -10105,16 +10109,7 @@ mod fetch_ahead {
         }
 
         fn restart(t: &mut Ahead) {
-            t.setup.workspaces = Workspaces::with_git_within(
-                t.setup.me,
-                t.setup.store.clone(),
-                t.setup.data.path(),
-                t.setup.terminals.clone(),
-                GIT_WITHIN,
-            )
-            .with_git(&t.setup.data.path().join("git-wrapper.sh"))
-            .with_clock(t.clock.clone())
-            .with_secrets(secrets_with_token());
+            t.setup.workspaces = Ahead::workspaces(&t.setup, Some(secrets_with_token()));
         }
 
         async fn limit_git_to(t: &mut Ahead, limit: Duration) {
@@ -10164,6 +10159,14 @@ mod fetch_ahead {
                 .collect()
         }
 
+        fn kept_objects(t: &Ahead) -> PathBuf {
+            t.setup
+                .data
+                .path()
+                .join("fetches")
+                .join(format!("{}-ahead.objects", t.remote.project))
+        }
+
         fn kept_refs(t: &Ahead) -> Vec<String> {
             lock(&t.setup.workspaces.inner.kept)[&t.remote.project]
                 .refs
@@ -10200,6 +10203,51 @@ mod fetch_ahead {
         }
 
         #[tokio::test]
+        async fn every_branch_and_tag_of_the_clone_is_lent() {
+            let mut t = cloned().await;
+            let src = t.remote.src();
+            for n in 0..3 {
+                t.remote
+                    .push("feature", &[(&format!("feature-{n}.md"), "feature\n")]);
+            }
+            git(&src, &["tag", "-a", "-m", "release", "v1", "feature"]);
+            git(&src, &["push", "-q", "origin", "v1"]);
+            git(&src, &["checkout", "-q", "main"]);
+            t.round().await;
+            restart(&mut t);
+            t.remote.push("main", &[("A.md", "a\n")]);
+            t.clock.advance(LONG_AGO);
+            count_downloads(&t);
+
+            t.round().await;
+
+            assert_eq!(downloaded(&t), 3);
+            let clone = t.setup.clone_of(t.remote.project);
+            for (landed, pushed) in [
+                ("refs/remotes/origin/main", "refs/heads/main"),
+                ("refs/remotes/origin/feature", "refs/heads/feature"),
+                ("refs/tags/v1", "refs/tags/v1"),
+            ] {
+                assert_eq!(
+                    git(&clone, &["rev-parse", landed]).trim(),
+                    t.setup.remote_at(&t.remote, pushed)
+                );
+            }
+            assert_eq!(
+                git(&clone, &["cat-file", "-t", "refs/tags/v1"]).trim(),
+                "tag"
+            );
+            assert_eq!(
+                git(
+                    &clone,
+                    &["rev-list", "--count", "origin/main..origin/feature"]
+                )
+                .trim(),
+                "3"
+            );
+        }
+
+        #[tokio::test]
         async fn a_round_after_one_stopped_by_the_time_limit_downloads_only_what_the_clone_lacks() {
             let mut t = cloned().await;
             t.round().await;
@@ -10233,13 +10281,8 @@ mod fetch_ahead {
         async fn a_round_whose_kept_objects_were_dropped_downloads_only_what_the_clone_lacks() {
             let t = cloned().await;
             t.round().await;
-            let kept = t
-                .setup
-                .data
-                .path()
-                .join("fetches")
-                .join(format!("{}-ahead.objects", t.remote.project));
-            std::os::unix::fs::symlink("/dev/null", kept.join("pack/planted.pack")).unwrap();
+            std::os::unix::fs::symlink("/dev/null", kept_objects(&t).join("pack/planted.pack"))
+                .unwrap();
             t.remote.push("main", &[("A.md", "a\n")]);
             t.clock.advance(LONG_AGO);
             count_downloads(&t);
@@ -10324,6 +10367,47 @@ mod fetch_ahead {
             assert_eq!(t.origin("main"), t.setup.remote_at(&t.remote, "main"));
             assert!(logs.text().contains("broken clone"), "{}", logs.text());
             assert!(!logs.text().contains("background fetch failed"));
+        }
+
+        async fn a_history_cut_in_the_clone_stays_whole_in_the_round(planted: &str) {
+            let t = cloned().await;
+            let data = t.setup.data.path();
+            let list = t.setup.clone_of(t.remote.project).join(planted);
+            std::fs::create_dir_all(list.parent().unwrap()).unwrap();
+            std::fs::write(&list, format!("{}\n", t.origin("main"))).unwrap();
+            t.remote.push("main", &[("A.md", "a\n")]);
+            let shallow = data.join("staged-shallow");
+            t.wrap(&format!(
+                "case \"$(pwd -P)\" in */fetches/*) [ ! -e shallow ] || touch '{}';; esac",
+                shallow.display()
+            ));
+
+            let mark = t.mark();
+            t.round().await;
+
+            assert_eq!(lent(&t, mark).len(), 1);
+            assert!(!shallow.exists());
+            let tip = t.setup.remote_at(&t.remote, "main");
+            assert_eq!(t.origin("main"), tip);
+            git(data, &["init", "-q", "--bare", "check.git"]);
+            let check = data.join("check.git");
+            std::fs::write(
+                check.join("objects/info/alternates"),
+                format!("{}\n", kept_objects(&t).display()),
+            )
+            .unwrap();
+            let history = ["rev-list", "--objects", tip.as_str()];
+            assert_eq!(git(&check, &history), git(&t.remote.bare, &history));
+        }
+
+        #[tokio::test]
+        async fn a_shallow_list_planted_in_the_clone_cuts_no_history_of_the_round() {
+            a_history_cut_in_the_clone_stays_whole_in_the_round("shallow").await;
+        }
+
+        #[tokio::test]
+        async fn a_graft_list_planted_in_the_clone_cuts_no_history_of_the_round() {
+            a_history_cut_in_the_clone_stays_whole_in_the_round("info/grafts").await;
         }
 
         #[tokio::test]
