@@ -687,7 +687,7 @@ impl VimsWorker<'_> {
         }
         let last = newest(&entry);
         // Stop was asked, or the sessions ended: no further turn is launched.
-        if ending(&entry) || last == 0 || turns_ending(&entry) {
+        if end_recorded(&entry) || last == 0 {
             return Err(SendRefused::NoSuchSession);
         }
         if only_if_prompts.is_some_and(|count| u64::from(last) > count) {
