@@ -11,10 +11,11 @@ env:
   CARGO_PROFILE_DEV_DEBUG: '0'
 
 jobs:
-  macos-check:
+  measure-head:
     runs-on: macos-15
     timeout-minutes: 60
     env:
+      RUSTFLAGS: --cfg macos_check
       MACOS_MODULES: secrets|service|clock|update|tailscale|dashboard|daemon|workspaces|terminals|process|sessions|skills
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
