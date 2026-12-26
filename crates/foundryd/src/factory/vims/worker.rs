@@ -3875,7 +3875,7 @@ impl HostSource for VimsView {
     }
 
     fn session_ended(&self, session: SessionId) -> bool {
-        self.ended.contains(&session)
+        self.ended.contains(&session) && !self.sessions.contains_key(&session)
     }
 }
 

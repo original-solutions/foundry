@@ -2158,6 +2158,9 @@ fn decide(
         at.worktree = None;
         return stuck(ctx, run, at, code, stop);
     }
+    if *ended == Ended::OnVims {
+        return stuck(ctx, run, at, code, stop);
+    }
     if !cut_off && used >= ctx.config.limits.interruption_resumes {
         return stuck(ctx, run, at, code, stop);
     }
