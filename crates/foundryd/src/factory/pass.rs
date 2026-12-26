@@ -2632,11 +2632,14 @@ impl<'a, 'w> Pass<'a, 'w> {
             // run it is about to claim, and again before each claim of the pass.
             // A claim that takes no new slot reuses that of its own cut-short triage run, so it
             // takes nothing a waiting project could use and is not held back.
-            let kept = if taken {
+            let mut kept = if taken {
                 book.stronger_waiting(ticket, world.shared)
             } else {
                 Vec::new()
             };
+            for keep in &mut kept {
+                keep.only_where_heard = world.project.overflow.is_some();
+            }
             if taken && !book.take_run(ticket, max) {
                 leave(self, NO_SLOT.into());
                 continue;

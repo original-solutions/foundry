@@ -358,14 +358,18 @@ pub fn place_run<'a>(
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Kept {
+    pub project: ProjectId,
     pub login: String,
     pub name: String,
     pub machines: BTreeSet<MachineId>,
+    pub only_where_heard: bool,
 }
 
 impl Kept {
-    fn wants(&self, machine: MachineId) -> bool {
-        self.machines.is_empty() || self.machines.contains(&machine)
+    fn wants(&self, machine: MachineId, held: &MachineHeld) -> bool {
+        held.logins.contains(&self.login)
+            && (self.machines.is_empty() || self.machines.contains(&machine))
+            && !(self.only_where_heard && has_not_heard(Some(held), self.project))
     }
 }
 
@@ -850,7 +854,7 @@ fn kept_for(machine: MachineId, held: Option<&MachineHeld>, kept: &[Kept]) -> Ve
     };
     let mut names: Vec<String> = Vec::new();
     for keep in kept {
-        if keep.wants(machine) && held.logins.contains(&keep.login) && !names.contains(&keep.name) {
+        if keep.wants(machine, held) && !names.contains(&keep.name) {
             names.push(keep.name.clone());
         }
     }
@@ -1849,9 +1853,11 @@ mod tests {
 
     fn kept(login: &str, name: &str) -> Kept {
         Kept {
+            project: ProjectId::random(),
             login: login.to_owned(),
             name: name.to_owned(),
             machines: BTreeSet::new(),
+            only_where_heard: false,
         }
     }
 
