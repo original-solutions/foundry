@@ -30,6 +30,7 @@ const TOKEN: &str = "sk-ant-oat01-FleetSignInFixture0123456789abcdefABCDEF";
 
 const CODEX_SCRIPT: &str = "
 - hook: {event: SessionStart}
+- first_prompt
 - wait_input
 ";
 
@@ -992,13 +993,17 @@ mod codex_sessions {
         let id = made(
             &on_a,
             &format!("/api/workspaces/{workspace}/sessions"),
-            serde_json::json!({ "model": "gpt-5.5", "provider": "codex" }),
+            serde_json::json!({
+                "model": "gpt-5.5",
+                "provider": "codex",
+                "prompt": "say hello",
+            }),
         )
         .await;
 
         until(
             WAIT,
-            "A shows the session's own hook was heard on B",
+            "A shows the first prompt's hook was heard on B",
             || session(a, &id).is_some_and(|held| held.body.conversation.is_some()),
         )
         .await;
