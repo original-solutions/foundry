@@ -146,7 +146,7 @@ use foundry_proto::factory::{
 };
 use foundry_proto::factory::{GivenAnswer, ResumeAsker};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::messages::COUNCIL_SETTLE_SINCE;
+use foundry_proto::messages::{COUNCIL_SETTLE_SINCE, MERGE_QUEUE_SINCE};
 use foundry_proto::settings::{
     CouncilLens, EFFORTS, Edit, KeptFactory, SettingKey, SharedSettings, Stamp, StampKey, is_effort,
 };
@@ -175,6 +175,7 @@ use crate::factory::ledger::steps::CouncilKind;
 use crate::factory::lifecycle::State as LifecycleState;
 use crate::factory::messages::{BODY_LIMIT, LINE_LIMIT, Message};
 use crate::factory::pass::{BOARD_LABELS, POSTPONED, PRIORITY_HIGH};
+use crate::factory::queue::entry;
 use crate::factory::queue_records::{self, QueueError, QueueRecords};
 use crate::factory::runs::answering;
 use crate::factory::runs::feedback::{ConflictsAsk, ask_to_resolve_conflicts};
@@ -3057,7 +3058,9 @@ async fn queue_refusal(view: &View, error: QueueError, not_done: &str) -> ApiErr
     let status = match &error {
         QueueError::Superseded { .. } => StatusCode::CONFLICT,
         QueueError::SecretInKey => StatusCode::BAD_REQUEST,
-        QueueError::SecretsUnreadable => StatusCode::SERVICE_UNAVAILABLE,
+        QueueError::SecretsUnreadable | QueueError::ReasonUnreadable => {
+            StatusCode::SERVICE_UNAVAILABLE
+        }
         QueueError::NotStored { .. } | QueueError::Store(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
     ApiError::Rejected(status, view.hide(format!("{error}, so {not_done}")).await)
@@ -3343,7 +3346,6 @@ fn fleet_field_takes(key: &str) -> Option<String> {
     }
 }
 
-const NO_MERGE_QUEUE: &str = "This build has no merge queue yet.";
 const MERGES_THROUGH_ITS_QUEUE: &str = "This project merges through its queue.";
 const CODEX_FOR_BUILDS: &str = "Choose a Codex model and an effort for builds.";
 
@@ -3562,15 +3564,56 @@ async fn merge_queue(
 ) -> Result<Response, ApiError> {
     let project = parse_id(&id, "project", ProjectId)?;
     let settings = on_store(&view.store, |store| store.settings()).await?;
-    if !settings.projects.iter().any(|held| held.id == project) {
+    let Some(held_project) = settings.projects.iter().find(|held| held.id == project) else {
         return Err(ApiError::NotFound(format!("no project {project} here")));
-    }
-    let shut = MergeQueueGate {
-        open: false,
-        waits_for: Vec::new(),
-        refused: None,
     };
-    view.answer(to_json(&shut)?).await
+    let held = settings.project_factory.get(&project);
+    let logins = held.map(|held| held.logins.clone()).unwrap_or_default();
+    let why_not = match queue_cannot_run(&view, &held_project.repo, logins).await? {
+        QueueRuns::Unread if view.coordinator.acting().await? != view.peers.me() => None,
+        QueueRuns::Unread => Some(entry::PROJECT_UNREAD.to_owned()),
+        QueueRuns::No(why) => Some(why),
+        QueueRuns::Yes => None,
+    };
+    let gate = MergeQueueGate {
+        open: true,
+        waits_for: queue_waits_for(&view).await?,
+        refused: why_not.as_deref().map(entry::refused),
+    };
+    view.answer(to_json(&gate)?).await
+}
+
+enum QueueRuns {
+    Yes,
+    No(String),
+    Unread,
+}
+
+async fn queue_waits_for(view: &View) -> Result<Vec<String>, ApiError> {
+    let me = view.peers.me();
+    let behind = on_store(&view.store, move |store| {
+        store.names_behind(me, MERGE_QUEUE_SINCE)
+    });
+    Ok(behind.await?)
+}
+
+async fn queue_cannot_run(
+    view: &View,
+    repo: &str,
+    logins: Vec<String>,
+) -> Result<QueueRuns, ApiError> {
+    let github = view.github.clone();
+    let repo = github_repo(repo);
+    let read = blocking(move || {
+        let repo = repo?;
+        let tracker = github.as_ref().and_then(|github| github(&repo, &logins))?;
+        Some(entry::project(&*tracker, &repo).map(drop))
+    });
+    Ok(match read.await? {
+        None => QueueRuns::Unread,
+        Some(Ok(())) => QueueRuns::Yes,
+        Some(Err(stopped)) => QueueRuns::No(stopped.why),
+    })
 }
 
 async fn project_factory(
@@ -3583,12 +3626,6 @@ async fn project_factory(
     let edit: ProjectEdit = read(&body)?;
     let keeps = edit.keeps();
     let fields = edit.queue_fields();
-    if edit.merge_queue.is_some_and(|mode| !mode.is_off()) {
-        return Err(unprocessable_field(
-            NO_MERGE_QUEUE.to_owned(),
-            rules::field::MERGE_QUEUE,
-        ));
-    }
     if edit.login.is_some() && edit.logins.is_some() {
         return Err(unprocessable_field(
             "send either login or logins, not both: name the logins in logins".to_owned(),
@@ -3710,6 +3747,25 @@ async fn project_factory(
     fill_unnamed(&settings, &project, &mut factory, &keeps);
     let queue = held.queue_with(&factory, &fields);
     let mut factory = factory.with_queue(queue);
+    if !factory.merge_queue.is_off() && factory.merge_queue != held.merge_queue {
+        let refused = |why: String| unprocessable_field(why, rules::field::MERGE_QUEUE);
+        if let Some(why) = entry::waits_for(&queue_waits_for(&view).await?) {
+            return Err(refused(why));
+        }
+        let path = format!("/api/projects/{project}/factory");
+        if let Some(answer) = view.at_coordinator(&headers, &path, &body).await? {
+            return Ok(answer);
+        }
+        let logins = match factory.logins.is_empty() {
+            true => held.logins.clone(),
+            false => factory.logins.clone(),
+        };
+        match queue_cannot_run(&view, &held_project.repo, logins).await? {
+            QueueRuns::Yes => {}
+            QueueRuns::No(why) => return Err(refused(entry::refused(&why))),
+            QueueRuns::Unread => return Err(refused(entry::refused(entry::PROJECT_UNREAD))),
+        }
+    }
     let (director, logins) = (&factory.director, &factory.logins);
     let director_changed = *director != held.director;
     let logins_changed = held.logins.len() != logins.len()
@@ -8304,9 +8360,69 @@ mod view_tests {
 
     mod the_merge_queue_setting {
         use super::*;
+        use crate::factory::github::fake::Op;
+        use crate::factory::github::{BranchRules, ChecksRule, RulesetView};
         use foundry_proto::factory::MergeQueue;
+        use foundry_proto::messages::MERGE_QUEUE_SINCE;
 
-        const NOT_YET: &str = "This build has no merge queue yet.";
+        const TIP: &str = "c0ffee";
+        const RULESET: u64 = 7;
+
+        fn configured(machine: &Served, autonomy: &str) {
+            let yaml = format!(
+                "factory:\n  instructors: [tom]\n  base: main\n  provision: [cargo fetch]\n  gate: [cargo test]\n  limits: {{ minutes: 90, gate_retries: 2 }}\n  autonomy: {autonomy}\n"
+            );
+            machine.hub.set_tip(REPO, "main", TIP);
+            machine.hub.put_file(REPO, ".dw/config.yml", TIP, &yaml);
+        }
+
+        fn ruled(machine: &Served, contexts: &[&str], strict: bool, bypass: &str) {
+            let checks = ChecksRule {
+                ruleset: RULESET,
+                contexts: contexts.iter().map(|name| (*name).to_owned()).collect(),
+                strict,
+            };
+            let rules = BranchRules {
+                rulesets: vec![RULESET],
+                checks: vec![checks],
+            };
+            machine.hub.put_branch_rules(REPO, "main", rules);
+            let ruleset = RulesetView {
+                name: "main".to_owned(),
+                current_user_can_bypass: Some(bypass.to_owned()),
+            };
+            machine.hub.put_ruleset(REPO, RULESET, ruleset);
+        }
+
+        fn meets_every_condition(machine: &Served) {
+            configured(machine, "pr");
+            ruled(machine, &["lint"], false, "never");
+        }
+
+        fn gate_path() -> String {
+            format!("/api/projects/{}/merge-queue", project_id())
+        }
+
+        fn listed(machine: &Served, n: u128, name: &str, protocol: Option<u16>) {
+            let mut store = machine.store.lock().unwrap();
+            let id = MachineId(uuid::Uuid::from_u128(n));
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            settings.machines.push(foundry_proto::settings::Machine {
+                id,
+                name: name.to_owned(),
+                address: "100.64.0.9".to_owned(),
+                key: Default::default(),
+            });
+            assert!(store.apply_settings(settings).unwrap());
+            if let Some(protocol) = protocol {
+                store.note_factory_link(id, protocol).unwrap();
+            }
+        }
+
+        fn turn_to(mode: &str) -> Value {
+            json!({ "on": false, "paused": false, "merge_queue": mode })
+        }
 
         fn stored(machine: &Served, factory: ProjectFactory) {
             let mut store = machine.store.lock().unwrap();
@@ -8352,27 +8468,144 @@ mod view_tests {
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn press_and_auto_are_refused_and_nothing_is_saved() {
+        async fn press_and_auto_are_saved_through_either_machine_once_all_speak_it() {
             let fleet = fleet(2, &format!("https://github.com/{REPO}"), None).await;
-            for machine in fleet.iter() {
-                for mode in ["press", "auto"] {
-                    for on in [false, true] {
-                        let answer = refused(
-                            machine,
-                            json!({
-                                "on": on, "paused": true, "release_manager": false,
-                                "merge_queue": mode
-                            }),
-                        )
-                        .await;
-                        assert_eq!(answer["error"], NOT_YET);
-                        assert_eq!(answer["field"], "merge_queue");
-                    }
+            meets_every_condition(&fleet[0]);
+            for (machine, mode, saved) in [
+                (&fleet[0], "press", MergeQueue::Press),
+                (&fleet[1], "auto", MergeQueue::Auto),
+            ] {
+                let (status, answer) = machine.post(&project_path(), Some(turn_to(mode))).await;
+                assert_eq!(status, 200, "{mode}: {answer}");
+                assert_eq!(answer["factory"]["merge_queue"], mode);
+                for held in fleet.iter() {
+                    until(|| factory_of(held).is_some_and(|held| held.merge_queue == saved)).await;
                 }
             }
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            assert_eq!(factory_of(&fleet[0]), None);
-            assert_eq!(factory_of(&fleet[1]), None);
+            assert_eq!(fleet[1].asked.lock().unwrap().len(), 0);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_machine_below_it_or_never_heard_from_is_named_and_nothing_is_saved() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            meets_every_condition(alone);
+            listed(alone, 0xA1, "old-one", Some(MERGE_QUEUE_SINCE - 1));
+            listed(alone, 0xA2, "new-one", Some(MERGE_QUEUE_SINCE));
+            listed(alone, 0xA3, "silent-one", None);
+            let waits = "Waits for old-one, silent-one to update.";
+            for mode in ["press", "auto"] {
+                let answer = refused(alone, turn_to(mode)).await;
+                assert_eq!(answer["error"], waits);
+                assert_eq!(answer["field"], "merge_queue");
+            }
+            assert_eq!(factory_of(alone), None);
+            let gate = json!({ "open": true, "waits_for": ["old-one", "silent-one"] });
+            assert_eq!(alone.get(&gate_path()).await, (200, gate));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn each_condition_that_fails_or_cannot_be_read_refuses_with_its_reason() {
+            type Breaks = fn(&Served);
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            let cases: [(Breaks, &str); 5] = [
+                (|m| configured(m, "merge"), "`factory.autonomy` is not `pr`"),
+                (
+                    |m| ruled(m, &[], false, "never"),
+                    "no required check is set",
+                ),
+                (|m| ruled(m, &["lint"], false, "always"), "bypass"),
+                (|m| ruled(m, &["lint"], true, "never"), "to be up to date"),
+                (|m| *m.tracker.lock().unwrap() = None, "could not be read"),
+            ];
+            for (breaks, says) in cases {
+                meets_every_condition(alone);
+                assert_eq!(
+                    alone.get(&gate_path()).await,
+                    (200, json!({ "open": true }))
+                );
+                breaks(alone);
+                let (status, gate) = alone.get(&gate_path()).await;
+                assert_eq!(status, 200);
+                assert_eq!(gate["open"], json!(true));
+                assert_eq!(gate.get("waits_for"), None);
+                assert!(gate["refused"].as_str().unwrap().contains(says), "{gate}");
+                for mode in ["press", "auto"] {
+                    let answer = refused(alone, turn_to(mode)).await;
+                    assert_eq!(answer["error"], gate["refused"]);
+                    assert_eq!(answer["field"], "merge_queue");
+                }
+                assert_eq!(factory_of(alone), None);
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn github_not_answering_refuses_a_turn_on_and_is_said_in_settings() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            meets_every_condition(alone);
+            alone.hub.fail(Op::BranchRules, 2);
+            let (_, gate) = alone.get(&gate_path()).await;
+            let why = "The queue cannot run: the default branch's rules could not be read.";
+            assert_eq!(gate["refused"], why);
+            assert_eq!(refused(alone, turn_to("auto")).await["error"], why);
+            assert_eq!(factory_of(alone), None);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn the_conditions_are_read_as_the_logins_the_edit_leaves_the_project_with() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            meets_every_condition(alone);
+            let held = ProjectFactory {
+                logins: vec!["held-bot".into()],
+                ..ProjectFactory::default()
+            };
+            stored(alone, held);
+            let read_as = || std::mem::take(&mut *alone.asked.lock().unwrap());
+            let by = |login: &str| vec![(REPO.to_owned(), vec![login.to_owned()])];
+            assert_eq!(alone.get(&gate_path()).await.0, 200);
+            assert_eq!(read_as(), by("held-bot"));
+            let edits = [
+                (json!({}), "press", "held-bot"),
+                (json!({ "logins": ["named-bot"] }), "auto", "named-bot"),
+            ];
+            for (logins, mode, reader) in edits {
+                let mut body = turn_to(mode);
+                body.as_object_mut()
+                    .unwrap()
+                    .extend(logins.as_object().unwrap().clone());
+                let (status, answer) = alone.post(&project_path(), Some(body)).await;
+                assert_eq!(status, 200, "{mode}: {answer}");
+                assert_eq!(read_as(), by(reader), "{mode}");
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn turning_the_queue_off_is_never_refused() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            stored(alone, opened());
+            *alone.tracker.lock().unwrap() = None;
+            refused(alone, turn_to("press")).await;
+            let (status, answer) = alone.post(&project_path(), Some(turn_to("off"))).await;
+            assert_eq!(status, 200, "{answer}");
+            until(|| factory_of(alone).is_some_and(|held| held.merge_queue.is_off())).await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_machine_with_no_credential_leaves_the_conditions_to_the_coordinator() {
+            let fleet = fleet(2, &format!("https://github.com/{REPO}"), None).await;
+            *fleet[1].tracker.lock().unwrap() = None;
+            let gate = (200, json!({ "open": true }));
+            assert_eq!(fleet[1].get(&gate_path()).await, gate);
+            let answer = refused(&fleet[1], turn_to("auto")).await;
+            assert!(
+                answer["error"].to_string().contains("could not be read"),
+                "{answer}"
+            );
+            assert_eq!(answer["field"], "merge_queue");
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -8423,27 +8656,6 @@ mod view_tests {
                     ..ProjectFactory::default()
                 };
                 until(|| factory_of(alone).as_ref() == Some(&saved)).await;
-            }
-        }
-
-        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn the_queue_is_not_open_whatever_is_stored() {
-            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
-            let alone = &fleet[0];
-            let path = format!("/api/projects/{}/merge-queue", project_id());
-            assert_eq!(alone.get(&path).await, (200, json!({ "open": false })));
-            for merge_queue in [MergeQueue::Off, MergeQueue::Press, MergeQueue::Auto] {
-                for release_manager in [true, false] {
-                    stored(
-                        alone,
-                        ProjectFactory {
-                            merge_queue,
-                            release_manager,
-                            ..ProjectFactory::default()
-                        },
-                    );
-                    assert_eq!(alone.get(&path).await, (200, json!({ "open": false })));
-                }
             }
         }
 
@@ -10722,7 +10934,7 @@ mod view_tests {
             }
 
             impl Tracker for TakenOnTheRead {
-                crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merge_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks);
+                crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merge_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks);
 
                 fn merged_hold(
                     &self,
@@ -10782,7 +10994,7 @@ mod view_tests {
         }
 
         impl Tracker for Refusing {
-            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merge_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks);
+            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merge_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks);
 
             fn issue_labels(
                 &self,
@@ -11558,7 +11770,7 @@ mod view_tests {
         }
 
         impl Tracker for Refusing {
-            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks);
+            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks);
 
             fn retry_stuck(
                 &self,
@@ -12055,7 +12267,7 @@ mod view_tests {
             }
 
             impl Tracker for Meanwhile {
-                crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merged_hold, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, instructor_words);
+                crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merged_hold, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, instructor_words);
 
                 fn retry_stuck(
                     &self,
@@ -14380,7 +14592,7 @@ mod view_tests {
         }
 
         impl Tracker for Refusing {
-            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks);
+            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks);
 
             fn retry_stuck(
                 &self,

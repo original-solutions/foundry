@@ -164,3 +164,4 @@
 - [162. A session on Vims whose end was asked for and that cannot be read has ended](0162-a-session-on-vims-whose-end-was-asked-for-and-that-cannot-be-read-has-ended.md)
 - [163. macos-check does not compile the factory and API tests](0163-macos-check-does-not-compile-the-factory-and-api-tests.md)
 - [164. A poisoned lock, an unread secret store and three small rules have one owner](0164-a-poisoned-lock-an-unread-secret-store-and-three-small-rules-have-one-owner.md)
+- [165. A merge queue on `auto` merges without the council's evidence](0165-a-merge-queue-on-auto-merges-without-the-councils-evidence.md)

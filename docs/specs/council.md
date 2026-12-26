@@ -214,6 +214,8 @@ After a merge the coordinator posts a comment with the squash commit and the rev
 
 Paths are compared without regard to case. A renamed file is checked under both its old and its new path. Copies are not detected. A diff fact that cannot be read counts as touching a protected path. The check is code; no seat judges it.
 
+The same paths hold a pull request in a project's merge queue until a person presses for it ([merge-queue.md](merge-queue.md), Q3), whichever review the project runs.
+
 ### Proof before removal
 
 **CN11. Shadow.** `.dw/config.yml` gains `review: off | review-gate | council | shadow`. When both `review` and `review_gate` are set, `review` wins. `review_gate: true` with no `review` key reads as `review-gate`, so every existing config keeps working.
@@ -227,7 +229,7 @@ Its comment is headed "Shadow council: decides nothing", gives the diff's line c
 Two exit criteria, each judged by Tom from the shadow comments:
 
 - **Replacing review-gate:** 20 pull requests have reached `factory:pr-open` with shadow reviews. Tom compares the council's findings with review-gate's, on heads review-gate passed and on heads it sent back.
-- **Turning on `autonomy: merge`:** at least 10 pull requests the council would have merged, and Tom would have merged every one as it was. The line counts in those comments set `merge.max_lines`.
+- **Turning on `autonomy: merge`:** at least 10 pull requests the council would have merged, and Tom would have merged every one as it was. The line counts in those comments set `merge.max_lines`. This criterion does not apply to a project that uses the merge queue: `merge_queue: auto` takes the place of `autonomy: merge` there, and there the shadow trial decides only which review the project uses ([merge-queue.md](merge-queue.md), Q5).
 
 No issue in this spec's Cut sets `review: council` or `autonomy: merge` for Foundry.
 

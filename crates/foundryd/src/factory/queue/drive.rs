@@ -5,6 +5,7 @@ use foundry_proto::factory::{
     MergeQueue, QueueHold, QueueLine, QueueRecord, QueueStop, QueueStopWhy,
 };
 use foundry_proto::ids::MachineId;
+use foundry_proto::messages::MERGE_QUEUE_SINCE;
 use foundry_proto::settings::SharedSettings;
 
 use self::merge::Front;
@@ -15,8 +16,8 @@ use super::history::{Made, Past};
 use super::landed::{self, Landed};
 use super::members::{self, FactsOf, Failing, Gathered, KeptFacts, Member};
 use super::rules::{
-    self, Action, BETWEEN_ASKS_MS, Fault, LANDING_MS, Notice, Pauses, Place, Snapshot, StepOut,
-    Stop, Stopped, Tip,
+    self, Action, BETWEEN_ASKS_MS, Fault, LANDING_MS, MINUTE_MS, Notice, Pauses, Place, Snapshot,
+    StepOut, Stop, Stopped, Tip,
 };
 use crate::factory::github::read::CommitShape;
 use crate::factory::github::{RefCheck, RefCheckState, TrackerError};
@@ -32,25 +33,30 @@ use crate::factory::runs::{RunContext, RunError, feedback, merging};
 mod tests;
 
 mod merge;
+mod ordering;
+
+pub use self::ordering::Manager;
 
 const TAKEN_OUT_WORDS: &str = "It was taken out of the queue.";
 const TAKEN_OUT_WHY: &str = "it was taken out of the queue";
 const TURNED_OFF_WHY: &str = "the queue was turned off";
 const NOT_ANSWERED: &str = "Waiting for GitHub to answer";
+const ORDER: &str = "the order";
 const NOT_FINISHED: &str = "Waiting: the last pass could not finish";
-const MINUTE_MS: u64 = 60_000;
 
 pub fn drive(
     ctx: &RunContext<'_>,
     shared: &SharedSettings,
     me: MachineId,
     newest: merging::Settings<'_>,
+    manager: &dyn Manager,
 ) -> Result<Board, RunError> {
     let driver = Driver {
         ctx,
         shared,
         me,
         newest,
+        manager,
         unanswered: Cell::new(false),
     };
     let mut board = Board::default();
@@ -75,6 +81,7 @@ struct Driver<'a, 'b> {
     shared: &'a SharedSettings,
     me: MachineId,
     newest: merging::Settings<'a>,
+    manager: &'a dyn Manager,
     unanswered: Cell<bool>,
 }
 
@@ -97,7 +104,9 @@ impl Driver<'_, '_> {
             .ledger
             .lock()
             .runs_that_joined_a_queue(self.ctx.repo())?;
-        let mut done = true;
+        let stopped = self.stop_ordering();
+        let mut done = stopped.is_ok();
+        self.settled(ORDER, stopped)?;
         if !runs.is_empty() {
             let blocks = BTreeMap::new();
             let mut gathered = members::gather(self.ctx, self.ctx.config, &blocks, Some(&runs))?;
@@ -159,11 +168,27 @@ impl Driver<'_, '_> {
         let blocks = members::blocked(self.ctx);
         let mut gathered = members::gather(self.ctx, self.ctx.config, &blocks, None)?;
         let finished = self.finish_sent(&mut gathered)?;
+        let ordering = self.ctx.settings.project.release_manager;
+        let followed = if ordering {
+            self.follow_the_order()
+        } else {
+            self.stop_ordering()
+        };
+        self.settled(ORDER, followed)?;
+        let mut kept = record.cloned();
+        if !ordering && let Some(kept) = &mut kept {
+            kept.order.clear();
+        }
+        let record = kept.as_ref();
         self.show(board, &gathered.members, record);
         if !finished.answered {
             board.line = self
                 .stop_kept(record)
                 .or_else(|| Some(board::says(NOT_ANSWERED)));
+            return Ok(());
+        }
+        if let Some(why) = self.behind(self.shared)? {
+            board.line = Some(board::says(why));
             return Ok(());
         }
         let pauses = self.pauses(self.shared);
@@ -198,10 +223,19 @@ impl Driver<'_, '_> {
             let judged = self.asked(self.judge(&project, record, mode, member, Reading::MayKeep));
             self.settled(&format!("#{} judged", member.pull), judged)?;
         }
+        if ordering {
+            let applied = self.apply_the_order(&mut gathered.members, &mut kept);
+            self.settled("the Release Manager's order", applied)?;
+        }
+        let record = kept.as_ref();
         self.show(board, &gathered.members, record);
         let line = self.work(&project, commit, record, &mut gathered);
         self.show(board, &gathered.members, record);
         board.line = line?;
+        if ordering {
+            let asked = self.ask_for_an_order(&gathered.members, record);
+            self.settled("the Release Manager's question", asked)?;
+        }
         let cleaned = self.clean(&mut gathered).map(drop);
         self.settled("branches", cleaned)
     }
@@ -213,6 +247,12 @@ impl Driver<'_, '_> {
             project: !pauses.switch_on,
             machine: pauses.machine,
         }
+    }
+
+    fn behind(&self, shared: &SharedSettings) -> Result<Option<String>, RunError> {
+        let links = self.ctx.ledger.lock().last_links()?;
+        let behind = shared.names_behind(self.me, &links, MERGE_QUEUE_SINCE);
+        Ok(entry::waits_for(&behind))
     }
 
     fn ask_a_round(&self, member: &Member) -> Result<(), RunError> {
@@ -229,7 +269,14 @@ impl Driver<'_, '_> {
         let pulls = members::pulls(self.ctx, members, record, &Checks::new());
         let shown = self.ctx.reads().queue.shown.clone();
         let branch = self.branch();
-        board.runs = board::runs(members, pulls, record, &shown, &branch);
+        board.runs = board::runs(
+            members,
+            pulls,
+            record,
+            self.ctx.ledger.now_ms(),
+            &shown,
+            &branch,
+        );
     }
 
     fn branch(&self) -> String {
@@ -524,7 +571,7 @@ impl Driver<'_, '_> {
             required: project.checks.clone(),
             merged,
             pulls,
-            order: None,
+            order: record.map(|record| members::named(&gathered.members, &record.order)),
             stops: stops.into_iter().filter_map(stop_held).collect(),
             pauses: Pauses::default(),
             tip: Tip {

@@ -1,6 +1,8 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use foundry_proto::factory::{FactoryBody, QueuePress, QueueRecord, QueueStop, RunEvent, RunId};
+use foundry_proto::factory::{
+    FactoryBody, QueuePlace, QueuePress, QueueRecord, QueueStop, RunEvent, RunId,
+};
 use foundry_proto::ids::{MachineId, ProjectId};
 
 use crate::factory::ledger::Hide;
@@ -33,6 +35,8 @@ pub enum QueueError {
     },
     #[error("the secret store could not be read, so the press was not recorded")]
     SecretsUnreadable,
+    #[error("the secret store could not be read, so the order was not recorded")]
+    ReasonUnreadable,
     #[error("a hold key named by the press holds a secret, so the press was not recorded")]
     SecretInKey,
     #[error(transparent)]
@@ -41,6 +45,15 @@ pub enum QueueError {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Press(QueuePress);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Order(Vec<QueuePlace>);
+
+impl Order {
+    pub fn places(&self) -> &[QueuePlace] {
+        &self.0
+    }
+}
 
 #[derive(Clone)]
 pub struct QueueRecords {
@@ -114,6 +127,35 @@ impl QueueRecords {
         self.change(project, |record| {
             record.presses.retain(|press| press.run != *run);
             record.next.retain(|marked| marked != run);
+            record.order.retain(|place| place.run != *run);
+        })
+    }
+
+    pub fn reasoned(&self, mut places: Vec<QueuePlace>) -> Result<Order, QueueError> {
+        for place in &mut places {
+            place.why =
+                if_read(&place.why, (self.hide)(&place.why)).ok_or(QueueError::ReasonUnreadable)?;
+        }
+        Ok(Order(places))
+    }
+
+    pub fn give(&self, project: ProjectId, Order(places): Order) -> Result<(), QueueError> {
+        self.change(project, |record| record.order = places)
+    }
+
+    pub fn keep_places(
+        &self,
+        project: ProjectId,
+        keep: impl Fn(&QueuePlace) -> bool,
+    ) -> Result<Vec<QueuePlace>, QueueError> {
+        let held = self.read(project)?;
+        let order = held.map(|record| record.order).unwrap_or_default();
+        if order.iter().all(&keep) {
+            return Ok(order);
+        }
+        self.change(project, |record| {
+            record.order.retain(&keep);
+            record.order.clone()
         })
     }
 
@@ -161,13 +203,16 @@ impl QueueRecords {
         edit: impl FnOnce(&mut QueueRecord) -> T,
     ) -> Result<T, QueueError> {
         let mut store = self.lock();
-        let held = self.adopted(&mut store, project)?;
-        let mut record = held
-            .clone()
+        let held = self
+            .adopted(&mut store, project)?
             .unwrap_or_else(|| QueueRecord::new(project, self.generation));
+        let mut record = held.clone();
         let made = edit(&mut record);
+        if record == held {
+            return Ok(made);
+        }
         drop_finished(&store, &mut record)?;
-        if record != held.unwrap_or_else(|| QueueRecord::new(project, self.generation)) {
+        if record != held {
             self.put(&mut store, record)?;
         }
         Ok(made)
@@ -240,6 +285,7 @@ fn drop_finished(store: &Store, record: &mut QueueRecord) -> Result<(), StoreErr
         .next
         .iter()
         .chain(record.presses.iter().map(|press| &press.run))
+        .chain(record.order.iter().map(|place| &place.run))
     {
         if !finished.contains(run) && read_progress(&read::events(store, run)?).finished {
             finished.push(run.clone());
@@ -249,6 +295,7 @@ fn drop_finished(store: &Store, record: &mut QueueRecord) -> Result<(), StoreErr
     record
         .presses
         .retain(|press| !finished.contains(&press.run));
+    record.order.retain(|place| !finished.contains(&place.run));
     Ok(())
 }
 
@@ -257,7 +304,7 @@ fn drop_finished(store: &Store, record: &mut QueueRecord) -> Result<(), StoreErr
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use foundry_proto::factory::{FactoryRecord, QueuePlace, QueueStopWhy};
+    use foundry_proto::factory::{FactoryRecord, QueueStopWhy};
     use tempfile::TempDir;
 
     use super::*;
@@ -585,6 +632,153 @@ mod tests {
         let held = queue.read(project).unwrap().unwrap();
         assert_eq!(held.next, [run(7), run(9)]);
         assert_eq!(held.presses, [pressed(7, HEAD, &[]), pressed(9, HEAD, &[])]);
+    }
+
+    #[test]
+    fn a_call_that_changes_nothing_looks_for_no_finished_run() {
+        let machine = machine();
+        let project = ProjectId::random();
+        let queue = machine.queue(3);
+        for issue in [7, 8] {
+            queue.next(project, &run(issue)).unwrap();
+        }
+        machine.write(
+            &run(8),
+            &Event::Finished {
+                outcome: Outcome::PrOpen,
+                total_ms: 0,
+                gate_attempts: 0,
+                review_cycles: None,
+                pr_url: None,
+                pr_end: None,
+            },
+        );
+        queue.stops(project, |_| true).unwrap();
+        let next = || queue.read(project).unwrap().unwrap().next;
+        assert_eq!(next(), [run(7), run(8)]);
+        queue.ask_try_again(project).unwrap();
+        assert_eq!(next(), [run(7)]);
+    }
+
+    mod the_order {
+        use super::*;
+        use crate::secrets::HIDDEN_UNREADABLE;
+
+        fn place(issue: u64, why: &str) -> QueuePlace {
+            QueuePlace {
+                run: run(issue),
+                head: HEAD.to_owned(),
+                why: why.to_owned(),
+            }
+        }
+
+        fn given(machine: &Machine, project: ProjectId) -> QueueRecords {
+            let queue = machine.queue(3);
+            let places = vec![
+                place(9, "it fixes the build"),
+                place(7, "small"),
+                place(8, ""),
+            ];
+            let order = queue.reasoned(places).unwrap();
+            queue.give(project, order).unwrap();
+            queue
+        }
+
+        #[test]
+        fn an_order_is_kept_with_its_reasons_and_a_later_coordinator_reads_it() {
+            let machine = machine();
+            let project = ProjectId::random();
+            given(&machine, project);
+            let later = machine.queue(4).adopt(project).unwrap().unwrap();
+            assert_eq!(
+                later.order,
+                [
+                    place(9, "it fixes the build"),
+                    place(7, "small"),
+                    place(8, "")
+                ]
+            );
+        }
+
+        #[test]
+        fn a_secret_in_a_reason_is_never_stored() {
+            let machine = machine();
+            let project = ProjectId::random();
+            let queue = machine.queue(3);
+            let order = queue.reasoned(vec![place(9, "uses SECRET")]).unwrap();
+            assert_eq!(order.places(), [place(9, "uses [hidden]")]);
+            queue.give(project, order).unwrap();
+            let held = queue.read(project).unwrap().unwrap();
+            assert_eq!(held.order, [place(9, "uses [hidden]")]);
+        }
+
+        #[test]
+        fn an_order_whose_reasons_cannot_be_checked_for_secrets_is_refused() {
+            let machine = machine();
+            let queue = machine.hiding(3, |_| HIDDEN_UNREADABLE.to_owned());
+            let refused = queue.reasoned(vec![place(9, "small")]).unwrap_err();
+            assert_eq!(
+                refused.to_string(),
+                "the secret store could not be read, so the order was not recorded"
+            );
+        }
+
+        #[test]
+        fn a_reason_that_is_the_unread_text_itself_is_taken_when_the_secrets_were_read() {
+            let machine = machine();
+            let order = machine.queue(3).reasoned(vec![place(9, HIDDEN_UNREADABLE)]);
+            assert_eq!(order.unwrap().places(), [place(9, HIDDEN_UNREADABLE)]);
+        }
+
+        #[test]
+        fn the_reasons_stored_stay_as_they_are_when_the_secrets_cannot_be_read() {
+            let machine = machine();
+            let project = ProjectId::random();
+            given(&machine, project);
+            let kept = machine
+                .hiding(3, |_| HIDDEN_UNREADABLE.to_owned())
+                .keep_places(project, |place| place.run != run(8))
+                .unwrap();
+            assert_eq!(kept, [place(9, "it fixes the build"), place(7, "small")]);
+            let held = machine.queue(3).read(project).unwrap().unwrap();
+            assert_eq!(held.order, kept);
+        }
+
+        #[test]
+        fn one_taken_out_leaves_the_order_and_so_does_one_whose_run_finished() {
+            let machine = machine();
+            let project = ProjectId::random();
+            let queue = given(&machine, project);
+            queue.take_out(project, &run(9)).unwrap();
+            assert_eq!(
+                queue.read(project).unwrap().unwrap().order,
+                [place(7, "small"), place(8, "")]
+            );
+            machine.write(
+                &run(7),
+                &Event::Finished {
+                    outcome: Outcome::PrOpen,
+                    total_ms: 0,
+                    gate_attempts: 0,
+                    review_cycles: None,
+                    pr_url: None,
+                    pr_end: None,
+                },
+            );
+            queue.ask_try_again(project).unwrap();
+            assert_eq!(queue.read(project).unwrap().unwrap().order, [place(8, "")]);
+        }
+
+        #[test]
+        fn clearing_an_order_that_was_never_given_writes_nothing() {
+            let machine = machine();
+            let project = ProjectId::random();
+            let queue = machine.queue(3);
+            assert_eq!(queue.keep_places(project, |_| false).unwrap(), []);
+            let nothing = queue.reasoned(Vec::new()).unwrap();
+            queue.give(project, nothing).unwrap();
+            assert_eq!(machine.records(machine.me), []);
+        }
     }
 
     mod stops {

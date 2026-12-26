@@ -26,7 +26,7 @@ For factory runs, much of that answer already exists:
 - `limits.minutes` time-boxes a run, and a run that overruns ends `factory:stuck` with a reason posted;
 - the attention list raises "Run stuck", "Run needs info" and "Gate could not run";
 - every step is a `run_event` in the ledger;
-- the factory never merges unasked and never closes an issue. A person may merge a gated run's pull request from the Flow board. [council.md](council.md) CN8 adds the one exception: a project with `review: council` and `autonomy: merge` on its default branch, after CN11's evidence.
+- the factory never merges unasked and never closes an issue. A person may merge a gated run's pull request from the Flow board. There are two exceptions. [council.md](council.md) CN8 is one: a project with `review: council` and `autonomy: merge` on its default branch, after CN11's evidence. A project's merge queue is the other ([merge-queue.md](merge-queue.md)): on `auto` it merges a pull request it has tested and nothing holds, and on `press` only one a person pressed for.
 
 For scheduled sessions, almost none of it exists:
 
@@ -66,7 +66,7 @@ In:
 Out:
 
 - Any change to how a factory run gates, gets stuck or retries. Those are P2's, `ci-gate.md`'s and `gate-session.md`'s.
-- Merging, except under [council.md](council.md) CN8. Otherwise unattended work never merges at any size or confidence (B1). A size threshold alone was considered and rejected here; council.md's conditions, checked in code after shadow evidence (CN11), are what replace it for a project that turns them on.
+- Merging, except under [council.md](council.md) CN8 and by a project's merge queue ([merge-queue.md](merge-queue.md)). Otherwise unattended work never merges at any size or confidence (B1). A size threshold alone was considered and rejected here; council.md's conditions, checked in code after shadow evidence (CN11), are what replace it for a project that turns them on.
 - Storing message history. The trail holds lifecycle events and a path to Claude Code's transcript, never text from it.
 - Mobile push, email, or a hosted relay. The webhook is the one outside channel. A person can point it at anything that takes a JSON post.
 - Paging escalation, on-call rotation, or acknowledgement. The digest's reader owns it.
@@ -129,7 +129,7 @@ What unattended work never does without a person. Each bound names what holds it
 
 | # | Never | Held by |
 |---|---|---|
-| B1 | Merges a pull request unasked | Foundry's code: `factory.autonomy` accepts `pr` and `merge` (`factory/config.rs`). `merge` without `review: council` loads as `pr` with a note, and the one factory path that merges on its own is [council.md](council.md) CN8, after CN11's evidence. The one merge call is `POST /api/factory/runs/{id}/merge`, pinned to the commit the gate passed on. No factory path sends it: the Flow board sends it when a person presses `Merge` on a Ready for merge card and confirms it (`flow-board.md`). The route checks the run, not who calls it, so any caller that reaches the daemon's API (its Tailscale address or localhost) can make the same merge; the confirm dialog guards only the board's press. `gate-session.md`: "A person merges it, on GitHub or from the Flow board, or closes the issue". No size or confidence threshold changes this. The merge under CN8 does not go through that route: the coordinator calls GitHub itself, `PUT /repos/{owner}/{repo}/pulls/{n}/merge`, pinned to the commit the council reviewed (CN9) |
+| B1 | Merges a pull request unasked | Foundry's code: `factory.autonomy` accepts `pr` and `merge` (`factory/config.rs`). `merge` without `review: council` loads as `pr` with a note, and the factory merges on its own on two paths only: [council.md](council.md) CN8, after CN11's evidence, and a project's merge queue ([merge-queue.md](merge-queue.md)), once a person has turned it on. The one merge call is `POST /api/factory/runs/{id}/merge`, pinned to the commit the gate passed on. No factory path sends it: the Flow board sends it when a person presses `Merge` on a Ready for merge card and confirms it (`flow-board.md`). The route checks the run, not who calls it, so any caller that reaches the daemon's API (its Tailscale address or localhost) can make the same merge; the confirm dialog guards only the board's press. `gate-session.md`: "A person merges it, on GitHub or from the Flow board, or closes the issue". No size or confidence threshold changes this. The merge under CN8 does not go through that route: the coordinator calls GitHub itself, `PUT /repos/{owner}/{repo}/pulls/{n}/merge`, pinned to the commit the council reviewed (CN9) |
 | B2 | Closes an issue | Foundry's code: the factory moves labels and comments, and closes nothing. `gate-session.md`, as B1 |
 | B3 | Marks a pull request ready, or moves it to `factory:pr-open`, before it is gated | `ci-gate.md` and `gate-session.md`: ready only once every gate has passed on one commit |
 | B4 | Runs pull request code beside a GitHub token | P2 G5, P2c V6: the gate's terminal gets no token |
@@ -278,7 +278,7 @@ The `AGENTS.md` row:
 2. A scheduled session that stops on a permission prompt at night is in **Need you** and is posted to the webhook. If its limit has not passed by morning, it is listed under "Needs you now" in the digest with the tool it waits for; if it has, under `stop`, it was ended and its "Scheduled session over its limit" item names the tool.
 3. The morning digest lists the night's stuck runs with their codes, its `pr-open` runs with their pull requests, any run that ended without a merge, and every scheduled slot with its end state.
 4. For a scheduled session that ended overnight and whose terminal was closed, Settings → Schedules → History shows when it ran, where, each state, and why it ended, and its session record names a transcript file that exists on that machine.
-5. The factory's own code still never merges unasked, except under council.md CN8, and never closes an issue, and Foundry never starts a scheduled session with factory options or `--dangerously-skip-permissions`.
+5. The factory's own code still never merges unasked, except under council.md CN8 and by a project's merge queue, and never closes an issue, and Foundry never starts a scheduled session with factory options or `--dangerously-skip-permissions`.
 6. `AGENTS.md`, `README.md` and P4 say the same thing about who owns work started while nobody watches.
 
 ## Open questions

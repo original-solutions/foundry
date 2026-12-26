@@ -19,6 +19,7 @@ use crate::factory::worker::{
     ReleaseManagerStart, ReleaseManagerState, Target, Worker, WorkerError,
 };
 use crate::lock::lock;
+use crate::secrets::if_read;
 use crate::workspaces::{Checkout, FactoryTag, Setup};
 
 pub const TAG: &str = "release-manager";
@@ -287,22 +288,31 @@ impl Asker<'_> {
         }
         Reading::Ended(match result {
             ReleaseManagerResult::Order { order } => {
-                match release_manager::check(&order, &asked.waiting) {
-                    Ok(()) => Answer::Order(
-                        order
-                            .into_iter()
-                            .map(|placed| Placed {
-                                why: self.tracker.hide(&placed.why),
-                                ..placed
-                            })
-                            .collect(),
-                    ),
-                    Err(why) => Answer::NoAnswer(why.to_owned()),
+                if let Err(why) = release_manager::check(&order, &asked.waiting) {
+                    return Reading::Ended(Answer::NoAnswer(why.to_owned()));
                 }
+                let Some(order) = self.hidden(order) else {
+                    self.warn(
+                        "the Release Manager's reasons were not read",
+                        "the secret store could not be read",
+                    );
+                    return Reading::Unseen;
+                };
+                Answer::Order(order)
             }
             ReleaseManagerResult::NoAnswer { why } => Answer::NoAnswer(self.tracker.hide(&why)),
             ReleaseManagerResult::Unknown => Answer::NoAnswer(LOST.to_owned()),
         })
+    }
+
+    fn hidden(&self, order: Vec<Placed>) -> Option<Vec<Placed>> {
+        order
+            .into_iter()
+            .map(|placed| {
+                let why = if_read(&placed.why, self.tracker.hide(&placed.why))?;
+                Some(Placed { why, ..placed })
+            })
+            .collect()
     }
 
     pub fn stop(&self) -> Result<(), LeaseLost> {
@@ -420,6 +430,7 @@ mod tests {
         AlwaysHeld, Call, FakeWorker, FleetView, Guard, ReleaseManagerRead, ReleaseManagerResult,
         ReleaseManagerState, StoreView, Target, WorkerError,
     };
+    use crate::secrets::HIDDEN_UNREADABLE;
     use crate::workspaces::{Checkout, Setup};
 
     const REPO: &str = "acme/app";
@@ -872,6 +883,44 @@ mod tests {
         };
         assert!(!order[0].why.contains(TOKEN), "{order:?}");
         assert_eq!(order[1].why, "large");
+    }
+
+    fn unread(desk: &mut Desk) {
+        desk.tracker = FakeGitHub::new(
+            "fleet",
+            std::sync::Arc::new(|_: &str| HIDDEN_UNREADABLE.to_owned()),
+        );
+    }
+
+    #[test]
+    fn an_answer_read_while_the_secrets_cannot_be_is_read_again_with_its_reasons() {
+        let mut desk = Desk::started();
+        unread(&mut desk);
+        for _ in 1..UNSEEN_PASSES {
+            desk.reads(answered());
+            assert_eq!(desk.follow(), Answer::Running);
+        }
+        assert_eq!(desk.free(), 0);
+        desk.tracker = FakeGitHub::new("fleet", hiding(TOKEN));
+        desk.reads(answered());
+        assert_eq!(
+            desk.follow(),
+            Answer::Order(vec![placed(9, "small"), placed(12, "large")])
+        );
+        desk.ended();
+    }
+
+    #[test]
+    fn an_answer_whose_secrets_stay_unread_is_no_answer() {
+        let mut desk = Desk::started();
+        unread(&mut desk);
+        for _ in 1..UNSEEN_PASSES {
+            desk.reads(answered());
+            assert_eq!(desk.follow(), Answer::Running);
+        }
+        desk.reads(answered());
+        assert_eq!(desk.follow(), Answer::NoAnswer(UNREAD.into()));
+        desk.ended();
     }
 
     #[test]

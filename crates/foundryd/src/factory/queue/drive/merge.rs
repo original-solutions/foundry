@@ -137,7 +137,7 @@ impl Driver<'_, '_> {
             Some(MergeQueue::Auto) => Mode::Auto,
             Some(MergeQueue::Off) | None => return Ok(false),
         };
-        if self.pauses(&shared) != Pauses::default() {
+        if self.behind(&shared)?.is_some() || self.pauses(&shared) != Pauses::default() {
             return Ok(false);
         }
         let now = match entry::project(self.ctx.tracker()?, self.ctx.repo()) {

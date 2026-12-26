@@ -23,13 +23,16 @@ mod board_lines;
 mod building;
 mod cleaning;
 mod failing;
+mod from_end_to_end;
 mod histories;
 mod holds;
 mod joining;
 mod landed_untested;
 mod landing;
 mod merging;
+mod older_machine;
 mod order;
+mod ordering;
 mod restarting;
 mod sending_back;
 mod turning_off;
@@ -73,6 +76,7 @@ struct Queue {
     pulls: RefCell<BTreeSet<u64>>,
     only_tests: Cell<bool>,
     settings_change: Cell<Option<fn(&mut SharedSettings)>>,
+    manager: ordering::Scripted,
 }
 
 impl Queue {
@@ -110,6 +114,7 @@ impl Queue {
             pulls: RefCell::default(),
             only_tests: Cell::new(false),
             settings_change: Cell::new(None),
+            manager: ordering::Scripted::default(),
         };
         queue.main_is_at(TIP);
         queue.main_says(TIP, "success");
@@ -341,7 +346,17 @@ impl Queue {
     }
 
     fn try_pass(&self) -> Result<Board, RunError> {
-        let done = drive(&self.rig.ctx(), &self.shared, me(), &|| Ok(self.newest()));
+        self.pass_asking(&self.manager)
+    }
+
+    fn pass_asking(&self, manager: &dyn Manager) -> Result<Board, RunError> {
+        let done = drive(
+            &self.rig.ctx(),
+            &self.shared,
+            me(),
+            &|| Ok(self.newest()),
+            manager,
+        );
         for pr in self.pulls.borrow().iter() {
             if let Some(sha) = self.landed_as(*pr) {
                 self.config_at(&sha, CONFIG);
@@ -477,6 +492,7 @@ impl Queue {
         self.rig.ledger = self.rig.ledger.at(self.generation);
         self.rig.guard = Box::new(AlwaysHeld(self.generation));
         self.rig.reads = Arc::default();
+        self.manager.forgets();
     }
 
     fn press(&self, pr: u64, waives: &[&str]) {

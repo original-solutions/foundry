@@ -1837,9 +1837,24 @@ impl<'a, 'w> Pass<'a, 'w> {
         if let Err(error) = shadow::drive(&self.ctx(self.config), world.shared, &room, world.me) {
             ending(error)?;
         }
-        match drive::drive(&self.ctx(self.config), world.shared, world.me, &|| {
-            world.newest()
-        }) {
+        let driven = with_release_manager(
+            world,
+            &self.memo.asked,
+            self.settings,
+            ticket,
+            self.results.pass,
+            |asker| {
+                let newest = || world.newest();
+                drive::drive(
+                    &self.ctx(self.config),
+                    world.shared,
+                    world.me,
+                    &newest,
+                    asker,
+                )
+            },
+        );
+        match driven {
             Ok(mut board) => {
                 self.results.queue = board.line.take();
                 self.queue = board;

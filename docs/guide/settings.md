@@ -113,7 +113,19 @@ Under the runs, an open row has **Allowed machines**, with every machine of the 
 
 A change waits in the bar like the others, such as `docs-site allowed machines Any machine → studio`. While the acting coordinator runs an older Foundry, a change to the list is refused and stays in the bar. Every other change to the project's factory settings still goes, except one to its **Director** login when that coordinator is too old for it as well.
 
-A project whose repo is on GitHub also has a **Vims** block, shown in its open row under its allowed machines. A Vims field that is changed, refused or changed elsewhere keeps the row open, and its chevron does nothing until that clears. See [Integrations](#integrations). The block holds:
+Under the allowed machines, and under the **Vims** block when the project has one, is **Merge queue**, which says how the project's pull requests merge. [Merge through a queue](factory.md#merge-through-a-queue) says what the queue does and what it needs.
+
+- **Mode**. `Off`, the default, leaves merging as it is. With `When I press`, only a person's press adds a pull request to the queue. With `Automatic`, a ready pull request joins by itself, and the row lists what still waits for a person.
+- **Release Manager orders the queue**. On by default. The Release Manager decides the order of the pull requests that wait. Off leaves the order to the queue's rules, and stops a session that is choosing one.
+
+`When I press` and `Automatic` cannot be chosen while the queue could not run, and an amber line says why:
+
+- `Waits for old-machine to update.` names each machine that could coordinate the fleet and last reported a build without the queue. One that is offline counts.
+- `The queue cannot run: ` and the reason, such as `the project's repo could not be read with its login.`
+
+Foundry checks both again when you save. A refused change shows the reason under **Mode** and stays in the bar. Choosing `Off` is never refused. Do not downgrade a machine while a queue is on.
+
+A project whose repo is on GitHub also has a **Vims** block, shown in its open row under its allowed machines and above its merge queue. A Vims field that is changed, refused or changed elsewhere keeps the row open, and its chevron does nothing until that clears. See [Integrations](#integrations). The block holds:
 
 - **Idle**. When the factory leaves the project idle, an amber line at the top of the block reads `Idle:` and the reason, such as only **Overflow to Vims** being on while **Factory** is off.
 - **Overflow to Vims**. A switch that reads **Off** or **On**. With it and **Factory** on, each claim goes to a fleet machine when one has room, and to Vims when no machine has room and Vims has. A run stays on the host it started on. With **Factory** off, it is kept and claims nothing. Turning it off while runs of the project are on Vims is allowed: each finishes on Vims, and while they do the switch reads `1 run still finishing on Vims`, or the count of them. If Foundry refuses to turn it on, the reason shows under the switch.

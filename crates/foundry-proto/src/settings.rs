@@ -903,10 +903,30 @@ impl SharedSettings {
         protocols: &BTreeMap<MachineId, u16>,
         needs: u16,
     ) -> Option<(MachineId, Option<u16>)> {
+        self.all_behind(me, protocols, needs).next()
+    }
+
+    pub fn names_behind(
+        &self,
+        me: MachineId,
+        protocols: &BTreeMap<MachineId, u16>,
+        needs: u16,
+    ) -> Vec<String> {
+        self.all_behind(me, protocols, needs)
+            .map(|(machine, _)| self.machine_name(machine))
+            .collect()
+    }
+
+    fn all_behind(
+        &self,
+        me: MachineId,
+        protocols: &BTreeMap<MachineId, u16>,
+        needs: u16,
+    ) -> impl Iterator<Item = (MachineId, Option<u16>)> {
         self.machines
             .iter()
-            .filter(|machine| machine.id != me)
-            .find_map(|machine| match protocols.get(&machine.id) {
+            .filter(move |machine| machine.id != me)
+            .filter_map(move |machine| match protocols.get(&machine.id) {
                 Some(speaks) if *speaks >= needs => None,
                 speaks => Some((machine.id, speaks.copied())),
             })
@@ -2375,6 +2395,17 @@ pub(crate) mod tests {
 
         fn speaking(protocols: &[(u128, u16)]) -> BTreeMap<MachineId, u16> {
             protocols.iter().map(|(n, p)| (id(*n), *p)).collect()
+        }
+
+        #[test]
+        fn names_behind_lists_every_listed_peer_below_the_protocol_or_not_known() {
+            let held = listing(&[1, 5, 6, 7]);
+            let me = id(1);
+            let below = HOSTS_SINCE - 1;
+            let some = speaking(&[(1, below), (5, below), (6, HOSTS_SINCE), (9, below)]);
+            assert_eq!(held.names_behind(me, &some, HOSTS_SINCE), ["m5", "m7"]);
+            let all = speaking(&[(5, HOSTS_SINCE), (6, SCHEDULES_SINCE), (7, HOSTS_SINCE)]);
+            assert!(held.names_behind(me, &all, HOSTS_SINCE).is_empty());
         }
 
         #[test]
