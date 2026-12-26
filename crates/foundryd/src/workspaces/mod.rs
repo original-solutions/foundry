@@ -1541,11 +1541,26 @@ impl Inner {
             .filter(|k| k.repo == repo)
             .map(|k| k.refs);
         self.in_fetch_repo(&stem, async |staging: &Path| {
-            match &carried {
+            let carried = match &carried {
                 Some(refs) => self.carry_into(staging, &kept, refs).await?,
-                None => remove_any(&kept).await?,
-            }
+                None => {
+                    remove_any(&kept).await?;
+                    false
+                }
+            };
             let before = self.tracked(clone).await?;
+            if !carried {
+                if lock(&self.failing).contains(&project) {
+                    self.remote_head(staging, repo, auth.as_ref()).await?;
+                }
+                if let Err(e) = self.borrow_from(staging, clone, &before).await {
+                    tracing::warn!(
+                        %project,
+                        error = %e,
+                        "a clone could not lend its objects to its background fetch, which downloads the repo in full"
+                    );
+                }
+            }
             let started = self.clock.now();
             let (after, default) = self.download_ahead(staging, repo, auth.as_ref()).await?;
             let project_lock = self.lock(project);

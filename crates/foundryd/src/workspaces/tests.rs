@@ -10327,6 +10327,24 @@ mod fetch_ahead {
         }
 
         #[tokio::test]
+        async fn a_remote_that_stays_unreachable_costs_one_copy_of_the_clone() {
+            let t = cloned().await;
+            t.wrap(
+                "case \"$(pwd -P)\" in */fetches/*) case \" $* \" in \
+                 *\"+refs/heads/\"*|*\" ls-remote \"*) echo 'fatal: unreachable' >&2; exit 128;; \
+                 esac;; esac",
+            );
+
+            let mark = t.mark();
+            t.round().await;
+            t.round().await;
+            t.round().await;
+
+            let copies = lent(&t, mark);
+            assert_eq!(copies.len(), 1, "{copies:#?}");
+        }
+
+        #[tokio::test]
         async fn a_clone_with_no_refs_is_not_asked_for_its_objects() {
             let t = cloned().await;
             let clone = t.setup.clone_of(t.remote.project);
