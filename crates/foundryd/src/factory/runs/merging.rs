@@ -62,13 +62,74 @@ pub fn next_step(
     settings: Settings<'_>,
     me: MachineId,
 ) -> Result<Next, RunError> {
-    if !queued(&*settings()?, ctx.project.id) {
+    let before = ctx.reads().merge_comment_tries(run);
+    let next = sent_or_next(ctx, run, events, settings, me);
+    let mut reads = ctx.reads();
+    let tried = reads.merge_comment_tries(run) > before;
+    reads.keep_merge_comment_tried(run, tried);
+    next
+}
+
+fn sent_or_next(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+    settings: Settings<'_>,
+    me: MachineId,
+) -> Result<Next, RunError> {
+    if !queued(&*settings()?, ctx.project.id) && !queue_left_unfinished(events) {
         return advance(ctx, run, events, settings, me);
     }
-    match Merging::of(ctx, run, events, settings, me) {
-        Some(merging) => unless_finished(merging.finish_sent()),
-        None => Ok(Next::Later(None)),
+    finish(ctx, run, events)
+}
+
+pub(in crate::factory) fn waits_for_the_next_pass(ctx: &RunContext<'_>, run: &RunId) -> bool {
+    let mut reads = ctx.reads();
+    reads.take_merge_comment_tried(run) && reads.merge_comment_tries(run) < UNSEEN_PASSES
+}
+
+fn queue_left_unfinished(events: &[RunEvent]) -> bool {
+    last_sent(events).is_some_and(|sent| {
+        let past = Past::read(events, &sent.head);
+        sent.from_queue && !past.held && !past.commented
+    })
+}
+
+struct LastSent {
+    head: String,
+    from_queue: bool,
+}
+
+fn last_sent(events: &[RunEvent]) -> Option<LastSent> {
+    let (mut last, mut from_queue) = (None, false);
+    for text in events.iter().filter_map(step_text) {
+        match Step::parse(&text) {
+            Step::QueueJoined { .. } => from_queue = true,
+            Step::QueueLeft { .. } => from_queue = false,
+            Step::MergeSent { head } => last = Some(LastSent { head, from_queue }),
+            _ => {}
+        }
     }
+    last
+}
+
+pub(in crate::factory) fn finish(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+) -> Result<Next, RunError> {
+    let (Some(LastSent { head, .. }), Some(opened)) =
+        (last_sent(events), read_progress(events).last_pr)
+    else {
+        return Ok(Next::Later(None));
+    };
+    let sending = Sending {
+        ctx,
+        run,
+        pr: opened.pr,
+        head: &head,
+    };
+    unless_finished(sending.finish(&Past::read(events, &head)))
 }
 
 fn unless_finished(next: Result<Next, RunError>) -> Result<Next, RunError> {
@@ -97,13 +158,170 @@ impl Past {
                 Step::MergeWaiting { head, wait } if same(&head) => past.waiting = Some(wait),
                 Step::MergeUnknown { head } if same(&head) => past.unknown += 1,
                 Step::MergeHeld { head, .. } if same(&head) => past.held = true,
-                Step::MergeSent { head } if same(&head) => past.sent = true,
+                Step::MergeSent { head } if same(&head) => {
+                    past.sent = true;
+                    past.held = false;
+                }
+                Step::QueueRefused { head, .. } if same(&head) => past.held = true,
                 Step::MergeRecorded { head, sha } if same(&head) => past.recorded = Some(sha),
                 Step::MergeCommented { head } if same(&head) => past.commented = true,
                 _ => {}
             }
         }
         past
+    }
+}
+
+pub(in crate::factory) enum Answered {
+    Merged(Next),
+    Refused(String),
+    Lost(String),
+}
+
+pub(in crate::factory) struct Sending<'a> {
+    pub(in crate::factory) ctx: &'a RunContext<'a>,
+    pub(in crate::factory) run: &'a RunId,
+    pub(in crate::factory) pr: u64,
+    pub(in crate::factory) head: &'a str,
+}
+
+impl Sending<'_> {
+    fn finish(&self, past: &Past) -> Result<Next, RunError> {
+        if past.held || past.commented {
+            return Ok(Next::Later(None));
+        }
+        if let Some(sha) = &past.recorded {
+            return self.comment(sha);
+        }
+        if past.sent {
+            return self.recover();
+        }
+        Ok(Next::Later(None))
+    }
+
+    pub(in crate::factory) fn ask(&self, message: &str) -> Result<Answered, RunError> {
+        let tracker = self.ctx.tracker()?;
+        self.write(&Step::MergeSent {
+            head: self.head.to_owned(),
+        })?;
+        match tracker.squash_merge(self.ctx.repo(), self.pr, self.head, message) {
+            Ok(SquashMerge::Merged { sha }) => {
+                self.recorded(&sha)?;
+                Ok(Answered::Merged(self.comment(&sha)?))
+            }
+            Ok(SquashMerge::Refused { message }) => Ok(Answered::Refused(self.one_line(&message))),
+            Err(error) => Ok(Answered::Lost(format!(
+                "error: the answer to the merge was lost: {error}"
+            ))),
+        }
+    }
+
+    fn send(&self, message: &str) -> Result<Next, RunError> {
+        match self.ask(message)? {
+            Answered::Merged(next) => Ok(next),
+            Answered::Refused(message) => {
+                self.held(MergeHeld::Refused { message })?;
+                Ok(Next::Later(None))
+            }
+            Answered::Lost(why) => Ok(Next::Held(Some(why))),
+        }
+    }
+
+    fn recover(&self) -> Result<Next, RunError> {
+        let pull = match self.ctx.tracker()?.pull_to_merge(self.ctx.repo(), self.pr) {
+            Ok(pull) => pull,
+            Err(error) => {
+                return Ok(Next::Held(Some(format!(
+                    "error: the pull request could not be read after its merge was sent: {error}"
+                ))));
+            }
+        };
+        if pull.open {
+            self.held(MergeHeld::Lost)?;
+            return Ok(Next::Held(None));
+        }
+        match pull.merge_commit_sha.as_deref() {
+            Some(sha) if self.merged_by_the_factory(&pull) => {
+                self.recorded(sha)?;
+                Ok(Next::Held(None))
+            }
+            _ => Ok(Next::Later(None)),
+        }
+    }
+
+    fn merged_by_the_factory(&self, pull: &PullToMerge) -> bool {
+        pull.merged
+            && pull.head_sha.eq_ignore_ascii_case(self.head)
+            && pull.merged_by.as_ref().is_some_and(|by| {
+                self.ctx
+                    .project
+                    .identity()
+                    .is_factory(&by.login, by.typename.as_deref())
+            })
+    }
+
+    fn recorded(&self, sha: &str) -> Result<(), RunError> {
+        self.write(&Step::MergeRecorded {
+            head: self.head.to_owned(),
+            sha: sha.to_owned(),
+        })?;
+        self.ctx.reads().forget_pull_request(self.run);
+        Ok(())
+    }
+
+    fn comment(&self, sha: &str) -> Result<Next, RunError> {
+        if self.ctx.reads().merge_comment_tries(self.run) >= UNSEEN_PASSES {
+            return Ok(Next::Later(None));
+        }
+        let why = match self.posted(sha) {
+            Ok(Ok(())) => {
+                self.write(&Step::MergeCommented {
+                    head: self.head.to_owned(),
+                })?;
+                return Ok(Next::Later(None));
+            }
+            Ok(Err(why)) => why,
+            Err(error @ (RunError::LeaseLost(_) | RunError::Ledger(_) | RunError::Store(_))) => {
+                return Err(error);
+            }
+            Err(error) => error.to_string(),
+        };
+        let note = Some(format!("error: the merge comment was not posted: {why}"));
+        if self.ctx.reads().keep_merge_comment_try(self.run) >= UNSEEN_PASSES {
+            return Ok(Next::Later(note));
+        }
+        Ok(Next::Held(note))
+    }
+
+    fn posted(&self, sha: &str) -> Result<Result<(), String>, RunError> {
+        let poster = match self.ctx.council_poster()? {
+            Ok(poster) => poster,
+            Err(why) => return Ok(Err(why)),
+        };
+        let marker = council::merged_marker(self.run, sha);
+        let repo = self.ctx.repo();
+        if poster.marked(repo, self.pr, &marker)?.is_none() {
+            let text = self.ctx.hidden(&council::merged_text(sha), COMMENT)?;
+            poster.post(repo, self.pr, &text, &marker)?;
+        }
+        Ok(Ok(()))
+    }
+
+    fn held(&self, held: MergeHeld) -> Result<(), RunError> {
+        self.write(&Step::MergeHeld {
+            head: self.head.to_owned(),
+            held,
+        })
+    }
+
+    fn write(&self, step: &Step) -> Result<(), RunError> {
+        let cause = Cause::new(CauseStep::Gate, "merge");
+        self.ctx.write_step(self.run, step, &cause)
+    }
+
+    fn one_line(&self, text: &str) -> String {
+        let hidden = self.ctx.hide(text);
+        hidden.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 }
 
@@ -143,7 +361,7 @@ impl<'a> Merging<'a> {
     fn step(&self) -> Result<Next, RunError> {
         let past = Past::read(self.events, &self.pass.head);
         if past.held || past.commented || past.recorded.is_some() || past.sent {
-            return self.finish(&past);
+            return self.sending().finish(&past);
         }
         if feedback::waiting(self.events) {
             self.look(true, None);
@@ -155,21 +373,13 @@ impl<'a> Merging<'a> {
         self.decide(&past)
     }
 
-    fn finish_sent(&self) -> Result<Next, RunError> {
-        self.finish(&Past::read(self.events, &self.pass.head))
-    }
-
-    fn finish(&self, past: &Past) -> Result<Next, RunError> {
-        if past.held || past.commented {
-            return Ok(Next::Later(None));
+    fn sending(&self) -> Sending<'_> {
+        Sending {
+            ctx: self.ctx,
+            run: self.run,
+            pr: self.pr,
+            head: &self.pass.head,
         }
-        if let Some(sha) = &past.recorded {
-            return self.comment(sha);
-        }
-        if past.sent {
-            return self.recover();
-        }
-        Ok(Next::Later(None))
     }
 
     fn look(&self, left: bool, at: Option<Duration>) {
@@ -283,7 +493,7 @@ impl<'a> Merging<'a> {
             return Ok(Next::Later(None));
         }
         self.ctx.reads().keep_merge_look(self.run, None);
-        self.send(&message)
+        self.sending().send(&message)
     }
 
     fn stops(&self, past: &Past) -> Result<Option<Next>, RunError> {
@@ -303,143 +513,27 @@ impl<'a> Merging<'a> {
     }
 
     fn fails(&self, condition: usize, words: &str) -> Result<Next, RunError> {
-        let words = self.one_line(words);
-        self.held(MergeHeld::Condition { condition, words })?;
+        let words = self.sending().one_line(words);
+        self.sending()
+            .held(MergeHeld::Condition { condition, words })?;
         self.ctx.reads().keep_merge_look(self.run, None);
         Ok(Next::Later(None))
     }
 
     fn wait(&self, past: &Past, wait: &str, facts: &MergeFacts) -> Result<(), RunError> {
-        let wait = self.one_line(wait);
+        let wait = self.sending().one_line(wait);
         let head = &self.pass.head;
         if past.waiting.as_ref() != Some(&wait) {
-            self.write(&Step::MergeWaiting {
+            self.sending().write(&Step::MergeWaiting {
                 head: head.clone(),
                 wait,
             })?;
         }
         if matches!(facts.mergeable, Some(Mergeable::Unknown { .. })) {
-            self.write(&Step::MergeUnknown { head: head.clone() })?;
+            self.sending()
+                .write(&Step::MergeUnknown { head: head.clone() })?;
         }
         Ok(())
-    }
-
-    fn send(&self, message: &str) -> Result<Next, RunError> {
-        let head = &self.pass.head;
-        let repo = self.ctx.repo();
-        let tracker = self.ctx.tracker()?;
-        self.write(&Step::MergeSent { head: head.clone() })?;
-        match tracker.squash_merge(repo, self.pr, head, message) {
-            Ok(SquashMerge::Merged { sha }) => {
-                self.recorded(&sha)?;
-                self.comment(&sha)
-            }
-            Ok(SquashMerge::Refused { message }) => {
-                let message = self.one_line(&message);
-                self.held(MergeHeld::Refused { message })?;
-                Ok(Next::Later(None))
-            }
-            Err(error) => Ok(Next::Held(Some(format!(
-                "error: the answer to the merge was lost: {error}"
-            )))),
-        }
-    }
-
-    fn recover(&self) -> Result<Next, RunError> {
-        let pull = match self.ctx.tracker()?.pull_to_merge(self.ctx.repo(), self.pr) {
-            Ok(pull) => pull,
-            Err(error) => {
-                return Ok(Next::Held(Some(format!(
-                    "error: the pull request could not be read after its merge was sent: {error}"
-                ))));
-            }
-        };
-        if pull.open {
-            self.held(MergeHeld::Lost)?;
-            return Ok(Next::Held(None));
-        }
-        match pull.merge_commit_sha.as_deref() {
-            Some(sha) if self.merged_by_the_factory(&pull) => {
-                self.recorded(sha)?;
-                Ok(Next::Held(None))
-            }
-            _ => Ok(Next::Later(None)),
-        }
-    }
-
-    fn merged_by_the_factory(&self, pull: &PullToMerge) -> bool {
-        pull.merged
-            && pull.head_sha.eq_ignore_ascii_case(&self.pass.head)
-            && pull.merged_by.as_ref().is_some_and(|by| {
-                self.ctx
-                    .project
-                    .identity()
-                    .is_factory(&by.login, by.typename.as_deref())
-            })
-    }
-
-    fn recorded(&self, sha: &str) -> Result<(), RunError> {
-        self.write(&Step::MergeRecorded {
-            head: self.pass.head.clone(),
-            sha: sha.to_owned(),
-        })?;
-        self.ctx.reads().forget_pull_request(self.run);
-        Ok(())
-    }
-
-    fn comment(&self, sha: &str) -> Result<Next, RunError> {
-        if self.ctx.reads().merge_comment_tries(self.run) >= UNSEEN_PASSES {
-            return Ok(Next::Later(None));
-        }
-        let why = match self.posted(sha) {
-            Ok(Ok(())) => {
-                self.write(&Step::MergeCommented {
-                    head: self.pass.head.clone(),
-                })?;
-                return Ok(Next::Later(None));
-            }
-            Ok(Err(why)) => why,
-            Err(error @ (RunError::LeaseLost(_) | RunError::Ledger(_) | RunError::Store(_))) => {
-                return Err(error);
-            }
-            Err(error) => error.to_string(),
-        };
-        let note = Some(format!("error: the merge comment was not posted: {why}"));
-        if self.ctx.reads().keep_merge_comment_try(self.run) >= UNSEEN_PASSES {
-            return Ok(Next::Later(note));
-        }
-        Ok(Next::Held(note))
-    }
-
-    fn posted(&self, sha: &str) -> Result<Result<(), String>, RunError> {
-        let poster = match self.ctx.council_poster()? {
-            Ok(poster) => poster,
-            Err(why) => return Ok(Err(why)),
-        };
-        let marker = council::merged_marker(self.run, sha);
-        let repo = self.ctx.repo();
-        if poster.marked(repo, self.pr, &marker)?.is_none() {
-            let text = self.ctx.hidden(&council::merged_text(sha), COMMENT)?;
-            poster.post(repo, self.pr, &text, &marker)?;
-        }
-        Ok(Ok(()))
-    }
-
-    fn held(&self, held: MergeHeld) -> Result<(), RunError> {
-        self.write(&Step::MergeHeld {
-            head: self.pass.head.clone(),
-            held,
-        })
-    }
-
-    fn write(&self, step: &Step) -> Result<(), RunError> {
-        let cause = Cause::new(CauseStep::Gate, "merge");
-        self.ctx.write_step(self.run, step, &cause)
-    }
-
-    fn one_line(&self, text: &str) -> String {
-        let hidden = self.ctx.hide(text);
-        hidden.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
     fn facts(&self, passes: u32) -> Result<Option<MergeFacts>, RunError> {
@@ -836,7 +930,7 @@ mod merging {
     };
     use crate::factory::github::{NoPoster, TrackerError};
     use crate::factory::ledger::events::{Event, names};
-    use crate::factory::ledger::steps::{ReadResult, Ruled, Ruling};
+    use crate::factory::ledger::steps::{QueueJoinedBy, ReadResult, Ruled, Ruling};
     use crate::factory::runs::activity::merge_note;
     use crate::factory::runs::gating::GateStep;
     use crate::factory::runs::gating::tests::council::{
@@ -2447,6 +2541,50 @@ mod merging {
             });
         }
 
+        fn joined() -> Step {
+            Step::QueueJoined {
+                head: HEAD.into(),
+                by: QueueJoinedBy::Press,
+            }
+        }
+
+        fn left() -> Step {
+            Step::QueueLeft {
+                head: HEAD.into(),
+                why: "the queue is off".into(),
+            }
+        }
+
+        #[test]
+        fn a_merge_sent_after_the_queue_was_left_is_not_the_queues_to_finish() {
+            let mut flow = ready();
+            flow.rig.config.autonomy = Autonomy::Pr;
+            flow.wrote(&joined());
+            flow.wrote(&left());
+            flow.sent();
+            flow.rig.fake.merged_by(REPO, PR, factory(), SQUASHED_AS);
+            assert_eq!(finishes(&flow), LATER);
+            assert_eq!(flow.count("merge-recorded "), 0);
+        }
+
+        #[test]
+        fn a_merge_the_queue_sent_is_recorded_and_commented_once_after_it_is_turned_off() {
+            for autonomy in [Autonomy::Merge, Autonomy::Pr] {
+                let mut flow = ready();
+                flow.rig.config.autonomy = autonomy;
+                flow.wrote(&joined());
+                flow.sent();
+                flow.wrote(&left());
+                flow.rig.fake.merged_by(REPO, PR, factory(), SQUASHED_AS);
+                assert_eq!(finishes(&flow), Next::Held(None));
+                assert_eq!(finishes(&flow), LATER);
+                assert_eq!(finishes(&flow), LATER);
+                assert_eq!(flow.count("merge-recorded "), 1);
+                assert_eq!(flow.undo_comments().len(), 1);
+                assert!(flow.merges().is_empty());
+            }
+        }
+
         #[test]
         fn a_merge_github_lost_before_the_queue_was_on_is_held_and_never_sent_again() {
             each_with_the_queue_on(|flow| {
@@ -2457,6 +2595,22 @@ mod merging {
                 assert_eq!(flow.count("merge-held "), 1);
                 assert!(flow.merges().is_empty());
             });
+        }
+
+        #[test]
+        fn a_merge_the_queue_was_refused_is_no_lost_answer_and_is_never_sent_again_without_it() {
+            let flow = ready();
+            flow.sent();
+            flow.wrote(&Step::QueueRefused {
+                head: HEAD.into(),
+                k: 1,
+                tip: SQUASHED_AS.into(),
+                words: "Base branch was modified.".into(),
+            });
+            let steps = flow.steps();
+            assert_eq!(finishes(&flow), LATER);
+            assert_eq!(flow.steps(), steps);
+            assert!(flow.merges().is_empty());
         }
 
         #[test]

@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -7,12 +7,12 @@ use serde_json::json;
 
 use super::*;
 use crate::factory::config::Review;
-use crate::factory::github::Tracker;
 use crate::factory::github::fake::{FakeIssue, FakePull, Op, approval_history};
 use crate::factory::github::read::{
     BranchRules, ChangedFile, ChecksRule, RefJob, RefRun, RulesetView, RunPull, WorkflowRun,
 };
 use crate::factory::github::{CheckState, CheckStatus};
+use crate::factory::github::{Hiding, Poster, Tracker};
 use crate::factory::ledger::events::{Event, Outcome};
 use crate::factory::lifecycle::state::State;
 use crate::factory::runs::testing::{LABELED_AT, LOGIN, REPO, Rig, clocked, project_id};
@@ -23,10 +23,12 @@ mod board_lines;
 mod building;
 mod cleaning;
 mod failing;
+mod histories;
 mod holds;
 mod joining;
 mod landed_untested;
 mod landing;
+mod merging;
 mod order;
 mod restarting;
 mod sending_back;
@@ -68,6 +70,9 @@ struct Queue {
     generation: u64,
     runs: AtomicU64,
     heads: RefCell<BTreeMap<u64, String>>,
+    pulls: RefCell<BTreeSet<u64>>,
+    only_tests: Cell<bool>,
+    settings_change: Cell<Option<fn(&mut SharedSettings)>>,
 }
 
 impl Queue {
@@ -79,6 +84,14 @@ impl Queue {
         rig.config.gate_in_ci = true;
         rig.config.required_checks = vec!["lint".into()];
         rig.settings.project.merge_queue = MergeQueue::Auto;
+        rig.tracker = Hiding::new(rig.fake.clone(), Arc::new(|text: &str| text.to_owned()))
+            .with_poster(Arc::new(|| {
+                Ok(Poster {
+                    login: LOGIN.into(),
+                    token: "ghs_queue_poster_token".into(),
+                })
+            }))
+            .with_council_poster(rig.fake.council_posting());
         let mut shared = SharedSettings::default();
         shared.project_factory.insert(
             project_id(),
@@ -94,6 +107,9 @@ impl Queue {
             generation: 1,
             runs: AtomicU64::new(100),
             heads: RefCell::default(),
+            pulls: RefCell::default(),
+            only_tests: Cell::new(false),
+            settings_change: Cell::new(None),
         };
         queue.main_is_at(TIP);
         queue.main_says(TIP, "success");
@@ -193,6 +209,7 @@ impl Queue {
             previous_filename: None,
         }];
         fake.put_pull(REPO, pull);
+        self.pulls.borrow_mut().insert(pr);
         self.head_says(pr, CheckState::Passed);
         fake.put_workflow_run(
             REPO,
@@ -310,7 +327,19 @@ impl Queue {
     }
 
     fn try_pass(&self) -> Result<Board, RunError> {
-        drive(&self.rig.ctx(), &self.shared, me())
+        let done = drive(&self.rig.ctx(), &self.shared, me(), &|| Ok(self.newest()));
+        for pr in self.pulls.borrow().iter() {
+            if let Some(sha) = self.landed_as(*pr) {
+                self.config_at(&sha, CONFIG);
+            }
+        }
+        done
+    }
+
+    fn tests_only(&self, run: impl FnOnce()) {
+        self.only_tests.set(true);
+        run();
+        self.only_tests.set(false);
     }
 
     fn pass(&self) -> Board {
@@ -447,8 +476,32 @@ impl Queue {
         records.add(project_id(), press).unwrap();
     }
 
+    fn newest(&self) -> Arc<SharedSettings> {
+        let mut shared = self.shared.clone();
+        if let Some(factory) = shared.project_factory.get_mut(&project_id()) {
+            factory.merge_queue = match self.only_tests.get() {
+                true => MergeQueue::Off,
+                false => self.rig.settings.project.merge_queue,
+            };
+        }
+        if let Some(change) = self.settings_change.take() {
+            change(&mut shared);
+        }
+        Arc::new(shared)
+    }
+
+    fn landed_as(&self, pr: u64) -> Option<String> {
+        self.rig.fake.quietly(|| {
+            let pull = self.rig.fake.pull_to_merge(REPO, pr).ok()?;
+            pull.merged.then_some(pull.merge_commit_sha).flatten()
+        })
+    }
+
     fn merges_at_its_candidate(&self, pr: u64) -> String {
         use crate::factory::github::SquashMerge;
+        if let Some(sha) = self.landed_as(pr) {
+            return sha;
+        }
         let merged = self
             .rig
             .fake

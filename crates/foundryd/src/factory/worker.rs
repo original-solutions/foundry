@@ -1164,6 +1164,11 @@ pub trait FleetView: Send + Sync {
         false
     }
 
+    fn session_ended(&self, session: SessionId) -> bool {
+        let _ = session;
+        false
+    }
+
     /// Whether `target` has been heard from.
     fn online(&self, target: Target) -> bool;
 
@@ -1686,6 +1691,11 @@ pub trait HostSource: Send + Sync {
         let _ = session;
         None
     }
+
+    fn session_ended(&self, session: SessionId) -> bool {
+        let _ = session;
+        false
+    }
 }
 
 /// What a pass reads when its project may be on a host: the fleet's [`StoreView`] and, for a
@@ -1763,6 +1773,11 @@ impl FleetView for HostedView<'_> {
 
     fn session_cut_off(&self, session: SessionId) -> bool {
         self.fleet.session_cut_off(session)
+    }
+
+    fn session_ended(&self, session: SessionId) -> bool {
+        self.host
+            .is_some_and(|(_, host)| host.session_ended(session))
     }
 
     fn online(&self, target: Target) -> bool {

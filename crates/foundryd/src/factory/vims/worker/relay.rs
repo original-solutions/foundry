@@ -630,7 +630,7 @@ impl VimsWorker<'_> {
             reason: e.to_string(),
             prompts: None,
         })?;
-        if ending(entry) || turns_ending(entry) {
+        if end_recorded(entry) {
             return Err(SendRefused::NoSuchSession);
         }
         if !relay.owns(session) {
@@ -791,7 +791,7 @@ impl VimsWorker<'_> {
             return end(sent);
         }
         match relay.with(session, |owner, ctx| (owner.kill(ctx), owner.sent())) {
-            None if self.not_the_runs(relay, run, entry) => Ok(()),
+            None if ending(entry) || self.not_the_runs(relay, run, entry) => Ok(()),
             None => Err(WorkerError::Unreachable(
                 "the relay holds no owner for the session yet, so it is not killed yet".into(),
             )),

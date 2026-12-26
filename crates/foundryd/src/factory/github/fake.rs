@@ -542,9 +542,12 @@ struct Repo {
     commits: BTreeMap<String, CommitShape>,
     trees: BTreeMap<String, Contents>,
     scripted_merges: BTreeMap<(String, String), FakeMerge>,
+    stacked: BTreeMap<String, String>,
     comparisons: BTreeMap<(String, String), Option<Comparison>>,
     test_merges: BTreeMap<u64, TestMerge>,
     move_before_send: Option<(String, String)>,
+    move_during_send: Option<(String, String)>,
+    commit_messages: BTreeMap<u64, Vec<String>>,
     ref_runs: Vec<(RefRun, Vec<RefJob>)>,
     pull_labels: BTreeMap<u64, Vec<String>>,
     made: u64,
@@ -660,6 +663,7 @@ pub enum FakeMerge {
 struct Contents {
     root: String,
     heads: BTreeSet<String>,
+    reverts: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -687,6 +691,7 @@ impl Repo {
         let contents = Contents {
             root: sha.to_owned(),
             heads: BTreeSet::new(),
+            reverts: BTreeSet::new(),
         };
         let shape = CommitShape {
             tree: self.keep_tree(contents),
@@ -708,6 +713,12 @@ impl Repo {
             &["tree", &contents.root]
                 .into_iter()
                 .chain(contents.heads.iter().map(String::as_str))
+                .chain(
+                    contents
+                        .reverts
+                        .iter()
+                        .flat_map(|head| ["part reverted by", head.as_str()]),
+                )
                 .collect::<Vec<_>>(),
         );
         self.trees.insert(id.clone(), contents);
@@ -746,6 +757,17 @@ impl Repo {
         let base = self.learn(onto).tree;
         let mut contents = self.trees[&base].clone();
         let fresh = contents.heads.insert(head.to_owned());
+        if let Some(below) = self.stacked.get(head)
+            && (self.holds(onto, below) || !contents.heads.contains(below))
+        {
+            contents.reverts.insert(head.to_owned());
+        }
+        if fresh {
+            let stacked = &self.stacked;
+            contents
+                .reverts
+                .retain(|above| stacked.get(above).is_none_or(|below| below != head));
+        }
         match tree {
             Some(id) => {
                 self.trees.entry(id.clone()).or_insert(contents);
@@ -967,6 +989,10 @@ fn key(repo: &str) -> String {
     repo.to_ascii_lowercase()
 }
 
+pub const BASE_MOVED: &str = "Base branch was modified. Review and try the merge again.";
+
+pub struct Stopped;
+
 #[derive(Debug, Default)]
 struct Hub {
     repos: BTreeMap<String, Repo>,
@@ -981,6 +1007,21 @@ struct Hub {
     director_calls: Vec<DirectorCall>,
     director_later: usize,
     holds: Vec<Hold>,
+    hooks: Vec<Hook>,
+}
+
+type HookRun = Box<dyn FnOnce(&FakeGitHub) + Send>;
+
+struct Hook {
+    op: Op,
+    after: bool,
+    run: Option<HookRun>,
+}
+
+impl std::fmt::Debug for Hook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "hook on {:?}", self.op)
+    }
 }
 
 #[derive(Debug)]
@@ -1036,10 +1077,21 @@ impl FakeDirector {
         line: String,
         run: impl FnOnce() -> Result<T, TrackerError>,
     ) -> Result<T, TrackerError> {
-        match entered(self.lock(), op, line) {
+        self.stops(op, false);
+        let answer = match entered(self.lock(), op, line) {
             None => run(),
             Some(Fault::Fail) => Err(injected(op, "injected failure")),
             Some(Fault::Lose) => run().and_then(|_| Err(injected(op, "answer lost"))),
+        };
+        self.stops(op, true);
+        answer
+    }
+
+    fn stops(&self, op: Op, after: bool) {
+        let hook = self.lock().take_hook(op, after);
+        if let Some(hook) = hook {
+            assert!(hook.run.is_none(), "{op:?} takes a stop and no change");
+            std::panic::resume_unwind(Box::new(Stopped));
         }
     }
 }
@@ -1184,6 +1236,17 @@ impl Hub {
         self.next_comment
     }
 
+    fn take_hook(&mut self, op: Op, after: bool) -> Option<Hook> {
+        if self.quiet == Some(std::thread::current().id()) {
+            return None;
+        }
+        let at = self
+            .hooks
+            .iter()
+            .position(|hook| hook.op == op && hook.after == after)?;
+        Some(self.hooks.remove(at))
+    }
+
     fn enter(&mut self, op: Op, line: String) -> Option<Fault> {
         if self.quiet == Some(std::thread::current().id()) {
             return None;
@@ -1308,6 +1371,10 @@ impl FakeGitHub {
             .default_branch = default_branch.to_owned();
     }
 
+    pub fn set_default_branch(&self, repo: &str, branch: &str) {
+        self.edit(repo, |at| branch.clone_into(&mut at.default_branch));
+    }
+
     pub fn set_tip(&self, repo: &str, branch: &str, sha: &str) {
         self.edit(repo, |at| at.move_tip(branch, sha));
     }
@@ -1318,11 +1385,65 @@ impl FakeGitHub {
         });
     }
 
+    pub fn before(&self, op: Op, run: impl FnOnce(&FakeGitHub) + Send + 'static) {
+        self.lock().hooks.push(Hook {
+            op,
+            after: false,
+            run: Some(Box::new(run)),
+        });
+    }
+
+    pub fn stop_before(&self, op: Op) {
+        self.stop(op, false);
+    }
+
+    pub fn stop_after(&self, op: Op) {
+        self.stop(op, true);
+    }
+
+    fn stop(&self, op: Op, after: bool) {
+        self.lock().hooks.push(Hook {
+            op,
+            after,
+            run: None,
+        });
+    }
+
+    pub fn move_tip_during_send(&self, repo: &str, branch: &str, sha: &str) {
+        self.edit(repo, |at| {
+            at.move_during_send = Some((branch.to_owned(), sha.to_owned()));
+        });
+    }
+
+    pub fn put_commit_messages(&self, repo: &str, pr: u64, messages: &[&str]) {
+        let messages = messages.iter().map(|text| (*text).to_owned()).collect();
+        self.edit(repo, |at| {
+            at.commit_messages.insert(pr, messages);
+        });
+    }
+
     pub fn put_merge(&self, repo: &str, onto: &str, head: &str, merge: FakeMerge) {
         self.edit(repo, |at| {
             at.scripted_merges
                 .insert((onto.to_owned(), head.to_owned()), merge);
         });
+    }
+
+    pub fn forget_faults(&self) {
+        let mut hub = self.lock();
+        hub.fails.clear();
+        hub.loses.clear();
+        hub.hooks.clear();
+    }
+
+    pub fn stack_reverting_part(&self, repo: &str, above: &str, below: &str) {
+        self.edit(repo, |at| {
+            at.stacked.insert(above.to_owned(), below.to_owned());
+        });
+    }
+
+    pub fn forget_merges(&self, repo: &str) {
+        self.edit(repo, |at| at.scripted_merges.clear());
     }
 
     pub fn put_comparison(&self, repo: &str, base: &str, head: &str, comparison: Comparison) {
@@ -1431,6 +1552,12 @@ impl FakeGitHub {
     pub fn refuse_merge(&self, repo: &str, pr: u64, message: &str) {
         self.edit(repo, |at| {
             at.refusals.insert(pr, message.to_owned());
+        });
+    }
+
+    pub fn accept_merge(&self, repo: &str, pr: u64) {
+        self.edit(repo, |at| {
+            at.refusals.remove(&pr);
         });
     }
 
@@ -1688,14 +1815,26 @@ impl FakeGitHub {
         line: String,
         run: impl FnOnce() -> Result<T, TrackerError>,
     ) -> Result<T, TrackerError> {
-        match entered(self.lock(), op, line) {
+        self.hooked(op, false);
+        let answer = match entered(self.lock(), op, line) {
             None => run(),
             Some(Fault::Fail) => Err(injected(op, "injected failure")),
             Some(Fault::Lose) => run().and_then(|_| Err(injected(op, "answer lost"))),
+        };
+        self.hooked(op, true);
+        answer
+    }
+
+    fn hooked(&self, op: Op, after: bool) {
+        let hook = self.lock().take_hook(op, after);
+        match hook {
+            None => {}
+            Some(Hook { run: Some(run), .. }) => self.quietly(|| run(self)),
+            Some(Hook { run: None, .. }) => std::panic::resume_unwind(Box::new(Stopped)),
         }
     }
 
-    fn quietly<T>(&self, run: impl FnOnce() -> T) -> T {
+    pub(in crate::factory) fn quietly<T>(&self, run: impl FnOnce() -> T) -> T {
         let before = self.lock().quiet.replace(std::thread::current().id());
         let answer = run();
         self.lock().quiet = before;
@@ -2301,7 +2440,11 @@ impl Tracker for FakeGitHub {
     fn squash_message(&self, repo: &str, pr: u64) -> Result<String, TrackerError> {
         self.read(Op::SquashMessage, pr.to_string(), repo, |at| {
             let title = &at.pulls.get(&pr).ok_or_else(not_found)?.title;
-            Ok(format!("* {title}"))
+            let messages = at.commit_messages.get(&pr);
+            Ok(messages.map_or_else(
+                || format!("* {title}"),
+                |messages| super::write::squash_body(messages.iter().map(String::as_str)),
+            ))
         })
     }
 
@@ -2317,6 +2460,12 @@ impl Tracker for FakeGitHub {
         self.write(Op::SquashMerge, line, repo, |at| {
             if let Some((branch, tip)) = at.move_before_send.take() {
                 at.move_tip(&branch, &tip);
+            }
+            if let Some((branch, tip)) = at.move_during_send.take() {
+                at.move_tip(&branch, &tip);
+                return Ok(SquashMerge::Refused {
+                    message: BASE_MOVED.into(),
+                });
             }
             let refusal = at.refusals.get(&pr).cloned();
             let pull = &at.pull_mut(pr)?.pull;
@@ -4679,6 +4828,27 @@ mod merge_queue {
         assert_ne!(last, landed);
         assert_eq!(tip(&hub, "main"), last);
         assert_eq!(tree_of(&hub, &last), second_tree);
+    }
+
+    #[test]
+    fn a_stacked_branch_takes_part_of_the_one_below_out_only_where_its_history_holds_it() {
+        let trees = |stacked: bool| {
+            let hub = hub();
+            if stacked {
+                hub.stack_reverting_part(REPO, SECOND, HEAD);
+            }
+            let (below, _) = candidate(&hub, "1-1", TIP, HEAD);
+            let (_, after_a_squash) = candidate(&hub, "2-1", &below, SECOND);
+            let (two_parents, _) = merged(&hub, BUILD, TIP, HEAD);
+            let build = "foundry-queue-build/2-2";
+            let (_, after_a_merge) = merged(&hub, build, &two_parents, SECOND);
+            (after_a_squash, after_a_merge)
+        };
+        let (plain_squash, plain_merge) = trees(false);
+        assert_eq!(plain_squash, plain_merge);
+        let (after_a_squash, after_a_merge) = trees(true);
+        assert_eq!(after_a_squash, plain_squash);
+        assert_ne!(after_a_merge, plain_merge);
     }
 
     #[test]

@@ -268,6 +268,7 @@ struct Kept {
     council_start: Option<Duration>,
     council_fault: Option<String>,
     merge_comment_tries: u32,
+    merge_comment_tried: bool,
     merge_look: Option<MergeLook>,
 }
 
@@ -462,6 +463,19 @@ impl RunReads {
         let kept = self.runs.entry(run.clone()).or_default();
         kept.merge_comment_tries += 1;
         kept.merge_comment_tries
+    }
+
+    pub(super) fn keep_merge_comment_tried(&mut self, run: &RunId, tried: bool) {
+        if tried || self.runs.contains_key(run) {
+            let kept = self.runs.entry(run.clone()).or_default();
+            kept.merge_comment_tried = tried;
+        }
+    }
+
+    pub(super) fn take_merge_comment_tried(&mut self, run: &RunId) -> bool {
+        self.runs
+            .get_mut(run)
+            .is_some_and(|kept| std::mem::take(&mut kept.merge_comment_tried))
     }
 
     pub(super) fn merge_look(&self, run: &RunId) -> Option<MergeLook> {

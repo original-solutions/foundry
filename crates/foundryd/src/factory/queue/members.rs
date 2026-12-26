@@ -6,7 +6,9 @@ use super::candidate;
 use super::entry::{Facts, Project};
 use super::history::{self, Made, Now, Past, Written};
 use super::landed;
-use super::rules::{Built, Check, CheckState, Content, Landing, Merged, Place, Pull, StepOut};
+use super::rules::{
+    Built, Candidate, Check, CheckState, Content, Landing, Merged, Place, Pull, StepOut,
+};
 use crate::factory::config::ProjectConfig;
 use crate::factory::github::read::{CommitShape, Comparison};
 use crate::factory::github::{RefCheck, RefCheckState};
@@ -33,6 +35,8 @@ pub struct Queues {
     pub(super) branch: Option<String>,
     pub(super) closed: Option<u64>,
     pub(super) landed: BTreeMap<u64, landed::Read>,
+    pub(super) verified: BTreeSet<String>,
+    pub(super) untested: Option<(u64, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -144,6 +148,13 @@ impl Member {
         }
     }
 
+    pub(super) fn asked_under(&self, pull: u64, k: u32) -> bool {
+        pull == self.pull
+            && self
+                .joined_under()
+                .is_some_and(|head| self.past.named.get(&k).is_some_and(|named| named == head))
+    }
+
     pub(super) fn unanswered(&self) -> bool {
         matches!(self.now.place, Place::Out(StepOut::Unanswered { .. }))
     }
@@ -177,6 +188,16 @@ fn ready_since(events: &[RunEvent]) -> u64 {
 pub(super) struct Gathered {
     pub(super) members: Vec<Member>,
     pub(super) ended: BTreeMap<u64, Past>,
+}
+
+impl Gathered {
+    pub(super) fn pasts(&self) -> Vec<(u64, &Past)> {
+        let ended = self.ended.iter().map(|(pull, past)| (*pull, past));
+        let members = self.members.iter();
+        ended
+            .chain(members.map(|member| (member.pull, &member.past)))
+            .collect()
+    }
 }
 
 pub(super) fn gather(
@@ -296,6 +317,25 @@ fn same_tree(past: &Past, content: &Content) -> Vec<Content> {
         .collect()
 }
 
+fn landing_of(ctx: &RunContext<'_>, member: &Member, candidate: &Candidate) -> Option<Landing> {
+    let reads = ctx.reads();
+    let landings = &reads.queue.landings;
+    let earlier = || {
+        landings
+            .iter()
+            .rev()
+            .filter(|((pull, k), landing)| {
+                *k < candidate.build && member.asked_under(*pull, *k) && landing.tip == candidate.on
+            })
+            .map(|(_, landing)| landing)
+            .next()
+    };
+    landings
+        .get(&(member.pull, candidate.build))
+        .or_else(earlier)
+        .cloned()
+}
+
 pub(super) fn pulls(
     ctx: &RunContext<'_>,
     members: &[Member],
@@ -309,12 +349,7 @@ pub(super) fn pulls(
             let mut candidate = member.now.candidate.clone();
             let mut earlier = Vec::new();
             if let Some(candidate) = &mut candidate {
-                candidate.landing = ctx
-                    .reads()
-                    .queue
-                    .landings
-                    .get(&(member.pull, candidate.build))
-                    .cloned();
+                candidate.landing = landing_of(ctx, member, candidate);
                 if let Built::Made(content) = &candidate.result {
                     earlier = same_tree(&member.past, content);
                     candidate.built_ms = built_ms(ctx, member, &content.commit);

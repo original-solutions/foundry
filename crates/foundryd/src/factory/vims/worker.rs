@@ -32,7 +32,7 @@
 //! wait, with Vims's reason, and [`HostWorker::host_place`] and [`HostWorker::host_state`] say it. Such a
 //! wait spends no retry and holds no slot for a create that was refused.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -986,6 +986,10 @@ fn is_gate(role: Role) -> bool {
 fn ending(entry: &VimsWorkspace) -> bool {
     entry.attempts.contains_key(&Step::Stop.to_string())
         || entry.attempts.contains_key(&Step::Remove.to_string())
+}
+
+fn end_recorded(entry: &VimsWorkspace) -> bool {
+    ending(entry) || turns::turns_ending(entry)
 }
 
 /// `text` as one shell word: in single quotes, a quote inside it closed, escaped and opened.
@@ -3698,6 +3702,7 @@ pub struct VimsView {
     terminals: BTreeMap<TerminalId, (TerminalState, Option<i32>)>,
     sessions: BTreeMap<SessionId, turns::Seen>,
     session_by_workspace: BTreeMap<WorkspaceId, SessionId>,
+    ended: BTreeSet<SessionId>,
 }
 
 impl VimsView {
@@ -3766,6 +3771,7 @@ impl VimsView {
         let mut terminals = BTreeMap::new();
         let mut sessions = BTreeMap::new();
         let mut session_by_workspace = BTreeMap::new();
+        let mut ended = BTreeSet::new();
         // The turns are read only while Vims answers; otherwise from what this holder knows.
         let reading = vims.filter(|_| online);
         for host in runs {
@@ -3791,6 +3797,9 @@ impl VimsView {
                     },
                 });
                 terminals.insert(terminal, as_terminal(&state.setup(id)));
+                if online && end_recorded(w) {
+                    ended.insert(session_id(&host.run, w.role));
+                }
                 if let Some(seen) = turns::read_session(reading, state, host, w, project, me) {
                     session_by_workspace.insert(id, seen.session);
                     sessions.insert(seen.session, seen);
@@ -3805,6 +3814,7 @@ impl VimsView {
             terminals,
             sessions,
             session_by_workspace,
+            ended,
         }
     }
 
@@ -3870,6 +3880,10 @@ impl HostSource for VimsView {
 
     fn session_refused(&self, session: SessionId) -> Option<String> {
         self.sessions.get(&session)?.refused.clone()
+    }
+
+    fn session_ended(&self, session: SessionId) -> bool {
+        self.ended.contains(&session) && !self.sessions.contains_key(&session)
     }
 }
 

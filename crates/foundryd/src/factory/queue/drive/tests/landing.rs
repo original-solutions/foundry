@@ -8,9 +8,11 @@ fn one_whose_landing_is_asked(answer: impl Fn(&Queue, &str) -> Option<FakeMerge>
     queue.passes(2);
     queue.candidate_says(12, "success");
     queue.candidate_says(13, "failure");
-    queue.pass();
-    queue.candidate_says(13, "failure");
-    queue.pass();
+    queue.tests_only(|| {
+        queue.pass();
+        queue.candidate_says(13, "failure");
+        queue.pass();
+    });
     assert_eq!(queue.built(13).unwrap().0, 2, "{:?}", queue.steps(13));
     let landed = queue.main_carries(12);
     if let Some(answer) = answer(&queue, &landed) {

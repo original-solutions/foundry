@@ -2091,6 +2091,7 @@ impl Log {
             | Step::QueueWindow { .. }
             | Step::QueueUnbuilt { .. }
             | Step::QueueSteppedOut { .. }
+            | Step::QueueRefused { .. }
             | Step::QueueHeld { .. }
             | Step::QueueCleared { .. } => {}
             Step::RulingGateRequested {
