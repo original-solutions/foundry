@@ -2,11 +2,11 @@
 
 Product: Foundry, a dark software factory that also runs manual sessions.
 
-Status: draft. See [docs/specs/README.md](README.md) for build status. This is step 3 of [optional-gateway.md](optional-gateway.md). It fits Grok Build (`grok`) to the shape in [agent-providers.md](agent-providers.md). It rests on the user guide that ships with Grok Build 1.0.116, read on 2026-12-27. **Nothing here has been run.** The contract tests below settle what the guide leaves open, before Grok opens to anyone. Tom approves this spec by merging its pull request.
+Status: draft. See [docs/specs/README.md](README.md) for build status. This is step 3 of [optional-gateway.md](optional-gateway.md). It fits Grok Build (`grok`) to the shape in [agent-providers.md](agent-providers.md). It rests on the user guide that ships with Grok Build 1.0.116, read on 2026-12-27. **Nothing here has been run.** The contract tests below settle what the guide leaves open, before anything is built. Tom approves this spec by merging its pull request.
 
 ## Why
 
-A person with a Grok plan or an xAI API key cannot start a session in Foundry. They can open a plain shell and type `grok`, but Foundry then tracks no state: it cannot say that the session needs them, or that it is done.
+A person with a Grok plan cannot start a session in Foundry. They can open a plain shell and type `grok`, but Foundry then tracks no state: it cannot say that the session needs them, or that it is done.
 
 agent-providers.md left Grok out because four things were `unknown` in xAI's web pages. The guide installed with the CLI answers three of them and gives a way to do the fourth:
 
@@ -15,49 +15,47 @@ agent-providers.md left Grok out because four things were `unknown` in xAI's web
 | S4, waiting for a person | `Notification` with `permission_prompt` "fires only when a permission UI is actually waiting" | `10-hooks.md`, Key Fields |
 | S5, the last message | `Stop` carries `last_assistant_message`, cut at 32,768 characters | `10-hooks.md`, Stop Decision Control |
 | S6, the transcript | Events carry `transcript_path` | `10-hooks.md`, the notes on Claude compatibility |
-| S3, settings for one session | No file for one session: `GROK_CONFIG_PATH` drops hooks. But hooks load from `$GROK_HOME/hooks/`, and `GROK_HOME` can be a folder that Foundry owns (GK5) | `05-configuration.md`, `10-hooks.md` |
+| S3, settings for one session | No file for one session: `GROK_CONFIG_PATH` drops hooks. But hooks load from `$GROK_HOME/hooks/`, `GROK_HOME` can be a folder that Foundry owns (GK4), and an environment variable sets each option Foundry needs (GK5) | `05-configuration.md`, `10-hooks.md` |
 
 ## Goal
 
-- A person adds a Grok account in Settings: a plan, through xAI's own sign-in, or an API key.
+- A person adds a Grok plan in Settings, through xAI's own sign-in.
 - A person starts, watches and resumes a Grok session from the web on an account they pick.
 - Foundry says when that session works, waits for the person and is done, as it does for Claude and Codex.
 - Nothing changes for Claude, Codex or the person's own `~/.grok`.
 
 ## Out
 
-- Council seats, factory builds, scheduled tasks and any other start with nobody at the terminal. AP-Q3 answers that a Grok plan may not pay for them. An API key may, and `--tools`, `--sandbox strict` and `failClosed` hooks look like enough for a seat, but that needs its own runs and its own spec.
+- **API keys and endpoints.** A key is what factory work needs (AP-Q3), so it comes with the spec that adds that. A person with only a key keeps using a plain shell until then. It would also need care that a plan does not: Grok's background service hands a key to the commands it runs, and a sign-in made in a session outranks the key.
+- Council seats, factory builds, scheduled tasks and any other start with nobody at the terminal.
 - A shared order, Disable, or one account across machines (GK1).
-- An endpoint, a company sign-in (OIDC) and Grok's external sign-in command.
-- At limit for a Grok account (GK4).
+- At limit for a Grok account (GK3).
 - Foundry choosing the machine. A person names it, as for Codex.
-- Grok on Vims, `grok clone`, worktrees that Grok makes, and Grok's shared background service.
+- Grok on Vims, company sign-in (OIDC), and Grok's shared background service.
 
 ## Terms
 
 - **Account folder**: `$FOUNDRY_HOME/accounts/<local id>`, mode 0700, as for Claude and Codex. For Grok it is the session's `GROK_HOME`.
 - **Hook script** (*new*): `hooks/foundry.sh` in the account folder. It posts an event to the daemon.
+- **Lessons**: the text `prepare_lessons` (`sessions/mod.rs`) makes for a manual session today. Claude gets it with `--append-system-prompt`.
 - S, AP and A numbers are rows of [agent-providers.md](agent-providers.md) and [ai-accounts.md](ai-accounts.md). Names marked *new* are this spec's. Every other Foundry name is on `main` at `109b915a1`. R numbers are the contract tests below.
 
 ## Decisions
 
 | # | Shape | Decision | Detail |
 |---|---|---|---|
-| GK1 | S1 | **A Grok account belongs to one machine** | It is an `AccountRecord` with `provider: grok` and `kind` `subscription` or `api_key`, written by the machine that holds it and synced as every record is. The person types a label, up to 64 characters, kept in `email` as AP8 has it. The identity is `grok/<local id>`, so the same label on two machines is two accounts. **No shared setting names a Grok account:** there is no order, Disabled set or Removed set for it. Those exist so that the factory can choose an account and the fleet can agree on it. Here a person picks every time. So AP4's rules on edits, on copies for older machines and on listing a machine are not needed. The spec that adds Grok seats adds the order |
-| GK2 | S1 | **Sign-in is `grok login`, in a terminal** | "Sign in" opens an ordinary terminal that runs `grok login --oauth` with `GROK_HOME` set to the account folder. A second button runs `grok login --device-auth`, for a machine whose browser is not the person's. `--oauth` is named because a bare `grok login` can open Cursor's page instead. A second sign-in from an account's row runs in the same folder, so its conversations stay, and a cancelled one deletes nothing. Foundry never opens, copies or sends `auth.json` |
-| GK3 | S1 | **An API key is an account too** | The key route (AP19) takes `provider: grok`. The key is kept as Codex's is and reaches the session as `XAI_API_KEY` in its environment only. Its account folder has no sign-in, because a sign-in outranks the key. `config.toml` there excludes `XAI_API_KEY` from the commands the model runs. As AP19 has it, a removed key is deleted from the machine. A `url` is refused: "Foundry does not run Grok on an endpoint." |
-| GK4 | S1 | **Status comes from the sign-in file and from turns** | Grok has no command that says whether a sign-in works, and S1 allows no subscription without a status. This is the exception. **Ready:** the sign-in terminal ended and `auth.json` is there and is new or changed (`login_file`, `codex_auth.rs`, which reads the file's details and never its content). A key is Ready once stored. **Signed out:** `auth.json` is missing, checked at each start and in the five-minute round. **Failed:** a turn ended with `authentication_failed`. The next completed turn or a new sign-in makes it Ready. While it is Failed, a start is refused with `account_turn_failed` and "Try again", as AP16 has it, and a sign-in's row also has "Sign in again". **Never At limit.** Grok reports a busy server as `rate_limit` too, so that class says nothing about the plan. The person reads Grok's message in the terminal |
-| GK5 | S3 | **One hooks file for each account, and the session is told apart by its environment** | Foundry writes the account folder's `config.toml`, `hooks/foundry.json` and `hooks/foundry.sh` before each start, only when they differ from what this build writes, and replaces each in one rename. The hooks file is the same for every session. The script posts with the curl settings file named by `FOUNDRY_HOOK_CONFIG` (*new*), which each session has in its environment, and it does nothing when that is unset. So there is no file per session to write, sweep or remove. The curl settings file, with the session's token, stays where Claude's and Codex's are |
-| GK6 | S3 | **What `config.toml` sets** | `cli.auto_update = false`, so a session does not replace the machine's `grok`. `cli.use_leader = false` and `features.shared_daemon = false`, so each session is its own process and keeps its own environment. `features.resume_cut_off_turn = false`, so a resume does nothing until the person asks. `toolset.ask_user_question.timeout_enabled = false`, because Grok otherwise stops waiting for the person after 30 minutes. `compat.claude.hooks = false` and `compat.cursor.hooks = false`, because Grok otherwise runs hooks written for another agent. `shell_environment_policy.exclude` names `XAI_API_KEY` and `FOUNDRY_HOOK_CONFIG`. Anything the person changes with `/settings` in these keys is put back at the next start. Every other key in the file is left as it is |
-| GK7 | S2 | **Launch** | `grok --trust --permission-mode default -m <model> --effort <effort> --rules <lessons> <prompt>`, in the worktree. Resume adds `--resume <conversation>`, where the conversation is the `session_id` of the hooks. `--trust` is needed: Grok runs no hook, not even the account folder's, in a folder that is not trusted. It is recorded in the account folder and not in the person's own. `--permission-mode default` asks before each edit and command. Without it, a `bypassPermissions` in the person's `~/.claude/settings.json` turns every question off. The person can change the mode in the terminal. No effort or no lessons: that flag is left out |
-| GK8 | S2 | **The first message** | It goes in the arguments when it is one line of at most `LINE_AT_MOST` characters, has a space in it and does not start with `-`. Any other goes in a 0600 file, with the line "Read the file \<path> and follow it.", as for Codex (`first_message`, `sessions/codex.rs`). The last two conditions keep Grok from reading a message as a flag or as a command such as `models` |
-| GK9 | S2 | **The environment** | `GROK_HOME`, `FOUNDRY_HOOK_CONFIG` and, for a key, `XAI_API_KEY` are set. Removed with `/usr/bin/env -u`, as AP10 has it: `REMOVED` (`sessions/codex.rs`), `GROK_CODE_XAI_API_KEY`, `GROK_AUTH`, `GROK_AUTH_PATH`, `GROK_AUTH_PROVIDER_COMMAND`, `GROK_CONFIG`, `GROK_CONFIG_PATH`, `GROK_FOLDER_TRUST`, `CURSOR_API_KEY`, `CURSOR_AUTH_TOKEN`, and `XAI_API_KEY` when the account is a plan. So nothing the daemon happens to hold pays for a session that the web says is on another account |
-| GK10 | S4 | **State comes from the hooks alone** | Grok sends Claude's event names and Claude's spelling of the main fields. `Hook::from_grok_payload` (*new*, `sessions/state.rs`) maps them as the table below says, and everything after it is shared with Claude |
-| GK11 | S5, S6 | **Last message and transcript** | `last_assistant_message` and `transcript_path` go where Claude's go. Foundry never parses the transcript |
-| GK12 | S9 | **What a machine reports** | Its entry in `MachineHeld.agents` (AP6) has the version from `grok --version` and the models from `grok models`. The guide does not show what `grok models` prints, so R7 records it. Until a parser rests on that, or when the command fails, the list is empty, the model is free text and every effort in `EFFORTS` is offered. **The oldest version is the one the contract tests pass on.** A newer one is accepted |
-| GK13 | none | **Remove** | Remove on an account's row marks the record removed, as A14 does, and deletes a stored key. The folder stays, with its sign-in and conversations, and running sessions are not touched. It is sent to the account's own machine, by the route *new* `POST /api/machines/{id}/accounts/{account}/remove`, so it needs that machine online: "\<machine> is offline. Remove the account when it is back." |
-| GK14 | none | **Skills and the repo's own files** | Grok reads `AGENTS.md`, its own skills folders and Claude's (`~/.claude/skills`, `.claude/skills`), not the machine's hub stage. New Session says so when the machine has a hub: "Grok reads its own skills folders, not this machine's skills hub." |
-| GK15 | none | **The gateway is not used** | A Grok session never uses it, as a Codex session does not (AP23) |
+| GK1 | S1 | **A Grok account belongs to one machine** | It is an `AccountRecord` with `provider: grok` and `kind: subscription`, written by the machine that holds it and synced as every record is. The person types a label, kept in `email` as AP8 has it. The identity is `grok/<local id>`. A label is used once on a machine; on two machines it is two accounts. **No shared setting names a Grok account:** there is no order, Disabled set or Removed set for it. Those let the factory choose an account and the fleet agree on it. Here a person picks every time. So AP4's rules on edits, on copies for older machines and on listing a machine are not needed. `grok` is not added to `PROVIDERS` (`accounts.rs`), and the rounds and the choice of an account for Claude and Codex skip it |
+| GK2 | S1 | **Sign-in is `grok login`, in a terminal** | "Sign in" opens an ordinary terminal that runs `grok login --oauth` in the environment of GK5. A second button runs `grok login --device-auth`, for a machine whose browser is not the person's. `--oauth` is named because a bare `grok login` can open Cursor's page instead. **A label the machine already has signs in again** in that account's folder, as AP8 has it: "Sign in again" on a row sends its label, its conversations stay, and a cancelled one changes nothing. **A new label** gets a new folder. Its record is written when the terminal ends with a sign-in there (GK3), and a cancelled one leaves no folder and no record. **A removed label** comes back with its old folder, as A15 has it. Foundry never opens, copies or sends `auth.json` |
+| GK3 | S1 | **Status comes from the sign-in file and from turns** | Grok has no command that says whether a sign-in works, and S1 allows no subscription without one. This is the exception. **Ready:** the sign-in terminal ended, and `auth.json` is there and is not the file that was there when it opened (`login_file`, `codex_auth.rs`, which reads the file's details and never its content). **Signed out:** `auth.json` is not there, checked at each start and in the five-minute round. A check that fails for another reason changes nothing, and finding the file never changes a status. **Failed:** a turn ended with `authentication_failed`. The next completed turn or a new sign-in makes it Ready. While it is Failed, a start is refused with `account_turn_failed` and "Try again", as AP16 has it. **Any other failed turn changes no account.** Grok reports a busy server as `rate_limit` too, so that class says nothing about the plan, and a Grok account is never At limit. The person reads Grok's message in the terminal |
+| GK4 | S3 | **One hooks file for each account, and the session is told apart by its environment** | Foundry writes `hooks/foundry.json` and `hooks/foundry.sh` in the account folder when it makes the folder, and again before a start when they differ from what this build writes, each in one rename. They are the same for every session. The script posts with the curl settings file named by `FOUNDRY_HOOK_CONFIG` (*new*), which each session has in its environment, and it does nothing when that is unset. So there is no file per session to write, sweep or remove. The curl settings file, with the session's token, stays where Claude's and Codex's are |
+| GK5 | S3 | **Foundry's options are environment variables, and nothing else of Grok's is inherited** | **Set**, for a session, a sign-in and `grok --version`: `GROK_HOME`; `GROK_SHARED_DAEMON=0`, so each session keeps its own environment; `GROK_DISABLE_AUTOUPDATER=1`, so a session does not replace the machine's `grok`; `GROK_RESUME_CUT_OFF_TURN=0`, so a resume does nothing until the person asks; `GROK_ASK_USER_QUESTION_TIMEOUT_ENABLED=0`, because Grok otherwise stops waiting for the person after 30 minutes; and `GROK_CLAUDE_HOOKS_ENABLED=0` and `GROK_CURSOR_HOOKS_ENABLED=0`, because Grok otherwise runs hooks written for another agent. The guide says that each outranks the config file. **Removed**, with `/usr/bin/env -u` as AP10 has it: `REMOVED` (`sessions/codex.rs`), and every other name in the daemon's environment that starts with `GROK_`, `XAI_` or `CURSOR_`. That covers a key, a sign-in file elsewhere, a company sign-in and any option that a later version adds. So nothing the daemon happens to hold pays for a session or takes its sign-in. **Foundry writes no `config.toml`.** The one in the account folder is Grok's and the person's: `/settings` and themes last there |
+| GK6 | S2 | **Launch** | `grok --trust --permission-mode default -m <model> --effort <effort> --rules <lessons> <prompt>`, in the worktree. A resume has `--resume <conversation>`, where the conversation is the `session_id` of the hooks, on the account of the session it continues. `--trust` is needed: Grok runs no hook, not even the account folder's, in a folder that is not trusted. Every session's worktree is trusted, as AP14 has it for Codex. `--permission-mode default` is there because a `bypassPermissions` in the person's `~/.claude/settings.json` otherwise starts Grok with no questions. The person can change the mode in the terminal. `--rules` is Grok's `--append-system-prompt`. With no model, effort, lessons or prompt, that part is left out |
+| GK7 | S2 | **The first message** | It goes in the arguments when it is one line of at most `LINE_AT_MOST` characters, has a space in it and does not start with `-`. Any other goes in a 0600 file, with the line "Read the file \<path> and follow it.", as for Codex (`first_message`, `sessions/codex.rs`). The last two conditions keep Grok from reading a message as a flag or as a command such as `models` |
+| GK8 | S4 to S6 | **State comes from the hooks alone, through one translator** | `sessions/grok_events.rs` (*new*) runs before anything else in `hooks::hook` reads a Grok session's payload. It turns the payload into the form Foundry reads today, or drops it. A dropped event reaches nothing: not the state, the brief, the turns, the conversation or the account. So those need no rule of their own for Grok. It writes `backgroundTasks` and `sessionCrons` in Claude's spelling, since Grok sends no other. `last_assistant_message` and `transcript_path` go where Claude's go. Foundry never parses the transcript |
+| GK9 | S9 | **What a machine reports** | Its entry in `MachineHeld.agents` (AP6) has the version from `grok --version`, and no models. So the model is free text, empty means Grok's own default, and every effort in `EFFORTS` is offered. A list can follow when R7 shows what `grok models` prints. **The oldest version is the one the contract tests pass on.** A newer one is accepted |
+| GK10 | none | **Remove** | Remove on an account's row marks the record removed. The folder stays, with its sign-in and conversations, and running sessions are not touched, as A14 has it. The account's own machine does it, by the route *new* `POST /api/machines/{id}/accounts/{account}/remove`, which is carried to that machine as a sign-in is |
+| GK11 | none | **Skills and the repo's own files** | Grok reads `AGENTS.md`, its own skills folders and Claude's (`~/.claude/skills`, `.claude/skills`), not the machine's hub stage. New Session says so when the machine has a hub: "Grok reads its own skills folders, not this machine's skills hub." |
+| GK12 | none | **The gateway is not used** | A Grok session never uses it, as a Codex session does not (AP23). Code on `main` that says "not Codex" and means "Claude" says Claude instead: the gateway's recovery and the wait for a first prompt (`sessions/mod.rs`) |
 
 ### State
 
@@ -65,19 +63,19 @@ agent-providers.md left Grok out because four things were `unknown` in xAI's web
 |---|---|
 | `SessionStart` | Idle when Starting |
 | `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure` | Working |
-| `PreToolUse` for `ask_user_question` or `AskQuestion` | Waiting for you. Its `PostToolUse` makes it Working again |
+| `PreToolUse` for the question tool (`ask_user_question` or `AskQuestion`) | Waiting for you. Its `PostToolUse` makes it Working again |
 | `Notification` with `permission_prompt` | Waiting for you |
-| `Notification` with `idle_prompt` | Idle, from any running state. Grok sends it about a minute after a session settles, however the turn ended, and it is the only sign of a turn that sent none of the three reports below. Claude's `IdleNotice` changes no state, so this is a hook of its own (*new*) |
-| Any other `Notification` | No change |
-| `Stop` with `reason: "end_turn"` | Idle, with the last message. When `backgroundTasks` lists a running subagent, it is `StopAwaitingBackground`, as for Claude |
-| `Stop` with any other `reason` | No change. Grok sends one as the session closes |
-| `StopFailure` | Idle. The turn is written with `error` as its `api_error`, or `unknown` when Foundry has no such class. `authentication_failed` also sets the account to Failed (GK4) |
-| `StopCancelled` | Idle. A person or Grok stopped the turn, so it is not a failed one |
-| `SessionEnd`, and any event this build does not know | No change. The terminal's exit finishes the session |
+| `Notification` with `idle_prompt` | Idle, from Working or Stuck only, and it completes no turn. It is the only sign of a turn that sent none of the three reports below. Claude's `IdleNotice` changes no state, so this is a hook of its own (*new*) |
+| `Stop` with `reason: "end_turn"` | Idle, with the last message |
+| `StopFailure` | Idle, as a failed turn, with `error` as its class. The text in `errorDetails` is dropped |
+| `StopCancelled` | Idle. A person or Grok stopped the turn, so it is neither completed nor failed |
+| Everything else: any other `Notification`, a `Stop` with another `reason`, `SessionEnd`, an event this build does not know | Dropped. Grok sends the last `Stop` and `SessionEnd` as the session closes, and the terminal's exit finishes it |
 
-- **A subagent's events never end the turn.** `Stop`, `StopFailure` and `StopCancelled` with a `subagentType` change nothing.
-- **A late report is dropped.** Grok can send a turn's report after the next prompt. So `Stop`, `StopFailure` and `StopCancelled` count only when their `promptId` is that of the newest `UserPromptSubmit`, or when either has none.
-- **The hook prints nothing and exits 0**, because `Stop` and `PreToolUse` read its output. It retries as Claude's does (`post_command`), within a `timeout` of 15 seconds that the hooks file sets, since Grok's own default is 5.
+- **A subagent's events are dropped**, which are those with a `subagentType`, except two that need the person: its `permission_prompt` and its question. After one of those, the session is Waiting for you until any tool event arrives, a subagent's too, and that one makes it Working.
+- **A turn that ends with a subagent still running is Idle.** When the subagent wakes the session, the next event makes it Working. Holding it at Working could fight `idle_prompt`, and nobody is needed in the meantime.
+- **A late report is dropped.** Grok can send a turn's report after the next prompt. So `Stop`, `StopFailure` and `StopCancelled` count only when their `promptId` is that of the newest `UserPromptSubmit`, or when either is not known. The newest is kept in memory for the session and forgotten on `SessionStart`.
+- **The hook prints nothing and exits 0**, because `Stop` and `PreToolUse` read its output. It posts as Codex's short hooks do (`one_try`, `sessions/codex.rs`), once and for at most 2 seconds, since Grok's turn waits for it. A lost `Stop` is caught by `idle_prompt`.
+- **A repo's own hook can keep a turn going after `Stop`.** The session then shows Idle until its next tool event, as a Claude session does.
 - `Event::Output`, `Event::Stalled` and `Event::Exited` stay as they are.
 
 ### The wire change
@@ -87,26 +85,24 @@ One issue (A) lands all of it, behind `GROK_SINCE` (*new*), set as `AGENTS.md` s
 | Type | Change (*new*) |
 |---|---|
 | `Provider`, `crates/foundry-proto/src/factory.rs` | variant `Grok`, written `grok`. An older build reads it as `Unknown` and leaves the record alone |
-| `GROK_OPEN`, same file | A constant like `CODEX_OPEN`, `false` until issue G. While it is `false` the web shows nothing new, and a start, a sign-in or a key is refused with "This build cannot run Grok yet." |
+| `GROK_OPEN`, same file | One `bool` constant, `false` until issue G. While it is `false` the web shows nothing new, and a start, a resume or a sign-in is refused with "This build cannot run Grok yet." |
 
-- **An older machine.** A start, a sign-in or a key for a machine below `GROK_SINCE` is not sent: "\<machine> runs an older Foundry, which cannot run Grok. Update it first."
-- **Every place that takes only some providers says so.** The account order, Disable, Enable, the defaults and the fleet-wide Remove refuse `grok` with "A Grok account belongs to one machine." Council seats and builds have no field that could name it.
+- **An older machine.** A start, a resume, a sign-in or a Remove for a machine below `GROK_SINCE` is not sent: "\<machine> runs an older Foundry, which cannot run Grok. Update it first."
+- **Every place that takes only some providers says so, at the daemon and not only in the web.** The account order, Disable, Enable, the defaults and the fleet-wide Remove refuse `grok` with "A Grok account belongs to one machine.", both where they are asked and where the coordinator judges an edit. The key route refuses it with "Foundry runs Grok on a plan only." Council seats and builds have no field that could name it, and a scheduled task runs Claude.
 
 ### What the web shows
 
-**New Session** offers Grok on a named machine, with the model, the effort and the account. The account is always shown, with "Subscription" or "API key" beside it. When the machine has one, it is picked. When it has more, the one its last Grok session used is picked, or the first by label. A start is refused, in the web and by the machine, with the first of these that holds:
+**New Session** offers Grok on a named machine, with the model, the effort and the account. The first account by label is picked, and the person can pick another. A start always names its account. It is refused, in the web and by the machine, with the first of these that holds:
 
 | When | Words |
 |---|---|
 | No `grok` | "Grok is not installed on \<machine>." |
 | Below the oldest version | "Grok on \<machine> is \<version>. Foundry needs \<oldest> or later. Run `grok update` there." |
-| No account | "No Grok account on \<machine>." with "Add account" beside it |
+| No account, or it was removed | "No Grok account on \<machine>." with "Add account" beside it |
 | The account is Signed out | "\<label> is signed out on \<machine>." with "Sign in again" |
 | The account is Failed | `account_turn_failed`'s sentence, with "Try again" |
 
-A resume uses the account of the session it continues, and is refused when that account was removed.
-
-**Settings, AI accounts** has a Grok section with one row for each account: its label, machine, kind and status, with "Sign in again" and "Remove". There are no arrows and no Disable. The form's help reads: "A Grok plan runs the sessions you start on this machine. Use your own plan: xAI does not allow an account to be shared."
+**Settings, AI accounts** has a Grok section with one row for each account: its label, machine and status, with "Sign in again" and "Remove". There are no arrows and no Disable. The form's help reads: "A Grok plan runs the sessions you start on this machine. Use your own plan: xAI does not allow an account to be shared."
 
 ## xAI's terms
 
@@ -114,43 +110,44 @@ Read on 2026-12-22 and quoted in agent-providers.md under "xAI". They forbid sha
 
 ## Tests
 
-- **Unit:** every row of the state table; a late report of each of the three kinds; a turn that only `idle_prompt` ends; a subagent's `Stop`; a payload with only Grok's spelling of a field; the arguments for a start and a resume; each condition of GK8; the environment for a plan and for a key, and that no argument, log line or record holds the key; GK6 keeps the other keys of a `config.toml` and puts its own back; GK4 for each pair of file and turn; that `rate_limit` never sets At limit.
-- **Fake agent:** a Grok mode that reads `GROK_HOME`, runs the hooks file and writes a transcript.
+- **Unit:** every row of the state table and every bullet under it; that a dropped event changes no state, brief, turn, conversation or account; the arguments for a start and a resume; each condition of GK7; the environment, with a daemon that holds `XAI_API_KEY`, `GROK_AUTH_PATH`, `GROK_OIDC_ISSUER` and a `GROK_` name nobody has heard of; GK3 for each pair of file and turn, and that `rate_limit` changes no account; each refusal under "The wire change".
+- **Fake agent:** a Grok mode that reads `GROK_HOME`, runs the hooks file, writes a transcript and sends the payloads recorded in `docs/grok-contract.md`.
 - **Fleet:** one session that starts, waits for an approval, waits on a question, ends a turn, is cancelled and is resumed; two sessions at once on one account; and a start for an older machine that is refused.
-- **Contract:** `crates/foundryd/tests/grok_contract.rs` (*new*), `#[ignore]`, run by hand with `FOUNDRY_GROK_CONTRACT=1` on a Mac and a Linux machine, on a plan and on a key. `docs/grok-contract.md` (*new*) records the version, the payloads and these answers:
+- **Contract:** `crates/foundryd/tests/grok_contract.rs` (*new*), `#[ignore]`, run by hand with `FOUNDRY_GROK_CONTRACT=1` on a Mac and a Linux machine, on a plan. Each run uses GK5's environment and GK6's exact command. `docs/grok-contract.md` (*new*) records the version, the payloads with personal details removed, and these answers:
 
 | # | Question | If the answer is no |
 |---|---|---|
-| R1 | Do two sessions at once on one account each post with their own `FOUNDRY_HOOK_CONFIG`? | The script finds the session by the event's `sessionId`, which Foundry sets with `--session-id`. If that fails too, the spec is blocked |
-| R2 | Do the hooks in the account folder run in a worktree that was never trusted, with `--trust` and no question first? | The spec is blocked until another way is found |
-| R3 | Does `permission_prompt` arrive for an approval of a command, an edit and an MCP tool, and inside a subagent? | That case is listed in the guide as not marked. If a command's or an edit's does not arrive, the spec is blocked |
-| R4 | Does a question to the person send `PreToolUse`, and its answer `PostToolUse`? Under which tool name? | The question is listed in the guide as not marked |
-| R5 | Does `--resume` with the hooks' `session_id` keep that id, the hooks and the conversation? | Resume is not offered |
-| R6 | After `grok login --oauth` and `--device-auth`, is there an `auth.json` in the account folder? Is it gone after `grok logout`? Is the person's own sign-in unchanged? | The row says "Not known" and a start is not refused for it |
-| R7 | What do `grok models` and `grok --version` print, signed in and signed out? | The model stays free text |
-| R8 | Does `XAI_API_KEY` alone pay for a session, with no sign-in screen, and is it absent from a command's environment? | Keys wait for a later issue |
-| R9 | What does a first start in a new `GROK_HOME` ask? | Nothing: the person answers it. The guide names it |
-| R10 | Do a key that is refused, a spent plan and a lost connection send `StopFailure`, and with which `error`? | The classes in GK4 change to what arrived |
-| R11 | Does `/clear` or `/new` keep the hooks, with a new `session_id`? | The guide says to start a new session instead |
+| R1 | Do two sessions at once on one account each post with their own `FOUNDRY_HOOK_CONFIG`? | **Blocked** |
+| R2 | Does GK6's command, in a worktree that was never trusted, open the terminal app, send the prompt as the first turn and run the hooks from `SessionStart` on, with no question first? | **Blocked** |
+| R3 | Does `permission_prompt` arrive for an approval of a command and of an edit? | **Blocked** |
+| R4 | Does Grok ask before an edit and a command when `~/.claude/settings.json` says `bypassPermissions`? | `--permission-mode ask` is tried. If that fails too: **blocked** |
+| R5 | After `grok login --oauth`, and after `--device-auth`, is `auth.json` in the account folder, and are the person's `~/.grok` and its sign-in unchanged? Is the trust recorded in the account folder too? | **Blocked** |
+| R6 | Does a completed turn send `Stop` with `reason: "end_turn"`, and a cancelled one `StopCancelled`, each with the prompt's `promptId`? Does `idle_prompt` stay away while an approval or a question is open? | **Blocked** |
+| R7 | What do `grok --version` and `grok models` print? | The version is needed for GK9: **blocked** without it. The models stay free text |
+| R8 | Does a question to the person send `PreToolUse` and its answer `PostToolUse`? Under which tool name? | The question tool is turned off, with `GROK_ASK_USER_QUESTION=0` in GK5, and Grok asks in its message |
+| R9 | Does `--resume` with the hooks' `session_id` continue that conversation, with the hooks? | Resume is not offered |
+| R10 | Does an ended sign-in give `StopFailure` with `authentication_failed`? | Failed is never set. The person reads Grok's message |
+| R11 | Do `/new` and `/clear` keep the hooks, and does the next prompt carry the new `session_id`? | The guide says to start a new session instead |
+| R12 | What does a first start in a new `GROK_HOME` ask, before the prompt is sent? | Nothing is assumed: the guide names it, and the person answers it |
 
-**Issue B, these runs, comes first.** R1, R2 and R3 can block the spec, so the build issues wait for them.
+**Issue B, these runs, comes first, and every other issue waits for it.** Blocked means that this spec stops and comes back to Tom with the result. Any other "no" is written into this spec, with the fallback named above, in issue B's own pull request. The issues that build it are filed after that merges, so no builder picks a fallback.
 
 ## Risks
 
 | Risk | What limits it |
 |---|---|
-| The guide is wrong, or 1.0.116's behaviour differs from it | Nothing is built on it before issue B's runs |
+| The guide is wrong, or 1.0.116's behaviour differs from it | Nothing is built before issue B's runs |
 | Grok changes weekly, and a new version changes a field | An unknown event changes no state. The contract page records the version, and the tests are run again when a session's state looks wrong |
 | The session can edit the hooks in its account folder, and other sessions share them | A manual session only, with a person at it. The files are written again at the next start. The harm is wrong state, not new rights. This is one reason why builds are out |
-| The repo's own `.grok/` hooks and MCP servers run, since the worktree is trusted | The same as Claude's and Codex's in a manual session (AP14). They can read `XAI_API_KEY` if they take it from the process's environment |
-| Grok loads MCP servers and permission rules from the person's `~/.claude` | It is what `grok` does outside Foundry. GK7 names the mode, so those files cannot turn the questions off by default. An allow rule there still applies |
-| `account_turn_failed` for a sign-in that Grok could have refreshed | "Try again" is one press |
+| The repo's own `.grok/` hooks and MCP servers run, since the worktree is trusted | The same as Claude's and Codex's in a manual session (AP14) |
+| A command the model runs can read the account folder's `auth.json` | The same as Claude's and Codex's sign-ins today: every one of them is a file of the machine's user |
+| Grok loads MCP servers and allow rules from the person's `~/.claude` | It is what `grok` does outside Foundry. GK6 names the mode, so those files cannot turn every question off. An allow rule there still applies |
 
 ## Changes to other documents
 
 | Document | Change | Issue |
 |---|---|---|
-| [agent-providers.md](agent-providers.md) | The Grok column takes the results of the runs. Out loses Grok Build and points here. S1 names GK4 as its exception | B |
+| [agent-providers.md](agent-providers.md) | The Grok column takes the results of the runs. Out loses Grok Build and points here. S1 names GK3 as its exception | B |
 | `AGENTS.md`, the area table and the contract test rule | This spec beside agent-providers.md, and the Grok contract test file | B |
 | [ADR 0112](../adr/0112-foundry-never-holds-a-model-credential.md) | A bullet: Grok holds its own sign-in, and Foundry reads only whether the file is there and when it changed | D |
 | [optional-gateway.md](optional-gateway.md), [ai-accounts.md](ai-accounts.md) | Step 3 and the Out line on Grok point here | H |
@@ -158,22 +155,23 @@ Read on 2026-12-22 and quoted in agent-providers.md under "xAI". They forbid sha
 
 ## What merging this accepts
 
-1. A Grok account belongs to one machine, with no order and no Disable (GK1).
-2. A plan's status is judged from its sign-in file and its turns, since Grok has no check (GK4).
-3. Sessions on one account share one hooks file (GK5).
-4. A person runs the contract tests before anything is built, and they can block the spec (R1 to R3).
+1. Grok runs on a plan only. API keys wait for the spec that adds factory work (Out).
+2. A Grok account belongs to one machine, with no order and no Disable (GK1).
+3. An account's status is judged from its sign-in file and its turns, since Grok has no check (GK3).
+4. Sessions on one account share one hooks file (GK4).
+5. A person runs the contract tests before anything is built, and they can block the spec.
 
 ## The cut
 
 | Issue | Content | Files | Waits for |
 |---|---|---|---|
-| A | The wire change, the refusals and the older machine | `crates/foundry-proto/src/factory.rs`, `crates/foundry-proto/src/messages.rs`, `crates/foundryd/src/api/accounts.rs`, `crates/foundryd/src/api/actions.rs`, `crates/foundryd/src/api/carry.rs`, `crates/foundryd/src/web_limits.rs`, `web/src/generated/` | B, #2157 |
-| B | The contract tests and their page. A person runs them | `crates/foundryd/tests/grok_contract.rs` (*new*), `docs/grok-contract.md` (*new*) | none |
-| C | Launch, resume, the account folder's files and the state table (GK5 to GK11) | `crates/foundryd/src/sessions/grok.rs` (*new*), `crates/foundryd/src/sessions/mod.rs`, `crates/foundryd/src/sessions/state.rs`, `crates/foundryd/src/sessions/hooks.rs` | A |
-| D | Sign-in, keys, status, Remove and what a machine reports (GK1 to GK4, GK12, GK13) | `crates/foundryd/src/grok_auth.rs` (*new*), `crates/foundryd/src/accounts.rs`, `crates/foundryd/src/api/accounts.rs`, `crates/foundryd/src/sessions/claude.rs`, `crates/foundryd/src/factory/held.rs` | A |
+| B | The contract tests, their page, and the results written into this spec. A person runs them | `crates/foundryd/tests/grok_contract.rs` (*new*), `docs/grok-contract.md` (*new*), `docs/specs/grok.md`, `docs/specs/agent-providers.md`, `AGENTS.md` | none |
+| A | The wire change, the refusals and the older machine | `crates/foundry-proto/src/factory.rs`, `crates/foundry-proto/src/messages.rs`, `crates/foundryd/src/api/accounts.rs`, `crates/foundryd/src/api/actions.rs`, `crates/foundryd/src/api/carry.rs`, `crates/foundryd/src/coordinator/edit_rules.rs`, `crates/foundryd/src/web_limits.rs`, `web/src/generated/` | B, #2157 |
+| C | Launch, resume, the environment, the hooks files and the translator (GK4 to GK8, GK12) | `crates/foundryd/src/sessions/grok.rs` (*new*), `crates/foundryd/src/sessions/grok_events.rs` (*new*), `crates/foundryd/src/sessions/mod.rs`, `crates/foundryd/src/sessions/state.rs`, `crates/foundryd/src/sessions/hooks.rs` | A |
+| D | Sign-in, status, Remove and what a machine reports (GK1 to GK3, GK9, GK10) | `crates/foundryd/src/grok_auth.rs` (*new*), `crates/foundryd/src/lib.rs`, `crates/foundryd/src/accounts.rs`, `crates/foundryd/src/api/accounts.rs`, `crates/foundryd/src/api/carry.rs`, `crates/foundryd/src/sessions/claude.rs`, `crates/foundryd/src/factory/held.rs`, `crates/foundryd/src/daemon.rs`, `docs/adr/0112-foundry-never-holds-a-model-credential.md` | A, C |
 | E | The web: New Session, and the section in Settings | `web/src/NewSession.tsx`, `web/src/Composer.tsx`, `web/src/ModelPicker.tsx`, `web/src/launch.ts`, `web/src/accounts.ts`, `web/src/SettingsAccounts.tsx`, `web/src/AddAccount.tsx` | A |
 | F | The fake agent's Grok mode | `crates/foundry-fake-agent/src/main.rs` | B |
-| G | Joins C, D and E, checks the start's refusals on the machine, adds the fleet tests and sets `GROK_OPEN` | `crates/foundryd/src/sessions/mod.rs`, `crates/foundryd/src/api/actions.rs`, `crates/foundry-proto/src/factory.rs`, `crates/foundryd/tests/fleet/` | C, D, E, F |
+| G | Joins C, D and E, checks the start's refusals on the machine, adds the fleet tests and sets `GROK_OPEN` | `crates/foundryd/src/sessions/mod.rs`, `crates/foundryd/src/api/actions.rs`, `crates/foundryd/src/daemon.rs`, `crates/foundry-proto/src/factory.rs`, `crates/foundryd/tests/fleet/`, `web/src/generated/limits.ts` | C, D, E, F |
 | H | The guide, the feature map and the other specs | `docs/` | G |
 
 The Antigravity spec, a draft on 2026-12-27, changes the same files in its wire, web and join issues. When both are approved, Grok's A, E and G also wait for Antigravity's.
