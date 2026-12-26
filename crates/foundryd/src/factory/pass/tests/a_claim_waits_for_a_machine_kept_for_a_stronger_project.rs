@@ -119,6 +119,60 @@ fn each_later_issue_that_needs_a_new_slot_waits_for_the_same_reason() {
     for n in [5, 6, 7] {
         assert_eq!(waiting_reason(&report, n).as_deref(), Some(BEHIND));
     }
+    let read: Vec<u64> = report
+        .waiting
+        .iter()
+        .filter(|waiting| waiting.blockers_read)
+        .map(|waiting| waiting.issue)
+        .collect();
+    assert_eq!(read, vec![5], "{report:?}");
+}
+
+#[test]
+fn a_machine_kept_with_one_session_left_is_not_reserved_by_the_claim_that_waits_for_it() {
+    let mut rig = kept_builder(6);
+    rig.hub.ready(4);
+    rig.hub.ready(5);
+    rig.run_in(5, 1, State::Triage);
+    let report = rig.pass();
+    assert_eq!(report.failed, None, "{report:?}");
+    assert_eq!(waiting_reason(&report, 4).as_deref(), Some(BEHIND));
+    assert_eq!(rig.claimed_issues(), vec![5], "{report:?}");
+    assert_eq!(targets(&rig), vec![Target::Machine(builder_machine())]);
+}
+
+#[test]
+fn the_slot_is_free_again_as_soon_as_the_claim_waits() {
+    let mut rig = kept_builder(0);
+    rig.hub.ready(4);
+    rig.hub.ready(5);
+    rig.claimed_at = Some(VIMS);
+    rig.run_in(5, 1, State::Triage);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (book, free) = (rig.book.clone(), seen.clone());
+    *rig.worker.place_from.lock().unwrap() = Some(Box::new(move |_: &RunId| {
+        free.lock().unwrap().push(book.runs_free(2));
+        None
+    }));
+    let report = rig.pass();
+    assert_eq!(report.failed, None, "{report:?}");
+    assert_eq!(waiting_reason(&report, 4).as_deref(), Some(BEHIND));
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.last(), Some(&1), "{seen:?}");
+}
+
+#[test]
+fn with_vims_ruled_out_a_kept_machine_with_room_gives_only_the_project_it_is_kept_for() {
+    let mut rig = kept_builder(0);
+    rig.host_online = Some(false);
+    rig.hub.ready(5);
+    rig.hub.ready(6);
+    let report = rig.pass();
+    assert_eq!(report.failed, None, "{report:?}");
+    assert!(rig.claimed_issues().is_empty(), "{report:?}");
+    for n in [5, 6] {
+        assert_eq!(waiting_reason(&report, n).as_deref(), Some(BEHIND));
+    }
 }
 
 #[test]
