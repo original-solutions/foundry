@@ -11,6 +11,13 @@ import { remember } from "./samples";
 import { factoryStatus, liveRun, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { fakeDaemon, json, renderApp } from "./test-utils";
 
+const pageClock = vi.hoisted(() => ({ every: undefined as number | undefined }));
+
+vi.mock("./StepsPanel", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./StepsPanel")>();
+  return { ...real, useNow: (every?: number) => real.useNow(pageClock.every ?? every) };
+});
+
 const twoMachines = settings({
   machines: [
     { id: ME, name: "studio", address: "", key: "" },
@@ -77,6 +84,18 @@ describe("Machines", () => {
     expect(within(studio).getByText("16.3 GB")).toBeDefined();
     expect(within(studio).getByText("26.8 GB")).toBeDefined();
     expect(within(card("laptop")).queryByText("This machine")).toBeNull();
+  });
+
+  it("moves the time since a machine was last heard on, second by second", async () => {
+    vi.useFakeTimers();
+    try {
+      await show();
+      expect(within(card("studio")).getByText(/heard 4 s ago/)).toBeDefined();
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
+      expect(within(card("studio")).getByText(/heard 6 s ago/)).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows the version each machine runs and the release waiting on it, or that its version is unknown", async () => {
@@ -547,7 +566,7 @@ describe("the Vims pool card", () => {
 });
 
 describe("what fills each disk", () => {
-  const at = () => Math.floor(Date.now() / 1000) - 24 * 60;
+  const at = () => Math.floor(Date.now() / 1000) - 24 * 60 - 30;
   const measured = (over: Partial<Measured> = {}): Measured => ({ at: at(), size: 500e9, worktrees: 60e9, build_files: 90e9, clones: 12.5e9, foundry: 2.5e9, other: 235e9, free: 100e9, unread: 0, ...over });
   const storage = (answer: Partial<StorageAnswer>) => () => json(200, { measured: null, workspaces: [], unclaimed: [], outside: [], ...answer } satisfies StorageAnswer);
   const both = [sample(ME, 1), sample(OTHER, 1)];
@@ -564,7 +583,14 @@ describe("what fills each disk", () => {
       </>
     );
   }
-  afterEach(() => vi.useRealTimers());
+  const minuteByMinute = () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    pageClock.every = 60_000;
+  };
+  afterEach(() => {
+    vi.useRealTimers();
+    pageClock.every = undefined;
+  });
 
   it("shows the six parts as a bar and as text with sizes, their age, and the Storage link", async () => {
     fakeDaemon({ [`POST /api/machines/${ME}/storage`]: storage({ measured: measured() }) });
@@ -628,7 +654,7 @@ describe("what fills each disk", () => {
   });
 
   it("asks each online machine once when the page opens, and again every 10 minutes", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    minuteByMinute();
     const { reads } = fakeDaemon({});
     await page([ME, OTHER], { [ME]: STORAGE_SINCE, [OTHER]: STORAGE_SINCE });
     await waitFor(() => expect(asked(reads).sort()).toEqual([`/api/machines/${ME}/storage`, `/api/machines/${OTHER}/storage`].sort()));
@@ -661,7 +687,7 @@ describe("what fills each disk", () => {
     ["the measurement", "Measured 24 min ago", () => measured()],
     ["Not measured yet", "Not measured yet", () => null],
   ])("keeps %s when a later read fails, says why, and clears it at the next good read", async (_, held, first) => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    minuteByMinute();
     let answer = storage({ measured: first() });
     fakeDaemon({ [`POST /api/machines/${ME}/storage`]: () => answer() });
     await page([ME]);
