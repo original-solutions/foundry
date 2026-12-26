@@ -168,3 +168,35 @@ fn a_pull_request_closed_and_ended_is_not_asked_about_again() {
     let later = queue.calls(Op::PullToMerge).split_off(before);
     assert!(!later.contains(&"13".to_owned()), "{later:?}");
 }
+
+#[test]
+fn a_merge_commit_is_matched_by_its_first_parent_only_when_it_is_known_to_be_the_pull_request() {
+    use crate::factory::github::read::CommitShape;
+    use crate::factory::queue::rules::Content;
+    let content = |commit: &str, tree: &str| Content {
+        commit: commit.into(),
+        tree: tree.into(),
+    };
+    let past = Past {
+        made: vec![Made {
+            k: 1,
+            head: head(12),
+            content: content("made", "tree"),
+            on: TIP.into(),
+        }],
+        passed: BTreeSet::from([1]),
+        ..Past::default()
+    };
+    let shape = CommitShape {
+        parents: vec![TIP.into(), head(12)],
+        tree: "tree".into(),
+    };
+    let found = |landed: Option<(u64, String)>| {
+        members::merged(&[(12, &past)], "landed", &shape, landed.as_ref())
+    };
+    assert_eq!(found(None), None);
+    let merged = found(Some((12, head(12)))).unwrap();
+    assert_eq!((merged.pull, merged.parent), (12, TIP.to_owned()));
+    assert_eq!(merged.landed, content("landed", "tree"));
+    assert_eq!(found(Some((12, head(13)))), None);
+}

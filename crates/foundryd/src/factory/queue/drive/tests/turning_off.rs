@@ -1,3 +1,4 @@
+use super::failing::in_the_store;
 use super::*;
 use crate::store::Store;
 
@@ -101,4 +102,23 @@ fn a_queue_turned_off_a_second_time_clears_what_it_built_since() {
     queue.rig.settings.project.merge_queue = MergeQueue::Off;
     queue.pass();
     assert_eq!(queue.refs(), Vec::<String>::new());
+}
+
+#[test]
+fn one_whose_leaving_is_not_written_leaves_on_the_next_pass() {
+    let mut queue = Queue::with(&[12, 13, 14, 15]);
+    queue.pass();
+    assert_eq!(queue.built(15), None);
+    queue.rig.settings.project.merge_queue = MergeQueue::Off;
+    let full = format!(
+        "CREATE TRIGGER full BEFORE INSERT ON factory_records \
+         WHEN instr(NEW.id, '{}') BEGIN SELECT RAISE(ABORT, 'full'); END",
+        run_of(15, 1)
+    );
+    in_the_store(&queue, &full);
+    queue.try_pass().unwrap();
+    assert!(!queue.words(15).contains(&"queue-left".to_owned()));
+    in_the_store(&queue, "DROP TRIGGER full");
+    queue.pass();
+    assert!(queue.words(15).contains(&"queue-left".to_owned()));
 }

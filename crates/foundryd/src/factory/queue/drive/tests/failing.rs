@@ -249,7 +249,7 @@ fn a_pass_that_cannot_read_the_tip_keeps_the_line_of_a_stopped_queue() {
     assert_eq!(tip_unanswered(&queue), (Some(stopped.into()), true));
 }
 
-fn in_the_store(queue: &Queue, statement: &str) {
+pub(super) fn in_the_store(queue: &Queue, statement: &str) {
     rusqlite::Connection::open(queue.rig._dir.path().join("foundry.db"))
         .unwrap()
         .execute_batch(statement)
