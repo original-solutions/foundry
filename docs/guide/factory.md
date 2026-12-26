@@ -249,11 +249,11 @@ The pull requests in the first three places are being tested, and nothing moves 
 3. The one whose issue blocks the most open issues.
 4. The one that has been ready the longest.
 
-With **Release Manager orders the queue** on, which is the default, a session orders the ones that wait in place of rules 3 and 4. It starts when at least two wait behind the first three, and one has joined, left or changed its commit since its last answer. It reads the code and what each pull request changes, and answers with an order and a reason for each, which the card shows. It holds no GitHub token, and it cannot add, remove or hold back a pull request. The queue never waits for it: with no answer, or one it cannot use, the rules above decide.
+With **Release Manager orders the queue** on, which is the default, a session orders the ones that wait in place of rules 3 and 4. It starts when at least two are waiting and not yet being tested, and one has joined, left or changed its commit since its last answer. It reads the code and what each pull request changes, and answers with an order and a reason for each, which the card shows. It holds no GitHub token, and it cannot add, remove or hold back a pull request. The queue never waits for it: with no answer, or one it cannot use, the rules above decide.
 
 ### When a check fails
 
-A candidate that fails a required check is built once more, because some failures are chance. When it fails again, the pull request goes back to its build session with the failed checks named, but only when the failure is its own. When it failed on top of one ahead of it that has not merged, it is tested again without that one. A conflict with the default branch goes back at once.
+A candidate that fails a required check is built once more, because some failures are chance. When it fails again, the pull request goes back to its build session with the failed checks named, but only when the failure is its own. When it failed on top of one ahead of it that has not merged, it leaves its place and waits for that one. If that one merges as it was tested, the failure counts, and the pull request goes back to its build session with no new test. If that one leaves the queue instead, or the default branch moves in another way, the failure is forgotten and the pull request is tested again. A conflict with the default branch goes back at once.
 
 The queue sends a pull request back at most twice, counted over all its runs. After that it waits for a press, in both modes, and a retry does not start the count again.
 
@@ -265,7 +265,7 @@ One line under the header of **Ready for merge** says it:
 - `<branch> is red: <checks>`. A required check fails on the default branch itself. The queue tests each pull request alone on it, and merges the first that is green, which is the one that fixes it.
 - `Waiting for <check> for <n> minutes`. A check has run for longer than `limits.checks_minutes`.
 - `Paused`. **Claim new issues** is off, the project's **Factory** switch is off, or the coordinating machine is paused. The queue builds and merges nothing, and keeps every place and press for when the pause ends.
-- `The queue cannot run: <reason>.` or `Waits for <machines> to update.` See [Before you turn the queue on](#before-you-turn-the-queue-on).
+- The condition that fails, such as `` `factory.autonomy` is not `pr` ``, or `Waits for <machines> to update.` The queue cannot run until it is put right. See [Before you turn the queue on](#before-you-turn-the-queue-on).
 
 When you change `Automatic` to `When I press`, a pull request that joined by itself waits for a press. When you set `Off`, the queue deletes its branches, and **Merge** is back on the cards.
 

@@ -28,7 +28,7 @@ This record amends ADR 0148, which said the factory merges with no person only u
   - a ruling settled one of its findings, in any run of the issue.
 - What cannot be read holds too. So does a problem in the project's `merge` block, and a candidate that changes a protected path the reviewed diff did not.
 - A press counts only for the head its card showed. It waives the holds that card showed, each by its key, so an instructor's words written later still hold. On `press`, where nothing merges unpressed, a press also covers a protected path, a criterion and a ruling the card did not name.
-- A proof stands in for "the tip is the base". The queue sends a merge only when two things were true at its last read: the tree of GitHub's merge of the gated head on the default branch's tip equals the tree of a candidate that passed every required check, and that candidate was built on that same tip. GitHub's `merge_commit_sha` is not that merge, because GitHub does not make it again when the default branch moves (#2247). The queue asks for a new one.
+- A proof stands in for "the tip is the base". The queue sends a merge only when two things were true at its last read: the tree of GitHub's merge of the gated head on the default branch's tip equals the tree of a candidate that passed every required check, and the default branch's tip is still the commit that merge was made on. A candidate built on the tip itself is its own merge. One built on another candidate counts only when GitHub's merge of the gated head on the tip has the same tree. GitHub's `merge_commit_sha` is not that merge, because GitHub does not make it again when the default branch moves (#2247). The queue asks for a new one.
 - One gap stays open. The merge call pins the head and not the base, so a person's merge between the last read and the send can land a combination nobody tested. The queue reads what landed, says on the board when the combination was not tested, and builds the rest again on the new tip.
 - CN11's shadow evidence is not needed to set `auto`. The evidence is the two-week trial in the spec's exit criterion, read from the ledger's `queue-` steps.
 - `autonomy: merge` and a merge queue are never both on. The queue refuses a project whose `autonomy` is not `pr`, and CN8's own merge is not sent while the queue is on.
@@ -43,4 +43,5 @@ This record amends ADR 0148, which said the factory merges with no person only u
 - `crates/foundryd/src/coordinator/edit_rules.rs`: `merge_queue_verdict`
 - `crates/foundryd/src/api/factory.rs`: `queue_cannot_run`
 - `crates/foundry-proto/src/messages.rs`: `MERGE_QUEUE_SINCE`
-- `crates/foundry-proto/src/settings.rs`: `MergeQueue`, `names_behind`
+- `crates/foundry-proto/src/factory.rs`: `MergeQueue`
+- `crates/foundry-proto/src/settings.rs`: `names_behind`
