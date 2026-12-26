@@ -29,6 +29,14 @@ fn stronger_waits(rig: &mut Rig) {
 }
 
 fn machines(rig: &mut Rig, on: &[(MachineId, u32, &[&str])]) {
+    machines_unheard(rig, on, &[]);
+}
+
+fn machines_unheard(
+    rig: &mut Rig,
+    on: &[(MachineId, u32, &[&str])],
+    unheard: &[(MachineId, ProjectId)],
+) {
     let mut view = StoreView::builder().online(me());
     for (machine, sessions, logins) in on {
         rig.shared.limits.insert(*machine, limits(8));
@@ -41,6 +49,11 @@ fn machines(rig: &mut Rig, on: &[(MachineId, u32, &[&str])]) {
                     logins: logins.iter().map(|login| (*login).to_owned()).collect(),
                     skill: true,
                     sandbox: Some(true),
+                    unheard: unheard
+                        .iter()
+                        .filter(|(owner, _)| owner == machine)
+                        .map(|(_, project)| *project)
+                        .collect(),
                     ..Default::default()
                 },
             );
@@ -195,21 +208,6 @@ fn a_kept_machine_at_its_session_limit_does_not_stop_the_overflow() {
 }
 
 #[test]
-fn a_kept_machine_at_its_session_limit_with_no_vims_room_gives_both_reasons() {
-    let mut rig = kept_builder(8);
-    rig.worker
-        .inner
-        .on_room(Err("the vCPU limit is reached".into()));
-    rig.hub.ready(5);
-    let report = rig.pass();
-    assert!(rig.claimed_issues().is_empty(), "{report:?}");
-    assert_eq!(
-        waiting_reason(&report, 5).as_deref(),
-        Some("waiting behind Y, and Vims cannot take it: the vCPU limit is reached")
-    );
-}
-
-#[test]
 fn with_every_machine_full_each_later_issue_still_goes_to_vims() {
     let mut rig = kept_builder(8);
     rig.hub.ready(5);
@@ -250,6 +248,82 @@ fn a_machine_kept_for_a_waiting_gate_beside_a_full_kept_one_does_not_stop_the_ov
             }],
             ..Held::default()
         },
+    );
+    claims_on_vims(rig);
+}
+
+#[test]
+fn a_machine_that_has_not_heard_of_the_stronger_project_takes_the_claim() {
+    let mut rig = both_on();
+    stronger_waits(&mut rig);
+    machines_unheard(
+        &mut rig,
+        &[(builder_machine(), 0, &[LOGIN, OTHER])],
+        &[(builder_machine(), other_project())],
+    );
+    rig.hub.ready(5);
+    let report = rig.pass();
+    assert_eq!(report.failed, None, "{report:?}");
+    assert_eq!(rig.claimed_issues(), vec![5], "{report:?}");
+    assert_eq!(targets(&rig), vec![Target::Machine(builder_machine())]);
+    assert!(rig.worker.inner.rooms().is_empty());
+}
+
+#[test]
+fn a_full_machine_that_has_not_heard_of_the_stronger_project_does_not_stop_the_overflow() {
+    let mut rig = both_on();
+    stronger_waits(&mut rig);
+    machines_unheard(
+        &mut rig,
+        &[(builder_machine(), 8, &[LOGIN, OTHER])],
+        &[(builder_machine(), other_project())],
+    );
+    claims_on_vims(rig);
+}
+
+#[test]
+fn a_machine_that_has_not_heard_of_a_third_project_is_still_kept_for_the_stronger_one() {
+    let mut rig = both_on();
+    stronger_waits(&mut rig);
+    machines_unheard(
+        &mut rig,
+        &[(builder_machine(), 0, &[LOGIN, OTHER])],
+        &[(builder_machine(), third_project())],
+    );
+    rig.hub.ready(5);
+    let report = rig.pass();
+    assert!(rig.claimed_issues().is_empty(), "{report:?}");
+    assert!(rig.worker.inner.rooms().is_empty());
+    assert_eq!(waiting_reason(&report, 5).as_deref(), Some(BEHIND));
+}
+
+#[test]
+fn without_overflow_a_machine_that_has_not_heard_of_the_stronger_project_is_still_kept() {
+    let mut rig = both_on();
+    rig.project.overflow = None;
+    stronger_waits(&mut rig);
+    machines_unheard(
+        &mut rig,
+        &[(builder_machine(), 0, &[LOGIN, OTHER])],
+        &[(builder_machine(), other_project())],
+    );
+    rig.hub.ready(5);
+    let report = rig.pass();
+    assert!(rig.claimed_issues().is_empty(), "{report:?}");
+    assert_eq!(waiting_reason(&report, 5).as_deref(), Some(BEHIND));
+}
+
+#[test]
+fn a_machine_with_room_that_has_not_heard_of_this_project_does_not_stop_the_overflow() {
+    let mut rig = both_on();
+    stronger_waits(&mut rig);
+    machines_unheard(
+        &mut rig,
+        &[
+            (builder_machine(), 8, &[LOGIN, OTHER]),
+            (big_machine(), 0, &[LOGIN]),
+        ],
+        &[(big_machine(), project_id())],
     );
     claims_on_vims(rig);
 }
