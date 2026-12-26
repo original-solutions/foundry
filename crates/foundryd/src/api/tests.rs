@@ -251,7 +251,7 @@ impl Daemon {
             clock: crate::clock::system(),
             sandbox: None,
             seams: crate::daemon::Seams {
-                codex: None,
+                codex: Some(vec!["false".into()]),
                 claude: Some(vec![
                     built("foundry-fake-agent").to_string_lossy().into_owned(),
                     "--script".into(),
@@ -6294,14 +6294,29 @@ mod account_key_route {
     use super::*;
 
     #[tokio::test]
-    async fn the_key_route_is_not_served_while_codex_sessions_are_closed_and_keeps_nothing() {
+    async fn the_key_route_is_served_and_its_answer_never_holds_the_key() {
         let daemon = Daemon::new(TURN).await;
-        let body = r#"{"provider":"claude","id":"0d3c2f0e-6f8a-4c55-9a53-6a6f0a5f3c11","label":"Work key","key":"sk-marker"}"#;
-        let reply = daemon
-            .settings(&daemon.store_path("accounts/key"), body, false)
-            .await;
-        assert_eq!(reply.status, 404, "{}", reply.body);
-        assert!(!daemon.data.path().join("accounts").exists());
+        daemon.list_me("studio");
+        for (provider, id) in [
+            ("claude", "0d3c2f0e-6f8a-4c55-9a53-6a6f0a5f3c11"),
+            ("codex", "0d3c2f0e-6f8a-4c55-9a53-6a6f0a5f3c12"),
+        ] {
+            let body = serde_json::json!({
+                "provider": provider,
+                "id": id,
+                "label": "Work key",
+                "key": "sk-marker",
+            });
+            let reply = daemon
+                .settings(&daemon.store_path("accounts/key"), &body.to_string(), false)
+                .await;
+            assert_eq!(reply.status, 200, "{provider}: {}", reply.body);
+            assert!(!reply.body.contains("sk-marker"), "{}", reply.body);
+            let record = reply.json();
+            assert_eq!(record["provider"], provider, "{}", reply.body);
+            let name = format!("provider-key:{}", record["id"].as_str().unwrap());
+            assert_eq!(daemon.held(&name).as_deref(), Some("sk-marker"), "{name}");
+        }
     }
 
     #[tokio::test]
@@ -6371,8 +6386,9 @@ mod account_sign_in_routes {
     }
 
     #[tokio::test]
-    async fn a_session_start_on_codex_is_refused_and_starts_nothing_on_claude() {
+    async fn a_session_start_on_codex_with_no_codex_account_says_so_and_starts_nothing() {
         let daemon = Daemon::new(TURN).await;
+        daemon.list_me("studio");
         let project = daemon.project();
         let workspace = daemon.create_workspace(project, "fix login").await;
         let reply = daemon
@@ -6382,28 +6398,31 @@ mod account_sign_in_routes {
                 Some(serde_json::json!({ "model": "gpt-5.5", "provider": "codex" })),
             )
             .await;
-        assert_eq!(reply.status, 422, "{}", reply.body);
-        assert_eq!(reply.json()["error"], "This build cannot run Codex yet.");
+        assert_eq!(reply.status, 503, "{}", reply.body);
+        assert_eq!(reply.json()["error"], "No Codex account is on studio.");
         let snapshot = daemon.call("GET", "/api/state", None).await;
         assert!(!snapshot.body.contains("gpt-5.5"), "{}", snapshot.body);
     }
 
     #[tokio::test]
-    async fn a_codex_sign_in_is_refused_while_this_build_cannot_run_codex() {
+    async fn a_codex_sign_in_starts_a_terminal_in_a_folder_of_its_own() {
         let daemon = Daemon::new(TURN).await;
+        daemon.list_me("studio");
         for body in [
             r#"{"provider":"codex","label":"work"}"#,
-            r#"{"provider":"codex","label":"work","device_auth":true}"#,
+            r#"{"provider":"codex","label":"home","device_auth":true}"#,
         ] {
             let reply = daemon.settings(&sign_in_path(&daemon), body, false).await;
-            assert_eq!(reply.status, 422, "{body}: {}", reply.body);
-            assert_eq!(
-                reply.json()["error"],
-                "This build cannot run Codex yet.",
-                "{body}"
-            );
+            assert_eq!(reply.status, 200, "{body}: {}", reply.body);
+            let started = reply.json();
+            assert!(started["terminal"].is_string(), "{body}: {started}");
+            let folder = daemon
+                .data
+                .path()
+                .join("accounts")
+                .join(started["sign_in"].as_str().unwrap());
+            assert!(folder.is_dir(), "{body}: {}", folder.display());
         }
-        assert!(!daemon.data.path().join("accounts").exists());
     }
 
     #[tokio::test]

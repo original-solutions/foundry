@@ -28,13 +28,15 @@ const WAIT: Duration = Duration::from_secs(20);
 
 const TOKEN: &str = "sk-ant-oat01-FleetSignInFixture0123456789abcdefABCDEF";
 
-fn holder() -> PathBuf {
+const CODEX_SCRIPT: &str = "
+- hook: {event: SessionStart}
+- first_prompt
+- wait_input
+";
+
+fn built(name: &str) -> PathBuf {
     let exe = std::env::current_exe().unwrap();
-    let path = exe
-        .parent()
-        .and_then(Path::parent)
-        .unwrap()
-        .join("foundry-holder");
+    let path = exe.parent().and_then(Path::parent).unwrap().join(name);
     assert!(
         path.exists(),
         "{} is not built: run `cargo test --workspace`",
@@ -62,6 +64,7 @@ struct Served {
     addr: SocketAddr,
     data: TempDir,
     server: JoinHandle<()>,
+    hooks: JoinHandle<()>,
     marking: JoinHandle<()>,
     secrets: Arc<FileSecrets>,
 }
@@ -70,6 +73,7 @@ impl Drop for Served {
     fn drop(&mut self) {
         use std::io::Write as _;
         self.server.abort();
+        self.hooks.abort();
         self.marking.abort();
         let Ok(entries) = std::fs::read_dir(self.data.path().join("terminals").join("held")) else {
             return;
@@ -127,7 +131,21 @@ impl Served {
         )
         .unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let terminals = Arc::new(Terminals::new(me, store.clone(), data.path(), holder()));
+        let script = data.path().join("codex.yaml");
+        std::fs::write(&script, CODEX_SCRIPT).unwrap();
+        let codex = vec![
+            built("foundry-fake-agent").display().to_string(),
+            "codex".into(),
+            "--script".into(),
+            script.display().to_string(),
+        ];
+        let hook_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let terminals = Arc::new(Terminals::new(
+            me,
+            store.clone(),
+            data.path(),
+            built("foundry-holder"),
+        ));
         let workspaces = Arc::new(Workspaces::new(
             me,
             store.clone(),
@@ -140,10 +158,10 @@ impl Served {
             terminals.clone(),
             data.path(),
             sessions::Config {
-                codex: vec!["codex".into()],
+                codex,
                 claude: vec!["false".into()],
                 claude_json: data.path().join(".claude.json"),
-                hook_port: 9,
+                hook_port: hook_listener.local_addr().unwrap().port(),
                 gateway_url: Some("http://127.0.0.1:9/gateway".into()),
                 sandbox: None,
             },
@@ -166,7 +184,17 @@ impl Served {
         let login = sessions.login();
         login.hold(me, store.clone(), None);
         login.set_keys(keys.clone());
+        login.set_secrets(secrets.clone());
         let marking = tokio::spawn(login.run());
+        let hook_router = sessions.router();
+        let hooks = tokio::spawn(async move {
+            axum::serve(
+                hook_listener,
+                hook_router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
         let api = Api::new(
             store,
             peers.clone(),
@@ -176,7 +204,8 @@ impl Served {
             Vec::new(),
         );
         let app = api::accounts::sign_in_router(api.clone(), sign_ins)
-            .merge(api::accounts::key_router(api, keys, true));
+            .merge(api::accounts::key_router(api.clone(), keys, true))
+            .merge(api::router(api));
         let listener = api::bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -187,6 +216,7 @@ impl Served {
             addr,
             data,
             server,
+            hooks,
             marking,
             secrets,
         }
@@ -456,6 +486,7 @@ mod provider_keys {
     use foundry_proto::factory::AccountKind;
     use foundry_proto::messages::AGENT_PROVIDERS_SINCE;
     use foundry_proto::settings::{Edit, ReAddId};
+    use foundryd::lister::Lister;
     use uuid::Uuid;
 
     use super::*;
@@ -474,7 +505,7 @@ mod provider_keys {
         .to_string()
     }
 
-    fn path(machine: MachineId) -> String {
+    pub(super) fn path(machine: MachineId) -> String {
         format!("/api/machines/{machine}/accounts/key")
     }
 
@@ -494,7 +525,7 @@ mod provider_keys {
             .collect()
     }
 
-    fn held_key(on: &Served, record: &AccountRecord) -> Option<String> {
+    pub(super) fn held_key(on: &Served, record: &AccountRecord) -> Option<String> {
         on.secrets
             .get(&format!("provider-key:{}", record.id))
             .unwrap()
@@ -519,7 +550,7 @@ mod provider_keys {
             .any(|held| held.id == record.id && held.removed)
     }
 
-    async fn linked(fleet: &Fleet) {
+    pub(super) async fn linked(fleet: &Fleet) {
         let (a, b) = (&fleet.daemons[0], &fleet.daemons[1]);
         until(WAIT, "the machines link and know each other", || {
             a.peers.linked().contains(&b.id)
@@ -784,5 +815,215 @@ mod provider_keys {
         assert_eq!(dials.load(Ordering::SeqCst), 0, "a link was dialled");
         assert!(stored(&served).is_empty());
         assert!(!served.accounts().exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_machine_older_than_agent_providers_is_not_listed_once_a_key_is_added() {
+        let logged = Logged::everywhere();
+        let fleet = Fleet::start_coordinated(2);
+        let (a, b) = (&fleet.daemons[0], &fleet.daemons[1]);
+        let on_a = Served::of(a, "a@example.com").await;
+        let _on_b = Served::of(b, "b@example.com").await;
+        linked(&fleet).await;
+        let studio = Machine {
+            id: MachineId::random(),
+            name: "studio-mac".into(),
+            address: "100.64.0.72".into(),
+            key: Default::default(),
+        };
+        let lists = |daemon: &Daemon, machine: &Machine| {
+            daemon
+                .settings()
+                .machines
+                .iter()
+                .any(|listed| listed.id == machine.id)
+        };
+        let keyless = Fleet::start_coordinated(1);
+        let alone = &keyless.daemons[0];
+        Lister::new(alone.coordinator(), alone.store.clone())
+            .list(studio.clone(), Some(AGENT_PROVIDERS_SINCE - 1))
+            .await
+            .unwrap();
+        assert!(lists(alone, &studio));
+
+        add(&on_a, b.id, Uuid::new_v4(), KEY).await;
+        until(WAIT, "both machines hold the key's record", || {
+            fleet.daemons.iter().all(|d| accounts_held(d).len() == 1)
+        })
+        .await;
+
+        let lister = Lister::new(a.coordinator(), a.store.clone());
+        for older in [Some(AGENT_PROVIDERS_SINCE - 1), None] {
+            let why = lister.list(studio.clone(), older).await.unwrap_err();
+            assert!(
+                why.ends_with("studio-mac runs an older Foundry. Update it, then add it again."),
+                "{older:?}: {why}"
+            );
+            assert!(!lists(a, &studio) && !lists(b, &studio));
+        }
+
+        lister
+            .list(studio.clone(), Some(AGENT_PROVIDERS_SINCE))
+            .await
+            .unwrap();
+        until(WAIT, "both machines list the updated one", || {
+            lists(a, &studio) && lists(b, &studio)
+        })
+        .await;
+        holds_no_key(&fleet, &logged);
+    }
+}
+
+mod codex_sessions {
+    use foundry_proto::ids::ProjectId;
+    use foundry_proto::settings::{Edit, Project};
+    use uuid::Uuid;
+
+    use super::provider_keys::{held_key, linked, path};
+    use super::*;
+
+    const KEY: &str = "sk-fleet-codex-marker-0123456789abcdef";
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .args([
+                "-c",
+                "user.name=Foundry Test",
+                "-c",
+                "user.email=test@foundry.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "init.defaultBranch=main",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    async fn project(fleet: &Fleet, remotes: &Path) -> ProjectId {
+        git(remotes, &["init", "-q", "--bare", "remote.git"]);
+        git(remotes, &["clone", "-q", "remote.git", "src"]);
+        let src = remotes.join("src");
+        std::fs::write(src.join("README"), "demo\n").unwrap();
+        git(&src, &["add", "."]);
+        git(&src, &["commit", "-q", "-m", "first"]);
+        git(&src, &["push", "-q", "origin", "main"]);
+        let id = ProjectId::random();
+        fleet.daemons[0]
+            .coordinator()
+            .edit(Edit::SetProject {
+                project: Project {
+                    id,
+                    name: "demo".into(),
+                    repo: remotes.join("remote.git").to_string_lossy().into_owned(),
+                },
+            })
+            .await
+            .unwrap();
+        until(WAIT, "every machine holds the project", || {
+            fleet
+                .daemons
+                .iter()
+                .all(|d| d.settings().projects.iter().any(|held| held.id == id))
+        })
+        .await;
+        id
+    }
+
+    async fn made(on: &Served, path: &str, body: Value) -> String {
+        let (status, text) = on.post(path, &body.to_string()).await;
+        assert_eq!(status, 201, "{path}: {text}");
+        assert!(!text.contains(KEY), "{text}");
+        let answer: Value = serde_json::from_str(&text).unwrap();
+        answer["id"].as_str().unwrap().to_owned()
+    }
+
+    fn session(on: &Daemon, id: &str) -> Option<Record<Session>> {
+        on.held(
+            |record| matches!(record, AnyRecord::Session(held) if held.body.id.to_string() == id),
+        )
+        .map(|record| match record {
+            AnyRecord::Session(held) => held,
+            other => panic!("{other:?}"),
+        })
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_codex_session_starts_on_the_other_machine_on_the_key_that_machine_holds() {
+        let logged = Logged::everywhere();
+        let fleet = Fleet::start_coordinated(2);
+        let (a, b) = (&fleet.daemons[0], &fleet.daemons[1]);
+        let on_a = Served::of(a, "a@example.com").await;
+        let on_b = Served::of(b, "b@example.com").await;
+        linked(&fleet).await;
+        let remotes = tempfile::tempdir().unwrap();
+        let project = project(&fleet, remotes.path()).await;
+        let asks = serde_json::json!({
+            "provider": "codex",
+            "id": Uuid::new_v4(),
+            "label": "Work key",
+            "key": KEY,
+        });
+        let (status, text) = on_a.post(&path(b.id), &asks.to_string()).await;
+        assert_eq!(status, 200, "{text}");
+        assert!(!text.contains(KEY), "{text}");
+        let account: AccountRecord = serde_json::from_str(&text).unwrap();
+        assert_eq!((account.owner, account.provider), (b.id, Provider::Codex));
+        assert_eq!(held_key(&on_b, &account).as_deref(), Some(KEY));
+        assert_eq!(held_key(&on_a, &account), None);
+
+        let workspace = made(
+            &on_a,
+            "/api/workspaces",
+            serde_json::json!({
+                "project": project,
+                "base": "main",
+                "name": "far work",
+                "machine": b.id,
+            }),
+        )
+        .await;
+        let id = made(
+            &on_a,
+            &format!("/api/workspaces/{workspace}/sessions"),
+            serde_json::json!({
+                "model": "gpt-5.5",
+                "provider": "codex",
+                "prompt": "say hello",
+            }),
+        )
+        .await;
+
+        until(
+            WAIT,
+            "A shows the first prompt's hook was heard on B",
+            || session(a, &id).is_some_and(|held| held.body.conversation.is_some()),
+        )
+        .await;
+        let held = session(a, &id).unwrap();
+        assert_eq!(held.owner, b.id);
+        assert_eq!(held.body.provider, Provider::Codex);
+        assert_eq!(
+            held.body.account.map(|on| on.identity),
+            Some(account.identity)
+        );
+        assert!(
+            a.held(|r| r.owner() == a.id && matches!(r, AnyRecord::Session(_)))
+                .is_none(),
+            "A wrote no session record"
+        );
+        for daemon in &fleet.daemons {
+            for record in daemon.dump() {
+                assert!(!record.contains(KEY), "{record}");
+            }
+        }
+        assert!(!logged.text().contains(KEY), "the log holds the key");
     }
 }

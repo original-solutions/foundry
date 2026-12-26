@@ -46,7 +46,7 @@ const fonts = path.resolve(import.meta.dirname, "../src/fonts");
 const renders = path.resolve(import.meta.dirname, "../test-results/accounts-visual");
 const REFERENCE = "http://reference.test";
 const WIDTH = 1492;
-const HEIGHT = 1064;
+const HEIGHT = 1092;
 const MAX_DIFF_PIXELS = 100;
 
 const TARGETS: Target[] = [
@@ -56,7 +56,7 @@ const TARGETS: Target[] = [
 
 const MAIN = TARGETS[0];
 
-const PICK: Target = { layer: "Add Claude account Modal", testId: "add-claude-account-modal" };
+const PICK: Target = { layer: "Add account Modal", testId: "add-account-modal" };
 const SIGNED_IN: Target = { layer: "Signed in Modal", testId: "signed-in-modal" };
 const ALREADY: Target = { layer: "Already signed in Modal", testId: "already-signed-in-modal" };
 
@@ -260,7 +260,7 @@ async function openAccounts(page: Page, guard: Guard, theme: Theme) {
 
 async function openPick(page: Page, guard: Guard, theme: Theme) {
   await openAccounts(page, guard, theme);
-  await page.getByRole("button", { name: "Add Claude account", exact: true }).click();
+  await page.getByRole("button", { name: "Add account", exact: true }).click();
   const modal = page.getByTestId(PICK.testId);
   await modal.getByRole("radio", { name: "foundry-w5", exact: true }).click();
   await expect(modal.getByRole("radio", { name: "foundry-w5", exact: true })).toHaveAttribute("aria-checked", "true");
@@ -396,7 +396,7 @@ for (const theme of ["dark", "light"] as const) {
     for (const target of TARGETS) await compare(page, theme, target, shots.get(target)!);
   });
 
-  test(`${theme}: the Add Claude account modal with foundry-w5 picked matches the reference`, async ({ page, guard }) => {
+  test(`${theme}: the Add account modal with foundry-w5 picked matches the reference`, async ({ page, guard }) => {
     const shot = await insideShot(page, guard, theme, "add-account", PICK);
     const modal = await openPick(page, guard, theme);
     await inside(modal, `the app's ${theme} ${PICK.testId}`);
