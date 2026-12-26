@@ -854,6 +854,8 @@ impl Book {
                 !expired && stronger(&state.claimant(**project, shared), &own)
             })
             .map(|(project, mark)| placing::Kept {
+                project: *project,
+                only_where_heard: false,
                 login: mark.login.clone(),
                 name: mark.name.clone(),
                 machines: placing::allowed_machines(shared, *project)
