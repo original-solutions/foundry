@@ -60,7 +60,7 @@ New names in this spec, such as `AGENT_PROVIDERS_SINCE`, are marked *new*. Every
 | Antigravity CLI (`agy`) | documentation of 1.5.30, released 2026-12-12, from [its release list][ag-rel]; then 1.6.4 | documentation on 2026-12-22; signed-in runs of 1.6.4 on macOS and Linux on 2026-12-27 ([antigravity-contract.md](../antigravity-contract.md)) |
 | Grok Build | 1.0.116, from [xAI's stable pointer][gk-stable] | documentation only; not run |
 
-- OpenAI's, Google's Antigravity and xAI's pages name no CLI version. They describe the product on the day they were read, and some Antigravity pages describe flags from 1.6.0, which is not yet the released version.
+- OpenAI's, Google's Antigravity and xAI's pages name no CLI version. They describe the product on the day they were read, and some Antigravity pages described flags from 1.6.0, which was not yet the released version when they were read on 2026-12-22. The runs of 2026-12-27 used 1.6.4.
 - "Offline run" below means a run of Codex 0.179.0 with no sign-in and no model call. Those runs were on Linux only.
 - **`unknown`** means that no page or `--help` says it and no offline run could show it. A contract test settles each Codex one that the design rests on (Testing).
 
@@ -293,14 +293,14 @@ No design follows from this table. It says where each agent stands against the s
 | S3 settings for one session | supported: `--settings` for `settings.json` ([reference][ag-ref]), and a folder given with `--add-dir` for its `.agents/hooks.json` ([contract](../antigravity-contract.md)) | supported: `GEMINI_CLI_SYSTEM_SETTINGS_PATH` ([configuration][gm-conf]) | unknown: hooks are read from the home folder or the project ([hooks][gk-hooks]), and no page names a file for one session |
 | S4 waiting for a person | supported, but not by one hook: the status line command gets `tool_confirmation_pending` at an approval prompt, and `PreToolUse` fires for `ask_question` ([contract](../antigravity-contract.md)) | supported: `Notification` with `ToolPermission` ([hooks][gm-hooks]) | unknown: `Notification` is "The agent sends a notification", and the page does not say when ([hooks][gk-hooks]) |
 | S4 turn ended | supported: `Stop` ([hooks][ag-hooks]). Its `terminationReason` is `ERROR` for a failed turn. None for a cancelled turn, or for one that fails at the start ([contract](../antigravity-contract.md)) | supported: `AfterAgent` ([hooks][gm-hooks]) | supported: `Stop`, and `StopFailure` for a failed turn ([hooks][gk-hooks]) |
-| S5 last message | supported: not in the `Stop` event, but in the transcript when `Stop` fires ([contract](../antigravity-contract.md)) | supported: `prompt_response` ([hooks][gm-hooks]) | unknown: the fields of `Stop` are not listed ([hooks][gk-hooks]) |
+| S5 last message | supported, in the transcript only: not in the `Stop` event, but in the file at `transcriptPath` when `Stop` fires. S6 says that Foundry never parses another agent's transcript, so its spec makes an exception for the last message or goes without it ([contract](../antigravity-contract.md)) | supported: `prompt_response` ([hooks][gm-hooks]) | unknown: the fields of `Stop` are not listed ([hooks][gk-hooks]) |
 | S6 transcript | supported: `transcriptPath` ([hooks][ag-hooks]) | supported: `transcript_path` ([hooks][gm-hooks]) | unknown: no path is listed ([hooks][gk-hooks]) |
 | S7 permission bound | unknown: there is a sandbox, but `--sandbox` has "no effect" where the machine cannot run one ([sandbox][ag-sand]), and no page gives a way to require it | unknown: Seatbelt on macOS, but a container tool on Linux ([sandbox][gm-sand]) | unknown: sandbox profiles on both systems, but a command's network is held on Linux only ([sandbox][gk-sand]) |
 | S8 read-only start | unknown: `--mode plan` "outlines a plan before making edits" ([settings][ag-agent]); no page says it cannot write or read outside | unknown: plan mode allows writes to `.md` plan files, and no page says that it bounds reads ([plan mode][gm-plan]) | unknown: `--tools` and a `strict` sandbox profile exist ([reference][gk-ref], [sandbox][gk-sand]); whether they give a seat's bound was not tested |
 | S9 model list | supported: `agy models` ([reference][ag-ref]) | missing ([reference][gm-ref]) | supported: `grok models` ([reference][gk-ref]) |
 | Runs with no Node | supported: a native binary, run on Linux with no Node on `PATH` ([contract](../antigravity-contract.md)) | missing: the npm package needs Node 20 or later ([package][gm-npm]) | supported: the installer fetches a native binary ([installer][gk-inst]) |
 | API key | supported: `GEMINI_API_KEY` with `modelProvider: "gemini"` ([reference][ag-ref]) | supported: `GEMINI_API_KEY` ([authentication][gm-auth]) | supported: `XAI_API_KEY` ([enterprise][gk-ent]) |
-| **What blocks it** | Nothing for manual sessions, on the runs of 2026-12-27. Its spec has the points under "What a spec must settle" in the [contract](../antigravity-contract.md) to answer. Factory work: S7 and S8 are still `unknown` | It needs Node on the machine. A Google AI Pro, Ultra or free plan no longer works in it: "Free individual access and Google AI Pro / Ultra (Google One) moved to Antigravity CLI" ([README][gm-readme]) | The four `unknown` rows for hooks: one session's settings, waiting, last message and transcript. An offline and a signed-in test of 1.0.116 would settle them |
+| **What blocks it** | Nothing for manual sessions, on the runs of 2026-12-27. Its spec has the points under "What a spec must settle" in the [contract](../antigravity-contract.md) to answer. Factory work: S7 and S8 are still `unknown`, and S5 needs an exception to S6, since the last message is only in the transcript | It needs Node on the machine. A Google AI Pro, Ultra or free plan no longer works in it: "Free individual access and Google AI Pro / Ultra (Google One) moved to Antigravity CLI" ([README][gm-readme]) | The four `unknown` rows for hooks: one session's settings, waiting, last message and transcript. An offline and a signed-in test of 1.0.116 would settle them |
 
 So Antigravity CLI is the closest to the shape for manual sessions, and the only one that takes a Google plan. Phase 4 of onboarding-personas.md waits for its spec.
 
@@ -513,7 +513,6 @@ Issues that touch one file at the same time stay in separate functions, as `AGEN
 [oa-tou]: https://openai.com/policies/row-terms-of-use/
 [ag-rel]: https://antigravity.google/api/releases.json
 [ag-ref]: https://antigravity.google/docs/cli/reference/
-[ag-trouble]: https://antigravity.google/docs/cli/troubleshooting/
 [ag-hooks]: https://antigravity.google/docs/hooks/
 [ag-sand]: https://antigravity.google/docs/sandbox/
 [ag-agent]: https://antigravity.google/docs/agent-settings/
