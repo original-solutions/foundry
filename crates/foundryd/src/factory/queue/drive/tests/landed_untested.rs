@@ -237,6 +237,23 @@ fn one_a_person_merged_while_its_next_build_had_not_passed_is_named() {
 }
 
 #[test]
+fn one_a_person_merged_with_another_tree_after_two_builds_passed_is_held_to_the_last() {
+    for ends in [false, true] {
+        let queue = rebuilt_after_the_branch_moved(Some("success"));
+        let past = crate::factory::queue::history::read(&queue.rig.events(&run_of(12, 1))).past;
+        assert_eq!(past.passed, BTreeSet::from([1, 2]), "ended: {ends}");
+        let other = FakeMerge::Tree(OTHER_TREE.into());
+        queue.rig.fake.put_merge(REPO, MOVED, &head(12), other);
+        a_person_merges(&queue, 12);
+        if ends {
+            queue.ends(&run_of(12, 1));
+        }
+        let board = queue.passes(2);
+        assert_eq!(line(&board), Some((OTHER_CONTENT, true)), "ended: {ends}");
+    }
+}
+
+#[test]
 fn one_read_that_fails_does_not_hide_another_that_landed_untested() {
     let queue = passed(&[12, 13]);
     lands_with_another_tree(&queue);
@@ -320,4 +337,27 @@ fn a_pass_reads_ten_that_may_have_landed_and_builds_nothing_until_it_has_read_th
     assert_eq!(queue.built(24), None);
     assert_eq!(line(&queue.pass()), Some((OTHER_CONTENT, true)));
     assert_eq!(queue.built(24), None);
+}
+
+#[test]
+fn a_stopped_queue_keeps_its_line_while_a_moved_branch_is_not_all_read() {
+    let queue = twelve_that_passed_and_ended();
+    let stop = QueueStop {
+        why: QueueStopWhy::OtherContent {
+            pull: 12,
+            commit: TIP.into(),
+        },
+        tip: TIP.into(),
+        tried_again: false,
+    };
+    let records = queue.rig.ledger.queue_records();
+    records.stop(project_id(), stop).unwrap();
+    queue.main_is_at(MOVED);
+    queue.main_says(MOVED, "success");
+    let before = asked(&queue);
+    let board = queue.pass();
+    assert_eq!(asked(&queue), before + 10);
+    assert_eq!(line(&board), Some((OTHER_CONTENT, true)));
+    assert_eq!(line(&queue.pass()), Some((OTHER_CONTENT, true)));
+    assert_eq!(asked(&queue), before + 12);
 }
