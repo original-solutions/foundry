@@ -5,6 +5,7 @@ use foundry_proto::factory::{
     MergeQueue, QueueHold, QueueLine, QueueRecord, QueueStop, QueueStopWhy,
 };
 use foundry_proto::ids::MachineId;
+use foundry_proto::messages::MERGE_QUEUE_SINCE;
 use foundry_proto::settings::SharedSettings;
 
 use self::merge::Front;
@@ -166,6 +167,10 @@ impl Driver<'_, '_> {
                 .or_else(|| Some(board::says(NOT_ANSWERED)));
             return Ok(());
         }
+        if let Some(why) = self.behind(self.shared)? {
+            board.line = Some(board::says(why));
+            return Ok(());
+        }
         let pauses = self.pauses(self.shared);
         if pauses != Pauses::default() {
             board.line = Some(board::paused());
@@ -213,6 +218,12 @@ impl Driver<'_, '_> {
             project: !pauses.switch_on,
             machine: pauses.machine,
         }
+    }
+
+    fn behind(&self, shared: &SharedSettings) -> Result<Option<String>, RunError> {
+        let links = self.ctx.ledger.lock().last_links()?;
+        let behind = shared.names_behind(self.me, &links, MERGE_QUEUE_SINCE);
+        Ok(entry::waits_for(&behind))
     }
 
     fn ask_a_round(&self, member: &Member) -> Result<(), RunError> {
