@@ -141,6 +141,21 @@ fn a_kept_machine_at_its_session_limit_does_not_stop_the_overflow() {
 }
 
 #[test]
+fn a_kept_machine_at_its_session_limit_with_no_vims_room_gives_both_reasons() {
+    let mut rig = kept_builder(8);
+    rig.worker
+        .inner
+        .on_room(Err("the vCPU limit is reached".into()));
+    rig.hub.ready(5);
+    let report = rig.pass();
+    assert!(rig.claimed_issues().is_empty(), "{report:?}");
+    assert_eq!(
+        waiting_reason(&report, 5).as_deref(),
+        Some("waiting behind Y, and Vims cannot take it: the vCPU limit is reached")
+    );
+}
+
+#[test]
 fn with_every_machine_full_each_later_issue_still_goes_to_vims() {
     let mut rig = kept_builder(8);
     rig.hub.ready(5);
