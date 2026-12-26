@@ -3083,7 +3083,8 @@ impl Gate<'_, '_> {
             step_text(event).is_some_and(|text| Step::parse(&text) == Step::MachineWaitOver)
         });
         let seen = read_progress(&events);
-        let building = seen.state == Some(State::Building) && seen.stuck_stop.is_none();
+        let building =
+            !seen.finished && seen.state == Some(State::Building) && seen.stuck_stop.is_none();
         if ended
             || !building
             || !gate_waits_to_hear(&events)

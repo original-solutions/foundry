@@ -1907,6 +1907,29 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_retries_writes_and_
     }
 
     #[test]
+    fn an_issue_closed_since_the_snapshot_while_its_gate_waits_to_hear_ends_the_run() {
+        for (state, ended) in [("OPEN", GateStep::Abandoned), ("MERGED", GateStep::Ended)] {
+            let (mut rig, run, hub) = waiting_on_its_pull_request();
+            let mut held = super::gate_session_in_ci::gate_machine();
+            held.unheard = vec![project_id()];
+            rig.view = StoreView::builder()
+                .held(machine(), held)
+                .workspace(workspace_record(
+                    machine(),
+                    gate_ws(1),
+                    &gate::name(&run, 1),
+                ))
+                .build();
+            hub.set_state(state);
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            assert_eq!(go_with(&rig, &run, 0), (ended, 0), "{state}");
+            assert!(rig.finished(&run), "{state}");
+            assert_eq!(step_count(&rig, &run, "machine-waiting"), 1, "{state}");
+        }
+    }
+
+    #[test]
     fn a_gate_that_waits_again_is_in_line_from_its_second_wait() {
         let (mut rig, run, _hub) = on();
         rig.ledger = rig.ledger.clone().with_wall(ticking(T0, 1000));
