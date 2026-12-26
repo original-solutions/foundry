@@ -11,6 +11,13 @@ import { remember } from "./samples";
 import { factoryStatus, liveRun, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { fakeDaemon, json, renderApp } from "./test-utils";
 
+const pageClock = vi.hoisted(() => ({ every: undefined as number | undefined }));
+
+vi.mock("./StepsPanel", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./StepsPanel")>();
+  return { ...real, useNow: (every?: number) => real.useNow(pageClock.every ?? every) };
+});
+
 const twoMachines = settings({
   machines: [
     { id: ME, name: "studio", address: "", key: "" },
@@ -564,7 +571,14 @@ describe("what fills each disk", () => {
       </>
     );
   }
-  afterEach(() => vi.useRealTimers());
+  const minuteByMinute = () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    pageClock.every = 60_000;
+  };
+  afterEach(() => {
+    vi.useRealTimers();
+    pageClock.every = undefined;
+  });
 
   it("shows the six parts as a bar and as text with sizes, their age, and the Storage link", async () => {
     fakeDaemon({ [`POST /api/machines/${ME}/storage`]: storage({ measured: measured() }) });
@@ -628,7 +642,7 @@ describe("what fills each disk", () => {
   });
 
   it("asks each online machine once when the page opens, and again every 10 minutes", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    minuteByMinute();
     const { reads } = fakeDaemon({});
     await page([ME, OTHER], { [ME]: STORAGE_SINCE, [OTHER]: STORAGE_SINCE });
     await waitFor(() => expect(asked(reads).sort()).toEqual([`/api/machines/${ME}/storage`, `/api/machines/${OTHER}/storage`].sort()));
@@ -661,7 +675,7 @@ describe("what fills each disk", () => {
     ["the measurement", "Measured 24 min ago", () => measured()],
     ["Not measured yet", "Not measured yet", () => null],
   ])("keeps %s when a later read fails, says why, and clears it at the next good read", async (_, held, first) => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    minuteByMinute();
     let answer = storage({ measured: first() });
     fakeDaemon({ [`POST /api/machines/${ME}/storage`]: () => answer() });
     await page([ME]);
