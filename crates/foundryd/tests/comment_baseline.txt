@@ -51,7 +51,7 @@ crates/foundryd/src/factory/github/write.rs 142
 crates/foundryd/src/factory/held.rs 47
 crates/foundryd/src/factory/ledger/events.rs 96
 crates/foundryd/src/factory/ledger/export.rs 43
-crates/foundryd/src/factory/ledger/list.rs 110
+crates/foundryd/src/factory/ledger/list.rs 109
 crates/foundryd/src/factory/ledger/mod.rs 199
 crates/foundryd/src/factory/ledger/read.rs 41
 crates/foundryd/src/factory/lifecycle/approval.rs 26

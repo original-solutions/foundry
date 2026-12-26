@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 mod lex;
 
@@ -1031,6 +1032,34 @@ fn declared_modules(code: &str) -> Vec<String> {
         }
     }
     names
+}
+
+fn code_tokens(source: &str) -> Vec<String> {
+    tokens(&strip_test_items(&code_only(source)))
+}
+
+static TOKENS_PER_FILE: LazyLock<BTreeMap<String, Vec<String>>> = LazyLock::new(|| {
+    production_files()
+        .into_keys()
+        .map(|path| {
+            let tokens = code_tokens(&fs::read_to_string(src().join(&path)).unwrap());
+            (path, tokens)
+        })
+        .collect()
+});
+
+fn count(tokens: &[String], shape: &[&str]) -> usize {
+    tokens
+        .windows(shape.len())
+        .filter(|found| found.iter().zip(shape).all(|(token, want)| token == want))
+        .count()
+}
+
+fn files_that_name(name: &str) -> BTreeSet<String> {
+    production_files()
+        .into_keys()
+        .filter(|path| names(path, name))
+        .collect()
 }
 
 fn tokens(code: &str) -> Vec<String> {
@@ -2324,13 +2353,6 @@ mod session_wrote_owner {
         "the council compares each turn with its own snapshot, not with the start commit",
     )];
 
-    fn files_that_name_rule(rule: &str) -> BTreeSet<String> {
-        production_files()
-            .into_keys()
-            .filter(|path| names(path, rule))
-            .collect()
-    }
-
     fn leaves_paths_out(text: &str) -> bool {
         text.split(|c: char| c.is_whitespace() || matches!(c, '\'' | '"'))
             .any(|word| word.starts_with(":!") || word.starts_with(":^"))
@@ -2377,7 +2399,7 @@ mod session_wrote_owner {
         let mut takes_no_head: BTreeSet<String> = set(HEAD_ALWAYS_READ);
         takes_no_head.insert(OWNER.to_owned());
         assert_eq!(
-            files_that_name_rule(RULE),
+            files_that_name(RULE),
             takes_no_head,
             "a job whose read may have no head asks receipt::{JOB_RULE}"
         );
@@ -2576,13 +2598,6 @@ mod one_word_owner {
 mod shared_rules {
     use super::*;
 
-    fn files_that_name(name: &str) -> BTreeSet<String> {
-        production_files()
-            .into_keys()
-            .filter(|path| names(path, name))
-            .collect()
-    }
-
     fn defined(code: &str, name: &str) -> usize {
         tokens(&strip_test_items(&code_only(code)))
             .windows(2)
@@ -2764,20 +2779,10 @@ mod shared_rules {
 mod session_file_owners {
     use super::*;
 
-    fn count(source: &str, shape: &[&str]) -> usize {
-        tokens(&strip_test_items(&code_only(source)))
-            .windows(shape.len())
-            .filter(|found| found.iter().zip(shape).all(|(token, want)| token == want))
-            .count()
-    }
-
     fn files_with(shape: &[&str]) -> BTreeMap<String, usize> {
-        production_files()
-            .into_keys()
-            .map(|path| {
-                let n = count(&fs::read_to_string(src().join(&path)).unwrap(), shape);
-                (path, n)
-            })
+        TOKENS_PER_FILE
+            .iter()
+            .map(|(path, tokens)| (path.clone(), count(tokens, shape)))
             .filter(|(_, n)| *n > 0)
             .collect()
     }
@@ -2923,12 +2928,18 @@ mod session_file_owners {
     #[test]
     fn each_shape_is_seen_in_code_and_not_in_strings_or_tests() {
         let gone = ["Look", "::", "Gone"];
-        assert_eq!(count("fn f() -> Look { Look::Gone }", &gone), 1);
-        assert_eq!(count("fn f() -> Look { Look\n    :: Gone }", &gone), 1);
-        assert_eq!(count("fn f() { \"Look::Gone\"; }", &gone), 0);
+        assert_eq!(
+            count(&code_tokens("fn f() -> Look { Look::Gone }"), &gone),
+            1
+        );
+        assert_eq!(
+            count(&code_tokens("fn f() -> Look { Look\n    :: Gone }"), &gone),
+            1
+        );
+        assert_eq!(count(&code_tokens("fn f() { \"Look::Gone\"; }"), &gone), 0);
         assert_eq!(
             count(
-                "#[cfg(test)]\nmod tests {\n    fn f() { Look::Gone; }\n}\n",
+                &code_tokens("#[cfg(test)]\nmod tests {\n    fn f() { Look::Gone; }\n}\n"),
                 &gone
             ),
             0
@@ -2945,25 +2956,8 @@ mod session_file_owners {
 mod rules_shared_by_modules {
     use super::*;
 
-    fn count(source: &str, shape: &[&str]) -> usize {
-        tokens(&strip_test_items(&code_only(source)))
-            .windows(shape.len())
-            .filter(|found| found.iter().zip(shape).all(|(token, want)| token == want))
-            .count()
-    }
-
     fn held(tokens: &[String], shape: &[&str]) -> bool {
         tokens.windows(shape.len()).any(|found| found == shape)
-    }
-
-    fn tokens_per_file() -> BTreeMap<String, Vec<String>> {
-        production_files()
-            .into_keys()
-            .map(|path| {
-                let source = fs::read_to_string(src().join(&path)).unwrap();
-                (path, tokens(&strip_test_items(&code_only(&source))))
-            })
-            .collect()
     }
 
     fn strings_of_each_file() -> BTreeMap<String, Vec<String>> {
@@ -3063,7 +3057,7 @@ mod rules_shared_by_modules {
         }
         let resume = fs::read_to_string(src().join("factory/runs/resume.rs")).unwrap();
         assert_eq!(
-            count(&resume, &["UNREACHABLE_FOR"]),
+            count(&code_tokens(&resume), &["UNREACHABLE_FOR"]),
             2,
             "resume.rs imports the limit and sets TURN_FAILING_FOR to it, and asks progress::is_lost for the rest"
         );
@@ -3079,7 +3073,7 @@ mod rules_shared_by_modules {
                 .filter(|(_, n)| *n > 0)
                 .collect()
         };
-        let tokens = tokens_per_file();
+        let tokens = &*TOKENS_PER_FILE;
         let files_with = |shape: &[&str]| -> BTreeSet<String> {
             tokens
                 .iter()
@@ -3206,33 +3200,10 @@ mod rules_shared_by_modules {
 }
 
 mod rules_still_copied_after_161 {
-    use std::sync::LazyLock;
-
     use super::*;
 
-    fn read(source: &str) -> Vec<String> {
-        tokens(&strip_test_items(&code_only(source)))
-    }
-
-    static FILES: LazyLock<BTreeMap<String, Vec<String>>> = LazyLock::new(|| {
-        production_files()
-            .into_keys()
-            .map(|path| {
-                let tokens = read(&fs::read_to_string(src().join(&path)).unwrap());
-                (path, tokens)
-            })
-            .collect()
-    });
-
-    fn count(tokens: &[String], shape: &[&str]) -> usize {
-        tokens
-            .windows(shape.len())
-            .filter(|found| found.iter().zip(shape).all(|(token, want)| token == want))
-            .count()
-    }
-
     fn counted(measure: impl Fn(&[String]) -> usize) -> BTreeMap<String, usize> {
-        FILES
+        TOKENS_PER_FILE
             .iter()
             .map(|(path, tokens)| (path.clone(), measure(tokens)))
             .filter(|(_, n)| *n > 0)
@@ -3301,14 +3272,14 @@ mod rules_still_copied_after_161 {
             "fn f() { state.lock().expect(\"held\") }",
             "fn f() { match state.lock() { Ok(held) => held, Err(p) => p.into_inner() } }",
         ] {
-            assert_eq!(takes_a_result_by_hand(&read(source)), 1, "{source}");
+            assert_eq!(takes_a_result_by_hand(&code_tokens(source)), 1, "{source}");
         }
         for source in [
             "fn f() { lock(&self.store).settings() }",
             "fn f() { self.lock().settings() }",
             "#[cfg(test)]\nmod tests {\n    fn f() { state.lock().unwrap(); }\n}\n",
         ] {
-            assert_eq!(takes_a_result_by_hand(&read(source)), 0, "{source}");
+            assert_eq!(takes_a_result_by_hand(&code_tokens(source)), 0, "{source}");
         }
     }
 
@@ -3363,14 +3334,14 @@ mod rules_still_copied_after_161 {
             "fn f() { HIDDEN_UNREADABLE == hidden }",
             "fn f() { secrets::HIDDEN_UNREADABLE != hidden }",
         ] {
-            assert_eq!(judges_the_placeholder(&read(source)), 1, "{source}");
+            assert_eq!(judges_the_placeholder(&code_tokens(source)), 1, "{source}");
         }
         for source in [
             "fn f() { return crate::secrets::HIDDEN_UNREADABLE.to_owned(); }",
             "pub const HIDDEN_UNREADABLE: &str = \"x\";",
             "fn f() { *text = secrets::HIDDEN_UNREADABLE.to_owned(); }",
         ] {
-            assert_eq!(judges_the_placeholder(&read(source)), 0, "{source}");
+            assert_eq!(judges_the_placeholder(&code_tokens(source)), 0, "{source}");
         }
     }
 
@@ -3409,13 +3380,13 @@ mod rules_still_copied_after_161 {
             "fn f() { MachineId(Uuid::parse_str(text).ok()?) }",
             "fn f() { MachineId(uuid::Uuid::parse_str(text).ok()?) }",
         ] {
-            assert_eq!(reads_a_machine_id(&read(source)), 1, "{source}");
+            assert_eq!(reads_a_machine_id(&code_tokens(source)), 1, "{source}");
         }
         for source in [
             "fn f() { parse_machine(&req.machine) }",
             "fn f() { uuid::Uuid::parse_str(text).ok().map(SessionId) }",
         ] {
-            assert_eq!(reads_a_machine_id(&read(source)), 0, "{source}");
+            assert_eq!(reads_a_machine_id(&code_tokens(source)), 0, "{source}");
         }
     }
 }

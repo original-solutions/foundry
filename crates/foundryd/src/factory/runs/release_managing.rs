@@ -409,7 +409,6 @@ mod tests {
     use crate::factory::github::fake::{FakeGitHub, Op};
     use crate::factory::ledger::testing::hiding;
     use crate::factory::placing::Refused;
-    use crate::factory::receipt;
     use crate::factory::release_manager::{Candidate, Placed, TIME_LIMIT};
     use crate::factory::runs::RunProject;
     use crate::factory::runs::gating::UNSEEN_PASSES;
@@ -891,19 +890,34 @@ mod tests {
 
     #[test]
     fn a_read_with_an_empty_head_is_no_commit_and_its_paths_still_count() {
-        let wrote = |head: &str, status: &[&str]| {
-            let read = ReleaseManagerRead {
-                state: ReleaseManagerState::Running,
-                head: head.into(),
-                status: status.iter().map(|path| path.to_string()).collect(),
-            };
-            receipt::read_only_job_wrote(TIP, &read.head, &read.status)
-        };
-        assert!(!wrote("", &[]));
-        assert!(wrote("", &["README.md"]));
-        assert!(!wrote(TIP, &[]));
-        assert!(wrote(TIP, &["README.md"]));
-        assert!(wrote(&"f".repeat(40), &[]));
+        for (head, status, wrote) in [
+            (String::new(), vec![], false),
+            (String::new(), vec!["README.md".to_owned()], true),
+            (TIP.to_owned(), vec![], false),
+            (TIP.to_owned(), vec!["README.md".to_owned()], true),
+            ("f".repeat(40), vec![], true),
+        ] {
+            let desk = Desk::started();
+            desk.worker.on_release_manager_state(Ok(ReleaseManagerRead {
+                state: answered(),
+                head: head.clone(),
+                status: status.clone(),
+            }));
+            let answer = desk.follow();
+            if wrote {
+                assert_eq!(
+                    answer,
+                    Answer::NoAnswer(WROTE.into()),
+                    "{head:?} {status:?}"
+                );
+            } else {
+                assert!(
+                    matches!(answer, Answer::Order(_)),
+                    "{head:?} {status:?}: {answer:?}"
+                );
+            }
+            desk.ended();
+        }
     }
 
     #[test]

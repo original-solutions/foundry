@@ -14,7 +14,7 @@ Decision [161](0161-a-rule-two-modules-share-has-one-owner.md) gave six shared r
 
 ## Decision
 
-- `lock::lock` takes every mutex in `foundryd`. Two uses of a poisoned value stay apart: `session_keys.rs` waits on a `Condvar`, and `join.rs` tries a lock that may be held.
+- `lock::lock` takes every mutex in `foundryd`. Three stay apart. `session_keys.rs` waits on a `Condvar` and `join.rs` tries a lock that may be held, and both go on with a poisoned value. `factory/vims/relay/terminal.rs` tries the lock on a viewer's last renewal and gives up when it cannot take it: a held lock skips that renewal, and after a panic poisoned it that viewer's hold is never renewed again.
 - `secrets::if_read` gives the hidden text, or nothing when the store was not read. Each caller says its own refusal. `api/hidden.rs`, `api/factory.rs` and `sessions/turns.rs` still name the placeholder, only to show it.
 - `receipt::read_only_job_wrote` takes a head that may be empty. The gate and its review always carry a head, so they ask `read_only_session_wrote`, where an empty head counts as a write, as decision [150](0150-a-safety-rule-on-text-has-one-owner.md) says.
 - `progress::parse_machine` reads a machine id from the ledger. `factory/ledger/steps.rs` keeps a stricter reader, which takes only an id spelled as the ledger writes it.

@@ -14,7 +14,6 @@
 //! answers go through [`finish`], so a scripted failure reads as the real `vims`'s would. Every
 //! call is recorded, in order.
 
-use crate::lock::lock;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard};
 
@@ -24,6 +23,7 @@ use serde_json::{Value, json};
 use super::cli::{Outcome, TOKEN_VAR, finish};
 use super::keys::accepted;
 use super::{ARGUMENT_LIMIT, ARGUMENT_RULE, Call, Exec, KEY_FLAG, Tty, Vims, VimsError, unsplit};
+use crate::lock::lock;
 
 mod workspace;
 

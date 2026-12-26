@@ -160,4 +160,20 @@ mod tests {
         let mut value = serde_json::json!({"a": "", "n": 1});
         hide_strings(&mut value, &unreadable).unwrap();
     }
+
+    #[test]
+    fn strings_hidden_each_on_its_own_are_left_whole_when_one_cannot_be_read() {
+        let token = "ghp_0123456789abcdefghij";
+        let hide = |text: &str| {
+            if text == "b" {
+                crate::secrets::HIDDEN_UNREADABLE.to_owned()
+            } else {
+                text.replace(token, "***")
+            }
+        };
+        let shown = serde_json::json!([format!("a{JOINT_MARK} {token}"), "b"]);
+        let mut value = shown.clone();
+        assert!(hide_strings(&mut value, &hide).is_err());
+        assert_eq!(value, shown);
+    }
 }
