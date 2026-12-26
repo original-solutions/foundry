@@ -392,11 +392,12 @@ const RUNS_WITH_EVENT: &str = "SELECT id FROM factory_records \
      AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS ?3 \
      AND id >= ?1 AND id < ?2";
 
-const RUNS_WITH_TEXT: &str = "SELECT id FROM factory_records \
-     INDEXED BY factory_records_run_event_name WHERE kind = 'run_event' \
-     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS ?3 \
-     AND id >= ?1 AND id < ?2 \
-     AND substr(json_extract(record, '$.body.data.' || ?4), 1, length(?5)) = ?5";
+pub(super) const RUNS_THAT_JOINED_A_QUEUE: &str = "SELECT id FROM factory_records \
+     INDEXED BY factory_records_queue_joined WHERE kind = 'run_event' \
+     AND CASE WHEN json_valid(record) THEN \
+     json_extract(record, '$.body.event') = 'step_changed' \
+     AND substr(json_extract(record, '$.body.data.step'), 1, 13) = 'queue-joined ' END \
+     AND id >= ?1 AND id < ?2";
 
 pub(super) const RUNS_CHANGED: &str = "SELECT factory_records.id FROM json_each(?1) AS named \
      CROSS JOIN factory_records INDEXED BY factory_records_run_event_time \
@@ -923,19 +924,13 @@ impl Store {
         runs_named(rows, &repo)
     }
 
-    pub fn runs_with_text(
-        &self,
-        repo: &str,
-        event: &str,
-        field: &str,
-        starts: &str,
-    ) -> Result<BTreeSet<RunId>, StoreError> {
+    pub fn runs_that_joined_a_queue(&self, repo: &str) -> Result<BTreeSet<RunId>, StoreError> {
         let Some((repo, from, to)) = run_key_range(repo) else {
             return Ok(BTreeSet::new());
         };
-        let mut query = self.db.read(RUNS_WITH_TEXT)?;
-        let rows = query.query_map(params![from, to, event, field, starts], |row| row.get(0))?;
-        runs_named(rows, &repo)
+        let mut query = self.db.read(RUNS_THAT_JOINED_A_QUEUE)?;
+        let rows = query.query_map(params![from, to], |row| row.get(0))?;
+        runs_named(rows.inspect(|_| counted::add(1)), &repo)
     }
 
     pub fn first_event_text(
@@ -5258,7 +5253,7 @@ mod perf_factory_batch {
     }
 
     #[test]
-    fn runs_with_text_names_the_runs_whose_field_starts_with_it() {
+    fn the_runs_that_joined_a_queue_are_found_by_their_joined_steps_alone() {
         let (_dir, mut store) = open();
         let owner = MachineId::random();
         let mut write = |repo: &str, issue: u64, name: &str, data: serde_json::Value| {
@@ -5278,16 +5273,28 @@ mod perf_factory_batch {
             run
         };
         let step = |text: &str| serde_json::json!({ "step": text });
-        let joined = write("acme/fast", 1, "step", step("queue-joined abc itself"));
-        write("acme/fast", 1, "step", step("queue-left abc"));
-        write("acme/fast", 2, "step", step("a queue-joined b"));
+        let joined = write(
+            "acme/fast",
+            1,
+            "step_changed",
+            step("queue-joined abc itself"),
+        );
+        write("acme/fast", 1, "step_changed", step("queue-left abc"));
+        write("acme/fast", 2, "step_changed", step("a queue-joined b"));
         write("acme/fast", 3, "other", step("queue-joined abc"));
-        write("acme/fast", 4, "step", serde_json::json!({}));
-        write("acme/fast", 5, "step", serde_json::json!({ "step": 7 }));
-        write("acme/fast", 6, "step", step("QUEUE-JOINED abc"));
-        write("other/fast", 1, "step", step("queue-joined abc"));
-        let found = store.runs_with_text("acme/fast", "step", "step", "queue-joined ");
+        write("acme/fast", 4, "step_changed", serde_json::json!({}));
+        write(
+            "acme/fast",
+            5,
+            "step_changed",
+            serde_json::json!({ "step": 7 }),
+        );
+        write("acme/fast", 6, "step_changed", step("QUEUE-JOINED abc"));
+        write("other/fast", 1, "step_changed", step("queue-joined abc"));
+        let read = Store::run_rows_read();
+        let found = store.runs_that_joined_a_queue("acme/fast");
         assert_eq!(found.unwrap(), std::collections::BTreeSet::from([joined]));
+        assert_eq!(Store::run_rows_read() - read, 1);
     }
 }
 

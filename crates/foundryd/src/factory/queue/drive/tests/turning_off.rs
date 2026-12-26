@@ -77,8 +77,37 @@ fn a_queue_that_is_off_and_cleared_reads_no_ledger_again() {
 fn a_project_whose_queue_was_never_on_has_no_ledger_read() {
     let mut queue = Queue::with(&[12, 13]);
     queue.rig.settings.project.merge_queue = MergeQueue::Off;
+    has_a_long_history(&queue, 13);
     queue.ends(&run_of(13, 1));
     assert_eq!(rows_read(&queue), 0);
+}
+
+fn has_a_long_history(queue: &Queue, pull: u64) {
+    for k in 0..50 {
+        queue
+            .rig
+            .step(&run_of(pull, 1), &format!("queue-left {} {k}", head(pull)));
+    }
+}
+
+#[test]
+fn a_branch_that_is_never_deleted_does_not_have_the_ended_runs_read_each_pass() {
+    let rows = |long: bool| {
+        let queue = turned_off();
+        queue.rig.fake.fail(Op::DeleteQueueRef, 100);
+        if long {
+            has_a_long_history(&queue, 99);
+        }
+        queue.ends(&run_of(99, 1));
+        queue.try_pass().unwrap();
+        let before = Store::run_rows_read();
+        queue.try_pass().unwrap();
+        assert_ne!(queue.refs(), Vec::<String>::new());
+        Store::run_rows_read() - before
+    };
+    let short = rows(false);
+    assert_ne!(short, 0);
+    assert_eq!(rows(true), short);
 }
 
 #[test]

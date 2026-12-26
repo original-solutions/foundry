@@ -28,16 +28,23 @@ impl Read {
     }
 }
 
+pub(super) enum Landed {
+    By(u64, String),
+    Nobody,
+    NotAllRead,
+}
+
 pub(super) fn as_the_tip(
     ctx: &RunContext<'_>,
     gathered: &Gathered,
     pasts: &[(u64, &Past)],
     tip: &str,
-) -> Result<Option<(u64, String)>, RunError> {
+) -> Result<Landed, RunError> {
     let members = gathered.members.iter().map(|member| member.pull);
     let mut asked: BTreeSet<u64> = BTreeSet::new();
     let mut reads = 0;
     let mut unread = None;
+    let mut more = false;
     for (at, pull) in members
         .chain(gathered.ended.keys().rev().copied())
         .enumerate()
@@ -51,7 +58,11 @@ pub(super) fn as_the_tip(
         let due = kept.as_ref().is_none_or(|kept| kept.due(tip, member, now));
         let read = match kept {
             Some(kept) if !due => kept,
-            _ if reads == READS_A_PASS => continue,
+            Some(kept) if reads == READS_A_PASS && kept.tip == tip => kept,
+            _ if reads == READS_A_PASS => {
+                more = true;
+                continue;
+            }
             kept => {
                 reads += 1;
                 match read(ctx, pull, tip, kept.as_ref()) {
@@ -66,10 +77,14 @@ pub(super) fn as_the_tip(
         if let Some((head, sha)) = read.merged
             && sha == tip
         {
-            return Ok(Some((pull, head)));
+            return Ok(Landed::By(pull, head));
         }
     }
-    unread.map_or(Ok(None), Err)
+    match unread {
+        Some(fault) => Err(fault),
+        None if more => Ok(Landed::NotAllRead),
+        None => Ok(Landed::Nobody),
+    }
 }
 
 fn read(ctx: &RunContext<'_>, pull: u64, tip: &str, kept: Option<&Read>) -> Result<Read, RunError> {

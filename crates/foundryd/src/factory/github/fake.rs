@@ -1362,6 +1362,12 @@ impl FakeGitHub {
         });
     }
 
+    pub fn remove_pull(&self, repo: &str, pr: u64) {
+        self.edit(repo, |at| {
+            at.pulls.remove(&pr);
+        });
+    }
+
     pub fn put_checks(&self, repo: &str, sha: &str, checks: Vec<CheckStatus>) {
         self.edit(repo, |at| {
             at.checks.insert(sha.to_owned(), checks);

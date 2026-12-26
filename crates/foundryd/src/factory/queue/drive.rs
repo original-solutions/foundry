@@ -11,7 +11,7 @@ use super::board::{self, Board};
 use super::candidate::{self, Asked as Building, Landings};
 use super::entry::{self, Answer, Asked, Candidate, Facts, Mode, Press, Project};
 use super::history::{Made, Past};
-use super::landed;
+use super::landed::{self, Landed};
 use super::members::{self, FactsOf, Failing, Gathered, KeptFacts, Member};
 use super::rules::{
     self, Action, BETWEEN_ASKS_MS, Fault, LANDING_MS, Notice, Pauses, Place, Snapshot, StepOut,
@@ -19,7 +19,7 @@ use super::rules::{
 };
 use crate::factory::github::read::CommitShape;
 use crate::factory::github::{RefCheck, RefCheckState, TrackerError};
-use crate::factory::ledger::events::{CauseStep, names};
+use crate::factory::ledger::events::CauseStep;
 use crate::factory::ledger::steps::{
     QueueJoinedBy, QueueResult, QueueSentBack, QueueSteppedOut, QueueUnbuilt, Step,
 };
@@ -32,7 +32,6 @@ mod tests;
 const TAKEN_OUT_WORDS: &str = "It was taken out of the queue.";
 const TAKEN_OUT_WHY: &str = "it was taken out of the queue";
 const TURNED_OFF_WHY: &str = "the queue was turned off";
-const JOINED: &str = "queue-joined ";
 const NOT_ANSWERED: &str = "Waiting for GitHub to answer";
 const NOT_FINISHED: &str = "Waiting: the last pass could not finish";
 const MINUTE_MS: u64 = 60_000;
@@ -65,6 +64,11 @@ struct Driver<'a, 'b> {
     unanswered: Cell<bool>,
 }
 
+enum Landing {
+    Known(Option<rules::Merged>),
+    NotAllRead,
+}
+
 type Checks = BTreeMap<u64, Vec<RefCheck>>;
 
 impl Driver<'_, '_> {
@@ -74,12 +78,11 @@ impl Driver<'_, '_> {
         if self.ctx.reads().queue.closed == generation {
             return Ok(());
         }
-        let runs = self.ctx.ledger.lock().runs_with_text(
-            self.ctx.repo(),
-            names::STEP_CHANGED,
-            "step",
-            JOINED,
-        )?;
+        let runs = self
+            .ctx
+            .ledger
+            .lock()
+            .runs_that_joined_a_queue(self.ctx.repo())?;
         let mut done = true;
         if !runs.is_empty() {
             let blocks = BTreeMap::new();
@@ -472,7 +475,13 @@ impl Driver<'_, '_> {
                     || (!stop.tried_again && matches!(stop.why, QueueStopWhy::OtherContent { .. }))
             })
             .map_err(refused)?;
-        let merged = self.merged(&commit, gathered)?;
+        let merged = match self.merged(&commit, gathered)? {
+            Landing::Known(merged) => merged,
+            Landing::NotAllRead => {
+                let kept = self.stop_kept(record);
+                return Ok(kept.or_else(|| Some(board::says(NOT_ANSWERED))));
+            }
+        };
         let mut pulls = members::pulls(self.ctx, &gathered.members, record, &checks);
         pulls
             .retain(|pull| !(matches!(pull.place, Place::Out(_)) && unread.contains(&pull.number)));
@@ -768,7 +777,7 @@ impl Driver<'_, '_> {
         self.write(member, &Step::QueueResult { head, k, result })
     }
 
-    fn merged(&self, tip: &str, gathered: &Gathered) -> Result<Option<rules::Merged>, RunError> {
+    fn merged(&self, tip: &str, gathered: &Gathered) -> Result<Landing, RunError> {
         let pasts: Vec<(u64, &Past)> = gathered
             .ended
             .iter()
@@ -781,16 +790,19 @@ impl Driver<'_, '_> {
             )
             .collect();
         if pasts.iter().all(|(_, past)| past.passed.is_empty()) {
-            return Ok(None);
+            return Ok(Landing::Known(None));
         }
         let shape = self.shape(tip)?;
         let mut found = members::merged(&pasts, tip, &shape, None);
         if found.is_none() {
-            let landed = landed::as_the_tip(self.ctx, gathered, &pasts, tip)?;
-            found = landed.and_then(|landed| members::merged(&pasts, tip, &shape, Some(&landed)));
+            found = match landed::as_the_tip(self.ctx, gathered, &pasts, tip)? {
+                Landed::By(pull, head) => members::merged(&pasts, tip, &shape, Some(&(pull, head))),
+                Landed::Nobody => None,
+                Landed::NotAllRead => return Ok(Landing::NotAllRead),
+            };
         }
         let Some(mut merged) = found else {
-            return Ok(None);
+            return Ok(Landing::Known(None));
         };
         if merged.onto != merged.parent
             && let Some(tree) = members::tree_of(&pasts, &merged.onto)
@@ -798,7 +810,7 @@ impl Driver<'_, '_> {
         {
             merged.onto.clone_from(&merged.parent);
         }
-        Ok(Some(merged))
+        Ok(Landing::Known(Some(merged)))
     }
 
     fn shape(&self, commit: &str) -> Result<CommitShape, RunError> {

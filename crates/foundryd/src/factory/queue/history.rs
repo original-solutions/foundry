@@ -99,6 +99,12 @@ impl Past {
         self.made.iter().rev().find(|made| made.head == head)
     }
 
+    pub fn last_passed(&self, head: &str) -> Option<&Made> {
+        self.made
+            .iter()
+            .rfind(|made| made.head == head && self.passed.contains(&made.k))
+    }
+
     pub fn left_over(&self) -> impl Iterator<Item = (u32, &str)> {
         self.named
             .iter()

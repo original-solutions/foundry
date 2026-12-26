@@ -200,3 +200,124 @@ fn a_merge_commit_is_matched_by_its_first_parent_only_when_it_is_known_to_be_the
     assert_eq!(merged.landed, content("landed", "tree"));
     assert_eq!(found(Some((12, head(13)))), None);
 }
+
+fn rebuilt_after_the_branch_moved(says: Option<&str>) -> Queue {
+    let queue = passed(&[12, 13]);
+    queue.main_is_at(MOVED);
+    queue.main_says(MOVED, "success");
+    queue.passes(2);
+    let (k, _, _, on) = queue.built(12).unwrap();
+    assert_eq!((k, on.as_str()), (2, MOVED), "{:?}", queue.steps(12));
+    if let Some(says) = says {
+        queue.candidate_says(12, says);
+        queue.pass();
+    }
+    queue
+}
+
+#[test]
+fn one_a_person_merged_while_its_next_build_had_not_passed_is_named() {
+    for says in [None, Some("failure")] {
+        for ends in [false, true] {
+            for onto in [MOVED.to_owned(), "d".repeat(40)] {
+                let case = format!("says: {says:?}, ended: {ends}, onto: {onto}");
+                let queue = rebuilt_after_the_branch_moved(says);
+                queue.main_is_at(&onto);
+                let other = FakeMerge::Tree(OTHER_TREE.into());
+                queue.rig.fake.put_merge(REPO, &onto, &head(12), other);
+                a_person_merges(&queue, 12);
+                if ends {
+                    queue.ends(&run_of(12, 1));
+                }
+                let board = queue.passes(2);
+                assert_eq!(line(&board), Some((OTHER_COMMIT, false)), "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn one_read_that_fails_does_not_hide_another_that_landed_untested() {
+    let queue = passed(&[12, 13]);
+    lands_with_another_tree(&queue);
+    for pr in [12, 13] {
+        queue.ends(&run_of(pr, 1));
+    }
+    let before = asked(&queue);
+    queue.rig.fake.fail(Op::PullToMerge, 1);
+    let board = queue.pass();
+    assert_eq!(queue.calls(Op::PullToMerge).split_off(before), ["13", "12"]);
+    assert_eq!(line(&board), Some((OTHER_CONTENT, true)));
+}
+
+#[test]
+fn one_github_does_not_know_does_not_hold_the_queue_back() {
+    let queue = passed(&[12, 13]);
+    for pr in [12, 13] {
+        queue.ends(&run_of(pr, 1));
+    }
+    queue.rig.fake.remove_pull(REPO, 13);
+    queue.main_is_at(MOVED);
+    queue.main_says(MOVED, "success");
+    queue.ready(14);
+    let before = asked(&queue);
+    let board = queue.passes(2);
+    let read = queue.calls(Op::PullToMerge).split_off(before);
+    assert!(read.contains(&"13".to_owned()), "{read:?}");
+    assert_eq!(line(&board), None);
+    let (_, _, _, on) = queue.built(14).unwrap();
+    assert_eq!(on, MOVED);
+}
+
+fn twelve_that_passed_and_ended() -> Queue {
+    let queue = Queue::new();
+    let prs: Vec<u64> = (12..24).collect();
+    for three in prs.chunks(3) {
+        for pr in three {
+            queue.ready(*pr);
+        }
+        queue.passes(3);
+        for pr in three {
+            queue.candidate_says(*pr, "success");
+        }
+        queue.pass();
+        for pr in three {
+            queue.ends(&run_of(*pr, 1));
+        }
+    }
+    queue
+}
+
+#[test]
+fn a_branch_read_for_every_pull_request_does_not_wait_when_they_are_asked_about_again() {
+    let queue = twelve_that_passed_and_ended();
+    queue.main_is_at(MOVED);
+    queue.main_says(MOVED, "success");
+    queue.passes(2);
+    assert_eq!(line(&queue.pass()), None);
+    queue.later(2 * MINUTE);
+    queue.ready(24);
+    let before = asked(&queue);
+    assert_eq!(line(&queue.pass()), None);
+    let read = queue.calls(Op::PullToMerge).split_off(before);
+    let ended = read.iter().filter(|pr| *pr != "24").count();
+    assert_eq!(ended, 10, "{read:?}");
+    let (_, _, _, on) = queue.built(24).unwrap();
+    assert_eq!(on, MOVED);
+}
+
+#[test]
+fn a_pass_reads_ten_that_may_have_landed_and_builds_nothing_until_it_has_read_them_all() {
+    let queue = twelve_that_passed_and_ended();
+    lands_with_another_tree(&queue);
+    queue.ready(24);
+    let before = asked(&queue);
+    let board = queue.pass();
+    let read = queue.calls(Op::PullToMerge).split_off(before);
+    let ended = read.iter().filter(|pr| *pr != "24").count();
+    assert_eq!(ended, 10, "{read:?}");
+    assert_eq!(line(&board), Some(("Waiting for GitHub to answer", false)));
+    assert_eq!(queue.built(24), None);
+    assert_eq!(line(&queue.pass()), Some((OTHER_CONTENT, true)));
+    assert_eq!(queue.built(24), None);
+}

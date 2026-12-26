@@ -364,7 +364,7 @@ pub(super) fn merged(
         let head = recorded
             .map(|(head, _)| head)
             .or(read.map(|(_, head)| head))?;
-        let made = past.last_made(head).filter(|made| passed(past, made))?;
+        let made = past.last_passed(head)?;
         Some((*pull, *past, made))
     });
     let (pull, past, made) = named.or_else(|| {
