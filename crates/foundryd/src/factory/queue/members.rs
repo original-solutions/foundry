@@ -29,6 +29,7 @@ pub struct Queues {
     pub(super) failing: BTreeMap<u64, Failing>,
     pub(super) facts: BTreeMap<RunId, KeptFacts>,
     pub(super) branch: Option<String>,
+    pub(super) closed: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -171,13 +172,16 @@ pub(super) fn gather(
     ctx: &RunContext<'_>,
     config: &ProjectConfig,
     blocks: &BTreeMap<u64, u32>,
+    only: Option<&BTreeSet<RunId>>,
 ) -> Result<Gathered, RunError> {
+    let wanted = |run: &RunId| only.is_none_or(|only| only.contains(run));
     let live: Vec<RunId> = ctx
         .ledger
         .runs(ctx.repo())?
         .into_iter()
         .filter(|info| !info.unreadable)
         .map(|info| info.id)
+        .filter(wanted)
         .collect();
     let every = ctx.ledger.lock().runs_of(ctx.repo())?;
     let over = ctx
@@ -185,7 +189,10 @@ pub(super) fn gather(
         .lock()
         .runs_with_event(ctx.repo(), names::FINISHED)?;
     let mut ended: BTreeMap<u64, Vec<(RunId, Past)>> = BTreeMap::new();
-    for run in every.into_iter().filter(|run| over.contains(run)) {
+    for run in every
+        .into_iter()
+        .filter(|run| over.contains(run) && wanted(run))
+    {
         let kept = ctx.reads().queue.ended.get(&run).cloned();
         let was = match kept {
             Some(was) => was,

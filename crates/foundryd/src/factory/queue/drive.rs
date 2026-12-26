@@ -18,7 +18,7 @@ use super::rules::{
 };
 use crate::factory::github::read::CommitShape;
 use crate::factory::github::{RefCheck, RefCheckState, TrackerError};
-use crate::factory::ledger::events::CauseStep;
+use crate::factory::ledger::events::{CauseStep, names};
 use crate::factory::ledger::steps::{
     QueueJoinedBy, QueueResult, QueueSentBack, QueueSteppedOut, QueueUnbuilt, Step,
 };
@@ -31,6 +31,7 @@ mod tests;
 const TAKEN_OUT_WORDS: &str = "It was taken out of the queue.";
 const TAKEN_OUT_WHY: &str = "it was taken out of the queue";
 const TURNED_OFF_WHY: &str = "the queue was turned off";
+const JOINED: &str = "queue-joined ";
 const NOT_ANSWERED: &str = "Waiting for GitHub to answer";
 const NOT_FINISHED: &str = "Waiting: the last pass could not finish";
 const MINUTE_MS: u64 = 60_000;
@@ -68,16 +69,36 @@ type Checks = BTreeMap<u64, Vec<RefCheck>>;
 impl Driver<'_, '_> {
     fn close(&self) -> Result<(), RunError> {
         self.ctx.held()?;
-        let mut gathered = members::gather(self.ctx, self.ctx.config, &BTreeMap::new())?;
-        for member in &mut gathered.members {
-            let left = self.leave(member, TURNED_OFF_WHY);
-            self.settled(&format!("#{} left", member.pull), left)?;
+        let generation = Some(self.ctx.ledger.generation());
+        if self.ctx.reads().queue.closed == generation {
+            return Ok(());
         }
-        self.clean(&mut gathered)
+        let runs = self.ctx.ledger.lock().runs_with_text(
+            self.ctx.repo(),
+            names::STEP_CHANGED,
+            "step",
+            JOINED,
+        )?;
+        let mut done = true;
+        if !runs.is_empty() {
+            let blocks = BTreeMap::new();
+            let mut gathered = members::gather(self.ctx, self.ctx.config, &blocks, Some(&runs))?;
+            for member in &mut gathered.members {
+                let left = self.leave(member, TURNED_OFF_WHY);
+                done &= left.is_ok();
+                self.settled(&format!("#{} left", member.pull), left)?;
+            }
+            done &= self.clean(&mut gathered)?;
+        }
+        if done {
+            self.ctx.reads().queue.closed = generation;
+        }
+        Ok(())
     }
 
     fn go(&self, mode: Mode, board: &mut Board) -> Result<(), RunError> {
         self.ctx.held()?;
+        self.ctx.reads().queue.closed = None;
         let records = self.ctx.ledger.queue_records();
         let record = match records.adopt(self.ctx.project.id) {
             Ok(record) => record,
@@ -122,7 +143,7 @@ impl Driver<'_, '_> {
         record: Option<&QueueRecord>,
     ) -> Result<(), RunError> {
         let blocks = members::blocked(self.ctx);
-        let mut gathered = members::gather(self.ctx, self.ctx.config, &blocks)?;
+        let mut gathered = members::gather(self.ctx, self.ctx.config, &blocks, None)?;
         self.show(board, &gathered.members, record);
         let pauses = self.pauses();
         if pauses != Pauses::default() {
@@ -157,7 +178,7 @@ impl Driver<'_, '_> {
         let line = self.work(&project, commit, record, &mut gathered);
         self.show(board, &gathered.members, record);
         board.line = line?;
-        let cleaned = self.clean(&mut gathered);
+        let cleaned = self.clean(&mut gathered).map(drop);
         self.settled("branches", cleaned)
     }
 
@@ -824,7 +845,7 @@ impl Driver<'_, '_> {
             .retain(|run, _| members.iter().any(|member| member.run == *run));
     }
 
-    fn clean(&self, gathered: &mut Gathered) -> Result<(), RunError> {
+    fn clean(&self, gathered: &mut Gathered) -> Result<bool, RunError> {
         let window: BTreeSet<(u64, u32)> = gathered
             .members
             .iter()
@@ -868,8 +889,9 @@ impl Driver<'_, '_> {
             .map(|(pull, past)| (*pull, left(*pull, past)))
             .collect();
         if live.iter().all(Vec::is_empty) && over.iter().all(|(_, left)| left.is_empty()) {
-            return Ok(());
+            return Ok(true);
         }
+        let mut done = true;
         let there: BTreeSet<String> = self
             .ctx
             .tracker()?
@@ -881,12 +903,14 @@ impl Driver<'_, '_> {
                 let gone = self
                     .delete(&there, member.pull, k)
                     .and_then(|()| self.write(member, &Step::QueueCleared { head, k }));
+                done &= gone.is_ok();
                 self.settled(&candidate::branch(member.pull, k), gone)?;
             }
         }
         for (pull, left) in over {
             for (k, _) in left {
                 let gone = self.delete(&there, pull, k);
+                done &= gone.is_ok();
                 if gone.is_ok() {
                     self.ctx
                         .reads()
@@ -899,7 +923,7 @@ impl Driver<'_, '_> {
                 self.settled(&candidate::branch(pull, k), gone)?;
             }
         }
-        Ok(())
+        Ok(done)
     }
 
     fn delete(&self, there: &BTreeSet<String>, pull: u64, k: u32) -> Result<(), RunError> {

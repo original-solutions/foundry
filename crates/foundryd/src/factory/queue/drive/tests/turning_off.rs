@@ -1,4 +1,5 @@
 use super::*;
+use crate::store::Store;
 
 fn turned_off() -> Queue {
     let mut queue = Queue::with(&[12, 13]);
@@ -54,4 +55,50 @@ fn a_queue_turned_on_again_starts_from_the_tip_with_a_new_build() {
     queue.passes(2);
     let (k, _, _, on) = queue.built(12).unwrap();
     assert_eq!((k, on.as_str()), (2, TIP));
+}
+
+fn rows_read(queue: &Queue) -> usize {
+    let before = Store::run_rows_read();
+    queue.pass();
+    Store::run_rows_read() - before
+}
+
+#[test]
+fn a_queue_that_is_off_and_cleared_reads_no_ledger_again() {
+    let queue = turned_off();
+    queue.ends(&run_of(13, 1));
+    assert_ne!(rows_read(&queue), 0);
+    assert_eq!(queue.refs(), Vec::<String>::new());
+    assert_eq!(rows_read(&queue), 0);
+}
+
+#[test]
+fn a_project_whose_queue_was_never_on_has_no_ledger_read() {
+    let mut queue = Queue::with(&[12, 13]);
+    queue.rig.settings.project.merge_queue = MergeQueue::Off;
+    queue.ends(&run_of(13, 1));
+    assert_eq!(rows_read(&queue), 0);
+}
+
+#[test]
+fn a_new_coordinator_deletes_the_branches_the_last_one_left() {
+    let mut queue = turned_off();
+    queue.rig.fake.fail(Op::QueueRefs, 1);
+    queue.try_pass().unwrap();
+    assert_eq!(queue.refs().len(), 2);
+    queue.restart();
+    queue.pass();
+    assert_eq!(queue.refs(), Vec::<String>::new());
+}
+
+#[test]
+fn a_queue_turned_off_a_second_time_clears_what_it_built_since() {
+    let mut queue = turned_off();
+    queue.pass();
+    queue.rig.settings.project.merge_queue = MergeQueue::Auto;
+    queue.passes(2);
+    assert_eq!(queue.refs().len(), 2);
+    queue.rig.settings.project.merge_queue = MergeQueue::Off;
+    queue.pass();
+    assert_eq!(queue.refs(), Vec::<String>::new());
 }
