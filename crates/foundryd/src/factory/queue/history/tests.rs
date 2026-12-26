@@ -219,6 +219,12 @@ fn one_github_does_not_answer_for_is_out_since_its_step_until_it_enters_again() 
     };
     assert_eq!(now.out_at, Some(at));
     assert_eq!(told(&steps).now.out_at, None);
+    let left = Step::QueueLeft {
+        head: HEAD.into(),
+        why: "lint has not finished".into(),
+    };
+    let gone = [&steps[..4], &[left]].concat();
+    assert_eq!(told(&gone).now.out_at, None);
 }
 
 #[test]
