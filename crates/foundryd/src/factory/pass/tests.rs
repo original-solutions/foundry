@@ -26076,7 +26076,7 @@ mod overflow {
     }
 
     #[test]
-    fn with_every_machine_kept_for_a_stronger_project_the_claim_goes_to_vims() {
+    fn with_every_machine_kept_for_a_stronger_project_nothing_is_claimed_and_vims_is_not_asked() {
         let mut rig = both_on();
         rig.shared.project_factory.insert(
             other_project(),
@@ -26107,8 +26107,9 @@ mod overflow {
         rig.hub.ready(5);
         let report = rig.pass();
         assert_eq!(report.failed, None, "{report:?}");
-        assert_eq!(rig.claimed_issues(), vec![5], "{report:?}");
-        assert_eq!(targets(&rig), vec![VIMS]);
+        assert!(rig.claimed_issues().is_empty(), "{report:?}");
+        assert!(targets(&rig).is_empty());
+        assert!(rig.worker.inner.rooms().is_empty());
     }
 
     fn ruled_out(setup: impl Fn(&mut Rig)) {
@@ -28484,3 +28485,5 @@ mod a_starting_ask {
 
 mod a_council_pass_the_factory_may_merge;
 mod the_merge_queue_in_a_pass;
+
+mod a_claim_waits_for_a_machine_kept_for_a_stronger_project;
