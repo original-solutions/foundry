@@ -415,12 +415,16 @@ mod unanswered {
         assert_eq!(builds(NOW + 1, Vec::new()), [0; 0]);
     }
 
-    fn kept(on: &str, why: StepOut) -> (Option<Failure>, u32) {
+    fn rebuilt(on: &str, why: StepOut) -> Pull {
         let aside = with(testing(5, on, Vec::new()), |c| {
             c.failed = failure(5, &["lint"]);
             c.misses = 1;
         });
-        match actions(&snapshot(vec![out(aside, why)])).as_slice() {
+        out(aside, why)
+    }
+
+    fn kept(snapshot: &Snapshot) -> (Option<Failure>, u32) {
+        match actions(snapshot).as_slice() {
             [Action::Build { failed, misses, .. }] => (failed.clone(), *misses),
             other => panic!("one build was expected, not {other:?}"),
         }
@@ -429,10 +433,15 @@ mod unanswered {
     #[test]
     fn it_keeps_the_failure_it_was_rebuilt_for_while_its_base_stands() {
         let out_ms = NOW - LANDING_MS;
-        let silent = || StepOut::Unanswered { out_ms };
-        assert_eq!(kept("tip", silent()), (failure(5, &["lint"]), 1));
-        assert_eq!(kept("an old tip", silent()), (None, 0));
-        assert_eq!(kept("tip", StepOut::Beside { pull: 9 }), (None, 0));
+        let silent = |on| rebuilt(on, StepOut::Unanswered { out_ms });
+        let beside = rebuilt("tip", StepOut::Beside { pull: 9 });
+        let ahead = testing(1, "tip", all(CheckState::Pending));
+        let both = (failure(5, &["lint"]), 1);
+        assert_eq!(kept(&snapshot(vec![silent("tip")])), both);
+        assert_eq!(kept(&snapshot(vec![ahead, silent("c1")])), both);
+        assert_eq!(kept(&after_merge_of(1, vec![silent("c1")])), both);
+        assert_eq!(kept(&snapshot(vec![silent("an old tip")])), (None, 0));
+        assert_eq!(kept(&snapshot(vec![beside])), (None, 0));
     }
 
     #[test]
