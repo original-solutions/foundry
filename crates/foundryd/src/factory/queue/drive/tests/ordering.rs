@@ -69,7 +69,7 @@ impl Scripted {
             .collect()
     }
 
-    fn orders(&self, order: &[u64]) {
+    pub(super) fn orders(&self, order: &[u64]) {
         let placed = order.iter().map(|number| Placed {
             number: *number,
             why: format!("Reason {number}."),
@@ -118,7 +118,7 @@ fn line(queue: &Queue, board: &Board) -> Vec<u64> {
         .iter()
         .filter_map(|pull| {
             let card = board.runs.get(&queue.run(*pull))?;
-            Some((u32::try_from(card.place?).unwrap(), *pull))
+            Some((card.place?, *pull))
         })
         .collect();
     placed.sort_unstable();
@@ -195,7 +195,8 @@ mod asked {
 
     #[test]
     fn one_that_joined_or_left_or_changed_its_head_is_a_reason_to_ask_again() {
-        let changes: [(&str, fn(&Queue), &[u64]); 3] = [
+        type Change = fn(&Queue);
+        let changes: [(&str, Change, &[u64]); 3] = [
             ("joined", |queue| drop(queue.ready(18)), &[15, 16, 17, 18]),
             ("left", |queue| take_out(queue, 17), &[15, 16]),
             (
