@@ -20828,6 +20828,37 @@ mod which_step_acts {
     }
 
     #[test]
+    fn a_gate_session_whose_machine_hears_again_keeps_its_place_ahead_of_a_later_gate() {
+        let mut rig = Rig::new();
+        rig.fleet_settings(|f| f.max_gates = 1);
+        let run = building_with_report(&mut rig);
+        gate_session_reviewing_the_head(&mut rig, &run);
+        let other = rig.book.ticket(other_project());
+        assert!(rig.book.begin(other, Held::default()));
+        rig.pass();
+        gate_session_shown_by(&mut rig, Some(SessionState::Failed), vec![project_id()]);
+        rig.pass();
+        let later = RunId::new(REPO, 6, 1).unwrap();
+        assert!(rig.book.take_gate(other, 1, Some(&later)));
+
+        gate_session_shown(&mut rig, Some(SessionState::Failed));
+        rig.worker
+            .inner
+            .on_start_session(Ok(SessionId(uuid::Uuid::from_u128(0x6e2))));
+        let starts = sessions_asked_for(&rig);
+        rig.pass();
+        assert_eq!(sessions_asked_for(&rig), starts, "no slot is free");
+
+        rig.book.give_gate(other);
+        assert!(
+            !rig.book.take_gate(other, 1, Some(&later)),
+            "the gate that waited is ahead"
+        );
+        rig.pass();
+        assert_eq!(sessions_asked_for(&rig), starts + 1);
+    }
+
+    #[test]
     fn a_gate_session_the_time_limit_stops_gives_back_its_gate_slot() {
         let mut rig = Rig::new();
         let run = two_hours_ago(&mut rig, gate_session_open);

@@ -699,6 +699,64 @@ mod a_machine_that_stops_hearing_the_coordinator_before_its_resume_session {
     }
 
     #[test]
+    fn keeps_its_copy_there_when_it_is_placed_on_that_machine_again() {
+        let (rig, run) = at_the_start(&[project_id()]);
+        let orphaned = || orphans(&rig.view, project_id(), &run, &rig.events(&run));
+        pass(&rig, &run);
+        assert_eq!(orphaned(), vec![fresh()]);
+        rig.worker
+            .on_create(Err(WorkerError::Unreachable("timed out".into())));
+        placed(&rig.ctx(), &run, Target::Machine(m2())).unwrap_err();
+        let asked = read_round(&rig.events(&run)).unwrap();
+        assert!(asked.requested && asked.workspace.is_none());
+        assert_eq!(orphaned(), vec![], "asked for and not recorded");
+        rig.worker.on_create(Ok(fresh()));
+        pass(&rig, &run);
+        let made = read_round(&rig.events(&run)).unwrap();
+        assert_eq!(made.workspace, Some(fresh()));
+        assert_eq!(orphaned(), vec![], "recorded");
+    }
+
+    #[test]
+    fn keeps_a_feedback_round_s_copy_there_when_it_is_placed_on_that_machine_again() {
+        let rig = Rig::on_fake();
+        let run = run_id(1);
+        building(&rig, &run);
+        rig.write(
+            &run,
+            Event::FeedbackRelaunching {
+                n: 1,
+                branch: BRANCH.into(),
+                items: vec![],
+                message: String::new(),
+            },
+        );
+        let view = StoreView::builder()
+            .online(m1())
+            .online(m2())
+            .workspace(workspace_record(m2(), fresh(), "fac/8-1-f1"))
+            .build();
+        let orphaned = || orphans(&view, project_id(), &run, &rig.events(&run));
+        let asked = "feedback-requested 1 fac/8-1-f1".to_owned();
+        let made = format!("feedback-workspace 1 {}", fresh());
+        for (text, left) in [
+            (format!("feedback-machine 1 {}", m2()), vec![]),
+            (asked.clone(), vec![]),
+            (made.clone(), vec![]),
+            (
+                format!("feedback-machine-given-up 1 {}", m2()),
+                vec![fresh()],
+            ),
+            (format!("feedback-machine 1 {}", m2()), vec![]),
+            (asked, vec![]),
+            (made, vec![]),
+        ] {
+            rig.step(&run, &text);
+            assert_eq!(orphaned(), left, "after {text}");
+        }
+    }
+
+    #[test]
     fn of_another_project_starts_it() {
         let other = ProjectId(uuid::Uuid::from_u128(0x99));
         let (mut rig, run) = at_the_start(&[other]);
