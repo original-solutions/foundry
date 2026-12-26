@@ -106,7 +106,7 @@ A project can [merge through a queue](factory.md#merge-through-a-queue). In **Re
 - `Testing · 1 in the queue`. Its checks run on the queue's own branch. The card has **Open PR**.
 - `4 in the queue`. It waits behind the ones being tested. The reason it has that place follows when there is one, such as `4 in the queue · it blocks two issues`. **Merge next** puts it before the others that wait, and then reads `Marked to merge next`.
 - `Waits for you: ` and what a person must decide, such as `It changes the protected file docs/adr/0001.md.` **Add to queue** asks `Add PR #N to the queue?` first, with a list of what your press lets through and what to know before you merge.
-- `Not in the queue: ` and what it waits for, such as `lint has not finished`. It needs nothing from you.
+- `Not in the queue: ` and what it waits for. Some reasons clear by themselves, such as `the required check lint has not finished`. Others need you to act on GitHub, such as `the pull request has an unresolved review thread` or `a review requests changes`: Foundry never resolves a thread or dismisses a review.
 
 The cards of a queue stand in its order: the ones being tested, the ones that wait, the ones that wait for you, then the rest.
 
