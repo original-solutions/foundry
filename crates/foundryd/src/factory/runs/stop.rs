@@ -3850,6 +3850,64 @@ mod tests {
                 }
             }
 
+            mod how_long_a_machine_is_waited_for {
+                use super::*;
+                use crate::factory::gate::MACHINE_GONE_AFTER;
+
+                const GATE_WS: &str = "00000000-0000-0000-0000-000000000911";
+
+                fn gate_ws() -> WorkspaceId {
+                    WorkspaceId(uuid::Uuid::from_u128(0x911))
+                }
+
+                fn closed_with_a_gate_workspace_cut_off_for(span: Duration) -> (Rig, RunId) {
+                    let (mut rig, run) = pr_open_run();
+                    rig.step(
+                        &run,
+                        &format!("gate-requested 1 1 {SHA} {SHA} {}", rig.machine),
+                    );
+                    rig.step(&run, "reconcile-session-ended");
+                    rig.step(&run, &format!("reconcile-archived {WS}"));
+                    rig.view = StoreView::builder()
+                        .workspace(workspace_record(rig.machine, gate_ws(), "fac/8-1-g1"))
+                        .unreachable(rig.machine, span)
+                        .build();
+                    rig.fake.set_closed(REPO, ISSUE, true);
+                    (rig, run)
+                }
+
+                #[test]
+                fn a_gate_workspace_is_left_with_no_call_at_the_gates_limit() {
+                    let (rig, run) = closed_with_a_gate_workspace_cut_off_for(MACHINE_GONE_AFTER);
+                    assert_eq!(pass(&rig, &run), ReconcileStep::Abandoned);
+                    assert!(calls(&rig).is_empty(), "{:?}", calls(&rig));
+                    assert_eq!(
+                        steps_starting(&rig, &run, "reconcile-left"),
+                        vec![format!("reconcile-left {GATE_WS} its machine is gone")]
+                    );
+                }
+
+                #[test]
+                fn a_gate_workspace_is_still_asked_to_archive_a_second_before_the_gates_limit() {
+                    let (rig, run) = closed_with_a_gate_workspace_cut_off_for(
+                        MACHINE_GONE_AFTER - Duration::from_secs(1),
+                    );
+                    assert_eq!(pass(&rig, &run), ReconcileStep::Abandoned);
+                    assert_eq!(archive_calls(&rig), vec![gate_ws()]);
+                    assert!(steps_starting(&rig, &run, "reconcile-left").is_empty());
+                }
+
+                #[test]
+                fn a_feedback_workspace_is_still_asked_to_archive_at_the_gates_limit() {
+                    let (mut rig, run) = pr_open_run();
+                    with_feedback_workspace(&mut rig, Some(MACHINE_GONE_AFTER));
+                    rig.fake.set_closed(REPO, ISSUE, true);
+                    assert_eq!(pass(&rig, &run), ReconcileStep::Abandoned);
+                    assert_eq!(archive_calls(&rig), vec![fws()]);
+                    assert!(steps_starting(&rig, &run, "reconcile-left").is_empty());
+                }
+            }
+
             #[test]
             fn a_lost_lease_ends_nothing_and_archives_nothing() {
                 let (mut rig, run) = pr_open_run();
