@@ -6845,6 +6845,45 @@ mod account_checks {
         }
 
         #[tokio::test]
+        async fn a_start_binds_the_account_it_picks_and_not_the_first_in_the_order() {
+            let codex = Codex::new();
+            let first = codex.account("First", AccountStatus::Ready, 0);
+            let picked = codex.account("Picked", AccountStatus::Ready, 0);
+            codex.set(|held| {
+                held.order = vec![first.identity.clone(), picked.identity.clone()];
+            });
+
+            assert_eq!(codex.chosen(&picked).await, Ok(picked.directory.clone()));
+            assert_eq!(
+                codex.asked(),
+                [format!("login status {}", picked.directory)]
+            );
+        }
+
+        #[tokio::test]
+        async fn an_account_signed_in_again_elsewhere_while_it_is_checked_does_not_start() {
+            let codex = Codex::new();
+            let record = codex.account("Work", AccountStatus::Ready, 0);
+            let exit = Path::new(&record.directory).join("exit");
+            std::fs::remove_file(&exit).unwrap();
+
+            let (chosen, ()) = tokio::join!(codex.chosen(&record), async {
+                while codex.asked().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                codex.rig.write(&AccountRecord {
+                    removed: true,
+                    ..record.clone()
+                });
+                let again = codex.account("Work", AccountStatus::Ready, 0);
+                assert_ne!(again.id, record.id);
+                codex.exits(&record, 0);
+            });
+
+            assert_eq!(chosen, Err(Refusal::SignedOut.reason()));
+        }
+
+        #[tokio::test]
         async fn a_disabled_or_removed_account_is_refused_unchecked() {
             for (removed, refusal) in [(false, Refusal::Disabled), (true, Refusal::Removed)] {
                 let codex = Codex::new();
