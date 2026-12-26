@@ -3834,10 +3834,10 @@ mod a_session_ended_without_a_result {
                 .any(|name| name == "session_interrupted")
         }
 
-        fn pass(&self, relay: &Arc<Relay>, vims: VimsIs) -> ResumeStep {
+        fn view(&self, relay: &Arc<Relay>, vims: VimsIs) -> VimsView {
             self.relayed.rig.fake.on("github", vims.reply());
             let runs = self.relayed.rig.worker().snapshot().to_vec();
-            let view = VimsView::read(
+            VimsView::read(
                 Some(self.relayed.rig.spy.as_ref()),
                 &self.relayed.rig.state,
                 &runs,
@@ -3845,7 +3845,11 @@ mod a_session_ended_without_a_result {
                 me(),
                 self.rig.clock.now(),
             )
-            .with_relay(relay, &runs, project(), me());
+            .with_relay(relay, &runs, project(), me())
+        }
+
+        fn pass(&self, relay: &Arc<Relay>, vims: VimsIs) -> ResumeStep {
+            let view = self.view(relay, vims);
             let view = HostedView {
                 fleet: &self.rig.view,
                 host: Some((HostKind::Vims, &view)),
@@ -3877,6 +3881,12 @@ mod a_session_ended_without_a_result {
             let before = self.events();
             self.passes_for(relay, vims, seconds);
             assert_eq!(self.events(), before);
+        }
+
+        fn is_not_ended_and_left_alone(&self, relay: &Arc<Relay>) {
+            let view = self.view(relay, VimsIs::Answering);
+            assert!(!view.session_ended(session()));
+            self.is_left_alone(relay, VimsIs::Answering, 1200);
         }
 
         fn holds_slot(&self) -> bool {
@@ -4026,11 +4036,31 @@ mod a_session_ended_without_a_result {
         let relayed = Relayed::new();
         slept(&relayed);
         let run = Run::building(relayed);
-        run.is_left_alone(&run.relayed.relay, VimsIs::Answering, 1200);
+        run.is_not_ended_and_left_alone(&run.relayed.relay);
         let relay = restarted(&run.relayed, 4);
-        run.is_left_alone(&relay, VimsIs::Answering, 1200);
+        run.is_not_ended_and_left_alone(&relay);
         run.relayed.tick(&relay, 4);
-        run.is_left_alone(&relay, VimsIs::Answering, 1200);
+        run.is_not_ended_and_left_alone(&relay);
+    }
+
+    #[test]
+    fn at_rest_with_its_pause_recorded_is_left_alone_before_and_after_a_restart() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        for _ in 0..12 {
+            if relayed.worker().rest(build_id()).is_ok() {
+                break;
+            }
+            relayed.ticks(1);
+        }
+        let attempts = relayed.rig.entry().attempts;
+        assert!(
+            attempts.keys().any(|step| step.starts_with("pause:")),
+            "{attempts:?}"
+        );
+        let run = Run::building(relayed);
+        run.is_not_ended_and_left_alone(&run.relayed.relay);
+        run.is_not_ended_and_left_alone(&restarted(&run.relayed, 4));
     }
 
     #[test]
