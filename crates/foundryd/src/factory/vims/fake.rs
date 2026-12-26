@@ -697,6 +697,7 @@ pub mod real {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use super::*;
     use crate::factory::vims::{Egress, Exec, Limit, OpState, Outcome, Vims, VimsError};

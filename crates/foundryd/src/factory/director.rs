@@ -381,6 +381,7 @@ fn one_line(text: &str) -> String {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use super::*;
     use std::path::Path;

@@ -108,6 +108,7 @@ pub fn blockers(body: &str) -> Vec<IssueRef> {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use super::*;
 

@@ -4231,6 +4231,7 @@ where
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 pub(crate) mod case_sensitive {
     use std::collections::BTreeMap;
     use std::sync::{Mutex, PoisonError};
@@ -4661,6 +4662,7 @@ pub fn ref_checks<G: Gh + ?Sized>(
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use serde_json::{Value, json};
 
@@ -14440,6 +14442,7 @@ mod tests {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod council {
     use super::typed_comments;
     use crate::factory::council::Comment;
@@ -14504,6 +14507,7 @@ mod council {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod merge_queue {
     use super::super::Tracker;
     use super::super::fake::FakeTracker;

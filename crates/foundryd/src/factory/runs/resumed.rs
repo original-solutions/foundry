@@ -1030,6 +1030,7 @@ fn clear_draft(ctx: &RunContext<'_>, run: &RunId) {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod a_repo_whose_owner_has_capitals {
     use crate::factory::github::Tracker;
     use std::collections::{BTreeMap, BTreeSet};

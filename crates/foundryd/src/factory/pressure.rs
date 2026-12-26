@@ -98,6 +98,7 @@ fn zone_from(tz: Option<&str>, read: impl Fn(&str) -> Option<Vec<u8>>) -> TimeZo
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use std::time::Duration;
 

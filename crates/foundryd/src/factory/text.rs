@@ -364,6 +364,7 @@ pub fn sha256(text: &str) -> String {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use super::*;
     use crate::sessions::brief::HIDDEN;

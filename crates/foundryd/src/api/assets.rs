@@ -83,6 +83,7 @@ fn content_type(file: &str) -> &'static str {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use super::*;
 

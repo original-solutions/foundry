@@ -443,6 +443,7 @@ pub fn newest_decided(
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use std::sync::{Arc, Mutex};
 

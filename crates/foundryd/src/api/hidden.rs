@@ -121,6 +121,7 @@ pub(super) fn hide_strings(
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use super::*;
 

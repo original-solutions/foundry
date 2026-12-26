@@ -1174,6 +1174,7 @@ impl Worker for FleetWorker {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use axum::body::Bytes;
 

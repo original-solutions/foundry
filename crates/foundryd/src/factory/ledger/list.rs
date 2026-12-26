@@ -492,6 +492,7 @@ fn summaries_of(
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};

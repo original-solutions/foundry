@@ -378,6 +378,7 @@ where
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

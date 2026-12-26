@@ -67,6 +67,7 @@ async fn remove(
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use std::collections::BTreeMap;
     use std::io;

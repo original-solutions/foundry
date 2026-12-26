@@ -90,6 +90,7 @@ pub fn session_of(workspace: WorkspaceId) -> SessionId {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
     use uuid::Uuid;

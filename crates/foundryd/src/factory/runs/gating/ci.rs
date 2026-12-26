@@ -1187,6 +1187,7 @@ pub(super) fn held_issue_body(criteria: &[String]) -> String {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod director {
     use std::sync::Arc;
 

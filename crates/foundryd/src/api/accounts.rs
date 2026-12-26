@@ -408,6 +408,7 @@ async fn add_key(State(keys): State<Arc<Keys>>, Path(id): Path<String>, body: By
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::io;
@@ -1335,6 +1336,7 @@ mod tests {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod agent_providers {
     use super::*;
 
@@ -1494,5 +1496,6 @@ mod agent_providers {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 #[path = "accounts/key_tests.rs"]
 mod key_accounts;

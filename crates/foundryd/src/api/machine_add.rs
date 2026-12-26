@@ -155,6 +155,7 @@ fn not_on_tailscale(name: &str) -> ApiError {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use std::collections::BTreeMap;
     use std::io;

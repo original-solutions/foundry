@@ -393,6 +393,7 @@ fn under_factory(path: &str) -> bool {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use super::*;
 

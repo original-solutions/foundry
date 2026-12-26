@@ -400,6 +400,7 @@ fn wrote(read: &ReleaseManagerRead, started_at: &str) -> bool {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;

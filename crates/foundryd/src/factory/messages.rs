@@ -1657,6 +1657,7 @@ pub fn arbiter_ruled(
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use super::*;
     use crate::factory::lifecycle::State;
@@ -4722,6 +4723,7 @@ mod tests {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod review_session_first {
     use super::*;
 
@@ -4749,6 +4751,7 @@ mod review_session_first {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod review_session_again {
     use super::*;
 
@@ -4781,6 +4784,7 @@ mod review_session_again {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod arbiter_ruled {
     use super::*;
     use crate::factory::arbiter::{Ruling, Verdict};

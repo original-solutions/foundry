@@ -190,6 +190,7 @@ impl Cutoff {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use std::net::SocketAddr;
     use std::path::{Path, PathBuf};

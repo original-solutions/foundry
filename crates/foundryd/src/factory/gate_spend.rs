@@ -143,6 +143,7 @@ impl Tally {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use super::*;
 

@@ -597,4 +597,5 @@ fn describe_denial(denial: &Value) -> String {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests;

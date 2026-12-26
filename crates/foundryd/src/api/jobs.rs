@@ -107,6 +107,7 @@ impl<K: PartialEq, V> Jobs<K, V> {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

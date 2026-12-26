@@ -824,6 +824,7 @@ impl Book {
     }
 
     #[cfg(test)]
+    #[cfg(not(macos_check))]
     pub(super) fn queued(&self) -> Vec<(RunId, u64, bool)> {
         self.lock()
             .queue
@@ -866,6 +867,7 @@ impl Book {
     }
 
     #[cfg(test)]
+    #[cfg(not(macos_check))]
     pub(super) fn waiting_pass(&self, project: ProjectId) -> Option<u64> {
         self.lock().waiting.get(&project).map(|mark| mark.pass)
     }
@@ -990,6 +992,7 @@ impl Book {
     }
 
     #[cfg(test)]
+    #[cfg(not(macos_check))]
     pub(crate) fn thread_slots(&self) -> usize {
         self.lock().threads.len()
     }
@@ -1024,6 +1027,7 @@ impl Book {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod council_seat {
     use super::*;
 
@@ -1037,6 +1041,7 @@ mod council_seat {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod council {
     use super::*;
     use crate::factory::ledger::steps::Step;
@@ -1065,6 +1070,7 @@ mod council {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod director_thread {
     use foundry_proto::factory::MachineHeld;
     use foundry_proto::ids::TerminalId;

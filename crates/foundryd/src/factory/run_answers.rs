@@ -182,6 +182,7 @@ pub fn tried_under(record: &RunAnswerRecord, login: &str) -> bool {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod the_run_answers {
     use foundry_proto::factory::AnswerKind;
 

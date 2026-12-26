@@ -808,6 +808,7 @@ pub(crate) fn not_carried(refused: &CallError) -> Response {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use super::*;
     use foundry_proto::hex::Hex;

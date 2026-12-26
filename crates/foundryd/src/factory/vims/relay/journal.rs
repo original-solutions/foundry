@@ -79,4 +79,5 @@ fn apply(position: &mut Position, payload: &Value) -> Option<MessageResult> {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests;

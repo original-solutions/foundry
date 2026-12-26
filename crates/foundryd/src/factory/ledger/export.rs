@@ -155,6 +155,7 @@ fn write_whole(dir: &Path, name: &str, text: &str) -> Result<(), ExportError> {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use std::sync::{Arc, Mutex};
 

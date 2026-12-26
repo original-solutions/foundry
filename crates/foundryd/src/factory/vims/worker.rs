@@ -666,6 +666,7 @@ impl VimsState {
 
     /// Notes a wait for room of `run`'s build workspace, for the service's tests.
     #[cfg(test)]
+    #[cfg(not(macos_check))]
     pub(crate) fn wait_for_test(&self, run: &RunId) {
         self.hold(
             workspace_id(run, Role::Build),
@@ -679,6 +680,7 @@ impl VimsState {
 
     /// Whether this holder keeps a wait of one of `repo`'s runs, for the service's tests.
     #[cfg(test)]
+    #[cfg(not(macos_check))]
     pub(crate) fn keeps_waits_of(&self, repo: &str) -> bool {
         self.lock()
             .waits
@@ -1515,6 +1517,7 @@ impl<'a> VimsWorker<'a> {
 
     /// The same worker reading the wall clock from `wall`, for tests.
     #[cfg(test)]
+    #[cfg(not(macos_check))]
     #[must_use]
     pub(crate) fn with_wall(mut self, wall: WallClock) -> Self {
         self.wall = wall;
@@ -3717,6 +3720,7 @@ impl VimsView {
     /// `repo`, owned by `me`, so a run finds them by name as it finds a fleet workspace; a
     /// workspace's setup is read from `state`.
     #[cfg(test)]
+    #[cfg(not(macos_check))]
     pub fn read(
         vims: Option<&dyn Vims>,
         state: &VimsState,
@@ -3889,4 +3893,5 @@ mod relay;
 mod turns;
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests;

@@ -28,6 +28,7 @@ use crate::factory::queue_records::{OUT_LABEL, QueueError, TAKEN_OUT};
 use crate::factory::runs::{RunContext, RunError, feedback, merging};
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests;
 
 mod merge;

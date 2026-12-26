@@ -89,6 +89,7 @@ pub fn unapproved_comment(refusal: &Refusal) -> String {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use super::*;
 

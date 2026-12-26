@@ -149,6 +149,7 @@ fn hashed(text: &str) -> String {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use foundry_proto::factory::RunId;
 

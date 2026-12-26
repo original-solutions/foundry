@@ -392,6 +392,7 @@ pub fn ci_results_comment(checks: &[CheckStatus], attempt: u32, head_sha: &str) 
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use super::*;
     use crate::factory::config::{Autonomy, Limits, MergeConfig, Review};

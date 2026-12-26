@@ -301,6 +301,7 @@ const POSTED_STATE_END: &str = " -->";
 const POSTED_HANDED_OFF: &str = "<!-- review-gate-v2:handed-off -->";
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 pub(crate) fn posted_state_block(state: &serde_json::Value) -> String {
     format!(
         "{POSTED_STATE}{}{POSTED_STATE_END}\n",
@@ -309,6 +310,7 @@ pub(crate) fn posted_state_block(state: &serde_json::Value) -> String {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 pub(crate) fn posted_round_state(status: &str, score: i64, head: &str) -> serde_json::Value {
     serde_json::json!({
         "round": 2,
@@ -425,6 +427,7 @@ pub fn request_body(pr_body: &str, issue: u64, issue_body: &str) -> String {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use super::*;
 

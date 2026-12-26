@@ -57,6 +57,7 @@ impl Shadows {
     }
 
     #[cfg(test)]
+    #[cfg(not(macos_check))]
     pub fn making(&mut self, project: foundry_proto::ids::ProjectId, run: &RunId, k: u32) {
         let start = CouncilReviewStart {
             project,

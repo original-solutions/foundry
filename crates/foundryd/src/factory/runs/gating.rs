@@ -4569,4 +4569,5 @@ impl Gate<'_, '_> {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 pub(in crate::factory::runs) mod tests;

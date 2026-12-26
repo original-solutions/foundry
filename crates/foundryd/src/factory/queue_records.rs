@@ -256,6 +256,7 @@ fn drop_finished(store: &Store, record: &mut QueueRecord) -> Result<(), StoreErr
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 

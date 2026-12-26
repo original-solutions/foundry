@@ -141,6 +141,7 @@ async fn save(
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use std::io;
     use std::sync::{Arc, Mutex};

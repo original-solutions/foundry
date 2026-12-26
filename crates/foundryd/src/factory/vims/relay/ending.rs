@@ -14,6 +14,7 @@ use crate::factory::vims::{Change, OpState, Operation, Streams, VimsError};
 use crate::store::{Applied, Store};
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests;
 
 const REMOVE_ATTEMPT: &str = "remove-attempt";

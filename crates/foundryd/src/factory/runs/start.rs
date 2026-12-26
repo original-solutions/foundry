@@ -2384,4 +2384,5 @@ fn launch_typed(events: &[RunEvent]) -> bool {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests;

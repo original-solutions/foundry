@@ -68,6 +68,7 @@ async fn digest(
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod route {
     use std::sync::{Arc, Mutex};
 

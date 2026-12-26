@@ -2025,6 +2025,7 @@ impl RunContext<'_> {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod review_exit_reasons {
     use super::exit_reason;
     use crate::workspaces::review_result::ReviewExit;

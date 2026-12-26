@@ -1,6 +1,7 @@
 use std::cmp::Reverse;
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests;
 
 pub const WINDOW: usize = 3;

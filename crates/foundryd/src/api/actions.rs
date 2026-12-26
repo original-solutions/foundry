@@ -973,6 +973,7 @@ pub(super) async fn close_terminal(
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod session_ending {
     use std::net::SocketAddr;
     use std::sync::Mutex;
@@ -1332,6 +1333,7 @@ mod session_ending {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod typed_answers {
     use serde_json::json;
 
@@ -1432,6 +1434,7 @@ mod typed_answers {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod agent_providers {
     use serde_json::json;
 
@@ -1498,6 +1501,7 @@ mod agent_providers {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod vims_effort {
     use crate::factory::vims::relay::manual::Begun;
 
@@ -1555,6 +1559,7 @@ mod vims_effort {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod scheduled {
     use foundry_proto::ids::ScheduleId;
     use foundry_proto::settings::OnLimit;

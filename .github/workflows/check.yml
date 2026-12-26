@@ -18,9 +18,15 @@
 #            the foundryd library modules that hold such code or drive processes and terminals
 #            (MACOS_MODULES), the daemon, cli, service and update test binaries, and the holder's
 #            tests; the rest (including platform-neutral foundry-proto) run in the test job. A
-#            module that gains macOS-only code joins MACOS_MODULES. One job, not a matrix: the free
-#            plan runs at most five macOS jobs at once across every pull request. Its name matches
-#            no release.yml job: required check names must be unique across workflows
+#            module that gains macOS-only code joins MACOS_MODULES. The job sets the macos_check
+#            cfg, which leaves the tests of the factory and api modules out of the build:
+#            MACOS_MODULES selects none of them, and compiling them made the runner swap. A new test
+#            module or test-only helper in those two folders carries #[cfg(not(macos_check))] on the
+#            line under its #[cfg(test)], unless code outside them uses it (docs/adr/0163). Tests in
+#            crates/foundryd/src/factory/config.rs fail when code this job tests carries the cfg.
+#            One job, not a matrix: the free plan runs at most five macOS jobs at once across every
+#            pull request. Its name matches no release.yml job: required check names must be unique
+#            across workflows
 #
 # Three things are CI only and not in factory.gate:
 #
@@ -164,6 +170,8 @@ jobs:
   macos-check:
     runs-on: macos-15
     timeout-minutes: 45
+    env:
+      RUSTFLAGS: --cfg macos_check
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:

@@ -602,6 +602,7 @@ fn strip(text: &str) -> String {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use serde_json::{Value, json};
 

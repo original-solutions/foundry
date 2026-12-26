@@ -5,6 +5,7 @@ pub fn estimated_tokens(text: &str) -> usize {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     mod director_thread {
         use super::super::estimated_tokens;

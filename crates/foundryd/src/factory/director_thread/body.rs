@@ -395,6 +395,7 @@ fn happened(event: &DirectorEventKind) -> &'static str {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     mod director_thread {
         use foundry_proto::director_thread::{

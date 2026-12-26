@@ -229,6 +229,7 @@ pub fn text<'a>(data: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use foundry_proto::factory::RunEvent;
     use foundry_proto::ids::MachineId;

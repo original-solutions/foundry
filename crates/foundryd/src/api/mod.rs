@@ -128,6 +128,7 @@
 //! [`redact`].
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -148,6 +149,7 @@ use crate::store::{SharedStore, Store, StoreError};
 use crate::sync::Peers;
 use crate::terminals::Terminals;
 #[cfg(test)]
+#[cfg(not(macos_check))]
 use crate::workspaces::WorkspaceError;
 use crate::workspaces::Workspaces;
 
@@ -160,6 +162,7 @@ pub mod away_settings;
 mod briefs;
 mod carry;
 #[cfg(test)]
+#[cfg(not(macos_check))]
 pub(crate) use arbiter::run_name as review_run_name;
 pub use carry::carries;
 pub(crate) use carry::{answered, not_carried, untaken};
@@ -205,6 +208,7 @@ pub mod shares;
 pub mod skills;
 pub mod terminals;
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests;
 mod trail;
 
@@ -223,10 +227,12 @@ pub(crate) use error::{Blockers, edit_status};
 #[cfg(test)]
 pub(crate) use events::MachineList;
 #[cfg(test)]
+#[cfg(not(macos_check))]
 use events::read_helds;
 use events::{events, machines, state};
 pub(crate) use guard::same_site;
 #[cfg(test)]
+#[cfg(not(macos_check))]
 use guard::trusted_host;
 pub use guard::{BindError, allowed, bind};
 
@@ -517,6 +523,7 @@ fn not_finished(error: impl std::fmt::Display) -> ApiError {
 
 /// A secret store for the API's tests that can be made unreadable, now or after some reads.
 #[cfg(test)]
+#[cfg(not(macos_check))]
 pub(crate) mod test_secrets {
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

@@ -559,4 +559,5 @@ async fn attach(
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests;

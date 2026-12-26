@@ -381,6 +381,7 @@ impl RunReads {
 
     /// Whether anything is kept for `run`.
     #[cfg(test)]
+    #[cfg(not(macos_check))]
     pub fn holds_run(&self, run: &RunId) -> bool {
         self.runs.contains_key(run)
     }
@@ -2143,6 +2144,7 @@ pub fn workspace_id(text: &str) -> Result<WorkspaceId, RunError> {
 /// What the run tests share: GitHub in memory, the worker's fake, a ledger in a store of its
 /// own and a context built from them.
 #[cfg(test)]
+#[cfg(not(macos_check))]
 pub(crate) mod testing {
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::{Arc, Mutex, PoisonError};
@@ -3219,6 +3221,7 @@ pub(crate) mod testing {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod shared_fixtures {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -3307,6 +3310,7 @@ mod shared_fixtures {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use foundry_proto::factory::HostKind;
     use foundry_proto::ids::MachineId;

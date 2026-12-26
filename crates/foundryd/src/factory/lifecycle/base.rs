@@ -16,6 +16,7 @@ pub fn of(body: &str) -> Option<String> {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use super::*;
 

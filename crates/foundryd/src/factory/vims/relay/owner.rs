@@ -443,11 +443,13 @@ impl Owner {
     }
 
     #[cfg(test)]
+    #[cfg(not(macos_check))]
     pub(super) fn set_keyboard(&mut self, keyboard: Keyboard) {
         self.session.keyboard = keyboard;
     }
 
     #[cfg(test)]
+    #[cfg(not(macos_check))]
     pub(super) fn set_state(&mut self, state: SessionState) {
         self.session.state = state;
     }
@@ -1010,6 +1012,7 @@ impl Owner {
     }
 
     #[cfg(test)]
+    #[cfg(not(macos_check))]
     pub(super) fn keyed(
         &self,
         step: &SessionStep,
@@ -2296,4 +2299,5 @@ fn read_kept(dir: &Path) -> Option<Kept> {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests;

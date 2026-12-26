@@ -11,6 +11,7 @@ use crate::factory::queue::rules::{Built, Candidate, Content, Failure, Place, Se
 use crate::factory::runs::progress::step_text;
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

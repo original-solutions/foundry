@@ -428,6 +428,7 @@ impl Rounds {
     }
 
     #[cfg(test)]
+    #[cfg(not(macos_check))]
     pub(crate) fn state(&self, workspace: WorkspaceId, commit: &str) -> ReviewState {
         self.read(workspace, commit).state
     }
@@ -919,6 +920,7 @@ fn hidden_tail(stderr: &[u8], env: &[(String, String)]) -> String {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 pub(super) mod tests {
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::PathBuf;

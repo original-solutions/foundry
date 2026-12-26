@@ -524,6 +524,7 @@ pub fn body(request: &Request) -> String {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use super::*;
 

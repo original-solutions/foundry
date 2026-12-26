@@ -550,6 +550,7 @@ pub fn open<'a>(questions: &'a [Question], answers: &[Answer]) -> Vec<&'a Questi
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 pub mod recorded {
     pub struct Case {
         pub said: &'static str,
@@ -582,6 +583,7 @@ pub mod recorded {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use super::*;
 

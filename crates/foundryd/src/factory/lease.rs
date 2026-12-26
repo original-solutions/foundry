@@ -287,6 +287,7 @@ impl Lease {
     }
 
     #[cfg(test)]
+    #[cfg(not(macos_check))]
     fn with_git(mut self, program: impl Into<PathBuf>) -> Self {
         self.git = program.into();
         self
@@ -816,6 +817,7 @@ impl Guard for LeaseGuard {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use std::cell::Cell;
     use std::fs;

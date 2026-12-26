@@ -178,6 +178,7 @@ impl<'a> For<'a> {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 impl<'a> From<&'a str> for For<'a> {
     fn from(login: &'a str) -> Self {
         For::any(login)
@@ -317,6 +318,7 @@ impl std::fmt::Debug for Reserved<'_> {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 impl PartialEq for Reserved<'_> {
     fn eq(&self, other: &Self) -> bool {
         self.held == other.held && self.sharing.is_some() == other.sharing.is_some()
@@ -324,6 +326,7 @@ impl PartialEq for Reserved<'_> {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 impl Eq for Reserved<'_> {}
 
 /// The version of `machine`'s newest sample in `view`, or `None` when it has none or that sample
@@ -347,6 +350,7 @@ pub struct Slots {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 pub fn place_run<'a>(
     view: &dyn FleetView,
     settings: &SharedSettings,
@@ -989,6 +993,7 @@ fn newest(samples: &[Record<MachineSample>]) -> Vec<Record<MachineSample>> {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use foundry_proto::factory::{MachineHeld, RunId};
     use foundry_proto::record::{MachineSample, Record};

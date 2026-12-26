@@ -3953,6 +3953,7 @@ async fn project_host(
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use super::*;
 
@@ -4583,6 +4584,7 @@ mod tests {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 pub(super) mod review_session {
     use axum::http::StatusCode;
     use futures::future::BoxFuture;
@@ -5080,6 +5082,7 @@ pub(super) mod review_session {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod arbiter {
     use axum::http::StatusCode;
 
@@ -5831,6 +5834,7 @@ mod arbiter {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod director {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -6278,6 +6282,7 @@ mod director {
 /// The Factory view's routes, served for one or more machines on loopback ports over peers
 /// linked in memory, and called the way the UI calls them.
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod view_tests {
     use foundry_proto::hex::Hex;
     use std::collections::BTreeMap;
@@ -16080,6 +16085,7 @@ mod view_tests {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod account_refusal {
     use super::*;
 
@@ -16120,6 +16126,7 @@ mod account_refusal {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod gone_and_not_routed {
     use super::*;
 
@@ -16144,6 +16151,7 @@ mod gone_and_not_routed {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod the_owner_of_a_deleted_session {
     use super::*;
     use foundry_proto::record::{AnyRecord, Record, Session};
@@ -16198,6 +16206,7 @@ mod the_owner_of_a_deleted_session {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod refusal_log {
     use axum::http::StatusCode;
 
@@ -16397,6 +16406,7 @@ mod refusal_log {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod council_review_routes {
     use axum::http::StatusCode;
 
@@ -16758,6 +16768,7 @@ mod council_review_routes {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod release_manager {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
