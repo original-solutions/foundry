@@ -878,6 +878,25 @@ mod codex_events {
     }
 
     #[test]
+    fn a_question_that_is_not_an_approval_stays_working() {
+        let mut asks = payload(recorded::PRE_TOOL_USE);
+        asks["tool_name"] = json!("request_user_input_async");
+        asks["tool_input"] = json!({"questions": [{"question": "Which colour?"}]});
+        let mut asked = payload(recorded::POST_TOOL_USE);
+        asked["tool_name"] = asks["tool_name"].clone();
+        asked["tool_input"] = asks["tool_input"].clone();
+        asked["tool_response"] = json!({"accepted": true});
+        let mut waits = payload(recorded::PRE_TOOL_USE);
+        waits["tool_name"] = json!("clocksleep");
+        waits["tool_input"] = json!({"duration_ms": 43_200_000});
+        let mut state = Working;
+        for call in [asks, asked, waits] {
+            state = after(state, &call);
+            assert_eq!(state, Working, "{call}");
+        }
+    }
+
+    #[test]
     fn a_stop_and_an_interrupt_are_idle() {
         every_live_state_becomes(recorded::STOP, Idle);
         every_live_state_becomes(recorded::INTERRUPT, Idle);
