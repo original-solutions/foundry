@@ -17,7 +17,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
 use foundry_proto::factory::HostKind;
@@ -25,6 +25,7 @@ use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
 
 use crate::file_stamp::FileStamp;
+use crate::lock::lock;
 
 /// How long a set or an update waits on the secrets lock with no other change getting through
 /// before it gives up with [`SecretsError::Locked`]. A waiter behind holders that keep finishing
@@ -912,7 +913,7 @@ impl<S: Secrets> Kept<S> {
 
     fn read_url(&self, name: &str, value: Option<String>) {
         if name == GATEWAY_URL {
-            *self.url.lock().unwrap_or_else(PoisonError::into_inner) = Some(value);
+            *lock(&self.url) = Some(value);
         }
     }
 
@@ -925,7 +926,7 @@ impl<S: Secrets> Kept<S> {
         if new == Some(old.as_str()) {
             return;
         }
-        let mut replaced = self.replaced.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut replaced = lock(&self.replaced);
         for form in hidden_forms(name, old) {
             if !replaced.contains(&form) {
                 replaced.push(form);
@@ -978,9 +979,9 @@ impl<S: Secrets> Secrets for Kept<S> {
 
     fn hidden(&self) -> Result<Vec<String>, SecretsError> {
         let mut values = self.inner.hidden()?;
-        let replaced = self.replaced.lock().unwrap_or_else(PoisonError::into_inner);
+        let replaced = lock(&self.replaced);
         values.extend(replaced.iter().cloned());
-        let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = lock(&self.held);
         values.extend(
             held.values()
                 .flatten()
@@ -994,8 +995,8 @@ impl<S: Secrets> Secrets for Kept<S> {
 
     fn hider(&self) -> Result<Arc<Hider>, SecretsError> {
         let empty = {
-            let replaced = self.replaced.lock().unwrap_or_else(PoisonError::into_inner);
-            let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+            let replaced = lock(&self.replaced);
+            let held = lock(&self.held);
             replaced.is_empty() && held.is_empty()
         };
         if empty {
@@ -1005,24 +1006,15 @@ impl<S: Secrets> Secrets for Kept<S> {
     }
 
     fn hold(&self, holder: &str, values: Vec<String>) {
-        self.held
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(holder.to_owned(), values);
+        lock(&self.held).insert(holder.to_owned(), values);
     }
 
     fn release(&self, holder: &str) {
-        self.held
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(holder);
+        lock(&self.held).remove(holder);
     }
 
     fn last_gateway_url(&self) -> Option<Option<String>> {
-        self.url
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        lock(&self.url).clone()
     }
 }
 
@@ -1559,7 +1551,7 @@ impl FileSecrets {
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(self.io(error)),
         };
-        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut cache = lock(&self.cache);
         if let Some(cached) = cache.as_ref().filter(|cached| Some(cached.stamp) == stamp) {
             return Ok(Some(cached.clone()));
         }
@@ -1649,7 +1641,7 @@ impl FileSecrets {
                 .and_then(|dir| dir.sync_all())
                 .map_err(|e| self.io(e))?;
         }
-        *self.cache.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *lock(&self.cache) = None;
         Ok(())
     }
 
@@ -1857,7 +1849,7 @@ impl Secrets for MemorySecrets {
 #[cfg(test)]
 impl MemorySecrets {
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, String>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.0)
     }
 }
 

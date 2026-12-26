@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{MachineHeld, SessionTurn};
@@ -23,6 +23,7 @@ use crate::factory::runs::progress::UNREACHABLE_FOR;
 use crate::factory::worker::{
     AlwaysHeld, Call, FleetViewBuilder, HostCall, Lost, StoreView, Target, WorkerError,
 };
+use crate::lock::lock;
 use crate::sessions::factory::{BODY_PATH, FactoryStart, SendRefused};
 use crate::workspaces::{Checkout, Setup};
 use foundry_proto::hex::Hex;
@@ -161,7 +162,7 @@ fn encode64(text: &str) -> String {
 
 impl Hub {
     fn lock(&self) -> std::sync::MutexGuard<'_, HubState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
 
     fn set_pull(&self, number: u64, pull: HubPull) {

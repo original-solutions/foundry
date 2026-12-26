@@ -54,7 +54,7 @@ pub use calls::Calls;
 pub use stuck::StuckCode;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use foundry_proto::factory::{FactorySettings, ProjectFactory, RunEvent, RunId, TurnMode};
@@ -79,6 +79,7 @@ use super::worker::{FleetView, HostWorker, LeaseLost, Target, Worker, WorkerErro
 use crate::clock::Clock;
 use crate::factory::director_thread::Happened;
 use crate::factory::ledger::steps::Step;
+use crate::lock::lock;
 use crate::sessions::factory::SendRefused;
 use crate::store::StoreError;
 use crate::store::factory::StoredResumeAsk;
@@ -534,7 +535,7 @@ impl<'a> RunContext<'a> {
 
     /// What the run steps keep from one pass to the next.
     pub(in crate::factory) fn reads(&self) -> MutexGuard<'_, RunReads> {
-        self.reads.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.reads)
     }
 
     /// Passes while the lease is held.
@@ -2147,7 +2148,7 @@ pub fn workspace_id(text: &str) -> Result<WorkspaceId, RunError> {
 #[cfg(not(macos_check))]
 pub(crate) mod testing {
     use std::collections::{BTreeMap, BTreeSet};
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::{Arc, Mutex};
 
     use foundry_proto::factory::{FactorySettings, ProjectFactory, RunEvent, RunId};
     use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
@@ -2308,7 +2309,7 @@ pub(crate) mod testing {
         }
 
         fn lock(&self) -> std::sync::MutexGuard<'_, SimState> {
-            self.state.lock().unwrap_or_else(PoisonError::into_inner)
+            lock(&self.state)
         }
 
         pub fn set_labels(&self, labels: &[&str]) {

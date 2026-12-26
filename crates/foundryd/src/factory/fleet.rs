@@ -41,6 +41,7 @@ use super::worker::{
     ReviewRead, ReviewStart, RulingRead, RulingStart, RulingStop, RulingStopRead, StoreView,
     Target, Worker, WorkerError, fleet_machine,
 };
+use crate::lock::lock;
 use crate::secrets::redact;
 use crate::sessions::factory::{FactoryStart, GateStart, SendRefused};
 use crate::sessions::turns::TurnText;
@@ -837,7 +838,7 @@ impl ThreadSessions for FleetThreads {
         let me = peers.me();
         let online = peers.online();
         let read = {
-            let store = store.lock().unwrap();
+            let store = lock(store);
             StoreView::read(&store, me, online, BTreeMap::new())
                 .and_then(|view| Ok((view, store.settings()?)))
         };
@@ -1123,9 +1124,7 @@ impl Worker for FleetWorker {
         self.runtime.block_on(async move {
             let store = reach.store.clone();
             let owner = tokio::task::spawn_blocking(move || {
-                store
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                lock(&store)
                     .workspace(workspace)
                     .map(|record| record.map(|record| record.owner))
             })

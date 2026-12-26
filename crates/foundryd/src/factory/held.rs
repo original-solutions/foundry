@@ -17,7 +17,7 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{
@@ -31,6 +31,7 @@ use crate::codex_models::{self, CODEX_READ_HOME, CodexRead};
 use crate::factory::cutoff::CUT_OFF_AFTER;
 use crate::factory::status::{Freshness, factory_on};
 use crate::file_stamp::FileStamp;
+use crate::lock::lock;
 use crate::process::ran;
 use crate::sandbox::{CREDENTIALS_REASON, SANDBOX_REASON, SandboxCheck};
 use crate::secrets::SecretsError;
@@ -629,7 +630,7 @@ fn check(
     // The list read again for the keys: when only this read fails, they are unknown.
     let names = secrets.names().ok();
     let (listing, skill, writes_lessons) = {
-        let mut watch = watch.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut watch = lock(watch);
         let HubWatch {
             path,
             switch,
@@ -644,11 +645,7 @@ fn check(
         (listing, seen.note(has), writes_lessons)
     };
     let unheard = match freshness {
-        Some(freshness) => unheard(
-            &store.lock().unwrap_or_else(PoisonError::into_inner),
-            me,
-            freshness,
-        )?,
+        Some(freshness) => unheard(&lock(store), me, freshness)?,
         None => Vec::new(),
     };
     let held = MachineHeld {
@@ -709,7 +706,7 @@ fn check(
     if last.as_ref() == Some(&held) {
         return Ok(held);
     }
-    let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut store = lock(store);
     match store
         .write_own_factory(me, FactoryBody::Held(held.clone()))?
         .1
@@ -953,7 +950,7 @@ fn python_can_review(version: &str) -> bool {
 mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     use foundry_proto::factory::{
@@ -1136,12 +1133,12 @@ mod tests {
     }
 
     fn held(rig: &Rig) -> Option<MachineHeld> {
-        let store = rig.store.lock().unwrap_or_else(PoisonError::into_inner);
+        let store = lock(&rig.store);
         store.held(rig.me).unwrap()
     }
 
     fn version(rig: &Rig) -> Option<u64> {
-        let store = rig.store.lock().unwrap_or_else(PoisonError::into_inner);
+        let store = lock(&rig.store);
         store.factory_versions().unwrap().get(&rig.me).copied()
     }
 
@@ -2824,7 +2821,7 @@ mod tests {
                 None,
             ));
             let refused = || {
-                let store = store.lock().unwrap_or_else(PoisonError::into_inner);
+                let store = lock(&store);
                 let held = store.held(me).unwrap()?;
                 Some(held.session_keys.unwrap().refused)
             };
@@ -2865,13 +2862,7 @@ mod tests {
                 Arc::new(FakeClock::new()),
                 None,
             ));
-            let read = || {
-                store
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .held(me)
-                    .unwrap()
-            };
+            let read = || lock(&store).held(me).unwrap();
             wait_for(|| read().is_some()).await;
             task.abort();
             assert_eq!(read().unwrap().session_keys, reported(KeysMode::Issued));
@@ -3900,7 +3891,7 @@ mod tests {
             }
 
             fn reported(&self) -> Option<Option<u64>> {
-                let store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+                let store = lock(&self.store);
                 let held = store.held(self.me).unwrap()?;
                 Some(held.session_keys.unwrap().epoch)
             }

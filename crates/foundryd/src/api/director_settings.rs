@@ -232,7 +232,7 @@ async fn wait_for_added(
     stamp: Stamp,
     within: Duration,
 ) -> Option<Added> {
-    let mut changes = store.lock().ok()?.changes();
+    let mut changes = crate::lock::lock(store).changes();
     let look = async {
         loop {
             let settings = on_store(store, |store| store.settings()).await.ok()?;

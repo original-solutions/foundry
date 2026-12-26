@@ -11,7 +11,7 @@
 //! store's 15-minute sums. Their `at` is this machine's wall clock, which orders no record.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use foundry_proto::units::EpochMs;
@@ -19,6 +19,7 @@ use serde::Serialize;
 use sysinfo::{MemoryRefreshKind, RefreshKind, System};
 use tokio::time::MissedTickBehavior;
 
+use crate::lock::lock;
 use crate::store::{Store, Sums};
 
 /// How often this machine records its utilisation.
@@ -122,7 +123,7 @@ impl<R: Reader, C: Fn() -> i64> Recorder<R, C> {
         }
         // A task that panicked while holding the store leaves it consistent: SQLite rolls back
         // what it did not commit.
-        let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut store = lock(store);
         if forget && let Err(error) = store.forget_usage_before(now.saturating_sub(KEEP)) {
             tracing::warn!(%error, "old usage not deleted");
         }
@@ -157,10 +158,7 @@ where
         every.tick().await;
         let (store, recorder) = (store.clone(), recorder.clone());
         if let Err(error) = tokio::task::spawn_blocking(move || {
-            recorder
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .tick(&store);
+            lock(&recorder).tick(&store);
         })
         .await
         {

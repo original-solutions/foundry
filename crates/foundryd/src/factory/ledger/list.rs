@@ -11,7 +11,7 @@
 //! of it a listing needs are read here, by the runner's rules.
 
 use std::collections::BTreeSet;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
 use foundry_proto::factory::{RunEvent, RunId};
 
@@ -20,6 +20,7 @@ use super::events::{Event, PrEnd, names};
 use super::read::events;
 use super::steps::Step;
 use crate::factory::lifecycle::State;
+use crate::lock::lock;
 use crate::store::{Store, StoreError};
 
 impl Ledger {
@@ -28,14 +29,14 @@ impl Ledger {
         let key = repo.to_ascii_lowercase();
         let revision = self.lock().revision()?;
         {
-            let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            let cache = lock(&self.cache);
             if let Some(hit) = cache.at(revision).and_then(|c| c.runs.get(&key)) {
                 return Ok(hit.clone());
             }
         }
         let listed = runs_with_events(&self.store, repo)?;
         if !listed.has_unreadable && self.lock().revision()? == revision {
-            let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut cache = lock(&self.cache);
             let cache = cache.at_mut(revision);
             cache.runs.insert(key, listed.runs.clone());
             cache.events.extend(listed.events);
@@ -215,7 +216,7 @@ fn unfinished(
 
 /// `store`, locked. A task that panicked while holding it leaves it consistent.
 fn locked(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
-    store.lock().unwrap_or_else(PoisonError::into_inner)
+    lock(store)
 }
 
 /// Every run of `repo` (`owner/name`, in any case) that is not finished, in run id order, with

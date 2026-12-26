@@ -1,6 +1,6 @@
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use foundry_proto::director_thread::{DirectorEventKind, DirectorWork};
 use foundry_proto::factory::{
@@ -43,6 +43,7 @@ use crate::factory::worker::{
     DirectorRequest, DirectorResult, DirectorStart, DirectorState as Reading, FleetView, Guard,
     LeaseLost, Target, Worker, WorkerError,
 };
+use crate::lock::lock;
 use crate::store::factory::StoredDirector;
 use crate::store::{Store, StoreError};
 use crate::workspaces::{Checkout, FactoryTag, Setup};
@@ -796,10 +797,7 @@ pub fn shown(
     questions: Option<String>,
     shared: &SharedSettings,
 ) -> Option<HeldDraft> {
-    let read = store
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .director_record(run);
+    let read = lock(store).director_record(run);
     match read {
         Ok(held) => held.and_then(|held| draft_of(&held.record, held.version, questions, shared)),
         Err(error) => {
@@ -1024,17 +1022,11 @@ impl Drafter<'_> {
 
     fn finished(&self, run: &RunId) {
         self.forget(run);
-        self.resent
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(run);
+        lock(self.resent).remove(run);
     }
 
     fn forget(&self, run: &RunId) {
-        self.unseen
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(run);
+        lock(self.unseen).remove(run);
     }
 
     fn write(
@@ -1446,11 +1438,7 @@ impl Drafter<'_> {
         match read.state {
             Reading::Running | Reading::Unknown => Ok(()),
             Reading::Lost => {
-                let resent = self
-                    .resent
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .contains(run);
+                let resent = lock(self.resent).contains(run);
                 if resent {
                     self.write(
                         run,
@@ -1480,10 +1468,7 @@ impl Drafter<'_> {
                         None,
                     )?;
                 } else {
-                    self.resent
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .insert(run.clone());
+                    lock(self.resent).insert(run.clone());
                     let again = Move {
                         digests: Some(digests),
                         ..Move::to(from.clone())
@@ -1587,7 +1572,7 @@ impl Drafter<'_> {
 
     fn unread_ended(&self, run: &RunId, from: &DirectorState) -> Result<bool, LeaseLost> {
         let passes = {
-            let mut unseen = self.unseen.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut unseen = lock(self.unseen);
             let passes = unseen.entry(run.clone()).or_insert(0);
             *passes += 1;
             *passes
@@ -1791,11 +1776,7 @@ impl Sending {
 
     fn hold(&self, me: MachineId, run: &RunId) -> Option<InFlight<'_>> {
         let flight = (me, run.clone());
-        let taken = self
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(flight.clone());
+        let taken = lock(&self.0).insert(flight.clone());
         taken.then(|| InFlight {
             sending: self,
             flight,
@@ -1810,11 +1791,7 @@ struct InFlight<'a> {
 
 impl Drop for InFlight<'_> {
     fn drop(&mut self) {
-        self.sending
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.flight);
+        lock(&self.sending.0).remove(&self.flight);
     }
 }
 
@@ -2695,10 +2672,7 @@ impl Counter<'_> {
     pub fn act(&self, run: &RunId, asked: Asked<'_>, machine: MachineId) -> Result<(), Refused> {
         let hide = &self.hide;
         let repo = run.repo();
-        let settings = self
-            .store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        let settings = lock(self.store)
             .settings()
             .map_err(|error| Refused::Failed(hide(&error.to_string())))?;
         let Some(watched) = crate::factory::watched(&settings)

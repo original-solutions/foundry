@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use foundry_proto::factory::{
     FactoryBody, ResumeAsk, ResumeAsker, ResumeFailure, ResumeState, RunId,
@@ -6,6 +6,7 @@ use foundry_proto::factory::{
 use foundry_proto::ids::{MachineId, SessionId};
 
 use crate::factory::ledger::{Hide, Ledger};
+use crate::lock::lock;
 use crate::secrets::HIDDEN_UNREADABLE;
 use crate::store::factory::StoredResumeAsk;
 use crate::store::{Applied, Store, StoreError};
@@ -184,7 +185,7 @@ impl ResumeAsks {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Store> {
-        self.store.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.store)
     }
 }
 

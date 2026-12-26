@@ -22,6 +22,7 @@ use crate::factory::messages::{host_token_sentence, token_sentence};
 use crate::factory::vims::turns as scripts;
 use crate::factory::vims::turns::{Probe, TurnResult};
 use crate::lessons;
+use crate::lock::lock;
 use crate::sessions::factory::BODY_PATH;
 use crate::sessions::result_line::{self, SessionResult, split_last_line};
 use crate::skills;
@@ -1095,11 +1096,7 @@ impl VimsWorker<'_> {
         };
         self.lease_held()?;
         let session = session_id(run, entry.role);
-        let settings = self
-            .store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .settings();
+        let settings = lock(self.store).settings();
         let settings = match settings {
             Ok(settings) => settings,
             Err(error) => {
@@ -1593,11 +1590,7 @@ impl VimsWorker<'_> {
             );
             return false;
         };
-        let settings = self
-            .store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .settings();
+        let settings = lock(self.store).settings();
         let settings = match settings {
             Ok(settings) => settings,
             Err(error) => {

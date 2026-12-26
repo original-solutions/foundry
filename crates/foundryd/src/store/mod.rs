@@ -5,10 +5,11 @@
 //! a record arriving late or twice changes nothing. Records are ordered by version, never by
 //! a time: two machines' clocks may disagree.
 
+use crate::lock::lock;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::watch;
 
 use db::{Db, Touched};
@@ -320,7 +321,7 @@ impl SharedStore {
     }
 
     pub fn lock(&self) -> MutexGuard<'_, Store> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.0)
     }
 
     pub async fn run<T: Send + 'static>(

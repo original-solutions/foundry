@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use foundry_proto::director_thread::{
@@ -29,6 +29,7 @@ use crate::factory::ledger::{Hide, WallClock};
 use crate::factory::lifecycle::State;
 use crate::factory::worker::WorkerError;
 use crate::factory::{ActingCoordinator, github_repo, watched};
+use crate::lock::lock;
 use crate::schedule::Hold;
 use crate::store::{Store, StoreError};
 
@@ -649,7 +650,7 @@ impl Conversation {
     }
 
     fn lock(&self) -> MutexGuard<'_, Store> {
-        self.store.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.store)
     }
 }
 
@@ -928,11 +929,7 @@ struct HandingOff {
 
 impl Part for HandingOff {
     fn tick(&mut self, sessions: &dyn ThreadSessions) {
-        let settings = self
-            .store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .settings();
+        let settings = lock(&self.store).settings();
         match settings {
             Ok(settings) => self.hand_off.tick(
                 &self.store,
@@ -986,7 +983,7 @@ async fn while_acting(driver: &Driver, part: impl Part, every: Duration) {
         let (part, sessions) = (part.clone(), driver.sessions.clone());
         async move {
             let done = tokio::task::spawn_blocking(move || {
-                let mut part = part.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut part = lock(&part);
                 call(&mut *part, &*sessions);
             });
             if let Err(error) = done.await {

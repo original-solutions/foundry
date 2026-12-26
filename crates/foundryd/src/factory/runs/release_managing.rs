@@ -1,4 +1,4 @@
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use foundry_proto::ids::{MachineId, WorkspaceId};
@@ -18,6 +18,7 @@ use crate::factory::worker::{
     CreateWorkspace, FleetView, Guard, LeaseLost, ReleaseManagerRead, ReleaseManagerResult,
     ReleaseManagerStart, ReleaseManagerState, Target, Worker, WorkerError,
 };
+use crate::lock::lock;
 use crate::workspaces::{Checkout, FactoryTag, Setup};
 
 pub const TAG: &str = "release-manager";
@@ -90,12 +91,7 @@ pub struct Asker<'a> {
 }
 
 pub fn holding(asked: &Mutex<Option<Asked>>) -> u32 {
-    u32::from(
-        asked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_some(),
-    )
+    u32::from(lock(asked).is_some())
 }
 
 enum Reading {
@@ -386,7 +382,7 @@ impl Asker<'_> {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Option<Asked>> {
-        self.asked.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(self.asked)
     }
 
     fn warn(&self, what: &str, error: &str) {

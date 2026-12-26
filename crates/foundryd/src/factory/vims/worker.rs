@@ -35,7 +35,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use foundry_proto::factory::{
@@ -67,6 +67,7 @@ use crate::factory::worker::{
     WorkerError,
 };
 use crate::factory::{config, text};
+use crate::lock::lock;
 use crate::sessions::factory::{FactoryStart, SendRefused};
 use crate::sessions::turns::TurnText;
 use crate::store::{Applied, Store, StoreError};
@@ -370,7 +371,7 @@ struct Unread {
 
 impl VimsState {
     fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.inner)
     }
 
     fn listed(
@@ -380,7 +381,7 @@ impl VimsState {
         poll: Duration,
         list: impl FnOnce() -> Option<Vec<Listed>>,
     ) -> Listings {
-        let mut listing = self.listing.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut listing = lock(&self.listing);
         if let Some(shared) = listing.as_mut()
             && now.saturating_sub(shared.at) < poll
             && shared.served.insert(project)
@@ -1621,10 +1622,7 @@ impl<'a> VimsWorker<'a> {
         tracker: &'a dyn Tracker,
         scope: Scope,
     ) -> Result<Self, StoreError> {
-        let runs = store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .host_runs(&scope.repo)?;
+        let runs = lock(store).host_runs(&scope.repo)?;
         Ok(Self::new(vims, state, store, guard, tracker, scope, runs))
     }
 
@@ -1638,7 +1636,7 @@ impl<'a> VimsWorker<'a> {
 
     /// The records, locked: read where they are, never copied whole.
     fn snapshot(&self) -> MutexGuard<'_, Vec<HostRun>> {
-        self.runs.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.runs)
     }
 
     /// The first workspace the newest record of each run holds, with its run, that `pick`
@@ -1720,7 +1718,7 @@ impl<'a> VimsWorker<'a> {
             body: HostRunBody::Vims(body.clone()),
         };
         {
-            let mut store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut store = lock(self.store);
             match store
                 .write_own_factory(self.scope.me, FactoryBody::HostRun(host.clone()))
                 .map_err(|e| from_store(&e))?
@@ -1887,7 +1885,7 @@ impl<'a> VimsWorker<'a> {
     }
 
     fn memo(&self) -> MutexGuard<'_, Memo> {
-        self.memo.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.memo)
     }
 
     /// A call that changes something is about to be sent under `key`: what this pass has counted
@@ -2643,7 +2641,7 @@ impl<'a> VimsWorker<'a> {
     }
 
     fn fleet_behind_gates(&self) -> Option<String> {
-        let store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+        let store = lock(self.store);
         let behind = store.fleet_behind(self.scope.me, HOST_GATES_SINCE);
         match behind {
             Ok(None) => None,
@@ -3672,17 +3670,11 @@ impl HostWorker for VimsWorker<'_> {
     }
 
     fn grant(&self, run: &RunId) {
-        self.granted
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(run.clone());
+        lock(&self.granted).insert(run.clone());
     }
 
     fn revoke(&self, run: &RunId) {
-        self.granted
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(run);
+        lock(&self.granted).remove(run);
     }
 
     fn ended(&self, run: &RunId) {

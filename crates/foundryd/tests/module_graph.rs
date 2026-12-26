@@ -14,7 +14,14 @@ const API_IMPORTERS: &[(&str, &str)] = &[
     ),
 ];
 
-const SECRETS_REACHES: &[&str] = &["base64", "file_stamp", "home", "private_folder", "update"];
+const SECRETS_REACHES: &[&str] = &[
+    "base64",
+    "file_stamp",
+    "home",
+    "lock",
+    "private_folder",
+    "update",
+];
 
 const RAISE_REACHES: &[&str] = &[];
 
@@ -3177,5 +3184,113 @@ mod rules_shared_by_modules {
             set(&["plain_file.rs"]),
             "ask plain_file::is_missing_or_a_link"
         );
+    }
+}
+
+mod rules_still_copied_after_161 {
+    use std::sync::LazyLock;
+
+    use super::*;
+
+    fn read(source: &str) -> Vec<String> {
+        tokens(&strip_test_items(&code_only(source)))
+    }
+
+    static FILES: LazyLock<BTreeMap<String, Vec<String>>> = LazyLock::new(|| {
+        production_files()
+            .into_keys()
+            .map(|path| {
+                let tokens = read(&fs::read_to_string(src().join(&path)).unwrap());
+                (path, tokens)
+            })
+            .collect()
+    });
+
+    fn count(tokens: &[String], shape: &[&str]) -> usize {
+        tokens
+            .windows(shape.len())
+            .filter(|found| found.iter().zip(shape).all(|(token, want)| token == want))
+            .count()
+    }
+
+    fn counted(measure: impl Fn(&[String]) -> usize) -> BTreeMap<String, usize> {
+        FILES
+            .iter()
+            .map(|(path, tokens)| (path.clone(), measure(tokens)))
+            .filter(|(_, n)| *n > 0)
+            .collect()
+    }
+
+    fn pinned(files: &[(&str, usize)]) -> BTreeMap<String, usize> {
+        files
+            .iter()
+            .map(|(path, n)| (path.to_string(), *n))
+            .collect()
+    }
+
+    const LOCK: &str = "lock.rs";
+
+    const OTHER_POISON: &[(&str, usize, &str)] = &[(
+        "session_keys.rs",
+        1,
+        "a wait on a Condvar, which gives the guard back",
+    )];
+
+    const OTHER_INTO_INNER: &[(&str, usize, &str)] = &[
+        ("join.rs", 1, "a try_lock, which may also find it held"),
+        ("skills/deliver.rs", 2, "the bytes of a tar builder"),
+    ];
+
+    fn takes_a_result_by_hand(tokens: &[String]) -> usize {
+        ["unwrap", "expect", "unwrap_or_else", "ok", "map_err"]
+            .iter()
+            .map(|taker| count(tokens, &[".", "lock", "(", ")", ".", taker]))
+            .sum::<usize>()
+            + count(tokens, &[".", "lock", "(", ")", "{"])
+    }
+
+    #[test]
+    fn only_lock_rs_takes_a_lock_a_panic_poisoned() {
+        assert_eq!(
+            counted(takes_a_result_by_hand),
+            pinned(&[(LOCK, 1)]),
+            "take a mutex with crate::lock::lock"
+        );
+        let mut poison = pinned(&[(LOCK, 1)]);
+        poison.extend(OTHER_POISON.iter().map(|(p, n, _)| (p.to_string(), *n)));
+        assert_eq!(
+            counted(|tokens| count(tokens, &["PoisonError", "::", "into_inner"])),
+            poison,
+            "take a mutex with crate::lock::lock"
+        );
+        let inner = OTHER_INTO_INNER
+            .iter()
+            .map(|(path, n, _)| (path.to_string(), *n))
+            .collect();
+        assert_eq!(
+            counted(|tokens| count(tokens, &[".", "into_inner", "("])),
+            inner,
+            "take a mutex with crate::lock::lock"
+        );
+    }
+
+    #[test]
+    fn each_way_to_take_a_lock_by_hand_is_seen() {
+        for source in [
+            "fn f() { self.store\n.lock()\n.unwrap_or_else(PoisonError::into_inner) }",
+            "fn f() { state.lock().unwrap_or_else(|e| e.into_inner()) }",
+            "fn f() { state.lock().unwrap() }",
+            "fn f() { state.lock().expect(\"held\") }",
+            "fn f() { match state.lock() { Ok(held) => held, Err(p) => p.into_inner() } }",
+        ] {
+            assert_eq!(takes_a_result_by_hand(&read(source)), 1, "{source}");
+        }
+        for source in [
+            "fn f() { lock(&self.store).settings() }",
+            "fn f() { self.lock().settings() }",
+            "#[cfg(test)]\nmod tests {\n    fn f() { state.lock().unwrap(); }\n}\n",
+        ] {
+            assert_eq!(takes_a_result_by_hand(&read(source)), 0, "{source}");
+        }
     }
 }

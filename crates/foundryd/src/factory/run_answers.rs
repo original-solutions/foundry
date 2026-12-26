@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use foundry_proto::factory::{
     AnswerFailure, AnswerPart, FactoryBody, GivenAnswer, RunAnswerRecord, RunId,
@@ -7,6 +7,7 @@ use foundry_proto::ids::MachineId;
 
 use crate::factory::ledger::Hide;
 use crate::factory::resume_asks::SECRETS_UNREADABLE;
+use crate::lock::lock;
 use crate::secrets::HIDDEN_UNREADABLE;
 use crate::store::{Applied, Store, StoreError};
 
@@ -170,7 +171,7 @@ impl RunAnswers {
     }
 
     fn lock(&self) -> MutexGuard<'_, Store> {
-        self.store.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.store)
     }
 }
 

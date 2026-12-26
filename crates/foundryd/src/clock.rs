@@ -16,7 +16,8 @@
 //! Code that measures an age takes an [`Arc<dyn Clock>`]: [`system()`] in the daemon, a
 //! [`FakeClock`] that the test moves in tests.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use crate::lock::lock;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use nix::time::{ClockId, clock_gettime};
@@ -72,14 +73,14 @@ impl FakeClock {
 
     /// Moves the clock forward by `by`. It stops at [`Duration::MAX`] rather than wrap back.
     pub fn advance(&self, by: Duration) {
-        let mut now = self.now.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut now = lock(&self.now);
         *now = now.saturating_add(by);
     }
 }
 
 impl Clock for FakeClock {
     fn now(&self) -> Duration {
-        *self.now.lock().unwrap_or_else(PoisonError::into_inner)
+        *lock(&self.now)
     }
 }
 

@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use foundry_proto::factory::{FactoryBody, QueuePress, QueueRecord, QueueStop, RunEvent, RunId};
 use foundry_proto::ids::{MachineId, ProjectId};
@@ -7,6 +7,7 @@ use crate::factory::ledger::Hide;
 use crate::factory::ledger::read;
 use crate::factory::ledger::steps::Step;
 use crate::factory::runs::progress::read_progress;
+use crate::lock::lock;
 use crate::secrets::HIDDEN_UNREADABLE;
 use crate::store::{Applied, Store, StoreError};
 
@@ -211,7 +212,7 @@ impl QueueRecords {
     }
 
     fn lock(&self) -> MutexGuard<'_, Store> {
-        self.store.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.store)
     }
 }
 

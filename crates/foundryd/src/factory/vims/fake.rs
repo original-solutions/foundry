@@ -14,8 +14,9 @@
 //! answers go through [`finish`], so a scripted failure reads as the real `vims`'s would. Every
 //! call is recorded, in order.
 
+use crate::lock::lock;
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
 use foundry_proto::ids::SessionId;
 use serde_json::{Value, json};
@@ -212,7 +213,7 @@ impl FakeVims {
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
 }
 
