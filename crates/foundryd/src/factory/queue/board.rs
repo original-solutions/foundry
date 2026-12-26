@@ -128,7 +128,6 @@ fn sent_back_twice(member: &Member, head: &str, branch: &str) -> Option<PutAside
     past.sent_back_last
         .as_ref()
         .filter(|_| past.sent_back >= rules::SENDS_BACK && past.sent_back_twice.is_none())
-        .filter(|_| past.merged.is_none())
         .map(|(k, why)| PutAside {
             head: head.to_owned(),
             k: *k,
@@ -137,20 +136,34 @@ fn sent_back_twice(member: &Member, head: &str, branch: &str) -> Option<PutAside
         })
 }
 
-pub(super) fn standing(member: &Member, head: &str, branch: &str) -> Vec<PutAside> {
-    sent_back_twice(member, head, branch)
-        .filter(|_| !feedback::waiting(&member.events))
+fn round_due(member: &Member) -> bool {
+    feedback::waiting(&member.events) || feedback::sent_back_unasked(&member.events)
+}
+
+fn with_written(member: &Member, derived: Option<PutAside>, head: &str) -> Vec<PutAside> {
+    if member.past.merged.is_some() {
+        return Vec::new();
+    }
+    derived
         .into_iter()
         .chain(member.past.standing(head).cloned())
         .collect()
 }
 
+pub(super) fn standing(member: &Member, head: &str, branch: &str) -> Vec<PutAside> {
+    let derived = sent_back_twice(member, head, branch).filter(|_| !round_due(member));
+    with_written(member, derived, head)
+}
+
 fn at_rest(member: &Member, head: &str, branch: &str) -> Option<RunQueue> {
-    if sent_back_twice(member, head, branch).is_some() && feedback::waiting(&member.events) {
+    let asides = with_written(member, sent_back_twice(member, head, branch), head);
+    if asides.is_empty() {
+        return None;
+    }
+    if round_due(member) {
         return Some(out(head, entry::ROUND_WAITING));
     }
-    let holds: Vec<QueueHold> = standing(member, head, branch).iter().map(hold).collect();
-    (!holds.is_empty()).then(|| waits(head, holds))
+    Some(waits(head, asides.iter().map(hold).collect()))
 }
 
 pub(super) fn hold(aside: &PutAside) -> QueueHold {

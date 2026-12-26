@@ -408,6 +408,87 @@ mod sent_back_twice_waits_for_a_press {
         not_held(&queue, &queue.passes(2));
     }
 
+    fn held_again_after_its_press() -> Queue {
+        let queue = sent_back_in_two_runs();
+        queue.next_run(12);
+        a_press_lets_it_join_again(&queue, 12, "sent-back-twice:4");
+        queue.fails_on_the_tip(12);
+        queue
+    }
+
+    #[test]
+    fn one_merged_after_a_press_on_its_written_hold_is_not_held() {
+        let mut queue = held_again_after_its_press();
+        a_press_lets_it_join_again(&queue, 12, "sent-back-twice:6");
+        queue.candidate_says(12, "success");
+        let board = queue.pass();
+        assert!(queue.landed_as(12).is_some(), "{:?}", queue.steps(12));
+        not_held(&queue, &board);
+        not_held(&queue, &queue.passes(2));
+        queue.rig.settings.fleet.paused = true;
+        queue.restart();
+        not_held(&queue, &queue.passes(2));
+    }
+
+    #[test]
+    fn its_round_still_waits_beside_a_written_hold_after_a_restart_while_paused() {
+        let mut queue = held_again_after_its_press();
+        let run = queue.run(12);
+        queue.rig.write(
+            &run,
+            Event::StepChanged {
+                step: Step::ConflictsAsked.to_string(),
+            },
+        );
+        waits_for_its_round(&queue);
+        queue.rig.settings.fleet.paused = true;
+        queue.restart();
+        waits_for_its_round(&queue);
+    }
+
+    #[test]
+    fn its_round_still_waits_beside_a_written_hold_after_a_restart_while_the_project_is_stopped() {
+        let mut queue = held_again_after_its_press();
+        let run = queue.run(12);
+        queue.rig.write(
+            &run,
+            Event::StepChanged {
+                step: Step::ConflictsAsked.to_string(),
+            },
+        );
+        waits_for_its_round(&queue);
+        queue.rig.fake.put_ruleset(
+            REPO,
+            RULESET,
+            RulesetView {
+                name: "main".into(),
+                current_user_can_bypass: Some("always".into()),
+            },
+        );
+        queue.restart();
+        waits_for_its_round(&queue);
+    }
+
+    #[test]
+    fn a_second_send_back_whose_round_is_not_yet_asked_waits_for_it_after_a_restart_while_paused() {
+        let mut queue = Queue::with(&[12]);
+        queue.fails_on_the_tip(12);
+        is_sent_back(&queue, 12);
+        let second = queue.next_run(12);
+        queue.rig.settings.fleet.paused = true;
+        queue.rig.write(
+            &second,
+            Event::StepChanged {
+                step: format!("queue-sent-back {} checks lint", head(12)),
+            },
+        );
+        queue.restart();
+        waits_for_its_round(&queue);
+        queue.rig.settings.fleet.paused = false;
+        waits_for_its_round(&queue);
+        never_joined(&queue, &second);
+    }
+
     #[test]
     fn two_send_backs_in_one_run_hold_it_with_the_second_build_and_cause() {
         let queue = Queue::with(&[12]);
