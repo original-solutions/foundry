@@ -3751,6 +3751,21 @@ mod a_session_ended_without_a_result {
     const BRANCH: &str = "fac/7-1";
     const REASON: &str = "the session on Vims ended without a result";
 
+    #[derive(Clone, Copy)]
+    enum VimsIs {
+        Answering,
+        Away,
+    }
+
+    impl VimsIs {
+        fn reply(self) -> Reply {
+            match self {
+                Self::Answering => Reply::ok(tom()),
+                Self::Away => Reply::timeout(),
+            }
+        }
+    }
+
     struct Run {
         relayed: Relayed,
         rig: RunRig,
@@ -3819,10 +3834,11 @@ mod a_session_ended_without_a_result {
                 .any(|name| name == "session_interrupted")
         }
 
-        fn pass(&self, relay: &Arc<Relay>, vims: Option<&dyn Vims>) -> ResumeStep {
+        fn pass(&self, relay: &Arc<Relay>, vims: VimsIs) -> ResumeStep {
+            self.relayed.rig.fake.on("github", vims.reply());
             let runs = self.relayed.rig.worker().snapshot().to_vec();
             let view = VimsView::read(
-                vims,
+                Some(self.relayed.rig.spy.as_ref()),
                 &self.relayed.rig.state,
                 &runs,
                 project(),
@@ -3844,24 +3860,20 @@ mod a_session_ended_without_a_result {
             .unwrap()
         }
 
-        fn passes_for(&self, relay: &Arc<Relay>, vims: Option<&dyn Vims>, seconds: u64) {
+        fn passes_for(&self, relay: &Arc<Relay>, vims: VimsIs, seconds: u64) {
             for _ in 0..=(seconds / 20) {
                 self.pass(relay, vims);
                 self.rig.clock.advance(Duration::from_secs(20));
             }
         }
 
-        fn vims(&self) -> Option<&dyn Vims> {
-            Some(self.relayed.rig.spy.as_ref())
-        }
-
         fn is_resumed(&self, relay: &Arc<Relay>) {
             assert!(!self.interrupted());
-            self.passes_for(relay, self.vims(), 60);
+            self.passes_for(relay, VimsIs::Answering, 60);
             assert!(self.interrupted(), "{:?}", self.rig.names(&run()));
         }
 
-        fn is_left_alone(&self, relay: &Arc<Relay>, vims: Option<&dyn Vims>, seconds: u64) {
+        fn is_left_alone(&self, relay: &Arc<Relay>, vims: VimsIs, seconds: u64) {
             let before = self.events();
             self.passes_for(relay, vims, seconds);
             assert_eq!(self.events(), before);
@@ -3995,7 +4007,7 @@ mod a_session_ended_without_a_result {
         let mut run = Run::building(relayed);
         run.rig.config.limits.interruption_resumes = 0;
         assert!(run.holds_slot());
-        run.passes_for(&restarted(&run.relayed, 4), run.vims(), 60);
+        run.passes_for(&restarted(&run.relayed, 4), VimsIs::Answering, 60);
         assert!(!run.interrupted());
         let comments = run.rig.fake.comments(REPO, ISSUE);
         assert!(
@@ -4014,11 +4026,11 @@ mod a_session_ended_without_a_result {
         let relayed = Relayed::new();
         slept(&relayed);
         let run = Run::building(relayed);
-        run.is_left_alone(&run.relayed.relay, run.vims(), 1200);
+        run.is_left_alone(&run.relayed.relay, VimsIs::Answering, 1200);
         let relay = restarted(&run.relayed, 4);
-        run.is_left_alone(&relay, run.vims(), 1200);
+        run.is_left_alone(&relay, VimsIs::Answering, 1200);
         run.relayed.tick(&relay, 4);
-        run.is_left_alone(&relay, run.vims(), 1200);
+        run.is_left_alone(&relay, VimsIs::Answering, 1200);
     }
 
     #[test]
@@ -4028,8 +4040,8 @@ mod a_session_ended_without_a_result {
         relayed.rig.fake.when("show", WS, Reply::timeout());
         relayed.ticks(4);
         let run = Run::building(relayed);
-        run.is_left_alone(&run.relayed.relay, None, 600);
-        run.is_left_alone(&restarted(&run.relayed, 4), None, 600);
+        run.is_left_alone(&run.relayed.relay, VimsIs::Away, 600);
+        run.is_left_alone(&restarted(&run.relayed, 4), VimsIs::Away, 600);
     }
 
     #[test]
@@ -4039,7 +4051,7 @@ mod a_session_ended_without_a_result {
         relayed.worker().keep(build_id()).unwrap();
         let run = Run::building(relayed);
         let relay = restarted(&run.relayed, 4);
-        run.is_left_alone(&relay, None, 600);
+        run.is_left_alone(&relay, VimsIs::Away, 600);
         run.is_resumed(&relay);
     }
 }
