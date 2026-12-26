@@ -44,8 +44,8 @@ use foundry_proto::messages::{
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
 
-use super::pieces;
 use super::{BATCH, Inner, TICK, WARN_EVERY, lock, on_store};
+use super::{delivery, pieces};
 #[cfg(test)]
 use crate::store::Applied;
 use crate::store::factory::ToStore;
@@ -63,11 +63,7 @@ pub(super) fn is_message(text: &str) -> bool {
 pub(super) async fn versions(inner: &Inner, carries: u16) -> BTreeMap<MachineId, u64> {
     match on_store(&inner.store, |store| store.factory_versions()).await {
         Ok(mut versions) => {
-            let held_back: Vec<&'static str> = HELD_BACK
-                .iter()
-                .filter(|&&(_, since)| since > carries)
-                .map(|&(kind, _)| kind)
-                .collect();
+            let held_back = held_back(carries);
             if held_back.is_empty() || !versions.contains_key(&inner.me) {
                 return versions;
             }
@@ -98,6 +94,50 @@ pub(super) async fn versions(inner: &Inner, carries: u16) -> BTreeMap<MachineId,
             BTreeMap::new()
         }
     }
+}
+
+fn held_back(carries: u16) -> Vec<&'static str> {
+    HELD_BACK
+        .iter()
+        .filter(|&&(_, since)| since > carries)
+        .map(|&(kind, _)| kind)
+        .collect()
+}
+
+#[derive(Default)]
+pub(super) struct Carried {
+    newest: u64,
+    by_protocol: BTreeMap<u16, u64>,
+}
+
+pub(super) async fn watch(
+    inner: &Inner,
+    newest: u64,
+    carried: &mut Carried,
+) -> Result<(), StoreError> {
+    let me = inner.me;
+    if carried.newest != newest {
+        carried.newest = newest;
+        carried.by_protocol.clear();
+    }
+    for speak in delivery::online_protocols(inner) {
+        if carried.by_protocol.contains_key(&speak) {
+            continue;
+        }
+        let held_back = held_back(speak);
+        let highest = if held_back.is_empty() {
+            newest
+        } else {
+            on_store(&inner.store, move |store| {
+                store.highest_factory_version_but(me, &held_back)
+            })
+            .await?
+            .unwrap_or(0)
+        };
+        carried.by_protocol.insert(speak, highest);
+    }
+    delivery::watch(inner, newest, &carried.by_protocol);
+    Ok(())
 }
 
 pub(super) const CATCH_UP_SINCE: u16 = HOSTS_SINCE;
@@ -258,6 +298,7 @@ pub(super) struct Cursor {
     sent: u64,
     /// The highest version read into `pending` so far, held back or not.
     read: u64,
+    messages: u64,
     /// Records read above `sent`, in version order, that did not fit in the last message.
     pending: Vec<FactoryRecord>,
     /// Whether the batch `pending` came from was full, so more may wait above it.
@@ -279,11 +320,16 @@ impl Cursor {
         Self {
             sent: held,
             read: held,
+            messages: 0,
             pending: Vec::new(),
             more: false,
             warned: None,
             only: None,
         }
+    }
+
+    pub(super) fn sent(&self) -> u64 {
+        self.sent
     }
 
     fn again(asked: NewerKinds, speak: u16) -> Self {
@@ -310,6 +356,7 @@ impl Cursor {
 pub(super) struct Feed {
     own: Cursor,
     again: Option<Cursor>,
+    ended: u64,
 }
 
 impl Feed {
@@ -318,7 +365,32 @@ impl Feed {
         Self {
             own: Cursor::new(asked.map_or(held, |asked| asked.held)),
             again: asked.map(|asked| Cursor::again(asked, speak)),
+            ended: 0,
         }
+    }
+
+    pub(super) fn own(&self) -> &Cursor {
+        &self.own
+    }
+
+    pub(super) fn resends(&self) -> bool {
+        self.again.is_some()
+    }
+
+    pub(super) async fn owes(&self, inner: &Inner) -> bool {
+        let Some(only) = self.again.as_ref().and_then(|again| again.only.clone()) else {
+            return false;
+        };
+        let me = inner.me;
+        on_store(&inner.store, move |store| {
+            store.factory_of_kinds_since(me, &only.kinds, 0, only.upto, 1)
+        })
+        .await
+        .map_or(true, |records| !records.is_empty())
+    }
+
+    pub(super) fn messages(&self) -> u64 {
+        self.own.messages + self.again.as_ref().map_or(0, |again| again.messages) + self.ended
     }
 }
 
@@ -341,9 +413,13 @@ pub(super) async fn feed(
     if feed.own.sent != before {
         return Sent::More;
     }
+    let messages = again.messages;
     let sent = send_own(inner, send, peer, speak, again, room).await;
     if sent != Sent::Done || again.waits() {
         return sent;
+    }
+    if !room || again.messages != messages {
+        return Sent::More;
     }
     let ended = match encode_fitting(speak, &[], FACTORY_BATCH_BYTES) {
         Ok((_, text)) => text,
@@ -355,6 +431,7 @@ pub(super) async fn feed(
     if !pieces::send(send, speak, ended).await {
         return Sent::Closed;
     }
+    feed.ended = again.messages + 1;
     feed.again = None;
     Sent::Done
 }
@@ -366,18 +443,18 @@ pub(super) enum Sent {
     Closed,
     /// Every factory record of this machine's that could be read has been sent.
     Done,
-    /// More wait: the next round should come as soon as the link's queue is empty, not a
-    /// [`TICK`] later.
+    /// More wait: the next round should come as soon as the message just sent has left the
+    /// link's queue, not a [`TICK`] later.
     More,
 }
 
 /// Sends one message of this machine's factory records above the cursor to `peer`, on a link
 /// in protocol `speak`: as many as fit in [`FACTORY_BATCH_BYTES`], from a batch of at most
 /// [`BATCH`] read and kept on the cursor until all of it is sent. One message a round, and only
-/// when the link's queue was empty as the round began (`room`), so a long catch-up leaves room
+/// when the last one has left the link's queue (`room`), so a long catch-up leaves room
 /// for the link's settings, its check of the machine list and P1's records, and none of them
 /// waits behind more than one factory message. It says [`Sent::More`] while more wait, so the
-/// round comes again once the queue is empty. Nothing goes when nothing is new: the P1 heartbeat keeps the link alive. A record
+/// round comes again once that message has left. Nothing goes when nothing is new: the P1 heartbeat keeps the link alive. A record
 /// of a kind the link's protocol does not carry ([`FactoryBody::since`]) is not sent, and the
 /// cursor moves past it, so a batch of only such records sends no message.
 ///
@@ -458,6 +535,9 @@ pub(super) async fn send_own(
     };
     if !records.is_empty() && !pieces::send(send, speak, text).await {
         return Sent::Closed;
+    }
+    if !records.is_empty() {
+        cursor.messages += 1;
     }
     cursor.sent = cursor.sent.max(newest);
     if cursor.waits() {
@@ -605,28 +685,31 @@ pub(super) async fn take<R: ToStore + Send + 'static>(
 pub(super) async fn watch_own(inner: &Inner) {
     let me = inner.me;
     let mut seen: Option<u64> = None;
+    let mut carried = Carried::default();
     let mut warned: Option<Instant> = None;
     let mut every = tokio::time::interval(TICK);
     loop {
         every.tick().await;
         let above = seen;
         let newest = on_store(&inner.store, move |store| newest_own(store, me, above)).await;
-        match newest {
+        let read = match newest {
             Ok(newest) => {
                 if seen.is_some_and(|seen| seen != newest) {
                     super::tell(&inner.factory_changed);
                 }
                 seen = Some(newest);
+                watch(inner, newest, &mut carried).await
             }
-            Err(error) => {
-                if warned.is_none_or(|at| at.elapsed() >= WARN_EVERY) {
-                    tracing::warn!(
-                        "sync: cannot read this machine's factory versions to tell of changes: \
-                         {error}"
-                    );
-                    warned = Some(Instant::now());
-                }
-            }
+            Err(error) => Err(error),
+        };
+        if let Err(error) = read
+            && warned.is_none_or(|at| at.elapsed() >= WARN_EVERY)
+        {
+            tracing::warn!(
+                "sync: cannot read this machine's factory versions, to tell of changes or to name \
+                 the peers left behind: {error}"
+            );
+            warned = Some(Instant::now());
         }
     }
 }
@@ -2148,6 +2231,61 @@ mod tests {
                 peers(|me| vec![by(me, event(1, 10)), answer(me, 2), by(me, event(3, 10))]);
             assert_eq!(sent_to(&peers, RUN_ANSWER_SINCE - 1).await, (vec![1, 3], 3));
             assert_eq!(sent_to(&peers, RUN_ANSWER_SINCE).await, (vec![1, 2, 3], 3));
+        }
+    }
+
+    mod carried_versions {
+        use futures::FutureExt as _;
+
+        use super::*;
+        use crate::sync::OFFLINE_AFTER;
+
+        fn reads_the_store(peers: &Peers, newest: u64, carried: &mut Carried) -> bool {
+            let _held = lock(&peers.inner.store);
+            watch(&peers.inner, newest, carried)
+                .now_or_never()
+                .is_none()
+        }
+
+        #[tokio::test]
+        async fn each_protocol_is_read_again_only_after_a_new_record() {
+            let (_data, peers) = holding_own(vec![event(1, 8)]);
+            let inner = &peers.inner;
+            let (send, _recv) = tokio::sync::mpsc::channel(1);
+            let mut carried = Carried::default();
+            let mut links = Vec::new();
+            for speak in [HOSTS_SINCE - 1, HOSTS_SINCE] {
+                let peer = MachineId::random();
+                inner.heard_from(peer);
+                let link = inner.opened(peer, speak, send.clone());
+                delivery::opened(inner, peer, link.number, speak, 1, None);
+                links.push(link);
+
+                assert!(reads_the_store(&peers, 1, &mut carried), "{speak} is new");
+                watch(inner, 1, &mut carried).await.unwrap();
+                assert!(!reads_the_store(&peers, 1, &mut carried), "nothing is new");
+            }
+
+            assert!(reads_the_store(&peers, 2, &mut carried), "a record is new");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn an_offline_peers_protocol_is_not_read_until_it_is_back() {
+            let (_data, peers) = holding_own(vec![event(1, 8)]);
+            let inner = &peers.inner;
+            let (send, _recv) = tokio::sync::mpsc::channel(1);
+            let mut carried = Carried::default();
+            let peer = MachineId::random();
+            inner.heard_from(peer);
+            let link = inner.opened(peer, HOSTS_SINCE - 1, send);
+            delivery::opened(inner, peer, link.number, HOSTS_SINCE - 1, 0, None);
+            drop(link);
+
+            tokio::time::advance(OFFLINE_AFTER).await;
+            assert!(!reads_the_store(&peers, 1, &mut carried), "offline");
+
+            inner.heard_from(peer);
+            assert!(reads_the_store(&peers, 1, &mut carried), "back");
         }
     }
 
