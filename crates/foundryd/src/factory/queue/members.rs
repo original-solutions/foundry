@@ -345,8 +345,8 @@ pub(super) fn pulls(
 
 fn place(ctx: &RunContext<'_>, member: &Member) -> Place {
     if member.unanswered() {
-        let since_ms = written_ms(ctx, member.now.out_at, &member.aside_key());
-        return Place::Out(StepOut::Unanswered { since_ms });
+        let out_ms = written_ms(ctx, member.now.out_at, &member.aside_key());
+        return Place::Out(StepOut::Unanswered { out_ms });
     }
     member.now.place.clone()
 }

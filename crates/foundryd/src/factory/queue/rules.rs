@@ -229,7 +229,7 @@ pub enum StepOut {
     Failed { checks: Vec<String> },
     Beside { pull: u64 },
     TipRed { checks: Vec<String> },
-    Unanswered { since_ms: u64 },
+    Unanswered { out_ms: u64 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -787,8 +787,8 @@ impl<'a> Pass<'a> {
         let base = self.base(&candidate.on);
         let failed = self.with_state(&candidate.checks, |state| state == CheckState::Failed);
         match out {
-            StepOut::Unanswered { since_ms } => {
-                let since_ms = self.snapshot.now_ms.saturating_sub(*since_ms);
+            StepOut::Unanswered { out_ms } => {
+                let since_ms = self.snapshot.now_ms.saturating_sub(*out_ms);
                 (since_ms >= LANDING_MS).then_some(false)
             }
             StepOut::Beside { pull: beside } => {

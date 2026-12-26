@@ -244,7 +244,7 @@ impl History {
                         }
                         QueueSteppedOut::Beside { pull } => StepOut::Beside { pull },
                         QueueSteppedOut::TipRed { checks } => StepOut::TipRed { checks },
-                        QueueSteppedOut::Unanswered => StepOut::Unanswered { since_ms: 0 },
+                        QueueSteppedOut::Unanswered => StepOut::Unanswered { out_ms: 0 },
                     });
                 }
             }

@@ -211,7 +211,7 @@ fn one_github_does_not_answer_for_is_out_since_its_step_until_it_enters_again() 
     };
     let steps = [joined(HEAD), window(1), building(1), unanswered, window(2)];
     let now = told(&steps[..4]).now;
-    let out = StepOut::Unanswered { since_ms: 0 };
+    let out = StepOut::Unanswered { out_ms: 0 };
     assert_eq!(now.place, Place::Out(out));
     let at = Written {
         generation: 3,

@@ -392,10 +392,10 @@ mod line {
 mod unanswered {
     use super::*;
 
-    fn builds(since_ms: u64, others: Vec<Pull>) -> Vec<u64> {
+    fn builds(out_ms: u64, others: Vec<Pull>) -> Vec<u64> {
         let aside = out(
             testing(5, "tip", Vec::new()),
-            StepOut::Unanswered { since_ms },
+            StepOut::Unanswered { out_ms },
         );
         let pulls = [vec![aside], others].concat();
         decide(&snapshot(pulls))
