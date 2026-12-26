@@ -283,16 +283,18 @@ pub enum QueueHeldKind {
     MergeRefused,
     AnswerLost,
     NoLanding,
+    OtherTree,
 }
 
 impl QueueHeldKind {
-    const ALL: [QueueHeldKind; 6] = [
+    const ALL: [QueueHeldKind; 7] = [
         QueueHeldKind::SentBackTwice,
         QueueHeldKind::NothingToMerge,
         QueueHeldKind::BuildRefused,
         QueueHeldKind::MergeRefused,
         QueueHeldKind::AnswerLost,
         QueueHeldKind::NoLanding,
+        QueueHeldKind::OtherTree,
     ];
 
     fn parse(text: &str) -> Option<QueueHeldKind> {
@@ -309,6 +311,7 @@ impl QueueHeldKind {
             QueueHeldKind::MergeRefused => "merge-refused",
             QueueHeldKind::AnswerLost => "answer-lost",
             QueueHeldKind::NoLanding => "no-landing",
+            QueueHeldKind::OtherTree => "other-tree",
         }
     }
 }
@@ -855,6 +858,12 @@ pub enum Step {
         head: String,
         k: u32,
         why: QueueSteppedOut,
+    },
+    QueueRefused {
+        head: String,
+        k: u32,
+        tip: String,
+        words: String,
     },
     QueueHeld {
         head: String,
@@ -2069,6 +2078,16 @@ fn parse_gate(text: &str) -> Option<Step> {
                 why: QueueSteppedOut::parse(why)?,
             })
         }
+        ("queue-refused", Some(rest)) => {
+            let (head, k, refused) = queue_candidate(rest)?;
+            let (tip, text) = refused.split_once(' ')?;
+            Some(Step::QueueRefused {
+                head,
+                k,
+                tip: commit(tip)?,
+                words: words(text)?,
+            })
+        }
         ("queue-held", Some(rest)) => {
             let (head, k, held) = queue_candidate(rest)?;
             let (kind, text) = held.split_once(' ')?;
@@ -2751,6 +2770,12 @@ impl fmt::Display for Step {
             Step::QueueSteppedOut { head, k, why } => {
                 write!(f, "queue-stepped-out {head} {k} {why}")
             }
+            Step::QueueRefused {
+                head,
+                k,
+                tip,
+                words,
+            } => write!(f, "queue-refused {head} {k} {tip} {words}"),
             Step::QueueHeld {
                 head,
                 k,
@@ -3018,6 +3043,7 @@ mod tests {
                 Step::QueueWindow { .. } => "QueueWindow",
                 Step::QueueUnbuilt { .. } => "QueueUnbuilt",
                 Step::QueueSteppedOut { .. } => "QueueSteppedOut",
+                Step::QueueRefused { .. } => "QueueRefused",
                 Step::QueueHeld { .. } => "QueueHeld",
                 Step::QueueCleared { .. } => "QueueCleared",
                 Step::Unknown(_) => "Unknown",
@@ -6920,6 +6946,7 @@ pub(crate) mod queue_forms {
         "QueueWindow",
         "QueueUnbuilt",
         "QueueSteppedOut",
+        "QueueRefused",
         "QueueHeld",
         "QueueCleared",
     ];
@@ -7024,6 +7051,14 @@ pub(crate) mod queue_forms {
         (
             "QueueHeld",
             "queue-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 3 no-landing It waits for you",
+        ),
+        (
+            "QueueHeld",
+            "queue-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 3 other-tree It waits for you",
+        ),
+        (
+            "QueueRefused",
+            "queue-refused 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 3 9a8b7c6d5e4f30211203f4e5d6c7b8a901234567 Base branch was modified",
         ),
         (
             "QueueCleared",
@@ -7244,6 +7279,18 @@ pub(crate) mod queue_forms {
             "queue-stepped-out 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0 beside 14",
         ),
         ("QueueSteppedOut", "queue-stepped-out main 1 beside 14"),
+        (
+            "QueueRefused",
+            "queue-refused 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 3 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
+        ),
+        (
+            "QueueRefused",
+            "queue-refused 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 3 main Base branch was modified",
+        ),
+        (
+            "QueueRefused",
+            "queue-refused 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 Base branch was modified",
+        ),
         (
             "QueueHeld",
             "queue-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 3 answer-lost",

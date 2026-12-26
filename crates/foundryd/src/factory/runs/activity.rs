@@ -408,6 +408,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::QueueWindow { .. }
         | Step::QueueUnbuilt { .. }
         | Step::QueueSteppedOut { .. }
+        | Step::QueueRefused { .. }
         | Step::QueueHeld { .. }
         | Step::QueueCleared { .. }
         | Step::CouncilSaved { .. }

@@ -545,6 +545,7 @@ struct Repo {
     comparisons: BTreeMap<(String, String), Option<Comparison>>,
     test_merges: BTreeMap<u64, TestMerge>,
     move_before_send: Option<(String, String)>,
+    move_during_send: Option<(String, String)>,
     ref_runs: Vec<(RefRun, Vec<RefJob>)>,
     pull_labels: BTreeMap<u64, Vec<String>>,
     made: u64,
@@ -967,6 +968,10 @@ fn key(repo: &str) -> String {
     repo.to_ascii_lowercase()
 }
 
+pub const BASE_MOVED: &str = "Base branch was modified. Review and try the merge again.";
+
+pub struct Stopped;
+
 #[derive(Debug, Default)]
 struct Hub {
     repos: BTreeMap<String, Repo>,
@@ -981,6 +986,19 @@ struct Hub {
     director_calls: Vec<DirectorCall>,
     director_later: usize,
     holds: Vec<Hold>,
+    hooks: Vec<Hook>,
+}
+
+struct Hook {
+    op: Op,
+    after: bool,
+    run: Option<Box<dyn FnOnce(&FakeGitHub) + Send>>,
+}
+
+impl std::fmt::Debug for Hook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "hook on {:?}", self.op)
+    }
 }
 
 #[derive(Debug)]
@@ -1315,6 +1333,36 @@ impl FakeGitHub {
     pub fn move_tip_before_send(&self, repo: &str, branch: &str, sha: &str) {
         self.edit(repo, |at| {
             at.move_before_send = Some((branch.to_owned(), sha.to_owned()));
+        });
+    }
+
+    pub fn before(&self, op: Op, run: impl FnOnce(&FakeGitHub) + Send + 'static) {
+        self.lock().hooks.push(Hook {
+            op,
+            after: false,
+            run: Some(Box::new(run)),
+        });
+    }
+
+    pub fn stop_before(&self, op: Op) {
+        self.stop(op, false);
+    }
+
+    pub fn stop_after(&self, op: Op) {
+        self.stop(op, true);
+    }
+
+    fn stop(&self, op: Op, after: bool) {
+        self.lock().hooks.push(Hook {
+            op,
+            after,
+            run: None,
+        });
+    }
+
+    pub fn move_tip_during_send(&self, repo: &str, branch: &str, sha: &str) {
+        self.edit(repo, |at| {
+            at.move_during_send = Some((branch.to_owned(), sha.to_owned()));
         });
     }
 
@@ -1688,14 +1736,36 @@ impl FakeGitHub {
         line: String,
         run: impl FnOnce() -> Result<T, TrackerError>,
     ) -> Result<T, TrackerError> {
-        match entered(self.lock(), op, line) {
+        self.hooked(op, false);
+        let answer = match entered(self.lock(), op, line) {
             None => run(),
             Some(Fault::Fail) => Err(injected(op, "injected failure")),
             Some(Fault::Lose) => run().and_then(|_| Err(injected(op, "answer lost"))),
+        };
+        self.hooked(op, true);
+        answer
+    }
+
+    fn hooked(&self, op: Op, after: bool) {
+        let hook = {
+            let mut hub = self.lock();
+            if hub.quiet == Some(std::thread::current().id()) {
+                return;
+            }
+            let at = hub
+                .hooks
+                .iter()
+                .position(|hook| hook.op == op && hook.after == after);
+            at.map(|at| hub.hooks.remove(at))
+        };
+        match hook {
+            None => {}
+            Some(Hook { run: Some(run), .. }) => self.quietly(|| run(self)),
+            Some(Hook { run: None, .. }) => std::panic::panic_any(Stopped),
         }
     }
 
-    fn quietly<T>(&self, run: impl FnOnce() -> T) -> T {
+    pub(in crate::factory) fn quietly<T>(&self, run: impl FnOnce() -> T) -> T {
         let before = self.lock().quiet.replace(std::thread::current().id());
         let answer = run();
         self.lock().quiet = before;
@@ -2317,6 +2387,12 @@ impl Tracker for FakeGitHub {
         self.write(Op::SquashMerge, line, repo, |at| {
             if let Some((branch, tip)) = at.move_before_send.take() {
                 at.move_tip(&branch, &tip);
+            }
+            if let Some((branch, tip)) = at.move_during_send.take() {
+                at.move_tip(&branch, &tip);
+                return Ok(SquashMerge::Refused {
+                    message: BASE_MOVED.into(),
+                });
             }
             let refusal = at.refusals.get(&pr).cloned();
             let pull = &at.pull_mut(pr)?.pull;

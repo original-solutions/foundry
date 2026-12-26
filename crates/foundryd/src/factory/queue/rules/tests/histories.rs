@@ -638,6 +638,7 @@ impl World {
                     Hold::BuildRefused(_) => "held for a refused build",
                     Hold::MergeRefused(_) => "held for a refused merge",
                     Hold::AnswerLost => "held for a lost answer",
+                    Hold::OtherTree { .. } => "held for another tree",
                     Hold::NoLanding => {
                         let build = self.pull(pull).built;
                         let tip = self.snapshot.tip.commit.clone();

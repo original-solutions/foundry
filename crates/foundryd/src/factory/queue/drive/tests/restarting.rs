@@ -292,7 +292,10 @@ impl Story {
         (self.scene.before_each_pass)(&self.queue);
         let tip = self.queue.rig.tracker.branch_tip(REPO, "main").unwrap();
         self.tips.insert(tip);
-        let board = self.queue.try_pass().ok()?;
+        let mut passed = None;
+        self.queue
+            .tests_only(|| passed = self.queue.try_pass().ok());
+        let board = passed?;
         let faults = self.queue.faults();
         let unscripted = faults.values().any(|fault| !fault.contains(UNANSWERED));
         (!unscripted).then_some(board)

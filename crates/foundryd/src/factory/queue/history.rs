@@ -3,9 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use foundry_proto::factory::RunEvent;
 
 use crate::factory::ledger::steps::{
-    QueueFailure, QueueHeldKind, QueueJoinedBy, QueueResult, QueueSteppedOut, QueueUnbuilt, Step,
+    MergeHeld, QueueFailure, QueueHeldKind, QueueJoinedBy, QueueResult, QueueSteppedOut,
+    QueueUnbuilt, Step,
 };
-use crate::factory::queue::rules::{Built, Candidate, Content, Failure, Place, StepOut};
+use crate::factory::queue::rules::{Built, Candidate, Content, Failure, Place, Sent, StepOut};
 use crate::factory::runs::progress::step_text;
 
 #[cfg(test)]
@@ -120,6 +121,7 @@ pub struct Now {
     pub candidate: Option<Candidate>,
     pub built_at: Option<Written>,
     pub answered: BTreeSet<u32>,
+    pub sending: Option<String>,
 }
 
 impl Now {
@@ -277,7 +279,32 @@ impl History {
             Step::QueueCleared { k, .. } => {
                 past.cleared.insert(k);
             }
-            Step::MergeRecorded { head, sha, .. } => past.merged = Some((head, sha)),
+            Step::MergeSent { head } => now.sending = Some(head),
+            Step::MergeHeld { head, held } => {
+                now.sending = None;
+                if held == MergeHeld::Lost
+                    && let Some(candidate) = now.candidate.as_mut().filter(|at| at.head == head)
+                {
+                    candidate.sent = Some(Sent::Lost);
+                }
+            }
+            Step::QueueRefused {
+                head,
+                k,
+                tip,
+                words,
+            } => {
+                now.sending = None;
+                if let Some(candidate) = now.building(&head, k) {
+                    candidate.sent = Some(Sent::Refused { tip, words });
+                }
+            }
+            Step::MergeRecorded { head, sha, .. } => {
+                now.sending = None;
+                now.leave();
+                past.end_landing();
+                past.merged = Some((head, sha));
+            }
             _ => {}
         }
     }

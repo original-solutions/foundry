@@ -99,6 +99,12 @@ pub(super) fn held(why: &Hold, branch: &str) -> (QueueHeldKind, String) {
             QueueHeldKind::NoLanding,
             format!("GitHub did not merge it onto {branch} for 10 minutes."),
         ),
+        Hold::OtherTree { landing, candidate } => (
+            QueueHeldKind::OtherTree,
+            format!(
+                "GitHub's merge of it onto {branch} has tree {landing}, and its candidate built there has tree {candidate}."
+            ),
+        ),
     }
 }
 
