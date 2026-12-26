@@ -796,19 +796,15 @@ mod codex_events {
         pub const POST_MODEL_REQUEST: &str =
             include_str!("../fixtures/codex/hooks/recorded/post_model_request.json");
         pub const STOP: &str = include_str!("../fixtures/codex/hooks/recorded/stop.json");
-    }
-
-    mod from_documentation {
         pub const PRE_TOOL_USE: &str =
-            include_str!("../fixtures/codex/hooks/from_documentation/pre_tool_use.json");
+            include_str!("../fixtures/codex/hooks/recorded/pre_tool_use.json");
         pub const POST_TOOL_USE: &str =
-            include_str!("../fixtures/codex/hooks/from_documentation/post_tool_use.json");
+            include_str!("../fixtures/codex/hooks/recorded/post_tool_use.json");
         pub const PERMISSION_REQUEST: &str =
-            include_str!("../fixtures/codex/hooks/from_documentation/permission_request.json");
-        pub const INTERRUPT: &str =
-            include_str!("../fixtures/codex/hooks/from_documentation/interrupt.json");
+            include_str!("../fixtures/codex/hooks/recorded/permission_request.json");
+        pub const INTERRUPT: &str = include_str!("../fixtures/codex/hooks/recorded/interrupt.json");
         pub const SESSION_END: &str =
-            include_str!("../fixtures/codex/hooks/from_documentation/session_end.json");
+            include_str!("../fixtures/codex/hooks/recorded/session_end.json");
     }
 
     fn payload(fixture: &str) -> Value {
@@ -829,11 +825,11 @@ mod codex_events {
             recorded::PRE_MODEL_REQUEST,
             recorded::POST_MODEL_REQUEST,
             recorded::STOP,
-            from_documentation::PRE_TOOL_USE,
-            from_documentation::POST_TOOL_USE,
-            from_documentation::PERMISSION_REQUEST,
-            from_documentation::INTERRUPT,
-            from_documentation::SESSION_END,
+            recorded::PRE_TOOL_USE,
+            recorded::POST_TOOL_USE,
+            recorded::PERMISSION_REQUEST,
+            recorded::INTERRUPT,
+            recorded::SESSION_END,
         ] {
             let fixture = payload(fixture);
             assert!(recordings.contains(&fixture), "not on the page: {fixture}");
@@ -872,19 +868,19 @@ mod codex_events {
     fn a_prompt_a_model_request_and_a_tool_call_are_working() {
         every_live_state_becomes(recorded::USER_PROMPT_SUBMIT, Working);
         every_live_state_becomes(recorded::PRE_MODEL_REQUEST, Working);
-        every_live_state_becomes(from_documentation::PRE_TOOL_USE, Working);
-        every_live_state_becomes(from_documentation::POST_TOOL_USE, Working);
+        every_live_state_becomes(recorded::PRE_TOOL_USE, Working);
+        every_live_state_becomes(recorded::POST_TOOL_USE, Working);
     }
 
     #[test]
     fn a_permission_request_waits_for_you() {
-        every_live_state_becomes(from_documentation::PERMISSION_REQUEST, WaitingForYou);
+        every_live_state_becomes(recorded::PERMISSION_REQUEST, WaitingForYou);
     }
 
     #[test]
     fn a_stop_and_an_interrupt_are_idle() {
         every_live_state_becomes(recorded::STOP, Idle);
-        every_live_state_becomes(from_documentation::INTERRUPT, Idle);
+        every_live_state_becomes(recorded::INTERRUPT, Idle);
     }
 
     #[test]
@@ -899,13 +895,13 @@ mod codex_events {
 
     #[test]
     fn a_session_end_changes_no_state_and_only_an_exit_finishes() {
-        let end = payload(from_documentation::SESSION_END);
+        let end = payload(recorded::SESSION_END);
         no_live_state_changes(&end);
         let idle = after(Idle, &end);
         let working = after(idle, &payload(recorded::USER_PROMPT_SUBMIT));
         assert_eq!(working, Working);
         assert_eq!(
-            after(working, &payload(from_documentation::PERMISSION_REQUEST)),
+            after(working, &payload(recorded::PERMISSION_REQUEST)),
             WaitingForYou
         );
         assert_eq!(after(working, &payload(recorded::STOP)), Idle);
@@ -916,8 +912,8 @@ mod codex_events {
     fn no_event_brings_back_a_session_that_ended_or_cannot_be_reached() {
         for fixture in [
             recorded::USER_PROMPT_SUBMIT,
-            from_documentation::PERMISSION_REQUEST,
-            from_documentation::INTERRUPT,
+            recorded::PERMISSION_REQUEST,
+            recorded::INTERRUPT,
         ] {
             for state in [Finished, Failed, Unreachable] {
                 assert_eq!(after(state, &payload(fixture)), state);
@@ -937,18 +933,15 @@ mod codex_events {
     #[test]
     fn claude_keeps_its_own_meaning_of_every_name() {
         let claude = |fixture: &str| Hook::from_payload(&payload(fixture));
+        assert_eq!(claude(recorded::SESSION_END), Some(Hook::SessionEnd));
         assert_eq!(
-            claude(from_documentation::SESSION_END),
-            Some(Hook::SessionEnd)
-        );
-        assert_eq!(
-            claude(from_documentation::PERMISSION_REQUEST),
+            claude(recorded::PERMISSION_REQUEST),
             Some(Hook::PermissionRequest)
         );
         for fixture in [
             recorded::PRE_MODEL_REQUEST,
             recorded::POST_MODEL_REQUEST,
-            from_documentation::INTERRUPT,
+            recorded::INTERRUPT,
         ] {
             assert_eq!(claude(fixture), Some(Hook::Other));
         }

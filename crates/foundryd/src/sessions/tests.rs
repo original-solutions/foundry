@@ -2011,14 +2011,13 @@ mod codex_hooks {
     const MODEL_REQUEST_ENDED: &str =
         include_str!("../fixtures/codex/hooks/recorded/post_model_request.json");
     const STOP: &str = include_str!("../fixtures/codex/hooks/recorded/stop.json");
-    const TOOL_CALL: &str =
-        include_str!("../fixtures/codex/hooks/from_documentation/pre_tool_use.json");
+    const TOOL_CALL: &str = include_str!("../fixtures/codex/hooks/recorded/pre_tool_use.json");
     pub(super) const PERMISSION: &str =
-        include_str!("../fixtures/codex/hooks/from_documentation/permission_request.json");
+        include_str!("../fixtures/codex/hooks/recorded/permission_request.json");
     pub(super) const INTERRUPT: &str =
-        include_str!("../fixtures/codex/hooks/from_documentation/interrupt.json");
+        include_str!("../fixtures/codex/hooks/recorded/interrupt.json");
     pub(super) const SESSION_END: &str =
-        include_str!("../fixtures/codex/hooks/from_documentation/session_end.json");
+        include_str!("../fixtures/codex/hooks/recorded/session_end.json");
 
     pub(super) fn payload(fixture: &str) -> Value {
         serde_json::from_str(fixture).unwrap()

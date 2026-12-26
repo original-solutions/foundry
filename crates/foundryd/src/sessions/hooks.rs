@@ -3622,9 +3622,14 @@ mod codex_payloads {
         payload["last_assistant_message"] = json!("Done.");
         assert_eq!(text_of(stop, &payload), "Done.");
         let (asks, payload) = read(include_str!(
-            "../fixtures/codex/hooks/from_documentation/permission_request.json"
+            "../fixtures/codex/hooks/recorded/permission_request.json"
         ));
-        assert_eq!(text_of(asks, &payload), "Tool: Bash\nCommand: cargo check");
+        let command = payload["tool_input"]["command"].as_str().unwrap();
+        assert!(command.starts_with("printf '%s' contract > "), "{command}");
+        assert_eq!(
+            text_of(asks, &payload),
+            format!("Tool: Bash\nCommand: {command}")
+        );
     }
 
     #[test]

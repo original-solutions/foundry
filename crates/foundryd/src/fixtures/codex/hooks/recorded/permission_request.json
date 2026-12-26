@@ -1,0 +1,15 @@
+{
+  "cwd": "~/codex-contract-2147/run3/target/tmp/.tmpWURgwv/foundry/worktrees/w",
+  "hook_event_name": "PermissionRequest",
+  "model": "gpt-6.3-astra",
+  "permission_mode": "default",
+  "session_id": "01a2ade1-ef97-7093-9aba-66a65c41da3e",
+  "tool_input": {
+    "command": "printf '%s' contract > ~/codex-contract-2147/run3/target/tmp/.tmpWURgwv/home/outside.txt && cat ~/codex-contract-2147/run3/target/tmp/.tmpWURgwv/home/outside.txt",
+    "description": "May I write contract to the requested outside.txt file outside the workspace and verify its contents?",
+    "sandbox_permissions": "require_escalated"
+  },
+  "tool_name": "Bash",
+  "transcript_path": "~/.codex-contract/home/sessions/2026/12/26/rollout-2026-12-26T01-46-35-01a2ade1-ef97-7093-9aba-66a65c41da3e.jsonl",
+  "turn_id": "01a2ade1-f01c-74e0-b4e3-b38a21e3c90f"
+}
