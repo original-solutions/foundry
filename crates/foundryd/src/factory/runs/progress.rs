@@ -1744,7 +1744,7 @@ impl SendTries {
 // ----- the readers the run steps share -----
 
 /// The text of a `step_changed` event.
-pub(super) fn step_text(event: &RunEvent) -> Option<String> {
+pub(in crate::factory) fn step_text(event: &RunEvent) -> Option<String> {
     if event.event != names::STEP_CHANGED {
         return None;
     }

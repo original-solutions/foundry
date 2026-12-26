@@ -8,8 +8,8 @@ pub const SENDS_BACK: u32 = 2;
 
 const MINUTE_MS: u64 = 60_000;
 const STARVED_MS: u64 = 4 * 60 * MINUTE_MS;
-const LANDING_MS: u64 = 10 * MINUTE_MS;
-const BETWEEN_ASKS_MS: u64 = 2 * MINUTE_MS;
+pub(super) const LANDING_MS: u64 = 10 * MINUTE_MS;
+pub(super) const BETWEEN_ASKS_MS: u64 = 2 * MINUTE_MS;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
@@ -299,6 +299,25 @@ pub fn decide(snapshot: &Snapshot) -> Decision {
         };
     }
     Pass::new(snapshot).run()
+}
+
+pub fn line(snapshot: &Snapshot) -> Vec<u64> {
+    let pass = Pass::new(snapshot);
+    let mut window: Vec<(u64, u64)> = Vec::new();
+    let mut behind: Vec<&Pull> = Vec::new();
+    for pull in &snapshot.pulls {
+        match pull.place {
+            Place::Window { entered } => window.push((entered, pull.number)),
+            Place::Waiting | Place::Out(_) => behind.push(pull),
+            Place::Held => {}
+        }
+    }
+    window.sort_unstable();
+    behind.sort_by_cached_key(|pull| pass.rank(pull));
+    let window = window.into_iter().map(|(_, number)| number);
+    window
+        .chain(behind.into_iter().map(|pull| pull.number))
+        .collect()
 }
 
 impl Merged {

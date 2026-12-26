@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use foundry_proto::factory::{FactoryBody, QueuePress, QueueRecord, RunEvent, RunId};
+use foundry_proto::factory::{FactoryBody, QueuePress, QueueRecord, QueueStop, RunEvent, RunId};
 use foundry_proto::ids::{MachineId, ProjectId};
 
 use crate::factory::ledger::Hide;
@@ -138,6 +138,29 @@ impl QueueRecords {
         self.change(project, |record| std::mem::take(&mut record.try_again))
     }
 
+    pub fn stop(&self, project: ProjectId, stop: QueueStop) -> Result<(), QueueError> {
+        self.change(project, |record| {
+            record.stops.retain(|held| held.why != stop.why);
+            record.stops.push(stop);
+        })
+    }
+
+    pub fn stops(
+        &self,
+        project: ProjectId,
+        keep: impl Fn(&QueueStop) -> bool,
+    ) -> Result<Vec<QueueStop>, QueueError> {
+        self.change(project, |record| {
+            if std::mem::take(&mut record.try_again) {
+                for stop in &mut record.stops {
+                    stop.tried_again = true;
+                }
+            }
+            record.stops.retain(keep);
+            record.stops.clone()
+        })
+    }
+
     fn change<T>(
         &self,
         project: ProjectId,
@@ -200,10 +223,11 @@ pub fn waiting(events: &[RunEvent]) -> bool {
         .iter()
         .filter_map(Step::of)
         .fold(false, |waiting, step| match step {
-            Step::QueueJoined { .. } => true,
-            Step::QueueBuilding { .. } | Step::QueueLeft { .. } | Step::QueueSentBack { .. } => {
-                false
-            }
+            Step::QueueJoined { .. } | Step::QueueSteppedOut { .. } => true,
+            Step::QueueBuilding { .. }
+            | Step::QueueLeft { .. }
+            | Step::QueueSentBack { .. }
+            | Step::QueueHeld { .. } => false,
             _ => waiting,
         })
 }
@@ -230,12 +254,14 @@ fn drop_finished(store: &Store, record: &mut QueueRecord) -> Result<(), StoreErr
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use foundry_proto::factory::{FactoryRecord, QueuePlace};
+    use foundry_proto::factory::{FactoryRecord, QueuePlace, QueueStopWhy};
     use tempfile::TempDir;
 
     use super::*;
     use crate::factory::ledger::events::{Cause, CauseStep, Event, Outcome};
-    use crate::factory::ledger::steps::{QueueJoinedBy, QueueResult, QueueSentBack};
+    use crate::factory::ledger::steps::{
+        QueueHeldKind, QueueJoinedBy, QueueResult, QueueSentBack, QueueSteppedOut,
+    };
 
     const HEAD: &str = "89abcdef0123456789abcdef0123456789abcdef";
     const MOVED: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -407,6 +433,7 @@ mod tests {
                 next: vec![run(7), run(8)],
                 presses: vec![pressed(7, HEAD, &["title"]), pressed(8, HEAD, &["title"])],
                 try_again: true,
+                stops: Vec::new(),
                 ..QueueRecord::new(project, 3)
             })
         );
@@ -557,6 +584,76 @@ mod tests {
         assert_eq!(held.presses, [pressed(7, HEAD, &[]), pressed(9, HEAD, &[])]);
     }
 
+    mod stops {
+        use super::*;
+
+        fn stop(check: &str, tip: &str) -> QueueStop {
+            QueueStop {
+                why: QueueStopWhy::Check {
+                    check: check.to_owned(),
+                    candidates: vec![HEAD.to_owned()],
+                },
+                tip: tip.to_owned(),
+                tried_again: false,
+            }
+        }
+
+        #[test]
+        fn a_stop_is_kept_until_it_is_let_go_and_a_later_coordinator_reads_it() {
+            let machine = machine();
+            let project = ProjectId::random();
+            let queue = machine.queue(1);
+            queue.stop(project, stop("lint", HEAD)).unwrap();
+            queue.stop(project, stop("test", HEAD)).unwrap();
+            queue.stop(project, stop("lint", MOVED)).unwrap();
+
+            let later = machine.queue(2);
+            assert_eq!(
+                later.stops(project, |_| true).unwrap(),
+                [stop("test", HEAD), stop("lint", MOVED)]
+            );
+            assert_eq!(
+                later.stops(project, |held| held.tip == MOVED).unwrap(),
+                [stop("lint", MOVED)]
+            );
+            assert_eq!(
+                later.stops(project, |_| true).unwrap(),
+                [stop("lint", MOVED)]
+            );
+        }
+
+        #[test]
+        fn a_press_of_try_again_marks_each_stop_held_and_is_used_once() {
+            let machine = machine();
+            let project = ProjectId::random();
+            let queue = machine.queue(1);
+            queue.stop(project, stop("lint", HEAD)).unwrap();
+            queue.ask_try_again(project).unwrap();
+            let tried = QueueStop {
+                tried_again: true,
+                ..stop("lint", HEAD)
+            };
+
+            assert_eq!(
+                queue.stops(project, |_| true).unwrap(),
+                std::slice::from_ref(&tried)
+            );
+            queue.stop(project, stop("test", HEAD)).unwrap();
+            assert_eq!(
+                queue.stops(project, |_| true).unwrap(),
+                [tried, stop("test", HEAD)]
+            );
+        }
+
+        #[test]
+        fn a_project_with_no_stop_gets_no_record() {
+            let machine = machine();
+            let project = ProjectId::random();
+            assert_eq!(machine.queue(1).stops(project, |_| true).unwrap(), []);
+            assert!(machine.records(machine.me).is_empty());
+        }
+    }
+
     #[test]
     fn a_run_waits_from_joining_until_its_candidate_builds_or_it_leaves() {
         let head = || HEAD.to_owned();
@@ -580,6 +677,17 @@ mod tests {
             head: head(),
             why: QueueSentBack::Conflict,
         };
+        let stepped_out = Step::QueueSteppedOut {
+            head: head(),
+            k: 1,
+            why: QueueSteppedOut::Beside { pull: 12 },
+        };
+        let held = Step::QueueHeld {
+            head: head(),
+            k: 1,
+            kind: QueueHeldKind::NothingToMerge,
+            words: "It waits for you".into(),
+        };
         let passed = Step::parse(&format!("gate-passed {HEAD} 1"));
         for (steps, expected) in [
             (vec![], false),
@@ -591,6 +699,9 @@ mod tests {
             (vec![&joined, &left], false),
             (vec![&joined, &sent_back], false),
             (vec![&joined, &left, &joined], true),
+            (vec![&joined, &building, &stepped_out], true),
+            (vec![&joined, &building, &stepped_out, &building], false),
+            (vec![&joined, &held], false),
         ] {
             let machine = machine();
             for step in &steps {

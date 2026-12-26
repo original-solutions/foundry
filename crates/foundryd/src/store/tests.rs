@@ -5142,6 +5142,16 @@ mod perf_indexes {
         assert!(!plan.contains("TEMP B-TREE"), "RUNS_CHANGED plan: {plan}");
     }
 
+    #[test]
+    fn the_runs_that_joined_a_queue_are_found_by_seeking_their_index() {
+        let (_dir, store) = open();
+        assert_eq!(
+            plan(&store, factory::RUNS_THAT_JOINED_A_QUEUE).trim(),
+            "SEARCH factory_records USING INDEX factory_records_queue_joined \
+             (id>? AND id<?)"
+        );
+    }
+
     fn assert_answers_as_the_rows(store: &Store, now: i64) {
         for days in [1u32, 7, 30, 90] {
             let from = usage::range_from(days, now).unwrap();

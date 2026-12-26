@@ -311,7 +311,7 @@ use crate::factory::github::read::{
 use crate::factory::github::{OtherKind, TrackerError};
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
-use crate::factory::ledger::steps::{ReadResult, RoundKind, Step};
+use crate::factory::ledger::steps::{QueueSentBack, ReadResult, RoundKind, Step};
 use crate::factory::lifecycle::{Event as LifecycleEvent, State, transition};
 use crate::factory::messages::{self, CommentDropReason, LAUNCH_FAILED, Message};
 use crate::factory::placing::{self, Reserved, Slots};
@@ -336,6 +336,7 @@ pub fn ask_to_resolve_conflicts(
     ledger: &Ledger,
     guard: &dyn Guard,
     run: &RunId,
+    by: CauseStep,
 ) -> Result<ConflictsAsk, RunError> {
     let events = ledger.read(run)?;
     if events.is_empty() {
@@ -361,23 +362,42 @@ pub fn ask_to_resolve_conflicts(
         &Event::StepChanged {
             step: Step::ConflictsAsked.to_string(),
         },
-        &Cause::new(CauseStep::Operator, CONFLICTS_ITEM),
+        &Cause::new(by, CONFLICTS_ITEM),
     )?;
     Ok(ConflictsAsk::Recorded)
 }
 
-fn conflicts_pending(events: &[RunEvent]) -> bool {
-    let asked = events.iter().rposition(|event| {
-        step_text(event).is_some_and(|text| Step::parse(&text) == Step::ConflictsAsked)
-    });
-    let decided = events.iter().rposition(|event| {
+pub fn conflicts_decided(events: &[RunEvent]) -> Option<usize> {
+    events.iter().rposition(|event| {
         event.event == names::FEEDBACK_RELAUNCHING
             && matches!(
                 Event::from_parts(&event.event, &event.data),
                 Some(Event::FeedbackRelaunching { items, .. })
                     if items.iter().any(|item| item == CONFLICTS_ITEM)
             )
+    })
+}
+
+fn why_asked(events: &[RunEvent]) -> Option<QueueSentBack> {
+    let since = conflicts_decided(events).map_or(0, |decided| decided + 1);
+    events[since..]
+        .iter()
+        .rev()
+        .find_map(|event| match Step::parse(&step_text(event)?) {
+            Step::QueueSentBack { why, .. } => Some(why),
+            _ => None,
+        })
+}
+
+pub(in crate::factory) fn sent_back_unasked(events: &[RunEvent]) -> bool {
+    why_asked(events).is_some() && !conflicts_pending(events)
+}
+
+fn conflicts_pending(events: &[RunEvent]) -> bool {
+    let asked = events.iter().rposition(|event| {
+        step_text(event).is_some_and(|text| Step::parse(&text) == Step::ConflictsAsked)
     });
+    let decided = conflicts_decided(events);
     match (asked, decided) {
         (Some(asked), Some(decided)) => asked > decided,
         (asked, None) => asked.is_some(),
@@ -1341,10 +1361,20 @@ fn read_and_decide(
     let mut converted: Vec<messages::Feedback> = Vec::new();
     let mut ids: Vec<String> = Vec::new();
     if asked {
+        let (kind, body) = match why_asked(events) {
+            Some(QueueSentBack::Checks { names, run }) => (
+                messages::FeedbackKind::QueueChecks,
+                messages::queue_checks_text(&pull.base_ref, &names, run.as_deref()),
+            ),
+            Some(QueueSentBack::Conflict) | None => (
+                messages::FeedbackKind::Conflict,
+                messages::resolve_conflicts_text(&pull.base_ref),
+            ),
+        };
         converted.push(messages::Feedback {
             author: "foundry".into(),
-            kind: messages::FeedbackKind::Conflict,
-            body: messages::resolve_conflicts_text(&pull.base_ref),
+            kind,
+            body,
             inline: vec![],
             inline_unread: 0,
         });
@@ -4150,14 +4180,101 @@ mod tests {
         }
     }
 
+    mod sent_back_by_the_queue {
+        use super::*;
+
+        const HEAD: &str = "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567";
+        const LINK: &str = "https://github.com/o/r/actions/runs/7";
+
+        fn sent_back(world: &World, why: &str) {
+            world
+                .rig
+                .step(&world.run, &format!("queue-sent-back {HEAD} {why}"));
+            world.rig.step(&world.run, "resolve-conflicts-asked");
+        }
+
+        fn told(world: &World) -> String {
+            assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
+            let decisions = world.decisions();
+            let last = decisions.last().unwrap();
+            assert_eq!(last["items"], json!(["resolve-conflicts"]));
+            last["message"].as_str().unwrap().to_owned()
+        }
+
+        #[test]
+        fn the_session_is_told_the_checks_the_run_and_to_merge_the_default_branch_first() {
+            let world = World::new();
+            sent_back(&world, &format!("checks {LINK} rust, web tests"));
+            let message = told(&world);
+            let merge = message
+                .find("git fetch origin main && git merge origin/main")
+                .unwrap_or_else(|| panic!("no merge in {message}"));
+            let fix = message
+                .find("Then make them pass")
+                .unwrap_or_else(|| panic!("no fix in {message}"));
+            assert!(merge < fix, "{message}");
+            assert!(message.contains("rust, web tests"), "{message}");
+            assert!(message.contains(LINK), "{message}");
+            assert!(
+                !message.contains("conflicts with its base branch"),
+                "{message}"
+            );
+        }
+
+        #[test]
+        fn a_step_with_no_link_names_the_checks_and_links_nothing() {
+            let world = World::new();
+            sent_back(&world, "checks rust");
+            let message = told(&world);
+            assert!(message.contains("failed on it: rust."), "{message}");
+            assert!(!message.contains("Its run"), "{message}");
+        }
+
+        #[test]
+        fn a_conflict_gets_the_words_of_a_press_on_resolve_conflicts() {
+            let world = World::new();
+            sent_back(&world, "conflict");
+            let message = told(&world);
+            assert!(
+                message.contains(&messages::resolve_conflicts_text("main")),
+                "{message}"
+            );
+        }
+
+        #[test]
+        fn a_later_press_does_not_repeat_the_checks_an_earlier_round_was_told() {
+            let world = World::new();
+            world
+                .rig
+                .step(&world.run, &format!("queue-sent-back {HEAD} checks rust"));
+            world.rig.write(
+                &world.run,
+                Event::FeedbackRelaunching {
+                    n: 1,
+                    branch: BRANCH.into(),
+                    items: vec!["resolve-conflicts".into()],
+                    message: "earlier".into(),
+                },
+            );
+            world.rig.step(&world.run, "resolve-conflicts-asked");
+            let events = world.rig.ledger.read(&world.run).unwrap();
+            assert_eq!(why_asked(&events), None);
+        }
+    }
+
     mod resolve_conflicts {
         use super::*;
         use crate::factory::ledger::events::Outcome;
         use crate::factory::worker::Lost;
 
         fn ask(world: &World) -> ConflictsAsk {
-            ask_to_resolve_conflicts(&world.rig.ledger, world.rig.guard.as_ref(), &world.run)
-                .unwrap()
+            ask_to_resolve_conflicts(
+                &world.rig.ledger,
+                world.rig.guard.as_ref(),
+                &world.run,
+                CauseStep::Operator,
+            )
+            .unwrap()
         }
 
         fn on_base(base: &str) -> World {
@@ -4290,12 +4407,18 @@ mod tests {
         fn a_request_for_a_run_with_no_ledger_or_its_lease_lost_writes_nothing() {
             let world = World::new();
             let none = RunId::new(REPO, 99, 1).unwrap();
-            let asked =
-                ask_to_resolve_conflicts(&world.rig.ledger, world.rig.guard.as_ref(), &none);
+            let asked = ask_to_resolve_conflicts(
+                &world.rig.ledger,
+                world.rig.guard.as_ref(),
+                &none,
+                CauseStep::Operator,
+            );
             assert_eq!(asked.unwrap(), ConflictsAsk::NotWaiting);
             assert!(world.rig.events(&none).is_empty());
             let count = world.count();
-            let error = ask_to_resolve_conflicts(&world.rig.ledger, &Lost, &world.run).unwrap_err();
+            let error =
+                ask_to_resolve_conflicts(&world.rig.ledger, &Lost, &world.run, CauseStep::Operator)
+                    .unwrap_err();
             assert!(matches!(error, RunError::LeaseLost(_)), "{error}");
             assert_eq!(world.count(), count);
         }

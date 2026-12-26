@@ -10,6 +10,7 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 
 use super::gh::{invalid_argument, one_line, parse_error};
+use super::write::queue_branch;
 use super::{Gh, OtherKind, TrackerError};
 use crate::factory::decision;
 use crate::factory::lifecycle::approval::{Approval, Refusal, TextCheck};
@@ -4470,6 +4471,23 @@ pub fn has_pull_label<G: Gh + ?Sized>(
     label: &str,
 ) -> Result<bool, TrackerError> {
     Ok(held_pull_label(gh, repo, pr, label)?.is_some())
+}
+
+pub fn queue_refs<G: Gh + ?Sized>(gh: &G, repo: &str) -> Result<Vec<String>, TrackerError> {
+    let args = vec![
+        "api".to_string(),
+        format!("repos/{repo}/git/matching-refs/heads/foundry-queue?per_page=100"),
+        "--paginate".into(),
+        "--jq".into(),
+        "[.[].ref]".into(),
+    ];
+    let refs: Vec<String> = gh_pages(gh, &args, "JSON arrays of branch names")?;
+    Ok(refs
+        .iter()
+        .filter_map(|name| name.strip_prefix("refs/heads/"))
+        .filter(|name| queue_branch(name).is_ok())
+        .map(str::to_owned)
+        .collect())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -14642,6 +14660,28 @@ mod merge_queue {
                 ]]
             );
         }
+    }
+
+    #[test]
+    fn the_queues_branches_are_listed_from_every_page_and_no_other_branch() {
+        let gh = FakeTracker::answering([Answer::ok(concat!(
+            r#"["refs/heads/foundry-queue/12-1","refs/heads/foundry-queue-notes/a"]"#,
+            r#"["refs/heads/foundry-queue-build/12-2-tip","refs/heads/foundry-queue/a/b"]"#
+        ))]);
+        assert_eq!(
+            gh.queue_refs(REPO).unwrap(),
+            ["foundry-queue/12-1", "foundry-queue-build/12-2-tip"]
+        );
+        assert_eq!(
+            gh.calls(),
+            [[
+                "api",
+                "repos/rawphp/softfac/git/matching-refs/heads/foundry-queue?per_page=100",
+                "--paginate",
+                "--jq",
+                "[.[].ref]",
+            ]]
+        );
     }
 
     #[test]

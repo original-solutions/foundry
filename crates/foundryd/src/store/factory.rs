@@ -392,6 +392,13 @@ const RUNS_WITH_EVENT: &str = "SELECT id FROM factory_records \
      AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS ?3 \
      AND id >= ?1 AND id < ?2";
 
+pub(super) const RUNS_THAT_JOINED_A_QUEUE: &str = "SELECT id FROM factory_records \
+     INDEXED BY factory_records_queue_joined WHERE kind = 'run_event' \
+     AND CASE WHEN json_valid(record) THEN \
+     json_extract(record, '$.body.event') = 'step_changed' \
+     AND substr(json_extract(record, '$.body.data.step'), 1, 13) = 'queue-joined ' END \
+     AND id >= ?1 AND id < ?2";
+
 pub(super) const RUNS_CHANGED: &str = "SELECT factory_records.id FROM json_each(?1) AS named \
      CROSS JOIN factory_records INDEXED BY factory_records_run_event_time \
      WHERE kind = 'run_event' \
@@ -514,6 +521,22 @@ pub struct CatchUp {
     /// The highest protocol of a link on which a catch-up of the peer's factory records from
     /// zero ran to its end, if one has. It never goes down.
     pub done: Option<u16>,
+}
+
+fn runs_named(
+    ids: impl Iterator<Item = rusqlite::Result<String>>,
+    repo: &str,
+) -> Result<BTreeSet<RunId>, StoreError> {
+    let mut runs = BTreeSet::new();
+    for id in ids {
+        let id = id?;
+        if let Some(Ok(run)) = id.split('/').next().map(str::parse::<RunId>)
+            && run.repo() == repo
+        {
+            runs.insert(run);
+        }
+    }
+    Ok(runs)
 }
 
 impl Store {
@@ -902,20 +925,17 @@ impl Store {
             return Ok(BTreeSet::new());
         };
         let mut query = self.db.read(RUNS_WITH_EVENT)?;
-        let rows = query.query_map(params![from, to, event], |row| row.get::<_, String>(0))?;
-        let mut finished = BTreeSet::new();
-        for row in rows {
-            let id = row?;
-            let Some(run) = id.split('/').next() else {
-                continue;
-            };
-            if let Ok(run) = run.parse::<RunId>()
-                && run.repo() == repo
-            {
-                finished.insert(run);
-            }
-        }
-        Ok(finished)
+        let rows = query.query_map(params![from, to, event], |row| row.get(0))?;
+        runs_named(rows, &repo)
+    }
+
+    pub fn runs_that_joined_a_queue(&self, repo: &str) -> Result<BTreeSet<RunId>, StoreError> {
+        let Some((repo, from, to)) = run_key_range(repo) else {
+            return Ok(BTreeSet::new());
+        };
+        let mut query = self.db.read(RUNS_THAT_JOINED_A_QUEUE)?;
+        let rows = query.query_map(params![from, to], |row| row.get(0))?;
+        runs_named(rows.inspect(|_| counted::add(1)), &repo)
     }
 
     pub fn first_event_text(
@@ -4776,6 +4796,7 @@ mod queue_records {
                 waives: vec!["title".into()],
             }],
             try_again: true,
+            stops: Vec::new(),
             ..QueueRecord::new(project, generation)
         }
     }
@@ -5322,6 +5343,51 @@ mod perf_factory_batch {
         );
         let finished = store.runs_with_event("acme/fast", "finished").unwrap();
         assert_eq!(finished, std::collections::BTreeSet::from([run1]));
+    }
+
+    #[test]
+    fn the_runs_that_joined_a_queue_are_found_by_their_joined_steps_alone() {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let mut write = |repo: &str, issue: u64, name: &str, data: serde_json::Value| {
+            let run = RunId::new(repo, issue, 1).unwrap();
+            let event = RunEvent {
+                run: run.clone(),
+                generation: 1,
+                ts: "2026-12-10T00:00:00Z".into(),
+                ms: 1,
+                event: name.into(),
+                data,
+                cause: None,
+            };
+            store
+                .write_own_factory(owner, FactoryBody::RunEvent(event))
+                .unwrap();
+            run
+        };
+        let step = |text: &str| serde_json::json!({ "step": text });
+        let joined = write(
+            "acme/fast",
+            1,
+            "step_changed",
+            step("queue-joined abc itself"),
+        );
+        write("acme/fast", 1, "step_changed", step("queue-left abc"));
+        write("acme/fast", 2, "step_changed", step("a queue-joined b"));
+        write("acme/fast", 3, "other", step("queue-joined abc"));
+        write("acme/fast", 4, "step_changed", serde_json::json!({}));
+        write(
+            "acme/fast",
+            5,
+            "step_changed",
+            serde_json::json!({ "step": 7 }),
+        );
+        write("acme/fast", 6, "step_changed", step("QUEUE-JOINED abc"));
+        write("other/fast", 1, "step_changed", step("queue-joined abc"));
+        let read = Store::run_rows_read();
+        let found = store.runs_that_joined_a_queue("acme/fast");
+        assert_eq!(found.unwrap(), std::collections::BTreeSet::from([joined]));
+        assert_eq!(Store::run_rows_read() - read, 1);
     }
 }
 

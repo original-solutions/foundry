@@ -19,10 +19,10 @@ mod tests;
 
 pub const WAITS_TO_BE_ADDED: &str = "It waits to be added.";
 
-const NOT_AT_PR_OPEN: &str = "the run is not at its open pull request";
+pub(super) const NOT_AT_PR_OPEN: &str = "the run is not at its open pull request";
 const ISSUE_UNREAD: &str = "the issue could not be read";
 const ISSUE_CLOSED: &str = "the issue is closed";
-const ROUND_WAITING: &str = "a round of feedback or a conflict is waiting";
+pub(super) const ROUND_WAITING: &str = "a round of feedback or a conflict is waiting";
 const HEAD_MOVED: &str = "the head is not the one the gate passed";
 const NOT_REVIEWED: &str = "the project's review has not passed the head";
 const WORDS_UNREAD: &str = "what the instructors wrote could not be read";
@@ -81,6 +81,7 @@ pub struct Asked<'a> {
     pub pr: u64,
     pub run: &'a RunId,
     pub issue_events: &'a [RunEvent],
+    pub issue_open: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -186,14 +187,18 @@ pub fn read<G: Tracker + ?Sized>(tracker: &G, project: &Project, asked: &Asked<'
         tracker.instructor_words(repo, run.issue(), pr, &config.instructors),
         &mut fault,
     );
-    let issue = read_or_fault(tracker.issue(repo, run.issue()), &mut fault);
+    let issue_closed = if asked.issue_open {
+        Some(false)
+    } else {
+        read_or_fault(tracker.issue(repo, run.issue()), &mut fault).map(|issue| issue.closed)
+    };
     let pull = read_or_fault(tracker.pull_to_merge(repo, pr), &mut fault);
     Facts {
         standing: pull.as_ref().map_or_else(Standing::default, |pull| {
             merging::standing(pull, repo, Some(&project.branch), asked.identity)
         }),
         head: pull.map(|pull| pull.head_sha),
-        issue_closed: issue.map(|issue| issue.closed),
+        issue_closed,
         round_waiting: feedback::waiting(&own),
         pass,
         review: config.review,

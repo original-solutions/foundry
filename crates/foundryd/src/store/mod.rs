@@ -174,6 +174,12 @@ const MIGRATIONS: &[&str] = &[
          summary TEXT PRIMARY KEY NOT NULL,
          version INTEGER NOT NULL
      );",
+    "CREATE INDEX factory_records_queue_joined
+         ON factory_records (id)
+         WHERE kind = 'run_event' AND CASE WHEN json_valid(record) THEN
+             json_extract(record, '$.body.event') = 'step_changed'
+             AND substr(json_extract(record, '$.body.data.step'), 1, 13) = 'queue-joined '
+         END;",
 ];
 
 /// The session row with an id, by the records table's key.

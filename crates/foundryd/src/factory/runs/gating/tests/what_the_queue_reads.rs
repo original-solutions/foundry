@@ -107,6 +107,7 @@ fn facts(rig: &Rig, run: &RunId) -> Facts {
         &*rig.fake,
         &project,
         &Asked {
+            issue_open: false,
             identity: &ctx.project.identity(),
             repo: REPO,
             pr: PR,
