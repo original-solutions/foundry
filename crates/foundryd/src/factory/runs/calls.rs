@@ -21,6 +21,10 @@ impl<'a> Calls<'a> {
         Ok(self.guard.check()?)
     }
 
+    pub fn guard(&self) -> &'a dyn Guard {
+        self.guard
+    }
+
     pub fn tracker(&self) -> Result<&'a dyn Commenting, RunError> {
         self.held()?;
         Ok(self.tracker)

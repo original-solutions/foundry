@@ -2,6 +2,7 @@ import { useContext, useEffect, useSyncExternalStore } from "react";
 import { FleetViewContext } from "../FleetView";
 import { readStored, readStoredJson, store, unstore } from "../storage";
 import { COLUMNS, type Column, type FlowBoard, type FlowCard } from "./place";
+import { createListeners } from "../listeners";
 
 export interface FlowFilter {
   project?: string;
@@ -57,18 +58,13 @@ function parse(value: unknown): FlowFilter {
 
 let unkept: FlowFilter | undefined;
 let cached: { text: string | null; filter: FlowFilter } | undefined;
-const listeners = new Set<() => void>();
+const { subscribe, tell } = createListeners();
 
 function current(): FlowFilter {
   if (unkept) return unkept;
   const text = readStored(FILTER_KEY);
   if (cached?.text !== text) cached = { text, filter: parse(readStoredJson(FILTER_KEY)) };
   return cached.filter;
-}
-
-function subscribe(listener: () => void) {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
 }
 
 export function setFlowFilter(filter: FlowFilter) {
@@ -78,7 +74,7 @@ export function setFlowFilter(filter: FlowFilter) {
     unstore(FILTER_KEY);
     unkept = undefined;
   }
-  for (const listener of listeners) listener();
+  tell();
 }
 
 export function clearFlowFilter() {

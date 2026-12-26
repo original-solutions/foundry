@@ -13,8 +13,8 @@ use foundry_proto::settings::SharedSettings;
 use super::directing::known_apps;
 use super::gating;
 use super::progress::{
-    Seen, UNREACHABLE_FOR, launched_workspace, read_progress, resumed_in_place, run_machine,
-    step_text, text_stop, workspace_machine,
+    Seen, is_lost, launched_workspace, read_progress, resumed_in_place, run_machine, step_text,
+    text_stop, workspace_machine,
 };
 use super::round::model_of;
 use super::start::{approval, claims_paused};
@@ -736,11 +736,11 @@ fn text_changed(issue: u64) -> String {
 }
 
 fn lost_for_long(ctx: &RunContext<'_>, seen: &Seen) -> bool {
-    placed_on(seen).is_some_and(|target| ctx.view.unreachable_for(target) >= UNREACHABLE_FOR)
+    placed_on(seen).is_some_and(|target| is_lost(ctx.view.unreachable_for(target)))
 }
 
 fn unanswered_for_long(ctx: &RunContext<'_>, held: &StoredResumeAsk) -> bool {
-    ctx.reads().unanswered_for(held, ctx.clock.now()) >= UNREACHABLE_FOR
+    is_lost(ctx.reads().unanswered_for(held, ctx.clock.now()))
 }
 
 fn placed_on(seen: &Seen) -> Option<Target> {
@@ -1087,7 +1087,7 @@ mod a_repo_whose_owner_has_capitals {
     }
 
     impl Tracker for GitHub {
-        forward_tracker!(rest => label_writes, snapshot, list_issues, issue, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, ref_checks);
+        forward_tracker!(rest => label_writes, snapshot, list_issues, issue, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks);
 
         fn issue_labels(
             &self,

@@ -392,6 +392,13 @@ const RUNS_WITH_EVENT: &str = "SELECT id FROM factory_records \
      AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS ?3 \
      AND id >= ?1 AND id < ?2";
 
+pub(super) const RUNS_THAT_JOINED_A_QUEUE: &str = "SELECT id FROM factory_records \
+     INDEXED BY factory_records_queue_joined WHERE kind = 'run_event' \
+     AND CASE WHEN json_valid(record) THEN \
+     json_extract(record, '$.body.event') = 'step_changed' \
+     AND substr(json_extract(record, '$.body.data.step'), 1, 13) = 'queue-joined ' END \
+     AND id >= ?1 AND id < ?2";
+
 pub(super) const RUNS_CHANGED: &str = "SELECT factory_records.id FROM json_each(?1) AS named \
      CROSS JOIN factory_records INDEXED BY factory_records_run_event_time \
      WHERE kind = 'run_event' \
@@ -469,6 +476,11 @@ const HAS_EVENT_OF: &str = "SELECT CASE WHEN EXISTS (SELECT 1 FROM factory_recor
 /// of the owner's index.
 const HIGHEST_VERSION: &str = "SELECT MAX(version) FROM factory_records WHERE owner = ?1";
 
+const OF_KINDS_SINCE: &str = "SELECT record FROM factory_records
+     WHERE +owner = ?1 AND kind IN (SELECT value FROM json_each(?2))
+       AND version > ?3 AND version <= ?4
+     ORDER BY version LIMIT ?5";
+
 /// The run event stored as `json`. A row that holds another kind of record is an error.
 fn run_event(json: &str) -> Result<RunEvent, StoreError> {
     let record: FactoryRecord = serde_json::from_str(json)?;
@@ -509,6 +521,22 @@ pub struct CatchUp {
     /// The highest protocol of a link on which a catch-up of the peer's factory records from
     /// zero ran to its end, if one has. It never goes down.
     pub done: Option<u16>,
+}
+
+fn runs_named(
+    ids: impl Iterator<Item = rusqlite::Result<String>>,
+    repo: &str,
+) -> Result<BTreeSet<RunId>, StoreError> {
+    let mut runs = BTreeSet::new();
+    for id in ids {
+        let id = id?;
+        if let Some(Ok(run)) = id.split('/').next().map(str::parse::<RunId>)
+            && run.repo() == repo
+        {
+            runs.insert(run);
+        }
+    }
+    Ok(runs)
 }
 
 impl Store {
@@ -897,20 +925,17 @@ impl Store {
             return Ok(BTreeSet::new());
         };
         let mut query = self.db.read(RUNS_WITH_EVENT)?;
-        let rows = query.query_map(params![from, to, event], |row| row.get::<_, String>(0))?;
-        let mut finished = BTreeSet::new();
-        for row in rows {
-            let id = row?;
-            let Some(run) = id.split('/').next() else {
-                continue;
-            };
-            if let Ok(run) = run.parse::<RunId>()
-                && run.repo() == repo
-            {
-                finished.insert(run);
-            }
-        }
-        Ok(finished)
+        let rows = query.query_map(params![from, to, event], |row| row.get(0))?;
+        runs_named(rows, &repo)
+    }
+
+    pub fn runs_that_joined_a_queue(&self, repo: &str) -> Result<BTreeSet<RunId>, StoreError> {
+        let Some((repo, from, to)) = run_key_range(repo) else {
+            return Ok(BTreeSet::new());
+        };
+        let mut query = self.db.read(RUNS_THAT_JOINED_A_QUEUE)?;
+        let rows = query.query_map(params![from, to], |row| row.get(0))?;
+        runs_named(rows.inspect(|_| counted::add(1)), &repo)
     }
 
     pub fn first_event_text(
@@ -960,6 +985,29 @@ impl Store {
         let rows = query.query_map(params![owner.to_string(), version, limit], |row| {
             row.get::<_, String>(0)
         })?;
+        let mut records = Vec::new();
+        for json in rows {
+            records.push(serde_json::from_str(&json?)?);
+        }
+        Ok(records)
+    }
+
+    pub fn factory_of_kinds_since(
+        &self,
+        owner: MachineId,
+        kinds: &[&str],
+        version: u64,
+        upto: u64,
+        limit: usize,
+    ) -> Result<Vec<FactoryRecord>, StoreError> {
+        let [version, upto] = [version, upto].map(|at| i64::try_from(at).unwrap_or(i64::MAX));
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let kinds = serde_json::to_string(kinds)?;
+        let mut query = self.db.read(OF_KINDS_SINCE)?;
+        let rows = query.query_map(
+            params![owner.to_string(), kinds, version, upto, limit],
+            |row| row.get::<_, String>(0),
+        )?;
         let mut records = Vec::new();
         for json in rows {
             records.push(serde_json::from_str(&json?)?);
@@ -3175,6 +3223,71 @@ mod run_read_tests {
         );
     }
 
+    mod newer_kinds {
+        use foundry_proto::factory::RunAnswerRecord;
+
+        use super::super::OF_KINDS_SINCE;
+        use super::*;
+
+        fn answer(owner: MachineId, version: u64, number: u64) -> FactoryRecord {
+            FactoryRecord {
+                owner,
+                version,
+                body: FactoryBody::RunAnswer(RunAnswerRecord {
+                    run: RunId::new("acme/app", number, 1).unwrap(),
+                    generation: 1,
+                    answers: Vec::new(),
+                    logins: Vec::new(),
+                    posted: None,
+                    resumed: false,
+                    failed: None,
+                }),
+            }
+        }
+
+        #[test]
+        fn a_read_of_some_kinds_gives_one_owners_records_of_them_above_and_up_to_a_version() {
+            let (_dir, mut store) = open();
+            let (owner, other) = (MachineId::random(), MachineId::random());
+            let run = run("acme/app", 7, 1);
+            for version in [1, 3, 5] {
+                put(&mut store, owner, version, &run, 1, "launched", json!({}));
+            }
+            for version in [2, 4, 6, 8] {
+                store
+                    .apply_factory(&answer(owner, version, version), owner)
+                    .unwrap();
+            }
+            store.apply_factory(&answer(other, 3, 30), other).unwrap();
+            let read = |kinds: &[&str], above, upto, limit| -> Vec<u64> {
+                let records = store
+                    .factory_of_kinds_since(owner, kinds, above, upto, limit)
+                    .unwrap();
+                assert!(records.iter().all(|record| record.owner == owner));
+                records.iter().map(|record| record.version).collect()
+            };
+
+            assert_eq!(read(&["run_answer"], 0, 8, 10), [2, 4, 6, 8]);
+            assert_eq!(read(&["run_answer"], 2, 6, 10), [4, 6]);
+            assert_eq!(read(&["run_answer"], 0, 8, 2), [2, 4]);
+            assert_eq!(read(&["run_answer", "run_event"], 1, 4, 10), [2, 3, 4]);
+            assert_eq!(read(&["queue"], 0, 8, 10), [0; 0]);
+            assert_eq!(read(&[], 0, 8, 10), [0; 0]);
+        }
+
+        #[test]
+        fn a_read_of_some_kinds_seeks_the_kinds_and_not_the_owners_whole_history() {
+            let (_dir, store) = open();
+            let steps = plan(&store, OF_KINDS_SINCE);
+            assert!(
+                steps.iter().any(|step| step.starts_with(
+                    "SEARCH factory_records USING INDEX sqlite_autoindex_factory_records_1 (kind=?"
+                )),
+                "{steps:?}"
+            );
+        }
+    }
+
     mod away_posts {
         use super::super::{AWAY_DIGESTS, AWAY_POSTS_FOR, NEWEST_AWAY_POST};
         use super::*;
@@ -4683,6 +4796,7 @@ mod queue_records {
                 waives: vec!["title".into()],
             }],
             try_again: true,
+            stops: Vec::new(),
             ..QueueRecord::new(project, generation)
         }
     }
@@ -5229,6 +5343,51 @@ mod perf_factory_batch {
         );
         let finished = store.runs_with_event("acme/fast", "finished").unwrap();
         assert_eq!(finished, std::collections::BTreeSet::from([run1]));
+    }
+
+    #[test]
+    fn the_runs_that_joined_a_queue_are_found_by_their_joined_steps_alone() {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let mut write = |repo: &str, issue: u64, name: &str, data: serde_json::Value| {
+            let run = RunId::new(repo, issue, 1).unwrap();
+            let event = RunEvent {
+                run: run.clone(),
+                generation: 1,
+                ts: "2026-12-10T00:00:00Z".into(),
+                ms: 1,
+                event: name.into(),
+                data,
+                cause: None,
+            };
+            store
+                .write_own_factory(owner, FactoryBody::RunEvent(event))
+                .unwrap();
+            run
+        };
+        let step = |text: &str| serde_json::json!({ "step": text });
+        let joined = write(
+            "acme/fast",
+            1,
+            "step_changed",
+            step("queue-joined abc itself"),
+        );
+        write("acme/fast", 1, "step_changed", step("queue-left abc"));
+        write("acme/fast", 2, "step_changed", step("a queue-joined b"));
+        write("acme/fast", 3, "other", step("queue-joined abc"));
+        write("acme/fast", 4, "step_changed", serde_json::json!({}));
+        write(
+            "acme/fast",
+            5,
+            "step_changed",
+            serde_json::json!({ "step": 7 }),
+        );
+        write("acme/fast", 6, "step_changed", step("QUEUE-JOINED abc"));
+        write("other/fast", 1, "step_changed", step("queue-joined abc"));
+        let read = Store::run_rows_read();
+        let found = store.runs_that_joined_a_queue("acme/fast");
+        assert_eq!(found.unwrap(), std::collections::BTreeSet::from([joined]));
+        assert_eq!(Store::run_rows_read() - read, 1);
     }
 }
 

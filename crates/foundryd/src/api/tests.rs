@@ -1015,6 +1015,7 @@ async fn a_settings_frame_names_the_acting_machine_by_the_new_priority() {
             machine: peer,
             versions: Default::default(),
             factory_versions: BTreeMap::new(),
+            newer_kinds: None,
         },
         PeerMessage::Records {
             protocol: PROTOCOL,
@@ -1364,6 +1365,7 @@ async fn a_link_opening_sends_the_state_again_with_the_new_protocols() {
         machine: peer,
         versions: Default::default(),
         factory_versions: BTreeMap::new(),
+        newer_kinds: None,
     };
     mine.send
         .send(serde_json::to_string(&hello).unwrap())
@@ -2074,6 +2076,7 @@ async fn a_file_for_another_machines_workspace_reaches_its_owner_with_its_query(
             machine: peer,
             versions: Default::default(),
             factory_versions: BTreeMap::new(),
+            newer_kinds: None,
         },
         PeerMessage::Records {
             protocol: PROTOCOL,
@@ -3576,6 +3579,7 @@ async fn events_follow_a_peer_that_comes_online_writes_and_goes_offline() {
         machine: peer,
         versions: Default::default(),
         factory_versions: BTreeMap::new(),
+        newer_kinds: None,
     };
     mine.send
         .send(serde_json::to_string(&hello).unwrap())
@@ -5076,6 +5080,7 @@ async fn a_peer_on_a_link_at_the_floor_shows_online_and_a_call_it_cannot_take_is
             machine: peer,
             versions: Default::default(),
             factory_versions: BTreeMap::new(),
+            newer_kinds: None,
         },
         PeerMessage::Records {
             protocol: MIN_PROTOCOL,

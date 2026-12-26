@@ -166,16 +166,25 @@ impl fmt::Display for QueueResult {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum QueueSentBack {
     Conflict,
-    Checks { names: String },
+    Checks { names: String, run: Option<String> },
 }
 
 impl QueueSentBack {
     fn parse(text: &str) -> Option<QueueSentBack> {
         match text.split_once(' ') {
             None => (text == "conflict").then_some(QueueSentBack::Conflict),
-            Some(("checks", names)) => Some(QueueSentBack::Checks {
-                names: words(names)?,
-            }),
+            Some(("checks", rest)) => match rest.split_once(' ') {
+                Some((run, names)) if run.starts_with("https://") && !names.is_empty() => {
+                    Some(QueueSentBack::Checks {
+                        names: names.to_owned(),
+                        run: Some(run.to_owned()),
+                    })
+                }
+                _ => Some(QueueSentBack::Checks {
+                    names: words(rest)?,
+                    run: None,
+                }),
+            },
             Some(_) => None,
         }
     }
@@ -185,8 +194,128 @@ impl fmt::Display for QueueSentBack {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             QueueSentBack::Conflict => f.write_str("conflict"),
-            QueueSentBack::Checks { names } => write!(f, "checks {names}"),
+            QueueSentBack::Checks { names, run: None } => write!(f, "checks {names}"),
+            QueueSentBack::Checks {
+                names,
+                run: Some(run),
+            } => write!(f, "checks {run} {names}"),
         }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueueFailure {
+    pub tree: String,
+    pub checks: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QueueUnbuilt {
+    Conflict,
+    Nothing,
+    Refused { words: String },
+}
+
+impl QueueUnbuilt {
+    fn parse(text: &str) -> Option<QueueUnbuilt> {
+        match (text, text.split_once(' ')) {
+            ("conflict", _) => Some(QueueUnbuilt::Conflict),
+            ("nothing", _) => Some(QueueUnbuilt::Nothing),
+            (_, Some(("refused", said))) => Some(QueueUnbuilt::Refused {
+                words: words(said)?,
+            }),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for QueueUnbuilt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            QueueUnbuilt::Conflict => f.write_str("conflict"),
+            QueueUnbuilt::Nothing => f.write_str("nothing"),
+            QueueUnbuilt::Refused { words } => write!(f, "refused {words}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QueueSteppedOut {
+    Failed { checks: Vec<String> },
+    Beside { pull: u64 },
+    TipRed { checks: Vec<String> },
+}
+
+impl QueueSteppedOut {
+    fn parse(text: &str) -> Option<QueueSteppedOut> {
+        match text.split_once(' ')? {
+            ("failed", checks) => Some(QueueSteppedOut::Failed {
+                checks: check_names(checks)?,
+            }),
+            ("beside", pull) => Some(QueueSteppedOut::Beside {
+                pull: canonical::<u64>(pull).filter(|pull| *pull > 0)?,
+            }),
+            ("tip-red", checks) => Some(QueueSteppedOut::TipRed {
+                checks: check_names(checks)?,
+            }),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for QueueSteppedOut {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            QueueSteppedOut::Failed { checks } => write!(f, "failed {}", check_names_text(checks)),
+            QueueSteppedOut::Beside { pull } => write!(f, "beside {pull}"),
+            QueueSteppedOut::TipRed { checks } => {
+                write!(f, "tip-red {}", check_names_text(checks))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueueHeldKind {
+    SentBackTwice,
+    NothingToMerge,
+    BuildRefused,
+    MergeRefused,
+    AnswerLost,
+    NoLanding,
+}
+
+impl QueueHeldKind {
+    const ALL: [QueueHeldKind; 6] = [
+        QueueHeldKind::SentBackTwice,
+        QueueHeldKind::NothingToMerge,
+        QueueHeldKind::BuildRefused,
+        QueueHeldKind::MergeRefused,
+        QueueHeldKind::AnswerLost,
+        QueueHeldKind::NoLanding,
+    ];
+
+    fn parse(text: &str) -> Option<QueueHeldKind> {
+        QueueHeldKind::ALL
+            .into_iter()
+            .find(|kind| kind.as_str() == text)
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            QueueHeldKind::SentBackTwice => "sent-back-twice",
+            QueueHeldKind::NothingToMerge => "nothing-to-merge",
+            QueueHeldKind::BuildRefused => "build-refused",
+            QueueHeldKind::MergeRefused => "merge-refused",
+            QueueHeldKind::AnswerLost => "answer-lost",
+            QueueHeldKind::NoLanding => "no-landing",
+        }
+    }
+}
+
+impl fmt::Display for QueueHeldKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 
@@ -708,6 +837,34 @@ pub enum Step {
     QueueSentBack {
         head: String,
         why: QueueSentBack,
+    },
+    QueueWindow {
+        head: String,
+        k: u32,
+        entered: u64,
+        on: String,
+        misses: u32,
+        failed: Option<QueueFailure>,
+    },
+    QueueUnbuilt {
+        head: String,
+        k: u32,
+        why: QueueUnbuilt,
+    },
+    QueueSteppedOut {
+        head: String,
+        k: u32,
+        why: QueueSteppedOut,
+    },
+    QueueHeld {
+        head: String,
+        k: u32,
+        kind: QueueHeldKind,
+        words: String,
+    },
+    QueueCleared {
+        head: String,
+        k: u32,
     },
     RulingUnseen {
         k: u32,
@@ -1874,6 +2031,61 @@ fn parse_gate(text: &str) -> Option<Step> {
                 why: QueueSentBack::parse(why)?,
             })
         }
+        ("queue-window", Some(rest)) => {
+            let (window, failed) = match rest.splitn(7, ' ').collect::<Vec<_>>()[..] {
+                [head, k, entered, on, misses] => ([head, k, entered, on, misses], None),
+                [head, k, entered, on, misses, tree, checks] => (
+                    [head, k, entered, on, misses],
+                    Some(QueueFailure {
+                        tree: commit(tree)?,
+                        checks: check_names(checks)?,
+                    }),
+                ),
+                _ => return None,
+            };
+            let [head, k, entered, on, misses] = window;
+            Some(Step::QueueWindow {
+                head: commit(head)?,
+                k: queue_build(k)?,
+                entered: canonical(entered)?,
+                on: commit(on)?,
+                misses: canonical(misses)?,
+                failed,
+            })
+        }
+        ("queue-unbuilt", Some(rest)) => {
+            let (head, k, why) = queue_candidate(rest)?;
+            Some(Step::QueueUnbuilt {
+                head,
+                k,
+                why: QueueUnbuilt::parse(why)?,
+            })
+        }
+        ("queue-stepped-out", Some(rest)) => {
+            let (head, k, why) = queue_candidate(rest)?;
+            Some(Step::QueueSteppedOut {
+                head,
+                k,
+                why: QueueSteppedOut::parse(why)?,
+            })
+        }
+        ("queue-held", Some(rest)) => {
+            let (head, k, held) = queue_candidate(rest)?;
+            let (kind, text) = held.split_once(' ')?;
+            Some(Step::QueueHeld {
+                head,
+                k,
+                kind: QueueHeldKind::parse(kind)?,
+                words: words(text)?,
+            })
+        }
+        ("queue-cleared", Some(rest)) => {
+            let (head, k) = rest.split_once(' ')?;
+            Some(Step::QueueCleared {
+                head: commit(head)?,
+                k: queue_build(k)?,
+            })
+        }
         ("council-saved", Some(rest)) => {
             let part: Vec<&str> = rest.splitn(6, ' ').collect();
             let [pr, kind, review, head, base, json] = part[..] else {
@@ -1957,6 +2169,21 @@ fn words(text: &str) -> Option<String> {
 
 fn queue_build(text: &str) -> Option<u32> {
     canonical::<u32>(text).filter(|k| *k > 0)
+}
+
+fn queue_candidate(text: &str) -> Option<(String, u32, &str)> {
+    let (head, rest) = text.split_once(' ')?;
+    let (k, rest) = rest.split_once(' ')?;
+    Some((commit(head)?, queue_build(k)?, rest))
+}
+
+fn check_names(text: &str) -> Option<Vec<String>> {
+    let names: Vec<String> = serde_json::from_str(text).ok()?;
+    (!names.is_empty() && check_names_text(&names) == text).then_some(names)
+}
+
+fn check_names_text(names: &[String]) -> String {
+    serde_json::to_string(names).expect("a list of names is JSON")
 }
 
 fn commit(text: &str) -> Option<String> {
@@ -2504,6 +2731,33 @@ impl fmt::Display for Step {
             }
             Step::QueueLeft { head, why } => write!(f, "queue-left {head} {why}"),
             Step::QueueSentBack { head, why } => write!(f, "queue-sent-back {head} {why}"),
+            Step::QueueWindow {
+                head,
+                k,
+                entered,
+                on,
+                misses,
+                failed,
+            } => {
+                write!(f, "queue-window {head} {k} {entered} {on} {misses}")?;
+                match failed {
+                    Some(failed) => {
+                        write!(f, " {} {}", failed.tree, check_names_text(&failed.checks))
+                    }
+                    None => Ok(()),
+                }
+            }
+            Step::QueueUnbuilt { head, k, why } => write!(f, "queue-unbuilt {head} {k} {why}"),
+            Step::QueueSteppedOut { head, k, why } => {
+                write!(f, "queue-stepped-out {head} {k} {why}")
+            }
+            Step::QueueHeld {
+                head,
+                k,
+                kind,
+                words,
+            } => write!(f, "queue-held {head} {k} {kind} {words}"),
+            Step::QueueCleared { head, k } => write!(f, "queue-cleared {head} {k}"),
             Step::Unknown(text) => f.write_str(text),
         }
     }
@@ -2761,6 +3015,11 @@ mod tests {
                 Step::QueueResult { .. } => "QueueResult",
                 Step::QueueLeft { .. } => "QueueLeft",
                 Step::QueueSentBack { .. } => "QueueSentBack",
+                Step::QueueWindow { .. } => "QueueWindow",
+                Step::QueueUnbuilt { .. } => "QueueUnbuilt",
+                Step::QueueSteppedOut { .. } => "QueueSteppedOut",
+                Step::QueueHeld { .. } => "QueueHeld",
+                Step::QueueCleared { .. } => "QueueCleared",
                 Step::Unknown(_) => "Unknown",
             }
         }
@@ -3561,8 +3820,18 @@ mod tests {
                     (
                         back(QueueSentBack::Checks {
                             names: "web tests".into(),
+                            run: None,
                         }),
                         format!("queue-sent-back {HEAD} checks web tests"),
+                    ),
+                    (
+                        back(QueueSentBack::Checks {
+                            names: "web tests, lint".into(),
+                            run: Some("https://github.com/o/r/actions/runs/7".into()),
+                        }),
+                        format!(
+                            "queue-sent-back {HEAD} checks https://github.com/o/r/actions/runs/7 web tests, lint"
+                        ),
                     ),
                 ];
                 for (step, text) in steps {
@@ -6648,6 +6917,11 @@ pub(crate) mod queue_forms {
         "QueueResult",
         "QueueLeft",
         "QueueSentBack",
+        "QueueWindow",
+        "QueueUnbuilt",
+        "QueueSteppedOut",
+        "QueueHeld",
+        "QueueCleared",
     ];
 
     pub(crate) const ACCEPTED: &[(&str, &str)] = &[
@@ -6690,6 +6964,70 @@ pub(crate) mod queue_forms {
         (
             "QueueSentBack",
             "queue-sent-back 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 checks rust",
+        ),
+        (
+            "QueueSentBack",
+            "queue-sent-back 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 checks https://github.com/o/r/actions/runs/7 rust",
+        ),
+        (
+            "QueueWindow",
+            "queue-window 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2 1 2c3d4e5f60718293a4b5c6d7e8f901234567890a 0",
+        ),
+        (
+            "QueueWindow",
+            "queue-window 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2 1 2c3d4e5f60718293a4b5c6d7e8f901234567890a 1 1b2c3d4e5f60718293a4b5c6d7e8f90123456789 [\"web tests\",\"rust\"]",
+        ),
+        (
+            "QueueUnbuilt",
+            "queue-unbuilt 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 conflict",
+        ),
+        (
+            "QueueUnbuilt",
+            "queue-unbuilt 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 nothing",
+        ),
+        (
+            "QueueUnbuilt",
+            "queue-unbuilt 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 refused Resource not accessible",
+        ),
+        (
+            "QueueSteppedOut",
+            "queue-stepped-out 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 failed [\"rust\"]",
+        ),
+        (
+            "QueueSteppedOut",
+            "queue-stepped-out 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 beside 14",
+        ),
+        (
+            "QueueSteppedOut",
+            "queue-stepped-out 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 tip-red [\"rust\"]",
+        ),
+        (
+            "QueueHeld",
+            "queue-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 3 sent-back-twice It waits for you",
+        ),
+        (
+            "QueueHeld",
+            "queue-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 3 nothing-to-merge It waits for you",
+        ),
+        (
+            "QueueHeld",
+            "queue-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 3 build-refused It waits for you",
+        ),
+        (
+            "QueueHeld",
+            "queue-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 3 merge-refused It waits for you",
+        ),
+        (
+            "QueueHeld",
+            "queue-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 3 answer-lost It waits for you",
+        ),
+        (
+            "QueueHeld",
+            "queue-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 3 no-landing It waits for you",
+        ),
+        (
+            "QueueCleared",
+            "queue-cleared 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 3",
         ),
     ];
 
@@ -6816,6 +7154,129 @@ pub(crate) mod queue_forms {
             "queue-sent-back 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 checks ",
         ),
         ("QueueSentBack", "queue-sent-back main conflict"),
+        (
+            "QueueWindow",
+            "queue-window 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2 1 2c3d4e5f60718293a4b5c6d7e8f901234567890a",
+        ),
+        (
+            "QueueWindow",
+            "queue-window 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0 1 2c3d4e5f60718293a4b5c6d7e8f901234567890a 0",
+        ),
+        (
+            "QueueWindow",
+            "queue-window 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2 01 2c3d4e5f60718293a4b5c6d7e8f901234567890a 0",
+        ),
+        (
+            "QueueWindow",
+            "queue-window 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2 1 main 0",
+        ),
+        (
+            "QueueWindow",
+            "queue-window main 2 1 2c3d4e5f60718293a4b5c6d7e8f901234567890a 0",
+        ),
+        (
+            "QueueWindow",
+            "queue-window 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2 1 2c3d4e5f60718293a4b5c6d7e8f901234567890a x",
+        ),
+        (
+            "QueueWindow",
+            "queue-window 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2 1 2c3d4e5f60718293a4b5c6d7e8f901234567890a 0 1b2c3d4e5f60718293a4b5c6d7e8f90123456789",
+        ),
+        (
+            "QueueWindow",
+            "queue-window 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2 1 2c3d4e5f60718293a4b5c6d7e8f901234567890a 0 1b2c3d4e5f60718293a4b5c6d7e8f90123456789 rust",
+        ),
+        (
+            "QueueWindow",
+            "queue-window 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2 1 2c3d4e5f60718293a4b5c6d7e8f901234567890a 0 1b2c3d4e5f60718293a4b5c6d7e8f90123456789 []",
+        ),
+        (
+            "QueueWindow",
+            "queue-window 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2 1 2c3d4e5f60718293a4b5c6d7e8f901234567890a 0 1b2c3d4e5f60718293a4b5c6d7e8f90123456789 [ \"rust\"]",
+        ),
+        (
+            "QueueWindow",
+            "queue-window 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2 1 2c3d4e5f60718293a4b5c6d7e8f901234567890a 0 tree [\"rust\"]",
+        ),
+        (
+            "QueueUnbuilt",
+            "queue-unbuilt 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1",
+        ),
+        (
+            "QueueUnbuilt",
+            "queue-unbuilt 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0 conflict",
+        ),
+        (
+            "QueueUnbuilt",
+            "queue-unbuilt 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 conflict rust",
+        ),
+        (
+            "QueueUnbuilt",
+            "queue-unbuilt 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 refused",
+        ),
+        (
+            "QueueUnbuilt",
+            "queue-unbuilt 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 refused ",
+        ),
+        ("QueueUnbuilt", "queue-unbuilt main 1 conflict"),
+        (
+            "QueueSteppedOut",
+            "queue-stepped-out 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 failed",
+        ),
+        (
+            "QueueSteppedOut",
+            "queue-stepped-out 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 failed []",
+        ),
+        (
+            "QueueSteppedOut",
+            "queue-stepped-out 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 beside",
+        ),
+        (
+            "QueueSteppedOut",
+            "queue-stepped-out 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 beside 0",
+        ),
+        (
+            "QueueSteppedOut",
+            "queue-stepped-out 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 beside 014",
+        ),
+        (
+            "QueueSteppedOut",
+            "queue-stepped-out 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0 beside 14",
+        ),
+        ("QueueSteppedOut", "queue-stepped-out main 1 beside 14"),
+        (
+            "QueueHeld",
+            "queue-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 3 answer-lost",
+        ),
+        (
+            "QueueHeld",
+            "queue-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 3 answer-lost ",
+        ),
+        (
+            "QueueHeld",
+            "queue-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 3 bored It waits for you",
+        ),
+        (
+            "QueueHeld",
+            "queue-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0 answer-lost It waits for you",
+        ),
+        (
+            "QueueHeld",
+            "queue-held main 3 answer-lost It waits for you",
+        ),
+        (
+            "QueueCleared",
+            "queue-cleared 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
+        ),
+        (
+            "QueueCleared",
+            "queue-cleared 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0",
+        ),
+        (
+            "QueueCleared",
+            "queue-cleared 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 3 4",
+        ),
+        ("QueueCleared", "queue-cleared main 3"),
     ];
 
     #[test]

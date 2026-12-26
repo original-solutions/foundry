@@ -32,6 +32,7 @@ pub mod field {
     /// The logins of a project's factory setting, which a factory edit's refusal names.
     pub const LOGINS: &str = "logins";
     pub const DIRECTOR: &str = "director";
+    pub const MERGE_QUEUE: &str = "merge_queue";
     pub const MACHINES: &str = "machines";
     /// A project's host pause switch.
     pub const PAUSED: &str = "paused";
@@ -202,8 +203,7 @@ pub fn relay(held: &SharedSettings) -> bool {
 
 /// The owner of the GitHub repo that `url` clones, or `None` for any other repo.
 pub fn owner_of(url: &str) -> Option<String> {
-    let repo = github_repo(url)?;
-    repo.split_once('/').map(|(owner, _)| owner.to_owned())
+    github_repo(url).map(|repo| crate::factory::repo_owner(&repo).to_owned())
 }
 
 pub fn on_github(url: &str) -> bool {

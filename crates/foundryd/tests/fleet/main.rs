@@ -39,7 +39,7 @@ use foundryd::store::{Applied, Store};
 use foundryd::sync::{Conn, Dialer, Peers};
 use futures::future::BoxFuture;
 use tempfile::TempDir;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -249,6 +249,12 @@ impl Fleet {
         });
     }
 
+    pub fn pace(&self, bytes_a_second: u32) {
+        self.net
+            .pace
+            .store(bytes_a_second, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Restarts daemon `i` ([`Daemon::restart`]): its links close, it starts again on the same
     /// store with nothing held in memory, and it links again.
     pub async fn restart(&mut self, i: usize) {
@@ -277,6 +283,7 @@ struct Net {
     peers: Mutex<BTreeMap<MachineId, Peers>>,
     cut: watch::Sender<BTreeSet<MachineId>>,
     held: watch::Sender<Vec<MachineId>>,
+    pace: std::sync::atomic::AtomicU32,
 }
 
 impl Net {
@@ -340,7 +347,7 @@ impl NetDialer {
         };
         let (dialer_end, a) = Conn::pair();
         let (b, acceptor_end) = Conn::pair();
-        tokio::spawn(forward(a, b, self.net.cut.subscribe(), ends));
+        tokio::spawn(forward(a, b, self.net.clone(), ends));
         tokio::spawn(async move { target.accept(acceptor_end).await });
         Ok(dialer_end)
     }
@@ -348,36 +355,25 @@ impl NetDialer {
 
 /// Passes messages both ways between `a` and `b` until either end closes or either machine
 /// is cut off, then drops both, which closes the link at each daemon.
-async fn forward(
-    a: Conn,
-    b: Conn,
-    mut cut: watch::Receiver<BTreeSet<MachineId>>,
-    ends: [MachineId; 2],
-) {
-    let Conn {
-        send: to_a,
-        recv: mut from_a,
-    } = a;
-    let Conn {
-        send: to_b,
-        recv: mut from_b,
-    } = b;
+async fn forward(a: Conn, b: Conn, net: Arc<Net>, ends: [MachineId; 2]) {
+    let mut cut = net.cut.subscribe();
     let is_cut = |cut: &BTreeSet<MachineId>| ends.iter().any(|id| cut.contains(id));
-    loop {
-        tokio::select! {
-            message = from_a.recv() => {
-                let Some(m) = message else { return };
-                if to_b.send(m).await.is_err() {
-                    return;
-                }
-            }
-            message = from_b.recv() => {
-                let Some(m) = message else { return };
-                if to_a.send(m).await.is_err() {
-                    return;
-                }
-            }
-            _ = async { cut.wait_for(is_cut).await.is_ok() } => return,
+    tokio::select! {
+        () = pass(a.recv, b.send, &net) => {}
+        () = pass(b.recv, a.send, &net) => {}
+        _ = async { cut.wait_for(is_cut).await.is_ok() } => {}
+    }
+}
+
+async fn pass(mut from: mpsc::Receiver<String>, to: mpsc::Sender<String>, net: &Net) {
+    while let Some(message) = from.recv().await {
+        let pace = net.pace.load(std::sync::atomic::Ordering::Relaxed);
+        if pace > 0 {
+            let wire = message.len() as f64 / f64::from(pace);
+            tokio::time::sleep(Duration::from_secs_f64(wire)).await;
+        }
+        if to.send(message).await.is_err() {
+            return;
         }
     }
 }

@@ -3,6 +3,7 @@ import { installUpdate, refused } from "./api";
 import { waitingReleases, type MachineView } from "./fleet";
 import { button, primaryButton } from "./Modal";
 import { Section } from "./SettingsRow";
+import { createListeners } from "./listeners";
 
 type Call = { kind: "queued" } | { kind: "out" } | { kind: "answered"; status: number; json: Record<string, unknown> } | { kind: "dropped" };
 
@@ -64,15 +65,11 @@ interface Installs {
 
 const fresh: Installs = { calls: {}, busy: false };
 let installs = fresh;
-const listeners = new Set<() => void>();
+const { subscribe, tell } = createListeners();
 function change(next: (now: Installs) => Installs) {
   installs = next(installs);
-  for (const listener of listeners) listener();
+  tell();
 }
-const subscribe = (listener: () => void) => {
-  listeners.add(listener);
-  return () => void listeners.delete(listener);
-};
 const read = () => installs;
 
 export function forgetInstalls() {

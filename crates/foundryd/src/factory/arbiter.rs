@@ -1,5 +1,5 @@
 use super::decision::{CHOICE_LINE, QUESTION_LINE};
-use super::gate::MACHINE_GONE_AFTER;
+use super::gate::GONE_MINUTES;
 use super::messages::output_reason;
 use super::runs::gating::UNSEEN_PASSES;
 use super::text::{digits, layout, sanitize, short_sha, unverified_block};
@@ -447,9 +447,8 @@ fn failure_words(failure: &Failure) -> String {
         Failure::WorkspaceWritten => "the Director's session wrote to its workspace".to_string(),
         Failure::TokenMissing => "the Director's token is missing".to_string(),
         Failure::MachineGone { machine } => format!(
-            "the Director's machine {} was unreachable for {} minutes",
-            for_github(machine),
-            MACHINE_GONE_AFTER.as_secs() / 60
+            "the Director's machine {} was unreachable for {GONE_MINUTES} minutes",
+            for_github(machine)
         ),
         Failure::StateUnreadable => {
             format!("the Director's session state could not be read for {UNSEEN_PASSES} passes")

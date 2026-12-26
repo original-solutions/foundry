@@ -36,8 +36,8 @@
 //! of a project its store holds a live workspace of, with [`CoordinatorError::Conflict`], which
 //! [`may_refuse`] governs as any refusal. It refuses an entry for a machine its copy shows
 //! removed the same way. Two sides of a split each number their own edits, so
-//! neither check holds across a split. An edit with no id is numbered unchecked: nobody answers
-//! it, so a refusal would drop it unseen.
+//! neither check holds across a split. An edit with no id is checked only for the settings it
+//! keeps ([`edit_rules::keep_unnamed`]): nobody answers it, so a refusal is logged here.
 //!
 //! [`Coordinator`] runs this on a machine. Record links hand it every copy of the settings a
 //! peer sends and every edit forwarded to this machine ([`crate::sync::Peers::coordinate`]).
@@ -98,7 +98,7 @@ use crate::store::{Store, StoreError};
 use crate::sync::{Coordinates, OFFLINE_AFTER, Peers, Unsent, on_store};
 use crate::wall::{SystemWall, WallClock};
 pub(crate) use crate::workspaces::fold;
-pub(crate) use edit_rules::codex_behind;
+pub(crate) use edit_rules::{codex_behind, fill_unnamed};
 use futures::future::BoxFuture;
 
 mod edit_rules;
@@ -110,8 +110,8 @@ use edit_rules::{
     codex_listing_refusal, held_back_for_codex, held_back_for_director, held_back_for_machines,
     held_back_for_merge_queue, held_back_for_pool, held_back_for_relay,
     held_back_for_schedule_change, held_back_for_schedule_effort, held_back_for_schedule_limit,
-    held_pool, keep_director, keep_machines, keep_schedule_effort, passed_on_refusal_of,
-    relay_refusal, template_of, turns_relay_on,
+    held_pool, keep_schedule_effort, keep_unnamed, passed_on_refusal_of, relay_refusal,
+    template_of, turns_relay_on,
 };
 #[cfg(test)]
 use merge::with_copy;
@@ -591,8 +591,8 @@ impl Coordinator {
     /// answered under it: numbered, or refused with a fixed reason that names no setting value.
     /// A refusal is final for its id: an edit sent again under it is refused again, for
     /// [`KEEP_FORWARDED`]. An edit sent again by the same machine while its first copy is queued
-    /// or running is dropped: that copy answers. An edit with no id is passed on as it came, or
-    /// numbered here, and never answered.
+    /// or running is dropped: that copy answers. An edit with no id is passed on, or numbered
+    /// here, with the settings it keeps filled in, and never answered.
     pub(crate) fn take_edit(self: Arc<Self>, peer: MachineId, id: Option<EditId>, edit: Edit) {
         let arrived = Instant::now();
         let Some(queued) = Queued::new(&self, peer, id) else {
@@ -1008,8 +1008,8 @@ impl Coordinator {
     }
 
     /// Passes on, or numbers here, an edit a peer forwarded with no id, as `queued`. Nobody
-    /// answers it, so this ends once the edit is sent or numbered, and never sends it again. It differs from [`Coordinator::run_edit`] only in
-    /// that: it has no id to look up or be answered under, so nothing here can be refused.
+    /// answers it, so this ends once the edit is sent, numbered or refused, and never sends it
+    /// again. Only a setting the edit keeps can refuse it, and the caller logs that refusal.
     async fn pass_on(
         &self,
         queued: &Queued,
@@ -1035,15 +1035,17 @@ impl Coordinator {
                     let (next, on) = queued.turn(look.next);
                     match next {
                         Next::Number => {
-                            return match self.number(None, &edit).await {
+                            return match self.number_with(None, Some(peer), &edit, &mut None).await
+                            {
                                 Ok(_) => Ok(()),
                                 Err(Unnumbered::Store { error, .. }) => Err(error.into()),
-                                Err(Unnumbered::Breaks(_)) => {
-                                    unreachable!("an edit with no id is numbered unchecked")
-                                }
+                                Err(Unnumbered::Breaks(refusal)) => Err(self.conflict(refusal)),
                             };
                         }
                         Next::Send(acting) => {
+                            let edit = self
+                                .project_factory_kept(Some(peer), &look.held, edit.clone())
+                                .map_err(|refusal| self.conflict(refusal))?;
                             match self.peers.send_edit(acting, None, &edit, on).await {
                                 Ok(link) => {
                                     queued.sent(acting, link);
@@ -1103,8 +1105,9 @@ impl Coordinator {
 
     /// Gives the edit the next number, on the copy held at that moment, unless that copy
     /// already holds a stamp for its `id`, which is returned. An edit with an id that breaks a
-    /// project rule in that copy and store ([`breaks`]) is not numbered; one with none is not
-    /// checked. See [`Coordinator::number_with`].
+    /// project rule in that copy and store ([`breaks`]) is not numbered; one with none is checked
+    /// only for the settings it keeps. See [`Coordinator::number_with`].
+    #[cfg(test)]
     async fn number(&self, id: Option<EditId>, edit: &Edit) -> Result<Stamp, Unnumbered> {
         self.number_with(id, None, edit, &mut None).await
     }
@@ -1131,7 +1134,7 @@ impl Coordinator {
         let until = Instant::now() + self.ask_limit;
         let mut asks = 0;
         loop {
-            let edit = edit.clone();
+            let mut edit = edit.clone();
             let facts = Facts {
                 me,
                 protocols: protocols.clone(),
@@ -1144,6 +1147,7 @@ impl Coordinator {
                 if let Some(stamp) = id.and_then(|id| held.numbered.get(&id)) {
                     return Ok(Numbering::Numbered(*stamp));
                 }
+                keep_unnamed(&held, &mut edit, facts.sender_speaks).map_err(Unnumbered::Breaks)?;
                 let (edit, enabled, returned) = if id.is_some() {
                     match breaks(store, &held, &edit, &facts).map_err(Unnumbered::read)? {
                         Verdict::Holds(edit) => (edit, None, None),
@@ -1338,10 +1342,8 @@ impl Coordinator {
         held: &SharedSettings,
         mut edit: Edit,
     ) -> Result<Edit, Refusal> {
-        if let Some(speaks) = from.and_then(|from| lock(&self.speaks).get(&from).copied()) {
-            keep_machines(held, &mut edit, speaks);
-            keep_director(held, &mut edit, speaks)?;
-        }
+        let speaks = from.and_then(|from| lock(&self.speaks).get(&from).copied());
+        keep_unnamed(held, &mut edit, speaks)?;
         Ok(edit)
     }
 
@@ -2001,7 +2003,7 @@ mod tests {
 
     use foundry_proto::ids::{MachineId, ProjectId};
     use foundry_proto::settings::{
-        Edit, EditId, Limits, Machine, Overwritten, Project, SettingKey, SettingValue,
+        Edit, EditId, KeptFactory, Limits, Machine, Overwritten, Project, SettingKey, SettingValue,
         SharedSettings, Stamp, StampKey,
     };
 
@@ -2156,6 +2158,7 @@ mod tests {
                 project,
                 factory: one.clone(),
                 fields: Vec::new(),
+                keeps: KeptFactory::default(),
             },
             id(A),
         );
@@ -2196,6 +2199,7 @@ mod tests {
                 project,
                 factory: one.clone(),
                 fields: Vec::new(),
+                keeps: KeptFactory::default(),
             },
             id(A),
         );
@@ -2266,6 +2270,7 @@ mod tests {
                 project,
                 factory: foundry_proto::factory::ProjectFactory::default(),
                 fields: Vec::new(),
+                keeps: KeptFactory::default(),
             },
             id(A),
         );
@@ -4810,6 +4815,7 @@ mod tests {
             machine: id(n),
             versions: BTreeMap::new(),
             factory_versions: BTreeMap::new(),
+            newer_kinds: None,
         };
         there
             .send
@@ -5278,6 +5284,7 @@ mod tests {
                 ..ProjectFactory::default()
             },
             fields: Vec::new(),
+            keeps: KeptFactory::default(),
         };
         let (why, field) = refusal(&h, &with(&["someone"])).await;
         assert_eq!(field, Some("logins"));
@@ -5287,6 +5294,7 @@ mod tests {
             project: portal().id,
             factory: ProjectFactory::default(),
             fields: Vec::new(),
+            keeps: KeptFactory::default(),
         };
         numbered_ok(&h, &off).await;
     }
@@ -5489,6 +5497,7 @@ mod tests {
                 ..ProjectFactory::default()
             },
             fields: Vec::new(),
+            keeps: KeptFactory::default(),
         };
         numbered_ok(&h, &on).await;
         numbered_ok(&h, &remove_project(1)).await;
@@ -8142,6 +8151,7 @@ mod tests {
                 project: portal().id,
                 factory: factory(on, paused, logins),
                 fields: Vec::new(),
+                keeps: KeptFactory::default(),
             }
         }
 
@@ -9563,6 +9573,7 @@ mod tests {
                 project: portal().id,
                 factory,
                 fields: Vec::new(),
+                keeps: KeptFactory::default(),
             }
         }
 
@@ -9826,6 +9837,7 @@ mod tests {
                     machine: acting,
                     versions: BTreeMap::new(),
                     factory_versions: BTreeMap::new(),
+                    newer_kinds: None,
                 },
                 foundry_proto::messages::PeerMessage::Records {
                     protocol: speaks,
@@ -10337,6 +10349,7 @@ mod tests {
                     project: other(),
                     factory: factory(&["builder"], "", "amy"),
                     fields: Vec::new(),
+                    keeps: KeptFactory::default(),
                 },
                 id(A),
             );
@@ -10472,6 +10485,7 @@ mod tests {
                     project: other(),
                     factory: factory(&["builder"], "", "amy"),
                     fields: Vec::new(),
+                    keeps: KeptFactory::default(),
                 },
                 id(A),
             );
@@ -10550,6 +10564,7 @@ mod tests {
                     project: other(),
                     factory: factory(&["builder"], "", "amy"),
                     fields: Vec::new(),
+                    keeps: KeptFactory::default(),
                 },
                 id(B),
             );
@@ -10588,6 +10603,7 @@ mod tests {
                 project: project(8, "other").id,
                 factory: paused("boss"),
                 fields: Vec::new(),
+                keeps: KeptFactory::default(),
             };
             assert_eq!(
                 coordinator.uncarried(id(B), &edit, Held::of(&held, &edit)),
@@ -10647,7 +10663,16 @@ mod tests {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 };
                 task.abort();
-                assert_eq!(edit, edit_of(sent), "{forwarded}");
+                let kept = Edit::SetProjectFactory {
+                    project: portal().id,
+                    factory: sent,
+                    fields: Vec::new(),
+                    keeps: KeptFactory {
+                        machines: forwarded,
+                        ..KeptFactory::default()
+                    },
+                };
+                assert_eq!(edit, kept, "{forwarded}");
             }
         }
     }
@@ -10680,6 +10705,7 @@ mod tests {
                 project: portal().id,
                 factory,
                 fields: Vec::new(),
+                keeps: KeptFactory::default(),
             }
         }
 
@@ -10822,7 +10848,16 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             };
             task.abort();
-            assert_eq!(edit, edit_of(paused(&[A])));
+            let kept = Edit::SetProjectFactory {
+                project: portal().id,
+                factory: paused(&[A]),
+                fields: Vec::new(),
+                keeps: KeptFactory {
+                    machines: true,
+                    ..KeptFactory::default()
+                },
+            };
+            assert_eq!(edit, kept);
         }
 
         #[test]
@@ -10967,6 +11002,365 @@ mod tests {
         }
     }
 
+    mod edits_that_keep_the_rest {
+        use foundry_proto::factory::{Priority, ProjectFactory};
+        use foundry_proto::messages::{DIRECTOR_SETTINGS_SINCE, QUEUE_RECORD_SINCE};
+
+        use super::director_login_older::{acting_peer, edit_of, factory, portal, sent_edits};
+        use super::*;
+
+        const KEEPS_THE_REST: KeptFactory = KeptFactory {
+            machines: true,
+            director: true,
+            priority: true,
+            logins: false,
+        };
+
+        const KEEPS_LOGINS: KeptFactory = KeptFactory {
+            machines: false,
+            director: false,
+            priority: false,
+            logins: true,
+        };
+
+        fn paused(factory: ProjectFactory) -> ProjectFactory {
+            ProjectFactory {
+                paused: true,
+                ..factory
+            }
+        }
+
+        fn rest(machine: u128, director: &str, priority: Priority) -> ProjectFactory {
+            ProjectFactory {
+                machines: BTreeSet::from([id(machine)]),
+                director: director.into(),
+                priority,
+                ..factory(&["builder"], "", "boss")
+            }
+        }
+
+        fn keeping(keeps: KeptFactory, factory: ProjectFactory) -> Edit {
+            Edit::SetProjectFactory {
+                project: portal().id,
+                factory,
+                fields: Vec::new(),
+                keeps,
+            }
+        }
+
+        #[tokio::test]
+        async fn a_save_takes_the_machines_the_director_and_the_priority_it_does_not_name_from_what_is_held()
+         {
+            let nothing = KeptFactory::default();
+            for from in [None, Some(Some(QUEUE_RECORD_SINCE)), Some(None)] {
+                for edit_id in [None, Some(EditId::random())] {
+                    for (keeps, stored) in [
+                        (nothing, rest(B, "other", Priority::Normal)),
+                        (
+                            KeptFactory {
+                                machines: true,
+                                ..nothing
+                            },
+                            rest(A, "other", Priority::Normal),
+                        ),
+                        (
+                            KeptFactory {
+                                director: true,
+                                ..nothing
+                            },
+                            rest(B, "chief", Priority::Normal),
+                        ),
+                        (
+                            KeptFactory {
+                                priority: true,
+                                ..nothing
+                            },
+                            rest(B, "other", Priority::High),
+                        ),
+                        (KEEPS_THE_REST, rest(A, "chief", Priority::High)),
+                    ] {
+                        let (_dir, coordinator) = alone_with(&[portal()]);
+                        let now = edit_of(rest(A, "chief", Priority::High));
+                        coordinator
+                            .edit_from(None, Instant::now(), EditId::random(), now)
+                            .await
+                            .unwrap();
+                        let peer = from.map(|speaks| {
+                            let peer = MachineId::random();
+                            if let Some(speaks) = speaks {
+                                lock(&coordinator.speaks).insert(peer, speaks);
+                            }
+                            peer
+                        });
+                        let stale = paused(rest(B, "other", Priority::Normal));
+                        coordinator
+                            .number_with(edit_id, peer, &keeping(keeps, stale), &mut None)
+                            .await
+                            .map_err(|_| "not numbered")
+                            .unwrap();
+                        assert_eq!(
+                            *portal_of(&coordinator.held().await.unwrap()),
+                            paused(stored),
+                            "{from:?} {edit_id:?} {keeps:?}"
+                        );
+                    }
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_save_that_keeps_the_rest_goes_on_to_the_acting_machine_with_what_is_held() {
+            let (_dir, coordinator, _acting, mut there) = acting_peer(QUEUE_RECORD_SINCE).await;
+            let held = coordinator.held().await.unwrap();
+            let now = edit_of(rest(A, "chief", Priority::High));
+            lock(&coordinator.store)
+                .apply_settings(numbered(&held, &now, id(A)))
+                .unwrap();
+            let stale = paused(rest(B, "other", Priority::Normal));
+            let edit = keeping(KEEPS_THE_REST, stale);
+            let sent = sent_on(&coordinator, &mut there, None, edit).await;
+            let filled = paused(rest(A, "chief", Priority::High));
+            assert_eq!(sent, keeping(KEEPS_THE_REST, filled));
+        }
+
+        #[tokio::test]
+        async fn a_save_that_makes_the_director_it_keeps_a_factory_login_is_refused_on_the_director()
+         {
+            let with = |logins: &[&str], director: &str| ProjectFactory {
+                logins: logins.iter().map(|login| (*login).to_owned()).collect(),
+                ..rest(A, director, Priority::Normal)
+            };
+            let (_dir, coordinator) = alone_with(&[portal()]);
+            let now = edit_of(with(&["builder"], "chief"));
+            coordinator
+                .edit_from(None, Instant::now(), EditId::random(), now)
+                .await
+                .unwrap();
+            let edit = keeping(KEEPS_THE_REST, with(&["builder", "Chief"], ""));
+            let refused = coordinator
+                .edit_from(None, Instant::now(), EditId::random(), edit)
+                .await;
+            let Err(CoordinatorError::Conflict { reason, field, .. }) = refused else {
+                panic!("{refused:?}");
+            };
+            assert_eq!(field.as_deref(), Some(field::DIRECTOR));
+            assert!(
+                reason.contains("keeps the project's Director login"),
+                "{reason}"
+            );
+            assert!(!reason.contains("protocol"), "{reason}");
+            let held = coordinator.held().await.unwrap();
+            assert_eq!(*portal_of(&held), with(&["builder"], "chief"));
+
+            let clash = edit_of(with(&["builder", "chief"], "chief"));
+            lock(&coordinator.store)
+                .apply_settings(numbered(&held, &clash, coordinator.me))
+                .unwrap();
+            let edit = keeping(KEEPS_THE_REST, paused(with(&["Chief", "builder"], "")));
+            coordinator
+                .edit_from(None, Instant::now(), EditId::random(), edit)
+                .await
+                .unwrap();
+            let held = coordinator.held().await.unwrap();
+            assert_eq!(
+                *portal_of(&held),
+                paused(with(&["Chief", "builder"], "chief"))
+            );
+        }
+
+        fn acting_as(logins: &[&str], director: &str) -> ProjectFactory {
+            ProjectFactory {
+                logins: logins.iter().map(|login| (*login).to_owned()).collect(),
+                ..rest(A, director, Priority::Normal)
+            }
+        }
+
+        async fn holds(factory: &ProjectFactory) -> (tempfile::TempDir, Arc<Coordinator>) {
+            let (dir, coordinator) = alone_with(&[portal()]);
+            coordinator
+                .edit_from(
+                    None,
+                    Instant::now(),
+                    EditId::random(),
+                    edit_of(factory.clone()),
+                )
+                .await
+                .unwrap();
+            (dir, coordinator)
+        }
+
+        #[tokio::test]
+        async fn a_save_that_names_one_login_keeps_the_logins_held_when_it_is_the_first_of_them() {
+            for (held, sent, stored) in [
+                (&["builder", "second"][..], &["Builder"][..], None),
+                (&["builder", "second"], &["builder", "third"], None),
+                (&["other", "second"], &["builder"], Some(&["builder"][..])),
+                (
+                    &["other", "second"],
+                    &["builder", "third"],
+                    Some(&["builder"]),
+                ),
+                (&[], &["builder", "third"], Some(&["builder"])),
+            ] {
+                let now = acting_as(held, "");
+                let (_dir, coordinator) = holds(&now).await;
+                let edit = keeping(KEEPS_LOGINS, paused(acting_as(sent, "")));
+                coordinator
+                    .edit_from(None, Instant::now(), EditId::random(), edit)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    *portal_of(&coordinator.held().await.unwrap()),
+                    paused(acting_as(stored.unwrap_or(held), "")),
+                    "{held:?} {sent:?}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_save_that_names_a_director_who_is_one_of_the_logins_it_keeps_is_refused() {
+            for (held, director, refused) in [
+                ("", "Second", true),
+                ("other", "second", true),
+                ("Second", "second", false),
+            ] {
+                let now = acting_as(&["builder", "second"], "");
+                let (_dir, coordinator) = holds(&now).await;
+                let mut settings = coordinator.held().await.unwrap();
+                settings.seq += 1;
+                let factory = settings.project_factory.get_mut(&portal().id).unwrap();
+                factory.director = held.into();
+                let now = factory.clone();
+                lock(&coordinator.store).apply_settings(settings).unwrap();
+                let edit = keeping(KEEPS_LOGINS, paused(acting_as(&["builder"], director)));
+                let made = coordinator
+                    .edit_from(None, Instant::now(), EditId::random(), edit)
+                    .await;
+                let stored = coordinator.held().await.unwrap();
+                if !refused {
+                    made.unwrap();
+                    let both = paused(acting_as(&["builder", "second"], director));
+                    assert_eq!(*portal_of(&stored), both);
+                    continue;
+                }
+                let Err(CoordinatorError::Conflict { reason, field, .. }) = made else {
+                    panic!("{held:?} {director:?}: {made:?}");
+                };
+                assert_eq!(field.as_deref(), Some(field::DIRECTOR));
+                assert!(
+                    reason.contains("keeps the project's factory logins"),
+                    "{reason}"
+                );
+                assert_eq!(*portal_of(&stored), now);
+            }
+        }
+
+        async fn passed_on(
+            coordinator: &Arc<Coordinator>,
+            peer: MachineId,
+            edit: Edit,
+        ) -> Result<(), CoordinatorError> {
+            let queued = Queued::new(coordinator, peer, None).unwrap();
+            coordinator.pass_on(&queued, Instant::now(), edit).await
+        }
+
+        #[tokio::test]
+        async fn an_edit_with_no_id_that_breaks_a_kept_setting_is_dropped_with_its_reason() {
+            let now = acting_as(&["builder"], "chief");
+            let clash = keeping(KEEPS_THE_REST, acting_as(&["builder", "Chief"], ""));
+            let (_dir, alone) = holds(&now).await;
+            let (_dir, not_acting, _acting, mut there) = acting_peer(QUEUE_RECORD_SINCE).await;
+            let held = not_acting.held().await.unwrap();
+            lock(&not_acting.store)
+                .apply_settings(numbered(&held, &edit_of(now.clone()), id(A)))
+                .unwrap();
+            for coordinator in [&alone, &not_acting] {
+                let made = passed_on(coordinator, MachineId::random(), clash.clone()).await;
+                let Err(CoordinatorError::Conflict { reason, field, .. }) = made else {
+                    panic!("{made:?}");
+                };
+                assert_eq!(field.as_deref(), Some(field::DIRECTOR));
+                assert!(
+                    reason.contains("keeps the project's Director login"),
+                    "{reason}"
+                );
+                assert_eq!(*portal_of(&coordinator.held().await.unwrap()), now);
+            }
+            assert_eq!(sent_edits(&mut there), []);
+        }
+
+        #[tokio::test]
+        async fn an_edit_with_no_id_from_an_older_peer_keeps_the_settings_that_peer_does_not_know()
+        {
+            let now = rest(A, "chief", Priority::High);
+            let sent = paused(ProjectFactory {
+                machines: BTreeSet::new(),
+                director: String::new(),
+                ..now.clone()
+            });
+            let (_dir, alone) = holds(&now).await;
+            let older = MachineId::random();
+            lock(&alone.speaks).insert(older, DIRECTOR_SETTINGS_SINCE - 1);
+            passed_on(&alone, older, edit_of(sent.clone()))
+                .await
+                .unwrap();
+            let held = alone.held().await.unwrap();
+            assert_eq!(*portal_of(&held), paused(now.clone()));
+
+            let (_dir, coordinator, _acting, mut there) = acting_peer(QUEUE_RECORD_SINCE).await;
+            let held = coordinator.held().await.unwrap();
+            lock(&coordinator.store)
+                .apply_settings(numbered(&held, &edit_of(now.clone()), id(A)))
+                .unwrap();
+            lock(&coordinator.speaks).insert(older, DIRECTOR_SETTINGS_SINCE - 1);
+            passed_on(&coordinator, older, edit_of(sent)).await.unwrap();
+            let until = Instant::now() + Duration::from_secs(5);
+            let edits = loop {
+                let edits = sent_edits(&mut there);
+                if !edits.is_empty() {
+                    break edits;
+                }
+                assert!(Instant::now() < until, "the edit is never sent on");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+            let both = KeptFactory {
+                machines: true,
+                director: true,
+                ..KeptFactory::default()
+            };
+            assert_eq!(edits, [keeping(both, paused(now.clone()))]);
+        }
+
+        async fn sent_on(
+            coordinator: &Arc<Coordinator>,
+            there: &mut Conn,
+            from: Option<MachineId>,
+            edit: Edit,
+        ) -> Edit {
+            let running = Arc::clone(coordinator);
+            let task = tokio::spawn(async move {
+                running
+                    .edit_from(from, Instant::now(), EditId::random(), edit)
+                    .await
+            });
+            let until = Instant::now() + Duration::from_secs(5);
+            let edit = loop {
+                if let Some(edit) = sent_edits(there).pop() {
+                    break edit;
+                }
+                assert!(!task.is_finished(), "the save ended unsent");
+                assert!(Instant::now() < until, "the save was never sent on");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+            task.abort();
+            edit
+        }
+
+        fn portal_of(settings: &SharedSettings) -> &ProjectFactory {
+            &settings.project_factory[&portal().id]
+        }
+    }
+
     mod merge_queue_older {
         use foundry_proto::factory::{MergeQueue, ProjectFactory, ProjectQueue};
         use foundry_proto::messages::{
@@ -10998,6 +11392,7 @@ mod tests {
                 project: portal().id,
                 factory,
                 fields: names.iter().map(|name| (*name).to_owned()).collect(),
+                keeps: KeptFactory::default(),
             }
         }
 

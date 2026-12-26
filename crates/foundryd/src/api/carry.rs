@@ -2206,6 +2206,7 @@ mod tests {
                             machine: owner,
                             versions: BTreeMap::new(),
                             factory_versions: BTreeMap::new(),
+                            newer_kinds: None,
                         },
                         PeerMessage::Records {
                             protocol,

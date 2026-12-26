@@ -353,6 +353,42 @@ mod shape {
     }
 }
 
+mod line {
+    use super::*;
+
+    #[test]
+    fn the_window_is_first_as_it_entered_then_the_others_by_their_order() {
+        let mut second = testing(9, "tip", Vec::new());
+        second.place = Place::Window { entered: 1 };
+        let mut first = testing(12, "tip", Vec::new());
+        first.place = Place::Window { entered: 0 };
+        let mut blocking = waiting(8);
+        blocking.blocks = 2;
+        let mut marked = waiting(20);
+        marked.marked = Some(0);
+        let mut held = waiting(3);
+        held.place = Place::Held;
+        let stepped = out(waiting(5), StepOut::Beside { pull: 9 });
+        let snapshot = snapshot(vec![
+            waiting(7),
+            second,
+            held,
+            blocking,
+            stepped,
+            first,
+            marked,
+        ]);
+        assert_eq!(super::super::line(&snapshot), [12, 9, 20, 8, 5, 7]);
+    }
+
+    #[test]
+    fn a_paused_project_has_the_same_line() {
+        let mut snapshot = snapshot(vec![waiting(7), testing(9, "tip", Vec::new())]);
+        snapshot.pauses.factory = true;
+        assert_eq!(super::super::line(&snapshot), [9, 7]);
+    }
+}
+
 mod order {
     use super::*;
 

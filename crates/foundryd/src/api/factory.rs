@@ -141,17 +141,17 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use foundry_proto::factory::{
     AgentModel, CODEX_OPEN, CouncilSettleRecord, FactorySettings, FactoryStatus, HostKind,
-    HostOptions, HostSettings, POLL_SECONDS_MAX, POLL_SECONDS_MIN, PoolMode, Priority,
+    HostOptions, HostSettings, MergeQueue, POLL_SECONDS_MAX, POLL_SECONDS_MIN, PoolMode, Priority,
     ProjectFactory, ProjectHost, Provider, RunId, VimsOptions, VimsSettings,
 };
 use foundry_proto::factory::{GivenAnswer, ResumeAsker};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::COUNCIL_SETTLE_SINCE;
 use foundry_proto::settings::{
-    CouncilLens, EFFORTS, Edit, SettingKey, SharedSettings, Stamp, StampKey, is_effort,
+    CouncilLens, EFFORTS, Edit, KeptFactory, SettingKey, SharedSettings, Stamp, StampKey, is_effort,
 };
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::de::{DeserializeOwned, Error as _};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use super::accounts::can_run;
@@ -162,7 +162,7 @@ use super::{
     Api, ApiError, blocking, created, director_job, edit_status, no_route, on_store, parse_id,
     unprocessable, unprocessable_field,
 };
-use crate::coordinator::{Coordinator, CoordinatorError};
+use crate::coordinator::{Coordinator, CoordinatorError, fill_unnamed};
 use crate::factory::config::{self, DirectorRefusal, director_refusal};
 use crate::factory::council;
 use crate::factory::file_read::{Git, ReadError, file_read};
@@ -170,6 +170,7 @@ use crate::factory::fleet::{Carrier, NOT_ROUTED, NotSent, Reach, TAIL_LIMIT};
 use crate::factory::github::write::create_label_if_missing;
 use crate::factory::github::{FactoryIdentity, Hiding, PullSummary, Tracker, TrackerError};
 use crate::factory::ledger::Ledger;
+use crate::factory::ledger::events::CauseStep;
 use crate::factory::ledger::steps::CouncilKind;
 use crate::factory::lifecycle::State as LifecycleState;
 use crate::factory::messages::{BODY_LIMIT, LINE_LIMIT, Message};
@@ -177,6 +178,7 @@ use crate::factory::pass::{BOARD_LABELS, POSTPONED, PRIORITY_HIGH};
 use crate::factory::queue_records::{self, QueueError, QueueRecords};
 use crate::factory::runs::answering;
 use crate::factory::runs::feedback::{ConflictsAsk, ask_to_resolve_conflicts};
+use crate::factory::runs::merging;
 use crate::factory::runs::progress::{Seen, read_progress};
 use crate::factory::runs::resumed::{self, Asking, NotAsked};
 use crate::factory::runs::stop::{self, StopAnswer};
@@ -193,6 +195,7 @@ use crate::factory::worker::{
 };
 use crate::factory::{ActingCoordinator, Answering, Leased, Leases, github_repo, status};
 use crate::git_auth::{GITHUB_WEB, NoToken, github_page};
+use crate::lock::lock;
 use crate::plain_file::{WHOLE, is_missing_or_a_link, read_plain};
 use crate::secrets::{self, Secrets, redact};
 use crate::sessions::FactoryResumed;
@@ -1533,6 +1536,7 @@ pub fn view_router(view: View) -> Router {
         .route("/api/sessions/{id}/hand-back", post(hand_back_session))
         .route("/api/factory/settings", post(fleet_settings))
         .route("/api/projects/{id}/factory", post(project_factory))
+        .route("/api/projects/{id}/merge-queue", get(merge_queue))
         .route(
             "/api/projects/{id}/issues/{issue}/labels",
             post(issue_labels),
@@ -1701,6 +1705,45 @@ impl View {
             }
         }
     }
+
+    async fn held_since(&self, keys: &[SettingKey], stamp: Stamp) -> Option<SharedSettings> {
+        copy_since(&self.store, keys, stamp, COPY_WAIT).await
+    }
+
+    async fn held_after_save(&self) -> Option<SharedSettings> {
+        settings_after_save(&self.store).await
+    }
+}
+
+async fn copy_since(
+    store: &Arc<Mutex<Store>>,
+    keys: &[SettingKey],
+    stamp: Stamp,
+    within: std::time::Duration,
+) -> Option<SharedSettings> {
+    let mut changes = lock(store).changes();
+    let look = async {
+        loop {
+            let held = settings_after_save(store).await?;
+            let stamps = keys
+                .iter()
+                .filter_map(|key| held.stamps.get(&StampKey::Setting(key.clone())));
+            if stamps.max().is_some_and(|at| *at >= stamp) {
+                return Some(held);
+            }
+            changes.changed().await.ok()?;
+        }
+    };
+    tokio::time::timeout(within, look).await.ok().flatten()
+}
+
+async fn settings_after_save(store: &Arc<Mutex<Store>>) -> Option<SharedSettings> {
+    on_store(store, |store| store.settings())
+        .await
+        .inspect_err(|error| {
+            tracing::warn!("a setting was saved, but not read back: {error}");
+        })
+        .ok()
 }
 
 /// `value` as JSON, or the server error that says it could not be.
@@ -1803,6 +1846,7 @@ async fn run_events(
 
 const TAKE_OVER_TRIES: u32 = 240;
 const TAKE_OVER_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
+const COPY_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 const TAKE_OVER_UNSETTLED: &str =
     "a message to the session has not settled yet; try Take over again";
 
@@ -2406,8 +2450,10 @@ async fn resume_here(
         resumed::ask(asking, &of, |settings| {
             let logins = logins_of(settings, project);
             let tracker = github?(of.repo(), &logins)?;
-            let owner = of.repo().split_once('/').map(|(owner, _)| owner)?;
-            let bots = bot.and_then(|bot| bot(owner)).into_iter().collect();
+            let bots = bot
+                .and_then(|bot| bot(of.parts().owner))
+                .into_iter()
+                .collect();
             let identity = FactoryIdentity { logins, bots };
             Some((Box::new(Hiding::new(tracker, hider)), identity))
         })
@@ -2442,16 +2488,51 @@ async fn resume_here(
     Err(ApiError::Rejected(status, view.hide(said).await))
 }
 
+fn merges_through_its_queue(
+    settings: &SharedSettings,
+    repo: &str,
+    held: Option<ProjectId>,
+) -> bool {
+    if let Some(project) = held {
+        return merging::queued(settings, project);
+    }
+    let on_repo: Vec<ProjectId> = settings
+        .projects
+        .iter()
+        .filter(|project| {
+            github_repo(&project.repo).is_some_and(|of| of.eq_ignore_ascii_case(repo))
+        })
+        .map(|project| project.id)
+        .collect();
+    let watched: Vec<ProjectId> = crate::factory::watched(settings)
+        .into_iter()
+        .map(|watched| watched.project)
+        .filter(|project| on_repo.contains(project))
+        .collect();
+    let deciding = if watched.is_empty() {
+        &on_repo
+    } else {
+        &watched
+    };
+    deciding
+        .iter()
+        .any(|project| merging::queued(settings, *project))
+}
+
 async fn merge_run(
     State(view): State<Arc<View>>,
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
     let run = run_named(&id)?;
+    let settings = on_store(&view.store, |store| store.settings()).await?;
     let held = view
         .leases
         .of_repo(run.repo())
         .and_then(|(project, leased): (ProjectId, Leased)| leased.holding().map(|_| project));
+    if merges_through_its_queue(&settings, run.repo(), held) {
+        return Err(conflict(MERGES_THROUGH_ITS_QUEUE.to_owned()));
+    }
     if let Some(project) = held {
         view.readable().await?;
         return merge_here(&view, run, project).await;
@@ -2760,15 +2841,28 @@ async fn merge_here(view: &View, run: RunId, project: ProjectId) -> Result<Respo
             "the gate has not passed on this pull request's head".to_owned(),
         ));
     };
-    on_tracker(
+    let store = Arc::clone(&view.store);
+    let sent = on_tracker(
         view,
         &settings,
         project,
         run.repo(),
         "the merge was not made",
-        move |tracker, repo| Ok(tracker.merge_pull_request(repo, pr, &pass.sha)?),
+        move |tracker, repo| {
+            let mut unqueued = Ok(true);
+            let sent = tracker.merge_pull_request(repo, pr, &pass.sha, &mut || {
+                unqueued = lock(&store)
+                    .settings()
+                    .map(|settings| !merging::queued(&settings, project));
+                matches!(unqueued, Ok(true))
+            })?;
+            Ok(unqueued.map(|_| sent))
+        },
     )
-    .await?;
+    .await??;
+    if !sent {
+        return Err(conflict(MERGES_THROUGH_ITS_QUEUE.to_owned()));
+    }
     view.answer_made(serde_json::json!({ "merged": true }))
         .await
 }
@@ -3151,7 +3245,9 @@ async fn resolve_conflicts_here(
     generation: u64,
 ) -> Result<Response, ApiError> {
     let ledger = ledger_here(view, generation);
-    let asked = blocking(move || ask_to_resolve_conflicts(&ledger, &*guard, &run)).await?;
+    let asked =
+        blocking(move || ask_to_resolve_conflicts(&ledger, &*guard, &run, CauseStep::Operator))
+            .await?;
     match asked {
         Ok(ConflictsAsk::Recorded | ConflictsAsk::Already) => {
             view.answer_made(serde_json::json!({ "asked": true })).await
@@ -3248,6 +3344,8 @@ fn fleet_field_takes(key: &str) -> Option<String> {
     }
 }
 
+const NO_MERGE_QUEUE: &str = "This build has no merge queue yet.";
+const MERGES_THROUGH_ITS_QUEUE: &str = "This project merges through its queue.";
 const CODEX_FOR_BUILDS: &str = "Choose a Codex model and an effort for builds.";
 
 pub(super) fn codex_sent(
@@ -3398,9 +3496,82 @@ pub(crate) struct ProjectEdit {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     director: Option<String>,
+    #[serde(default, deserialize_with = "known_mode")]
+    #[cfg_attr(test, ts(optional))]
+    merge_queue: Option<MergeQueue>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    release_manager: Option<bool>,
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     machines: Option<Vec<MachineId>>,
+}
+
+fn known_mode<'de, D: Deserializer<'de>>(d: D) -> Result<Option<MergeQueue>, D::Error> {
+    let Some(word) = Option::<String>::deserialize(d)? else {
+        return Ok(None);
+    };
+    match word.as_str() {
+        "off" => Ok(Some(MergeQueue::Off)),
+        "press" => Ok(Some(MergeQueue::Press)),
+        "auto" => Ok(Some(MergeQueue::Auto)),
+        _ => Err(D::Error::unknown_variant(&word, &["off", "press", "auto"])),
+    }
+}
+
+impl ProjectEdit {
+    fn keeps(&self) -> KeptFactory {
+        KeptFactory {
+            machines: self.machines.is_none(),
+            director: self.director.is_none(),
+            priority: self.priority.is_none(),
+            logins: self
+                .login
+                .as_deref()
+                .is_some_and(|login| !login.trim().is_empty()),
+        }
+    }
+
+    fn queue_fields(&self) -> Vec<String> {
+        let named = [
+            (self.merge_queue.is_some(), ProjectFactory::MERGE_QUEUE),
+            (
+                self.release_manager.is_some(),
+                ProjectFactory::RELEASE_MANAGER,
+            ),
+        ];
+        let named = named.into_iter().filter(|(named, _)| *named);
+        named.map(|(_, field)| field.to_owned()).collect()
+    }
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct MergeQueueGate {
+    open: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional, as = "Option<Vec<String>>"))]
+    waits_for: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    refused: Option<String>,
+}
+
+async fn merge_queue(
+    State(view): State<Arc<View>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let project = parse_id(&id, "project", ProjectId)?;
+    let settings = on_store(&view.store, |store| store.settings()).await?;
+    if !settings.projects.iter().any(|held| held.id == project) {
+        return Err(ApiError::NotFound(format!("no project {project} here")));
+    }
+    let shut = MergeQueueGate {
+        open: false,
+        waits_for: Vec::new(),
+        refused: None,
+    };
+    view.answer(to_json(&shut)?).await
 }
 
 async fn project_factory(
@@ -3411,6 +3582,14 @@ async fn project_factory(
 ) -> Result<Response, ApiError> {
     let project = parse_id(&id, "project", ProjectId)?;
     let edit: ProjectEdit = read(&body)?;
+    let keeps = edit.keeps();
+    let fields = edit.queue_fields();
+    if edit.merge_queue.is_some_and(|mode| !mode.is_off()) {
+        return Err(unprocessable_field(
+            NO_MERGE_QUEUE.to_owned(),
+            rules::field::MERGE_QUEUE,
+        ));
+    }
     if edit.login.is_some() && edit.logins.is_some() {
         return Err(unprocessable_field(
             "send either login or logins, not both: name the logins in logins".to_owned(),
@@ -3424,8 +3603,6 @@ async fn project_factory(
             rules::field::DIRECTOR,
         ));
     }
-    // What a client on the previous release sends: the whole setting with `login` alone.
-    let login_only = edit.logins.is_none() && edit.login.is_some();
     let mut named: Vec<String> = Vec::new();
     for login in edit.logins.into_iter().flatten().chain(edit.login) {
         let login = login.trim();
@@ -3456,29 +3633,15 @@ async fn project_factory(
             rules::field::ON,
         )
     };
-    let held_on = settings
-        .project_factory
-        .get(&project)
-        .is_some_and(|factory| factory.on);
+    let held = settings.project_factory.get(&project).cloned();
+    let held = held.unwrap_or_default();
     let mut default_login = None;
     let logins = match named {
         named if !named.is_empty() => {
-            if edit.on && !held_on && !on_github_https(&held_project.repo) {
+            if edit.on && !held.on && !on_github_https(&held_project.repo) {
                 return Err(refused_url());
             }
-            // A `login`-only edit naming the stored first login keeps the stored list, so a
-            // client on the previous release that toggles the pause does not cut it to one.
-            let stored = settings
-                .project_factory
-                .get(&project)
-                .map(|factory| &factory.logins)
-                .filter(|stored| {
-                    login_only
-                        && stored
-                            .first()
-                            .is_some_and(|first| first.eq_ignore_ascii_case(&named[0]))
-                });
-            stored.cloned().unwrap_or(named)
+            named
         }
         _ if !edit.on => Vec::new(),
         _ => {
@@ -3489,7 +3652,7 @@ async fn project_factory(
             if let Some(answer) = view.at_coordinator(&headers, &path, &body).await? {
                 return Ok(answer);
             }
-            if held_on {
+            if held.on {
                 return Err(unprocessable_field(
                     format!(
                         "the factory of {:?} is on, and acts as its login: an edit of it names \
@@ -3533,24 +3696,29 @@ async fn project_factory(
             }
         }
     };
-    let held = settings.project_factory.get(&project);
-    let held_arbiter = held
-        .map(|factory| factory.arbiter.as_str())
-        .unwrap_or_default();
-    let held_director = held
-        .map(|factory| factory.director.as_str())
-        .unwrap_or_default();
-    let arbiter = held_arbiter.to_owned();
-    let director_changed = given_director.is_some_and(|director| director != held_director);
-    let director = given_director.unwrap_or(held_director).to_owned();
-    let logins_changed = held.is_none_or(|factory| {
-        factory.logins.len() != logins.len()
-            || factory
-                .logins
-                .iter()
-                .zip(&logins)
-                .any(|(held, given)| !held.eq_ignore_ascii_case(given))
-    });
+    let mut factory = ProjectFactory {
+        on: edit.on,
+        logins,
+        paused: edit.paused,
+        arbiter: held.arbiter.clone(),
+        director: given_director.unwrap_or_default().to_owned(),
+        priority: edit.priority.unwrap_or_default(),
+        merge_queue: edit.merge_queue.unwrap_or_default(),
+        release_manager: edit.release_manager.unwrap_or_default(),
+        machines: edit.machines.into_iter().flatten().collect(),
+        ..ProjectFactory::default()
+    };
+    fill_unnamed(&settings, &project, &mut factory, &keeps);
+    let queue = held.queue_with(&factory, &fields);
+    let mut factory = factory.with_queue(queue);
+    let (director, logins) = (&factory.director, &factory.logins);
+    let director_changed = *director != held.director;
+    let logins_changed = held.logins.len() != logins.len()
+        || held
+            .logins
+            .iter()
+            .zip(logins)
+            .any(|(held, given)| !held.eq_ignore_ascii_case(given));
     if !director.is_empty() {
         let refused = |reason: DirectorRefusal| {
             unprocessable_field(
@@ -3562,13 +3730,13 @@ async fn project_factory(
             )
         };
         if director_changed {
-            if let Some(reason) = director_refusal(&director, &logins, &[]) {
+            if let Some(reason) = director_refusal(director, logins, &[]) {
                 return Err(refused(reason));
             }
         } else if logins_changed
             && let Some(login) = logins
                 .iter()
-                .find(|login| login.eq_ignore_ascii_case(&director))
+                .find(|login| login.eq_ignore_ascii_case(director))
         {
             return Err(refused(DirectorRefusal::FactoryLogin(login.clone())));
         }
@@ -3590,20 +3758,13 @@ async fn project_factory(
                     rules::field::DIRECTOR,
                 ));
             };
-            if let Some(reason) = director_refusal(&director, &logins, &instructors) {
+            if let Some(reason) = director_refusal(director, logins, &instructors) {
                 return Err(refused(reason));
             }
         }
     }
-    let held_machines = held
-        .map(|factory| factory.machines.clone())
-        .unwrap_or_default();
-    let machines: BTreeSet<MachineId> = match edit.machines {
-        Some(given) => given.into_iter().collect(),
-        None => held_machines.clone(),
-    };
-    if let Some(unknown) = machines.iter().find(|machine| {
-        !held_machines.contains(machine) && !settings.machines.iter().any(|m| m.id == **machine)
+    if let Some(unknown) = factory.machines.iter().find(|machine| {
+        !held.machines.contains(machine) && !settings.machines.iter().any(|m| m.id == **machine)
     }) {
         return Err(unprocessable_field(
             format!(
@@ -3614,36 +3775,36 @@ async fn project_factory(
             rules::field::MACHINES,
         ));
     }
-    let ProjectFactory {
-        merge_queue,
-        release_manager,
-        ..
-    } = settings
-        .project_factory
-        .get(&project)
-        .cloned()
-        .unwrap_or_default();
-    let factory = ProjectFactory {
-        on: edit.on,
-        logins,
-        paused: edit.paused,
-        arbiter,
-        director,
-        priority: edit
-            .priority
-            .unwrap_or_else(|| settings.priority_of(project)),
-        machines,
-        merge_queue,
-        release_manager,
-        ..ProjectFactory::default()
-    };
     view.readable().await?;
-    view.edit(Edit::SetProjectFactory {
-        project,
-        factory: factory.clone(),
-        fields: Vec::new(),
-    })
-    .await?;
+    let stamp = view
+        .edit(Edit::SetProjectFactory {
+            project,
+            factory: factory.clone(),
+            fields: fields.clone(),
+            keeps,
+        })
+        .await?;
+    let keys = [
+        SettingKey::ProjectFactory(project),
+        SettingKey::ProjectQueue(project),
+    ];
+    if let Some(mut held) = view.held_since(&keys, stamp).await {
+        if let Some(stored) = held.project_factory.remove(&project) {
+            let queue_key = StampKey::Setting(SettingKey::ProjectQueue(project));
+            let brought_the_queue = held.stamps.get(&queue_key).is_some_and(|at| *at >= stamp);
+            factory = if brought_the_queue {
+                stored
+            } else {
+                let queue = stored.queue_with(&factory, &fields);
+                stored.with_queue(queue)
+            };
+        }
+    } else if let Some(held) = view.held_after_save().await {
+        fill_unnamed(&held, &project, &mut factory, &keeps);
+        let ours = held.project_factory.get(&project).cloned();
+        let queue = ours.unwrap_or_default().queue_with(&factory, &fields);
+        factory = factory.with_queue(queue);
+    }
     // A login is no secret, but it is hidden like any string while the store reads, and is given in
     // the clear when the rest of the answer is unreadable.
     let default_login = default_login.filter(|login| secrets::is_login(login));
@@ -3779,14 +3940,13 @@ async fn project_host(
             host: host.clone(),
         })
         .await?;
-    // Numbered here, so this machine's copy holds it already, unless the role moved on while
-    // the edit was made: then the answer is the setting as sent.
-    let key = StampKey::Setting(SettingKey::ProjectHost(project));
-    let held = on_store(&view.store, |store| store.settings()).await?;
-    if held.stamps.get(&key).is_some_and(|at| *at >= stamp)
-        && let Some(stored) = held.project_host.get(&project)
+    let held = view
+        .held_since(&[SettingKey::ProjectHost(project)], stamp)
+        .await;
+    if let Some(mut held) = held
+        && let Some(stored) = held.project_host.remove(&project)
     {
-        host = stored.clone();
+        host = stored;
     }
     view.answer_made(serde_json::json!({ "host": to_json(&host)? }))
         .await
@@ -3795,6 +3955,70 @@ async fn project_host(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod the_copy_after_a_save {
+        use std::time::Duration;
+
+        use super::*;
+
+        const KEY: SettingKey = SettingKey::ProjectFactory(ProjectId(uuid::Uuid::from_u128(7)));
+        const LOOKED: Duration = Duration::from_millis(500);
+        const LONG: Duration = Duration::from_secs(60);
+
+        fn stamp(seq: u64) -> Stamp {
+            Stamp {
+                seq,
+                by: MachineId(uuid::Uuid::from_u128(1)),
+            }
+        }
+
+        fn copy_at(seq: u64) -> SharedSettings {
+            SharedSettings {
+                seq,
+                stamps: [(StampKey::Setting(KEY), stamp(seq))].into(),
+                ..SharedSettings::default()
+            }
+        }
+
+        fn store_in(dir: &tempfile::TempDir) -> Arc<Mutex<Store>> {
+            let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
+            assert!(store.apply_settings(copy_at(1)).unwrap());
+            Arc::new(Mutex::new(store))
+        }
+
+        #[tokio::test]
+        async fn a_wait_for_the_copy_reads_the_settings_again_only_when_the_store_changes() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = store_in(&dir);
+            let keys = [KEY];
+            let wait = copy_since(&store, &keys, stamp(2), LONG);
+            tokio::pin!(wait);
+            assert_eq!(tokio::time::timeout(LOOKED, &mut wait).await.ok(), None);
+
+            let unannounced = serde_json::to_string(&copy_at(2)).unwrap();
+            rusqlite::Connection::open(dir.path().join("foundry.db"))
+                .unwrap()
+                .execute("UPDATE settings SET seq = 2, settings = ?1", [&unannounced])
+                .unwrap();
+            assert_eq!(tokio::time::timeout(LOOKED, &mut wait).await.ok(), None);
+
+            assert!(lock(&store).apply_settings(copy_at(3)).unwrap());
+            let held = tokio::time::timeout(LONG / 2, wait).await.unwrap();
+            assert_eq!(held, Some(copy_at(3)));
+        }
+
+        #[tokio::test]
+        async fn a_wait_ends_at_its_limit_when_the_copy_that_came_is_an_older_one() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = store_in(&dir);
+            let keys = [KEY];
+            let wait = copy_since(&store, &keys, stamp(3), LOOKED * 2);
+            tokio::pin!(wait);
+            assert_eq!(tokio::time::timeout(LOOKED, &mut wait).await.ok(), None);
+            assert!(lock(&store).apply_settings(copy_at(2)).unwrap());
+            assert_eq!(wait.await, None);
+        }
+    }
 
     mod factory_build_session {
         use super::*;
@@ -6129,12 +6353,15 @@ mod view_tests {
         pooled: Pooled,
         tracker: Lent,
         heard: Heard,
+        arrives: Arrives,
         addr: SocketAddr,
         tasks: Vec<JoinHandle<()>>,
         _dir: TempDir,
     }
 
     type Heard = Arc<Mutex<Vec<(String, bool, Option<String>)>>>;
+
+    type Arrives = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
 
     type Asked = Arc<Mutex<Vec<(String, Vec<String>)>>>;
 
@@ -6281,6 +6508,7 @@ mod view_tests {
             let addr = listener.local_addr().unwrap();
             peers.serve_calls(addr, crate::api::carries);
             let heard: Heard = Arc::default();
+            let arrives: Arrives = Arc::default();
             let app = view_router(View {
                 store: store.clone(),
                 peers: peers.clone(),
@@ -6302,20 +6530,25 @@ mod view_tests {
                 )))),
             })
             .layer(axum::middleware::from_fn({
-                let heard = heard.clone();
+                let (heard, arrives) = (heard.clone(), arrives.clone());
                 move |request: axum::extract::Request, next: axum::middleware::Next| {
-                    let heard = heard.clone();
+                    let (heard, arrives) = (heard.clone(), arrives.clone());
                     async move {
                         let content_type = request
                             .headers()
                             .get(axum::http::header::CONTENT_TYPE)
                             .and_then(|value| value.to_str().ok())
                             .map(str::to_owned);
+                        let carried = request.headers().contains_key(CARRIED);
                         heard.lock().unwrap().push((
                             request.uri().path().to_owned(),
-                            request.headers().contains_key(CARRIED),
+                            carried,
                             content_type,
                         ));
+                        let happens = arrives.lock().unwrap().take_if(|_| carried);
+                        if let Some(happens) = happens {
+                            happens();
+                        }
                         next.run(request).await
                     }
                 }
@@ -6344,6 +6577,7 @@ mod view_tests {
                 pooled,
                 tracker,
                 heard,
+                arrives,
                 addr,
                 tasks,
                 _dir: dir,
@@ -8061,6 +8295,166 @@ mod view_tests {
             );
             tokio::time::sleep(Duration::from_millis(300)).await;
             assert_eq!(factory_of(&fresh[0]), None);
+        }
+    }
+
+    mod the_merge_queue_setting {
+        use super::*;
+        use foundry_proto::factory::MergeQueue;
+
+        const NOT_YET: &str = "This build has no merge queue yet.";
+
+        fn stored(machine: &Served, factory: ProjectFactory) {
+            let mut store = machine.store.lock().unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            settings.project_factory.insert(project_id(), factory);
+            assert!(store.apply_settings(settings).unwrap());
+        }
+
+        fn opened() -> ProjectFactory {
+            ProjectFactory {
+                merge_queue: MergeQueue::Auto,
+                release_manager: false,
+                ..ProjectFactory::default()
+            }
+        }
+
+        async fn refused(machine: &Served, body: Value) -> Value {
+            let (status, answer) = machine.post(&project_path(), Some(body.clone())).await;
+            assert_eq!(status, 422, "{body}: {answer}");
+            answer
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_edit_of_the_priority_alone_keeps_both() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            stored(alone, opened());
+            let (status, answer) = alone
+                .post(
+                    &project_path(),
+                    Some(json!({ "on": false, "paused": false, "priority": "high" })),
+                )
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["factory"]["merge_queue"], "auto");
+            assert_eq!(answer["factory"]["release_manager"], json!(false));
+            let kept = ProjectFactory {
+                priority: Priority::High,
+                ..opened()
+            };
+            until(|| factory_of(alone).as_ref() == Some(&kept)).await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn press_and_auto_are_refused_and_nothing_is_saved() {
+            let fleet = fleet(2, &format!("https://github.com/{REPO}"), None).await;
+            for machine in fleet.iter() {
+                for mode in ["press", "auto"] {
+                    for on in [false, true] {
+                        let answer = refused(
+                            machine,
+                            json!({
+                                "on": on, "paused": true, "release_manager": false,
+                                "merge_queue": mode
+                            }),
+                        )
+                        .await;
+                        assert_eq!(answer["error"], NOT_YET);
+                        assert_eq!(answer["field"], "merge_queue");
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(factory_of(&fleet[0]), None);
+            assert_eq!(factory_of(&fleet[1]), None);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_mode_no_build_has_is_refused_and_the_stored_one_is_kept() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            stored(alone, opened());
+            refused(
+                alone,
+                json!({ "on": false, "paused": true, "merge_queue": "batched" }),
+            )
+            .await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(factory_of(alone), Some(opened()));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn off_and_the_release_manager_switch_are_taken() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            stored(
+                alone,
+                ProjectFactory {
+                    merge_queue: MergeQueue::Press,
+                    ..ProjectFactory::default()
+                },
+            );
+            for (edit, merge_queue, release_manager) in [
+                (
+                    json!({ "release_manager": false }),
+                    MergeQueue::Press,
+                    false,
+                ),
+                (json!({ "merge_queue": "off" }), MergeQueue::Off, false),
+                (json!({ "release_manager": true }), MergeQueue::Off, true),
+            ] {
+                let mut body = json!({ "on": false, "paused": false });
+                body.as_object_mut()
+                    .unwrap()
+                    .extend(edit.as_object().unwrap().clone());
+                let asked = std::time::Instant::now();
+                let (status, answer) = alone.post(&project_path(), Some(body)).await;
+                assert_eq!(status, 200, "{edit}: {answer}");
+                assert!(asked.elapsed() < super::super::COPY_WAIT, "{edit}");
+                let saved = ProjectFactory {
+                    merge_queue,
+                    release_manager,
+                    ..ProjectFactory::default()
+                };
+                until(|| factory_of(alone).as_ref() == Some(&saved)).await;
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn the_queue_is_not_open_whatever_is_stored() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            let path = format!("/api/projects/{}/merge-queue", project_id());
+            assert_eq!(alone.get(&path).await, (200, json!({ "open": false })));
+            for merge_queue in [MergeQueue::Off, MergeQueue::Press, MergeQueue::Auto] {
+                for release_manager in [true, false] {
+                    stored(
+                        alone,
+                        ProjectFactory {
+                            merge_queue,
+                            release_manager,
+                            ..ProjectFactory::default()
+                        },
+                    );
+                    assert_eq!(alone.get(&path).await, (200, json!({ "open": false })));
+                }
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn the_queue_of_a_project_not_here_is_not_found() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            for id in ["00000000-0000-0000-0000-00000000dead", "not-an-id"] {
+                let path = format!("/api/projects/{id}/merge-queue");
+                let (status, answer) = fleet[0].get(&path).await;
+                assert_eq!(status, 404, "{id}: {answer}");
+                assert!(
+                    answer["error"].to_string().contains("no project"),
+                    "{id}: {answer}"
+                );
+            }
         }
     }
 
@@ -10324,7 +10718,7 @@ mod view_tests {
             }
 
             impl Tracker for TakenOnTheRead {
-                crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merge_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, ref_checks);
+                crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merge_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks);
 
                 fn merged_hold(
                     &self,
@@ -10384,7 +10778,7 @@ mod view_tests {
         }
 
         impl Tracker for Refusing {
-            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merge_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, ref_checks);
+            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merge_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks);
 
             fn issue_labels(
                 &self,
@@ -11160,7 +11554,7 @@ mod view_tests {
         }
 
         impl Tracker for Refusing {
-            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, ref_checks);
+            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks);
 
             fn retry_stuck(
                 &self,
@@ -11171,7 +11565,13 @@ mod view_tests {
                 Tracker::retry_stuck(self.hub(), repo, issue, approved_at)
             }
 
-            fn merge_pull_request(&self, _: &str, _: u64, _: &str) -> Result<(), TrackerError> {
+            fn merge_pull_request(
+                &self,
+                _: &str,
+                _: u64,
+                _: &str,
+                _: &mut dyn FnMut() -> bool,
+            ) -> Result<bool, TrackerError> {
                 Err((self.error)())
             }
         }
@@ -11351,7 +11751,10 @@ mod view_tests {
             held(holder, 3);
             ready_run(holder, 3, Some(HEAD));
             pull_at(holder, HEAD);
-            holder.hub.merge_pull_request(REPO, PR, HEAD).unwrap();
+            holder
+                .hub
+                .merge_pull_request(REPO, PR, HEAD, &mut || true)
+                .unwrap();
             let (status, answer) = holder.post(&merge_path(), None).await;
             assert_eq!(status, 200, "{answer}");
             assert_eq!(answer["merged"], json!(true), "{answer}");
@@ -11404,6 +11807,692 @@ mod view_tests {
                 [(Op::MergePullRequest, format!("{PR} {HEAD}"))]
             );
             assert_eq!(other.hub.calls(), [], "only the holder calls GitHub");
+        }
+
+        mod while_the_queue_is_on {
+            use super::*;
+            use foundry_proto::factory::MergeQueue;
+            use foundry_proto::settings::{KeptFactory, SettingKey, Stamp, StampKey};
+
+            const THROUGH_THE_QUEUE: &str = "This project merges through its queue.";
+
+            fn queued(machine: &Served, mode: MergeQueue) {
+                queued_in(&machine.store, project_id(), mode);
+            }
+
+            fn changed_in(
+                store: &Mutex<Store>,
+                project: ProjectId,
+                change: impl FnOnce(&mut ProjectFactory),
+            ) {
+                let mut store = store.lock().unwrap();
+                let mut settings = store.settings().unwrap();
+                settings.seq += 1;
+                change(settings.project_factory.get_mut(&project).unwrap());
+                assert!(store.apply_settings(settings).unwrap());
+            }
+
+            fn queued_in(store: &Mutex<Store>, project: ProjectId, mode: MergeQueue) {
+                changed_in(store, project, |factory| factory.merge_queue = mode);
+            }
+
+            fn chosen_by(store: &Mutex<Store>, by: MachineId, mode: MergeQueue) {
+                let mut store = store.lock().unwrap();
+                let mut settings = store.settings().unwrap();
+                settings.seq += 1;
+                let at = Stamp {
+                    seq: settings.seq,
+                    by,
+                };
+                let key = SettingKey::ProjectQueue(project_id());
+                settings.stamps.insert(StampKey::Setting(key), at);
+                let factory = settings.project_factory.get_mut(&project_id());
+                factory.unwrap().merge_queue = mode;
+                assert!(store.apply_settings(settings).unwrap());
+            }
+
+            fn off() -> Option<ProjectFactory> {
+                on().map(|factory| ProjectFactory {
+                    on: false,
+                    ..factory
+                })
+            }
+
+            async fn two_projects_on_one_repo(
+                first: Option<ProjectFactory>,
+                second: Option<ProjectFactory>,
+            ) -> Vec<Served> {
+                let repo = format!("https://github.com/{REPO}");
+                fleet_of(
+                    1,
+                    &[
+                        (other_project(), &repo, first),
+                        (project_id(), &repo, second),
+                    ],
+                )
+                .await
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn the_holder_refuses_the_merge_and_sends_nothing_to_github() {
+                for mode in [MergeQueue::Press, MergeQueue::Auto] {
+                    let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                    let holder = &fleet[0];
+                    held(holder, 3);
+                    ready_run(holder, 3, Some(HEAD));
+                    pull_at(holder, HEAD);
+                    queued(holder, mode);
+                    let (status, answer) = holder.post(&merge_path(), None).await;
+                    assert_eq!(status, 409, "{answer}");
+                    assert_eq!(error_of(&answer), THROUGH_THE_QUEUE);
+                    let (status, body) = holder
+                        .send("POST", &merge_path(), None, &[(CARRIED, "1")])
+                        .await;
+                    assert_eq!(status, 409, "{body}");
+                    assert!(body.contains(THROUGH_THE_QUEUE), "{body}");
+                    assert_eq!(holder.hub.calls(), []);
+                    assert!(!merged(holder));
+
+                    queued(holder, MergeQueue::Off);
+                    let (status, answer) = holder.post(&merge_path(), None).await;
+                    assert_eq!(status, 200, "{answer}");
+                }
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_merge_carried_from_a_machine_that_sees_no_queue_is_refused_at_the_holder() {
+                let fleet = fleet(2, &format!("https://github.com/{REPO}"), on()).await;
+                let (holder, other) = (&fleet[0], &fleet[1]);
+                held(holder, 3);
+                holder.write_status(holding(3, 4));
+                ready_run(holder, 3, Some(HEAD));
+                pull_at(holder, HEAD);
+                until(|| other.statuses().len() == 1).await;
+                let (store, by) = (holder.store.clone(), holder.me);
+                *holder.arrives.lock().unwrap() = Some(Box::new(move || {
+                    chosen_by(&store, by, MergeQueue::Auto);
+                }));
+                assert!(factory_of(other).unwrap().merge_queue.is_off());
+
+                let (status, answer) = other.post(&merge_path(), None).await;
+                assert_eq!(status, 409, "{answer}");
+                assert_eq!(error_of(&answer), THROUGH_THE_QUEUE);
+                assert_eq!(
+                    holder.heard.lock().unwrap().clone(),
+                    [(merge_path(), true, None)]
+                );
+                assert_eq!(holder.hub.calls(), []);
+                assert_eq!(other.hub.calls(), []);
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_machine_that_holds_no_lease_refuses_it_too() {
+                let fleet = fleet(1, "https://github.com/RawPHP/SoftFac.git", on()).await;
+                let alone = &fleet[0];
+                queued(alone, MergeQueue::Press);
+                let (status, answer) = alone.post(&merge_path(), None).await;
+                assert_eq!(status, 409, "{answer}");
+                assert_eq!(error_of(&answer), THROUGH_THE_QUEUE);
+                assert_eq!(alone.hub.calls(), []);
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn the_holder_reads_the_queue_of_the_project_it_holds_and_of_no_other_on_the_repo()
+             {
+                for other in [off(), on()] {
+                    let fleet = two_projects_on_one_repo(other, on()).await;
+                    let holder = &fleet[0];
+                    held(holder, 3);
+                    ready_run(holder, 3, Some(HEAD));
+                    pull_at(holder, HEAD);
+
+                    queued(holder, MergeQueue::Press);
+                    let (status, answer) = holder.post(&merge_path(), None).await;
+                    assert_eq!(status, 409, "{answer}");
+                    assert_eq!(error_of(&answer), THROUGH_THE_QUEUE);
+                    assert_eq!(holder.hub.calls(), []);
+
+                    queued(holder, MergeQueue::Off);
+                    queued_in(&holder.store, other_project(), MergeQueue::Press);
+                    let (status, answer) = holder.post(&merge_path(), None).await;
+                    assert_eq!(status, 200, "{answer}");
+                    assert!(merged(holder));
+                }
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn with_no_lease_here_the_project_whose_factory_is_on_says_whether_there_is_a_queue()
+             {
+                for (first, second, asked, refused) in [
+                    (off(), on(), other_project(), false),
+                    (off(), on(), project_id(), true),
+                    (off(), off(), other_project(), true),
+                    (off(), off(), project_id(), true),
+                ] {
+                    let fleet = two_projects_on_one_repo(first, second).await;
+                    let alone = &fleet[0];
+                    queued_in(&alone.store, asked, MergeQueue::Auto);
+                    let (_, answer) = alone.post(&merge_path(), None).await;
+                    assert_eq!(
+                        error_of(&answer) == THROUGH_THE_QUEUE,
+                        refused,
+                        "{asked}: {answer}"
+                    );
+                    assert_eq!(alone.hub.calls(), []);
+                }
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn with_no_lease_here_a_project_run_by_its_host_switch_says_whether_there_is_a_queue()
+             {
+                for (asked, refused) in [(other_project(), false), (project_id(), true)] {
+                    let fleet = two_projects_on_one_repo(off(), off()).await;
+                    let alone = &fleet[0];
+                    {
+                        let mut store = alone.store.lock().unwrap();
+                        let mut settings = store.settings().unwrap();
+                        settings.seq += 1;
+                        settings.project_host.insert(
+                            project_id(),
+                            foundry_proto::factory::ProjectHost {
+                                on: true,
+                                paused: false,
+                                login: "softfac-bot".into(),
+                                options: foundry_proto::factory::HostOptions::Vims(
+                                    foundry_proto::factory::VimsOptions {
+                                        template: "portal".into(),
+                                        gate_template: "gate".into(),
+                                    },
+                                ),
+                            },
+                        );
+                        assert!(store.apply_settings(settings).unwrap());
+                    }
+                    queued_in(&alone.store, asked, MergeQueue::Auto);
+                    let (_, answer) = alone.post(&merge_path(), None).await;
+                    assert_eq!(
+                        error_of(&answer) == THROUGH_THE_QUEUE,
+                        refused,
+                        "{asked}: {answer}"
+                    );
+                    assert_eq!(alone.hub.calls(), []);
+                }
+            }
+
+            #[derive(PartialEq)]
+            enum At {
+                ConfigRead,
+                Merge,
+                UnsentMerge,
+            }
+
+            struct Meanwhile {
+                hub: Arc<FakeGitHub>,
+                at: At,
+                happens: Box<dyn Fn() + Send + Sync>,
+            }
+
+            fn while_at(machine: &Served, at: At, happens: impl Fn() + Send + Sync + 'static) {
+                *machine.tracker.lock().unwrap() = Some(Arc::new(Meanwhile {
+                    hub: machine.hub.clone(),
+                    at,
+                    happens: Box::new(happens),
+                }));
+            }
+
+            fn meanwhile(machine: &Served, happens: impl Fn() + Send + Sync + 'static) {
+                while_at(machine, At::Merge, happens);
+            }
+
+            impl Meanwhile {
+                fn hub(&self) -> &FakeGitHub {
+                    &self.hub
+                }
+            }
+
+            impl Tracker for Meanwhile {
+                crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merged_hold, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, instructor_words);
+
+                fn retry_stuck(
+                    &self,
+                    repo: &str,
+                    issue: u64,
+                    approved_at: &str,
+                ) -> Result<Retried, TrackerError> {
+                    Tracker::retry_stuck(self.hub(), repo, issue, approved_at)
+                }
+
+                fn default_branch(&self, repo: &str) -> Result<String, TrackerError> {
+                    if self.at == At::ConfigRead {
+                        (self.happens)();
+                    }
+                    Tracker::default_branch(self.hub(), repo)
+                }
+
+                fn merge_pull_request(
+                    &self,
+                    repo: &str,
+                    pull: u64,
+                    sha: &str,
+                    may_send: &mut dyn FnMut() -> bool,
+                ) -> Result<bool, TrackerError> {
+                    (self.happens)();
+                    if self.at == At::UnsentMerge {
+                        return Ok(false);
+                    }
+                    Tracker::merge_pull_request(self.hub(), repo, pull, sha, may_send)
+                }
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_merge_the_tracker_did_not_send_is_never_answered_as_merged() {
+                let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                let holder = &fleet[0];
+                held(holder, 3);
+                ready_run(holder, 3, Some(HEAD));
+                pull_at(holder, HEAD);
+                while_at(holder, At::UnsentMerge, || {});
+                assert!(factory_of(holder).unwrap().merge_queue.is_off());
+                let (status, answer) = holder.post(&merge_path(), None).await;
+                assert_eq!(status, 409, "{answer}");
+                assert_ne!(answer["merged"], true, "{answer}");
+                assert_eq!(holder.hub.writes(), []);
+                assert!(!merged(holder));
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_save_keeps_and_answers_the_settings_changed_while_it_reads_github_unless_it_names_them()
+             {
+                for (named, merge_queue, release_manager) in [
+                    (json!({}), MergeQueue::Auto, false),
+                    (json!({"merge_queue": "off"}), MergeQueue::Off, false),
+                    (json!({"release_manager": true}), MergeQueue::Auto, true),
+                ] {
+                    let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                    let alone = &fleet[0];
+                    alone.hub.set_tip(REPO, "main", HEAD);
+                    let config = "factory:\n  instructors: [tomkaczocha]\n  base: main\n  \
+                                  provision: [cargo fetch]\n  gate:\n    - cargo test\n  \
+                                  limits: { minutes: 90, gate_retries: 2 }\n  autonomy: pr\n";
+                    alone.hub.put_file(REPO, ".dw/config.yml", HEAD, config);
+                    let store = alone.store.clone();
+                    let limited = MachineId::random();
+                    while_at(alone, At::ConfigRead, move || {
+                        changed_in(&store, project_id(), |factory| {
+                            factory.merge_queue = MergeQueue::Auto;
+                            factory.release_manager = false;
+                            factory.machines = [limited].into();
+                            factory.priority = Priority::High;
+                        });
+                    });
+                    let mut body = json!({
+                        "on": true, "paused": true,
+                        "director": "foundry-director",
+                        "logins": ["softfac-bot"],
+                    });
+                    for (field, value) in named.as_object().unwrap() {
+                        body[field] = value.clone();
+                    }
+                    let (status, answer) = alone.post(&project_path(), Some(body)).await;
+                    assert_eq!(status, 200, "{answer}");
+                    let stored = ProjectFactory {
+                        paused: true,
+                        director: "foundry-director".into(),
+                        merge_queue,
+                        release_manager,
+                        machines: [limited].into(),
+                        priority: Priority::High,
+                        ..on().unwrap()
+                    };
+                    assert_eq!(factory_of(alone).unwrap(), stored, "{named}");
+                    let answered: ProjectFactory =
+                        serde_json::from_value(answer["factory"].clone()).unwrap();
+                    assert_eq!(answered, stored.with_legacy_login(), "{named}");
+                }
+            }
+
+            #[test]
+            fn a_save_keeps_exactly_the_settings_its_body_does_not_name() {
+                use super::super::super::ProjectEdit;
+
+                let parsed = |named: Value| {
+                    let mut body = json!({"on": true, "paused": false});
+                    for (field, value) in named.as_object().unwrap() {
+                        body[field] = value.clone();
+                    }
+                    serde_json::from_value::<ProjectEdit>(body).unwrap()
+                };
+                let all = KeptFactory {
+                    machines: true,
+                    director: true,
+                    priority: true,
+                    logins: false,
+                };
+                let keeps = |named: Value| parsed(named).keeps();
+                assert_eq!(keeps(json!({})), all);
+                for not_named in [
+                    json!({"logins": ["builder"]}),
+                    json!({"login": ""}),
+                    json!({"login": " "}),
+                    json!({"login": null}),
+                ] {
+                    assert_eq!(keeps(not_named.clone()), all, "{not_named}");
+                }
+                for (named, kept) in [
+                    (
+                        json!({"machines": []}),
+                        KeptFactory {
+                            machines: false,
+                            ..all
+                        },
+                    ),
+                    (
+                        json!({"director": ""}),
+                        KeptFactory {
+                            director: false,
+                            ..all
+                        },
+                    ),
+                    (
+                        json!({"login": "builder"}),
+                        KeptFactory {
+                            logins: true,
+                            ..all
+                        },
+                    ),
+                    (
+                        json!({"priority": "normal"}),
+                        KeptFactory {
+                            priority: false,
+                            ..all
+                        },
+                    ),
+                ] {
+                    assert_eq!(keeps(named.clone()), kept, "{named}");
+                }
+                for (named, fields) in [
+                    (json!({}), &[][..]),
+                    (json!({"merge_queue": null, "release_manager": null}), &[]),
+                    (json!({"merge_queue": "off"}), &["merge_queue"]),
+                    (json!({"release_manager": false}), &["release_manager"]),
+                    (
+                        json!({"merge_queue": "off", "release_manager": true}),
+                        &["merge_queue", "release_manager"],
+                    ),
+                ] {
+                    assert_eq!(keeps(named.clone()), all, "{named}");
+                    assert_eq!(parsed(named.clone()).queue_fields(), fields, "{named}");
+                }
+            }
+
+            const CONFIG: &str = "factory:\n  instructors: [tomkaczocha]\n  base: main\n  \
+                                  provision: [cargo fetch]\n  gate:\n    - cargo test\n  \
+                                  limits: { minutes: 90, gate_retries: 2 }\n  autonomy: pr\n";
+
+            fn answered(answer: &Value) -> ProjectFactory {
+                serde_json::from_value(answer["factory"].clone()).unwrap()
+            }
+
+            fn changed_there(factory: &mut ProjectFactory, limited: MachineId) {
+                factory.logins.push("second-bot".into());
+                factory.merge_queue = MergeQueue::Auto;
+                factory.release_manager = false;
+                factory.machines = [limited].into();
+                factory.priority = Priority::High;
+            }
+
+            fn runs_sql(
+                machine: &Served,
+                sql: impl Into<String>,
+            ) -> impl Fn() + Send + Sync + 'static {
+                let path = machine._dir.path().join("foundry.db");
+                let sql = sql.into();
+                move || {
+                    rusqlite::Connection::open(&path)
+                        .unwrap()
+                        .execute_batch(&sql)
+                        .unwrap();
+                }
+            }
+
+            const TAKES_NO_COPY: &str = "CREATE TRIGGER takes_no_copy BEFORE UPDATE ON settings \
+                                         BEGIN SELECT RAISE(IGNORE); END";
+
+            const UNREADABLE_ONCE_SAVED: &str = "CREATE TRIGGER unreadable_once_saved AFTER UPDATE ON settings \
+                 BEGIN UPDATE settings SET settings = 'unreadable'; END";
+
+            async fn saved_through_another_machine(takes_the_copy: bool, named: Value) {
+                let fleet = fleet(2, &format!("https://github.com/{REPO}"), on()).await;
+                let (acting, other) = (&fleet[0], &fleet[1]);
+                other.hub.set_tip(REPO, "main", HEAD);
+                other.hub.put_file(REPO, ".dw/config.yml", HEAD, CONFIG);
+                let limited = MachineId::random();
+                let runtime = tokio::runtime::Handle::current();
+                let coordinator = acting.coordinator.clone();
+                let store = other.store.clone();
+                let freeze = runs_sql(other, TAKES_NO_COPY);
+                while_at(other, At::ConfigRead, move || {
+                    let mut factory = on().unwrap();
+                    changed_there(&mut factory, limited);
+                    let edit = Edit::SetProjectFactory {
+                        project: project_id(),
+                        factory,
+                        fields: vec![
+                            ProjectFactory::MERGE_QUEUE.into(),
+                            ProjectFactory::RELEASE_MANAGER.into(),
+                        ],
+                        keeps: KeptFactory::default(),
+                    };
+                    let earlier = runtime.block_on(coordinator.edit(edit)).unwrap();
+                    if !takes_the_copy {
+                        changed_in(&store, project_id(), |factory| {
+                            changed_there(factory, limited);
+                        });
+                        let mut store = store.lock().unwrap();
+                        let mut copy = store.settings().unwrap();
+                        let key = SettingKey::ProjectFactory(project_id());
+                        copy.seq += 1;
+                        copy.stamps.insert(StampKey::Setting(key), earlier);
+                        assert!(store.apply_settings(copy).unwrap());
+                        freeze();
+                    }
+                });
+                let mut body = json!({
+                    "on": true, "paused": true,
+                    "director": "foundry-director", "login": "softfac-bot",
+                });
+                let mut stored = ProjectFactory {
+                    paused: true,
+                    director: "foundry-director".into(),
+                    ..on().unwrap()
+                };
+                changed_there(&mut stored, limited);
+                for (field, value) in named.as_object().unwrap() {
+                    body[field] = value.clone();
+                    match field.as_str() {
+                        ProjectFactory::MERGE_QUEUE => {
+                            stored.merge_queue = serde_json::from_value(value.clone()).unwrap();
+                        }
+                        ProjectFactory::RELEASE_MANAGER => {
+                            stored.release_manager = value.as_bool().unwrap();
+                        }
+                        other => panic!("{other} is no queue setting"),
+                    }
+                }
+                let (status, answer) = other.post(&project_path(), Some(body)).await;
+                assert_eq!(status, 200, "{answer}");
+                assert_eq!(
+                    factory_of(acting).unwrap(),
+                    stored,
+                    "{takes_the_copy} {named}"
+                );
+                assert_eq!(
+                    answered(&answer),
+                    stored.with_legacy_login(),
+                    "{takes_the_copy} {named}"
+                );
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_save_through_a_machine_that_does_not_act_answers_what_the_acting_one_stored()
+            {
+                for takes_the_copy in [true, false] {
+                    saved_through_another_machine(takes_the_copy, json!({})).await;
+                }
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_queue_setting_the_save_names_is_answered_as_sent_when_no_copy_comes() {
+                tokio::join!(
+                    saved_through_another_machine(false, json!({"merge_queue": "off"})),
+                    saved_through_another_machine(false, json!({"release_manager": true})),
+                );
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_queue_setting_the_save_names_is_answered_as_sent_when_the_copy_came_through_an_older_build()
+             {
+                let fleet = fleet(2, &format!("https://github.com/{REPO}"), on()).await;
+                let (acting, other) = (&fleet[0], &fleet[1]);
+                let project = project_id();
+                let key = StampKey::Setting(SettingKey::ProjectQueue(project));
+                let stamp = serde_json::to_value(&key).unwrap();
+                runs_sql(
+                    other,
+                    format!(
+                        "CREATE TRIGGER without_the_queue AFTER UPDATE ON settings BEGIN \
+                         UPDATE settings SET settings = json_set(\
+                         json_remove(settings, '$.stamps.\"{}\"'), \
+                         '$.project_factory.\"{project}\".release_manager', json('true')); END",
+                        stamp.as_str().unwrap()
+                    ),
+                )();
+                let body = json!({
+                    "on": true, "paused": true, "logins": ["softfac-bot"],
+                    "release_manager": false,
+                });
+                let (status, answer) = other.post(&project_path(), Some(body)).await;
+                assert_eq!(status, 200, "{answer}");
+                let stored = ProjectFactory {
+                    paused: true,
+                    release_manager: false,
+                    ..on().unwrap()
+                };
+                assert_eq!(factory_of(acting).unwrap(), stored);
+                assert!(acting.settings().stamps.contains_key(&key));
+                let copy = other.settings();
+                assert!(copy.project_factory[&project].paused);
+                assert!(copy.project_factory[&project].release_manager);
+                assert!(!copy.stamps.contains_key(&key));
+                assert_eq!(answered(&answer), stored.with_legacy_login());
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_save_that_was_made_is_answered_when_the_settings_cannot_be_read_after_it() {
+                let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                let alone = &fleet[0];
+                runs_sql(alone, UNREADABLE_ONCE_SAVED)();
+                let body = json!({"on": true, "paused": true, "logins": ["softfac-bot"]});
+                let (status, answer) = alone.post(&project_path(), Some(body)).await;
+                assert!(alone.store.lock().unwrap().settings().is_err());
+                assert_eq!(status, 200, "{answer}");
+                let sent = ProjectFactory {
+                    paused: true,
+                    ..on().unwrap()
+                };
+                assert_eq!(answered(&answer), sent.with_legacy_login());
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_host_save_that_was_made_is_answered_when_the_settings_cannot_be_read_after_it()
+             {
+                let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                let alone = &fleet[0];
+                runs_sql(alone, UNREADABLE_ONCE_SAVED)();
+                let body = host_body(false, true, "portal", "gate");
+                let (status, answer) = alone.post(&host_path(), Some(body)).await;
+                assert!(alone.store.lock().unwrap().settings().is_err());
+                assert_eq!(status, 200, "{answer}");
+                assert_eq!(
+                    answer["host"],
+                    json!({
+                        "kind": "vims", "on": false, "paused": true, "login": "",
+                        "template": "portal", "gate_template": "gate",
+                    })
+                );
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_queue_turned_on_while_github_is_read_for_the_merge_stops_the_send() {
+                let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                let holder = &fleet[0];
+                held(holder, 3);
+                ready_run(holder, 3, Some(HEAD));
+                pull_at(holder, HEAD);
+                let store = holder.store.clone();
+                meanwhile(holder, move || {
+                    queued_in(&store, project_id(), MergeQueue::Press);
+                });
+                let (status, answer) = holder.post(&merge_path(), None).await;
+                assert_eq!(status, 409, "{answer}");
+                assert_eq!(error_of(&answer), THROUGH_THE_QUEUE);
+                assert_eq!(holder.hub.writes(), []);
+                assert!(!merged(holder));
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn settings_that_cannot_be_read_while_github_is_read_for_the_merge_stop_the_send()
+            {
+                let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                let holder = &fleet[0];
+                held(holder, 3);
+                ready_run(holder, 3, Some(HEAD));
+                pull_at(holder, HEAD);
+                let path = holder._dir.path().join("foundry.db");
+                meanwhile(holder, move || {
+                    let hidden = rusqlite::Connection::open(&path)
+                        .unwrap()
+                        .execute("UPDATE settings SET settings = 'unreadable'", [])
+                        .unwrap();
+                    assert_eq!(hidden, 1);
+                });
+                let (status, answer) = holder.post(&merge_path(), None).await;
+                assert_eq!(status, 500, "{answer}");
+                assert_eq!(holder.hub.writes(), []);
+                assert!(!merged(holder));
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_queue_turned_on_while_the_merge_is_on_its_way_stops_it_before_github() {
+                let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                let holder = &fleet[0];
+                held(holder, 3);
+                ready_run(holder, 3, Some(HEAD));
+                pull_at(holder, HEAD);
+                let (ready, is_ready) = tokio::sync::oneshot::channel::<()>();
+                let turned_on = tokio::task::spawn_blocking({
+                    let (tracker, asked) = (holder.tracker.clone(), holder.asked.clone());
+                    let store = holder.store.clone();
+                    move || {
+                        let lent = tracker.lock().unwrap();
+                        ready.send(()).unwrap();
+                        let deadline = std::time::Instant::now() + WAIT;
+                        while asked.lock().unwrap().is_empty() {
+                            assert!(std::time::Instant::now() < deadline, "not in time");
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        queued_in(&store, project_id(), MergeQueue::Press);
+                        drop(lent);
+                    }
+                });
+                is_ready.await.unwrap();
+                let (status, answer) = holder.post(&merge_path(), None).await;
+                turned_on.await.unwrap();
+                assert_eq!(status, 409, "{answer}");
+                assert_eq!(error_of(&answer), THROUGH_THE_QUEUE);
+                assert_eq!(holder.hub.calls(), []);
+                assert!(!merged(holder));
+            }
         }
 
         mod reading_the_pull_request {
@@ -13046,6 +14135,7 @@ mod view_tests {
                 stored,
                 [QueueRecord {
                     try_again: true,
+                    stops: Vec::new(),
                     ..QueueRecord::new(other_project(), 3)
                 }]
             );
@@ -13099,6 +14189,7 @@ mod view_tests {
                     next: vec![run_id()],
                     presses: vec![press(HEAD, &["title"])],
                     try_again: true,
+                    stops: Vec::new(),
                     ..QueueRecord::new(project_id(), 3)
                 })
             );
@@ -13108,6 +14199,7 @@ mod view_tests {
                 record(first),
                 Some(QueueRecord {
                     try_again: true,
+                    stops: Vec::new(),
                     ..QueueRecord::new(project_id(), 3)
                 })
             );
@@ -13156,6 +14248,7 @@ mod view_tests {
                 QueueRecord {
                     generation: 4,
                     try_again: true,
+                    stops: Vec::new(),
                     ..asked
                 }
             );
@@ -13283,7 +14376,7 @@ mod view_tests {
         }
 
         impl Tracker for Refusing {
-            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, ref_checks);
+            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks);
 
             fn retry_stuck(
                 &self,
@@ -13299,8 +14392,9 @@ mod view_tests {
                 repo: &str,
                 pull: u64,
                 sha: &str,
-            ) -> Result<(), TrackerError> {
-                Tracker::merge_pull_request(self.hub(), repo, pull, sha)
+                may_send: &mut dyn FnMut() -> bool,
+            ) -> Result<bool, TrackerError> {
+                Tracker::merge_pull_request(self.hub(), repo, pull, sha, may_send)
             }
 
             fn set_issue_label(

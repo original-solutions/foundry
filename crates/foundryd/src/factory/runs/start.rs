@@ -1352,6 +1352,7 @@ enum After {
     Interrupted,
     ApiError,
     Sandbox,
+    EndedBadly,
 }
 
 impl Resumed {
@@ -1406,6 +1407,14 @@ impl Resumed {
                 branch,
                 after: After::Sandbox,
             } => ResumeFrom::Sandbox {
+                run: run.clone(),
+                branch: branch.clone(),
+            },
+            Resumed::Earlier {
+                run,
+                branch,
+                after: After::EndedBadly,
+            } => ResumeFrom::EndedBadly {
                 run: run.clone(),
                 branch: branch.clone(),
             },
@@ -1599,11 +1608,16 @@ struct Continuation {
     after: After,
 }
 
-/// What the attempt before the new one left to continue from: its session's branch, then its own
-/// `resumed_from` for when origin lacks the first. `None` unless it hit its time limit or an API
-/// error (which win: the `session_launched` line's branch, else the `stuck` line's), had a launch
-/// refused for the sandbox until it was stuck (its last session's branch, else the one that launch
-/// was to continue) or was relaunched, and after `needs-info`: its questions end it.
+fn resumed_from_on(event: &RunEvent) -> Option<String> {
+    if event.event != names::SESSION_LAUNCHED {
+        return None;
+    }
+    match Event::from_parts(&event.event, &event.data)? {
+        Event::SessionLaunched { resumed_from, .. } => resumed_from.map(|from| from.branch),
+        _ => None,
+    }
+}
+
 fn continuation(events: &[RunEvent]) -> Option<Continuation> {
     let needs_info = events.iter().any(|event| {
         event.event == names::FINISHED
@@ -1619,14 +1633,18 @@ fn continuation(events: &[RunEvent]) -> Option<Continuation> {
         return None;
     }
     let seen = read_progress(events);
-    let with_resumed = |branch: Option<String>, after: After| {
+    let in_order = |found: Vec<String>, after: After| {
         let mut branches: Vec<String> = Vec::new();
-        for branch in [branch, seen.resumed_from.clone()].into_iter().flatten() {
+        for branch in found {
             if !branches.contains(&branch) {
                 branches.push(branch);
             }
         }
         (!branches.is_empty()).then_some(Continuation { branches, after })
+    };
+    let with_resumed = |branch: Option<String>, after: After| {
+        let found = [branch, seen.resumed_from.clone()];
+        in_order(found.into_iter().flatten().collect(), after)
     };
     let branch_on = |name: &str, event: &RunEvent| -> Option<String> {
         if event.event != name {
@@ -1665,6 +1683,20 @@ fn continuation(events: &[RunEvent]) -> Option<Continuation> {
             .find_map(|event| branch_on(names::STUCK, event));
         return with_resumed(launched.or(recorded), after);
     }
+    if stuck_under(StuckCode::SessionEndedBadly.as_str()) {
+        let newest_first = |name: &'static str| {
+            events
+                .iter()
+                .rev()
+                .filter_map(move |event| branch_on(name, event))
+        };
+        let mut found: Vec<String> = newest_first(names::SESSION_LAUNCHED).collect();
+        if found.is_empty() {
+            found.extend(newest_first(names::STUCK).next());
+        }
+        found.extend(events.iter().rev().filter_map(resumed_from_on));
+        return in_order(found, After::EndedBadly);
+    }
     let launch_failed = stuck_under(StuckCode::LaunchFailed.as_str())
         || stuck_under(StuckCode::ResumeLaunchFailed.as_str());
     if launch_failed && stopped_for_sandbox(&seen) {
@@ -1681,11 +1713,6 @@ fn continuation(events: &[RunEvent]) -> Option<Continuation> {
     with_resumed(relaunch.branch.clone(), After::Interrupted)
 }
 
-/// What the new attempt `run` continues from. First the issue's open pull request, if an earlier
-/// attempt left one ([`existing_pull_request`]): it is the work, and a start from `base` beside
-/// it would open a second. Then the branch of an attempt that hit its time limit or an API
-/// error, waited too long for the sandbox, or was relaunched ([`continuation`]). `None` is a
-/// plain start from `base`. `origin` is the only source of the work.
 fn resume_from(ctx: &RunContext<'_>, run: &RunId, base: &str) -> Result<Option<Resumed>, RunError> {
     let issue = run.issue();
     let earlier = earlier_runs(ctx, run)?;

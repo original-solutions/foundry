@@ -8,20 +8,11 @@ pub struct Hex(String);
 
 impl Hex {
     pub fn of(bytes: &[u8]) -> Self {
-        use fmt::Write;
-        let mut text = String::with_capacity(bytes.len() * 2);
-        for byte in bytes {
-            let _ = write!(text, "{byte:02x}");
-        }
-        Self(text)
+        Self(encode(bytes))
     }
 
     pub fn bytes(&self) -> Vec<u8> {
-        self.0
-            .as_bytes()
-            .chunks(2)
-            .map(|pair| (digit(pair[0]) << 4) | digit(pair[1]))
-            .collect()
+        decode(&self.0).unwrap_or_default()
     }
 
     pub fn as_str(&self) -> &str {
@@ -33,12 +24,37 @@ impl Hex {
     }
 }
 
-fn digit(byte: u8) -> u8 {
-    match byte {
-        b'0'..=b'9' => byte - b'0',
-        b'a'..=b'f' => byte - b'a' + 10,
-        _ => byte - b'A' + 10,
+const DIGITS: &[u8; 16] = b"0123456789abcdef";
+
+pub fn encode(bytes: &[u8]) -> String {
+    let mut text = Vec::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        text.push(DIGITS[usize::from(byte >> 4)]);
+        text.push(DIGITS[usize::from(byte & 0xf)]);
     }
+    String::from_utf8(text).expect("hex digits are valid UTF-8")
+}
+
+#[inline]
+const fn nibble(digit: u8) -> Option<u8> {
+    match digit {
+        b'0'..=b'9' => Some(digit - b'0'),
+        b'a'..=b'f' => Some(digit - b'a' + 10),
+        b'A'..=b'F' => Some(digit - b'A' + 10),
+        _ => None,
+    }
+}
+
+pub fn decode(text: &str) -> Option<Vec<u8>> {
+    let (pairs, odd) = text.as_bytes().as_chunks::<2>();
+    if !odd.is_empty() {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(pairs.len());
+    for &[high, low] in pairs {
+        bytes.push(nibble(high)? << 4 | nibble(low)?);
+    }
+    Some(bytes)
 }
 
 impl fmt::Display for Hex {
@@ -119,5 +135,31 @@ mod tests {
     #[test]
     fn a_value_that_is_not_a_string_is_refused() {
         assert!(!parse_error::<Hex>("12").is_empty());
+    }
+
+    #[test]
+    fn bytes_survive_hex_both_ways() {
+        let every: Vec<u8> = (0..=255).collect();
+        assert_eq!(decode(&encode(&every)).as_deref(), Some(&every[..]));
+        assert_eq!(encode(b"\x00\x1b[0m"), "001b5b306d");
+    }
+
+    #[test]
+    fn hex_that_is_odd_or_not_hex_is_refused() {
+        assert_eq!(decode("abc"), None);
+        assert_eq!(decode("zz"), None);
+        for bad in [
+            "//", "::", "@@", "GG", "gg", "0/", "0:", "0@", "0G", "0g", "\u{00e9}",
+        ] {
+            assert_eq!(decode(bad), None, "accepted {bad:?}");
+        }
+        assert_eq!(
+            decode("0123456789ABCDEFabcdef").as_deref(),
+            Some(
+                &[
+                    0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xab, 0xcd, 0xef
+                ][..]
+            )
+        );
     }
 }

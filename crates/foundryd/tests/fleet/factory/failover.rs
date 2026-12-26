@@ -54,6 +54,7 @@ use super::{
     FakeTracker, FleetHost, Harness, Held, LOGIN, Machine, Options, REPO, SHIM, WAIT, Watching,
     built, config, git, isolated, live, write_held,
 };
+use crate::sync::Whole;
 use crate::{lock, until};
 
 // --- the rig ---
@@ -1831,6 +1832,7 @@ async fn raw_link(rig: &Rig, i: usize, machine: MachineId, protocol: u16) -> Con
         machine,
         versions: Default::default(),
         factory_versions: Default::default(),
+        newer_kinds: None,
     };
     mine.send
         .send(serde_json::to_string(&hello).unwrap())
@@ -1853,6 +1855,7 @@ async fn listen(
     })
     .unwrap();
     let mut messages = Vec::new();
+    let mut whole = Whole::default();
     let start = tokio::time::Instant::now();
     let mut beat = tokio::time::Instant::now();
     while start.elapsed() < long && !enough(&messages) {
@@ -1861,7 +1864,11 @@ async fn listen(
             beat = tokio::time::Instant::now();
         }
         match tokio::time::timeout(Duration::from_millis(200), conn.recv.recv()).await {
-            Ok(Some(text)) => messages.push(serde_json::from_str(&text).unwrap()),
+            Ok(Some(text)) => messages.extend(
+                whole
+                    .take(text)
+                    .map(|text| serde_json::from_str::<Value>(&text).unwrap()),
+            ),
             Ok(None) => panic!("the link closed"),
             Err(_) => {}
         }

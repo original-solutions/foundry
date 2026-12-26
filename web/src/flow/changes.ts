@@ -3,6 +3,7 @@ import type { FactoryStatus } from "../api";
 import { runParts } from "../factory";
 import { readStoredJson, storeJson } from "../storage";
 import { type Column, COLUMN_NAMES, COLUMNS, type FlowBoard, type FlowCard, fromFactory, liveOf } from "./place";
+import { createListeners } from "../listeners";
 
 export const LOOK_KEY = "foundry.flow.look";
 const KEEP_EVERY = 30_000;
@@ -127,7 +128,7 @@ let scene: Scene | undefined;
 let unkept: Look | undefined;
 let snapshot: Changes = NONE;
 let seen: Change | undefined;
-const listeners = new Set<() => void>();
+const listeners = createListeners();
 
 function parse(value: unknown): Look | undefined {
   if (typeof value !== "object" || value === null) return undefined;
@@ -145,7 +146,7 @@ function keep(look: Look) {
 function publish(next: Changes) {
   if (next.since === snapshot.since && JSON.stringify(next.changes) === JSON.stringify(snapshot.changes)) return;
   snapshot = next;
-  for (const listener of listeners) listener();
+  listeners.tell();
 }
 
 function tell(look: Look, now: Scene) {
@@ -206,11 +207,11 @@ function elsewhere(event: StorageEvent) {
 }
 
 function subscribe(listener: () => void) {
-  if (listeners.size === 0) window.addEventListener("storage", elsewhere);
-  listeners.add(listener);
+  if (!listeners.any()) window.addEventListener("storage", elsewhere);
+  const leave = listeners.subscribe(listener);
   return () => {
-    listeners.delete(listener);
-    if (listeners.size === 0) window.removeEventListener("storage", elsewhere);
+    leave();
+    if (!listeners.any()) window.removeEventListener("storage", elsewhere);
   };
 }
 

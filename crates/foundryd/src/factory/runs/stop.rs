@@ -185,7 +185,7 @@ use foundry_proto::state::SessionState;
 use super::feedback;
 use super::gating;
 use super::progress::{
-    Live, Seen, UNREACHABLE_FOR, kept_workspace, live_workspaces, pending_relaunch, read_progress,
+    Live, Seen, is_lost, kept_workspace, live_workspaces, pending_relaunch, read_progress,
     step_text, watched_text_stop,
 };
 use super::stuck::StuckCode;
@@ -1054,14 +1054,12 @@ fn end_unlisted(
         )?;
         return Ok(EndAsked::Waiting);
     };
-    let refused_for = u64::try_from(UNREACHABLE_FOR.as_millis()).unwrap_or(u64::MAX);
-    Ok(
-        if ctx.ledger.now_ms() >= first.saturating_add(refused_for) {
-            EndAsked::Done
-        } else {
-            EndAsked::Waiting
-        },
-    )
+    let refused_for = Duration::from_millis(ctx.ledger.now_ms().saturating_sub(first));
+    Ok(if is_lost(refused_for) {
+        EndAsked::Done
+    } else {
+        EndAsked::Waiting
+    })
 }
 
 fn ask_end_sessions(ctx: &RunContext<'_>, id: WorkspaceId) -> Result<EndAsked, RunError> {
@@ -3849,6 +3847,64 @@ mod tests {
                     assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
                     assert_eq!(archive_calls(&rig), vec![fws(), fws()]);
                     assert_eq!(steps_starting(&rig, &run, "reconcile-archiving").len(), 1);
+                }
+            }
+
+            mod how_long_a_machine_is_waited_for {
+                use super::*;
+                use crate::factory::gate::MACHINE_GONE_AFTER;
+
+                const GATE_WS: &str = "00000000-0000-0000-0000-000000000911";
+
+                fn gate_ws() -> WorkspaceId {
+                    WorkspaceId(uuid::Uuid::from_u128(0x911))
+                }
+
+                fn closed_with_a_gate_workspace_cut_off_for(span: Duration) -> (Rig, RunId) {
+                    let (mut rig, run) = pr_open_run();
+                    rig.step(
+                        &run,
+                        &format!("gate-requested 1 1 {SHA} {SHA} {}", rig.machine),
+                    );
+                    rig.step(&run, "reconcile-session-ended");
+                    rig.step(&run, &format!("reconcile-archived {WS}"));
+                    rig.view = StoreView::builder()
+                        .workspace(workspace_record(rig.machine, gate_ws(), "fac/8-1-g1"))
+                        .unreachable(rig.machine, span)
+                        .build();
+                    rig.fake.set_closed(REPO, ISSUE, true);
+                    (rig, run)
+                }
+
+                #[test]
+                fn a_gate_workspace_is_left_with_no_call_at_the_gates_limit() {
+                    let (rig, run) = closed_with_a_gate_workspace_cut_off_for(MACHINE_GONE_AFTER);
+                    assert_eq!(pass(&rig, &run), ReconcileStep::Abandoned);
+                    assert!(calls(&rig).is_empty(), "{:?}", calls(&rig));
+                    assert_eq!(
+                        steps_starting(&rig, &run, "reconcile-left"),
+                        vec![format!("reconcile-left {GATE_WS} its machine is gone")]
+                    );
+                }
+
+                #[test]
+                fn a_gate_workspace_is_still_asked_to_archive_a_second_before_the_gates_limit() {
+                    let (rig, run) = closed_with_a_gate_workspace_cut_off_for(
+                        MACHINE_GONE_AFTER - Duration::from_secs(1),
+                    );
+                    assert_eq!(pass(&rig, &run), ReconcileStep::Abandoned);
+                    assert_eq!(archive_calls(&rig), vec![gate_ws()]);
+                    assert!(steps_starting(&rig, &run, "reconcile-left").is_empty());
+                }
+
+                #[test]
+                fn a_feedback_workspace_is_still_asked_to_archive_at_the_gates_limit() {
+                    let (mut rig, run) = pr_open_run();
+                    with_feedback_workspace(&mut rig, Some(MACHINE_GONE_AFTER));
+                    rig.fake.set_closed(REPO, ISSUE, true);
+                    assert_eq!(pass(&rig, &run), ReconcileStep::Abandoned);
+                    assert_eq!(archive_calls(&rig), vec![fws()]);
+                    assert!(steps_starting(&rig, &run, "reconcile-left").is_empty());
                 }
             }
 

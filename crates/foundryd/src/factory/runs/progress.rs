@@ -1744,7 +1744,7 @@ impl SendTries {
 // ----- the readers the run steps share -----
 
 /// The text of a `step_changed` event.
-pub(super) fn step_text(event: &RunEvent) -> Option<String> {
+pub(in crate::factory) fn step_text(event: &RunEvent) -> Option<String> {
     if event.event != names::STEP_CHANGED {
         return None;
     }
@@ -2063,6 +2063,10 @@ pub(crate) fn feedback_name(run: &RunId, n: u32) -> String {
 /// [`FleetView::unreachable_for`]: crate::factory::worker::FleetView::unreachable_for
 pub const UNREACHABLE_FOR: Duration = Duration::from_secs(15 * 60);
 
+pub(super) fn is_lost(unreachable_for: Duration) -> bool {
+    unreachable_for >= UNREACHABLE_FOR
+}
+
 /// A workspace of a run that the fleet shows.
 #[derive(Clone, Debug)]
 pub(super) struct Live {
@@ -2075,12 +2079,12 @@ pub(super) struct Live {
 impl Live {
     /// Whether its machine has been unreachable for as long as the factory waits for it.
     pub fn gone(&self, ctx: &RunContext<'_>) -> bool {
-        let after = if self.gate {
-            gate::MACHINE_GONE_AFTER
+        let away = ctx.view.unreachable_for(Target::Machine(self.machine));
+        if self.gate {
+            gate::is_gone(away)
         } else {
-            UNREACHABLE_FOR
-        };
-        ctx.view.unreachable_for(Target::Machine(self.machine)) >= after
+            is_lost(away)
+        }
     }
 }
 

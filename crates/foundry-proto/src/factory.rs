@@ -804,6 +804,8 @@ pub struct QueueRecord {
     pub presses: Vec<QueuePress>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub try_again: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stops: Vec<QueueStop>,
 }
 
 impl QueueRecord {
@@ -815,8 +817,36 @@ impl QueueRecord {
             next: Vec::new(),
             presses: Vec::new(),
             try_again: false,
+            stops: Vec::new(),
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueStop {
+    pub why: QueueStopWhy,
+    pub tip: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tried_again: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum QueueStopWhy {
+    Check {
+        check: String,
+        candidates: Vec<String>,
+    },
+    TipCheck {
+        check: String,
+        candidates: Vec<String>,
+    },
+    OtherContent {
+        pull: u64,
+        commit: String,
+    },
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -8461,6 +8491,14 @@ pub(crate) mod tests {
                     waives: vec!["path:.github/workflows/check.yml".into()],
                 }],
                 try_again: true,
+                stops: vec![QueueStop {
+                    why: QueueStopWhy::Check {
+                        check: "lint".into(),
+                        candidates: vec!["c".repeat(40)],
+                    },
+                    tip: "d".repeat(40),
+                    tried_again: true,
+                }],
             }
         }
 
@@ -8495,6 +8533,34 @@ pub(crate) mod tests {
                 serde_json::json!(["path:.github/workflows/check.yml"])
             );
             assert_eq!(json["try_again"], true);
+        }
+
+        #[test]
+        fn a_stop_says_why_and_one_from_a_later_build_is_read_as_unknown() {
+            let json = serde_json::to_value(queue()).unwrap();
+            assert_eq!(json["stops"][0]["why"]["kind"], "check", "{json}");
+            assert_eq!(json["stops"][0]["why"]["check"], "lint", "{json}");
+            assert_eq!(json["stops"][0]["tried_again"], true, "{json}");
+            for why in [
+                QueueStopWhy::TipCheck {
+                    check: "test".into(),
+                    candidates: Vec::new(),
+                },
+                QueueStopWhy::OtherContent {
+                    pull: 12,
+                    commit: "e".repeat(40),
+                },
+            ] {
+                assert_round_trip(&QueueStop {
+                    why,
+                    tip: "d".repeat(40),
+                    tried_again: false,
+                });
+            }
+            let later: QueueStop =
+                serde_json::from_str(r#"{"why":{"kind":"weather","rain":2},"tip":"d"}"#).unwrap();
+            assert_eq!(later.why, QueueStopWhy::Unknown);
+            assert!(!later.tried_again);
         }
 
         #[test]

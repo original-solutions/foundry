@@ -1,0 +1,373 @@
+use super::a_council_pass_the_factory_may_merge::council_passed;
+use super::*;
+use crate::factory::github::fake::{FakeGitHub, FakeIssue, FakePull, Op, approval_history};
+use crate::factory::github::read::{
+    BranchRules, ChangedFile, CheckState, CheckStatus, ChecksRule, RefJob, RefRun, RulesetView,
+    RunPull, WorkflowRun,
+};
+use foundry_proto::factory::{MergeQueue, RunQueueState};
+
+const ISSUE: u64 = 8;
+const PR: u64 = 12;
+const RULESET: u64 = 7;
+const TIP: &str = "89abcdef0123456789abcdef0123456789abcdef";
+const OTHER_REPO: &str = "rawphp/other";
+const OFF_UNDER_PR: &[&str] = &[
+    "DefaultBranch",
+    "BranchTip main",
+    "FileAt .dw/config.yml 89abcdef0123456789abcdef0123456789abcdef",
+    "Snapshot",
+    "DefaultBranch",
+    "BranchTip main",
+    "PullRequest 12",
+    "PrFeedback 12 <time> <time> tom",
+    "ActivitySince 8 <time> tom",
+    "DefaultBranch",
+    "BranchTip main",
+];
+const OFF_UNDER_MERGE: &[&str] = &[
+    "DefaultBranch",
+    "BranchTip main",
+    "FileAt .dw/config.yml 89abcdef0123456789abcdef0123456789abcdef",
+    "Snapshot",
+    "DefaultBranch",
+    "BranchTip main",
+    "DefaultBranch",
+    "BranchTip main",
+    "FileAt .dw/config.yml 89abcdef0123456789abcdef0123456789abcdef",
+    "BranchRules main",
+    "ActionsChecks 0123456789abcdef0123456789abcdef01234567",
+    "PullHead 12",
+    "WorkflowRun https://github.com/rawphp/softfac/actions/runs/1/job/1",
+    "Ruleset 7",
+    "ReviewState 12",
+    "TypedComments 12",
+    "PullToMerge 12",
+    "PullRequest 12",
+    "PrFeedback 12 <time> <time> tom",
+    "ActivitySince 8 <time> tom",
+    "DefaultBranch",
+    "BranchTip main",
+];
+const CHECK: &str = "https://github.com/rawphp/softfac/actions/runs/1/job/1";
+
+fn council_config(autonomy: &str) -> String {
+    let council = format!(
+        "autonomy: {autonomy}\n  review: council\n  gate_in_ci: true\n  required_checks: [test]"
+    );
+    CONFIG.replace("autonomy: pr", &council)
+}
+
+fn github(autonomy: &str) -> FakeGitHub {
+    let fake = FakeGitHub::new(LOGIN, crate::factory::ledger::testing::shown());
+    for repo in [REPO, OTHER_REPO] {
+        fake.add_repo(repo, "main");
+        fake.set_tip(repo, "main", TIP);
+        fake.put_file(repo, ".dw/config.yml", TIP, &council_config(autonomy));
+    }
+    fake.put_ref_run(
+        REPO,
+        RefRun {
+            id: 100,
+            workflow_id: 1,
+            event: "push".into(),
+            head_sha: TIP.into(),
+            head_branch: Some("main".into()),
+            same_repo: true,
+            status: "completed".into(),
+            html_url: "https://github.com/rawphp/softfac/actions/runs/100".into(),
+        },
+        vec![RefJob {
+            name: "test".into(),
+            status: "completed".into(),
+            conclusion: Some("success".into()),
+        }],
+    );
+    fake.put_branch_rules(
+        REPO,
+        "main",
+        BranchRules {
+            rulesets: vec![RULESET],
+            checks: vec![ChecksRule {
+                ruleset: RULESET,
+                contexts: vec!["test".into()],
+                strict: false,
+            }],
+        },
+    );
+    fake.put_ruleset(
+        REPO,
+        RULESET,
+        RulesetView {
+            name: "main".into(),
+            current_user_can_bypass: Some("never".into()),
+        },
+    );
+    fake.put_issue(
+        REPO,
+        ISSUE,
+        FakeIssue {
+            title: "Make it faster".into(),
+            body: "Do the thing.".into(),
+            author: Some("tom".into()),
+            assignees: vec![LOGIN.into()],
+            labels: vec!["factory:pr-open".into()],
+            history: approval_history(LABELED_AT, "tom", &[]),
+            ..FakeIssue::default()
+        },
+    );
+    let mut pull = FakePull::new(PR, "fac/8-1", SHA);
+    pull.pull.is_draft = false;
+    pull.closes = vec![ISSUE];
+    pull.files = vec![ChangedFile {
+        filename: "src/lib.rs".into(),
+        previous_filename: None,
+    }];
+    fake.put_pull(REPO, pull);
+    fake.put_actions_checks(
+        REPO,
+        SHA,
+        vec![CheckStatus {
+            name: "test".into(),
+            state: CheckState::Passed,
+            conclusion: String::new(),
+            url: Some(CHECK.into()),
+        }],
+    );
+    fake.put_workflow_run(
+        REPO,
+        CHECK,
+        WorkflowRun {
+            event: "pull_request".into(),
+            head_sha: SHA.into(),
+            pulls: vec![RunPull {
+                number: PR,
+                base_ref: "main".into(),
+            }],
+            head_branch: Some("fac/8-1".into()),
+            head_repo: Some(REPO.into()),
+        },
+    );
+    fake
+}
+
+struct Fleet {
+    rig: Rig,
+    run: RunId,
+    fake: FakeGitHub,
+}
+
+impl Fleet {
+    fn with(queue: MergeQueue) -> Self {
+        Self::under("pr", queue)
+    }
+
+    fn under(autonomy: &str, queue: MergeQueue) -> Self {
+        let (mut rig, run) = council_passed(autonomy, None);
+        rig.shared.limits.insert(me(), limits(8));
+        rig.project_settings(|factory| factory.merge_queue = queue);
+        Self {
+            rig,
+            run,
+            fake: github(autonomy),
+        }
+    }
+
+    fn pass(&mut self) -> PassReport {
+        pass_on(&mut self.rig, &self.fake)
+    }
+
+    fn calls(&self) -> Vec<String> {
+        said(self.fake.calls())
+    }
+
+    fn steps(&self) -> Vec<String> {
+        self.rig
+            .ledger
+            .read(&self.run)
+            .unwrap()
+            .into_iter()
+            .filter_map(|event| event.data["step"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    fn queue_steps(&self) -> Vec<String> {
+        self.steps()
+            .into_iter()
+            .filter(|step| step.starts_with("queue-"))
+            .collect()
+    }
+}
+
+fn said(calls: Vec<(Op, String)>) -> Vec<String> {
+    calls
+        .into_iter()
+        .map(|(op, args)| {
+            let args: Vec<&str> = args
+                .split(' ')
+                .map(|arg| match arg.parse::<jiff::Timestamp>() {
+                    Ok(_) => "<time>",
+                    Err(_) => arg,
+                })
+                .collect();
+            format!("{op:?} {}", args.join(" ")).trim_end().to_owned()
+        })
+        .collect()
+}
+
+fn pass_on(rig: &mut Rig, fake: &FakeGitHub) -> PassReport {
+    let world = World {
+        director: "",
+        credential: None,
+        project: &rig.project,
+        lease: &rig.lease,
+        guard: rig.guard.as_ref(),
+        tracker: fake,
+        worker: &rig.worker,
+        view: &rig.view,
+        ledger: &rig.ledger,
+        store: &rig.store,
+        me: me(),
+        sending: &rig.sending,
+        shared: &rig.shared,
+        book: &rig.book,
+        clock: &*rig.clock,
+        pool: &rig.pool,
+        zone: &rig.zone,
+    };
+    run(&world, &mut rig.memo)
+}
+
+fn calls_of_three_passes(autonomy: &str, queue: MergeQueue) -> Vec<String> {
+    let mut fleet = Fleet::under(autonomy, queue);
+    for _ in 0..3 {
+        let report = fleet.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+    }
+    fleet.calls()
+}
+
+#[test]
+fn with_the_queue_off_a_pass_makes_the_calls_it_made_before_there_was_a_queue() {
+    assert_eq!(calls_of_three_passes("pr", MergeQueue::Off), OFF_UNDER_PR);
+    assert_eq!(
+        calls_of_three_passes("merge", MergeQueue::Off),
+        OFF_UNDER_MERGE
+    );
+    let on = calls_of_three_passes("pr", MergeQueue::Auto);
+    assert!(on.len() > OFF_UNDER_PR.len(), "{on:#?}");
+}
+
+#[test]
+fn a_pass_puts_the_queues_place_and_line_in_the_status_it_writes() {
+    let shown = |queue: MergeQueue, paused: bool| {
+        let mut fleet = Fleet::with(queue);
+        fleet.rig.fleet_settings(|factory| factory.paused = paused);
+        let report = fleet.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let status = fleet.rig.status();
+        let live = status
+            .runs
+            .iter()
+            .find(|live| live.run == fleet.run)
+            .unwrap_or_else(|| panic!("{status:?}"));
+        let line = status.queue.clone().and_then(|queue| queue.line);
+        (live.queue.clone(), status.queue.is_some(), line, fleet)
+    };
+    let (card, said, _, _) = shown(MergeQueue::Off, false);
+    assert_eq!((card, said), (None, false));
+
+    let (card, _, _, fleet) = shown(MergeQueue::Auto, false);
+    let card = card.unwrap();
+    assert_eq!(card.state, RunQueueState::Testing, "{card:?}");
+    assert_eq!((card.head.as_str(), card.place), (SHA, Some(1)));
+    let made: Vec<Op> = fleet.fake.writes().into_iter().map(|(op, _)| op).collect();
+    assert_eq!(
+        made,
+        [
+            Op::CreateQueueRef,
+            Op::MergeIntoQueueRef,
+            Op::CommitTree,
+            Op::CreateQueueRef,
+            Op::DeleteQueueRef
+        ]
+    );
+
+    let (_, _, line, fleet) = shown(MergeQueue::Auto, true);
+    assert_eq!(line.as_deref(), Some("Paused"));
+    assert_eq!(fleet.fake.writes(), []);
+}
+
+#[test]
+fn a_queue_call_github_fails_leaves_the_rest_of_the_pass_as_it_was() {
+    for op in [Op::BranchRules, Op::CreateQueueRef, Op::MergeIntoQueueRef] {
+        let mut fleet = Fleet::with(MergeQueue::Auto);
+        fleet.fake.fail(op, 1);
+        let report = fleet.pass();
+        assert_eq!(report.failed, None, "{op:?}: {report:?}");
+        let status = fleet.rig.status();
+        assert!(
+            status.runs.iter().any(|live| live.run == fleet.run),
+            "{op:?}: {status:?}"
+        );
+        let report = fleet.pass();
+        assert_eq!(report.failed, None, "{op:?}: {report:?}");
+        let steps = fleet.queue_steps();
+        assert!(
+            steps.iter().any(|step| step.starts_with("queue-built ")),
+            "{op:?}: {steps:?}"
+        );
+    }
+}
+
+#[test]
+fn a_queue_call_github_is_slow_to_answer_does_not_hold_up_another_projects_pass() {
+    let mut slow = Fleet::with(MergeQueue::Auto);
+    let (mut arrived, release) = slow.fake.hold(Op::MergeIntoQueueRef);
+    let mut other = Rig::new();
+    other.store = slow.rig.store.clone();
+    other.ledger = Ledger::new(
+        slow.rig.store.clone(),
+        me(),
+        1,
+        crate::factory::ledger::testing::shown(),
+    );
+    other.book = slow.rig.book.clone();
+    other.project.id = other_project();
+    other.project.repo = OTHER_REPO.into();
+    let settings = slow.rig.shared.project_factory[&project_id()].clone();
+    other
+        .shared
+        .project_factory
+        .insert(other_project(), settings);
+    let elsewhere = github("pr");
+    let (ended, finished) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let slow_pass = scope.spawn(|| slow.pass());
+        let reached = std::iter::repeat_with(|| {
+            std::thread::sleep(Duration::from_millis(10));
+            arrived.try_recv().is_ok()
+        })
+        .take(2000)
+        .any(|reached| reached);
+        scope.spawn(|| ended.send(pass_on(&mut other, &elsewhere)).is_ok());
+        let quick = finished.recv_timeout(Duration::from_secs(20));
+        let waiting = !slow_pass.is_finished();
+        let released = release.send(());
+        assert!(reached, "the queue made its call");
+        released.unwrap();
+        let slow_report = slow_pass.join().unwrap();
+        let quick = quick.expect("the other project's pass ends while the queue's call waits");
+        assert_eq!(quick.failed, None, "{quick:?}");
+        assert!(waiting, "the slow project's pass waited for its call");
+        assert_eq!(slow_report.failed, None, "{slow_report:?}");
+    });
+    let statuses = slow
+        .rig
+        .store
+        .lock()
+        .unwrap()
+        .statuses(other_project())
+        .unwrap();
+    assert_eq!(statuses.len(), 1);
+}

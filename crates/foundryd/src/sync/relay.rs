@@ -16,16 +16,17 @@
 //! without closing still ends.
 
 use bytes::Bytes;
+use foundry_proto::hex;
 use foundry_proto::ids::{MachineId, SessionId, TerminalId};
 use foundry_proto::messages::{PROTOCOL, PeerMessage, TerminalSize};
 use futures::StreamExt as _;
-use miniz_oxide::deflate::compress_to_vec;
 use miniz_oxide::inflate::decompress_to_vec_with_limit;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
 use tokio::time::{Instant, timeout, timeout_at};
 
 use super::link::{listed, send_message};
+use super::pieces::deflate;
 use super::{Conn, Inner, OFFLINE_AFTER, Peers, TICK, Task, Unopened, lock, on_store};
 use crate::store::StoreError;
 use crate::store::factory::relay_read;
@@ -44,8 +45,6 @@ const CHUNK: usize = 1024 * 1024;
 /// The most bytes one snapshot or one input is put back together from: the holder's own frame
 /// limit, which nothing larger could pass.
 const MOST: usize = foundry_holder::protocol::MAX_FRAME;
-
-const DEFLATE_LEVEL: u8 = 6;
 
 /// One message on a relay link.
 #[derive(Debug, Serialize, Deserialize)]
@@ -221,7 +220,7 @@ impl Peers {
                             peer.name
                         ))
                     };
-                    let bytes = unhex(&bytes)
+                    let bytes = hex::decode(&bytes)
                         .filter(|b| kept.len() + b.len() <= MOST)
                         .ok_or_else(unreadable)?;
                     kept.extend_from_slice(&bytes);
@@ -265,8 +264,8 @@ impl Remote {
             self.heard = Instant::now();
             match serde_json::from_str(&text) {
                 Ok(Frame::Output { bytes }) => {
-                    return match unhex(&bytes) {
-                        Some(bytes) => Event::Output(bytes),
+                    return match hex::decode(&bytes) {
+                        Some(bytes) => Event::Output(bytes.into()),
                         None => Event::Closed(Closed {
                             code: FAILED,
                             reason: "the terminal's owner sent output that cannot be read".into(),
@@ -294,7 +293,7 @@ impl Remote {
     pub async fn input(&self, bytes: Bytes) -> Result<(), Closed> {
         for (piece, last) in pieces(&bytes) {
             self.send(&Frame::Input {
-                bytes: hex(piece),
+                bytes: hex::encode(piece),
                 last,
             })
             .await?;
@@ -351,9 +350,7 @@ pub(super) async fn serve(
     };
     let deflated = size.is_some();
     let sent = if deflated {
-        let deflating =
-            tokio::task::spawn_blocking(move || compress_to_vec(&snapshot.bytes, DEFLATE_LEVEL));
-        match deflating.await {
+        match deflate(snapshot.bytes).await {
             Ok(bytes) => Bytes::from(bytes),
             Err(error) => return finish(&send, &mut recv, failed(error.to_string())).await,
         }
@@ -363,7 +360,7 @@ pub(super) async fn serve(
     for (piece, last) in pieces(&sent) {
         let frame = Frame::Snapshot {
             start: snapshot.start,
-            bytes: hex(piece),
+            bytes: hex::encode(piece),
             last,
             deflated,
         };
@@ -391,7 +388,7 @@ pub(super) async fn serve(
                     Some(Err(error)) => return finish(&send, &mut recv, Closed::of(&error)).await,
                 };
                 for (piece, _) in pieces(&bytes) {
-                    if !send_message(&send, &Frame::Output { bytes: hex(piece) }).await {
+                    if !send_message(&send, &Frame::Output { bytes: hex::encode(piece) }).await {
                         return;
                     }
                 }
@@ -404,7 +401,7 @@ pub(super) async fn serve(
                 heard = Instant::now();
                 let done = match serde_json::from_str(&text) {
                     Ok(Frame::Input { bytes, last }) => {
-                        let Some(bytes) = unhex(&bytes).filter(|b| typed.len() + b.len() <= MOST)
+                        let Some(bytes) = hex::decode(&bytes).filter(|b| typed.len() + b.len() <= MOST)
                         else {
                             let reason = format!("{machine} sent input that cannot be read");
                             return finish(&send, &mut recv, failed(reason)).await;
@@ -487,69 +484,9 @@ fn pieces(bytes: &[u8]) -> impl Iterator<Item = (&[u8], bool)> {
     })
 }
 
-const DIGITS: &[u8; 16] = b"0123456789abcdef";
-
-pub(super) fn hex(bytes: &[u8]) -> String {
-    let mut out = Vec::with_capacity(bytes.len() * 2);
-    for &byte in bytes {
-        out.push(DIGITS[usize::from(byte >> 4)]);
-        out.push(DIGITS[usize::from(byte & 0xf)]);
-    }
-    // Every byte pushed is an ASCII hex digit from `DIGITS`.
-    String::from_utf8(out).expect("hex digits are valid UTF-8")
-}
-
-#[inline]
-fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
-pub(super) fn unhex(text: &str) -> Option<Bytes> {
-    let (chunks, rem) = text.as_bytes().as_chunks::<2>();
-    if !rem.is_empty() {
-        return None;
-    }
-    let mut out = Vec::with_capacity(chunks.len());
-    for &[hi, lo] in chunks {
-        out.push(hex_nibble(hi)? << 4 | hex_nibble(lo)?);
-    }
-    Some(Bytes::from(out))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn bytes_survive_hex_both_ways() {
-        let every: Vec<u8> = (0..=255).collect();
-        assert_eq!(unhex(&hex(&every)).as_deref(), Some(&every[..]));
-        assert_eq!(hex(b"\x00\x1b[0m"), "001b5b306d");
-    }
-
-    #[test]
-    fn hex_that_is_odd_or_not_hex_is_refused() {
-        assert_eq!(unhex("abc"), None);
-        assert_eq!(unhex("zz"), None);
-        for bad in [
-            "//", "::", "@@", "GG", "gg", "0/", "0:", "0@", "0G", "0g", "\u{00e9}",
-        ] {
-            assert_eq!(unhex(bad), None, "accepted {bad:?}");
-        }
-        assert_eq!(
-            unhex("0123456789ABCDEFabcdef").as_deref(),
-            Some(
-                &[
-                    0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xab, 0xcd, 0xef
-                ][..]
-            )
-        );
-    }
 
     /// The holder keeps up to 8 MiB of screen, which as one hex frame would pass the 16 MiB a
     /// WebSocket frame may hold.
@@ -561,7 +498,7 @@ mod tests {
         for (piece, last) in pieces(&screen) {
             let frame = Frame::Snapshot {
                 start: 7,
-                bytes: hex(piece),
+                bytes: hex::encode(piece),
                 last,
                 deflated: false,
             };
@@ -571,7 +508,7 @@ mod tests {
                 "a frame of {} bytes",
                 text.len()
             );
-            back.extend_from_slice(&unhex(&hex(piece)).unwrap());
+            back.extend_from_slice(&hex::decode(&hex::encode(piece)).unwrap());
             lasts.push(last);
         }
         assert_eq!(back, screen);
@@ -813,12 +750,12 @@ mod relay_terminal {
             panic!("the snapshot comes first");
         };
         assert_eq!(
-            (start, unhex(&bytes).unwrap().to_vec(), last),
+            (start, hex::decode(&bytes).unwrap().to_vec(), last),
             (5, b"seeded".to_vec(), true)
         );
 
         let line = serde_json::to_string(&Frame::Input {
-            bytes: hex(b"ls\r"),
+            bytes: hex::encode(b"ls\r"),
             last: true,
         })
         .unwrap();

@@ -10,6 +10,7 @@ use super::session_job::{
     remove_stale, write_new, write_result,
 };
 use crate::factory::director::{self, Citation, Comment, Learning, Outcome, PullRequest, Request};
+use crate::factory::job_failure::JobFailure;
 use crate::factory::messages::Message;
 use crate::factory::text::digits;
 use crate::factory::worker::{DirectorCitation, DirectorResult, DirectorStart};
@@ -124,9 +125,9 @@ fn result(outcome: Outcome) -> DirectorResult {
     }
 }
 
-fn failed(code: &str) -> DirectorResult {
+fn failed(failure: JobFailure) -> DirectorResult {
     DirectorResult::Failed {
-        code: code.to_owned(),
+        code: failure.code().to_owned(),
     }
 }
 
@@ -200,7 +201,9 @@ impl Job {
                 if self.reader.stopped() {
                     return false;
                 }
-                return self.record(&worktree, &failed("files-not-written")).await;
+                return self
+                    .record(&worktree, &failed(JobFailure::FilesNotWritten))
+                    .await;
             }
         };
         if held(&worktree, &self.start.head, &self.start.run).await {
@@ -303,10 +306,10 @@ impl Job {
             } => (message, transcript),
             Heard::NotStarted(why) => {
                 tracing::warn!(%workspace, why = %redact(&why), "a director session did not start");
-                return failed("session-not-started");
+                return failed(JobFailure::SessionNotStarted);
             }
-            Heard::TimedOut => return failed("timed-out"),
-            Heard::NoLastMessage => return failed("no-last-message"),
+            Heard::TimedOut => return failed(JobFailure::TimedOut),
+            Heard::NoLastMessage => return failed(JobFailure::NoLastMessage),
         };
         let numbers: Vec<u64> = self
             .start
@@ -355,7 +358,7 @@ impl Job {
                 }
                 result
             }
-            Err(_) => failed("no-last-message"),
+            Err(_) => failed(JobFailure::NoLastMessage),
         }
     }
 }

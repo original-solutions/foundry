@@ -38,7 +38,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use foundry_proto::factory::HostKind;
-use foundry_proto::hex::Hex;
+use foundry_proto::hex::{self, Hex};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
     ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, COUNCIL_SETTLE_SINCE, Call, DIRECTOR_CALLS_SINCE,
@@ -55,7 +55,7 @@ use tokio::time::{Instant, timeout};
 use crate::secrets::host_token;
 
 use super::link::listed;
-use super::relay::{beat, hex, last_word, unhex};
+use super::relay::{beat, last_word};
 use super::{Conn, Inner, OFFLINE_AFTER, Peers, Unopened, lock, on_store};
 
 #[cfg(doc)]
@@ -395,14 +395,17 @@ impl Peers {
             }
         };
         drop(send);
-        let Some(body) = unhex(&body) else {
+        let Some(body) = hex::decode(&body) else {
             return Err(CallError::Refused(format!(
                 "{} sent an answer that cannot be read",
                 peer.name
             )));
         };
         self.synced(owner, version).await;
-        Ok(Answer { status, body })
+        Ok(Answer {
+            status,
+            body: body.into(),
+        })
     }
 
     /// The newest protocol an open record link to `machine` speaks, or `None` with no link open.
@@ -492,7 +495,7 @@ pub(super) async fn serve(inner: &Inner, machine: MachineId, call: Call, conn: C
     };
     let frame = Frame::Answer {
         status,
-        body: hex(&body),
+        body: hex::encode(&body),
         version,
     };
     let stop = if stop {
@@ -731,7 +734,7 @@ mod tests {
         }
         let answer = Frame::Answer {
             status: 201,
-            body: hex(b"{}"),
+            body: hex::encode(b"{}"),
             version: 0,
         };
         far.send
@@ -854,7 +857,7 @@ mod tests {
         }
         let answer = Frame::Answer {
             status: 200,
-            body: hex(b"{}"),
+            body: hex::encode(b"{}"),
             version: 0,
         };
         far.send
@@ -1573,7 +1576,7 @@ mod tests {
             loop {
                 let text = near.recv.recv().await.expect("an answer");
                 if let Ok(Frame::Answer { status, body, .. }) = serde_json::from_str(&text) {
-                    let json = serde_json::from_slice(&unhex(&body).unwrap()).unwrap();
+                    let json = serde_json::from_slice(&hex::decode(&body).unwrap()).unwrap();
                     return (status, json);
                 }
             }
@@ -1633,7 +1636,7 @@ mod tests {
             }
         };
         assert_eq!(status, 400);
-        let json: serde_json::Value = serde_json::from_slice(&unhex(&body).unwrap()).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&hex::decode(&body).unwrap()).unwrap();
         assert_eq!(
             json["error"], "the other machine does not take this request",
             "{json}"
@@ -1798,7 +1801,7 @@ mod tests {
             panic!("not an answer");
         };
         assert_eq!(
-            (status, unhex(&body).as_deref(), version),
+            (status, hex::decode(&body).as_deref(), version),
             (201, Some(&b"{}"[..]), 9)
         );
     }
@@ -1961,7 +1964,7 @@ mod tests {
             }
             let answer = Frame::Answer {
                 status: 200,
-                body: hex(b"{}"),
+                body: hex::encode(b"{}"),
                 version: 0,
             };
             far.send
@@ -1997,7 +2000,7 @@ mod tests {
             }
             let answer = Frame::Answer {
                 status: 200,
-                body: hex(br#"{"terminal":"t"}"#),
+                body: hex::encode(br#"{"terminal":"t"}"#),
                 version: 0,
             };
             far.send
@@ -2066,7 +2069,7 @@ mod tests {
             }
             let answer = Frame::Answer {
                 status: 200,
-                body: hex(b"{}"),
+                body: hex::encode(b"{}"),
                 version: 0,
             };
             far.send
@@ -2102,7 +2105,7 @@ mod tests {
             }
             let answer = Frame::Answer {
                 status: 204,
-                body: hex(b""),
+                body: hex::encode(b""),
                 version: 0,
             };
             far.send

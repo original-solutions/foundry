@@ -69,6 +69,7 @@ pub mod gate;
 pub mod gate_spend;
 pub mod github;
 pub mod held;
+pub(crate) mod job_failure;
 pub mod lease;
 pub mod ledger;
 pub mod lifecycle;
@@ -194,6 +195,10 @@ pub fn github_repo(url: &str) -> Option<String> {
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
     };
     (plain(owner) && plain(name)).then(|| format!("{owner}/{name}"))
+}
+
+pub(crate) fn repo_owner(repo: &str) -> &str {
+    repo.split_once('/').map_or(repo, |(owner, _)| owner)
 }
 
 /// The projects whose repo is on GitHub and whose factory is on with a login, or whose host is
@@ -1402,16 +1407,12 @@ fn run_project<H: Host + ?Sized>(
     watched: &Watched,
     settings: &SharedSettings,
 ) -> runs::RunProject {
-    let owner = watched
-        .repo
-        .split_once('/')
-        .map_or(watched.repo.as_str(), |(owner, _)| owner);
     runs::RunProject {
         id: watched.project,
         repo: watched.repo.clone(),
         fleet_login: watched.login.clone(),
         logins: watched.logins.clone(),
-        bot: host.bot(owner),
+        bot: host.bot(repo_owner(&watched.repo)),
         host: watched.host.as_ref().map(ProjectHost::kind),
         finishing: BTreeMap::new(),
         host_login: watched.host_login.clone(),

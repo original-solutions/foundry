@@ -260,6 +260,13 @@ describe("keepAnswer and stillKept", () => {
     expect(stillKept(keepAnswer(undefined, a2, a1), s0)).toBe(false);
   });
 
+  it.each([{ merge_queue: "auto" as const }, { release_manager: false }])("keeps an answer that changed only %o until the settings hold it, reading an absent field as its default", (changed) => {
+    const kept = keepAnswer(undefined, { ...a1, ...changed }, a1);
+    expect(stillKept(kept, a1)).toBe(true);
+    expect(stillKept(kept, { ...a1, merge_queue: "off", release_manager: true })).toBe(true);
+    expect(stillKept(kept, { ...a1, ...changed })).toBe(false);
+  });
+
   it("keeps a priority-only answer over the setting it was sent from, and drops it once the settings hold it", () => {
     const normal: ProjectFactory = { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" };
     const high: ProjectFactory = { ...normal, priority: "high" };

@@ -8,7 +8,7 @@ use super::{
 };
 use crate::factory::gate;
 use crate::factory::ledger::steps::Step;
-use crate::factory::runs::progress::UNREACHABLE_FOR;
+use crate::factory::runs::progress::is_lost;
 use crate::factory::runs::stuck::StuckCode;
 use crate::factory::runs::{RunError, Stop, workspace_id};
 use crate::factory::worker::{Target, WorkerError};
@@ -45,7 +45,7 @@ impl Gate<'_, '_> {
                         |generation, ms| Step::BuildArchiveWaiting { generation, ms },
                         "build-archive-waiting",
                     )?;
-                    if waited >= UNREACHABLE_FOR {
+                    if is_lost(waited) {
                         return left(LEFT_UNREACHABLE);
                     }
                     return Ok(Some(GateStep::NotReady));
@@ -147,7 +147,7 @@ impl Gate<'_, '_> {
             .map(|()| Archive::Done)
         };
         if machine.is_some_and(|machine| {
-            ctx.view.unreachable_for(Target::Machine(machine)) >= gate::MACHINE_GONE_AFTER
+            gate::is_gone(ctx.view.unreachable_for(Target::Machine(machine)))
         }) {
             return left(LEFT_GONE);
         }
@@ -189,12 +189,11 @@ impl Gate<'_, '_> {
                     }
                     if unreachable {
                         let k = req.k;
-                        if self.waited(
+                        if gate::is_gone(self.waited(
                             req.archive_waiting,
                             |generation, ms| Step::GateArchiveWaiting { k, generation, ms },
                             "gate-archive-waiting",
-                        )? >= gate::MACHINE_GONE_AFTER
-                        {
+                        )?) {
                             return left(LEFT_UNREACHABLE);
                         }
                         return Ok(Archive::Waiting);

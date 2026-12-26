@@ -113,6 +113,33 @@ describe("saveProjectFactory and the arbiter login", () => {
   });
 });
 
+describe("saveProjectFactory and the merge queue", () => {
+  const edit = { on: true, logins: ["bot"], paused: false };
+  const unreadable = () => json(200, { unreadable: true, factory: { ...edit, login: "•••", merge_queue: "•••", release_manager: false } });
+
+  it("sends the mode and the Release Manager switch only when each is given, off and false too", async () => {
+    const answer = () => json(200, { factory: { ...edit, login: "bot" } });
+    const calls = mockFetch(answer(), answer(), answer());
+    await saveProjectFactory("p1", edit);
+    await saveProjectFactory("p1", { ...edit, merge_queue: "off" });
+    await saveProjectFactory("p1", { ...edit, release_manager: false });
+    expect(calls.map((c) => c.body)).toEqual([edit, { ...edit, merge_queue: "off" }, { ...edit, release_manager: false }]);
+  });
+
+  it("gives the mode sent, then the one held, in place of the daemon's placeholder", async () => {
+    mockFetch(unreadable(), unreadable());
+    expect((await saveProjectFactory("p1", { ...edit, merge_queue: "press" }, undefined, { merge_queue: "auto" })).merge_queue).toBe("press");
+    const kept = await saveProjectFactory("p1", edit, undefined, { merge_queue: "auto" });
+    expect(kept.merge_queue).toBe("auto");
+    expect(kept.release_manager).toBe(false);
+  });
+
+  it("maps a refusal naming either to its field", () => {
+    expect(factoryRefusalField("merge_queue")).toBe("merge_queue");
+    expect(factoryRefusalField("release_manager")).toBe("release_manager");
+  });
+});
+
 describe("saveProjectFactory and the allowed machines", () => {
   const edit = { on: true, logins: ["bot"], paused: false };
   const answer = { on: true, logins: ["bot"], login: "bot", paused: false };

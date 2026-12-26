@@ -821,6 +821,7 @@ async fn a_call_a_peer_at_the_floor_cannot_take_or_on_no_link_is_refused_before_
             machine: old,
             versions: Default::default(),
             factory_versions: Default::default(),
+            newer_kinds: None,
         },
         PeerMessage::Records {
             protocol: MIN_PROTOCOL,

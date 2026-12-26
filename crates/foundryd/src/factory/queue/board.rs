@@ -1,0 +1,183 @@
+use std::collections::BTreeMap;
+
+use foundry_proto::factory::{QueueHold, QueueLine, QueueRecord, RunId, RunQueue, RunQueueState};
+
+use super::history::PutAside;
+use super::members::Member;
+use super::rules::{self, Hold, Notice, Place, Pull, Snapshot, Stop};
+use crate::factory::ledger::steps::QueueHeldKind;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Board {
+    pub runs: BTreeMap<RunId, RunQueue>,
+    pub line: Option<QueueLine>,
+}
+
+pub(super) fn says(line: impl Into<String>) -> QueueLine {
+    QueueLine {
+        line: Some(line.into()),
+        try_again: false,
+    }
+}
+
+pub(super) fn paused() -> QueueLine {
+    says("Paused")
+}
+
+pub(super) fn line(notices: &[Notice], branch: &str) -> Option<QueueLine> {
+    notices
+        .iter()
+        .min_by_key(|notice| match notice {
+            Notice::Paused => 0,
+            Notice::Stopped(_) => 1,
+            Notice::TipRed { .. } => 2,
+            Notice::WaitingForLanding { .. } => 3,
+            Notice::WaitingForCheck { .. } => 4,
+            Notice::LandedUntested { .. } => 5,
+        })
+        .map(|notice| match notice {
+            Notice::Paused => paused(),
+            Notice::Stopped(stop) => QueueLine {
+                line: Some(stopped(stop, branch)),
+                try_again: true,
+            },
+            Notice::TipRed { checks } => says(format!("{branch} is red: {}", checks.join(", "))),
+            Notice::WaitingForCheck { check, minutes, .. } => {
+                says(format!("Waiting for {check} for {minutes} minutes"))
+            }
+            Notice::WaitingForLanding { pull } => {
+                says(format!("Waiting for GitHub to merge #{pull} onto {branch}"))
+            }
+            Notice::LandedUntested { pull } => {
+                says(format!("#{pull} landed on a commit it was not tested on"))
+            }
+        })
+}
+
+fn stopped(stop: &Stop, branch: &str) -> String {
+    match stop {
+        Stop::Check { check, .. } => {
+            format!("Stopped: {check} did not run on a foundry-queue/ branch.")
+        }
+        Stop::TipCheck { check, .. } => format!("Stopped: {check} did not run on {branch}."),
+        Stop::OtherContent { pull, .. } => {
+            format!("Stopped: #{pull} landed with content that was not tested.")
+        }
+    }
+}
+
+pub(super) fn held(why: &Hold, branch: &str) -> (QueueHeldKind, String) {
+    match why {
+        Hold::SentBackTwice(rules::Fault::Checks(checks)) => (
+            QueueHeldKind::SentBackTwice,
+            format!(
+                "The queue sent it back twice, and it failed again: {}.",
+                checks.join(", ")
+            ),
+        ),
+        Hold::SentBackTwice(rules::Fault::Conflict) => (
+            QueueHeldKind::SentBackTwice,
+            format!("The queue sent it back twice, and it conflicts with {branch} again."),
+        ),
+        Hold::NothingToMerge => (
+            QueueHeldKind::NothingToMerge,
+            format!("It adds nothing to {branch}."),
+        ),
+        Hold::BuildRefused(words) => (
+            QueueHeldKind::BuildRefused,
+            format!("GitHub refused to build its candidate: {words}"),
+        ),
+        Hold::MergeRefused(words) => (
+            QueueHeldKind::MergeRefused,
+            format!("GitHub refused the merge: {words}"),
+        ),
+        Hold::AnswerLost => (
+            QueueHeldKind::AnswerLost,
+            "GitHub did not say whether it merged.".to_owned(),
+        ),
+        Hold::NoLanding => (
+            QueueHeldKind::NoLanding,
+            format!("GitHub did not merge it onto {branch} for 10 minutes."),
+        ),
+    }
+}
+
+pub(super) fn hold(aside: &PutAside) -> QueueHold {
+    QueueHold {
+        key: aside.key(),
+        text: aside.words.clone(),
+    }
+}
+
+pub(super) fn card(state: RunQueueState, head: &str) -> RunQueue {
+    RunQueue {
+        state,
+        head: head.to_owned(),
+        place: None,
+        why: None,
+        next: false,
+        holds: Vec::new(),
+    }
+}
+
+pub(super) fn waits(head: &str, holds: Vec<QueueHold>) -> RunQueue {
+    RunQueue {
+        holds,
+        ..card(RunQueueState::Person, head)
+    }
+}
+
+pub(super) fn out(head: &str, why: impl Into<String>) -> RunQueue {
+    RunQueue {
+        why: Some(why.into()),
+        ..card(RunQueueState::Out, head)
+    }
+}
+
+pub(super) fn runs(
+    members: &[Member],
+    pulls: Vec<Pull>,
+    record: Option<&QueueRecord>,
+    shown: &BTreeMap<RunId, RunQueue>,
+) -> BTreeMap<RunId, RunQueue> {
+    let order = rules::line(&Snapshot {
+        pulls,
+        ..Snapshot::default()
+    });
+    members
+        .iter()
+        .filter_map(|member| {
+            let gated = member.head.as_deref()?;
+            let next = record.is_some_and(|record| record.next.contains(&member.run));
+            let card = match member.joined_under() {
+                Some(head) => RunQueue {
+                    place: order
+                        .iter()
+                        .position(|pull| *pull == member.pull)
+                        .and_then(|at| u32::try_from(at + 1).ok()),
+                    next,
+                    ..card(
+                        match member.now.place {
+                            Place::Window { .. } => RunQueueState::Testing,
+                            _ => RunQueueState::Waiting,
+                        },
+                        head,
+                    )
+                },
+                None => RunQueue {
+                    next,
+                    ..shown
+                        .get(&member.run)
+                        .filter(|shown| shown.head == gated)
+                        .cloned()
+                        .or_else(|| {
+                            let holds: Vec<QueueHold> =
+                                member.past.standing(gated).map(hold).collect();
+                            (!holds.is_empty()).then(|| waits(gated, holds))
+                        })?
+                },
+            };
+            Some((member.run.clone(), card))
+        })
+        .collect()
+}

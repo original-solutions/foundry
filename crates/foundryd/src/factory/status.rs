@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use foundry_proto::factory::{
     FactoryStatus, FinishedRun, ForeignClaim, GateInfraDetail, HeldUp, HostWorkspace, LiveRun,
-    NotHolding, RunId, Waiting,
+    NotHolding, QueueLine, RunId, Waiting,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::{Project, SharedSettings};
@@ -116,6 +116,7 @@ pub struct PassResults {
     pub unreadable: Vec<RunId>,
     pub gate_infra_detail: Vec<GateInfraDetail>,
     pub director_token_missing: Vec<RunId>,
+    pub queue: Option<QueueLine>,
 }
 
 impl PassResults {
@@ -141,6 +142,7 @@ impl PassResults {
             unreadable: Vec::new(),
             gate_infra_detail: Vec::new(),
             director_token_missing: Vec::new(),
+            queue: None,
         }
     }
 }
@@ -169,6 +171,7 @@ pub fn build(results: PassResults) -> FactoryStatus {
         unreadable,
         gate_infra_detail,
         director_token_missing,
+        queue,
     } = results;
     finished.truncate(FINISHED_KEPT);
     FactoryStatus {
@@ -195,7 +198,7 @@ pub fn build(results: PassResults) -> FactoryStatus {
         unreadable,
         gate_infra_detail,
         director_token_missing,
-        queue: None,
+        queue,
     }
 }
 
@@ -843,6 +846,7 @@ mod tests {
             unreadable: vec![run(11)],
             gate_infra_detail: vec![detail(9)],
             director_token_missing: vec![run(12)],
+            queue: None,
         });
 
         assert_eq!(
@@ -874,6 +878,21 @@ mod tests {
                 queue: None,
             }
         );
+    }
+
+    mod the_queues_line {
+        use super::*;
+
+        #[test]
+        fn a_built_status_says_what_holds_the_queue() {
+            let line = foundry_proto::factory::QueueLine {
+                line: Some("main is red: lint".into()),
+                try_again: false,
+            };
+            let mut results = PassResults::new(ProjectId(uuid::Uuid::from_u128(1)));
+            results.queue = Some(line.clone());
+            assert_eq!(build(results).queue, Some(line));
+        }
     }
 
     fn detail(issue: u64) -> GateInfraDetail {

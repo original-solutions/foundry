@@ -11,11 +11,12 @@ use crate::factory::github::{
 use crate::factory::ledger::steps::{
     CouncilEnd, CouncilKind, CouncilSeatEnd, MergeHeld, ReadResult, Step,
 };
+use foundry_proto::factory::MergeQueue;
 use foundry_proto::settings::CouncilLens;
 
 const LOST: &str = "could not be read after its merge was sent";
 
-fn council_passed(autonomy: &str, last: impl Into<Option<Step>>) -> (Rig, RunId) {
+pub(super) fn council_passed(autonomy: &str, last: impl Into<Option<Step>>) -> (Rig, RunId) {
     let mut rig = Rig::new();
     let council = format!(
         "autonomy: {autonomy}\n  review: council\n  gate_in_ci: true\n  required_checks: [test]"
@@ -126,6 +127,20 @@ fn a_pass_takes_the_merge_step_before_the_feedback_of_a_run_the_factory_may_merg
     );
 }
 
+#[test]
+fn a_pass_finishes_a_merge_sent_before_the_projects_queue_was_on() {
+    for autonomy in ["merge", "pr"] {
+        let sent = Step::MergeSent { head: SHA.into() };
+        let (mut rig, _) = council_passed(autonomy, sent);
+        rig.project_settings(|factory| factory.merge_queue = MergeQueue::Press);
+        store_settings(&rig);
+        pass_reviewed(&mut rig);
+        let said = lines(&pass_reviewed(&mut rig));
+        let read = said.iter().filter(|line| line.contains(LOST)).count();
+        assert_eq!(read, 1, "{autonomy}: {said:?}");
+    }
+}
+
 struct AllHolds {
     hub: Arc<Hub>,
     store: Arc<Mutex<Store>>,
@@ -140,7 +155,7 @@ impl AllHolds {
 }
 
 impl Tracker for AllHolds {
-    forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, ref_checks);
+    forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks);
 
     fn pr_feedback(
         &self,
@@ -305,13 +320,17 @@ fn stored(store: &Arc<Mutex<Store>>, change: fn(&mut SharedSettings)) {
     store.apply_settings(next).unwrap();
 }
 
-fn merges_when(during_the_pass: Option<fn(&mut SharedSettings)>) -> (Vec<String>, Vec<String>) {
-    let (mut rig, live) = council_passed("merge", None);
-    rig.project_settings(|factory| factory.on = true);
+fn store_settings(rig: &Rig) {
     let mut first = rig.shared.clone();
     first.seq = 1;
     first.limits.remove(&me());
     rig.store.lock().unwrap().apply_settings(first).unwrap();
+}
+
+fn merges_when(during_the_pass: Option<fn(&mut SharedSettings)>) -> (Vec<String>, Vec<String>) {
+    let (mut rig, live) = council_passed("merge", None);
+    rig.project_settings(|factory| factory.on = true);
+    store_settings(&rig);
     let tracker = AllHolds {
         hub: rig.hub.clone(),
         store: rig.store.clone(),

@@ -239,6 +239,7 @@ pub struct RunReads {
     runs: BTreeMap<RunId, Kept>,
     pub(super) shadows: shadow::Shadows,
     archive_owed: bool,
+    pub(in crate::factory) queue: super::queue::members::Queues,
     unanswered: BTreeMap<RunId, Unanswered>,
 }
 
@@ -517,7 +518,7 @@ impl<'a> RunContext<'a> {
     }
 
     /// What the run steps keep from one pass to the next.
-    pub(super) fn reads(&self) -> MutexGuard<'_, RunReads> {
+    pub(in crate::factory) fn reads(&self) -> MutexGuard<'_, RunReads> {
         self.reads.lock().unwrap_or_else(PoisonError::into_inner)
     }
 

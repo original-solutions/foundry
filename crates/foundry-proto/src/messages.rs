@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = RUN_ANSWER_SINCE;
+pub const PROTOCOL: u16 = NEWER_KINDS_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -107,6 +107,14 @@ pub const RELEASE_MANAGER_SINCE: u16 = 58;
 pub const ALLOWED_MACHINES_SINCE: u16 = 59;
 pub const QUEUE_RECORD_SINCE: u16 = 60;
 pub const RUN_ANSWER_SINCE: u16 = 61;
+pub const PIECES_SINCE: u16 = 62;
+pub const NEWER_KINDS_SINCE: u16 = 63;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewerKinds {
+    pub done: u16,
+    pub held: u64,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -124,6 +132,8 @@ pub enum PeerMessageOf<R> {
         versions: BTreeMap<MachineId, u64>,
         #[serde(default)]
         factory_versions: BTreeMap<MachineId, u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        newer_kinds: Option<NewerKinds>,
     },
     Records {
         protocol: u16,
@@ -160,6 +170,11 @@ pub enum PeerMessageOf<R> {
         protocol: u16,
         records: Vec<R>,
     },
+    Piece {
+        protocol: u16,
+        bytes: Hex,
+        last: bool,
+    },
 }
 
 pub type PeerMessage = PeerMessageOf<FactoryRecord>;
@@ -190,7 +205,8 @@ impl<R> PeerMessageOf<R> {
             | Self::Edit { protocol, .. }
             | Self::Answer { protocol, .. }
             | Self::Call { protocol, .. }
-            | Self::FactoryRecords { protocol, .. } => *protocol,
+            | Self::FactoryRecords { protocol, .. }
+            | Self::Piece { protocol, .. } => *protocol,
         }
     }
 }
@@ -351,12 +367,14 @@ mod tests {
                 machine: MachineId::random(),
                 versions: [(MachineId::random(), 9), (MachineId::random(), 0)].into(),
                 factory_versions: [(MachineId::random(), 3)].into(),
+                newer_kinds: None,
             },
             PeerMessage::Hello {
                 protocol: PROTOCOL,
                 machine: MachineId::random(),
                 versions: BTreeMap::new(),
                 factory_versions: BTreeMap::new(),
+                newer_kinds: None,
             },
             PeerMessage::FactoryRecords {
                 protocol: PROTOCOL,
@@ -1102,6 +1120,7 @@ mod tests {
                 machine: id,
                 versions: [(id, 4)].into(),
                 factory_versions: BTreeMap::new(),
+                newer_kinds: None,
             }
         );
     }
@@ -1114,6 +1133,7 @@ mod tests {
             machine: me,
             versions: [(me, 9)].into(),
             factory_versions: [(me, 2)].into(),
+            newer_kinds: None,
         };
         let json = serde_json::to_value(&hello).unwrap();
         assert_eq!(json["versions"][me.to_string()], 9, "{json}");
@@ -1528,6 +1548,7 @@ mod tests {
                     machine: id,
                     versions: [(id, 4)].into(),
                     factory_versions: BTreeMap::new(),
+                    newer_kinds: None,
                 },
             ),
             (
@@ -1539,6 +1560,7 @@ mod tests {
                     machine: id,
                     versions: BTreeMap::new(),
                     factory_versions: [(id, 6)].into(),
+                    newer_kinds: None,
                 },
             ),
             (
@@ -1556,6 +1578,16 @@ mod tests {
                             ..Default::default()
                         }),
                     }],
+                },
+            ),
+            (
+                format!(
+                    r#"{{"type":"piece","protocol":{PIECES_SINCE},"bytes":"0aff","last":true}}"#
+                ),
+                PeerMessage::Piece {
+                    protocol: PIECES_SINCE,
+                    bytes: Hex::of(&[0x0a, 0xff]),
+                    last: true,
                 },
             ),
             (
@@ -1762,7 +1794,7 @@ mod legacy_login_tests {
     use crate::assert_round_trip;
     use crate::factory::ProjectFactory;
     use crate::ids::ProjectId;
-    use crate::settings::{Overwritten, SettingKey, SettingValue, Stamp};
+    use crate::settings::{KeptFactory, Overwritten, SettingKey, SettingValue, Stamp};
 
     fn factory_of(logins: &[&str]) -> ProjectFactory {
         ProjectFactory {
@@ -1799,6 +1831,7 @@ mod legacy_login_tests {
                 project: ProjectId::random(),
                 factory: factory.clone(),
                 fields: Vec::new(),
+                keeps: KeptFactory::default(),
             }
             .for_protocol(protocol),
         }
@@ -1947,6 +1980,7 @@ mod legacy_login_tests {
                 project,
                 factory,
                 fields: Vec::new(),
+                keeps: KeptFactory::default(),
             },
         })
         .unwrap();
@@ -1966,6 +2000,7 @@ mod legacy_login_tests {
             project,
             factory,
             fields: Vec::new(),
+            keeps: KeptFactory::default(),
         };
         let marked = |edit: Edit| match edit {
             Edit::SetProjectFactory { factory, .. } => factory.legacy_login,
@@ -2074,5 +2109,62 @@ mod run_answer_tests {
     fn an_answer_given_in_foundry_is_the_newest_thing_this_build_speaks() {
         assert_eq!(RUN_ANSWER_SINCE, QUEUE_RECORD_SINCE + 1);
         const { assert!(PROTOCOL >= RUN_ANSWER_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod piece_tests {
+    use super::*;
+
+    #[test]
+    fn a_message_in_pieces_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(PIECES_SINCE, RUN_ANSWER_SINCE + 1);
+        const { assert!(PROTOCOL >= PIECES_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod newer_kinds_tests {
+    use super::*;
+
+    fn hello(newer_kinds: Option<NewerKinds>) -> PeerMessage {
+        PeerMessage::Hello {
+            protocol: PROTOCOL,
+            machine: MachineId::random(),
+            versions: BTreeMap::new(),
+            factory_versions: BTreeMap::new(),
+            newer_kinds,
+        }
+    }
+
+    #[test]
+    fn a_catch_up_of_the_newer_kinds_alone_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(NEWER_KINDS_SINCE, PIECES_SINCE + 1);
+        const { assert!(PROTOCOL >= NEWER_KINDS_SINCE) };
+    }
+
+    #[test]
+    fn a_hello_names_its_newer_kinds_only_when_it_asks_for_them() {
+        let none = serde_json::to_value(hello(None)).unwrap();
+        assert_eq!(none.get("newer_kinds"), None);
+        assert!(matches!(
+            serde_json::from_value(none).unwrap(),
+            PeerMessage::Hello {
+                newer_kinds: None,
+                ..
+            }
+        ));
+
+        let done = RUN_ANSWER_SINCE - 1;
+        let asked = NewerKinds { done, held: 9 };
+        let some = serde_json::to_value(hello(Some(asked))).unwrap();
+        assert_eq!(
+            some["newer_kinds"],
+            serde_json::json!({ "done": done, "held": 9 })
+        );
+        let PeerMessage::Hello { newer_kinds, .. } = serde_json::from_value(some).unwrap() else {
+            panic!("a hello");
+        };
+        assert_eq!(newer_kinds, Some(asked));
     }
 }

@@ -378,7 +378,7 @@ impl Asker<'_> {
     }
 
     fn gone(&self, machine: MachineId) -> bool {
-        self.view.unreachable_for(Target::Machine(machine)) >= gate::MACHINE_GONE_AFTER
+        gate::is_gone(self.view.unreachable_for(Target::Machine(machine)))
     }
 
     fn asked(&self) -> Option<Asked> {
