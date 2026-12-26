@@ -546,6 +546,7 @@ struct Repo {
     test_merges: BTreeMap<u64, TestMerge>,
     move_before_send: Option<(String, String)>,
     move_during_send: Option<(String, String)>,
+    commit_messages: BTreeMap<u64, Vec<String>>,
     ref_runs: Vec<(RefRun, Vec<RefJob>)>,
     pull_labels: BTreeMap<u64, Vec<String>>,
     made: u64,
@@ -1054,10 +1055,21 @@ impl FakeDirector {
         line: String,
         run: impl FnOnce() -> Result<T, TrackerError>,
     ) -> Result<T, TrackerError> {
-        match entered(self.lock(), op, line) {
+        self.stops(op, false);
+        let answer = match entered(self.lock(), op, line) {
             None => run(),
             Some(Fault::Fail) => Err(injected(op, "injected failure")),
             Some(Fault::Lose) => run().and_then(|_| Err(injected(op, "answer lost"))),
+        };
+        self.stops(op, true);
+        answer
+    }
+
+    fn stops(&self, op: Op, after: bool) {
+        let hook = self.lock().take_hook(op, after);
+        if let Some(hook) = hook {
+            assert!(hook.run.is_none(), "{op:?} takes a stop and no change");
+            std::panic::panic_any(Stopped);
         }
     }
 }
@@ -1202,6 +1214,17 @@ impl Hub {
         self.next_comment
     }
 
+    fn take_hook(&mut self, op: Op, after: bool) -> Option<Hook> {
+        if self.quiet == Some(std::thread::current().id()) {
+            return None;
+        }
+        let at = self
+            .hooks
+            .iter()
+            .position(|hook| hook.op == op && hook.after == after)?;
+        Some(self.hooks.remove(at))
+    }
+
     fn enter(&mut self, op: Op, line: String) -> Option<Fault> {
         if self.quiet == Some(std::thread::current().id()) {
             return None;
@@ -1326,6 +1349,10 @@ impl FakeGitHub {
             .default_branch = default_branch.to_owned();
     }
 
+    pub fn set_default_branch(&self, repo: &str, branch: &str) {
+        self.edit(repo, |at| branch.clone_into(&mut at.default_branch));
+    }
+
     pub fn set_tip(&self, repo: &str, branch: &str, sha: &str) {
         self.edit(repo, |at| at.move_tip(branch, sha));
     }
@@ -1366,11 +1393,22 @@ impl FakeGitHub {
         });
     }
 
+    pub fn put_commit_messages(&self, repo: &str, pr: u64, messages: &[&str]) {
+        let messages = messages.iter().map(|text| (*text).to_owned()).collect();
+        self.edit(repo, |at| {
+            at.commit_messages.insert(pr, messages);
+        });
+    }
+
     pub fn put_merge(&self, repo: &str, onto: &str, head: &str, merge: FakeMerge) {
         self.edit(repo, |at| {
             at.scripted_merges
                 .insert((onto.to_owned(), head.to_owned()), merge);
         });
+    }
+
+    pub fn forget_merges(&self, repo: &str) {
+        self.edit(repo, |at| at.scripted_merges.clear());
     }
 
     pub fn put_comparison(&self, repo: &str, base: &str, head: &str, comparison: Comparison) {
@@ -1479,6 +1517,12 @@ impl FakeGitHub {
     pub fn refuse_merge(&self, repo: &str, pr: u64, message: &str) {
         self.edit(repo, |at| {
             at.refusals.insert(pr, message.to_owned());
+        });
+    }
+
+    pub fn accept_merge(&self, repo: &str, pr: u64) {
+        self.edit(repo, |at| {
+            at.refusals.remove(&pr);
         });
     }
 
@@ -1747,17 +1791,7 @@ impl FakeGitHub {
     }
 
     fn hooked(&self, op: Op, after: bool) {
-        let hook = {
-            let mut hub = self.lock();
-            if hub.quiet == Some(std::thread::current().id()) {
-                return;
-            }
-            let at = hub
-                .hooks
-                .iter()
-                .position(|hook| hook.op == op && hook.after == after);
-            at.map(|at| hub.hooks.remove(at))
-        };
+        let hook = self.lock().take_hook(op, after);
         match hook {
             None => {}
             Some(Hook { run: Some(run), .. }) => self.quietly(|| run(self)),
@@ -2371,7 +2405,11 @@ impl Tracker for FakeGitHub {
     fn squash_message(&self, repo: &str, pr: u64) -> Result<String, TrackerError> {
         self.read(Op::SquashMessage, pr.to_string(), repo, |at| {
             let title = &at.pulls.get(&pr).ok_or_else(not_found)?.title;
-            Ok(format!("* {title}"))
+            let messages = at.commit_messages.get(&pr);
+            Ok(messages.map_or_else(
+                || format!("* {title}"),
+                |messages| super::write::squash_body(messages.iter().map(String::as_str)),
+            ))
         })
     }
 

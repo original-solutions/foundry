@@ -17,6 +17,10 @@ pub(super) struct Front<'a> {
     pub(super) waited_ms: u64,
 }
 
+pub(super) fn about(pull: u64) -> String {
+    format!("#{pull} merge")
+}
+
 impl Driver<'_, '_> {
     pub(super) fn finish_sent(&self, gathered: &mut Gathered) -> Result<bool, RunError> {
         let mut answered = true;
@@ -30,7 +34,7 @@ impl Driver<'_, '_> {
                 Next::Held(Some(why)) | Next::Later(Some(why)) => Err(RunError::Invalid(why)),
                 Next::Held(None) | Next::Later(None) => Ok(()),
             });
-            self.settled(&format!("#{} merge", member.pull), told)?;
+            self.settled(&about(member.pull), told)?;
             member.read_again(self.ctx, self.ctx.config)?;
             answered &= over || member.now.sending.is_none() || member.past.merged.is_some();
         }

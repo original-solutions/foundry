@@ -27,6 +27,7 @@ mod holds;
 mod joining;
 mod landed_untested;
 mod landing;
+mod merging;
 mod order;
 mod restarting;
 mod sending_back;

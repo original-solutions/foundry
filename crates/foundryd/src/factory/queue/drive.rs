@@ -525,10 +525,8 @@ impl Driver<'_, '_> {
         });
         let mut notices = decision.notices;
         notices.extend(self.untested_behind(project, &commit)?);
-        let (last, first): (Vec<Action>, Vec<Action>) = decision
-            .actions
-            .into_iter()
-            .partition(|action| matches!(action, Action::Merge { .. } | Action::AskLanding { .. }));
+        let (last, first): (Vec<Action>, Vec<Action>) =
+            decision.actions.into_iter().partition(merges);
         for action in first.into_iter().chain(last) {
             if let Action::Stop(stop) = action {
                 self.ctx.held()?;
@@ -555,8 +553,16 @@ impl Driver<'_, '_> {
             else {
                 continue;
             };
+            let about = if merges(&action) && member.windowed() {
+                merge::about(pull)
+            } else {
+                format!("#{pull}")
+            };
             let acted = self.asked(self.act(project, member, action, &checks));
-            self.settled(&format!("#{pull}"), acted)?;
+            if acted.is_ok() {
+                self.settled(&merge::about(pull), Ok(()))?;
+            }
+            self.settled(&about, acted)?;
             member.read_again(self.ctx, self.ctx.config)?;
             if member.past.merged.is_some() {
                 let read = self.asked(self.read_what_landed(&commit, gathered));
@@ -1051,6 +1057,10 @@ impl Driver<'_, '_> {
         }
         Ok(())
     }
+}
+
+fn merges(action: &Action) -> bool {
+    matches!(action, Action::Merge { .. } | Action::AskLanding { .. })
 }
 
 enum Tested {
