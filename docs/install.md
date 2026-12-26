@@ -199,6 +199,19 @@ sudo apparmor_parser -r /etc/apparmor.d/foundry_bwrap
 sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
 ```
 
+A machine with Ubuntu's MySQL server needs one more file. In a build session, `/usr/sbin/mysqld` runs under its own profile and the sandbox's together, and its own takes no signal from inside the sandbox. Without these rules, `mysqld` does not stop when told to, and `mysqld --initialize-insecure` never exits. Add them to `/etc/apparmor.d/local/usr.sbin.mysqld` and keep the lines already there:
+
+```text
+signal (send, receive) peer="bwrap//&foundry_bwrap",
+signal (send, receive) peer="/usr/sbin/mysqld//&bwrap//&foundry_bwrap",
+```
+
+Then reload the profile:
+
+```sh
+sudo apparmor_parser -r /etc/apparmor.d/usr.sbin.mysqld
+```
+
 ### Links in credential folders
 
 On Linux and on a Mac, a factory build cannot read the folders that hold your credentials. A link inside one of them can still lead to a file it can read: when `~/.aws/credentials` is a link to `~/dotfiles/aws/credentials`, the sandbox closes `~/.aws` and not `~/dotfiles`. The daemon looks for such links in `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.azure`, `~/.kube`, `~/.config/gh` and `~/.config/gcloud` (without its `virtenv`). It reads the names and the links there and opens no file.
