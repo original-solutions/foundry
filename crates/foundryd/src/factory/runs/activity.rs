@@ -1777,6 +1777,38 @@ mod first_build_activity {
     }
 
     #[test]
+    fn a_feedback_round_is_set_up_after_its_session_starts_until_its_next_step() {
+        let ledger = in_pr_open()
+            .moved(9, State::PrOpen, State::Building)
+            .step(10, "feedback-requested 1")
+            .step(11, "feedback-sending 1")
+            .launched(12)
+            .step(13, "turn-read 1");
+        assert_eq!(ledger.at(12), (Some(RunActivity::SettingUp), Some(10)));
+        assert_eq!(ledger.now(), (Some(RunActivity::Building), Some(13)));
+    }
+
+    #[test]
+    fn a_resume_is_set_up_after_its_session_starts_until_its_next_step() {
+        let ledger = first_build()
+            .interrupted(6)
+            .step(7, "resume-requested 1")
+            .step(8, "resume-sending 1")
+            .launched(9)
+            .step(10, "turn-read 1");
+        assert_eq!(ledger.at(9), (Some(RunActivity::SettingUp), Some(6)));
+        assert_eq!(ledger.now(), (Some(RunActivity::Building), Some(10)));
+    }
+
+    #[test]
+    fn a_launch_message_sent_again_after_the_move_is_set_up_again() {
+        assert_eq!(
+            first_build().step(6, "launch-resent 1").now(),
+            (Some(RunActivity::SettingUp), Some(6))
+        );
+    }
+
+    #[test]
     fn a_feedback_round_that_chose_its_machine_first_is_set_up_as_its_state_moves() {
         let ledger = in_pr_open()
             .step(9, &format!("feedback-machine 1 {MACHINE}"))
