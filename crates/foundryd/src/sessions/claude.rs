@@ -23,7 +23,7 @@ use serde_json::{Map, Value, json};
 
 use crate::accounts::{
     GITHUB_SIGN_INS, Keys, PROVIDERS, kept_of, key_name, live_any, live_here, live_of,
-    removed_claude, removed_of,
+    removed_claude, removed_of, url_name,
 };
 use crate::claude_auth::{CONFIG_DIR_VAR, LoggedOut, logged_in};
 use crate::codex_auth;
@@ -39,7 +39,7 @@ use super::factory::{
     WORKSPACE,
 };
 use super::state::Hook;
-use super::{Credential, GIVEN, KEYCURL, SessionError};
+use super::{Credential, GIVEN, KEYCURL, SessionError, codex};
 
 /// The events registered. Claude Code calls each with the event as JSON on stdin.
 const EVENTS: [Hook; 8] = [
@@ -1323,8 +1323,8 @@ pub const LOGIN_EVERY: Duration = Duration::from_secs(5 * 60);
 
 type Answer = Result<Result<SignIn, AuthStatusError>, LoggedOut>;
 
-fn startable(me: MachineId) -> impl Fn(&AccountRecord) -> bool {
-    let kept = kept_of(me, Provider::Claude);
+fn startable(me: MachineId, provider: Provider) -> impl Fn(&AccountRecord) -> bool {
+    let kept = kept_of(me, provider);
     move |record| {
         kept(record)
             && match record.kind {
@@ -1395,7 +1395,7 @@ pub enum Refusal {
     AtLimit,
     Failed,
     TurnFailed,
-    NoAccount,
+    NoAccount(Provider),
     Gone,
     Changed,
     Disabled,
@@ -1409,7 +1409,7 @@ impl Refusal {
             Self::AtLimit => "account_at_limit",
             Self::Failed => "account_failed",
             Self::TurnFailed => "account_turn_failed",
-            Self::NoAccount => "no_account",
+            Self::NoAccount(_) => "no_account",
             Self::Gone => "account_gone",
             Self::Changed => "account_changed",
             Self::Disabled => "account_disabled",
@@ -1431,7 +1431,8 @@ impl Refusal {
             Self::TurnFailed => format!(
                 "{email} has completed no turn on {machine} since it was added or since the vendor refused it. Try again, or check the account with its vendor."
             ),
-            Self::NoAccount => format!("No Claude account is signed in on {machine}."),
+            Self::NoAccount(Provider::Codex) => format!("No Codex account is on {machine}."),
+            Self::NoAccount(_) => format!("No Claude account is signed in on {machine}."),
             Self::Gone => format!(
                 "{email} is no longer signed in on {machine}: its sign-in directory is gone. Start a new session to use another account."
             ),
@@ -1467,8 +1468,8 @@ pub(crate) fn listed_name(settings: &SharedSettings, machine: MachineId) -> Opti
         .map(|listed| listed.name.clone())
 }
 
-fn place(settings: &SharedSettings, identity: &IdentityKey) -> Option<usize> {
-    let held = settings.accounts.providers.get(&Provider::Claude)?;
+fn place(settings: &SharedSettings, provider: Provider, identity: &IdentityKey) -> Option<usize> {
+    let held = settings.accounts.providers.get(&provider)?;
     held.order.iter().position(|key| key == identity)
 }
 
@@ -1476,16 +1477,17 @@ fn chosen<'a>(
     records: &'a [AccountRecord],
     settings: &SharedSettings,
     me: MachineId,
+    provider: Provider,
     pick: Option<&IdentityKey>,
 ) -> Option<&'a AccountRecord> {
     let mut usable: Vec<&AccountRecord> = records
         .iter()
-        .filter(|record| startable(me)(record))
-        .filter(|record| barred(settings, Provider::Claude, &record.identity).is_none())
+        .filter(|record| startable(me, provider)(record))
+        .filter(|record| barred(settings, provider, &record.identity).is_none())
         .filter(|record| pick.is_none_or(|pick| *pick == record.identity))
         .collect();
     usable.sort_by_key(|record| {
-        let at = place(settings, &record.identity);
+        let at = place(settings, provider, &record.identity);
         let by_key = !record.kind.is_subscription();
         (at.is_none(), at, by_key, record.identity.clone())
     });
@@ -1543,10 +1545,12 @@ pub(crate) fn rule<'a>(
     records: &'a [AccountRecord],
     settings: &SharedSettings,
     me: MachineId,
+    provider: Provider,
     pick: Option<&IdentityKey>,
     try_again: bool,
 ) -> Result<&'a AccountRecord, (Refusal, String)> {
-    let record = chosen(records, settings, me, pick).ok_or((Refusal::NoAccount, String::new()))?;
+    let record = chosen(records, settings, me, provider, pick)
+        .ok_or((Refusal::NoAccount(provider), String::new()))?;
     judged(record, try_again).map_err(|refusal| (refusal, record.email.clone()))?;
     Ok(record)
 }
@@ -1576,6 +1580,27 @@ impl Held {
             Ok::<_, StoreError>((store.accounts()?, store.settings()?))
         })
         .await?)
+    }
+
+    async fn still_chosen(
+        &self,
+        candidate: &AccountRecord,
+        try_again: bool,
+    ) -> Result<Result<(), Refusal>, SessionError> {
+        let (records, settings) = self.read().await?;
+        let ruled = rule(
+            &records,
+            &settings,
+            self.me,
+            candidate.provider,
+            Some(&candidate.identity),
+            try_again,
+        );
+        Ok(match ruled {
+            Ok(record) if record.id == candidate.id => Ok(()),
+            Ok(_) | Err((Refusal::NoAccount(_), _)) => Err(Refusal::SignedOut),
+            Err((refusal, _)) => Err(refusal),
+        })
     }
 
     async fn directories(&self) -> Vec<(AccountId, PathBuf)> {
@@ -1701,6 +1726,7 @@ impl Held {
 
     async fn turn_ended(
         &self,
+        provider: Provider,
         on: SessionAccount,
         end: TurnEnd,
         by: AtLimit,
@@ -1710,7 +1736,7 @@ impl Held {
             let owed: Vec<AccountRecord> = store
                 .accounts()?
                 .into_iter()
-                .filter(startable(me))
+                .filter(startable(me, provider))
                 .filter_map(|record| after_turn(&record, &on, end, &by))
                 .collect();
             for record in owed {
@@ -1894,10 +1920,11 @@ impl Login {
         };
         let me = held.me;
         let (records, settings) = held.read().await?;
-        let mut candidate = chosen(&records, &settings, me, pick).cloned();
+        let mut candidate = chosen(&records, &settings, me, Provider::Claude, pick).cloned();
         let mut no_identity = false;
         let last_resort = |record: &AccountRecord, settings: &SharedSettings| {
-            !record.kind.is_subscription() && place(settings, &record.identity).is_none()
+            !record.kind.is_subscription()
+                && place(settings, Provider::Claude, &record.identity).is_none()
         };
         if pick.is_none()
             && candidate
@@ -1915,7 +1942,7 @@ impl Login {
             let (records, settings) = held.read().await?;
             let no_login = signed_out
                 || login.is_some_and(|login| barred(&settings, Provider::Claude, &login).is_some());
-            candidate = chosen(&records, &settings, me, None)
+            candidate = chosen(&records, &settings, me, Provider::Claude, None)
                 .filter(|record| no_login || !last_resort(record, &settings))
                 .cloned();
         }
@@ -1924,16 +1951,7 @@ impl Login {
             if no_identity {
                 return Ok(None);
             }
-            let codex = records.iter().filter(|r| live_of(me, Provider::Codex)(r));
-            if let Some(record) = codex
-                .filter(|record| pick == Some(&record.identity))
-                .find(|record| barred(&settings, Provider::Codex, &record.identity).is_none())
-            {
-                let answer = self.check_codex(held, record).await;
-                seen(&answer, &record.identity, Refusal::SignedOut)
-                    .map_err(|refusal| refusal.refused(&record.email, &machine))?;
-            }
-            return Err(Refusal::NoAccount.refused("", &machine));
+            return Err(Refusal::NoAccount(Provider::Claude).refused("", &machine));
         };
         let refused = |refusal: Refusal| refusal.refused(&candidate.email, &machine);
         let at_default = held.at_default()(&candidate);
@@ -1960,31 +1978,72 @@ impl Login {
             held.settle(candidate.id, answer).await;
         }
         seen.map_err(refused)?;
+        held.still_chosen(&candidate, try_again)
+            .await?
+            .map_err(refused)?;
+        Ok(Some(bound))
+    }
+
+    pub(super) async fn choose_codex(
+        &self,
+        pick: Option<&IdentityKey>,
+        try_again: bool,
+    ) -> Result<codex::Account, SessionError> {
+        let none = Refusal::NoAccount(Provider::Codex);
+        let Some(held) = self.held.get() else {
+            return Err(none.refused("", "this machine"));
+        };
         let (records, settings) = held.read().await?;
-        match rule(
-            &records,
-            &settings,
-            me,
-            Some(&candidate.identity),
-            try_again,
-        ) {
-            Ok(record) if record.id == candidate.id => Ok(Some(bound)),
-            Ok(_) | Err((Refusal::NoAccount, _)) => Err(refused(Refusal::SignedOut)),
-            Err((refusal, _)) => Err(refused(refusal)),
+        let machine = machine_name(&settings, held.me);
+        let candidate = chosen(&records, &settings, held.me, Provider::Codex, pick)
+            .ok_or_else(|| none.refused("", &machine))?;
+        let refused = |refusal: Refusal| refusal.refused(&candidate.email, &machine);
+        if candidate.kind.is_subscription() {
+            let answer = self.check_codex(held, candidate).await;
+            seen(&answer, &candidate.identity, Refusal::SignedOut).map_err(refused)?;
+            held.still_chosen(candidate, try_again)
+                .await?
+                .map_err(refused)?;
+        } else {
+            judged(candidate, try_again).map_err(refused)?;
         }
+        let account = SessionAccount {
+            identity: candidate.identity.clone(),
+            directory: candidate.directory.clone(),
+        };
+        self.with_codex_key(account).await
     }
 
     pub async fn resume(&self, account: &SessionAccount) -> Result<Option<PathBuf>, SessionError> {
         let Some(held) = self.held.get() else {
             return self.check().await.map(|()| None);
         };
+        self.resume_on(held, Provider::Claude, account).await
+    }
+
+    pub(super) async fn resume_codex(
+        &self,
+        account: &SessionAccount,
+    ) -> Result<codex::Account, SessionError> {
+        let Some(held) = self.held.get() else {
+            return Err(Refusal::Removed.refused(account.identity.email(), "this machine"));
+        };
+        self.resume_on(held, Provider::Codex, account).await?;
+        self.with_codex_key(account.clone()).await
+    }
+
+    async fn resume_on(
+        &self,
+        held: &Held,
+        provider: Provider,
+        account: &SessionAccount,
+    ) -> Result<Option<PathBuf>, SessionError> {
         let me = held.me;
         let (records, settings) = held.read().await?;
         let there = records
             .iter()
-            .filter(|record| startable(me)(record) || live_of(me, Provider::Codex)(record))
+            .filter(|record| startable(me, provider)(record))
             .find(|record| record.directory == account.directory);
-        let provider = there.map_or(Provider::Claude, |record| record.provider);
         let email = there
             .filter(|record| record.identity == account.identity)
             .map_or(account.identity.email(), |record| record.email.as_str());
@@ -1993,17 +2052,12 @@ impl Login {
             return Err(refused(refusal));
         }
         let dir = PathBuf::from(&account.directory);
-        let at_default = held.is_default_dir()(&account.directory);
+        let at_default = provider == Provider::Claude && held.is_default_dir()(&account.directory);
         if !at_default && !directory_there(&dir).await? {
             return Err(refused(Refusal::Gone));
         }
         if !at_default && there.is_none() {
             return Err(refused(Refusal::Removed));
-        }
-        if let Some(record) = there.filter(|_| provider == Provider::Codex) {
-            let answer = self.check_codex(held, record).await;
-            seen(&answer, &account.identity, Refusal::Changed).map_err(refused)?;
-            return Ok(Some(dir));
         }
         if let Some(record) = there.filter(|record| !record.kind.is_subscription()) {
             return if record.identity == account.identity {
@@ -2011,6 +2065,11 @@ impl Login {
             } else {
                 Err(refused(Refusal::Changed))
             };
+        }
+        if let Some(record) = there.filter(|_| provider == Provider::Codex) {
+            let answer = self.check_codex(held, record).await;
+            seen(&answer, &account.identity, Refusal::Changed).map_err(refused)?;
+            return Ok(Some(dir));
         }
         let answer = if at_default {
             self.ask().await
@@ -2032,22 +2091,63 @@ impl Login {
         &self,
         account: &SessionAccount,
     ) -> Result<Option<String>, SessionError> {
+        let stored = self.stored_key(Provider::Claude, account).await?;
+        Ok(stored.map(|(_, key)| key))
+    }
+
+    async fn with_codex_key(
+        &self,
+        account: SessionAccount,
+    ) -> Result<codex::Account, SessionError> {
+        let key = match self.stored_key(Provider::Codex, &account).await? {
+            None => None,
+            Some((record, value)) => {
+                let base_url = match record.kind {
+                    AccountKind::Endpoint => {
+                        Some(self.stored(&account, Some(&record), url_name).await?)
+                    }
+                    _ => None,
+                };
+                Some(codex::Key { value, base_url })
+            }
+        };
+        Ok(codex::Account { account, key })
+    }
+
+    async fn stored_key(
+        &self,
+        provider: Provider,
+        account: &SessionAccount,
+    ) -> Result<Option<(AccountRecord, String)>, SessionError> {
         if !account.identity.is_key() {
             return Ok(None);
         }
+        let record = match self.held.get() {
+            Some(held) => {
+                let (records, _) = held.read().await?;
+                records
+                    .into_iter()
+                    .filter(kept_of(held.me, provider))
+                    .find(|record| record.identity == account.identity)
+            }
+            None => None,
+        };
+        let value = self.stored(account, record.as_ref(), key_name).await?;
+        Ok(record.map(|record| (record, value)))
+    }
+
+    async fn stored(
+        &self,
+        account: &SessionAccount,
+        record: Option<&AccountRecord>,
+        name: fn(AccountId) -> String,
+    ) -> Result<String, SessionError> {
         let (Some(held), Some(secrets)) = (self.held.get(), self.secrets.get()) else {
             return Err(Refusal::Removed.refused(account.identity.email(), "this machine"));
         };
-        let me = held.me;
-        let (records, settings) = held.read().await?;
-        let record = records
-            .iter()
-            .filter(|record| kept_of(me, Provider::Claude)(record))
-            .find(|record| record.identity == account.identity);
-        let label = record.map_or(account.identity.email(), |record| record.email.as_str());
         let stored = match record {
             Some(record) => {
-                let (secrets, name) = (secrets.clone(), key_name(record.id));
+                let (secrets, name) = (secrets.clone(), name(record.id));
                 super::blocking(move || secrets.get(&name))
                     .await?
                     .map_err(|error| {
@@ -2058,9 +2158,12 @@ impl Login {
             }
             None => None,
         };
-        stored
-            .map(Some)
-            .ok_or_else(|| Refusal::Removed.refused(label, &machine_name(&settings, me)))
+        if let Some(stored) = stored {
+            return Ok(stored);
+        }
+        let label = record.map_or(account.identity.email(), |record| record.email.as_str());
+        let (_, settings) = held.read().await?;
+        Err(Refusal::Removed.refused(label, &machine_name(&settings, held.me)))
     }
 
     pub(crate) async fn round(&self) {
@@ -2088,6 +2191,7 @@ impl Login {
 
     pub(crate) async fn turn_ended(
         &self,
+        provider: Provider,
         on: &SessionAccount,
         end: TurnEnd,
         by: &AtLimit,
@@ -2095,7 +2199,9 @@ impl Login {
         let Some(held) = self.held.get() else {
             return Ok(());
         };
-        Ok(held.turn_ended(on.clone(), end, by.clone()).await?)
+        Ok(held
+            .turn_ended(provider, on.clone(), end, by.clone())
+            .await?)
     }
 
     pub(crate) async fn removals(&self) {
