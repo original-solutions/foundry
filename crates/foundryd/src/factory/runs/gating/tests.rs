@@ -42,6 +42,34 @@ const FAIL_OUTPUT: &str = "thread panicked: boom\n";
 const FAIL_TAIL: &str =
     "$ cargo test\nthread panicked: boom\nsetup failed: cargo test exited 101\n";
 
+#[derive(Default)]
+struct Line(Mutex<Vec<Option<u64>>>);
+
+impl Line {
+    fn joined(&self) -> Vec<Option<u64>> {
+        std::mem::take(&mut self.0.lock().unwrap())
+    }
+}
+
+impl placing::GateRoom for Line {
+    fn wait(&self, wait: placing::GateWait<'_>) -> placing::InLine {
+        self.0.lock().unwrap().push(wait.since);
+        placing::Alone.wait(wait)
+    }
+
+    fn place(
+        &self,
+        view: &dyn crate::factory::worker::FleetView,
+        settings: &SharedSettings,
+        who: placing::For<'_>,
+        need: placing::Need,
+        run: &RunId,
+        name: &str,
+    ) -> Result<MachineId, placing::Refused> {
+        placing::Alone.place(view, settings, who, need, run, name)
+    }
+}
+
 fn session() -> SessionId {
     SessionId(uuid::Uuid::from_u128(0x5e5))
 }

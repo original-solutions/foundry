@@ -894,6 +894,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 claude,
                 codex,
                 home.clone(),
+                freshness.clone(),
             )),
         ),
         (

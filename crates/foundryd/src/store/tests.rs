@@ -73,6 +73,7 @@ fn session(owner: MachineId, version: u64) -> AnyRecord {
             run: None,
             origin: None,
             director_thread: false,
+            cut_off: false,
         },
     })
 }
@@ -1221,6 +1222,7 @@ fn live_session_count_counts_only_live_sessions_of_that_owner() {
                     run: None,
                     origin: None,
                     director_thread: false,
+                    cut_off: false,
                 },
             })
         };
@@ -5300,6 +5302,7 @@ mod perf_indexes {
                         run: None,
                         origin: None,
                         director_thread: false,
+                        cut_off: false,
                     },
                 };
                 want += u32::from(record.is_live());

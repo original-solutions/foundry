@@ -18,7 +18,7 @@ use crate::factory::ledger::steps::{SessionStuck, Step};
 use crate::factory::messages::{self, GateRuns};
 use crate::factory::placing::Slots;
 use crate::factory::receipt::{self, Verdict};
-use crate::factory::runs::progress::{CiWaiting, PassRecord, Seen};
+use crate::factory::runs::progress::{CiWaiting, PassRecord, Seen, parse_machine};
 use crate::factory::runs::stuck::StuckCode;
 use crate::factory::runs::{RunError, Stop, issue_detail, session_id, workspace_id};
 use crate::factory::worker::{FactoryFile, Target, WorkerError, fleet_machine};
@@ -843,6 +843,9 @@ impl Gate<'_, '_> {
             return Ok(GateStep::Running);
         }
         if req.session_id.is_none() {
+            if let Some(step) = self.waits_to_hear(fleet_machine(target)?)? {
+                return Ok(step);
+            }
             let start = GateStart {
                 project: ctx.project.id,
                 model: ctx.settings.fleet.model.clone(),
@@ -1065,6 +1068,11 @@ impl Gate<'_, '_> {
             .saturating_add(1);
         if exhausted(failures) {
             return self.could_not_run(&log, req.attempt, req.k, reason);
+        }
+        if let Some(machine) = parse_machine(&req.machine)
+            && let Some(step) = self.waits_to_hear(machine)?
+        {
+            return Ok(step);
         }
         self.write(
             &Step::GateSessionRetried {

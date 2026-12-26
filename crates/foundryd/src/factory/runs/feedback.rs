@@ -283,13 +283,13 @@
 //! `a_call_whose_every_send_was_refused_sends_nothing_and_tells_the_issue_of_each`.
 
 use foundry_proto::factory::{RunEvent, RunId};
-use foundry_proto::ids::{SessionId, WorkspaceId};
+use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
 use foundry_proto::state::SessionState;
 
 use super::progress::{
-    Fixes, Live, Seen, feedback_name, live_workspaces, pending_relaunch, read_progress, step_text,
-    text_stop,
+    Fixes, Live, Seen, feedback_name, live_workspaces, parse_machine, pending_relaunch,
+    read_progress, step_text, text_stop,
 };
 use super::resume::BRANCH_REFUSED;
 use super::round::{
@@ -1059,6 +1059,7 @@ pub(super) struct Round {
     /// The body of the first message.
     message: String,
     target: Option<Target>,
+    gave_up: Vec<MachineId>,
     /// The workspace the archive is of, as written: an id.
     archiving: Option<String>,
     archive_asked: bool,
@@ -1072,6 +1073,15 @@ pub(super) struct Round {
 impl Round {
     fn launched(&self) -> bool {
         self.launches > 0
+    }
+
+    pub(super) fn left_behind(&self, n: u32, owner: MachineId, id: WorkspaceId) -> bool {
+        let may_be_used = match self.target {
+            Some(Target::Machine(target)) => target == owner,
+            Some(Target::Host(_)) => self.workspace.is_none(),
+            None => false,
+        };
+        self.n == n && self.gave_up.contains(&owner) && self.workspace != Some(id) && !may_be_used
     }
 
     pub(super) fn read(events: &[RunEvent]) -> Option<Round> {
@@ -1127,8 +1137,11 @@ impl Round {
                 Step::RoundMachineGivenUp {
                     kind: RoundKind::Feedback,
                     k,
-                    ..
+                    machine,
                 } if k == n => {
+                    round
+                        .gave_up
+                        .extend(machine.as_deref().and_then(parse_machine));
                     round.target = None;
                     round.requested = false;
                     round.workspace = None;
@@ -1448,7 +1461,8 @@ fn place_round(
     reserved: &mut Reserved<'_>,
 ) -> Result<Target, placing::Refused> {
     let Some(kind) = Target::claimed_host(seen.machine.as_deref()) else {
-        let who = placing::For::project(&ctx.project.fleet_login, shared, ctx.project.id);
+        let who = placing::For::project(&ctx.project.fleet_login, shared, ctx.project.id)
+            .heard_in(ctx.project.id);
         return placing::place_claim(ctx.view, shared, who, reserved, &[], &[]);
     };
     let refused = |why: String| placing::Refused {
@@ -1866,7 +1880,7 @@ fn launch_round(
                 Ok(target) => target,
                 Err(refused) => {
                     let waiting = wait_for_a_machine(ctx, run, &refused)?;
-                    if waited && refused.allowed == placing::Allowed::Any {
+                    if waited && !super::building::waits_for_a_machine(&ctx.ledger.read(run)?) {
                         slots.runs_free -= 1;
                     }
                     return Ok(waiting);

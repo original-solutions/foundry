@@ -333,6 +333,7 @@ mod reviewing;
 pub(super) use reviewing::{COUNCIL_LOST, CouncilOf, SEAT_SILENT, reviewed_by_review_gate};
 mod send_back;
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -474,6 +475,7 @@ pub fn advance(
         url: last.url,
         session: session_id(&thread)?,
         read: None,
+        slot_wait: Cell::new(None),
     };
     // A closed issue is a person's move, or the run's own merged pull request, which ends the
     // run here unless a recorded pass has the gate finish it.
@@ -494,7 +496,16 @@ pub fn advance(
         }
         Closing::OwnMerge(_) | Closing::Open => {}
     }
-    gate.pass(&events, slots)
+    let free = slots.gates_free;
+    let step = gate.pass(&events, slots);
+    let kept = gate.keep_waiting(&events);
+    let step = step?;
+    kept?;
+    let held = gate_holds_slot(&events) || slots.gates_free < free;
+    if held && gate_waits_to_hear(&ctx.ledger.read(run)?) {
+        slots.gates_free += 1;
+    }
+    Ok(step)
 }
 
 /// Whether `events` show a gate in flight, which holds one of the fleet's gate slots: placed
@@ -770,15 +781,60 @@ pub fn review_running(events: &[RunEvent]) -> bool {
 }
 
 /// Whether `events` show a gate that holds one of the fleet's gate slots: one in flight
-/// ([`gate_running`]) that is made, or that was placed on a machine of the fleet. A gate placed
-/// at a host holds none while it waits for room or for its build workspace's pause, before its
-/// workspace is made (P2c, V9: a slot is held by a step whose workspace exists): it takes one
-/// when it is made.
+/// ([`gate_running`]) that is made, or that was placed on a machine of the fleet. A gate at a host
+/// holds none until its workspace is made (P2c, V9: a slot is held by a step whose workspace
+/// exists), and one that waits for its machine to hear from the coordinator holds none until its
+/// session is to start.
 pub fn gate_holds_slot(events: &[RunEvent]) -> bool {
-    Log::read(events).in_flight().any(|(_, req)| {
-        req.created.is_some() || !matches!(req.machine.parse::<Target>(), Ok(Target::Host(_)))
+    !waiting_to_hear(events)
+        && Log::read(events).in_flight().any(|(_, req)| {
+            req.created.is_some() || !matches!(req.machine.parse::<Target>(), Ok(Target::Host(_)))
+        })
+}
+
+fn gate_waits_to_hear(events: &[RunEvent]) -> bool {
+    waiting_to_hear(events) && gate_running(events)
+}
+
+fn waiting_to_hear(events: &[RunEvent]) -> bool {
+    waits_to_hear_since(events).is_some()
+}
+
+fn waits_to_hear_since(events: &[RunEvent]) -> Option<u64> {
+    let marks: Vec<(usize, bool)> = events
+        .iter()
+        .enumerate()
+        .filter_map(|(at, event)| Some((at, cause_of(event)?)))
+        .filter(|(_, cause)| cause.step == CauseStep::Gate)
+        .filter_map(|(at, cause)| match cause.reason.as_str() {
+            WAITS_TO_HEAR => Some((at, true)),
+            HEARS_AGAIN => Some((at, false)),
+            _ => None,
+        })
+        .collect();
+    if !marks.last()?.1 {
+        return None;
+    }
+    let now = to_start(events);
+    marks.into_iter().fold(None, |since, (at, waits)| {
+        let same = waits && to_start(&events[..=at]) == now;
+        same.then(|| since.unwrap_or(events[at].ms))
     })
 }
+
+fn to_start(events: &[RunEvent]) -> Option<(ReqKind, u32, bool)> {
+    let log = Log::read(events);
+    let (kind, req) = log.in_flight().last()?;
+    Some((kind, req.k, req.review_started || req.session_id.is_some()))
+}
+
+fn cause_of(event: &RunEvent) -> Option<Cause> {
+    serde_json::from_value(event.cause.clone()?).ok()
+}
+
+const WAITS_TO_HEAR: &str = "gate-waits-to-hear";
+
+const HEARS_AGAIN: &str = "gate-hears-again";
 
 pub fn gate_retries_used(events: &[RunEvent], attempt: u32) -> u32 {
     u32::try_from(Log::read(events).tally(attempt).gate_retries).unwrap_or(u32::MAX)
@@ -2543,6 +2599,7 @@ struct Gate<'a, 'c> {
     url: String,
     session: SessionId,
     read: Option<Issue>,
+    slot_wait: Cell<Option<(u32, placing::Need, u64)>>,
 }
 
 impl<'a, 'c> Gate<'a, 'c> {
@@ -2564,6 +2621,7 @@ impl<'a, 'c> Gate<'a, 'c> {
             url: last.url,
             session: session_id(thread)?,
             read: None,
+            slot_wait: Cell::new(None),
         }))
     }
 }
@@ -2922,6 +2980,7 @@ impl Gate<'_, '_> {
             Some(State::Building) => {}
             _ => return Ok(GateStep::NotReady),
         }
+        self.slot_once_heard(&log, slots)?;
         let pass = seen
             .pass
             .clone()
@@ -2986,6 +3045,54 @@ impl Gate<'_, '_> {
                 self.attempt(&seen, &log, slots, turn)
             }
         }
+    }
+
+    fn slot_once_heard(&self, log: &Log, slots: &mut Slots) -> Result<(), RunError> {
+        let Some(since) = waits_to_hear_since(&self.ctx.ledger.read(self.run)?) else {
+            return Ok(());
+        };
+        let Some((kind, req)) = log.in_flight().last() else {
+            return Ok(());
+        };
+        let unheard = |(_, req): (ReqKind, &Req)| {
+            req.machine
+                .parse()
+                .is_ok_and(|target| self.ctx.not_heard(target).is_some())
+        };
+        if log.in_flight().any(unheard) {
+            return Ok(());
+        }
+        if slots.gates_free == 0 {
+            let need = match kind {
+                ReqKind::Gate => placing::Need::Gate,
+                ReqKind::Review => self.session_need(),
+            };
+            self.slot_wait.set(Some((req.attempt, need, since)));
+            return Ok(());
+        }
+        slots.gates_free -= 1;
+        super::building::write_machine_wait_over(self.ctx, self.run, &self.cause(HEARS_AGAIN))
+    }
+
+    fn keep_waiting(&self, before: &[RunEvent]) -> Result<(), RunError> {
+        if !super::building::waits_for_a_machine(before) {
+            return Ok(());
+        }
+        let events = self.ctx.ledger.read(self.run)?;
+        let ended = events.iter().skip(before.len()).any(|event| {
+            step_text(event).is_some_and(|text| Step::parse(&text) == Step::MachineWaitOver)
+        });
+        let seen = read_progress(&events);
+        let building =
+            !seen.finished && seen.state == Some(State::Building) && seen.stuck_stop.is_none();
+        if ended
+            || !building
+            || !gate_waits_to_hear(&events)
+            || super::building::waits_for_a_machine(&events)
+        {
+            return Ok(());
+        }
+        super::building::write_machine_wait(self.ctx, self.run, &self.cause(WAITS_TO_HEAR))
     }
 
     // ----- placing and reading a gate -----

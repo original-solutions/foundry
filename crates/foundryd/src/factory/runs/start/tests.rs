@@ -2945,6 +2945,43 @@ mod the_launch {
         }
 
         #[test]
+        fn that_is_over_starts_no_session_on_a_machine_that_has_not_heard() {
+            let (mut rig, run) = claimed_rig();
+            pass(&rig, &run);
+            let hears = |rig: &mut Rig, unheard: Vec<foundry_proto::ids::ProjectId>| {
+                rig.view = StoreView::builder()
+                    .online(rig.machine)
+                    .workspace(workspace_record(rig.machine, ws_id(), "fac/8-1"))
+                    .held(
+                        rig.machine,
+                        foundry_proto::factory::MachineHeld {
+                            unheard,
+                            ..Default::default()
+                        },
+                    )
+                    .build();
+            };
+            hears(&mut rig, vec![project_id()]);
+            for _ in 0..3 {
+                let step = pass(&rig, &run);
+                let StartStep::NeedsMachine { reason } = &step else {
+                    panic!("{step:?}");
+                };
+                assert!(
+                    reason.ends_with(": has not heard from the coordinator for over 5 minutes"),
+                    "{reason}"
+                );
+            }
+            assert!(start_sessions(&rig).is_empty());
+            assert!(crate::factory::runs::building::waits_for_a_machine(
+                &rig.ledger.read(&run).unwrap()
+            ));
+            hears(&mut rig, Vec::new());
+            assert_eq!(pass(&rig, &run), StartStep::Started { session: session() });
+            assert_eq!(start_sessions(&rig).len(), 1);
+        }
+
+        #[test]
         fn that_failed_keeps_the_workspace() {
             let (mut rig, run) = claimed_rig();
             pass(&rig, &run);

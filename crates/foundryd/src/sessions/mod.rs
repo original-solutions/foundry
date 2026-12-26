@@ -327,6 +327,7 @@ struct Live {
     first_typed: AtomicBool,
     ended_on_purpose: AtomicBool,
     ending_on_purpose: AtomicU32,
+    cut_off: AtomicBool,
     /// What the session is for and doing, from its hooks' payloads.
     brief: Mutex<brief::Brief>,
     tasks: Mutex<Vec<AbortHandle>>,
@@ -809,6 +810,7 @@ impl Inner {
                 run: factory.and_then(|f| f.run.clone()),
                 origin: choice.origin,
                 director_thread: factory.is_some_and(|f| f.mark.project().is_none()),
+                cut_off: false,
             }),
             activity,
             started: watch::Sender::new(None),
@@ -816,6 +818,7 @@ impl Inner {
             first_typed: AtomicBool::new(false),
             ended_on_purpose: AtomicBool::new(false),
             ending_on_purpose: AtomicU32::new(0),
+            cut_off: AtomicBool::new(false),
             brief: Mutex::default(),
             tasks: Mutex::default(),
             harvesting: Arc::default(),
@@ -1696,6 +1699,7 @@ impl Inner {
             first_typed: AtomicBool::new(false),
             ended_on_purpose: AtomicBool::new(false),
             ending_on_purpose: AtomicU32::new(0),
+            cut_off: AtomicBool::new(false),
             brief: Mutex::default(),
             tasks: Mutex::default(),
             harvesting: Arc::default(),
@@ -2135,6 +2139,7 @@ impl Inner {
                 } else {
                     Some(at.0)
                 },
+                cut_off: body.cut_off || (next.is_ended() && live.cut_off.load(Ordering::SeqCst)),
                 ..body.clone()
             };
             self.write(changed.clone()).await?;
@@ -3326,6 +3331,7 @@ mod adopt_tests {
                 run: None,
                 origin: None,
                 director_thread: false,
+                cut_off: false,
             },
         }));
         for record in &records {
@@ -3720,6 +3726,7 @@ mod adopt_tests {
                     run: None,
                     origin: None,
                     director_thread: false,
+                    cut_off: false,
                 },
             });
             store.apply(&session, me).unwrap();

@@ -10769,6 +10769,48 @@ mod director {
             assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafting"));
         }
 
+        #[test]
+        fn a_stop_waits_while_its_only_machine_has_not_heard_from_the_coordinator() {
+            let mut rig = Rig::new();
+            let run = ready(&mut rig);
+            let hears = |unheard: Vec<ProjectId>| {
+                StoreView::builder()
+                    .online(me())
+                    .online(builder_machine())
+                    .sample(sample(builder_machine(), 0))
+                    .held(
+                        builder_machine(),
+                        MachineHeld {
+                            logins: vec![LOGIN.into()],
+                            skill: true,
+                            sandbox: Some(true),
+                            unheard,
+                            ..Default::default()
+                        },
+                    )
+                    .speaks(builder_machine(), SANDBOX_SINCE)
+                    .build()
+            };
+            rig.view = hears(vec![project_id()]);
+            for _ in 0..2 {
+                directed(&mut rig, DIRECTOR);
+                assert_eq!(
+                    state_of(&rig, &run),
+                    Some((
+                        "waiting",
+                        Some(format!(
+                            "{}builder: has not heard from the coordinator for over 5 minutes",
+                            crate::factory::runs::directing::BUSY
+                        ))
+                    ))
+                );
+                assert!(sends(&rig).is_empty());
+            }
+            rig.view = hears(vec![]);
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafting"));
+        }
+
         mod machine_pause {
             use super::*;
             use crate::factory::runs::directing::MACHINES_PAUSED;
@@ -20563,6 +20605,10 @@ mod which_step_acts {
     }
 
     fn gate_session_shown(rig: &mut Rig, state: Option<SessionState>) {
+        gate_session_shown_by(rig, state, vec![]);
+    }
+
+    fn gate_session_shown_by(rig: &mut Rig, state: Option<SessionState>, unheard: Vec<ProjectId>) {
         let workspace = WorkspaceId(uuid::Uuid::from_u128(0x55));
         let session = SessionId(uuid::Uuid::from_u128(0x56));
         let gate = WorkspaceId(uuid::Uuid::from_u128(0x6a7));
@@ -20576,6 +20622,16 @@ mod which_step_acts {
                     logins: vec![LOGIN.into()],
                     skill: true,
                     sandbox: Some(true),
+                    ..Default::default()
+                },
+            )
+            .held(
+                me(),
+                MachineHeld {
+                    logins: vec![LOGIN.into()],
+                    skill: true,
+                    sandbox: Some(true),
+                    unheard,
                     ..Default::default()
                 },
             )
@@ -20680,6 +20736,185 @@ mod which_step_acts {
         gate_session_shown(&mut rig, None);
         acts(&mut rig, &run, &format!("stuck: {TIME_LIMIT}"), &STUCK_PATH);
         assert_eq!(gate_session_ends(&rig), 1);
+    }
+
+    fn sessions_asked_for(rig: &Rig) -> usize {
+        rig.worker
+            .inner
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, Call::StartGateSession { .. }))
+            .count()
+    }
+
+    fn gate_session_reviewing_the_head(rig: &mut Rig, run: &RunId) {
+        rig.hub.lock().config =
+            format!("{CONFIG}  review_gate: true\n  gate_in_ci: true\n  required_checks: [test]\n");
+        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
+        rig.hub.edit(5, |issue| {
+            issue.body = "Do it.\n\n## Acceptance criteria\n\n- [ ] It works.\n".into()
+        });
+        write(
+            rig,
+            run,
+            Event::PrOpened {
+                pr: 12,
+                url: format!("https://github.com/{REPO}/pull/12"),
+            },
+        );
+        for text in [
+            "turn-read 1".to_owned(),
+            format!("ci-waiting 1 {SHA} 1 0 main"),
+            format!(
+                "gate-session-requested 1 1 {SHA} main {} [\"It works.\"]",
+                me()
+            ),
+            format!(
+                "gate-created 1 {}",
+                WorkspaceId(uuid::Uuid::from_u128(0x6a7))
+            ),
+            format!(
+                "gate-session-started 1 {}",
+                SessionId(uuid::Uuid::from_u128(0x6e1))
+            ),
+        ] {
+            step(rig, run, &text);
+        }
+        gate_session_shown(rig, Some(SessionState::Working));
+    }
+
+    #[test]
+    fn a_gate_session_that_waits_for_its_machine_to_hear_leaves_the_only_gate_slot_to_another_run()
+    {
+        use crate::factory::runs::gating::NO_GATE_SLOT;
+        let mut rig = Rig::new();
+        rig.fleet_settings(|f| f.max_gates = 1);
+        let run = building_with_report(&mut rig);
+        gate_session_reviewing_the_head(&mut rig, &run);
+        let other = rig.book.ticket(other_project());
+        assert!(rig.book.begin(other, Held::default()));
+        rig.pass();
+        assert!(!rig.book.take_gate(other, 1, None), "the gate runs");
+
+        gate_session_shown_by(&mut rig, Some(SessionState::Failed), vec![project_id()]);
+        let starts = sessions_asked_for(&rig);
+        rig.pass();
+        assert!(
+            rig.book.take_gate(other, 1, None),
+            "the pass the wait begins"
+        );
+        rig.book.give_gate(other);
+        rig.pass();
+        assert!(rig.book.take_gate(other, 1, None), "the pass after it");
+
+        gate_session_shown(&mut rig, Some(SessionState::Failed));
+        rig.worker
+            .inner
+            .on_start_session(Ok(SessionId(uuid::Uuid::from_u128(0x6e2))));
+        let report = rig.pass();
+        assert!(
+            report
+                .runs
+                .iter()
+                .any(|(r, said)| *r == run && said.contains(NO_GATE_SLOT)),
+            "{:?}",
+            report.runs
+        );
+        assert_eq!(sessions_asked_for(&rig), starts);
+
+        rig.book.give_gate(other);
+        rig.pass();
+        assert_eq!(sessions_asked_for(&rig), starts + 1);
+        assert!(!rig.book.take_gate(other, 1, None), "the gate runs again");
+    }
+
+    #[test]
+    fn a_gate_session_whose_machine_hears_again_keeps_its_place_ahead_of_a_later_gate() {
+        let mut rig = Rig::new();
+        rig.fleet_settings(|f| f.max_gates = 1);
+        let run = building_with_report(&mut rig);
+        gate_session_reviewing_the_head(&mut rig, &run);
+        let other = rig.book.ticket(other_project());
+        assert!(rig.book.begin(other, Held::default()));
+        rig.pass();
+        gate_session_shown_by(&mut rig, Some(SessionState::Failed), vec![project_id()]);
+        rig.pass();
+        let later = RunId::new(REPO, 6, 1).unwrap();
+        assert!(rig.book.take_gate(other, 1, Some(&later)));
+
+        gate_session_shown(&mut rig, Some(SessionState::Failed));
+        rig.worker
+            .inner
+            .on_start_session(Ok(SessionId(uuid::Uuid::from_u128(0x6e2))));
+        let starts = sessions_asked_for(&rig);
+        rig.pass();
+        assert_eq!(sessions_asked_for(&rig), starts, "no slot is free");
+
+        rig.book.give_gate(other);
+        assert!(
+            !rig.book.take_gate(other, 1, Some(&later)),
+            "the gate that waited is ahead"
+        );
+        rig.pass();
+        assert_eq!(sessions_asked_for(&rig), starts + 1);
+    }
+
+    #[test]
+    fn a_gate_that_joined_the_queue_while_a_machine_did_not_hear_starts_after_the_one_that_waited()
+    {
+        use crate::factory::placing::GateRoom as _;
+        let mut rig = Rig::new();
+        rig.fleet_settings(|f| f.max_gates = 1);
+        let run = building_with_report(&mut rig);
+        gate_session_reviewing_the_head(&mut rig, &run);
+        let other = rig.book.ticket(other_project());
+        assert!(rig.book.begin(other, Held::default()));
+        rig.pass();
+        gate_session_shown_by(&mut rig, Some(SessionState::Failed), vec![project_id()]);
+        rig.pass();
+        let waited_since =
+            crate::factory::runs::activity::live_activity(&rig.ledger.read(&run).unwrap())
+                .1
+                .unwrap();
+        assert!(rig.book.take_gate(other, 1, None), "a third gate runs");
+        let later = RunId::new(REPO, 6, 1).unwrap();
+        super::book::Queueing {
+            book: &rig.book,
+            ticket: other,
+            pass: 1,
+        }
+        .wait(crate::factory::placing::GateWait {
+            run: &later,
+            attempt: 1,
+            need: crate::factory::placing::Need::Gate,
+            room: false,
+            login: LOGIN,
+            since: Some(waited_since + 1),
+            now: waited_since + 1,
+        });
+
+        gate_session_shown(&mut rig, Some(SessionState::Failed));
+        rig.worker
+            .inner
+            .on_start_session(Ok(SessionId(uuid::Uuid::from_u128(0x6e2))));
+        let starts = sessions_asked_for(&rig);
+        rig.pass();
+        assert_eq!(sessions_asked_for(&rig), starts, "no slot is free");
+        assert_eq!(
+            rig.book.queued(),
+            [
+                (run.clone(), waited_since, false),
+                (later.clone(), waited_since + 1, false)
+            ]
+        );
+
+        rig.book.give_gate(other);
+        assert!(
+            !rig.book.take_gate(other, 1, Some(&later)),
+            "the gate that waited is ahead"
+        );
+        rig.pass();
+        assert_eq!(sessions_asked_for(&rig), starts + 1);
     }
 
     #[test]
@@ -21025,10 +21260,17 @@ mod which_step_acts {
         fn review_session_open(rig: &mut Rig) -> RunId {
             rig.hub.lock().config = format!("{CONFIG}  review_gate: true\n");
             let run = gate_session_open(rig);
-            step(rig, &run, "gate-receipt-passed 1");
+            review_session_requested(rig, &run);
+            step(rig, &run, "review-session-started 2");
+            gate_session_shown(rig, Some(SessionState::Finished));
+            run
+        }
+
+        fn review_session_requested(rig: &mut Rig, run: &RunId) {
+            step(rig, run, "gate-receipt-passed 1");
             rig.ledger
                 .write(
-                    &run,
+                    run,
                     &Event::StepChanged {
                         step: format!("gate-passed {SHA} 1"),
                     },
@@ -21037,16 +21279,31 @@ mod which_step_acts {
                 .unwrap();
             step(
                 rig,
-                &run,
+                run,
                 &format!(
                     "review-session-requested 1 2 {SHA} {} {}",
                     me(),
                     WorkspaceId(uuid::Uuid::from_u128(0x6a7)).0
                 ),
             );
-            step(rig, &run, "review-session-started 2");
-            gate_session_shown(rig, Some(SessionState::Finished));
-            run
+        }
+
+        #[test]
+        fn a_review_that_waits_for_its_machine_to_hear_past_the_time_limit_is_the_gate_s() {
+            let mut rig = Rig::new();
+            let run = two_hours_ago(&mut rig, building_with_report);
+            gate_session_reviewing_the_head(&mut rig, &run);
+            rig.hub.lock().config = format!("{CONFIG}  review_gate: true\n");
+            review_session_requested(&mut rig, &run);
+            gate_session_shown_by(&mut rig, Some(SessionState::Finished), vec![project_id()]);
+            for written in [&["step_changed machine-waiting"][..], &[]] {
+                acts(
+                    &mut rig,
+                    &run,
+                    "gate: Waiting { reason: \"waiting for its machine",
+                    written,
+                );
+            }
         }
 
         #[test]
@@ -26348,6 +26605,8 @@ mod overflow {
 }
 
 mod allowed_machines;
+
+mod not_heard_from_the_coordinator;
 
 mod why_a_ready_issue_waits_on_both_hosts;
 
