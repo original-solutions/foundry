@@ -6623,20 +6623,19 @@ mod account_checks {
                 store.apply_settings(held).unwrap();
             }
 
-            async fn resumed(
-                &self,
-                record: &AccountRecord,
-            ) -> Result<Option<PathBuf>, &'static str> {
+            async fn resumed(&self, record: &AccountRecord) -> Result<String, &'static str> {
                 let account = SessionAccount {
                     identity: record.identity.clone(),
                     directory: record.directory.clone(),
                 };
-                self.rig.login.resume(&account).await.map_err(reason)
+                let resumed = self.rig.login.resume_codex(&account).await;
+                resumed.map(|bound| bound.account.directory).map_err(reason)
             }
 
-            async fn chosen(&self, record: &AccountRecord) -> &'static str {
-                let chosen = self.rig.login.choose(Some(&record.identity), false).await;
-                reason(chosen.expect_err("no session can start on Codex yet"))
+            async fn chosen(&self, record: &AccountRecord) -> Result<String, &'static str> {
+                let pick = Some(&record.identity);
+                let chosen = self.rig.login.choose_codex(pick, false).await;
+                chosen.map(|bound| bound.account.directory).map_err(reason)
             }
         }
 
@@ -6689,8 +6688,8 @@ mod account_checks {
         async fn a_resume_answers_from_the_check() {
             let codex = Codex::new();
             let record = codex.account("Work", AccountStatus::Ready, 0);
-            let there = PathBuf::from(&record.directory);
-            assert_eq!(codex.resumed(&record).await, Ok(Some(there)));
+            let there = record.directory.clone();
+            assert_eq!(codex.resumed(&record).await, Ok(there));
 
             codex.exits(&record, 1);
             assert_eq!(
@@ -6703,16 +6702,40 @@ mod account_checks {
         }
 
         #[tokio::test]
-        async fn a_start_answers_from_the_check_and_never_binds_a_codex_folder() {
+        async fn a_start_answers_from_the_check_and_binds_the_accounts_folder() {
             let codex = Codex::new();
             let record = codex.account("Work", AccountStatus::Ready, 0);
-            assert_eq!(codex.chosen(&record).await, Refusal::NoAccount.reason());
+            let there = record.directory.clone();
+            assert_eq!(codex.chosen(&record).await, Ok(there));
 
             codex.exits(&record, 1);
-            assert_eq!(codex.chosen(&record).await, Refusal::SignedOut.reason());
+            assert_eq!(
+                codex.chosen(&record).await,
+                Err(Refusal::SignedOut.reason())
+            );
 
             codex.exits(&record, 3);
-            assert_eq!(codex.chosen(&record).await, Refusal::Failed.reason());
+            assert_eq!(codex.chosen(&record).await, Err(Refusal::Failed.reason()));
+        }
+
+        #[tokio::test]
+        async fn an_account_disabled_while_it_is_checked_does_not_start() {
+            let codex = Codex::new();
+            let record = codex.account("Work", AccountStatus::Ready, 0);
+            let exit = Path::new(&record.directory).join("exit");
+            std::fs::remove_file(&exit).unwrap();
+
+            let (chosen, ()) = tokio::join!(codex.chosen(&record), async {
+                while codex.asked().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                codex.set(|held| {
+                    held.disabled.insert(record.identity.clone());
+                });
+                codex.exits(&record, 0);
+            });
+
+            assert_eq!(chosen, Err(Refusal::SignedOut.reason()));
         }
 
         #[tokio::test]
@@ -6730,7 +6753,10 @@ mod account_checks {
                 });
 
                 assert_eq!(codex.resumed(&record).await, Err(refusal.reason()));
-                assert_eq!(codex.chosen(&record).await, Refusal::NoAccount.reason());
+                assert_eq!(
+                    codex.chosen(&record).await,
+                    Err(Refusal::NoAccount(Provider::Codex).reason())
+                );
                 assert!(codex.asked().is_empty());
             }
         }
@@ -7259,7 +7285,7 @@ mod account_checks {
                 name: "build".into(),
             };
             let spent = on(&key);
-            let turn = |end| rig.login.turn_ended(&spent, end, &by);
+            let turn = |end| rig.login.turn_ended(Provider::Claude, &spent, end, &by);
 
             turn(TurnEnd::Refused).await.unwrap();
             assert_eq!(rig.record(key.id).status, AccountStatus::Failed);
@@ -7280,7 +7306,7 @@ mod account_checks {
                 name: "build".into(),
             };
             let spent = on(&key);
-            let turn = |end| rig.login.turn_ended(&spent, end, &by);
+            let turn = |end| rig.login.turn_ended(Provider::Claude, &spent, end, &by);
 
             turn(TurnEnd::RateLimited).await.unwrap();
             assert_eq!(rig.record(key.id).at_limit, Some(by.clone()));
@@ -7313,7 +7339,7 @@ mod account_checks {
             };
 
             rig.login
-                .turn_ended(&on(&key), TurnEnd::Refused, &by)
+                .turn_ended(Provider::Claude, &on(&key), TurnEnd::Refused, &by)
                 .await
                 .unwrap();
 
@@ -7766,6 +7792,8 @@ mod account_at_start {
         (AccountStatus::Unknown, true, Err(Refusal::Failed)),
     ];
 
+    const NO_CLAUDE: Refusal = Refusal::NoAccount(Provider::Claude);
+
     fn judged_as(status: AccountStatus, try_again: bool) -> Result<(), Refusal> {
         JUDGED
             .iter()
@@ -7782,7 +7810,7 @@ mod account_at_start {
         RecordRemoved,
         Absent,
         OnAnotherMachine,
-        AnotherProvider,
+        AnotherProvider(Provider),
     }
 
     #[test]
@@ -7795,7 +7823,8 @@ mod account_at_start {
             First::RecordRemoved,
             First::Absent,
             First::OnAnotherMachine,
-            First::AnotherProvider,
+            First::AnotherProvider(Provider::Codex),
+            First::AnotherProvider(Provider::Unknown),
         ];
         for first in cases {
             for status in STATUSES {
@@ -7818,7 +7847,7 @@ mod account_at_start {
                             }
                             First::RecordRemoved => a.removed = true,
                             First::OnAnotherMachine => a.owner = MachineId::random(),
-                            First::AnotherProvider => a.provider = Provider::Unknown,
+                            First::AnotherProvider(provider) => a.provider = provider,
                         }
                         let records = match first {
                             First::Absent => vec![b.clone()],
@@ -7826,8 +7855,15 @@ mod account_at_start {
                         };
                         let pick = picked.then(|| identity("a@example.com"));
 
-                        let got = rule(&records, &settings, me, pick.as_ref(), try_again)
-                            .map(|record| record.id);
+                        let got = rule(
+                            &records,
+                            &settings,
+                            me,
+                            Provider::Claude,
+                            pick.as_ref(),
+                            try_again,
+                        )
+                        .map(|record| record.id);
 
                         let case = format!("{first:?} {status:?} picked {picked} try {try_again}");
                         match (first, picked) {
@@ -7839,13 +7875,62 @@ mod account_at_start {
                             },
                             (_, false) => assert_eq!(got, Ok(b.id), "{case}"),
                             (_, true) => {
-                                assert_eq!(got, Err((Refusal::NoAccount, String::new())), "{case}")
+                                assert_eq!(got, Err((NO_CLAUDE, String::new())), "{case}")
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    #[test]
+    fn each_provider_goes_by_its_own_order_bars_and_accounts() {
+        let me = MachineId::random();
+        let (a, b) = (identity("a@example.com"), identity("b@example.com"));
+        let codex = |email: &str| AccountRecord {
+            provider: Provider::Codex,
+            ..record(me, email, AccountStatus::Ready)
+        };
+        let records = [
+            record(me, "a@example.com", AccountStatus::Ready),
+            record(me, "b@example.com", AccountStatus::Ready),
+            codex("a@example.com"),
+            codex("b@example.com"),
+        ];
+        let mut settings = settings(me, &["a@example.com", "b@example.com"]);
+        let of_codex = settings
+            .accounts
+            .providers
+            .entry(Provider::Codex)
+            .or_default();
+        of_codex.order = vec![b.clone(), a.clone()];
+        let first = |settings: &SharedSettings, provider, pick| {
+            rule(&records, settings, me, provider, pick, false).map(|record| record.id)
+        };
+
+        assert_eq!(first(&settings, Provider::Claude, None), Ok(records[0].id));
+        assert_eq!(first(&settings, Provider::Codex, None), Ok(records[3].id));
+        assert_eq!(
+            first(&settings, Provider::Codex, Some(&a)),
+            Ok(records[2].id)
+        );
+
+        let of_codex = settings.accounts.providers.get_mut(&Provider::Codex);
+        of_codex.unwrap().disabled.insert(b.clone());
+        assert_eq!(first(&settings, Provider::Codex, None), Ok(records[2].id));
+        assert_eq!(
+            first(&settings, Provider::Claude, Some(&b)),
+            Ok(records[1].id)
+        );
+        assert_eq!(
+            first(&settings, Provider::Codex, Some(&b)),
+            Err((Refusal::NoAccount(Provider::Codex), String::new()))
+        );
+        assert_eq!(
+            first(&settings, Provider::Unknown, None),
+            Err((Refusal::NoAccount(Provider::Unknown), String::new()))
+        );
     }
 
     #[test]
@@ -7858,11 +7943,11 @@ mod account_at_start {
         ];
 
         assert_eq!(
-            rule(&records, &settings, me, None, false).map(|record| record.id),
+            rule(&records, &settings, me, Provider::Claude, None, false).map(|record| record.id),
             Err((Refusal::AtLimit, "a@example.com".to_owned()))
         );
         assert_eq!(
-            rule(&records, &settings, me, None, true).map(|record| record.id),
+            rule(&records, &settings, me, Provider::Claude, None, true).map(|record| record.id),
             Ok(records[0].id)
         );
     }
@@ -7881,7 +7966,8 @@ mod account_at_start {
             ];
             for try_again in [false, true] {
                 assert_eq!(
-                    rule(&records, &settings, me, None, try_again).map(|record| record.id),
+                    rule(&records, &settings, me, Provider::Claude, None, try_again)
+                        .map(|record| record.id),
                     Err((refusal, "a@example.com".to_owned())),
                     "{status:?}"
                 );
@@ -7901,6 +7987,7 @@ mod account_at_start {
             &records,
             &settings(me, &["b@example.com", "a@example.com"]),
             me,
+            Provider::Claude,
             None,
             false,
         );
@@ -7917,8 +8004,22 @@ mod account_at_start {
             record(me, "a@example.com", AccountStatus::Ready),
         ];
 
-        let ordered = rule(&records, &settings(me, &["c@example.com"]), me, None, false);
-        let unordered = rule(&records, &settings(me, &[]), me, None, false);
+        let ordered = rule(
+            &records,
+            &settings(me, &["c@example.com"]),
+            me,
+            Provider::Claude,
+            None,
+            false,
+        );
+        let unordered = rule(
+            &records,
+            &settings(me, &[]),
+            me,
+            Provider::Claude,
+            None,
+            false,
+        );
 
         assert_eq!(ordered.map(|record| record.id), Ok(records[0].id));
         assert_eq!(unordered.map(|record| record.id), Ok(records[2].id));
@@ -7943,11 +8044,12 @@ mod account_at_start {
                     &records,
                     &settings(me, &["a@example.com", "b@example.com"]),
                     me,
+                    Provider::Claude,
                     None,
                     false
                 )
                 .map(|record| record.id),
-                Err((Refusal::NoAccount, String::new()))
+                Err((NO_CLAUDE, String::new()))
             );
         }
     }
@@ -7976,9 +8078,14 @@ mod account_at_start {
                 "a@example.com has completed no turn on studio since it was added or since the vendor refused it. Try again, or check the account with its vendor.",
             ),
             (
-                Refusal::NoAccount,
+                Refusal::NoAccount(Provider::Claude),
                 "no_account",
                 "No Claude account is signed in on studio.",
+            ),
+            (
+                Refusal::NoAccount(Provider::Codex),
+                "no_account",
+                "No Codex account is on studio.",
             ),
         ];
         for (refusal, reason, sentence) in cases {
@@ -8201,7 +8308,7 @@ mod refused_turns {
         let mut settings = SharedSettings::default();
         let first = |records: &[&AccountRecord], settings: &SharedSettings| {
             let records: Vec<AccountRecord> = records.iter().map(|r| (*r).clone()).collect();
-            chosen(&records, settings, me, None).map(|record| record.id)
+            chosen(&records, settings, me, Provider::Claude, None).map(|record| record.id)
         };
 
         assert_eq!(first(&[&two, &one, &sign_in], &settings), Some(sign_in.id));
