@@ -247,6 +247,30 @@ mod asked {
     }
 
     #[test]
+    fn one_that_two_orders_name_has_a_step_for_each() {
+        let queue = Queue::with(&[12, 13, 14, 15, 16]);
+        queue.pass();
+        queue.manager.orders(&[13, 14, 15, 16]);
+        queue.pass();
+        let first = format!(
+            "queue-ordered {} 13,14,15,16 13,14,15,16 Reason 15.",
+            head(15)
+        );
+        assert_eq!(ordered(&queue, 15), std::slice::from_ref(&first));
+        queue.ready(17);
+        queue.ready(18);
+        queue.pass();
+        queue.manager.orders(&[18, 15, 16, 17]);
+        queue.passes(2);
+        assert_eq!(queue.manager.asked()[1], [15, 16, 17, 18]);
+        let second = format!(
+            "queue-ordered {} 18,15,16,17 15,16,17,18 Reason 15.",
+            head(15)
+        );
+        assert_eq!(ordered(&queue, 15), [first, second]);
+    }
+
+    #[test]
     fn one_that_stepped_out_until_one_ahead_leaves_waits_behind_the_window() {
         let queue = Queue::with(&[12]);
         queue.pass();
