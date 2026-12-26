@@ -3277,6 +3277,12 @@ mod messages_in_pieces {
         assert!(keep_talking(&mut conn, Duration::from_secs(2)).await);
         assert!(a.peers.online().contains(&peer));
 
+        until(Duration::from_secs(5), "the latest dial is noted", || {
+            a.peers
+                .trouble(peer)
+                .is_some_and(|dial| dial.ago < Duration::from_millis(500))
+        })
+        .await;
         send(&conn, &piece(b"not deflated", true)).await;
         until(Duration::from_secs(5), "the refusal is noted", || {
             a.peers
