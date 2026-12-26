@@ -39,6 +39,10 @@ impl Driver<'_, '_> {
             if member.now.sending.is_none() && member.past.merged.is_none() {
                 continue;
             }
+            if merging::waits_for_the_next_pass(self.ctx, &member.run) {
+                finished.over = false;
+                continue;
+            }
             let done = merging::finish(self.ctx, &member.run, &member.events);
             let over = matches!(done, Ok(Next::Later(_)));
             let told = done.and_then(|next| match next {

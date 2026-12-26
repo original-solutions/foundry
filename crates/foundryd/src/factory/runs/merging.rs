@@ -62,10 +62,30 @@ pub fn next_step(
     settings: Settings<'_>,
     me: MachineId,
 ) -> Result<Next, RunError> {
+    let before = ctx.reads().merge_comment_tries(run);
+    let next = sent_or_next(ctx, run, events, settings, me);
+    let mut reads = ctx.reads();
+    let tried = reads.merge_comment_tries(run) > before;
+    reads.keep_merge_comment_tried(run, tried);
+    next
+}
+
+fn sent_or_next(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+    settings: Settings<'_>,
+    me: MachineId,
+) -> Result<Next, RunError> {
     if !queued(&*settings()?, ctx.project.id) && !queue_left_unfinished(events) {
         return advance(ctx, run, events, settings, me);
     }
     finish(ctx, run, events)
+}
+
+pub(in crate::factory) fn waits_for_the_next_pass(ctx: &RunContext<'_>, run: &RunId) -> bool {
+    let mut reads = ctx.reads();
+    reads.take_merge_comment_tried(run) && reads.merge_comment_tries(run) < UNSEEN_PASSES
 }
 
 fn queue_left_unfinished(events: &[RunEvent]) -> bool {

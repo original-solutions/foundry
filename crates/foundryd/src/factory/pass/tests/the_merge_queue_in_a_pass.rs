@@ -5,6 +5,7 @@ use crate::factory::github::read::{
     BranchRules, ChangedFile, CheckState, CheckStatus, ChecksRule, RefJob, RefRun, RulesetView,
     RunPull, WorkflowRun,
 };
+use crate::factory::github::{Commenting, Hiding, Poster, Posting};
 use foundry_proto::factory::{MergeQueue, RunQueueState};
 
 const ISSUE: u64 = 8;
@@ -154,7 +155,7 @@ fn github(autonomy: &str) -> FakeGitHub {
 struct Fleet {
     rig: Rig,
     run: RunId,
-    fake: FakeGitHub,
+    fake: Arc<FakeGitHub>,
 }
 
 impl Fleet {
@@ -169,12 +170,12 @@ impl Fleet {
         Self {
             rig,
             run,
-            fake: github(autonomy),
+            fake: Arc::new(github(autonomy)),
         }
     }
 
     fn pass(&mut self) -> PassReport {
-        pass_on(&mut self.rig, &self.fake)
+        pass_on(&mut self.rig, &*self.fake)
     }
 
     fn calls(&self) -> Vec<String> {
@@ -215,14 +216,14 @@ fn said(calls: Vec<(Op, String)>) -> Vec<String> {
         .collect()
 }
 
-fn pass_on(rig: &mut Rig, fake: &FakeGitHub) -> PassReport {
+fn pass_on(rig: &mut Rig, tracker: &dyn Commenting) -> PassReport {
     let world = World {
         director: "",
         credential: None,
         project: &rig.project,
         lease: &rig.lease,
         guard: rig.guard.as_ref(),
-        tracker: fake,
+        tracker,
         worker: &rig.worker,
         view: &rig.view,
         ledger: &rig.ledger,
@@ -455,5 +456,76 @@ mod sending {
         let store = fleet.rig.store.lock().unwrap().settings_shared().unwrap();
         assert!(store.project_factory[&project_id()].merge_queue.is_off());
         assert_eq!((sends(&fleet), sent_steps(&fleet)), (0, 0));
+    }
+
+    fn posting_pass(fleet: &mut Fleet) {
+        let poster: Posting = Arc::new(|| {
+            Ok(Poster {
+                login: "softfac-bot".into(),
+                token: "ghs_poster".into(),
+            })
+        });
+        let tracker = Hiding::new(fleet.fake.clone(), Arc::new(|text: &str| text.to_owned()))
+            .with_poster(poster)
+            .with_council_poster(fleet.fake.council_posting());
+        let report = pass_on(&mut fleet.rig, &tracker);
+        assert_eq!(report.failed, None, "{report:?}");
+    }
+
+    fn posts(fleet: &Fleet) -> usize {
+        let calls = fleet.fake.calls();
+        calls
+            .iter()
+            .filter(|(op, _)| *op == Op::CouncilPost)
+            .count()
+    }
+
+    fn turns_the_queue_off(fleet: &mut Fleet) {
+        let mut store = fleet.rig.store.lock().unwrap();
+        let mut next = store.settings_shared().unwrap().as_ref().clone();
+        let factory = next.project_factory.get_mut(&project_id()).unwrap();
+        factory.merge_queue = MergeQueue::Off;
+        next.seq += 1;
+        assert!(store.apply_settings(next.clone()).unwrap());
+        drop(store);
+        fleet.rig.shared = next;
+    }
+
+    #[test]
+    fn a_merge_comment_that_fails_is_tried_once_a_pass_for_six_passes() {
+        for off in [false, true] {
+            let mut fleet = passed();
+            fleet.fake.fail(Op::CouncilPost, 50);
+            let mut tried = Vec::new();
+            for pass in 0..9 {
+                let before = posts(&fleet);
+                posting_pass(&mut fleet);
+                tried.push(posts(&fleet) - before);
+                if off && pass == 0 {
+                    turns_the_queue_off(&mut fleet);
+                }
+            }
+            assert_eq!(tried, [1, 1, 1, 1, 1, 1, 0, 0, 0], "off: {off}");
+            assert_eq!((sends(&fleet), sent_steps(&fleet)), (1, 1), "off: {off}");
+        }
+    }
+
+    #[test]
+    fn a_merge_comment_github_takes_on_the_sixth_pass_is_posted_once() {
+        let mut fleet = passed();
+        fleet.fake.fail(Op::CouncilPost, 5);
+        for _ in 0..5 {
+            posting_pass(&mut fleet);
+        }
+        let commented = |fleet: &Fleet| {
+            let steps = fleet.steps();
+            let said = steps.iter().filter(|s| s.starts_with("merge-commented "));
+            said.count()
+        };
+        assert_eq!((posts(&fleet), commented(&fleet)), (5, 0));
+        for _ in 0..3 {
+            posting_pass(&mut fleet);
+        }
+        assert_eq!((posts(&fleet), commented(&fleet)), (6, 1));
     }
 }

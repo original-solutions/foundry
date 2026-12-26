@@ -9,7 +9,8 @@ use super::*;
 use crate::factory::council;
 use crate::factory::github::fake::{FakeGitHub, FakeMerge, Stopped};
 use crate::factory::github::{
-    Actor, ComparedFile, Comparison, LatestReview, ReviewState, SquashMerge, Word, WordsRead,
+    Actor, ComparedFile, Comparison, LatestReview, ReviewState, SquashMerge, TreeCommit, Word,
+    WordsRead,
 };
 use crate::factory::ledger::events::{Cause, CauseStep};
 use crate::factory::queue::entry::{NOT_AT_PR_OPEN, ROUND_WAITING};
@@ -964,6 +965,43 @@ fn a_coordinator_that_loses_its_turn_before_any_step_leaves_a_state_the_next_one
 }
 
 #[test]
+fn a_coordinator_that_loses_its_turn_around_a_refusal_never_sends_that_head_again() {
+    let reason = "At least 1 approving review is required";
+    let refused = format!("GitHub refused the merge: {reason}");
+    let mut held = BTreeSet::new();
+    for turns in 0..80 {
+        let mut queue = both();
+        queue.rig.fake.refuse_merge(REPO, 12, reason);
+        queue.rig.guard = Box::new(HeldFor::new(turns));
+        let ended = queue.try_pass();
+        let steps = merge_steps(&queue, 12);
+        queue.restart();
+        if !steps.is_empty() {
+            queue.main_is_at(MOVED);
+            queue.main_says(MOVED, "success");
+        }
+        passes_with_faults(&queue, 4);
+        let board = queue.pass();
+        assert!(sent(&queue, 12).len() <= 1, "{turns}");
+        let card = queue.card(&board, 12);
+        assert_eq!(card.state, RunQueueState::Person, "{turns}: {steps:?}");
+        let shown: Vec<_> = card.holds.iter().map(|hold| hold.text.as_str()).collect();
+        match keys(&card)[..] {
+            ["merge-refused:1"] => assert_eq!(shown, [refused.as_str()], "{turns}"),
+            ["answer-lost:1"] => assert_eq!(shown, [NOT_SAID], "{turns}"),
+            ref other => panic!("{turns}: {other:?}"),
+        }
+        held.insert((!steps.is_empty(), keys(&card)[0].to_owned()));
+        if ended.is_ok() {
+            let kept = |key: &str| held.contains(&(true, key.to_owned()));
+            assert!(kept("merge-refused:1") && kept("answer-lost:1"), "{held:?}");
+            return;
+        }
+    }
+    panic!("the pass never ended: {held:?}");
+}
+
+#[test]
 fn a_comment_that_was_posted_is_never_posted_again() {
     let faults: [fn(&FakeGitHub); 2] = [
         |fake| fake.lose(Op::CouncilPost, 1),
@@ -1042,6 +1080,64 @@ fn a_merge_that_lands_on_its_own_parent_with_another_tree_stops_the_queue() {
     assert_eq!(sent(&queue, 13), Vec::<String>::new());
     assert_eq!(queue.built(13), built);
     assert_eq!(sent(&queue, 12).len(), 1);
+}
+
+fn a_fix_lands_on(queue: &Queue, onto: &str) -> String {
+    let fake = &queue.rig.fake;
+    let made = fake.quietly(|| {
+        let tree = fake.commit_shape(REPO, onto).unwrap().tree;
+        fake.commit_tree(REPO, &tree, onto, "a fix").unwrap()
+    });
+    let TreeCommit::Made { sha } = made else {
+        panic!("{made:?}")
+    };
+    queue.main_is_at(&sha);
+    queue.main_says(&sha, "success");
+    sha
+}
+
+#[test]
+fn a_stop_tried_again_stays_cleared_when_main_moves_and_the_coordinator_restarts() {
+    let text = "Stopped: #12 landed with content that was not tested.";
+    for pressed_first in [false, true] {
+        for passes_between in [0, 1] {
+            for fixes in [1, 2] {
+                let case = format!("{pressed_first}, {passes_between}, {fixes}");
+                let mut queue = both();
+                queue.rig.fake.before(Op::SquashMerge, |fake| {
+                    let other = FakeMerge::Tree(OTHER_TREE.into());
+                    fake.put_merge(REPO, TIP, &head(12), other);
+                });
+                assert_eq!(said(&queue.pass()), Some(text), "{case}");
+                let landed = queue.landed_as(12).unwrap();
+                queue.main_says(&landed, "success");
+                let press = |queue: &Queue| {
+                    let records = queue.rig.ledger.queue_records();
+                    records.ask_try_again(project_id()).unwrap();
+                };
+                if pressed_first {
+                    press(&queue);
+                    if passes_between > 0 {
+                        queue.passes(passes_between);
+                    }
+                }
+                let mut tip = landed;
+                for _ in 0..fixes {
+                    tip = a_fix_lands_on(&queue, &tip);
+                }
+                if !pressed_first {
+                    if passes_between > 0 {
+                        assert_eq!(said(&queue.passes(passes_between)), Some(text), "{case}");
+                    }
+                    press(&queue);
+                }
+                assert_eq!(said(&queue.passes(2)), None, "{case}");
+                queue.restart();
+                assert_eq!(said(&queue.passes(2)), None, "{case}: restarted");
+                assert_eq!(queue.built(13).unwrap().3, tip, "{case}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -1197,8 +1293,9 @@ mod after_a_send_with_no_answer {
 
     #[test]
     fn a_merge_made_before_the_queue_was_turned_off_is_recorded_and_commented_once() {
-        let faults: [&[Op]; 3] = [&[], &[Op::PullToMerge], &[Op::CommentOnPr]];
-        for fails in faults {
+        let faults: [(&[Op], usize); 3] =
+            [(&[], 1), (&[Op::PullToMerge], 1), (&[Op::CouncilPost], 2)];
+        for (fails, posts) in faults {
             let mut queue = both();
             queue.rig.fake.lose(Op::SquashMerge, 1);
             queue.try_pass().unwrap();
@@ -1213,6 +1310,7 @@ mod after_a_send_with_no_answer {
             assert!(steps.contains(&recorded), "{fails:?}: {steps:?}");
             let text = council::merged_text(&landed);
             assert_eq!(comments(&queue, 12), [text], "{fails:?}");
+            assert_eq!(queue.calls(Op::CouncilPost).len(), posts, "{fails:?}");
             assert_eq!(sent(&queue, 12).len(), 1, "{fails:?}");
             let calls = queue.rig.fake.calls().len();
             passes_with_faults(&queue, 2);

@@ -492,12 +492,14 @@ impl Driver<'_, '_> {
         let records = self.ctx.ledger.queue_records();
         self.ctx.held()?;
         self.read_what_landed(&commit, gathered)?;
-        let behind = self.tried_again_behind(&commit, record)?;
+        let behind = self.behind_a_stop(&commit, record)?;
+        let here = |pull: u64| gathered.members.iter().any(|member| member.pull == pull);
         let stops = records
             .stops(self.ctx.project.id, |stop| {
                 stop.tip == commit
                     || behind.contains(&stop.tip)
-                    || (!stop.tried_again && matches!(stop.why, QueueStopWhy::OtherContent { .. }))
+                    || matches!(stop.why, QueueStopWhy::OtherContent { pull, .. }
+                        if !stop.tried_again || here(pull))
             })
             .map_err(refused)?;
         let merged = match self.merged(&commit, gathered)? {
@@ -875,19 +877,17 @@ impl Driver<'_, '_> {
         Ok(merged)
     }
 
-    fn tried_again_behind(
+    fn behind_a_stop(
         &self,
         tip: &str,
         record: Option<&QueueRecord>,
     ) -> Result<Vec<String>, RunError> {
-        let tried = record.is_some_and(|record| {
+        let left = record.is_some_and(|record| {
             record.stops.iter().any(|stop| {
-                stop.tried_again
-                    && stop.tip != tip
-                    && matches!(stop.why, QueueStopWhy::OtherContent { .. })
+                stop.tip != tip && matches!(stop.why, QueueStopWhy::OtherContent { .. })
             })
         });
-        if tried {
+        if left {
             return Ok(self.shape(tip)?.parents);
         }
         Ok(Vec::new())
