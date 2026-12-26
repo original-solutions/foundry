@@ -912,6 +912,15 @@ impl SharedSettings {
             })
     }
 
+    pub fn names_behind(
+        &self,
+        _me: MachineId,
+        _protocols: &BTreeMap<MachineId, u16>,
+        _needs: u16,
+    ) -> Vec<String> {
+        Vec::new()
+    }
+
     pub fn machine_name(&self, machine: MachineId) -> String {
         machine_name(&self.machines, machine)
     }
@@ -2375,6 +2384,17 @@ pub(crate) mod tests {
 
         fn speaking(protocols: &[(u128, u16)]) -> BTreeMap<MachineId, u16> {
             protocols.iter().map(|(n, p)| (id(*n), *p)).collect()
+        }
+
+        #[test]
+        fn names_behind_lists_every_listed_peer_below_the_protocol_or_not_known() {
+            let held = listing(&[1, 5, 6, 7]);
+            let me = id(1);
+            let below = HOSTS_SINCE - 1;
+            let some = speaking(&[(1, below), (5, below), (6, HOSTS_SINCE), (9, below)]);
+            assert_eq!(held.names_behind(me, &some, HOSTS_SINCE), ["m5", "m7"]);
+            let all = speaking(&[(5, HOSTS_SINCE), (6, SCHEDULES_SINCE), (7, HOSTS_SINCE)]);
+            assert!(held.names_behind(me, &all, HOSTS_SINCE).is_empty());
         }
 
         #[test]

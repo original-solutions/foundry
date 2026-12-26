@@ -109,6 +109,7 @@ pub const QUEUE_RECORD_SINCE: u16 = 60;
 pub const RUN_ANSWER_SINCE: u16 = 61;
 pub const PIECES_SINCE: u16 = 62;
 pub const NEWER_KINDS_SINCE: u16 = 63;
+pub const MERGE_QUEUE_SINCE: u16 = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2166,5 +2167,16 @@ mod newer_kinds_tests {
             panic!("a hello");
         };
         assert_eq!(newer_kinds, Some(asked));
+    }
+}
+
+#[cfg(test)]
+mod merge_queue_tests {
+    use super::*;
+
+    #[test]
+    fn turning_the_merge_queue_on_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(MERGE_QUEUE_SINCE, NEWER_KINDS_SINCE + 1);
+        assert_eq!(PROTOCOL, MERGE_QUEUE_SINCE);
     }
 }
