@@ -2,10 +2,12 @@ use std::collections::BTreeMap;
 
 use foundry_proto::factory::{QueueHold, QueueLine, QueueRecord, RunId, RunQueue, RunQueueState};
 
-use super::history::{Past, PutAside};
+use super::entry;
+use super::history::PutAside;
 use super::members::Member;
 use super::rules::{self, Hold, Notice, Place, Pull, Snapshot, Stop};
 use crate::factory::ledger::steps::{QueueHeldKind, QueueSentBack};
+use crate::factory::runs::feedback;
 
 pub(super) const ANSWER_LOST: &str = "GitHub did not say whether it merged.";
 const NOT_ANSWERING: &str = "GitHub is not answering";
@@ -121,19 +123,34 @@ fn sent_back_last(why: &QueueSentBack, branch: &str) -> String {
     }
 }
 
-pub(super) fn standing(past: &Past, head: &str, branch: &str) -> Vec<PutAside> {
+fn sent_back_twice(member: &Member, head: &str, branch: &str) -> Option<PutAside> {
+    let past = &member.past;
     past.sent_back_last
         .as_ref()
         .filter(|_| past.sent_back >= rules::SENDS_BACK && past.sent_back_twice.is_none())
+        .filter(|_| past.merged.is_none())
         .map(|(k, why)| PutAside {
             head: head.to_owned(),
             k: *k,
             kind: QueueHeldKind::SentBackTwice,
             words: sent_back_last(why, branch),
         })
+}
+
+pub(super) fn standing(member: &Member, head: &str, branch: &str) -> Vec<PutAside> {
+    sent_back_twice(member, head, branch)
+        .filter(|_| !feedback::waiting(&member.events))
         .into_iter()
-        .chain(past.standing(head).cloned())
+        .chain(member.past.standing(head).cloned())
         .collect()
+}
+
+fn at_rest(member: &Member, head: &str, branch: &str) -> Option<RunQueue> {
+    if sent_back_twice(member, head, branch).is_some() && feedback::waiting(&member.events) {
+        return Some(out(head, entry::ROUND_WAITING));
+    }
+    let holds: Vec<QueueHold> = standing(member, head, branch).iter().map(hold).collect();
+    (!holds.is_empty()).then(|| waits(head, holds))
 }
 
 pub(super) fn hold(aside: &PutAside) -> QueueHold {
@@ -206,13 +223,7 @@ pub(super) fn runs(
                         .get(&member.run)
                         .filter(|shown| shown.head == gated)
                         .cloned()
-                        .or_else(|| {
-                            let holds: Vec<QueueHold> = standing(&member.past, gated, branch)
-                                .iter()
-                                .map(hold)
-                                .collect();
-                            (!holds.is_empty()).then(|| waits(gated, holds))
-                        })?
+                        .or_else(|| at_rest(member, gated, branch))?
                 },
             };
             Some((member.run.clone(), card))

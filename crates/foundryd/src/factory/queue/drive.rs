@@ -240,7 +240,7 @@ impl Driver<'_, '_> {
         let branch = self.branch();
         for member in members.iter().filter(|member| !member.joined()) {
             if let Some(head) = &member.head
-                && board::standing(&member.past, head, &branch).is_empty()
+                && board::standing(member, head, &branch).is_empty()
             {
                 self.ctx
                     .reads()
@@ -433,7 +433,7 @@ impl Driver<'_, '_> {
         press: Option<&Press>,
         answer: Answer,
     ) -> Answer {
-        let mut asides: Vec<entry::Hold> = board::standing(&member.past, head, branch)
+        let mut asides: Vec<entry::Hold> = board::standing(member, head, branch)
             .iter()
             .filter(|aside| !press.is_some_and(|press| press.waives.contains(&aside.key())))
             .map(board::hold)
