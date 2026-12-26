@@ -7493,6 +7493,31 @@ mod account_checks {
         }
 
         #[tokio::test]
+        async fn a_turn_on_a_codex_key_leaves_a_claude_account_of_its_identity_alone() {
+            let rig = Rig::new(None);
+            let claude = held_key(&rig, AccountKind::ApiKey, AccountStatus::AtLimit);
+            let codex = AccountRecord {
+                id: AccountId::random(),
+                provider: Provider::Codex,
+                status: AccountStatus::Failed,
+                ..claude.clone()
+            };
+            rig.write(&codex);
+            let by = AtLimit {
+                session: SessionId::random(),
+                name: "build".into(),
+            };
+
+            rig.login
+                .turn_ended(Provider::Codex, &on(&codex), TurnEnd::Completed, &by)
+                .await
+                .unwrap();
+
+            assert_eq!(rig.record(codex.id).status, AccountStatus::Ready);
+            assert_eq!(rig.record(claude.id), claude);
+        }
+
+        #[tokio::test]
         async fn a_resume_on_a_key_goes_on_whatever_its_status_with_no_check() {
             for kind in KINDS {
                 for status in [

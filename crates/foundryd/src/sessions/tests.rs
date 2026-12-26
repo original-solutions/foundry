@@ -2010,7 +2010,7 @@ mod codex_hooks {
         include_str!("../fixtures/codex/hooks/recorded/user_prompt_submit.json");
     const MODEL_REQUEST_ENDED: &str =
         include_str!("../fixtures/codex/hooks/recorded/post_model_request.json");
-    const STOP: &str = include_str!("../fixtures/codex/hooks/recorded/stop.json");
+    pub(super) const STOP: &str = include_str!("../fixtures/codex/hooks/recorded/stop.json");
     const TOOL_CALL: &str = include_str!("../fixtures/codex/hooks/recorded/pre_tool_use.json");
     pub(super) const PERMISSION: &str =
         include_str!("../fixtures/codex/hooks/recorded/permission_request.json");
@@ -7978,8 +7978,10 @@ mod codex_accounts {
     use foundry_proto::factory::{
         AccountKind, AccountRecord, AccountStatus, FactoryBody, IdentityKey, Provider,
     };
+    use foundry_proto::ids::AccountId;
 
-    use super::at_limit_from_its_hooks::served;
+    use super::at_limit_from_its_hooks::{held, served};
+    use super::codex_hooks::STOP;
     use super::codex_sessions::{SCRIPT, STATUS_FILE};
     use super::key_accounts::{KEPT_OUT, command, repeating, turn_told};
     use super::resume_on_its_account::{asked, bound, refused, replacement, resumed, settled};
@@ -8464,6 +8466,37 @@ mod codex_accounts {
 
         runs_on(&f, on_codex(Some(&record)), &record).await;
         assert!(resumed(&f, old).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_completed_codex_turn_clears_its_key_and_no_claude_account_of_its_identity() {
+        let mut f = Fixture::new(SCRIPT).await;
+        held_codex(&mut f, None);
+        served(&mut f).await;
+        let key = codex(&f, "Work key", AccountKind::ApiKey, AccountStatus::Failed);
+        let claude = AccountRecord {
+            id: AccountId::random(),
+            provider: Provider::Claude,
+            status: AccountStatus::AtLimit,
+            ..key.clone()
+        };
+        f.store
+            .lock()
+            .unwrap()
+            .write_own_factory(f.me, FactoryBody::Account(claude.clone()))
+            .unwrap();
+        let choice = StartChoice {
+            try_again: true,
+            ..on_codex(Some(&key))
+        };
+        let id = runs_on(&f, choice, &key).await;
+        f.until_state(id, SessionState::Idle).await;
+        assert_eq!(held(&f, &key).status, AccountStatus::Failed);
+
+        assert_eq!(post(f.url(id), Some(f.token(id)), STOP).await, 204);
+
+        assert_eq!(held(&f, &key).status, AccountStatus::Ready);
+        assert_eq!(held(&f, &claude), claude);
     }
 
     #[tokio::test]
@@ -9110,7 +9143,7 @@ mod at_limit_from_its_hooks {
         });
     }
 
-    fn held(f: &Fixture, record: &AccountRecord) -> AccountRecord {
+    pub(super) fn held(f: &Fixture, record: &AccountRecord) -> AccountRecord {
         f.store
             .lock()
             .unwrap()
