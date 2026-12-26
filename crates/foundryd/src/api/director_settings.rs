@@ -1545,6 +1545,30 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn the_wait_finds_a_held_number_after_a_panic_poisoned_the_store() {
+            let served = Served::new().await;
+            let project = served.project();
+            let stamp = Stamp {
+                seq: 500,
+                by: MachineId::random(),
+            };
+            stamped(&served, project, 7, stamp);
+            let store = served.store.clone();
+            let panicked = std::thread::spawn(move || {
+                let _held = store.lock().unwrap();
+                panic!("panics while holding the store");
+            })
+            .join();
+            assert!(panicked.is_err());
+            assert!(served.store.is_poisoned());
+            let found = wait_for_added(&served.store, stamp, Duration::from_secs(5)).await;
+            assert_eq!(
+                found.map(|added| (added.project, added.number)),
+                Some((project, 7))
+            );
+        }
+
+        #[tokio::test]
         async fn the_wait_gives_up_with_no_number_when_the_copy_never_comes() {
             let served = Served::new().await;
             let stamp = Stamp {

@@ -2971,6 +2971,22 @@ mod tests {
     }
 
     #[test]
+    fn a_text_hidden_with_no_store_to_read_is_none_and_the_placeholder_itself_was_read() {
+        assert_eq!(
+            if_read("carrying ghp_x", HIDDEN_UNREADABLE.to_owned()),
+            None
+        );
+        assert_eq!(
+            if_read("carrying ghp_x", "carrying ***".to_owned()),
+            Some("carrying ***".to_owned())
+        );
+        assert_eq!(
+            if_read(HIDDEN_UNREADABLE, HIDDEN_UNREADABLE.to_owned()),
+            Some(HIDDEN_UNREADABLE.to_owned())
+        );
+    }
+
+    #[test]
     fn hide_known_fails_closed_when_the_store_cannot_be_read_whole() {
         assert_eq!(
             hide_known("carrying ghp_x", &CannotReadWhole),

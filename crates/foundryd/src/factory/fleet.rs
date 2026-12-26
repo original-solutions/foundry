@@ -3162,6 +3162,20 @@ mod tests {
         }
 
         #[test]
+        fn a_thread_is_still_placed_after_a_panic_poisoned_the_store() {
+            let f = Fx::new();
+            let store = f.store.clone();
+            let panicked = std::thread::spawn(move || {
+                let _held = store.lock().unwrap();
+                panic!("panics while holding the store");
+            })
+            .join();
+            assert!(panicked.is_err());
+            assert!(f.store.is_poisoned());
+            assert_eq!(f.threads.place(ThreadKind::Conversation), Ok(f.me));
+        }
+
+        #[test]
         fn each_kind_is_placed_and_only_a_hand_off_takes_a_gate_slot() {
             let f = Fx::new();
             for _ in 0..2 {
