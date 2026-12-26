@@ -356,7 +356,10 @@ mod asked {
 
     #[test]
     fn why_no_session_can_start_is_logged_once_for_each_change_of_reason() {
-        let queue = Queue::with(&[12, 13, 14, 15]);
+        let queue = Queue::with(&[12, 13, 14, 15, 16, 17]);
+        queue.manager.forgets();
+        queue.passes(3);
+        queue.manager.forgets();
         let paused = || Asking::NoMachine("vps: paused".into());
         let logged = Logged::default();
         let _guard = logged.capture();
@@ -372,7 +375,10 @@ mod asked {
         assert_eq!(said.len(), 3, "{text}");
         let project = project_id().to_string();
         assert!(said.iter().all(|line| line.contains(&project)), "{text}");
-        for (line, why) in said.iter().zip(["vps: paused", "no slot", "vps: paused"]) {
+        for (line, why) in said
+            .iter()
+            .zip(["vps: paused", "no slot is free", "vps: paused"])
+        {
             assert!(line.contains(why), "{line}");
         }
     }
@@ -525,26 +531,34 @@ mod given {
 
     #[test]
     fn an_order_cut_short_is_finished_by_the_next_pass_with_each_step_once() {
-        let mut cut = 0;
-        for held in 1..200 {
+        let (mut cut_before, mut cut_between) = (0, 0);
+        for held in 10..100 {
             let mut queue = Queue::with(&[12, 13, 14, 15]);
             queue.pass();
             queue.manager.orders(&[15, 13, 14]);
             queue.rig.guard = Box::new(HeldFor::new(held));
             let done = queue.try_pass();
+            assert!(matches!(done, Err(RunError::LeaseLost(_))), "{held}");
+            let noted = |queue: &Queue| [13, 14, 15].map(|pull| ordered(queue, pull).len());
+            let before = noted(&queue);
+            let stored = order_kept(&queue) == kept(&[15, 13, 14]);
+            if before == [0, 0, 0] && !stored {
+                cut_before += 1;
+                continue;
+            }
+            cut_between += usize::from(!stored);
             queue.rig.guard = Box::new(AlwaysHeld(queue.generation));
             queue.pass();
             assert_eq!(order_kept(&queue), kept(&[15, 13, 14]), "{held}");
-            for pull in [13, 14, 15] {
-                assert_eq!(ordered(&queue, pull).len(), 1, "{held}: {pull}");
-            }
-            match done {
-                Err(RunError::LeaseLost(_)) => cut += 1,
-                Err(error) => panic!("{held}: {error}"),
-                Ok(_) => break,
+            assert_eq!(noted(&queue), [1, 1, 1], "{held}");
+            if stored {
+                break;
             }
         }
-        assert!(cut > 5, "{cut}");
+        assert!(
+            cut_before > 0 && cut_between >= 3,
+            "{cut_before} {cut_between}"
+        );
     }
 
     #[test]

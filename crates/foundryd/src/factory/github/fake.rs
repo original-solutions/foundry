@@ -17,7 +17,7 @@ use super::gh::{Answer, command_text, finish, label_write_of};
 use super::read::{
     Activity, Actor, ApprovalIssue, Blocker, BodyHistory, BranchRules, ChangedFile, ChangedFiles,
     CheckState, CheckStatus, CommitShape, ComparedFile, Comparison, EditEntry, EditHistory,
-    FactoryIdentity, Feedback, FileLines, InstructorWords, IssueDetail, IssueLabels, IssueSnapshot,
+    FactoryIdentity, Feedback, InstructorWords, IssueDetail, IssueLabels, IssueSnapshot,
     IssueSummary, LabelChange, LabelName, Listing, MAX_COMPARED_FILES, MergeState, Mergeable,
     MergedHold, MergedPull, OpenPullRequest, PullChange, PullFile, PullHead, PullRequest,
     PullSummary, PullToMerge, RefAsked, RefCheck, RefJob, RefRun, ReviewState, RulesetView,
@@ -2327,10 +2327,10 @@ impl Tracker for FakeGitHub {
                 files: fake
                     .files
                     .iter()
-                    .map(|file| FileLines {
-                        filename: file.filename.clone(),
-                        additions: 1,
-                        deletions: 0,
+                    .map(|file| PullFile {
+                        path: file.filename.clone(),
+                        added: 1,
+                        removed: 0,
                     })
                     .collect(),
             })

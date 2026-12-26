@@ -1,11 +1,13 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{QueuePlace, RunId};
 
+use super::rules::MINUTE_MS;
 use crate::factory::github::PullChange;
 use crate::factory::release_manager::{ChangedPath, Placed};
 
 const PATHS_SHOWN: usize = 100;
+const LONGEST_WAIT_DOUBLINGS: u32 = 5;
 
 pub(super) type Heads = BTreeMap<RunId, String>;
 
@@ -13,8 +15,50 @@ pub(super) type Heads = BTreeMap<RunId, String>;
 pub(super) struct Orders {
     pub(super) asked: Option<Vec<Waited>>,
     pub(super) given: Option<Vec<QueuePlace>>,
+    pub(super) noted: BTreeSet<RunId>,
     pub(super) told: Option<Told>,
     pub(super) changes: BTreeMap<(u64, String), PullChange>,
+    pub(super) refused: Option<String>,
+    failed: Option<Failed>,
+}
+
+#[derive(Debug)]
+struct Failed {
+    waiting: Heads,
+    times: u32,
+    until_ms: u64,
+}
+
+impl Orders {
+    pub(super) fn give(&mut self, order: Vec<QueuePlace>) {
+        self.given = Some(order);
+        self.noted.clear();
+    }
+
+    pub(super) fn waits_after_a_failure(&self, waiting: &Heads, now_ms: u64) -> bool {
+        self.failed
+            .as_ref()
+            .is_some_and(|failed| failed.waiting == *waiting && now_ms < failed.until_ms)
+    }
+
+    pub(super) fn failed(&mut self, waiting: Heads, now_ms: u64) {
+        let times = match &self.failed {
+            Some(failed) if failed.waiting == waiting => failed.times + 1,
+            _ => 0,
+        };
+        let wait_ms = MINUTE_MS << times.min(LONGEST_WAIT_DOUBLINGS);
+        self.failed = Some(Failed {
+            waiting,
+            times,
+            until_ms: now_ms + wait_ms,
+        });
+    }
+
+    pub(super) fn started(&mut self, asked: Vec<Waited>, told: Told) {
+        self.asked = Some(asked);
+        self.told = Some(told);
+        self.failed = None;
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,9 +131,9 @@ pub(super) fn paths(change: &PullChange) -> Vec<ChangedPath> {
         .files
         .iter()
         .map(|file| ChangedPath {
-            path: file.filename.clone(),
-            added: file.additions,
-            removed: file.deletions,
+            path: file.path.clone(),
+            added: file.added,
+            removed: file.removed,
         })
         .collect();
     if paths.len() <= PATHS_SHOWN {
@@ -108,7 +152,7 @@ pub(super) fn paths(change: &PullChange) -> Vec<ChangedPath> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::factory::github::FileLines;
+    use crate::factory::github::PullFile;
 
     fn heads(of: &[(&str, &str)]) -> Heads {
         of.iter()
@@ -201,10 +245,10 @@ mod tests {
     #[test]
     fn a_long_list_of_paths_keeps_the_largest_and_counts_the_rest() {
         let files = (0..103_u64)
-            .map(|n| FileLines {
-                filename: format!("src/{n}.rs"),
-                additions: n,
-                deletions: 1,
+            .map(|n| PullFile {
+                path: format!("src/{n}.rs"),
+                added: n,
+                removed: 1,
             })
             .collect();
         let shown = paths(&PullChange {

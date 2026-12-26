@@ -3059,7 +3059,9 @@ async fn queue_refusal(view: &View, error: QueueError, not_done: &str) -> ApiErr
     let status = match &error {
         QueueError::Superseded { .. } => StatusCode::CONFLICT,
         QueueError::SecretInKey => StatusCode::BAD_REQUEST,
-        QueueError::SecretsUnreadable => StatusCode::SERVICE_UNAVAILABLE,
+        QueueError::SecretsUnreadable | QueueError::ReasonUnreadable => {
+            StatusCode::SERVICE_UNAVAILABLE
+        }
         QueueError::NotStored { .. } | QueueError::Store(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
     ApiError::Rejected(status, view.hide(format!("{error}, so {not_done}")).await)

@@ -1175,14 +1175,25 @@ struct RawSummary {
     additions: u64,
     deletions: u64,
     changed_files: u64,
-    files: Option<Vec<RawSummaryFile>>,
+    files: Option<Vec<RawPullFile>>,
 }
 
 #[derive(serde::Deserialize)]
-struct RawSummaryFile {
+struct RawPullFile {
+    #[serde(alias = "filename")]
     path: String,
     additions: u64,
     deletions: u64,
+}
+
+impl From<RawPullFile> for PullFile {
+    fn from(raw: RawPullFile) -> Self {
+        Self {
+            path: raw.path,
+            added: raw.additions,
+            removed: raw.deletions,
+        }
+    }
 }
 
 pub fn pull_request_summary<G: Gh + ?Sized>(
@@ -1219,11 +1230,7 @@ pub fn pull_request_summary<G: Gh + ?Sized>(
             .files
             .unwrap_or_default()
             .into_iter()
-            .map(|file| PullFile {
-                path: file.path,
-                added: file.additions,
-                removed: file.deletions,
-            })
+            .map(PullFile::from)
             .collect(),
     })
 }
@@ -1487,17 +1494,10 @@ pub fn pull_request_files<G: Gh + ?Sized>(
     Ok(ChangedFiles { files, complete })
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
-pub struct FileLines {
-    pub filename: String,
-    pub additions: u64,
-    pub deletions: u64,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PullChange {
     pub title: String,
-    pub files: Vec<FileLines>,
+    pub files: Vec<PullFile>,
 }
 
 #[derive(serde::Deserialize)]
@@ -1520,7 +1520,7 @@ pub fn pull_request_change<G: Gh + ?Sized>(
         ],
         "a pull request with its title",
     )?;
-    let files = gh_pages(
+    let files: Vec<RawPullFile> = gh_pages(
         gh,
         &[
             "api".to_owned(),
@@ -1533,7 +1533,7 @@ pub fn pull_request_change<G: Gh + ?Sized>(
     )?;
     Ok(PullChange {
         title: title.title,
-        files,
+        files: files.into_iter().map(PullFile::from).collect(),
     })
 }
 
@@ -6362,10 +6362,10 @@ mod tests {
                 r#"[{"filename":"b.rs","additions":1,"deletions":9}]"#
             )),
         ]);
-        let lines = |filename: &str, additions, deletions| FileLines {
-            filename: filename.into(),
-            additions,
-            deletions,
+        let lines = |path: &str, added, removed| PullFile {
+            path: path.into(),
+            added,
+            removed,
         };
         assert_eq!(
             pull_request_change(&fake, REPO, 7).unwrap(),

@@ -47,7 +47,7 @@ impl Driver<'_, '_> {
     pub(super) fn stop_ordering(&self) -> Result<(), RunError> {
         self.manager.stop()?;
         self.ctx.reads().queue.orders = orders::Orders::default();
-        self.keep_order(Vec::clear).map(drop)
+        self.keep_places(|_| false).map(drop)
     }
 
     pub(super) fn follow_the_order(&self) -> Result<(), RunError> {
@@ -70,11 +70,11 @@ impl Driver<'_, '_> {
             }
             Answer::NoAnswer(_) => {
                 kept.asked = None;
-                kept.given = Some(Vec::new());
+                kept.give(Vec::new());
             }
             Answer::Order(order) => {
                 let asked = kept.asked.take().unwrap_or_default();
-                kept.given = Some(orders::places(&asked, order));
+                kept.give(orders::places(&asked, order));
             }
         }
         Ok(())
@@ -91,33 +91,30 @@ impl Driver<'_, '_> {
             .filter_map(|member| Some((member.run.clone(), member.joined_under()?.to_owned())))
             .collect();
         let stands = |place: &QueuePlace| joined.contains(&(place.run.clone(), place.head.clone()));
-        let order = self.keep_order(|order| {
-            if let Some(given) = &given {
-                order.clone_from(given);
+        let Some(mut given) = given else {
+            let order = self.keep_places(stands)?;
+            if let Some(record) = record {
+                record.order = order;
             }
-            order.retain(stands);
-        })?;
-        match record {
-            Some(record) => record.order.clone_from(&order),
-            None => {
-                let records = self.ctx.ledger.queue_records();
-                *record = records.read(self.ctx.project.id)?;
-            }
-        }
+            return Ok(());
+        };
+        given.retain(stands);
+        let project = self.ctx.project.id;
+        let records = self.ctx.ledger.queue_records();
+        let order = records.reasoned(given).map_err(refused)?;
+        self.note_the_order(members, order.places(), record.as_ref())?;
+        self.ctx.held()?;
+        records.give(project, order).map_err(refused)?;
         self.ctx.reads().queue.orders.given = None;
-        if given.is_some() {
-            self.note_the_order(members, &order, record.as_ref())?;
-        }
+        *record = records.read(project)?;
         Ok(())
     }
 
-    fn keep_order(
-        &self,
-        edit: impl FnOnce(&mut Vec<QueuePlace>),
-    ) -> Result<Vec<QueuePlace>, RunError> {
+    fn keep_places(&self, keep: impl Fn(&QueuePlace) -> bool) -> Result<Vec<QueuePlace>, RunError> {
         self.ctx.held()?;
         let records = self.ctx.ledger.queue_records();
-        records.order(self.ctx.project.id, edit).map_err(refused)
+        let kept = records.keep_places(self.ctx.project.id, keep);
+        kept.map_err(refused)
     }
 
     fn note_the_order(
@@ -148,6 +145,9 @@ impl Driver<'_, '_> {
         };
         let (gave, rule) = (line(Some(named.clone())), line(None));
         for place in order {
+            if self.ctx.reads().queue.orders.noted.contains(&place.run) {
+                continue;
+            }
             let Some(member) = members.iter_mut().find(|member| member.run == place.run) else {
                 continue;
             };
@@ -155,9 +155,11 @@ impl Driver<'_, '_> {
                 head: place.head.clone(),
                 gave: gave.clone(),
                 rule: rule.clone(),
-                why: candidate::said(self.ctx, &place.why),
+                why: candidate::short(&place.why),
             };
             self.write(member, &step)?;
+            let mut reads = self.ctx.reads();
+            reads.queue.orders.noted.insert(place.run.clone());
         }
         Ok(())
     }
@@ -207,7 +209,11 @@ impl Driver<'_, '_> {
                     .iter()
                     .any(|pull| pull.number == *number && pull.head == *head)
             });
-            if waiting.len() < ENOUGH_TO_ORDER || !changed || kept.asked.is_some() {
+            if waiting.len() < ENOUGH_TO_ORDER
+                || !changed
+                || kept.asked.is_some()
+                || kept.waits_after_a_failure(&waiting, self.ctx.ledger.now_ms())
+            {
                 return Ok(());
             }
         }
@@ -227,11 +233,26 @@ impl Driver<'_, '_> {
                 testing.push(self.told_of(member, pull)?);
             }
         }
-        if self.manager.ask(behind, testing)? == Asking::Started {
-            let mut reads = self.ctx.reads();
-            reads.queue.orders.asked = Some(asked);
-            reads.queue.orders.told = Some(Told::of(waiting, others));
+        let asking = self.manager.ask(behind, testing)?;
+        let refused = match &asking {
+            Asking::NoSlot => Some("no slot is free".to_owned()),
+            Asking::NoMachine(why) => Some(self.ctx.hide(why)),
+            Asking::Started | Asking::Already | Asking::Later => None,
+        };
+        let mut reads = self.ctx.reads();
+        let kept = &mut reads.queue.orders;
+        match asking {
+            Asking::Started => kept.started(asked, Told::of(waiting, others)),
+            Asking::Later => kept.failed(waiting, self.ctx.ledger.now_ms()),
+            Asking::Already | Asking::NoSlot | Asking::NoMachine(_) => {}
         }
+        if let Some(why) = refused.as_ref().filter(|_| kept.refused != refused) {
+            tracing::warn!(
+                project = %self.ctx.project.id,
+                "factory: no Release Manager can start, so the queue keeps the order it has: {why}"
+            );
+        }
+        kept.refused = refused;
         Ok(())
     }
 

@@ -34,6 +34,8 @@ pub enum QueueError {
     },
     #[error("the secret store could not be read, so the press was not recorded")]
     SecretsUnreadable,
+    #[error("the secret store could not be read, so the order was not recorded")]
+    ReasonUnreadable,
     #[error("a hold key named by the press holds a secret, so the press was not recorded")]
     SecretInKey,
     #[error(transparent)]
@@ -42,6 +44,15 @@ pub enum QueueError {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Press(QueuePress);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Order(Vec<QueuePlace>);
+
+impl Order {
+    pub fn places(&self) -> &[QueuePlace] {
+        &self.0
+    }
+}
 
 #[derive(Clone)]
 pub struct QueueRecords {
@@ -123,16 +134,32 @@ impl QueueRecords {
         })
     }
 
-    pub fn order(
+    pub fn reasoned(&self, mut places: Vec<QueuePlace>) -> Result<Order, QueueError> {
+        for place in &mut places {
+            place.why = (self.hide)(&place.why);
+            if place.why == HIDDEN_UNREADABLE {
+                return Err(QueueError::ReasonUnreadable);
+            }
+        }
+        Ok(Order(places))
+    }
+
+    pub fn give(&self, project: ProjectId, Order(places): Order) -> Result<(), QueueError> {
+        self.change(project, |record| record.order = places)
+    }
+
+    pub fn keep_places(
         &self,
         project: ProjectId,
-        edit: impl FnOnce(&mut Vec<QueuePlace>),
+        keep: impl Fn(&QueuePlace) -> bool,
     ) -> Result<Vec<QueuePlace>, QueueError> {
+        let held = self.read(project)?;
+        let order = held.map(|record| record.order).unwrap_or_default();
+        if order.iter().all(&keep) {
+            return Ok(order);
+        }
         self.change(project, |record| {
-            edit(&mut record.order);
-            for place in &mut record.order {
-                place.why = (self.hide)(&place.why);
-            }
+            record.order.retain(&keep);
             record.order.clone()
         })
     }
@@ -622,15 +649,13 @@ mod tests {
 
         fn given(machine: &Machine, project: ProjectId) -> QueueRecords {
             let queue = machine.queue(3);
-            queue
-                .order(project, |order| {
-                    *order = vec![
-                        place(9, "it fixes the build"),
-                        place(7, "small"),
-                        place(8, ""),
-                    ];
-                })
-                .unwrap();
+            let places = vec![
+                place(9, "it fixes the build"),
+                place(7, "small"),
+                place(8, ""),
+            ];
+            let order = queue.reasoned(places).unwrap();
+            queue.give(project, order).unwrap();
             queue
         }
 
@@ -654,13 +679,23 @@ mod tests {
         fn a_secret_in_a_reason_is_never_stored() {
             let machine = machine();
             let project = ProjectId::random();
-            let kept = machine
-                .queue(3)
-                .order(project, |order| order.push(place(9, "uses SECRET")))
-                .unwrap();
-            assert_eq!(kept, [place(9, "uses [hidden]")]);
-            let held = machine.queue(3).read(project).unwrap().unwrap();
-            assert_eq!(held.order, kept);
+            let queue = machine.queue(3);
+            let order = queue.reasoned(vec![place(9, "uses SECRET")]).unwrap();
+            assert_eq!(order.places(), [place(9, "uses [hidden]")]);
+            queue.give(project, order).unwrap();
+            let held = queue.read(project).unwrap().unwrap();
+            assert_eq!(held.order, [place(9, "uses [hidden]")]);
+        }
+
+        #[test]
+        fn an_order_whose_reasons_cannot_be_checked_for_secrets_is_refused() {
+            let machine = machine();
+            let queue = machine.hiding(3, |_| HIDDEN_UNREADABLE.to_owned());
+            let refused = queue.reasoned(vec![place(9, "small")]).unwrap_err();
+            assert_eq!(
+                refused.to_string(),
+                "the secret store could not be read, so the order was not recorded"
+            );
         }
 
         #[test]
@@ -670,7 +705,7 @@ mod tests {
             given(&machine, project);
             let kept = machine
                 .hiding(3, |_| HIDDEN_UNREADABLE.to_owned())
-                .order(project, |order| order.retain(|place| place.run != run(8)))
+                .keep_places(project, |place| place.run != run(8))
                 .unwrap();
             assert_eq!(kept, [place(9, "it fixes the build"), place(7, "small")]);
             let held = machine.queue(3).read(project).unwrap().unwrap();
@@ -706,7 +741,10 @@ mod tests {
         fn clearing_an_order_that_was_never_given_writes_nothing() {
             let machine = machine();
             let project = ProjectId::random();
-            assert_eq!(machine.queue(3).order(project, Vec::clear).unwrap(), []);
+            let queue = machine.queue(3);
+            assert_eq!(queue.keep_places(project, |_| false).unwrap(), []);
+            let nothing = queue.reasoned(Vec::new()).unwrap();
+            queue.give(project, nothing).unwrap();
             assert_eq!(machine.records(machine.me), []);
         }
     }
