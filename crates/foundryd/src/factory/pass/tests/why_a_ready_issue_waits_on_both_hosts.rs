@@ -1,4 +1,6 @@
-use super::overflow::{OTHER, VIMS, both_on, held, holding_both, no_machine, targets, vims_switch};
+use super::overflow::{
+    OTHER, VIMS, both_on, held, holding_both, holding_both_at, no_machine, targets, vims_switch,
+};
 use super::*;
 use crate::factory::worker::HostState;
 
@@ -66,7 +68,7 @@ fn with_every_machine_kept_and_no_vims_room_the_reason_is_waiting_behind_and_vim
     rig.book.seed(other_project(), held(0));
     let rival = rig.book.ticket(other_project());
     rig.book.wait(rival, 7, OTHER, "Y");
-    holding_both(&mut rig);
+    holding_both_at(&mut rig, 8);
     rig.worker.inner.on_room(Err(ROOM.into()));
     rig.hub.ready(5);
     let report = rig.pass();

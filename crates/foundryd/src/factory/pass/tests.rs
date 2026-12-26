@@ -26129,10 +26129,14 @@ mod overflow {
     }
 
     pub(super) fn holding_both(rig: &mut Rig) {
+        holding_both_at(rig, 0);
+    }
+
+    pub(super) fn holding_both_at(rig: &mut Rig, sessions: u32) {
         rig.view = StoreView::builder()
             .online(me())
             .online(builder_machine())
-            .sample(sample(builder_machine(), 0))
+            .sample(sample(builder_machine(), sessions))
             .held(
                 builder_machine(),
                 MachineHeld {
