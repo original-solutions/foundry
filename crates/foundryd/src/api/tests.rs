@@ -251,7 +251,7 @@ impl Daemon {
             clock: crate::clock::system(),
             sandbox: None,
             seams: crate::daemon::Seams {
-                codex: None,
+                codex: Some(vec!["false".into()]),
                 claude: Some(vec![
                     built("foundry-fake-agent").to_string_lossy().into_owned(),
                     "--script".into(),

@@ -7619,6 +7619,9 @@ mod codex_sessions {
         let id = c.start_as(None, Some(key(None))).await.unwrap();
         assert_eq!(c.held(id), [SECRET]);
         assert!(c.f.secrets.hidden().unwrap().contains(&SECRET.to_owned()));
+        let account = AccountId(ACCOUNT.parse().unwrap());
+        c.f.inner.remove(&key_name(account)).unwrap();
+        assert!(c.f.secrets.hidden().unwrap().contains(&SECRET.to_owned()));
         c.f.sessions.inner.live.lock().unwrap().remove(&id);
         c.f.secrets.release(&id.to_string());
         assert!(!c.f.secrets.hidden().unwrap().contains(&SECRET.to_owned()));
@@ -8124,7 +8127,8 @@ mod codex_accounts {
 
     #[tokio::test]
     async fn a_gateway_serves_a_claude_start_and_never_a_codex_start_on_the_same_machine() {
-        let mut f = Fixture::new(SCRIPT).await;
+        let either_agent = SCRIPT.replace("- first_prompt\n", "");
+        let mut f = Fixture::new(&either_agent).await;
         held_codex(&mut f, Some(GATEWAY));
         account(&f, "a@example.com", AccountStatus::Ready);
         let record = codex(
