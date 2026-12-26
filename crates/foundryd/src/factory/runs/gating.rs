@@ -3078,7 +3078,13 @@ impl Gate<'_, '_> {
         let ended = events.iter().skip(before.len()).any(|event| {
             step_text(event).is_some_and(|text| Step::parse(&text) == Step::MachineWaitOver)
         });
-        if ended || !gate_waits_to_hear(&events) || super::building::waits_for_a_machine(&events) {
+        let seen = read_progress(&events);
+        let building = seen.state == Some(State::Building) && seen.stuck_stop.is_none();
+        if ended
+            || !building
+            || !gate_waits_to_hear(&events)
+            || super::building::waits_for_a_machine(&events)
+        {
             return Ok(());
         }
         super::building::write_machine_wait(self.ctx, self.run, &self.cause(WAITS_TO_HEAR))
