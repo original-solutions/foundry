@@ -336,6 +336,8 @@ pub const CUT_OFF: &str = "the worker had not heard from the coordinator for 10 
 
 const SESSION_CUT_OFF: &str = "session-cut-off";
 
+pub const SESSION_ON_VIMS_ENDED: &str = "the session on Vims ended without a result";
+
 pub const CLAIM_BRANCH_KEPT: &str = "every allowed machine still keeps this claim's branch in an \
      archived workspace, so the claim cannot be made there again: set factory:ready to claim the \
      issue afresh";
@@ -653,6 +655,7 @@ enum Ended {
         what: &'static str,
         text: Option<String>,
     },
+    OnVims,
     /// Its machine has been unreachable for 15 minutes.
     Unreachable,
     /// Its process ended and the turn after the newest read could not be read for
@@ -691,6 +694,10 @@ impl Ended {
                     session_text: text.clone(),
                     ..Stop::default()
                 },
+            ),
+            Ended::OnVims => (
+                StuckCode::SessionEndedBadly,
+                Stop::new(SESSION_ON_VIMS_ENDED),
             ),
             Ended::Unreachable => (
                 StuckCode::MachineUnreachable,
@@ -1585,6 +1592,10 @@ fn ended(
             });
         return Ok(match shown {
             None => not_shown(ctx, run, seen),
+            Some(_) if ctx.view.session_ended(session) => {
+                shown_now();
+                Some(Ended::OnVims)
+            }
             Some(record) => {
                 shown_now();
                 unreachable_long(ctx, record.owner).then_some(Ended::Unreachable)
