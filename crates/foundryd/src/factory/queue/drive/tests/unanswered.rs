@@ -6,10 +6,23 @@ const SILENT: &str = "GitHub is not answering";
 
 fn silent(prs: &[u64]) -> Queue {
     let queue = Queue::with(prs);
+    goes_silent(&queue);
     queue
-        .rig
-        .fake
-        .put_merge(REPO, TIP, &head(12), FakeMerge::NoAnswer);
+}
+
+fn goes_silent(queue: &Queue) {
+    let fake = &queue.rig.fake;
+    fake.put_merge(REPO, TIP, &head(12), FakeMerge::NoAnswer);
+}
+
+fn aside_after(prs: &[u64], conclusion: &str) -> Queue {
+    let queue = Queue::with(prs);
+    answers(&queue, 12);
+    queue.passes(prs.len());
+    queue.candidate_says(12, conclusion);
+    goes_silent(&queue);
+    until_it_steps_aside(&queue);
+    answers(&queue, 12);
     queue
 }
 
@@ -38,6 +51,7 @@ fn stepped_out(queue: &Queue, k: u32) -> String {
 }
 
 fn until_it_steps_aside(queue: &Queue) -> Board {
+    let last = tries(queue) + 7;
     queue.try_pass().unwrap();
     queue.try_pass().unwrap();
     for _ in 0..4 {
@@ -47,8 +61,8 @@ fn until_it_steps_aside(queue: &Queue) -> Board {
     }
     queue.later(2 * MINUTE);
     let board = queue.try_pass().unwrap();
-    assert_eq!(tries(queue), 7);
-    stepped_out(queue, 7);
+    assert_eq!(tries(queue), last);
+    stepped_out(queue, u32::try_from(last).unwrap());
     board
 }
 
@@ -221,4 +235,46 @@ fn one_that_left_and_joined_again_gets_every_try_again() {
     let building = format!("queue-building {} 9", head(12));
     assert_eq!(queue.last_of(12, "queue-building"), building);
     stepped_out(&queue, 7);
+}
+
+#[test]
+fn a_rebuild_that_steps_aside_keeps_its_first_failure_and_a_second_sends_it_back() {
+    let queue = aside_after(&[12], "failure");
+    queue.later(10 * MINUTE);
+    queue.pass();
+    assert_eq!(queue.built(12).unwrap().0, 9);
+    queue.candidate_says(12, "failure");
+    queue.passes(2);
+    let steps = queue.steps(12);
+    assert_eq!(queue.built(12).unwrap().0, 9, "{steps:?}");
+    let sent_back = format!("queue-sent-back {} checks", head(12));
+    let last = queue.last_of(12, "queue-sent-back");
+    assert!(last.starts_with(&sent_back), "{steps:?}");
+}
+
+#[test]
+fn a_rebuild_that_steps_aside_keeps_that_its_check_did_not_run() {
+    let queue = aside_after(&[12], "cancelled");
+    queue.later(10 * MINUTE);
+    queue.pass();
+    queue.candidate_says(12, "cancelled");
+    let board = queue.passes(2);
+    assert_eq!(queue.built(12).unwrap().0, 9, "{:?}", queue.steps(12));
+    assert!(board.line.unwrap().try_again);
+}
+
+#[test]
+fn the_one_built_on_its_failed_candidate_is_built_on_the_tip_and_it_returns_behind() {
+    let queue = aside_after(&[12, 13], "failure");
+    queue.passes(2);
+    let (k, ahead, _, on) = queue.built(13).unwrap();
+    assert_eq!((k, on.as_str()), (2, TIP), "{:?}", queue.steps(13));
+    queue.later(10 * MINUTE);
+    queue.passes(2);
+    let (k, _, _, on) = queue.built(12).unwrap();
+    assert_eq!((k, on), (9, ahead), "{:?}", queue.steps(12));
+    queue.candidate_says(12, "failure");
+    queue.passes(2);
+    assert_eq!(queue.built(12).unwrap().0, 10, "{:?}", queue.steps(12));
+    assert_eq!(queue.last_of(12, "queue-sent-back"), "");
 }
