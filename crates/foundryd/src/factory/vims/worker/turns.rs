@@ -882,7 +882,7 @@ impl VimsWorker<'_> {
             return Ok(());
         };
         let n = launch.turn;
-        if ending(entry) || turns_ending(entry) {
+        if end_recorded(entry) {
             return Ok(());
         }
         let workspace = workspace_id(run, entry.role);

@@ -630,7 +630,7 @@ impl VimsWorker<'_> {
             reason: e.to_string(),
             prompts: None,
         })?;
-        if ending(entry) || turns_ending(entry) {
+        if end_recorded(entry) {
             return Err(SendRefused::NoSuchSession);
         }
         if !relay.owns(session) {

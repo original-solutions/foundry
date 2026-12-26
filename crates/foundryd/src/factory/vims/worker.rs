@@ -986,6 +986,10 @@ fn ending(entry: &VimsWorkspace) -> bool {
         || entry.attempts.contains_key(&Step::Remove.to_string())
 }
 
+fn end_recorded(entry: &VimsWorkspace) -> bool {
+    ending(entry) || turns::turns_ending(entry)
+}
+
 /// `text` as one shell word: in single quotes, a quote inside it closed, escaped and opened.
 pub(super) fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
@@ -3789,7 +3793,7 @@ impl VimsView {
                     },
                 });
                 terminals.insert(terminal, as_terminal(&state.setup(id)));
-                if online && (ending(w) || turns::turns_ending(w)) {
+                if online && end_recorded(w) {
                     ended.insert(session_id(&host.run, w.role));
                 }
                 if let Some(seen) = turns::read_session(reading, state, host, w, project, me) {
