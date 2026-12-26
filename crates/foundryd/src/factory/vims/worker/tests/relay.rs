@@ -3741,10 +3741,15 @@ mod a_session_ended_without_a_result {
     use crate::factory::ledger::events::{CauseStep, Event};
     use crate::factory::ledger::list::holds_slot;
     use crate::factory::lifecycle::State;
+    use crate::factory::messages::CHANGED_DURING_BUILD;
     use crate::factory::runs::resume::{self, ResumeStep};
-    use crate::factory::runs::testing::{LABELED_AT, LOGIN, Rig as RunRig, approval_history};
+    use crate::factory::runs::stop::{ASSIGNEE_CHANGED, LABEL_REMOVED};
+    use crate::factory::runs::testing::{
+        LABELED_AT, LOGIN, Rig as RunRig, approval_history, snapshot_holding,
+    };
     use crate::factory::runs::{
-        Calls, RunContext, RunError, Stop, StuckCode, go_stuck, progress_from,
+        Calls, RunContext, RunError, Stop, StuckCode, go_stuck, progress_from, recorded_code,
+        retryable,
     };
     use crate::factory::worker::HostedView;
 
@@ -3875,6 +3880,10 @@ mod a_session_ended_without_a_result {
         }
 
         fn stuck_stop_is_cut_short(&self, relay: &Arc<Relay>) {
+            self.is_cut_short(relay, StuckCode::TimeLimit, "the build ran out of time");
+        }
+
+        fn is_cut_short(&self, relay: &Arc<Relay>, code: StuckCode, reason: &str) {
             self.with_ctx(relay, VimsIs::Answering, |ctx| {
                 let seen = ctx.seen(&run()).unwrap();
                 let mut at = progress_from(&run(), CauseStep::Advance, &seen, State::Building);
@@ -3882,8 +3891,8 @@ mod a_session_ended_without_a_result {
                     ctx,
                     ISSUE,
                     &mut at,
-                    StuckCode::TimeLimit,
-                    Stop::new("the build ran out of time"),
+                    code,
+                    Stop::new(reason),
                     Some(&|| Err(RunError::Invalid("the daemon stopped here".into()))),
                 );
                 assert!(cut.is_err(), "{cut:?}");
@@ -3900,6 +3909,24 @@ mod a_session_ended_without_a_result {
         }
 
         fn goes_stuck_with_its_workspace_kept(&self, relay: &Arc<Relay>) {
+            self.goes_stuck_saying(relay, REASON);
+        }
+
+        fn keeps_the_cause(&self, code: &StuckCode, reason: &str, can_retry: bool) {
+            self.is_cut_short(&self.relayed.relay, code.clone(), reason);
+            stopped_with_its_turn_ended(&self.relayed);
+            self.goes_stuck_saying(&restarted(&self.relayed, 4), reason);
+            let seen = self.rig.ctx().seen(&run()).unwrap();
+            assert_eq!(recorded_code(&seen).as_ref(), Some(code));
+            assert_eq!(retryable(&seen), can_retry);
+            let comments = self.rig.fake.comments(REPO, ISSUE);
+            assert!(
+                !comments.iter().any(|comment| comment.contains(REASON)),
+                "{comments:?}"
+            );
+        }
+
+        fn goes_stuck_saying(&self, relay: &Arc<Relay>, reason: &str) {
             assert!(self.holds_slot());
             self.passes_for(relay, VimsIs::Answering, 60);
             assert!(!self.interrupted(), "{:?}", self.rig.names(&run()));
@@ -3907,7 +3934,7 @@ mod a_session_ended_without_a_result {
             assert!(!attempted(&self.relayed, "remove"));
             let comments = self.rig.fake.comments(REPO, ISSUE);
             assert!(
-                comments.iter().any(|comment| comment.contains(REASON)),
+                comments.iter().any(|comment| comment.contains(reason)),
                 "{comments:?}"
             );
             assert_eq!(
@@ -4070,6 +4097,53 @@ mod a_session_ended_without_a_result {
         run.stuck_stop_is_cut_short(&run.relayed.relay);
         stopped_with_its_turn_ended(&run.relayed);
         run.goes_stuck_with_its_workspace_kept(&restarted(&run.relayed, 4));
+    }
+
+    #[test]
+    fn says_the_text_changed_when_that_stop_was_cut_short() {
+        let relayed = Relayed::new();
+        slept(&relayed);
+        let run = Run::building(relayed);
+        run.rig.fake.set_history(
+            REPO,
+            ISSUE,
+            approval_history(LABELED_AT, "tom", &[("2026-10-04T12:00:00Z", "mallory")]),
+        );
+        run.keeps_the_cause(
+            &StuckCode::TextChangedDuringBuild,
+            CHANGED_DURING_BUILD,
+            false,
+        );
+    }
+
+    #[test]
+    fn says_the_label_was_removed_when_that_stop_was_cut_short() {
+        let relayed = Relayed::new();
+        slept(&relayed);
+        let run = Run::building(relayed);
+        run.rig.fake.set_labels(REPO, ISSUE, &[]);
+        run.keeps_the_cause(&StuckCode::LabelRemoved, LABEL_REMOVED, true);
+    }
+
+    #[test]
+    fn says_someone_else_was_assigned_when_that_stop_was_cut_short() {
+        let relayed = Relayed::new();
+        slept(&relayed);
+        let run = Run::building(relayed);
+        run.rig.fake.set_assignees(REPO, ISSUE, &["mallory"]);
+        run.keeps_the_cause(&StuckCode::AssigneeChanged, ASSIGNEE_CHANGED, true);
+    }
+
+    #[test]
+    fn reads_the_issue_live_and_not_from_a_snapshot_that_trails_it() {
+        let relayed = Relayed::new();
+        slept(&relayed);
+        let mut run = Run::building(relayed);
+        let mut trailing = snapshot_holding(&["factory:building"], &[LOGIN], LABELED_AT);
+        Arc::get_mut(&mut trailing).unwrap().issues[0].number = ISSUE;
+        run.rig.snapshot = Some(trailing);
+        run.rig.fake.set_labels(REPO, ISSUE, &[]);
+        run.keeps_the_cause(&StuckCode::LabelRemoved, LABEL_REMOVED, true);
     }
 
     #[test]
