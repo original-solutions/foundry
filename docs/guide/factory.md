@@ -271,10 +271,10 @@ One line under the header of **Ready for merge** says it:
 - `Waiting for GitHub to answer`. A call the queue made to GitHub got no answer, or an error. The next pass tries again.
 - `Waiting: the last pass could not finish`. The last pass stopped part way for a reason other than GitHub, such as the machine's own store. The next pass tries again.
 - `#<n> landed on a commit it was not tested on`. Someone merged to the default branch between the queue's last read and its merge. The merge stands, the queue tests again what it was testing, and the line stays while the default branch's own checks run on that commit.
-- `Paused`. **Claim new issues** is off, the coordinating machine is paused, or the project's **Factory** switch is off while its **Overflow to Vims** is on. The queue builds and merges nothing, and keeps every place and press for when the pause ends. With **Factory** and **Overflow to Vims** both off, the factory stops looking at the project, so no pass runs: the queue builds and merges nothing, and the line does not change to `Paused`.
+- `Paused`. **Claim new issues** is off, the project's **Factory** switch is off, or the coordinating machine is paused. The queue builds and merges nothing, and keeps every place and press for when the pause ends.
 - The condition that fails, such as `` `factory.autonomy` is not `pr` ``, or `Waits for <machines> to update.` The queue cannot run until it is put right. See [Before you turn the queue on](#before-you-turn-the-queue-on).
 
-When you change `Automatic` to `When I press`, a pull request that joined by itself waits for a press. When you set `Off`, the queue deletes its branches on its next pass, and **Merge** is back on the cards. No pass runs while the project's **Factory** and **Overflow to Vims** switches are both off, so set `Off` before you turn them off.
+When you change `Automatic` to `When I press`, a pull request that joined by itself waits for a press. When you set `Off`, the queue deletes its branches on its next pass, and **Merge** is back on the cards.
 
 ## Which GitHub credential a project uses
 
