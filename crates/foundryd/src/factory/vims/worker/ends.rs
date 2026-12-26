@@ -22,7 +22,7 @@
 //!
 //! The room a create or a start needs is counted in [`pacing`](super::pacing).
 
-use super::turns::{newest, probe_turn, turns_ending};
+use super::turns::{newest, probe_turn};
 use super::*;
 use crate::factory::vims::turns as scripts;
 use crate::factory::vims::turns::Probe;
@@ -618,7 +618,7 @@ impl VimsWorker<'_> {
                 let HostRunBody::Vims(vims) = &host.body;
                 vims.workspaces
                     .iter()
-                    .filter(|w| ending(w) || turns_ending(w))
+                    .filter(|w| end_recorded(w))
                     .map(|w| (host.run.clone(), w.role))
                     .collect::<Vec<_>>()
             })
