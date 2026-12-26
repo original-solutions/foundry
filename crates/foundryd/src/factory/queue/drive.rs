@@ -21,7 +21,7 @@ use crate::factory::github::read::CommitShape;
 use crate::factory::github::{RefCheck, RefCheckState, TrackerError};
 use crate::factory::ledger::events::CauseStep;
 use crate::factory::ledger::steps::{
-    QueueJoinedBy, QueueResult, QueueSentBack, QueueSteppedOut, QueueUnbuilt, Step,
+    QueueJoinedBy, QueueResult, QueueSentBack, QueueSteppedOut, Step,
 };
 use crate::factory::queue_records::{OUT_LABEL, QueueError, TAKEN_OUT};
 use crate::factory::runs::{RunContext, RunError, feedback, merging};
@@ -596,6 +596,7 @@ impl Driver<'_, '_> {
                     StepOut::Failed { checks } => QueueSteppedOut::Failed { checks },
                     StepOut::Beside { pull } => QueueSteppedOut::Beside { pull },
                     StepOut::TipRed { checks } => QueueSteppedOut::TipRed { checks },
+                    StepOut::Unanswered { .. } => QueueSteppedOut::Unanswered,
                 },
             }),
             Action::SendBack { head, why, .. } => {
@@ -664,19 +665,24 @@ impl Driver<'_, '_> {
             times: failing.as_ref().map_or(1, |failing| failing.times + 1),
             head: head.clone(),
         };
-        if failing.waited_ms >= LANDING_MS {
+        if failing.waited_ms >= LANDING_MS || member.unanswered() {
             candidate::write(
                 self.ctx,
                 &member.run,
-                &Step::QueueUnbuilt {
+                &Step::QueueSteppedOut {
                     head,
                     k,
-                    why: QueueUnbuilt::Refused {
-                        words: candidate::said(self.ctx, &error.to_string()),
-                    },
+                    why: QueueSteppedOut::Unanswered,
                 },
             )?;
             self.ctx.reads().queue.failing.remove(&member.pull);
+            self.unanswered.set(true);
+            tracing::warn!(
+                project = %self.ctx.project.id,
+                pull = member.pull,
+                "factory: a build with no answer steps aside in the merge queue: {}",
+                self.ctx.hide(&error.to_string())
+            );
             return Ok(());
         }
         self.ctx.reads().queue.failing.insert(member.pull, failing);
@@ -836,6 +842,9 @@ impl Driver<'_, '_> {
             .map(|made| made.content.commit.as_str())
             .collect();
         for member in members {
+            if member.unanswered() {
+                commits.insert(member.aside_key());
+            }
             if let Some((k, _, content)) = member.made() {
                 commits.insert(content.commit.clone());
                 built.insert((member.pull, k));

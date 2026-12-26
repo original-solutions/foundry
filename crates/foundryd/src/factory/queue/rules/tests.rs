@@ -389,6 +389,38 @@ mod line {
     }
 }
 
+mod unanswered {
+    use super::*;
+
+    fn builds(since_ms: u64, others: Vec<Pull>) -> Vec<u64> {
+        let aside = out(
+            testing(5, "tip", Vec::new()),
+            StepOut::Unanswered { since_ms },
+        );
+        let pulls = [vec![aside], others].concat();
+        decide(&snapshot(pulls))
+            .actions
+            .into_iter()
+            .filter_map(|action| match action {
+                Action::Build { pull, .. } => Some(pull),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn one_github_did_not_answer_for_is_built_again_ten_minutes_after_it_stepped_aside() {
+        assert_eq!(builds(NOW - LANDING_MS, Vec::new()), [5]);
+        assert_eq!(builds(NOW - LANDING_MS + 1, Vec::new()), [0; 0]);
+        assert_eq!(builds(NOW + 1, Vec::new()), [0; 0]);
+    }
+
+    #[test]
+    fn one_behind_it_is_built_while_it_waits() {
+        assert_eq!(builds(NOW, vec![waiting(7)]), [7]);
+    }
+}
+
 mod order {
     use super::*;
 

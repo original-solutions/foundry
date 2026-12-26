@@ -119,6 +119,7 @@ pub struct Now {
     pub place: Place,
     pub candidate: Option<Candidate>,
     pub built_at: Option<Written>,
+    pub out_at: Option<Written>,
     pub answered: BTreeSet<u32>,
 }
 
@@ -128,6 +129,7 @@ impl Now {
         self.place = Place::Waiting;
         self.candidate = None;
         self.built_at = None;
+        self.out_at = None;
     }
 
     fn building(&mut self, head: &str, k: u32) -> Option<&mut Candidate> {
@@ -180,6 +182,7 @@ impl History {
                 past.end_landing();
                 now.place = Place::Window { entered };
                 now.built_at = None;
+                now.out_at = None;
                 now.candidate = Some(Candidate {
                     build: k,
                     head,
@@ -233,6 +236,7 @@ impl History {
             }
             Step::QueueSteppedOut { head, k, why } => {
                 if now.building(&head, k).is_some() {
+                    now.out_at = Some(at);
                     now.place = Place::Out(match why {
                         QueueSteppedOut::Failed { checks } => {
                             past.landing = Some(k);
@@ -240,6 +244,7 @@ impl History {
                         }
                         QueueSteppedOut::Beside { pull } => StepOut::Beside { pull },
                         QueueSteppedOut::TipRed { checks } => StepOut::TipRed { checks },
+                        QueueSteppedOut::Unanswered => StepOut::Unanswered { since_ms: 0 },
                     });
                 }
             }

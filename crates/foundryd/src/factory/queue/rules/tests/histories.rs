@@ -606,6 +606,7 @@ impl World {
                     StepOut::Failed { .. } => "step out failed",
                     StepOut::Beside { .. } => "step out beside",
                     StepOut::TipRed { .. } => "step out on a red tip",
+                    StepOut::Unanswered { .. } => panic!("the rules never step one out so"),
                 });
                 self.pull(pull).place = Place::Out(why);
             }

@@ -244,10 +244,14 @@ pub enum QueueSteppedOut {
     Failed { checks: Vec<String> },
     Beside { pull: u64 },
     TipRed { checks: Vec<String> },
+    Unanswered,
 }
 
 impl QueueSteppedOut {
     fn parse(text: &str) -> Option<QueueSteppedOut> {
+        if text == "unanswered" {
+            return Some(QueueSteppedOut::Unanswered);
+        }
         match text.split_once(' ')? {
             ("failed", checks) => Some(QueueSteppedOut::Failed {
                 checks: check_names(checks)?,
@@ -271,6 +275,7 @@ impl fmt::Display for QueueSteppedOut {
             QueueSteppedOut::TipRed { checks } => {
                 write!(f, "tip-red {}", check_names_text(checks))
             }
+            QueueSteppedOut::Unanswered => f.write_str("unanswered"),
         }
     }
 }
