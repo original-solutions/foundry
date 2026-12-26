@@ -16,6 +16,7 @@ use super::session_job::{
 pub(crate) use super::session_job::{Look, Unprepared};
 use crate::factory::arbiter::{self as ruling, Finding, Request, Ruling, Verdict};
 use crate::factory::decision;
+use crate::factory::job_failure::JobFailure;
 use crate::factory::messages::Message;
 use crate::factory::worker::{RulingStart, RulingStop};
 use crate::lock::lock;
@@ -374,8 +375,9 @@ impl Job {
                     return false;
                 }
                 let result = format!(
-                    "{}failed files-not-written\n",
-                    first_lines(&self.start.head, &self.start.run)
+                    "{}failed {}\n",
+                    first_lines(&self.start.head, &self.start.run),
+                    JobFailure::FilesNotWritten.code()
                 );
                 return self.record(&worktree, &result).await;
             }
@@ -391,7 +393,7 @@ impl Job {
             return false;
         }
         if let Some(failure) = ended {
-            result.push_str(&format!("failed {failure}\n"));
+            result.push_str(&format!("failed {}\n", failure.code()));
         }
         self.record(&worktree, &result).await
     }
@@ -440,9 +442,9 @@ impl Job {
         k: u32,
         ids: &[String],
         result: &mut String,
-    ) -> Option<&'static str> {
+    ) -> Option<JobFailure> {
         if self.start.token.is_empty() {
-            return Some("token-missing");
+            return Some(JobFailure::TokenMissing);
         }
         if let Some((url, rulings)) = self.landed(worktree, run, k, ids).await {
             write_rulings(result, &rulings);
@@ -465,7 +467,7 @@ impl Job {
             Ok(session) => session,
             Err(why) => {
                 tracing::warn!(%workspace, why = %self.hide(&why), "an arbiter session did not start");
-                return Some("session-not-started");
+                return Some(JobFailure::SessionNotStarted);
             }
         };
         let looked = tokio::time::timeout(
@@ -480,9 +482,9 @@ impl Job {
         }
         self.host.end(workspace).await;
         let message = match looked {
-            Err(_) => return Some("timed-out"),
+            Err(_) => return Some(JobFailure::TimedOut),
             Ok(Look::Ended(message)) if !message.trim().is_empty() => message,
-            Ok(_) => return Some("no-last-message"),
+            Ok(_) => return Some(JobFailure::NoLastMessage),
         };
         let rulings = ruling::rulings(&self.hide(&message), ids);
         write_rulings(result, &rulings);
@@ -495,7 +497,7 @@ impl Job {
                 result.push_str(&format!("comment {url}\n"));
                 None
             }
-            Posted::Refused => Some("comment-refused"),
+            Posted::Refused => Some(JobFailure::CommentRefused),
         }
     }
 

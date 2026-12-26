@@ -848,7 +848,9 @@ impl Driver<'_, '_> {
             let facts = MergeFacts {
                 clean_pass: Some(done.clean_pass),
                 seats: verdicts_given(&seats),
-                diff_facts: done.diff_facts.and_then(|facts| crate::join::unhex(&facts)),
+                diff_facts: done
+                    .diff_facts
+                    .and_then(|facts| foundry_proto::hex::decode(&facts)),
                 settled_by_person_or_ruling: Some(settled(&after, events)),
                 base_is_tip: given.as_ref().map(|given| given.base == tip),
                 ..self.as_it_stands(shadow, events, &seen, pr, pull.as_ref())?

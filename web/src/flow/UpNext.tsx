@@ -12,6 +12,7 @@ import { changeLabels, type LabelAsk, type LabelChange, useLabels } from "./labe
 import { BUTTON, look } from "./look";
 import { type FlowCard, topBlocker, unlocks, upNextGroups } from "./place";
 import { titleOf } from "./cardText";
+import { createListeners } from "../listeners";
 
 export type QueueGroup = "postponed" | "waiting";
 
@@ -21,19 +22,14 @@ const THEN_UNTIL = 15;
 const PHONE_UNTIL = 5;
 
 const unkept: Partial<Record<QueueGroup, boolean>> = {};
-const listeners = new Set<() => void>();
+const { subscribe, tell } = createListeners();
 
 const shownNow = (group: QueueGroup): boolean => unkept[group] ?? readStored(KEYS[group]) === "shown";
-
-function subscribe(listener: () => void) {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-}
 
 export function showGroup(group: QueueGroup, shown: boolean) {
   if (store(KEYS[group], shown ? "shown" : "hidden")) delete unkept[group];
   else unkept[group] = shown;
-  for (const listener of listeners) listener();
+  tell();
 }
 
 export function useShownGroups(): Record<QueueGroup, boolean> {

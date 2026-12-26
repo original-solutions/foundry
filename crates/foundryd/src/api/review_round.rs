@@ -2194,7 +2194,7 @@ pub(super) mod tests {
 
         fn paths(read: &ReviewRead) -> Vec<String> {
             assert_eq!(read.diff_facts_failed, "");
-            let raw = crate::join::unhex(read.diff_facts.as_deref().unwrap()).unwrap();
+            let raw = foundry_proto::hex::decode(read.diff_facts.as_deref().unwrap()).unwrap();
             crate::factory::council::diff_facts(&raw)
                 .unwrap()
                 .into_iter()

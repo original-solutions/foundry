@@ -40,11 +40,7 @@ pub fn signed_bytes(method: &str, path: &str, time: u64, nonce: &str, body: &[u8
 }
 
 fn request_part(method: &str, path: &str, time: u64, nonce: &str, body: &[u8]) -> Vec<u8> {
-    let hash: String = digest(&SHA256, body)
-        .as_ref()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let hash = foundry_proto::hex::encode(digest(&SHA256, body).as_ref());
     format!(
         "{}\n{path}\n{time}\n{nonce}\n{hash}",
         method.to_ascii_uppercase()

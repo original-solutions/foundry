@@ -87,13 +87,7 @@ pub(super) async fn facts(
     if out.len() > limit {
         return Err(format!("the diff facts are over {} KiB", limit / 1024));
     }
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut hex = String::with_capacity(out.len() * 2);
-    for byte in &out {
-        hex.push(char::from(DIGITS[usize::from(byte >> 4)]));
-        hex.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
-    }
-    Ok(hex)
+    Ok(foundry_proto::hex::encode(&out))
 }
 
 pub(super) async fn of(

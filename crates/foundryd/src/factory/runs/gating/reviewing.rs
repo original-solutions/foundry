@@ -1853,11 +1853,11 @@ impl RunContext<'_> {
         target: Target,
         role: &str,
     ) -> Option<String> {
-        (self.view.unreachable_for(target) >= gate::MACHINE_GONE_AFTER).then(|| {
+        gate::is_gone(self.view.unreachable_for(target)).then(|| {
             format!(
                 "{role} {} was unreachable for {} minutes",
                 self.target_name(target),
-                gate::MACHINE_GONE_AFTER.as_secs() / 60
+                gate::GONE_MINUTES
             )
         })
     }

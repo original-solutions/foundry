@@ -22,6 +22,7 @@ use crate::factory::decision::{self, Question};
 use crate::factory::director_thread::Happened;
 use crate::factory::gate;
 use crate::factory::github::{NoPoster, Poster, newest_opening};
+use crate::factory::job_failure::JobFailure;
 use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
 use crate::factory::lifecycle::State;
 use crate::factory::messages::{self, prepare_session_text};
@@ -1264,7 +1265,7 @@ impl Arbiter<'_, '_> {
     }
 
     fn unanswered(&self, log: &Log, k: u32, target: Target) -> Result<GateStep, RunError> {
-        if self.ctx.view.unreachable_for(target) >= gate::MACHINE_GONE_AFTER {
+        if self.is_gone(target) {
             return self.asked_could_not_rule(
                 log,
                 k,
@@ -1567,7 +1568,7 @@ impl Arbiter<'_, '_> {
     }
 
     fn is_gone(&self, target: Target) -> bool {
-        self.ctx.view.unreachable_for(target) >= gate::MACHINE_GONE_AFTER
+        gate::is_gone(self.ctx.view.unreachable_for(target))
     }
 
     fn gone(&self, log: &Log, ask: &Ask, target: Target, why: &str) -> Result<GateStep, RunError> {
@@ -1963,18 +1964,41 @@ impl Arbiter<'_, '_> {
 type Marked = (u64, Vec<arbiter::Ruling>);
 
 fn failure(code: &str) -> Failure {
-    match code {
-        "token-missing" => Failure::TokenMissing,
-        "timed-out" => Failure::TimedOut,
-        "comment-refused" => Failure::CommentRefused,
-        "no-last-message" => Failure::NoLastMessage,
-        _ => Failure::WorkerLost,
+    match JobFailure::read(code) {
+        Some(JobFailure::TokenMissing) => Failure::TokenMissing,
+        Some(JobFailure::TimedOut) => Failure::TimedOut,
+        Some(JobFailure::CommentRefused) => Failure::CommentRefused,
+        Some(JobFailure::NoLastMessage) => Failure::NoLastMessage,
+        Some(JobFailure::FilesNotWritten | JobFailure::SessionNotStarted) | None => {
+            Failure::WorkerLost
+        }
     }
 }
 
 fn wrote(read: &RulingRead, started_at: &str) -> bool {
     let head = (!read.head.is_empty()).then_some(read.head.as_str());
     receipt::read_only_session_wrote(started_at, head, &read.status)
+}
+
+#[cfg(test)]
+mod job_failures {
+    use super::failure;
+    use crate::factory::arbiter::Failure;
+
+    #[test]
+    fn each_code_a_machine_sends_is_told_as_its_own_failure() {
+        for (code, told) in [
+            ("token-missing", Failure::TokenMissing),
+            ("timed-out", Failure::TimedOut),
+            ("comment-refused", Failure::CommentRefused),
+            ("no-last-message", Failure::NoLastMessage),
+            ("files-not-written", Failure::WorkerLost),
+            ("session-not-started", Failure::WorkerLost),
+            ("a-newer-machines-code", Failure::WorkerLost),
+        ] {
+            assert_eq!(failure(code), told, "{code}");
+        }
+    }
 }
 
 #[cfg(test)]

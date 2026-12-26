@@ -1,4 +1,4 @@
-export const OWNERS = { ended: "src/labels.ts", workspaceName: "src/factory.ts", runStep: "src/factory.ts", relayState: "src/fleet.ts", upNext: "src/factory.ts", offline: "src/fleet.ts", ranked: "src/fleet.ts", releases: "src/fleet.ts", checksPending: "src/shippingRead.ts", quietGlyph: "src/labels.ts", attentionCall: "src/attention/attention.ts", copyCommand: "src/useCopyCommand.ts" };
+export const OWNERS = { ended: "src/labels.ts", workspaceName: "src/factory.ts", runStep: "src/factory.ts", relayState: "src/fleet.ts", upNext: "src/factory.ts", offline: "src/fleet.ts", ranked: "src/fleet.ts", releases: "src/fleet.ts", checksPending: "src/shippingRead.ts", quietGlyph: "src/labels.ts", attentionCall: "src/attention/attention.ts", copyCommand: "src/useCopyCommand.ts", listeners: "src/listeners.ts" };
 
 export const FAKE_DAEMON = "src/test-utils.tsx";
 
@@ -79,6 +79,8 @@ const comparesMember = (node, value, name) => {
   return (stringOf(test.left) === value && memberNamed(unwrap(test.right), name)) || (stringOf(test.right) === value && memberNamed(unwrap(test.left), name));
 };
 
+const isListener = (type) => type.type === "TSFunctionType" && type.params.length === 0;
+
 const calledWith = (node, method) => node.callee.type === "MemberExpression" && propertyName(node.callee) === method && node.arguments.length > 0;
 
 export default {
@@ -98,6 +100,7 @@ export default {
       quietGlyph: `Whether a session row shows quiet is decided by quietGlyph in ${OWNERS.quietGlyph}.`,
       attentionCall: `The daemon's attention routes are called only from ${OWNERS.attentionCall}: read the list with allAttention.`,
       copyCommand: `A command is copied, or selected when the clipboard is refused, by useCopyCommand in ${OWNERS.copyCommand}.`,
+      listeners: `Who listens to a store, and telling them, is kept by createListeners in ${OWNERS.listeners}.`,
     },
     schema: [],
   },
@@ -164,6 +167,10 @@ export default {
         if (name === "length" && memberNamed(unwrap(node.object), "blocked_by")) ready(node);
         if (name === "filter" && memberNamed(unwrap(node.object), "ready")) ready(node);
         if (node.computed && isStep(node.property)) step(node);
+      },
+      TSTypeParameterInstantiation(node) {
+        const holder = node.parent.type === "NewExpression" ? node.parent.callee : node.parent.typeName;
+        if (!owns("listeners") && holder?.name === "Set" && node.params.some(isListener)) context.report({ node, messageId: "listeners" });
       },
       LogicalExpression(node) {
         if (node.parent.type === "LogicalExpression" && node.parent.operator === node.operator) return;

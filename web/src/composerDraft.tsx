@@ -3,6 +3,7 @@ import type { AnyRecord } from "./api";
 import { FleetViewContext } from "./FleetView";
 import { sessionEnded } from "./labels";
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createListeners } from "./listeners";
 
 export interface Draft {
   task: string;
@@ -59,26 +60,22 @@ export function createComposerDrafts(initialModel = "opus"): ComposerDrafts {
     frozen.set(shared, kept);
     return kept;
   };
-  const listeners = new Set<() => void>();
+  const { subscribe, tell } = createListeners();
   let added: string | undefined;
-  const notify = () => listeners.forEach((l) => l());
   const read = (id: string) => drafts.get(id) ?? defaults();
   const store: ComposerDrafts = {
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => void listeners.delete(listener);
-    },
+    subscribe,
     read,
     change(id, part) {
       if (part.model !== undefined) chosen.add(id);
       const was = read(id);
       drafts.set(id, { ...(part.projectId === undefined ? was : onProject(was, part.projectId)), ...part });
-      notify();
+      tell();
     },
     open(id, initial, keep) {
       drafts.set(id, store.opened(id, initial, keep));
       if (keep) added = undefined;
-      notify();
+      tell();
     },
     opened(id, initial, keep) {
       const given = Object.fromEntries(Object.entries(initial).filter(([, value]) => value !== undefined));
@@ -90,13 +87,13 @@ export function createComposerDrafts(initialModel = "opus"): ComposerDrafts {
     pickProject(projectId) {
       added = projectId;
       for (const [id, draft] of drafts) drafts.set(id, onProject(draft, projectId));
-      notify();
+      tell();
     },
     clear(id) {
       drafts.delete(id);
       chosen.delete(id);
       if (sends.get(id) === "failed") sends.delete(id);
-      notify();
+      tell();
     },
     forgetSent(id, sent) {
       if (drafts.get(id) === sent) store.clear(id);
@@ -111,13 +108,13 @@ export function createComposerDrafts(initialModel = "opus"): ComposerDrafts {
     setSend(id, to) {
       if (to === undefined) sends.delete(id);
       else sends.set(id, to);
-      notify();
+      tell();
     },
     setDefaultModel(model) {
       if (model === shared) return;
       shared = model;
       for (const [id, draft] of drafts) if (!chosen.has(id)) drafts.set(id, { ...draft, model });
-      notify();
+      tell();
     },
   };
   return store;

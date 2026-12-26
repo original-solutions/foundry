@@ -28,6 +28,7 @@ use crate::factory::github::{
     IssueComment, IssueSnapshot, NoPoster, PullRequest, Tracker, TrackerError, marked,
     newest_opening, own_among,
 };
+use crate::factory::job_failure::JobFailure;
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::{Event, names};
 use crate::factory::ledger::steps::Step;
@@ -64,7 +65,6 @@ pub const MACHINES_PAUSED: &str = "Every machine that can take it is paused: ";
 pub const NO_MACHINE: &str = "No machine can run the director session.";
 pub const NO_ANSWER: &str = "The director session ended with no answer.";
 pub const TIMED_OUT: &str = "The director session was stopped after 30 minutes.";
-pub const TIMED_OUT_CODE: &str = "timed-out";
 pub const WROTE: &str = "The director session wrote in its workspace.";
 pub const LEFT_DRAFTING: &str = "The issue left factory:needs-info before the draft was ready.";
 pub const NOT_REACHED: &str = "The post did not reach GitHub. Send again.";
@@ -1385,7 +1385,7 @@ impl Drafter<'_> {
     }
 
     fn gone(&self, machine: MachineId) -> bool {
-        self.view.unreachable_for(Target::Machine(machine)) >= gate::MACHINE_GONE_AFTER
+        gate::is_gone(self.view.unreachable_for(Target::Machine(machine)))
     }
 
     fn follow(
@@ -1528,7 +1528,7 @@ impl Drafter<'_> {
                     DirectorResult::Failed { code } => (
                         DirectorState::LeftForPerson,
                         Some(
-                            if code == TIMED_OUT_CODE {
+                            if JobFailure::read(&code) == Some(JobFailure::TimedOut) {
                                 TIMED_OUT
                             } else {
                                 NO_ANSWER
@@ -1567,10 +1567,10 @@ impl Drafter<'_> {
         missing: bool,
     ) -> Result<(), LeaseLost> {
         if self.gone(machine) {
-            let minutes = gate::MACHINE_GONE_AFTER.as_secs() / 60;
             let reason = format!(
-                "The director's machine {} was unreachable for {minutes} minutes.",
-                self.shared.machine_name(machine)
+                "The director's machine {} was unreachable for {} minutes.",
+                self.shared.machine_name(machine),
+                gate::GONE_MINUTES
             );
             self.write(run, from, DirectorState::LeftForPerson, Some(reason), None)?;
             return Ok(());
@@ -2736,7 +2736,7 @@ impl Counter<'_> {
                 ))));
             }
         };
-        let owner = repo.split_once('/').map_or(repo, |(owner, _)| owner);
+        let owner = crate::factory::repo_owner(repo);
         let ledger = crate::factory::ledger::Ledger::new(
             self.store.clone(),
             self.me,

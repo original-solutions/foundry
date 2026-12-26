@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::claude::{self, Login, NOT_SEARCHED, searched_credentials};
+use crate::plain_file::is_missing_or_a_link;
 use crate::process::PROBE_LIMIT;
 use crate::sandbox::CREDENTIALS_REASON;
 
@@ -108,7 +109,7 @@ fn look_in(home: &Path, data: &Path, accounts: &[PathBuf]) -> Result<(), String>
         let shown = PathBuf::from(folder);
         match std::fs::canonicalize(home.join(folder)) {
             Ok(real) => look_in_folder(shown, real, &closed)?,
-            Err(error) if leads_to_nothing(&error) => {}
+            Err(error) if is_missing_or_a_link(&error) => {}
             Err(_) => return Err(unreadable(&shown)),
         }
     }
@@ -119,7 +120,7 @@ fn look_in_folder(shown: PathBuf, real: PathBuf, closed: &Closed) -> Result<(), 
     let mut folders = vec![(shown, real)];
     while let Some((shown, real)) = folders.pop() {
         let entries = match std::fs::read_dir(&real) {
-            Err(error) if leads_to_nothing(&error) => continue,
+            Err(error) if is_missing_or_a_link(&error) => continue,
             read => read.and_then(Iterator::collect::<io::Result<Vec<_>>>),
         };
         let mut entries = entries.map_err(|_| unreadable(&shown))?;
@@ -128,7 +129,7 @@ fn look_in_folder(shown: PathBuf, real: PathBuf, closed: &Closed) -> Result<(), 
             let shown_entry = shown.join(entry.file_name());
             let kind = match entry.file_type() {
                 Ok(kind) => kind,
-                Err(error) if leads_to_nothing(&error) => continue,
+                Err(error) if is_missing_or_a_link(&error) => continue,
                 Err(_) => return Err(unreadable(&shown)),
             };
             if kind.is_symlink() {
@@ -148,7 +149,7 @@ fn judge(shown: &Path, link: &Path, closed: &Closed) -> Result<(), String> {
             "the link {} leads out to a place the sandbox does not close",
             in_home(shown)
         )),
-        Err(error) if leads_to_nothing(&error) => Ok(()),
+        Err(error) if is_missing_or_a_link(&error) => Ok(()),
         Err(_) => Err(format!(
             "the link {} cannot be followed, so where it leads cannot be known",
             in_home(shown)
@@ -158,13 +159,6 @@ fn judge(shown: &Path, link: &Path, closed: &Closed) -> Result<(), String> {
 
 fn left_out(shown: &Path) -> bool {
     NOT_SEARCHED.iter().any(|path| shown == Path::new(path))
-}
-
-fn leads_to_nothing(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-    ) || error.raw_os_error() == Some(nix::libc::ELOOP)
 }
 
 fn unreadable(folder: &Path) -> String {

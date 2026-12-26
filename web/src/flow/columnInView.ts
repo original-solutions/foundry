@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type { Column } from "./place";
+import { createListeners } from "../listeners";
 
 export const PHONE_ORDER: Column[] = ["need", "merge", "next", "building", "gate"];
 
@@ -8,17 +9,12 @@ const OPENS_ON: Column[] = ["merge", "need", "building"];
 let looking: Column | undefined;
 let aim: Column | undefined;
 let places: Partial<Record<Column, number>> = {};
-const listeners = new Set<() => void>();
-
-function subscribe(listener: () => void) {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-}
+const { subscribe, tell } = createListeners();
 
 export function lookAtColumn(column: Column) {
   if (looking === column) return;
   looking = column;
-  for (const listener of listeners) listener();
+  tell();
 }
 
 export function settleColumn(column: Column) {
@@ -29,7 +25,7 @@ export function forgetColumn() {
   looking = undefined;
   aim = undefined;
   places = {};
-  for (const listener of listeners) listener();
+  tell();
 }
 
 export const aimedAt = () => aim;

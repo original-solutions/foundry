@@ -43,7 +43,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use foundry_proto::hex::Hex;
+use foundry_proto::hex::{self, Hex};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::PeerMessage;
 use foundry_proto::settings::{Machine, SharedSettings};
@@ -522,7 +522,7 @@ impl Identity {
             Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).map_err(|_| JoinError::Random)?;
         let identity = Self {
             machine: MachineId::random(),
-            key: PrivateKey(hex(pkcs8.as_ref())),
+            key: PrivateKey(hex::encode(pkcs8.as_ref())),
         };
         let text =
             serde_json::to_string(&identity).map_err(|_| JoinError::Unreadable(IDENTITY_SECRET))?;
@@ -530,7 +530,7 @@ impl Identity {
     }
 
     fn key_pair(&self) -> Result<Signer, JoinError> {
-        unhex(&self.key.0)
+        hex::decode(&self.key.0)
             .and_then(|pkcs8| Ed25519KeyPair::from_pkcs8(&pkcs8).ok())
             .map(Signer)
             .ok_or(JoinError::Unreadable(IDENTITY_SECRET))
@@ -977,7 +977,7 @@ impl Keys {
             Some(Entry::Active { key }) => key.clone(),
         };
         let verifier = key.verifier().ok_or(Refused::WrongKey)?;
-        let proof = unhex(proof).ok_or(Refused::WrongKey)?;
+        let proof = hex::decode(proof).ok_or(Refused::WrongKey)?;
         verifier
             .verify(message, &proof)
             .map_err(|_| Refused::WrongKey)
@@ -985,7 +985,7 @@ impl Keys {
 
     /// This machine's signature over `message`, as hex.
     fn sign(&self, message: &[u8]) -> String {
-        hex(self.inner.signer.0.sign(message).as_ref())
+        hex::encode(self.inner.signer.0.sign(message).as_ref())
     }
 
     pub(crate) const GATEWAY_CONTEXT: &'static str = "foundry-gateway-v1";
@@ -1166,7 +1166,7 @@ fn link_message(role: &str, signer: MachineId, verifier: MachineId, nonce: &str)
 fn nonce() -> Result<String, ring::error::Unspecified> {
     let mut bytes = [0; NONCE_LENGTH];
     SystemRandom::new().fill(&mut bytes)?;
-    Ok(hex(&bytes))
+    Ok(hex::encode(&bytes))
 }
 
 /// The next handshake message, or `None` when the link closes, stays silent for
@@ -1485,20 +1485,6 @@ async fn redeem(
 /// Compares two byte strings in time that depends only on their lengths.
 fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0, |differ, (x, y)| differ | (x ^ y)) == 0
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-pub(crate) fn unhex(text: &str) -> Option<Vec<u8>> {
-    if !text.len().is_multiple_of(2) || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
-        .collect()
 }
 
 #[cfg(test)]
@@ -3262,7 +3248,7 @@ mod tests {
         use super::*;
 
         fn verifies(keys: &Keys, signature: &[u8], message: &[u8]) -> bool {
-            let public = unhex(keys.public_key().hex()).unwrap();
+            let public = hex::decode(keys.public_key().hex()).unwrap();
             ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public)
                 .verify(message, signature)
                 .is_ok()

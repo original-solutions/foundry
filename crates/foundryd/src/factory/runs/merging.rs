@@ -514,7 +514,7 @@ impl<'a> Merging<'a> {
     }
 
     fn diff_facts(&self) -> Option<Vec<u8>> {
-        crate::join::unhex(self.pass.end.diff_facts.as_deref()?)
+        foundry_proto::hex::decode(self.pass.end.diff_facts.as_deref()?)
     }
 
     fn settled(&self) -> Result<Option<bool>, RunError> {

@@ -160,3 +160,4 @@
 - [158. A large message on a record link goes in pieces](0158-a-large-message-on-a-record-link-goes-in-pieces.md)
 - [159. A catch-up asks only for the factory record kinds that are new](0159-a-catch-up-asks-only-for-the-factory-record-kinds-that-are-new.md)
 - [160. A factory message goes once the last one has left, and a peer left behind is named](0160-a-factory-message-goes-once-the-last-one-has-left-and-a-peer-left-behind-is-named.md)
+- [161. A rule two modules share has one owner](0161-a-rule-two-modules-share-has-one-owner.md)

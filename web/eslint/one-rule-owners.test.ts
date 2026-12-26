@@ -268,6 +268,22 @@ tester.run("one-rule-owners: copying a command", rule, {
   ],
 });
 
+const listeners = [{ messageId: "listeners" }];
+
+tester.run("one-rule-owners: a store's listeners", rule, {
+  valid: [
+    { code: "const { subscribe, tell } = createListeners();", filename: elsewhere },
+    { code: "const shown = new Set<string>();", filename: elsewhere },
+    { code: "const checks = new Set<(id: string) => boolean>();", filename: elsewhere },
+    { code: "const listeners = new Set<() => void>();", filename: "/repo/web/src/listeners.ts" },
+  ],
+  invalid: [
+    { code: "const listeners = new Set<() => void>();", filename: elsewhere, errors: listeners },
+    { code: "interface Clock { heard: Set<() => void> }", filename: elsewhere, errors: listeners },
+    { code: "const waiting: Set<() => void> = new Set();", filename: "/repo/web/src/flow/listeners.ts", errors: listeners },
+  ],
+});
+
 const web = join(import.meta.dirname, "..");
 const sources = (dir: string): string[] =>
   readdirSync(join(web, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? sources(`${dir}${e.name}/`) : /\.tsx?$/.test(e.name) ? [`${dir}${e.name}`] : []));

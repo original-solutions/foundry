@@ -2916,3 +2916,266 @@ mod session_file_owners {
         }
     }
 }
+
+mod rules_shared_by_modules {
+    use super::*;
+
+    fn count(source: &str, shape: &[&str]) -> usize {
+        tokens(&strip_test_items(&code_only(source)))
+            .windows(shape.len())
+            .filter(|found| found.iter().zip(shape).all(|(token, want)| token == want))
+            .count()
+    }
+
+    fn held(tokens: &[String], shape: &[&str]) -> bool {
+        tokens.windows(shape.len()).any(|found| found == shape)
+    }
+
+    fn tokens_per_file() -> BTreeMap<String, Vec<String>> {
+        production_files()
+            .into_keys()
+            .map(|path| {
+                let source = fs::read_to_string(src().join(&path)).unwrap();
+                (path, tokens(&strip_test_items(&code_only(&source))))
+            })
+            .collect()
+    }
+
+    fn strings_of_each_file() -> BTreeMap<String, Vec<String>> {
+        production_files()
+            .into_keys()
+            .map(|path| {
+                let source = fs::read_to_string(src().join(&path)).unwrap();
+                (path, production_strings(&source))
+            })
+            .collect()
+    }
+
+    const JOB_FAILURE: &str = "factory/job_failure.rs";
+
+    const CODES_WITH_A_SECOND_MEANING: &[(&str, &str, &str)] = &[
+        (
+            "timed-out",
+            "session_keys.rs",
+            "the issuer's answer took too long, as a log line says it",
+        ),
+        (
+            "comment-refused",
+            "factory/ledger/steps.rs",
+            "the ledger step for a comment GitHub refused",
+        ),
+    ];
+
+    fn spells_a_job_failure(text: &str, code: &str) -> bool {
+        text == code || text.contains(&format!("failed {code}"))
+    }
+
+    fn codes() -> Vec<String> {
+        let owner = fs::read_to_string(src().join(JOB_FAILURE)).unwrap();
+        let codes: Vec<String> = production_strings(&owner)
+            .into_iter()
+            .filter(|text| text.contains('-'))
+            .collect();
+        assert_eq!(codes.len(), 6, "{codes:?}");
+        codes
+    }
+
+    #[test]
+    fn only_job_failure_spells_the_code_a_job_failed_with() {
+        let strings = strings_of_each_file();
+        for code in codes() {
+            let mut spellers = set(&[JOB_FAILURE]);
+            spellers.extend(
+                CODES_WITH_A_SECOND_MEANING
+                    .iter()
+                    .filter(|(text, ..)| *text == code)
+                    .map(|(_, path, _)| (*path).to_owned()),
+            );
+            assert_eq!(
+                strings
+                    .iter()
+                    .filter(|(_, texts)| texts.iter().any(|t| spells_a_job_failure(t, &code)))
+                    .map(|(path, _)| path.clone())
+                    .collect::<BTreeSet<_>>(),
+                spellers,
+                "{code}: write and read it with factory::job_failure::JobFailure"
+            );
+        }
+    }
+
+    #[test]
+    fn a_code_alone_or_on_a_failed_line_is_a_spelling() {
+        for text in ["timed-out", "failed timed-out\n", "{}failed timed-out\n"] {
+            assert!(spells_a_job_failure(text, "timed-out"), "{text:?}");
+        }
+        for text in ["timed out", "checks-timed-out", "a timed-out call"] {
+            assert!(!spells_a_job_failure(text, "timed-out"), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn how_long_a_machine_is_away_before_it_is_given_up_on_is_judged_in_one_place_each() {
+        for (limit, namers, call) in [
+            (
+                "MACHINE_GONE_AFTER",
+                &["factory/gate.rs"][..],
+                "gate::is_gone, and gate::GONE_MINUTES for the words",
+            ),
+            (
+                "UNREACHABLE_FOR",
+                &["factory/runs/progress.rs", "factory/runs/resume.rs"],
+                "progress::is_lost; resume.rs gives a failing turn the same limit",
+            ),
+        ] {
+            assert_eq!(
+                production_files()
+                    .into_keys()
+                    .filter(|path| names(path, limit))
+                    .collect::<BTreeSet<_>>(),
+                set(namers),
+                "{limit}: ask {call}"
+            );
+        }
+        let resume = fs::read_to_string(src().join("factory/runs/resume.rs")).unwrap();
+        assert_eq!(
+            count(&resume, &["UNREACHABLE_FOR"]),
+            2,
+            "resume.rs imports the limit and sets TURN_FAILING_FOR to it, and asks progress::is_lost for the rest"
+        );
+    }
+
+    #[test]
+    fn bytes_are_written_as_hex_and_read_back_only_by_the_wire_types() {
+        let strings = strings_of_each_file();
+        let spellers = |wanted: fn(&str) -> bool| -> BTreeMap<String, usize> {
+            strings
+                .iter()
+                .map(|(path, texts)| (path.clone(), texts.iter().filter(|t| wanted(t)).count()))
+                .filter(|(_, n)| *n > 0)
+                .collect()
+        };
+        let tokens = tokens_per_file();
+        let files_with = |shape: &[&str]| -> BTreeSet<String> {
+            tokens
+                .iter()
+                .filter(|(_, tokens)| held(tokens, shape))
+                .map(|(path, _)| path.clone())
+                .collect()
+        };
+        assert_eq!(
+            spellers(|text| text.contains(":02x}")),
+            BTreeMap::from([("redraw.rs".to_owned(), 2)]),
+            "write bytes with foundry_proto::hex::encode; redraw.rs writes a terminal's colours"
+        );
+        assert_eq!(
+            spellers(|text| text == "0123456789abcdef"),
+            BTreeMap::new(),
+            "write bytes with foundry_proto::hex::encode"
+        );
+        assert_eq!(
+            files_with(&["from_str_radix"]),
+            set(&["service.rs", "workspaces/writable.rs"]),
+            "read bytes with foundry_proto::hex::decode; service.rs reads one escaped character and writable.rs a file mode"
+        );
+        assert_eq!(
+            files_with(&["fn", "hex"]),
+            set(&["join.rs"]),
+            "use foundry_proto::hex; join.rs's hex is the text of a public key"
+        );
+        for name in ["unhex", "hex_nibble", "nibble"] {
+            assert_eq!(
+                files_with(&["fn", name]),
+                BTreeSet::new(),
+                "{name}: use foundry_proto::hex"
+            );
+        }
+    }
+
+    #[test]
+    fn in_the_wire_types_only_hex_rs_writes_bytes_as_hex() {
+        let root = src().join("../../foundry-proto/src");
+        let mut files = Vec::new();
+        collect_rust_files(&root, &mut files);
+        let writers: BTreeSet<String> = files
+            .iter()
+            .filter(|path| {
+                production_strings(&fs::read_to_string(path).unwrap())
+                    .iter()
+                    .any(|text| text.contains(":02x}") || text == "0123456789abcdef")
+            })
+            .map(|path| path.strip_prefix(&root).unwrap().display().to_string())
+            .collect();
+        assert_eq!(
+            writers,
+            set(&["hex.rs"]),
+            "write bytes with crate::hex::encode"
+        );
+    }
+
+    const CUT_BEFORE: usize = 14;
+    const CUT_AFTER: usize = 26;
+
+    fn cuts_a_repos_owner(source: &str) -> usize {
+        let tokens = tokens(&strip_test_items(&code_only(source)));
+        tokens
+            .iter()
+            .enumerate()
+            .filter(|(at, token)| {
+                *token == "split_once"
+                    && tokens[at.saturating_sub(CUT_BEFORE)..tokens.len().min(at + CUT_AFTER)]
+                        .windows(5)
+                        .any(|found| found == ["(", "owner", ",", "_", ")"])
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_repos_owner_is_cut_from_its_name_in_one_place() {
+        let cutters: BTreeMap<String, usize> = production_files()
+            .into_keys()
+            .map(|path| {
+                let source = fs::read_to_string(src().join(&path)).unwrap();
+                (path, cuts_a_repos_owner(&source))
+            })
+            .filter(|(_, cuts)| *cuts > 0)
+            .collect();
+        assert_eq!(
+            cutters,
+            BTreeMap::from([
+                ("factory/github/app.rs".to_owned(), 1),
+                ("factory/mod.rs".to_owned(), 1),
+            ]),
+            "ask factory::repo_owner, or RunId::parts for a run; app.rs reaches no repo with no slash"
+        );
+    }
+
+    #[test]
+    fn each_way_to_cut_a_repos_owner_is_seen() {
+        for source in [
+            "fn f() { repo.split_once('/').map_or(repo, |(owner, _)| owner) }",
+            "fn f() { repo.split_once('/').map(|(owner, _)| owner) }",
+            "fn f() { w.repo.split_once('/').map_or(w.repo.as_str(), |(owner, _)| owner) }",
+            "fn f() { let Some((owner, _)) = w.repo.split_once('/') else { return }; }",
+        ] {
+            assert_eq!(cuts_a_repos_owner(source), 1, "{source}");
+        }
+        for source in [
+            "fn f() { repo.split_once('/').map(|(owner, name)| owner) }",
+            "fn f() { machines.get(id).map(|(owner, _)| owner) }",
+        ] {
+            assert_eq!(cuts_a_repos_owner(source), 0, "{source}");
+        }
+    }
+
+    #[test]
+    fn only_plain_file_says_a_read_met_nothing_or_a_link() {
+        assert_eq!(
+            production_files()
+                .into_keys()
+                .filter(|path| names(path, "ELOOP") || names(path, "FilesystemLoop"))
+                .collect::<BTreeSet<_>>(),
+            set(&["plain_file.rs"]),
+            "ask plain_file::is_missing_or_a_link"
+        );
+    }
+}
