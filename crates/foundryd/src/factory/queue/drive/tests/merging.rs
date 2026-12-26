@@ -1,13 +1,18 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::AtomicBool;
 
-use foundry_proto::factory::MergeQueue;
+use foundry_proto::factory::{FactorySettings, MergeQueue};
+use foundry_proto::settings::Limits;
 
 use super::landing::OTHER_TREE;
 use super::*;
 use crate::factory::council;
 use crate::factory::github::fake::{FakeGitHub, FakeMerge, Stopped};
-use crate::factory::github::{ReviewState, SquashMerge, Word, WordsRead};
+use crate::factory::github::{
+    Actor, ComparedFile, Comparison, LatestReview, ReviewState, SquashMerge, Word, WordsRead,
+};
+use crate::factory::ledger::events::{Cause, CauseStep};
+use crate::factory::queue::entry::{NOT_AT_PR_OPEN, ROUND_WAITING};
 use crate::factory::queue_records::OUT_LABEL;
 use crate::factory::runs::testing::HeldFor;
 
@@ -80,10 +85,20 @@ fn changed_before_its_last_read(
     op: Op,
     change: impl FnOnce(&FakeGitHub) + Send + 'static,
 ) -> Queue {
+    changed_with_the_queue(opens, pr, op, move |_| change)
+}
+
+fn changed_with_the_queue<C: FnOnce(&FakeGitHub) + Send + 'static>(
+    opens: fn() -> Queue,
+    pr: u64,
+    op: Op,
+    change_of: impl FnOnce(&Queue) -> C,
+) -> Queue {
     let reads = reads_before_the_send(opens, pr);
     let nth = reads.iter().filter(|read| **read == op).count();
     assert!(nth > 0, "{op:?} is not read before the send: {reads:?}");
     let queue = opens();
+    let change = change_of(&queue);
     let changed = Arc::new(AtomicBool::new(false));
     let told = changed.clone();
     before_call(&queue.rig.fake, op, nth, move |fake| {
@@ -102,7 +117,35 @@ fn moves_main(fake: &FakeGitHub) {
 
 type Change = fn(&FakeGitHub, u64);
 
-const CONDITIONS: [(&str, Op, Change); 12] = [
+fn main_requires(fake: &FakeGitHub, contexts: &[&str], strict: bool) {
+    let rule = ChecksRule {
+        ruleset: RULESET,
+        contexts: contexts.iter().map(|name| (*name).to_owned()).collect(),
+        strict,
+    };
+    let rules = BranchRules {
+        rulesets: vec![RULESET],
+        checks: vec![rule],
+    };
+    fake.put_branch_rules(REPO, "main", rules);
+}
+
+fn config_adds(fake: &FakeGitHub, from: &str, to: &str) {
+    let config = CONFIG.replace(from, to);
+    assert_ne!(config, CONFIG);
+    for tip in [TIP, &fake.branch_tip(REPO, "main").unwrap()] {
+        fake.put_file(REPO, CONFIG_PATH, tip, &config);
+    }
+}
+
+fn pull_becomes(fake: &FakeGitHub, pr: u64, change: fn(&mut FakePull)) {
+    let mut pull = FakePull::new(pr, &format!("fac/{}-1", issue_of(pr)), &head(pr));
+    pull.pull.is_draft = false;
+    change(&mut pull);
+    fake.put_pull(REPO, pull);
+}
+
+const CONDITIONS: [(&str, Op, Change); 23] = [
     ("the default branch", Op::DefaultBranch, |fake, _| {
         fake.put_file(REPO, CONFIG_PATH, MOVED, CONFIG);
         fake.set_tip(REPO, "trunk", MOVED);
@@ -115,16 +158,27 @@ const CONDITIONS: [(&str, Op, Change); 12] = [
         }
     }),
     ("the required checks", Op::BranchRules, |fake, _| {
-        let rule = ChecksRule {
-            ruleset: RULESET,
-            contexts: vec!["lint".into(), "suite".into()],
-            strict: false,
-        };
-        let rules = BranchRules {
-            rulesets: vec![RULESET],
-            checks: vec![rule],
-        };
-        fake.put_branch_rules(REPO, "main", rules);
+        main_requires(fake, &["lint", "suite"], false);
+    }),
+    (
+        "whether main must be merged in",
+        Op::BranchRules,
+        |fake, _| {
+            main_requires(fake, &["lint"], true);
+        },
+    ),
+    ("the config's checks", Op::FileAt, |fake, _| {
+        config_adds(fake, "[lint]", "[lint, suite]");
+    }),
+    ("the config's review", Op::FileAt, |fake, _| {
+        config_adds(fake, "review: council", "review: off");
+    }),
+    ("the config's protected files", Op::FileAt, |fake, _| {
+        let merge = "  review: council\n  merge: { protected: [src] }\n";
+        config_adds(fake, "  review: council\n", merge);
+    }),
+    ("the config's instructors", Op::FileAt, |fake, _| {
+        config_adds(fake, "[tom]", "[tom, ann]");
     }),
     ("who can bypass the rules", Op::Ruleset, |fake, _| {
         let ruleset = RulesetView {
@@ -177,16 +231,67 @@ const CONDITIONS: [(&str, Op, Change); 12] = [
         fake.put_pull(REPO, pull);
     }),
     ("whether it is open", Op::PullToMerge, |fake, pr| {
-        let branch = format!("fac/{}-1", issue_of(pr));
-        let mut pull = FakePull::new(pr, &branch, &head(pr));
-        pull.pull.is_draft = false;
-        pull.pull.open = false;
-        fake.put_pull(REPO, pull);
+        pull_becomes(fake, pr, |pull| pull.pull.open = false);
     }),
     ("whether it is a draft", Op::PullToMerge, |fake, pr| {
-        let branch = format!("fac/{}-1", issue_of(pr));
-        fake.put_pull(REPO, FakePull::new(pr, &branch, &head(pr)));
+        pull_becomes(fake, pr, |pull| pull.pull.is_draft = true);
     }),
+    ("the branch it merges into", Op::PullToMerge, |fake, pr| {
+        pull_becomes(fake, pr, |pull| pull.pull.base_ref = "trunk".into());
+    }),
+    (
+        "the repository it comes from",
+        Op::PullToMerge,
+        |fake, pr| {
+            pull_becomes(fake, pr, |pull| pull.pull.cross_repository = true);
+        },
+    ),
+    ("who opened it", Op::PullToMerge, |fake, pr| {
+        let author = Actor {
+            typename: Some("User".into()),
+            login: "someone-else".into(),
+        };
+        fake.set_pull_author(REPO, pr, author);
+    }),
+    (
+        "the run its check belongs to",
+        Op::WorkflowRun,
+        |fake, pr| {
+            let of_another = WorkflowRun {
+                event: "pull_request".into(),
+                head_sha: head(pr),
+                pulls: vec![RunPull {
+                    number: 99,
+                    base_ref: "main".into(),
+                }],
+                head_branch: Some("fac/95-1".into()),
+                head_repo: Some(REPO.into()),
+            };
+            fake.put_workflow_run(REPO, &lint(pr), of_another);
+        },
+    ),
+    ("its reviews", Op::ReviewState, |fake, pr| {
+        let review = LatestReview {
+            reviewer: Some("tom".into()),
+            state: "CHANGES_REQUESTED".into(),
+        };
+        let asks = ReviewState {
+            threads: Vec::new(),
+            reviews: vec![review],
+        };
+        fake.put_review_state(REPO, pr, asks);
+    }),
+    (
+        "whether its words can be dated",
+        Op::InstructorWords,
+        |fake, pr| {
+            let words = WordsRead {
+                words: Vec::new(),
+                ready_shown: false,
+            };
+            fake.put_instructor_words(REPO, pr, words);
+        },
+    ),
 ];
 
 const FRONTS: [(fn() -> Queue, u64); 2] = [(first, 12), (second, 13)];
@@ -198,6 +303,239 @@ fn a_condition_that_changes_just_before_it_is_judged_again_stops_the_send() {
             let queue = changed_before_its_last_read(opens, pr, op, move |fake| change(fake, pr));
             assert_eq!(sent(&queue, pr), Vec::<String>::new(), "#{pr}, {what}");
             assert_eq!(merge_steps(&queue, pr), Vec::<String>::new(), "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_pull_request_and_rules_that_are_only_written_again_do_not_stop_the_send() {
+    for (opens, pr) in FRONTS {
+        let queue = changed_before_its_last_read(opens, pr, Op::PullToMerge, move |fake| {
+            pull_becomes(fake, pr, |_| ());
+        });
+        assert_eq!(sent(&queue, pr).len(), 1, "#{pr}: {:?}", queue.steps(pr));
+        let queue = changed_before_its_last_read(opens, pr, Op::BranchRules, |fake| {
+            main_requires(fake, &["lint"], false);
+        });
+        assert_eq!(sent(&queue, pr).len(), 1, "#{pr}: {:?}", queue.steps(pr));
+    }
+}
+
+type SettingsChange = fn(&mut SharedSettings);
+
+fn factory_of(shared: &mut SharedSettings) -> &mut ProjectFactory {
+    shared.project_factory.get_mut(&project_id()).unwrap()
+}
+
+const SETTINGS: [(&str, SettingsChange); 8] = [
+    ("the queue is turned off", |shared| {
+        factory_of(shared).merge_queue = MergeQueue::Off;
+    }),
+    ("the queue waits for a press", |shared| {
+        factory_of(shared).merge_queue = MergeQueue::Press;
+    }),
+    ("the project's factory is turned off", |shared| {
+        factory_of(shared).on = false;
+    }),
+    ("the project is paused", |shared| {
+        factory_of(shared).paused = true;
+    }),
+    ("the project leaves the factory", |shared| {
+        shared.project_factory.remove(&project_id());
+    }),
+    ("the fleet's factory is paused", |shared| {
+        shared.factory = Some(FactorySettings {
+            paused: true,
+            ..FactorySettings::default()
+        });
+    }),
+    ("this machine is paused", |shared| {
+        shared.paused.insert(me());
+    }),
+    ("this machine may start no session", |shared| {
+        let limits = Limits {
+            max_sessions: 0,
+            max_load_per_core: Limits::NO_MAX_LOAD_PER_CORE,
+            min_free_disk: Limits::NO_MIN_FREE_DISK,
+        };
+        shared.limits.insert(me(), limits);
+    }),
+];
+
+#[test]
+fn a_setting_that_changes_just_before_it_is_judged_again_stops_the_send() {
+    for (opens, pr) in FRONTS {
+        for (what, change) in SETTINGS {
+            let queue = opens();
+            queue.settings_change.set(Some(change));
+            queue.pass();
+            assert!(queue.settings_change.get().is_none(), "{what}: not read");
+            assert_eq!(sent(&queue, pr), Vec::<String>::new(), "#{pr}, {what}");
+            assert_eq!(merge_steps(&queue, pr), Vec::<String>::new(), "{what}");
+        }
+    }
+}
+
+fn first_pressed() -> Queue {
+    let mut queue = Queue::with(&[12]);
+    queue.rig.settings.project.merge_queue = MergeQueue::Press;
+    queue.press(12, &[]);
+    queue.passes(1);
+    queue.candidate_says(12, "success");
+    queue
+}
+
+fn second_pressed() -> Queue {
+    let mut queue = Queue::with(&[12, 13]);
+    queue.rig.settings.project.merge_queue = MergeQueue::Press;
+    queue.press(12, &[]);
+    queue.press(13, &[]);
+    queue.passes(2);
+    queue.candidate_says(12, "success");
+    queue.candidate_says(13, "success");
+    queue.pass();
+    assert!(queue.landed_as(12).is_some(), "{:?}", queue.steps(12));
+    queue
+}
+
+#[test]
+fn a_press_taken_back_just_before_the_record_is_read_again_stops_the_send() {
+    let fronts: [(fn() -> Queue, u64); 2] = [(first_pressed, 12), (second_pressed, 13)];
+    for (opens, pr) in fronts {
+        let queue = changed_with_the_queue(opens, pr, Op::Ruleset, |queue| {
+            let records = queue.rig.ledger.queue_records();
+            move |_: &FakeGitHub| records.take_out(project_id(), &run_of(pr, 1)).unwrap()
+        });
+        assert_eq!(sent(&queue, pr), Vec::<String>::new(), "#{pr}");
+        assert_eq!(merge_steps(&queue, pr), Vec::<String>::new());
+    }
+}
+
+type RunChange = fn(u64) -> Event;
+
+fn step(text: impl Into<String>) -> Event {
+    Event::StepChanged { step: text.into() }
+}
+
+const RECORDED: [(&str, RunChange, &str); 9] = [
+    (
+        "the run is building again",
+        |_| Event::StateChanged {
+            from: State::PrOpen,
+            to: State::Building,
+        },
+        NOT_AT_PR_OPEN,
+    ),
+    (
+        "a conflict round is asked for",
+        |_| step(Step::ConflictsAsked.to_string()),
+        ROUND_WAITING,
+    ),
+    (
+        "a feedback round is starting",
+        |pr| Event::FeedbackRelaunching {
+            n: 1,
+            branch: format!("fac/{}-1", issue_of(pr)),
+            items: vec!["900".into()],
+            message: "Change it.".into(),
+        },
+        ROUND_WAITING,
+    ),
+    (
+        "its gate passed another head",
+        |_| step(format!("gate-passed {MOVED} 2")),
+        "the head is not the one the gate passed",
+    ),
+    (
+        "its review is not clean",
+        |_| {
+            step(format!(
+                "council-ended 2 {}",
+                COUNCIL.replacen("\"ready\":true", "\"ready\":false", 1)
+            ))
+        },
+        "the project's review has not passed the head",
+    ),
+    (
+        "its reviewed files cannot be read",
+        |_| {
+            step(format!(
+                "council-ended 2 {}",
+                COUNCIL.replacen("3a31", "3a", 1)
+            ))
+        },
+        "The files its review read could not be read.",
+    ),
+    (
+        "a criterion needs a person",
+        |_| {
+            step(
+                r#"gate-receipt-needs-person 1 [{"criterion":"It works.","what":"a person opens the page"}]"#,
+            )
+        },
+        "The criterion \"It works.\" needs a person: a person opens the page",
+    ),
+    (
+        "its criteria cannot be read",
+        |_| step("gate-receipt-needs-person 1 not json"),
+        "The criteria that need a person could not be read.",
+    ),
+    (
+        "a ruling settled a finding",
+        |_| {
+            step(
+                r#"ruling-saved 1 https://github.com/rawphp/softfac/pull/12#issuecomment-88 [{"id":"F1","ruling":"wrong","reason":"already covered"}]"#,
+            )
+        },
+        "Ruling 1 of attempt 1 settled the finding F1.",
+    ),
+];
+
+#[test]
+fn a_run_record_that_changes_just_before_it_is_read_again_stops_the_send() {
+    for (opens, pr) in FRONTS {
+        for (what, change, why) in RECORDED {
+            let queue = changed_with_the_queue(opens, pr, Op::HasPullLabel, |queue| {
+                let ledger = queue.rig.ledger.clone();
+                move |_: &FakeGitHub| {
+                    let cause = Cause::new(CauseStep::Start, "test");
+                    ledger.write(&run_of(pr, 1), &change(pr), &cause).unwrap();
+                }
+            });
+            assert_eq!(sent(&queue, pr), Vec::<String>::new(), "#{pr}, {what}");
+            assert_eq!(merge_steps(&queue, pr), Vec::<String>::new(), "{what}");
+            let left = format!("queue-left {} {why}", head(pr));
+            let steps = queue.steps(pr);
+            assert!(steps.contains(&left), "{what}: {steps:?}");
+        }
+    }
+}
+
+#[test]
+fn what_the_candidate_changes_is_judged_again_before_the_send() {
+    let compared = |path: &str, complete| Comparison {
+        files: vec![ComparedFile {
+            filename: path.into(),
+            previous_filename: None,
+            status: "modified".into(),
+        }],
+        complete,
+    };
+    for (opens, pr) in FRONTS {
+        for comparison in [
+            compared(".github/workflows/check.yml", true),
+            compared("src/lib.rs", false),
+        ] {
+            let queue = changed_with_the_queue(opens, pr, Op::HasPullLabel, |queue| {
+                let (_, commit, _, on) = queue.built(pr).unwrap();
+                let reads = queue.rig.reads.clone();
+                move |fake: &FakeGitHub| {
+                    reads.lock().unwrap().queue.compared.clear();
+                    fake.put_comparison(REPO, &on, &commit, comparison);
+                }
+            });
+            assert_eq!(sent(&queue, pr), Vec::<String>::new(), "#{pr}");
+            assert_eq!(merge_steps(&queue, pr), Vec::<String>::new());
         }
     }
 }

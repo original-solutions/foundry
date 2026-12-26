@@ -72,6 +72,7 @@ struct Queue {
     heads: RefCell<BTreeMap<u64, String>>,
     pulls: RefCell<BTreeSet<u64>>,
     only_tests: Cell<bool>,
+    settings_change: Cell<Option<fn(&mut SharedSettings)>>,
 }
 
 impl Queue {
@@ -108,6 +109,7 @@ impl Queue {
             heads: RefCell::default(),
             pulls: RefCell::default(),
             only_tests: Cell::new(false),
+            settings_change: Cell::new(None),
         };
         queue.main_is_at(TIP);
         queue.main_says(TIP, "success");
@@ -481,6 +483,9 @@ impl Queue {
                 true => MergeQueue::Off,
                 false => self.rig.settings.project.merge_queue,
             };
+        }
+        if let Some(change) = self.settings_change.take() {
+            change(&mut shared);
         }
         Arc::new(shared)
     }
