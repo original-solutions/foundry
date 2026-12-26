@@ -93,7 +93,6 @@ pub fn activity_now(events: &[RunEvent]) -> (Option<RunActivity>, Option<u64>) {
         if aside(&step) {
             continue;
         }
-        session_started = false;
         building = false;
         let activity = match &step {
             Step::CiWaiting { .. } => {
@@ -1844,5 +1843,22 @@ mod first_build_activity {
             .moved(4, State::Stuck, State::Building);
         assert_eq!(ledger.at(3), SETTING_UP);
         assert_eq!(ledger.now(), (Some(RunActivity::Building), Some(4)));
+    }
+
+    #[test]
+    fn an_interruption_after_the_run_left_building_does_not_set_it_up() {
+        let ledger = first_build()
+            .moved(6, State::Building, State::Stuck)
+            .interrupted(7);
+        assert_eq!(ledger.now(), (Some(RunActivity::Building), Some(5)));
+    }
+
+    #[test]
+    fn a_step_between_the_launch_and_the_move_does_not_hide_the_build() {
+        let ledger = sent()
+            .step(5, "launch-resent 1")
+            .moved(6, State::Triage, State::Building);
+        assert_eq!(ledger.at(5), SETTING_UP);
+        assert_eq!(ledger.now(), (Some(RunActivity::Building), Some(6)));
     }
 }
