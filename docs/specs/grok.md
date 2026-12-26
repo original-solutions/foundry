@@ -67,7 +67,7 @@ agent-providers.md left Grok out because four things were `unknown` in xAI's web
 | `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure` | Working |
 | `PreToolUse` for `ask_user_question` or `AskQuestion` | Waiting for you. Its `PostToolUse` makes it Working again |
 | `Notification` with `permission_prompt` | Waiting for you |
-| `Notification` with `idle_prompt` | As Claude's `IdleNotice`. It catches a turn that ended with no report |
+| `Notification` with `idle_prompt` | Idle, from any running state. Grok sends it about a minute after a session settles, however the turn ended, and it is the only sign of a turn that sent none of the three reports below. Claude's `IdleNotice` changes no state, so this is a hook of its own (*new*) |
 | Any other `Notification` | No change |
 | `Stop` with `reason: "end_turn"` | Idle, with the last message. When `backgroundTasks` lists a running subagent, it is `StopAwaitingBackground`, as for Claude |
 | `Stop` with any other `reason` | No change. Grok sends one as the session closes |
@@ -76,7 +76,7 @@ agent-providers.md left Grok out because four things were `unknown` in xAI's web
 | `SessionEnd`, and any event this build does not know | No change. The terminal's exit finishes the session |
 
 - **A subagent's events never end the turn.** `Stop`, `StopFailure` and `StopCancelled` with a `subagentType` change nothing.
-- **A late report is dropped.** Grok can send a cancelled turn's report after the next prompt. So `StopCancelled` counts only when its `promptId` is that of the newest `UserPromptSubmit`, or when either has none.
+- **A late report is dropped.** Grok can send a turn's report after the next prompt. So `Stop`, `StopFailure` and `StopCancelled` count only when their `promptId` is that of the newest `UserPromptSubmit`, or when either has none.
 - **The hook prints nothing and exits 0**, because `Stop` and `PreToolUse` read its output. It retries as Claude's does (`post_command`), within a `timeout` of 15 seconds that the hooks file sets, since Grok's own default is 5.
 - `Event::Output`, `Event::Stalled` and `Event::Exited` stay as they are.
 
@@ -114,7 +114,7 @@ Read on 2026-12-22 and quoted in agent-providers.md under "xAI". They forbid sha
 
 ## Tests
 
-- **Unit:** every row of the state table; a late `StopCancelled`; a subagent's `Stop`; a payload with only Grok's spelling of a field; the arguments for a start and a resume; each condition of GK8; the environment for a plan and for a key, and that no argument, log line or record holds the key; GK6 keeps the other keys of a `config.toml` and puts its own back; GK4 for each pair of file and turn; that `rate_limit` never sets At limit.
+- **Unit:** every row of the state table; a late report of each of the three kinds; a turn that only `idle_prompt` ends; a subagent's `Stop`; a payload with only Grok's spelling of a field; the arguments for a start and a resume; each condition of GK8; the environment for a plan and for a key, and that no argument, log line or record holds the key; GK6 keeps the other keys of a `config.toml` and puts its own back; GK4 for each pair of file and turn; that `rate_limit` never sets At limit.
 - **Fake agent:** a Grok mode that reads `GROK_HOME`, runs the hooks file and writes a transcript.
 - **Fleet:** one session that starts, waits for an approval, waits on a question, ends a turn, is cancelled and is resumed; two sessions at once on one account; and a start for an older machine that is refused.
 - **Contract:** `crates/foundryd/tests/grok_contract.rs` (*new*), `#[ignore]`, run by hand with `FOUNDRY_GROK_CONTRACT=1` on a Mac and a Linux machine, on a plan and on a key. `docs/grok-contract.md` (*new*) records the version, the payloads and these answers:
