@@ -815,6 +815,31 @@ mod codex_events {
         serde_json::from_str(fixture).unwrap()
     }
 
+    #[test]
+    fn every_fixture_is_a_payload_the_contract_page_records() {
+        let page = include_str!("../../../../docs/codex-contract.md");
+        let recordings: Vec<Value> = page
+            .lines()
+            .filter(|line| line.starts_with("{\"") && line.contains("\"hook_event_name\""))
+            .map(payload)
+            .collect();
+        for fixture in [
+            recorded::SESSION_START,
+            recorded::USER_PROMPT_SUBMIT,
+            recorded::PRE_MODEL_REQUEST,
+            recorded::POST_MODEL_REQUEST,
+            recorded::STOP,
+            from_documentation::PRE_TOOL_USE,
+            from_documentation::POST_TOOL_USE,
+            from_documentation::PERMISSION_REQUEST,
+            from_documentation::INTERRUPT,
+            from_documentation::SESSION_END,
+        ] {
+            let fixture = payload(fixture);
+            assert!(recordings.contains(&fixture), "not on the page: {fixture}");
+        }
+    }
+
     fn after(state: SessionState, payload: &Value) -> SessionState {
         next_state(
             state,
