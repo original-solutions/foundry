@@ -1323,6 +1323,24 @@ mod after_a_send_with_no_answer {
     }
 
     #[test]
+    fn a_refusal_in_other_words_keeps_its_place_when_the_tip_is_read_moved() {
+        let queue = both();
+        queue.config_at(MOVED, CONFIG);
+        let reason = "Required status check \"check\" is expected";
+        queue.rig.fake.refuse_merge(REPO, 12, reason);
+        let moved = |fake: &FakeGitHub| fake.set_tip(REPO, "main", MOVED);
+        queue.rig.fake.before(Op::SquashMerge, moved);
+        queue.try_pass().unwrap();
+        queue.main_says(MOVED, "success");
+        queue.rig.fake.accept_merge(REPO, 12);
+        queue.passes(2);
+        assert!(!queue.words(12).contains(&"queue-held".to_owned()));
+        passes_until_its_tested(&queue, 12);
+        assert!(queue.landed_as(12).is_some(), "{:?}", queue.steps(12));
+        assert_eq!(sent(&queue, 12).len(), 2);
+    }
+
+    #[test]
     fn a_refusal_that_says_the_tip_moved_keeps_its_place_when_the_tip_is_not_read() {
         let queue = both();
         queue.config_at(MOVED, CONFIG);
