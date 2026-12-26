@@ -246,6 +246,7 @@ pub enum Hold {
     MergeRefused(String),
     AnswerLost,
     NoLanding,
+    OtherTree { landing: String, candidate: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -605,6 +606,9 @@ impl<'a> Pass<'a> {
             (Built::Conflict, Base::Tip) => self.send_back(pull, candidate, Fault::Conflict),
             (Built::Nothing, Base::Tip) => self.hold(pull, Hold::NothingToMerge),
             (Built::Made(content), _) => {
+                if let Some(why) = other_tree(candidate, content, &base) {
+                    return self.hold(pull, why);
+                }
                 self.read_checks(pull, entered, candidate, content, base, tries);
             }
         }
@@ -977,6 +981,20 @@ impl<'a> Pass<'a> {
             };
             self.decision.actions = vec![Action::Stop(stop)];
         }
+    }
+}
+
+fn other_tree(candidate: &Candidate, content: &Content, base: &Base) -> Option<Hold> {
+    let landing = candidate.landing.as_ref()?;
+    if *base != Base::Tip || landing.tip != candidate.on {
+        return None;
+    }
+    match &landing.answer {
+        Some(Landed::Tree(tree)) if *tree != content.tree => Some(Hold::OtherTree {
+            landing: tree.clone(),
+            candidate: content.tree.clone(),
+        }),
+        _ => None,
     }
 }
 

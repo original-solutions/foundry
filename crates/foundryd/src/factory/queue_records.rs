@@ -140,6 +140,7 @@ impl QueueRecords {
 
     pub fn stop(&self, project: ProjectId, stop: QueueStop) -> Result<(), QueueError> {
         self.change(project, |record| {
+            use_try_again(record);
             record.stops.retain(|held| held.why != stop.why);
             record.stops.push(stop);
         })
@@ -151,11 +152,7 @@ impl QueueRecords {
         keep: impl Fn(&QueueStop) -> bool,
     ) -> Result<Vec<QueueStop>, QueueError> {
         self.change(project, |record| {
-            if std::mem::take(&mut record.try_again) {
-                for stop in &mut record.stops {
-                    stop.tried_again = true;
-                }
-            }
+            use_try_again(record);
             record.stops.retain(keep);
             record.stops.clone()
         })
@@ -215,6 +212,14 @@ impl QueueRecords {
 
     fn lock(&self) -> MutexGuard<'_, Store> {
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn use_try_again(record: &mut QueueRecord) {
+    if std::mem::take(&mut record.try_again) {
+        for stop in &mut record.stops {
+            stop.tried_again = true;
+        }
     }
 }
 
@@ -620,6 +625,22 @@ mod tests {
                 later.stops(project, |_| true).unwrap(),
                 [stop("lint", MOVED)]
             );
+        }
+
+        #[test]
+        fn a_press_of_try_again_is_for_the_stops_held_when_it_was_made_and_no_later_one() {
+            let machine = machine();
+            let project = ProjectId::random();
+            let queue = machine.queue(1);
+            queue.stop(project, stop("lint", HEAD)).unwrap();
+            queue.ask_try_again(project).unwrap();
+            queue.stop(project, stop("test", HEAD)).unwrap();
+            let tried = QueueStop {
+                tried_again: true,
+                ..stop("lint", HEAD)
+            };
+            let held = queue.stops(project, |_| true).unwrap();
+            assert_eq!(held, [tried, stop("test", HEAD)]);
         }
 
         #[test]

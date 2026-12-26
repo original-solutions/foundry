@@ -420,3 +420,36 @@ fn the_past_of_two_runs_adds_up() {
     );
     assert_eq!(first.left_over().count(), 2);
 }
+
+#[test]
+fn a_lost_send_outlives_leaving_and_an_answered_one_does_not() {
+    let sent = Step::MergeSent { head: HEAD.into() };
+    let lost = Step::MergeHeld {
+        head: HEAD.into(),
+        held: MergeHeld::Lost,
+    };
+    let left = Step::QueueLeft {
+        head: HEAD.into(),
+        why: "the queue was turned off".into(),
+    };
+    let steps = [
+        joined(HEAD),
+        window(4),
+        building(4),
+        built(4),
+        sent,
+        lost,
+        left,
+    ];
+    let gone = told(&steps);
+    let aside = gone.past.standing(HEAD).next().unwrap();
+    assert_eq!(aside.key(), "answer-lost:4");
+    assert_eq!(aside.words, "GitHub did not say whether it merged.");
+    assert_eq!(gone.past.standing(NEXT).count(), 0);
+    let mut again = steps.to_vec();
+    again.push(joined(HEAD));
+    assert_eq!(told(&again).past.standing(HEAD).count(), 0);
+    let mut unsent = steps.to_vec();
+    unsent.drain(4..6);
+    assert_eq!(told(&unsent).past.standing(HEAD).count(), 0);
+}

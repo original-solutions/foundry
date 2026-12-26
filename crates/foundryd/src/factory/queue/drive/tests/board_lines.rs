@@ -172,9 +172,11 @@ fn a_landing_github_does_not_answer_is_waited_for_then_held() {
     queue.passes(2);
     queue.candidate_says(12, "success");
     queue.candidate_says(13, "failure");
-    queue.pass();
-    queue.candidate_says(13, "failure");
-    queue.pass();
+    queue.tests_only(|| {
+        queue.pass();
+        queue.candidate_says(13, "failure");
+        queue.pass();
+    });
     let landed = queue.merges_at_its_candidate(12);
     queue.main_says(&landed, "success");
     queue.ends(&run_of(12, 1));
