@@ -203,13 +203,16 @@ impl QueueRecords {
         edit: impl FnOnce(&mut QueueRecord) -> T,
     ) -> Result<T, QueueError> {
         let mut store = self.lock();
-        let held = self.adopted(&mut store, project)?;
-        let mut record = held
-            .clone()
+        let held = self
+            .adopted(&mut store, project)?
             .unwrap_or_else(|| QueueRecord::new(project, self.generation));
+        let mut record = held.clone();
         let made = edit(&mut record);
+        if record == held {
+            return Ok(made);
+        }
         drop_finished(&store, &mut record)?;
-        if record != held.unwrap_or_else(|| QueueRecord::new(project, self.generation)) {
+        if record != held {
             self.put(&mut store, record)?;
         }
         Ok(made)
@@ -629,6 +632,32 @@ mod tests {
         let held = queue.read(project).unwrap().unwrap();
         assert_eq!(held.next, [run(7), run(9)]);
         assert_eq!(held.presses, [pressed(7, HEAD, &[]), pressed(9, HEAD, &[])]);
+    }
+
+    #[test]
+    fn a_call_that_changes_nothing_looks_for_no_finished_run() {
+        let machine = machine();
+        let project = ProjectId::random();
+        let queue = machine.queue(3);
+        for issue in [7, 8] {
+            queue.next(project, &run(issue)).unwrap();
+        }
+        machine.write(
+            &run(8),
+            &Event::Finished {
+                outcome: Outcome::PrOpen,
+                total_ms: 0,
+                gate_attempts: 0,
+                review_cycles: None,
+                pr_url: None,
+                pr_end: None,
+            },
+        );
+        queue.stops(project, |_| true).unwrap();
+        let next = || queue.read(project).unwrap().unwrap().next;
+        assert_eq!(next(), [run(7), run(8)]);
+        queue.ask_try_again(project).unwrap();
+        assert_eq!(next(), [run(7)]);
     }
 
     mod the_order {
