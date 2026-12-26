@@ -664,6 +664,20 @@ mod tests {
         }
 
         #[test]
+        fn the_reasons_stored_stay_as_they_are_when_the_secrets_cannot_be_read() {
+            let machine = machine();
+            let project = ProjectId::random();
+            given(&machine, project);
+            let kept = machine
+                .hiding(3, |_| HIDDEN_UNREADABLE.to_owned())
+                .order(project, |order| order.retain(|place| place.run != run(8)))
+                .unwrap();
+            assert_eq!(kept, [place(9, "it fixes the build"), place(7, "small")]);
+            let held = machine.queue(3).read(project).unwrap().unwrap();
+            assert_eq!(held.order, kept);
+        }
+
+        #[test]
         fn one_taken_out_leaves_the_order_and_so_does_one_whose_run_finished() {
             let machine = machine();
             let project = ProjectId::random();

@@ -5,7 +5,9 @@ use crate::factory::github::read::IssueSnapshot;
 use crate::factory::queue_records::OUT_LABEL;
 use crate::factory::release_manager::{Candidate, ChangedPath, Placed};
 use crate::factory::runs::release_managing::{Answer, Asking};
+use crate::factory::runs::testing::HeldFor;
 use crate::factory::worker::LeaseLost;
+use crate::test_log::Logged;
 
 const HOURS_4: u64 = 4 * 60 * MINUTE;
 
@@ -288,6 +290,94 @@ mod asked {
     }
 
     #[test]
+    fn a_session_that_went_without_an_answer_is_asked_again_about_those_that_still_wait() {
+        let queue = Queue::with(&[12, 13, 14, 15, 16]);
+        queue.pass();
+        queue.manager.forgets();
+        queue.passes(3);
+        assert_eq!(queue.manager.asked().len(), 2);
+        let waiting = |at: usize| numbers(&queue.manager.questions.borrow()[at].waiting);
+        assert_eq!(waiting(0), [13, 14, 15, 16]);
+        assert_eq!(waiting(1), [14, 15, 16]);
+    }
+
+    #[test]
+    fn a_start_that_fails_is_tried_again_after_a_longer_wait_each_time() {
+        let queue = Queue::with(&[12, 13, 14, 15, 16, 17]);
+        queue.passes(3);
+        queue.manager.orders(&[13, 14, 15, 16, 17]);
+        queue.pass();
+        *queue.manager.refuses.borrow_mut() = Some(Asking::Later);
+        queue.ready(18);
+        let asked = || queue.manager.asked().len();
+        queue.passes(3);
+        assert_eq!(asked(), 2);
+        for (minute, so_far) in [(1, 3), (2, 3), (3, 4), (4, 4), (6, 4), (7, 5)] {
+            let waits = if minute == 6 { 2 } else { 1 };
+            queue.later(waits * MINUTE);
+            queue.passes(2);
+            assert_eq!(asked(), so_far, "minute {minute}");
+        }
+    }
+
+    #[test]
+    fn the_wait_after_a_failed_start_never_grows_past_about_half_an_hour() {
+        let queue = Queue::with(&[12, 13, 14, 15]);
+        *queue.manager.refuses.borrow_mut() = Some(Asking::Later);
+        for _ in 0..12 {
+            queue.pass();
+            queue.later(32 * MINUTE);
+        }
+        assert_eq!(queue.manager.asked().len(), 12);
+    }
+
+    #[test]
+    fn one_that_joins_or_a_start_that_works_ends_the_wait_after_a_failed_start() {
+        let queue = Queue::with(&[12, 13, 14, 15, 16, 17]);
+        queue.passes(3);
+        queue.manager.forgets();
+        *queue.manager.refuses.borrow_mut() = Some(Asking::Later);
+        queue.passes(2);
+        assert_eq!(queue.manager.asked().len(), 2);
+        queue.ready(18);
+        queue.passes(2);
+        assert_eq!(queue.manager.asked().len(), 3);
+        queue.later(MINUTE);
+        *queue.manager.refuses.borrow_mut() = None;
+        queue.passes(2);
+        assert_eq!(queue.manager.asked().len(), 4);
+        queue.manager.forgets();
+        *queue.manager.refuses.borrow_mut() = Some(Asking::Later);
+        queue.pass();
+        queue.later(MINUTE);
+        queue.pass();
+        assert_eq!(queue.manager.asked().len(), 6);
+    }
+
+    #[test]
+    fn why_no_session_can_start_is_logged_once_for_each_change_of_reason() {
+        let queue = Queue::with(&[12, 13, 14, 15]);
+        let paused = || Asking::NoMachine("vps: paused".into());
+        let logged = Logged::default();
+        let _guard = logged.capture();
+        for refused in [paused(), Asking::NoSlot, paused()] {
+            *queue.manager.refuses.borrow_mut() = Some(refused);
+            queue.passes(2);
+        }
+        let text = logged.text();
+        let said: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("no Release Manager can start"))
+            .collect();
+        assert_eq!(said.len(), 3, "{text}");
+        let project = project_id().to_string();
+        assert!(said.iter().all(|line| line.contains(&project)), "{text}");
+        for (line, why) in said.iter().zip(["vps: paused", "no slot", "vps: paused"]) {
+            assert!(line.contains(why), "{line}");
+        }
+    }
+
+    #[test]
     fn nothing_is_asked_while_the_factory_is_paused() {
         let mut queue = Queue::with(&[12, 13, 14, 15]);
         queue.rig.settings.fleet.paused = true;
@@ -414,6 +504,47 @@ mod given {
             let asked = queue.manager.asked().len();
             assert_eq!(asked, if started { 1 } else { 3 });
         }
+    }
+
+    #[test]
+    fn an_order_that_arrives_while_the_factory_is_paused_is_used_when_it_goes_on() {
+        let mut queue = Queue::with(&[12, 13, 14, 15, 16]);
+        queue.pass();
+        queue.rig.settings.fleet.paused = true;
+        queue.manager.orders(&[16, 14, 15, 13]);
+        queue.passes(2);
+        queue.rig.settings.fleet.paused = false;
+        let board = queue.pass();
+        assert_eq!(line(&queue, &board), [12, 16, 14, 15, 13]);
+        assert_eq!(order_kept(&queue), kept(&[16, 14, 15, 13]));
+        for pull in [13, 14, 15, 16] {
+            assert_eq!(ordered(&queue, pull).len(), 1, "{pull}");
+        }
+        assert_eq!(queue.manager.asked().len(), 1);
+    }
+
+    #[test]
+    fn an_order_cut_short_is_finished_by_the_next_pass_with_each_step_once() {
+        let mut cut = 0;
+        for held in 1..200 {
+            let mut queue = Queue::with(&[12, 13, 14, 15]);
+            queue.pass();
+            queue.manager.orders(&[15, 13, 14]);
+            queue.rig.guard = Box::new(HeldFor::new(held));
+            let done = queue.try_pass();
+            queue.rig.guard = Box::new(AlwaysHeld(queue.generation));
+            queue.pass();
+            assert_eq!(order_kept(&queue), kept(&[15, 13, 14]), "{held}");
+            for pull in [13, 14, 15] {
+                assert_eq!(ordered(&queue, pull).len(), 1, "{held}: {pull}");
+            }
+            match done {
+                Err(RunError::LeaseLost(_)) => cut += 1,
+                Err(error) => panic!("{held}: {error}"),
+                Ok(_) => break,
+            }
+        }
+        assert!(cut > 5, "{cut}");
     }
 
     #[test]

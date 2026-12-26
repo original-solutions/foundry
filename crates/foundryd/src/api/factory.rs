@@ -8553,6 +8553,35 @@ mod view_tests {
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn the_conditions_are_read_as_the_logins_the_edit_leaves_the_project_with() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            meets_every_condition(alone);
+            let held = ProjectFactory {
+                logins: vec!["held-bot".into()],
+                ..ProjectFactory::default()
+            };
+            stored(alone, held);
+            let read_as = || std::mem::take(&mut *alone.asked.lock().unwrap());
+            let by = |login: &str| vec![(REPO.to_owned(), vec![login.to_owned()])];
+            assert_eq!(alone.get(&gate_path()).await.0, 200);
+            assert_eq!(read_as(), by("held-bot"));
+            let edits = [
+                (json!({}), "press", "held-bot"),
+                (json!({ "logins": ["named-bot"] }), "auto", "named-bot"),
+            ];
+            for (logins, mode, reader) in edits {
+                let mut body = turn_to(mode);
+                body.as_object_mut()
+                    .unwrap()
+                    .extend(logins.as_object().unwrap().clone());
+                let (status, answer) = alone.post(&project_path(), Some(body)).await;
+                assert_eq!(status, 200, "{mode}: {answer}");
+                assert_eq!(read_as(), by(reader), "{mode}");
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn turning_the_queue_off_is_never_refused() {
             let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
             let alone = &fleet[0];
