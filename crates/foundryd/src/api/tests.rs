@@ -6398,7 +6398,7 @@ mod account_sign_in_routes {
                 Some(serde_json::json!({ "model": "gpt-5.5", "provider": "codex" })),
             )
             .await;
-        assert_eq!(reply.status, 409, "{}", reply.body);
+        assert_eq!(reply.status, 503, "{}", reply.body);
         assert_eq!(reply.json()["error"], "No Codex account is on studio.");
         let snapshot = daemon.call("GET", "/api/state", None).await;
         assert!(!snapshot.body.contains("gpt-5.5"), "{}", snapshot.body);
