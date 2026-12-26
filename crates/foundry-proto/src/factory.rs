@@ -7641,10 +7641,10 @@ pub(crate) mod tests {
         }
 
         #[test]
-        fn nothing_of_codex_is_open_in_this_build() {
+        fn codex_is_open_for_sessions_and_for_no_seat_or_build() {
             assert_eq!(
                 serde_json::to_value(CODEX_OPEN).unwrap(),
-                serde_json::json!({ "sessions": false, "seats": false, "builds": false })
+                serde_json::json!({ "sessions": true, "seats": false, "builds": false })
             );
         }
     }
