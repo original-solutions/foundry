@@ -389,6 +389,67 @@ mod line {
     }
 }
 
+mod unanswered {
+    use super::*;
+
+    fn builds(out_ms: u64, others: Vec<Pull>) -> Vec<u64> {
+        let aside = out(
+            testing(5, "tip", Vec::new()),
+            StepOut::Unanswered { out_ms },
+        );
+        let pulls = [vec![aside], others].concat();
+        decide(&snapshot(pulls))
+            .actions
+            .into_iter()
+            .filter_map(|action| match action {
+                Action::Build { pull, .. } => Some(pull),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn one_github_did_not_answer_for_is_built_again_ten_minutes_after_it_stepped_aside() {
+        assert_eq!(builds(NOW - LANDING_MS, Vec::new()), [5]);
+        assert_eq!(builds(NOW - LANDING_MS + 1, Vec::new()), [0; 0]);
+        assert_eq!(builds(NOW + 1, Vec::new()), [0; 0]);
+    }
+
+    fn rebuilt(on: &str, why: StepOut) -> Pull {
+        let aside = with(testing(5, on, Vec::new()), |c| {
+            c.failed = failure(5, &["lint"]);
+            c.misses = 1;
+        });
+        out(aside, why)
+    }
+
+    fn kept(snapshot: &Snapshot) -> (Option<Failure>, u32) {
+        match actions(snapshot).as_slice() {
+            [Action::Build { failed, misses, .. }] => (failed.clone(), *misses),
+            other => panic!("one build was expected, not {other:?}"),
+        }
+    }
+
+    #[test]
+    fn it_keeps_the_failure_it_was_rebuilt_for_while_its_base_stands() {
+        let out_ms = NOW - LANDING_MS;
+        let silent = |on| rebuilt(on, StepOut::Unanswered { out_ms });
+        let beside = rebuilt("tip", StepOut::Beside { pull: 9 });
+        let ahead = testing(1, "tip", all(CheckState::Pending));
+        let both = (failure(5, &["lint"]), 1);
+        assert_eq!(kept(&snapshot(vec![silent("tip")])), both);
+        assert_eq!(kept(&snapshot(vec![ahead, silent("c1")])), both);
+        assert_eq!(kept(&after_merge_of(1, vec![silent("c1")])), both);
+        assert_eq!(kept(&snapshot(vec![silent("an old tip")])), (None, 0));
+        assert_eq!(kept(&snapshot(vec![beside])), (None, 0));
+    }
+
+    #[test]
+    fn one_behind_it_is_built_while_it_waits() {
+        assert_eq!(builds(NOW, vec![waiting(7)]), [7]);
+    }
+}
+
 mod order {
     use super::*;
 

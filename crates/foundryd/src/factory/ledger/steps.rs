@@ -244,10 +244,14 @@ pub enum QueueSteppedOut {
     Failed { checks: Vec<String> },
     Beside { pull: u64 },
     TipRed { checks: Vec<String> },
+    Unanswered,
 }
 
 impl QueueSteppedOut {
     fn parse(text: &str) -> Option<QueueSteppedOut> {
+        if text == "unanswered" {
+            return Some(QueueSteppedOut::Unanswered);
+        }
         match text.split_once(' ')? {
             ("failed", checks) => Some(QueueSteppedOut::Failed {
                 checks: check_names(checks)?,
@@ -271,6 +275,7 @@ impl fmt::Display for QueueSteppedOut {
             QueueSteppedOut::TipRed { checks } => {
                 write!(f, "tip-red {}", check_names_text(checks))
             }
+            QueueSteppedOut::Unanswered => f.write_str("unanswered"),
         }
     }
 }
@@ -7002,6 +7007,10 @@ pub(crate) mod queue_forms {
             "queue-stepped-out 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 tip-red [\"rust\"]",
         ),
         (
+            "QueueSteppedOut",
+            "queue-stepped-out 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 unanswered",
+        ),
+        (
             "QueueHeld",
             "queue-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 3 sent-back-twice It waits for you",
         ),
@@ -7238,6 +7247,14 @@ pub(crate) mod queue_forms {
         (
             "QueueSteppedOut",
             "queue-stepped-out 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 beside 014",
+        ),
+        (
+            "QueueSteppedOut",
+            "queue-stepped-out 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 unanswered ",
+        ),
+        (
+            "QueueSteppedOut",
+            "queue-stepped-out 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 unanswered 14",
         ),
         (
             "QueueSteppedOut",
