@@ -112,7 +112,7 @@ The cards of a queue stand in its order: the ones being tested, the ones that wa
 
 The peek shows the same line and buttons. For a pull request in the queue it also has **Take out of the queue**, which puts the label `queue:out` on the pull request. It stays out, whichever machine coordinates, until a person presses **Add to queue**.
 
-A line under the column's header says when the queue is paused, waits or has stopped, such as `Stopped: check did not run on a foundry-queue/ branch.` It starts with the project's name when the board shows more than one project. **Try again** beside it starts a stopped queue once you have dealt with the cause. [When the queue stops or waits](factory.md#when-the-queue-stops-or-waits) lists what it can say.
+A line under the column's header says when the queue is paused, waits or has stopped, such as `Stopped: check did not run on a foundry-queue/ branch.` It starts with the project's name when the board shows more than one project. **Try again** beside it starts a stopped queue once you have dealt with the cause. [When the queue stops or waits](factory.md#when-the-queue-stops-or-waits) lists each line it can show, and what to check before you press **Try again**.
 
 ## Peek at a card
 

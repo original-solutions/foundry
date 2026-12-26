@@ -213,11 +213,12 @@ Foundry refuses `When I press` and `Automatic` until all of these hold, and says
 
 - Every machine that could coordinate the fleet, one that is offline too, runs a build that has the queue. Until then the setting says `Waits for <machines> to update.`
 - `factory.autonomy` in the repo's `.dw/config.yml` is `pr`. The queue takes the place of `autonomy: merge`, and the two cannot both be on.
-- The default branch requires at least one status check.
+- At least one required check is named: by a ruleset on the default branch, or by `factory.required_checks` in `.dw/config.yml`. Foundry reads rulesets only, never classic branch protection, so a check that only classic protection requires does not count.
 - No active ruleset on the default branch lets the login that merges bypass it, and none requires branches to be up to date before merging.
 
-Foundry does not check the next two for you:
+Foundry does not check the next three for you:
 
+- Classic branch protection on the default branch must not require branches to be up to date. Foundry cannot read it, and GitHub would then refuse every pull request after the first.
 - Every required check must run on a push to `foundry-queue/**`. Add that branch pattern to the push trigger of its workflow.
 - No workflow should run on a push to `foundry-queue-build/**`, the short-lived branches the queue makes a candidate on. `foundryd factory check` [names each workflow that would](../install.md#check-a-dwconfigyml-before-it-merges).
 
@@ -262,8 +263,14 @@ The queue sends a pull request back at most twice, counted over all its runs. Af
 One line under the header of **Ready for merge** says it:
 
 - `Stopped: <check> did not run on a foundry-queue/ branch.` The check did not run, or was cancelled, on two candidates. See that its workflow runs on `foundry-queue/**`, then press **Try again**.
+- `Stopped: <check> did not run on <branch>.` The default branch's own push run gave no answer for a required check, so the queue cannot tell whether the tip is green. See that the check's workflow runs on a push to the default branch, not only on `foundry-queue/**`, then press **Try again**. A new commit on the default branch starts the queue again too.
+- `Stopped: #<n> landed with content that was not tested.` The queue merged the pull request, and the commit GitHub made has the right parent but not the tree of the candidate that passed. Before you press **Try again**, compare that commit on the default branch with the pull request's candidate, and see that the default branch's own checks pass on it: the queue goes on building on top of it.
 - `<branch> is red: <checks>`. A required check fails on the default branch itself. The queue tests each pull request alone on it, and merges the first that is green, which is the one that fixes it.
 - `Waiting for <check> for <n> minutes`. A check has run for longer than `limits.checks_minutes`.
+- `Waiting for GitHub to merge #<n> onto <branch>`. Before it merges the front pull request, the queue asks GitHub what the merge onto the tip would hold, and GitHub has not answered. After 10 minutes the pull request leaves the front and waits for a person.
+- `Waiting for GitHub to answer`. A call the queue made to GitHub got no answer, or an error. The next pass tries again.
+- `Waiting: the last pass could not finish`. The last pass stopped part way for a reason other than GitHub, such as the machine's own store. The next pass tries again.
+- `#<n> landed on a commit it was not tested on`. Someone merged to the default branch between the queue's last read and its merge. The merge stands, the queue tests again what it was testing, and the line stays while the default branch's own checks run on that commit.
 - `Paused`. **Claim new issues** is off, the project's **Factory** switch is off, or the coordinating machine is paused. The queue builds and merges nothing, and keeps every place and press for when the pause ends.
 - The condition that fails, such as `` `factory.autonomy` is not `pr` ``, or `Waits for <machines> to update.` The queue cannot run until it is put right. See [Before you turn the queue on](#before-you-turn-the-queue-on).
 

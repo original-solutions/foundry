@@ -85,6 +85,7 @@ impl Driver<'_, '_> {
         members: &mut [Member],
         record: &mut Option<QueueRecord>,
     ) -> Result<(), RunError> {
+        self.remember_the_order(members, record.as_ref());
         let given = self.ctx.reads().queue.orders.given.clone();
         let joined: BTreeSet<_> = members
             .iter()
@@ -108,6 +109,15 @@ impl Driver<'_, '_> {
         self.ctx.reads().queue.orders.given = None;
         *record = records.read(project)?;
         Ok(())
+    }
+
+    fn remember_the_order(&self, members: &[Member], record: Option<&QueueRecord>) {
+        if self.ctx.reads().queue.orders.told.is_some() {
+            return;
+        }
+        let pulls = members::pulls(self.ctx, members, record, &Checks::new());
+        let others = heads(members, &pulls, false);
+        self.ctx.reads().queue.orders.told = Some(told_by(record, others));
     }
 
     fn keep_places(&self, keep: impl Fn(&QueuePlace) -> bool) -> Result<Vec<QueuePlace>, RunError> {
@@ -178,30 +188,13 @@ impl Driver<'_, '_> {
         });
         pulls.sort_by_key(|pull| line.iter().position(|number| *number == pull.number));
         let of = |pull: &Pull| members.iter().find(|member| member.pull == pull.number);
-        let heads = |waits: bool| -> Heads {
-            pulls
-                .iter()
-                .filter(|pull| waits_behind(pull) == waits)
-                .filter_map(|pull| Some((of(pull)?.run.clone(), pull.head.clone())))
-                .collect()
-        };
-        let (waiting, others) = (heads(true), heads(false));
+        let (waiting, others) = (heads(members, &pulls, true), heads(members, &pulls, false));
         {
             let mut reads = self.ctx.reads();
             let kept = &mut reads.queue.orders;
-            let told = kept.told.get_or_insert_with(|| {
-                let order = record.map(|record| record.order.as_slice());
-                match order.unwrap_or_default() {
-                    [] => Told::default(),
-                    order => Told::of(
-                        order
-                            .iter()
-                            .map(|place| (place.run.clone(), place.head.clone()))
-                            .collect(),
-                        others.clone(),
-                    ),
-                }
-            });
+            let told = kept
+                .told
+                .get_or_insert_with(|| told_by(record, others.clone()));
             told.note(waiting.clone(), others.clone());
             let changed = told.changed;
             kept.changes.retain(|(number, head), _| {
@@ -284,6 +277,31 @@ impl Driver<'_, '_> {
             blocks: member.blocks.clone(),
             waited_minutes: now.saturating_sub(member.ready_ms) / MINUTE_MS,
         })
+    }
+}
+
+fn heads(members: &[Member], pulls: &[Pull], waits: bool) -> Heads {
+    pulls
+        .iter()
+        .filter(|pull| waits_behind(pull) == waits)
+        .filter_map(|pull| {
+            let member = members.iter().find(|member| member.pull == pull.number)?;
+            Some((member.run.clone(), pull.head.clone()))
+        })
+        .collect()
+}
+
+fn told_by(record: Option<&QueueRecord>, others: Heads) -> Told {
+    let order = record.map(|record| record.order.as_slice());
+    match order.unwrap_or_default() {
+        [] => Told::default(),
+        order => Told::of(
+            order
+                .iter()
+                .map(|place| (place.run.clone(), place.head.clone()))
+                .collect(),
+            others,
+        ),
     }
 }
 

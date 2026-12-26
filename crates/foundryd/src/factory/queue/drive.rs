@@ -16,8 +16,8 @@ use super::history::{Made, Past};
 use super::landed::{self, Landed};
 use super::members::{self, FactsOf, Failing, Gathered, KeptFacts, Member};
 use super::rules::{
-    self, Action, BETWEEN_ASKS_MS, Fault, LANDING_MS, Notice, Pauses, Place, Snapshot, StepOut,
-    Stop, Stopped, Tip,
+    self, Action, BETWEEN_ASKS_MS, Fault, LANDING_MS, MINUTE_MS, Notice, Pauses, Place, Snapshot,
+    StepOut, Stop, Stopped, Tip,
 };
 use crate::factory::github::read::CommitShape;
 use crate::factory::github::{RefCheck, RefCheckState, TrackerError};
@@ -43,7 +43,6 @@ const TURNED_OFF_WHY: &str = "the queue was turned off";
 const NOT_ANSWERED: &str = "Waiting for GitHub to answer";
 const ORDER: &str = "the order";
 const NOT_FINISHED: &str = "Waiting: the last pass could not finish";
-const MINUTE_MS: u64 = 60_000;
 
 pub fn drive(
     ctx: &RunContext<'_>,

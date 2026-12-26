@@ -314,6 +314,27 @@ mod asked {
     }
 
     #[test]
+    fn a_restart_after_an_order_asks_again_when_the_set_changed_before_its_first_pass() {
+        type Change = fn(&Queue);
+        let changes: [(&str, Change, &[u64]); 2] = [
+            ("joined", |queue| drop(queue.ready(18)), &[16, 15, 17, 18]),
+            ("left", |queue| take_out(queue, 15), &[16, 17]),
+        ];
+        for (name, change, waiting) in changes {
+            let mut queue = Queue::with(&[12, 13, 14, 15, 16, 17]);
+            queue.pass();
+            queue.manager.orders(&[13, 14, 16, 15, 17]);
+            queue.pass();
+            queue.restart();
+            change(&queue);
+            queue.passes(2);
+            let asked = queue.manager.asked();
+            assert_eq!(asked.len(), 2, "{name}: {asked:?}");
+            assert_eq!(asked[1], waiting, "{name}");
+        }
+    }
+
+    #[test]
     fn a_session_that_went_without_an_answer_is_asked_again_about_those_that_still_wait() {
         let queue = Queue::with(&[12, 13, 14, 15, 16]);
         queue.pass();
@@ -481,6 +502,13 @@ mod given {
         queue.manager.orders(&[17, 16, 14, 13, 12]);
         let board = queue.pass();
         assert_eq!(line(&queue, &board), [15, 12, 13, 14, 17, 16]);
+        assert_eq!(
+            ordered(&queue, 16),
+            [format!(
+                "queue-ordered {} 12,13,14,17,16 12,13,14,16,17 Reason 16.",
+                head(16)
+            )]
+        );
     }
 
     #[test]
