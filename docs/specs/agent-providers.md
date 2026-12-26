@@ -447,7 +447,7 @@ Made by the build issues, not by this spec. This pull request changes only [READ
 | # | Question | Decision |
 |---|---|---|
 | AP-Q1 | Should factory work ever run on a ChatGPT plan, under OpenAI's exception for trusted private automation? | No. A key is what OpenAI recommends, and the exception needs one job at a time and no public repository. |
-| AP-Q2 | Do Google's words permit `agy` on a personal plan with nobody at the terminal? | Read them as yes for the unmodified CLI, and confirm it when Antigravity's own spec is written. It was blocked for other reasons until the runs of 2026-12-27 ([antigravity-contract.md](../antigravity-contract.md)). |
+| AP-Q2 | Do Google's words permit `agy` on a personal plan with nobody at the terminal? | Read them as yes for the unmodified CLI, and confirm it when Antigravity's own spec is written. The runs of 2026-12-27 ([antigravity-contract.md](../antigravity-contract.md)) unblocked manual sessions only. Work with nobody at the terminal is still blocked by S7, S8 and S5, as the "What blocks it" row of "Antigravity, Gemini CLI and Grok" says. |
 | AP-Q3 | May a Grok plan run unattended? The terms do not say. | No. Take an API key only, unless xAI says otherwise in writing. |
 | AP-Q4 | Should Foundry check a key with the vendor when it is added? | No. Foundry calls no model API, and a wrong key shows itself in the first session. |
 | AP-Q5 | Is a typed label good enough to say that two sign-ins are one account? | Yes, for Codex. The other way is to read `auth.json`, which ADR 0112 forbids. A key needs no such answer: its identity is a random id. |
