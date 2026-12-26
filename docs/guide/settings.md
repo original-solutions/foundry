@@ -350,7 +350,9 @@ Under **Claude** and under **Codex**, each account of that provider has its row,
 - **API key** takes a **Label** and the key, and stores the key on each machine you tick. Set a spending limit with the vendor, because factory builds in this fleet can reach the key. A new key is used after every sign-in, until you move it up the list. **Remove** deletes it on every machine that has it; an offline machine deletes it when it next joins. To stop a key at once, revoke it with its vendor.
 - **Endpoint**, for Codex only, takes an **Endpoint URL** as well, for an endpoint that speaks OpenAI's Responses API. It is for upstreams you are permitted to call, and never for one that routes calls through a subscription.
 
-An Anthropic Console account signs in the same way, by choosing Claude Code's Console login in that terminal; its row shows no plan, and Foundry stores no key for it. The only keys Foundry holds are the ones you add as an account, each on the machines you ticked. This has not yet been checked against a real Console login ([A Console login](../claude-code-contract.md#a-console-login)): if Claude Code reports no email or organisation for it, the dialog says `The sign-in could not be checked, so no account was added.` and no row appears.
+An Anthropic Console account signs in the same way, by choosing Claude Code's Console login in that terminal; its row shows no plan, and Foundry stores no key for it. This has not yet been checked against a real Console login ([A Console login](../claude-code-contract.md#a-console-login)): if Claude Code reports no email or organisation for it, the dialog says `The sign-in could not be checked, so no account was added.` and no row appears.
+
+The only model provider keys Foundry stores for accounts are the ones you add here, each on the machines you ticked. A machine's gateway key and gateway management key are not accounts: they are under **Kept on this machine** on that machine's page ([What a machine keeps](#what-a-machine-keeps)).
 
 ## Integrations
 
