@@ -239,9 +239,9 @@ Each cut adds these, on the fake Vims host and the fake fleet P2c's tests use. N
 
 ### Cut 4
 
-- With no machine and no Vims room, the reason reads "no machine can take it now: {reasons}, and Vims cannot take it: {why}", "waiting behind {names}, and Vims cannot take it: {why}" when the machines were kept, and "waiting behind {n} gate(s), and Vims cannot take it: {why}" for that form.
+- With no machine and no Vims room, the reason reads "no machine can take it now: {reasons}, and Vims cannot take it: {why}", "waiting behind {names}, and Vims cannot take it: {why}" when the machines were kept and none of them has room, and "waiting behind {n} gate(s), and Vims cannot take it: {why}" for that form.
 - `{why}` reads "its Vims claims are paused" for a stored Vims pause, and the failed condition's text for a failed condition.
-- After the pass finds no machine, a later issue asks Vims; after it finds no Vims room, a later issue does not ask again; with both cached, the issue is left without a blockers read.
+- After the pass finds no machine with room, a later issue asks Vims; after it finds no Vims room, a later issue does not ask again; with both cached, the issue is left without a blockers read.
 - Priority counts a project's runs on both hosts.
 - "factory idle" is raised, naming Vims, after three passes of Vims not answering, and after three passes of a Vims step waiting on a refusal while machines go on taking claims, and not for a failed Vims condition while machines take claims.
 - An issue whose last run has an unanswered Vims create, or a Vims workspace still to be removed, waits with O6's reason on both hosts.
