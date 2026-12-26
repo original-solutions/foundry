@@ -903,22 +903,33 @@ impl SharedSettings {
         protocols: &BTreeMap<MachineId, u16>,
         needs: u16,
     ) -> Option<(MachineId, Option<u16>)> {
-        self.machines
-            .iter()
-            .filter(|machine| machine.id != me)
-            .find_map(|machine| match protocols.get(&machine.id) {
-                Some(speaks) if *speaks >= needs => None,
-                speaks => Some((machine.id, speaks.copied())),
-            })
+        self.all_behind(me, protocols, needs).next()
     }
 
     pub fn names_behind(
         &self,
-        _me: MachineId,
-        _protocols: &BTreeMap<MachineId, u16>,
-        _needs: u16,
+        me: MachineId,
+        protocols: &BTreeMap<MachineId, u16>,
+        needs: u16,
     ) -> Vec<String> {
-        Vec::new()
+        self.all_behind(me, protocols, needs)
+            .map(|(machine, _)| self.machine_name(machine))
+            .collect()
+    }
+
+    fn all_behind(
+        &self,
+        me: MachineId,
+        protocols: &BTreeMap<MachineId, u16>,
+        needs: u16,
+    ) -> impl Iterator<Item = (MachineId, Option<u16>)> {
+        self.machines
+            .iter()
+            .filter(move |machine| machine.id != me)
+            .filter_map(move |machine| match protocols.get(&machine.id) {
+                Some(speaks) if *speaks >= needs => None,
+                speaks => Some((machine.id, speaks.copied())),
+            })
     }
 
     pub fn machine_name(&self, machine: MachineId) -> String {

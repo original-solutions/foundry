@@ -7,8 +7,9 @@ use foundry_proto::factory::{
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
     AGENT_PROVIDERS_SINCE, ALLOWED_MACHINES_SINCE, AWAY_SINCE, DIRECTOR_SETTINGS_SINCE,
-    HOST_GATES_SINCE, LESSONS_SINCE, OVERFLOW_SINCE, POOL_SINCE, QUEUE_RECORD_SINCE,
-    RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE, SCHEDULES_SINCE,
+    HOST_GATES_SINCE, LESSONS_SINCE, MERGE_QUEUE_SINCE, OVERFLOW_SINCE, POOL_SINCE,
+    QUEUE_RECORD_SINCE, RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE,
+    SCHEDULES_SINCE,
 };
 use foundry_proto::settings::{
     CODEX_KEYS, Edit, KeptFactory, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Project,
@@ -19,6 +20,7 @@ use foundry_proto::units::EpochMs;
 use crate::factory::config::DirectorRefusal;
 use crate::factory::github_repo;
 use crate::factory::ledger::events::names::FINISHED;
+use crate::factory::queue::entry;
 use crate::factory::vims::rules::{self, Refusal, VimsAsk, field};
 use crate::store::{Store, StoreError};
 
@@ -71,6 +73,9 @@ pub(super) fn breaks(
     if let Some(verdict) = relay_verdict(held, edit, facts) {
         return Ok(verdict);
     }
+    if let Some(verdict) = merge_queue_verdict(held, edit, facts) {
+        return Ok(verdict);
+    }
     if let Some(refusal) = listing_refusal(store, held, edit)? {
         return Ok(Verdict::Breaks(refusal));
     }
@@ -118,6 +123,27 @@ fn relay_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<Ve
         }
     };
     Some(Verdict::Breaks(Refusal::of(why, Some(field::RELAY))))
+}
+
+fn merge_queue_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<Verdict> {
+    let Edit::SetProjectFactory {
+        project,
+        factory,
+        fields,
+        ..
+    } = edit
+    else {
+        return None;
+    };
+    let stored = held.project_factory.get(project).cloned();
+    let stored = stored.unwrap_or_default();
+    let mode = stored.queue_with(factory, fields).merge_queue;
+    if mode.is_off() || mode == stored.merge_queue {
+        return None;
+    }
+    let behind = held.names_behind(facts.me, &facts.protocols, MERGE_QUEUE_SINCE);
+    let why = entry::waits_for(&behind)?;
+    Some(Verdict::Breaks(Refusal::of(why, Some(field::MERGE_QUEUE))))
 }
 
 fn listing_refusal(

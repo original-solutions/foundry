@@ -146,7 +146,7 @@ use foundry_proto::factory::{
 };
 use foundry_proto::factory::{GivenAnswer, ResumeAsker};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::messages::COUNCIL_SETTLE_SINCE;
+use foundry_proto::messages::{COUNCIL_SETTLE_SINCE, MERGE_QUEUE_SINCE};
 use foundry_proto::settings::{
     CouncilLens, EFFORTS, Edit, KeptFactory, SettingKey, SharedSettings, Stamp, StampKey, is_effort,
 };
@@ -175,6 +175,7 @@ use crate::factory::ledger::steps::CouncilKind;
 use crate::factory::lifecycle::State as LifecycleState;
 use crate::factory::messages::{BODY_LIMIT, LINE_LIMIT, Message};
 use crate::factory::pass::{BOARD_LABELS, POSTPONED, PRIORITY_HIGH};
+use crate::factory::queue::entry;
 use crate::factory::queue_records::{self, QueueError, QueueRecords};
 use crate::factory::runs::answering;
 use crate::factory::runs::feedback::{ConflictsAsk, ask_to_resolve_conflicts};
@@ -3344,7 +3345,6 @@ fn fleet_field_takes(key: &str) -> Option<String> {
     }
 }
 
-const NO_MERGE_QUEUE: &str = "This build has no merge queue yet.";
 const MERGES_THROUGH_ITS_QUEUE: &str = "This project merges through its queue.";
 const CODEX_FOR_BUILDS: &str = "Choose a Codex model and an effort for builds.";
 
@@ -3563,15 +3563,56 @@ async fn merge_queue(
 ) -> Result<Response, ApiError> {
     let project = parse_id(&id, "project", ProjectId)?;
     let settings = on_store(&view.store, |store| store.settings()).await?;
-    if !settings.projects.iter().any(|held| held.id == project) {
+    let Some(held_project) = settings.projects.iter().find(|held| held.id == project) else {
         return Err(ApiError::NotFound(format!("no project {project} here")));
-    }
-    let shut = MergeQueueGate {
-        open: false,
-        waits_for: Vec::new(),
-        refused: None,
     };
-    view.answer(to_json(&shut)?).await
+    let held = settings.project_factory.get(&project);
+    let logins = held.map(|held| held.logins.clone()).unwrap_or_default();
+    let why_not = match queue_cannot_run(&view, &held_project.repo, logins).await? {
+        QueueRuns::Unread if view.coordinator.acting().await? != view.peers.me() => None,
+        QueueRuns::Unread => Some(entry::PROJECT_UNREAD.to_owned()),
+        QueueRuns::No(why) => Some(why),
+        QueueRuns::Yes => None,
+    };
+    let gate = MergeQueueGate {
+        open: true,
+        waits_for: queue_waits_for(&view).await?,
+        refused: why_not.as_deref().map(entry::refused),
+    };
+    view.answer(to_json(&gate)?).await
+}
+
+enum QueueRuns {
+    Yes,
+    No(String),
+    Unread,
+}
+
+async fn queue_waits_for(view: &View) -> Result<Vec<String>, ApiError> {
+    let me = view.peers.me();
+    let behind = on_store(&view.store, move |store| {
+        store.names_behind(me, MERGE_QUEUE_SINCE)
+    });
+    Ok(behind.await?)
+}
+
+async fn queue_cannot_run(
+    view: &View,
+    repo: &str,
+    logins: Vec<String>,
+) -> Result<QueueRuns, ApiError> {
+    let github = view.github.clone();
+    let repo = github_repo(repo);
+    let read = blocking(move || {
+        let repo = repo?;
+        let tracker = github.as_ref().and_then(|github| github(&repo, &logins))?;
+        Some(entry::project(&*tracker, &repo).map(drop))
+    });
+    Ok(match read.await? {
+        None => QueueRuns::Unread,
+        Some(Ok(())) => QueueRuns::Yes,
+        Some(Err(stopped)) => QueueRuns::No(stopped.why),
+    })
 }
 
 async fn project_factory(
@@ -3584,12 +3625,6 @@ async fn project_factory(
     let edit: ProjectEdit = read(&body)?;
     let keeps = edit.keeps();
     let fields = edit.queue_fields();
-    if edit.merge_queue.is_some_and(|mode| !mode.is_off()) {
-        return Err(unprocessable_field(
-            NO_MERGE_QUEUE.to_owned(),
-            rules::field::MERGE_QUEUE,
-        ));
-    }
     if edit.login.is_some() && edit.logins.is_some() {
         return Err(unprocessable_field(
             "send either login or logins, not both: name the logins in logins".to_owned(),
@@ -3711,6 +3746,25 @@ async fn project_factory(
     fill_unnamed(&settings, &project, &mut factory, &keeps);
     let queue = held.queue_with(&factory, &fields);
     let mut factory = factory.with_queue(queue);
+    if !factory.merge_queue.is_off() && factory.merge_queue != held.merge_queue {
+        let refused = |why: String| unprocessable_field(why, rules::field::MERGE_QUEUE);
+        if let Some(why) = entry::waits_for(&queue_waits_for(&view).await?) {
+            return Err(refused(why));
+        }
+        let path = format!("/api/projects/{project}/factory");
+        if let Some(answer) = view.at_coordinator(&headers, &path, &body).await? {
+            return Ok(answer);
+        }
+        let logins = match factory.logins.is_empty() {
+            true => held.logins.clone(),
+            false => factory.logins.clone(),
+        };
+        match queue_cannot_run(&view, &held_project.repo, logins).await? {
+            QueueRuns::Yes => {}
+            QueueRuns::No(why) => return Err(refused(entry::refused(&why))),
+            QueueRuns::Unread => return Err(refused(entry::refused(entry::PROJECT_UNREAD))),
+        }
+    }
     let (director, logins) = (&factory.director, &factory.logins);
     let director_changed = *director != held.director;
     let logins_changed = held.logins.len() != logins.len()
@@ -8315,7 +8369,7 @@ mod view_tests {
 
         fn configured(machine: &Served, autonomy: &str) {
             let yaml = format!(
-                "factory:\n  base: main\n  provision: [cargo fetch]\n  gate: [cargo test]\n  autonomy: {autonomy}\n"
+                "factory:\n  instructors: [tom]\n  base: main\n  provision: [cargo fetch]\n  gate: [cargo test]\n  limits: {{ minutes: 90, gate_retries: 2 }}\n  autonomy: {autonomy}\n"
             );
             machine.hub.set_tip(REPO, "main", TIP);
             machine.hub.put_file(REPO, ".dw/config.yml", TIP, &yaml);
