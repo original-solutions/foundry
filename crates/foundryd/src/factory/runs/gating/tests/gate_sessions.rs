@@ -1868,6 +1868,35 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_retries_writes_and_
     }
 
     #[test]
+    fn a_new_gate_does_not_take_over_the_wait_of_the_one_it_replaces() {
+        let (mut rig, run, hub) = waiting_on_its_pull_request();
+        hears(&mut rig, &run, (1, SessionState::Failed), true);
+        hub.set_head(MOVED);
+        go_with(&rig, &run, 0);
+        go_with(&rig, &run, 0);
+        assert!(has_step(&rig, &run, "ci-waiting 2 "));
+        rig.worker.on_create(Ok(gate_ws(2)));
+        rig.worker.on_start_session(Ok(gsession(2)));
+        assert_eq!(go_with(&rig, &run, 1), (GateStep::Running, 0));
+        assert_eq!(starts(&rig).len(), 2);
+        assert!(gate_holds_slot(&rig.events(&run)));
+    }
+
+    #[test]
+    fn a_busy_build_session_ends_its_gate_s_machine_wait_once() {
+        let (mut rig, run) = waiting_after_a_failed_session();
+        rig.view = super::gate_session_in_ci::built_at(&run, SessionState::Working, None, None, 1)
+            .held(machine(), super::gate_session_in_ci::gate_machine())
+            .build();
+        for _ in 0..3 {
+            assert_eq!(go_with(&rig, &run, 0), (GateStep::NotReady, 0));
+            assert_eq!(step_count(&rig, &run, "machine-waiting"), 1);
+            assert_eq!(step_count(&rig, &run, "machine-wait-over"), 1);
+            assert!(!gate_holds_slot(&rig.events(&run)));
+        }
+    }
+
+    #[test]
     fn a_made_gate_with_no_session_yet_gives_its_slot_back_while_it_waits_to_hear() {
         let (mut rig, run, _hub) = on();
         rig.worker.on_create(Ok(gate_ws(1)));
