@@ -3738,10 +3738,13 @@ mod a_session_ended_without_a_result {
     use super::*;
     use crate::clock::Clock;
     use crate::factory::github::FakeIssue;
+    use crate::factory::github::fake::Op;
     use crate::factory::ledger::events::{CauseStep, Event};
     use crate::factory::ledger::list::holds_slot;
     use crate::factory::lifecycle::State;
-    use crate::factory::messages::CHANGED_DURING_BUILD;
+    use crate::factory::messages::{
+        CANNOT_CONFIRM, CANNOT_VERIFY_DURING_BUILD, CHANGED_DURING_BUILD,
+    };
     use crate::factory::runs::resume::{self, ResumeStep};
     use crate::factory::runs::stop::{ASSIGNEE_CHANGED, LABEL_REMOVED};
     use crate::factory::runs::testing::{
@@ -3780,6 +3783,10 @@ mod a_session_ended_without_a_result {
 
     impl Run {
         fn building(relayed: Relayed) -> Self {
+            Self::building_with(relayed, Some(LABELED_AT))
+        }
+
+        fn building_with(relayed: Relayed, approved_at: Option<&str>) -> Self {
             let mut rig = RunRig::on_fake();
             rig.fake.add_repo(REPO, "main");
             rig.fake.put_issue(
@@ -3797,7 +3804,9 @@ mod a_session_ended_without_a_result {
             rig.project.repo = REPO.into();
             rig.project.id = project();
             let run = run();
-            rig.step(&run, &format!("approved {LABELED_AT}"));
+            if let Some(at) = approved_at {
+                rig.step(&run, &format!("approved {at}"));
+            }
             rig.write(
                 &run,
                 Event::Claimed {
@@ -3832,6 +3841,21 @@ mod a_session_ended_without_a_result {
 
         fn events(&self) -> Vec<RunEvent> {
             self.rig.events(&run())
+        }
+
+        fn text_is_changed_by_a_stranger(&self) {
+            self.rig.fake.set_history(
+                REPO,
+                ISSUE,
+                approval_history(LABELED_AT, "tom", &[("2026-10-04T12:00:00Z", "mallory")]),
+            );
+        }
+
+        fn label_is_removed_and_the_snapshot_trails_it(&mut self) {
+            let mut trailing = snapshot_holding(&["factory:building"], &[LOGIN], LABELED_AT);
+            Arc::get_mut(&mut trailing).unwrap().issues[0].number = ISSUE;
+            self.rig.snapshot = Some(trailing);
+            self.rig.fake.set_labels(REPO, ISSUE, &[]);
         }
 
         fn interrupted(&self) -> bool {
@@ -3913,9 +3937,43 @@ mod a_session_ended_without_a_result {
         }
 
         fn keeps_the_cause(&self, code: &StuckCode, reason: &str, can_retry: bool) {
+            let relay = self.is_cut_short_and_restarted(code, reason);
+            self.goes_stuck_for(&relay, code, reason, can_retry);
+        }
+
+        fn keeps_the_cause_after_a_failed(
+            &self,
+            read: Op,
+            code: &StuckCode,
+            reason: &str,
+            can_retry: bool,
+        ) {
+            let relay = self.is_cut_short_and_restarted(code, reason);
+            let before = self.events();
+            self.rig.fake.fail(read, 1);
+            self.with_ctx(&relay, VimsIs::Answering, |ctx| {
+                let error = resume::advance(ctx, &run()).unwrap_err();
+                assert!(matches!(error, RunError::Tracker(_)), "{error}");
+                assert!(ctx.seen(&run()).unwrap().stuck_stop.is_none());
+            });
+            assert_eq!(self.events(), before);
+            self.goes_stuck_for(&relay, code, reason, can_retry);
+        }
+
+        fn is_cut_short_and_restarted(&self, code: &StuckCode, reason: &str) -> Arc<Relay> {
             self.is_cut_short(&self.relayed.relay, code.clone(), reason);
             stopped_with_its_turn_ended(&self.relayed);
-            self.goes_stuck_saying(&restarted(&self.relayed, 4), reason);
+            restarted(&self.relayed, 4)
+        }
+
+        fn goes_stuck_for(
+            &self,
+            relay: &Arc<Relay>,
+            code: &StuckCode,
+            reason: &str,
+            can_retry: bool,
+        ) {
+            self.goes_stuck_saying(relay, reason);
             let seen = self.rig.ctx().seen(&run()).unwrap();
             assert_eq!(recorded_code(&seen).as_ref(), Some(code));
             assert_eq!(retryable(&seen), can_retry);
@@ -4104,11 +4162,7 @@ mod a_session_ended_without_a_result {
         let relayed = Relayed::new();
         slept(&relayed);
         let run = Run::building(relayed);
-        run.rig.fake.set_history(
-            REPO,
-            ISSUE,
-            approval_history(LABELED_AT, "tom", &[("2026-10-04T12:00:00Z", "mallory")]),
-        );
+        run.text_is_changed_by_a_stranger();
         run.keeps_the_cause(
             &StuckCode::TextChangedDuringBuild,
             CHANGED_DURING_BUILD,
@@ -4139,11 +4193,73 @@ mod a_session_ended_without_a_result {
         let relayed = Relayed::new();
         slept(&relayed);
         let mut run = Run::building(relayed);
-        let mut trailing = snapshot_holding(&["factory:building"], &[LOGIN], LABELED_AT);
-        Arc::get_mut(&mut trailing).unwrap().issues[0].number = ISSUE;
-        run.rig.snapshot = Some(trailing);
-        run.rig.fake.set_labels(REPO, ISSUE, &[]);
+        run.label_is_removed_and_the_snapshot_trails_it();
         run.keeps_the_cause(&StuckCode::LabelRemoved, LABEL_REMOVED, true);
+    }
+
+    #[test]
+    fn says_the_text_changed_when_the_label_was_removed_too() {
+        let relayed = Relayed::new();
+        slept(&relayed);
+        let run = Run::building(relayed);
+        run.text_is_changed_by_a_stranger();
+        run.rig.fake.set_labels(REPO, ISSUE, &[]);
+        run.keeps_the_cause(
+            &StuckCode::TextChangedDuringBuild,
+            CHANGED_DURING_BUILD,
+            false,
+        );
+    }
+
+    #[test]
+    fn says_the_edits_cannot_be_verified_when_that_stop_was_cut_short() {
+        let relayed = Relayed::new();
+        slept(&relayed);
+        let run = Run::building(relayed);
+        let mut history = approval_history(LABELED_AT, "tom", &[]);
+        history.timeline_items.total_count = 2;
+        run.rig.fake.set_history(REPO, ISSUE, history);
+        run.keeps_the_cause(
+            &StuckCode::EditsUnverifiable,
+            CANNOT_VERIFY_DURING_BUILD,
+            false,
+        );
+    }
+
+    #[test]
+    fn says_the_approval_cannot_be_confirmed_when_none_was_recorded() {
+        let relayed = Relayed::new();
+        slept(&relayed);
+        let run = Run::building_with(relayed, None);
+        run.keeps_the_cause(&StuckCode::ApprovalUnconfirmed, CANNOT_CONFIRM, false);
+    }
+
+    #[test]
+    fn is_tried_again_when_the_text_check_fails_as_its_cause_is_read() {
+        let relayed = Relayed::new();
+        slept(&relayed);
+        let run = Run::building(relayed);
+        run.text_is_changed_by_a_stranger();
+        run.keeps_the_cause_after_a_failed(
+            Op::TextCheck,
+            &StuckCode::TextChangedDuringBuild,
+            CHANGED_DURING_BUILD,
+            false,
+        );
+    }
+
+    #[test]
+    fn is_tried_again_when_the_live_issue_read_fails_as_its_cause_is_read() {
+        let relayed = Relayed::new();
+        slept(&relayed);
+        let mut run = Run::building(relayed);
+        run.label_is_removed_and_the_snapshot_trails_it();
+        run.keeps_the_cause_after_a_failed(
+            Op::Issue,
+            &StuckCode::LabelRemoved,
+            LABEL_REMOVED,
+            true,
+        );
     }
 
     #[test]
