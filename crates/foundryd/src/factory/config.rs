@@ -920,6 +920,40 @@ mod tests {
         read
     }
 
+    fn crate_dir() -> &'static std::path::Path {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    }
+
+    fn rs_files_with(
+        dir: &std::path::Path,
+        matches: impl Fn(&str) -> bool + Copy,
+    ) -> Vec<std::path::PathBuf> {
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files.extend(rs_files_with(&path, matches));
+            } else if path.extension().is_some_and(|e| e == "rs")
+                && matches(&std::fs::read_to_string(&path).unwrap())
+            {
+                files.push(path);
+            }
+        }
+        files
+    }
+
+    fn src_modules_with(matches: impl Fn(&str) -> bool + Copy) -> BTreeSet<String> {
+        let src = crate_dir().join("src");
+        rs_files_with(&src, matches)
+            .iter()
+            .map(|path| {
+                let top = path.strip_prefix(&src).unwrap().iter().next().unwrap();
+                let top = top.to_str().unwrap();
+                top.strip_suffix(".rs").unwrap_or(top).to_string()
+            })
+            .collect()
+    }
+
     mod the_director {
         use super::*;
 
@@ -2659,39 +2693,10 @@ factory:
             false
         }
 
-        fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-            for entry in std::fs::read_dir(dir).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    collect_rs_files(&path, out);
-                } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
-                    out.push(path);
-                }
-            }
-        }
-
         #[test]
         fn release_cfg_filter_matches_every_src_module_that_checks_release_mode() {
-            let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-            let mut files = Vec::new();
-            collect_rs_files(&src_dir, &mut files);
             let needle = concat!("debug_", "assertions");
-            let mut src_modules = std::collections::BTreeSet::new();
-            for path in files {
-                let contents = std::fs::read_to_string(&path).unwrap();
-                if contains_ident(&contents, needle) {
-                    let rel = path.strip_prefix(&src_dir).unwrap();
-                    let first = rel
-                        .components()
-                        .next()
-                        .unwrap()
-                        .as_os_str()
-                        .to_str()
-                        .unwrap();
-                    let module = first.strip_suffix(".rs").unwrap_or(first);
-                    src_modules.insert(module.to_string());
-                }
-            }
+            let src_modules = src_modules_with(|text| contains_ident(text, needle));
 
             let tree: Value = serde_yaml_ng::from_str(CHECK).unwrap();
             let steps = tree["jobs"]["release-cfg"]["steps"].as_sequence().unwrap();
@@ -2729,26 +2734,8 @@ factory:
         const LEFT_OUT: &str = concat!("not(macos_", "check)");
         const SETS_IT: &str = "--cfg macos_check";
 
-        fn modules_left_out(dir: &std::path::Path) -> BTreeSet<String> {
-            let mut left_out = BTreeSet::new();
-            for entry in std::fs::read_dir(dir).unwrap() {
-                let path = entry.unwrap().path();
-                if holds(&path) {
-                    let module = path.file_stem().unwrap().to_str().unwrap();
-                    left_out.insert(module.to_string());
-                }
-            }
-            left_out
-        }
-
-        fn holds(path: &std::path::Path) -> bool {
-            if path.is_dir() {
-                return std::fs::read_dir(path)
-                    .unwrap()
-                    .any(|entry| holds(&entry.unwrap().path()));
-            }
-            path.extension().is_some_and(|e| e == "rs")
-                && std::fs::read_to_string(path).unwrap().contains(LEFT_OUT)
+        fn leaves_out(text: &str) -> bool {
+            text.contains(LEFT_OUT)
         }
 
         fn macos_modules() -> BTreeSet<String> {
@@ -2764,8 +2751,7 @@ factory:
 
         #[test]
         fn none_is_in_a_module_macos_check_runs() {
-            let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-            let left_out = modules_left_out(&src);
+            let left_out = src_modules_with(leaves_out);
             for module in ["api", "factory"] {
                 assert!(
                     left_out.contains(module),
@@ -2778,6 +2764,18 @@ factory:
                 "MACOS_MODULES names {lost:?}, whose tests macos-check does not compile: take the \
                  cfg({LEFT_OUT}) attributes out of them"
             );
+        }
+
+        #[test]
+        fn none_is_in_the_holder_or_a_test_binary() {
+            for dir in ["../foundry-holder", "tests"] {
+                let files = rs_files_with(&crate_dir().join(dir), leaves_out);
+                assert!(
+                    files.is_empty(),
+                    "macos-check runs every test under {dir} and does not compile the ones in \
+                     {files:?}: take the cfg({LEFT_OUT}) attributes out of them"
+                );
+            }
         }
 
         #[test]
