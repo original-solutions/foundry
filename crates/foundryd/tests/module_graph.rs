@@ -2309,6 +2309,9 @@ mod session_wrote_owner {
     ];
 
     const RULE: &str = "read_only_session_wrote";
+    const JOB_RULE: &str = "read_only_job_wrote";
+
+    const HEAD_ALWAYS_READ: &[&str] = &["factory/runs/gating.rs"];
 
     const OTHER_STATUSES: &[(&str, &str)] = &[(
         "factory/ledger/steps.rs",
@@ -2320,6 +2323,13 @@ mod session_wrote_owner {
         1,
         "the council compares each turn with its own snapshot, not with the start commit",
     )];
+
+    fn files_that_name_rule(rule: &str) -> BTreeSet<String> {
+        production_files()
+            .into_keys()
+            .filter(|path| names(path, rule))
+            .collect()
+    }
 
     fn leaves_paths_out(text: &str) -> bool {
         text.split(|c: char| c.is_whitespace() || matches!(c, '\'' | '"'))
@@ -2347,7 +2357,7 @@ mod session_wrote_owner {
             let head = read
                 && at(k + 2) == "head"
                 && at(k + 3) == "."
-                && at(k + 4) == "eq_ignore_ascii_case";
+                && matches!(at(k + 4), "eq_ignore_ascii_case" | "is_empty");
             listed || paths || head
         })
     }
@@ -2356,7 +2366,7 @@ mod session_wrote_owner {
     fn only_the_receipt_decides_whether_a_read_only_session_wrote() {
         let found: BTreeSet<String> = production_files()
             .into_keys()
-            .filter(|path| names(path, RULE))
+            .filter(|path| names(path, RULE) || names(path, JOB_RULE))
             .collect();
         let listed: BTreeSet<String> = CALLERS
             .iter()
@@ -2364,6 +2374,13 @@ mod session_wrote_owner {
             .chain([OWNER.to_owned()])
             .collect();
         assert_eq!(found, listed);
+        let mut takes_no_head: BTreeSet<String> = set(HEAD_ALWAYS_READ);
+        takes_no_head.insert(OWNER.to_owned());
+        assert_eq!(
+            files_that_name_rule(RULE),
+            takes_no_head,
+            "a job whose read may have no head asks receipt::{JOB_RULE}"
+        );
         let judges: BTreeSet<String> = production_files()
             .into_keys()
             .filter(|path| path != OWNER)
@@ -2415,6 +2432,7 @@ mod session_wrote_owner {
             "fn f() { for path in &read.status {} }",
             "fn f() { let paths = &read.status; }",
             "fn f() { !read.head.eq_ignore_ascii_case(&req.sha) }",
+            "fn f() { let head = (!read.head.is_empty()).then_some(read.head.as_str()); }",
         ] {
             assert!(judges_a_worktree_itself(source), "{source}");
         }

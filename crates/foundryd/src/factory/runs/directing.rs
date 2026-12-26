@@ -39,7 +39,7 @@ use crate::factory::receipt;
 use crate::factory::stuck_rounds::{self, Ending};
 use crate::factory::text::sha256;
 use crate::factory::worker::{
-    CreateWorkspace, DirectorCitation as Cited, DirectorComment, DirectorPullRequest, DirectorRead,
+    CreateWorkspace, DirectorCitation as Cited, DirectorComment, DirectorPullRequest,
     DirectorRequest, DirectorResult, DirectorStart, DirectorState as Reading, FleetView, Guard,
     LeaseLost, Target, Worker, WorkerError,
 };
@@ -1425,7 +1425,9 @@ impl Drafter<'_> {
             return self.unread(run, from);
         }
         self.forget(run);
-        if matches!(read.state, Reading::Running | Reading::Done { .. }) && wrote(&read, &commit) {
+        if matches!(read.state, Reading::Running | Reading::Done { .. })
+            && receipt::read_only_job_wrote(&commit, &read.head, &read.status)
+        {
             self.write(
                 run,
                 from,
@@ -1590,11 +1592,6 @@ impl Drafter<'_> {
 
 fn session_run(run: &RunId) -> String {
     format!("{}-{}-d1", run.issue(), run.attempt())
-}
-
-fn wrote(read: &DirectorRead, started_at: &str) -> bool {
-    let head = (!read.head.is_empty()).then_some(read.head.as_str());
-    receipt::read_only_session_wrote(started_at, head, &read.status)
 }
 
 fn cited(citation: &Cited) -> Option<DirectorCitation> {

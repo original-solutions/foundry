@@ -275,7 +275,7 @@ impl Asker<'_> {
     }
 
     fn reading(&self, asked: &Asked, read: ReleaseManagerRead) -> Reading {
-        let wrote = wrote(&read, &asked.commit);
+        let wrote = receipt::read_only_job_wrote(&asked.commit, &read.head, &read.status);
         let result = match read.state {
             ReleaseManagerState::Running => return Reading::Running,
             ReleaseManagerState::Unknown => return Reading::Unseen,
@@ -390,11 +390,6 @@ impl Asker<'_> {
     }
 }
 
-fn wrote(read: &ReleaseManagerRead, started_at: &str) -> bool {
-    let head = (!read.head.is_empty()).then_some(read.head.as_str());
-    receipt::read_only_session_wrote(started_at, head, &read.status)
-}
-
 #[cfg(test)]
 #[cfg(not(macos_check))]
 mod tests {
@@ -414,6 +409,7 @@ mod tests {
     use crate::factory::github::fake::{FakeGitHub, Op};
     use crate::factory::ledger::testing::hiding;
     use crate::factory::placing::Refused;
+    use crate::factory::receipt;
     use crate::factory::release_manager::{Candidate, Placed, TIME_LIMIT};
     use crate::factory::runs::RunProject;
     use crate::factory::runs::gating::UNSEEN_PASSES;
@@ -901,7 +897,7 @@ mod tests {
                 head: head.into(),
                 status: status.iter().map(|path| path.to_string()).collect(),
             };
-            super::wrote(&read, TIP)
+            receipt::read_only_job_wrote(TIP, &read.head, &read.status)
         };
         assert!(!wrote("", &[]));
         assert!(wrote("", &["README.md"]));
