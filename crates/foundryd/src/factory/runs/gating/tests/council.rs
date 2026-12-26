@@ -615,35 +615,6 @@ mod paused {
         use super::*;
         use crate::factory::ledger::testing::{T0, ticking};
         use crate::factory::runs::building;
-        use std::sync::Mutex;
-
-        #[derive(Default)]
-        struct Line(Mutex<Vec<Option<u64>>>);
-
-        impl Line {
-            fn joined(&self) -> Vec<Option<u64>> {
-                std::mem::take(&mut self.0.lock().unwrap())
-            }
-        }
-
-        impl placing::GateRoom for Line {
-            fn wait(&self, wait: placing::GateWait<'_>) -> placing::InLine {
-                self.0.lock().unwrap().push(wait.since);
-                placing::Alone.wait(wait)
-            }
-
-            fn place(
-                &self,
-                view: &dyn crate::factory::worker::FleetView,
-                settings: &SharedSettings,
-                who: placing::For<'_>,
-                need: placing::Need,
-                run: &RunId,
-                name: &str,
-            ) -> Result<MachineId, placing::Refused> {
-                placing::Alone.place(view, settings, who, need, run, name)
-            }
-        }
 
         fn wait_from(flow: &Flow) -> u64 {
             flow.rig
@@ -719,6 +690,16 @@ mod paused {
             no_slot(&flow, &line);
             assert_eq!(line.joined(), [Some(from)]);
             starts_with_a_slot(&flow);
+        }
+
+        #[test]
+        fn checks_that_time_out_while_a_council_waits_for_its_machine_to_hear_end_the_run() {
+            let flow = unheard();
+            flow.rig.clock.advance(Duration::from_secs(60 * 60));
+            let (step, left) = go_with(&flow, 0);
+            stuck_as(&flow, &step, "checks-timed-out", "");
+            assert_eq!(left, 0);
+            assert_eq!(flow.count("machine-waiting"), 1);
         }
 
         #[test]

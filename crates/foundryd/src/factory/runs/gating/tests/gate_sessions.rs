@@ -1524,6 +1524,7 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_retries_writes_and_
     use super::*;
     use crate::factory::github::read::ACTIONS_APP_ID;
     use crate::factory::ledger::steps::SessionStuck;
+    use crate::factory::ledger::testing::{T0, ticking};
     use crate::factory::worker::FileRead;
 
     pub(in crate::factory::runs::gating::tests) fn stuck_code(rig: &Rig, run: &RunId) -> String {
@@ -1761,18 +1762,20 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_retries_writes_and_
     }
 
     fn go_with(rig: &Rig, run: &RunId, gates_free: u32) -> (GateStep, u32) {
+        go_in(rig, run, gates_free, &crate::factory::placing::Alone)
+    }
+
+    fn go_in(
+        rig: &Rig,
+        run: &RunId,
+        gates_free: u32,
+        room: &dyn crate::factory::placing::GateRoom,
+    ) -> (GateStep, u32) {
         let mut slots = Slots {
             runs_free: 0,
             gates_free,
         };
-        let step = advance(
-            &rig.ctx(),
-            run,
-            &shared(),
-            &mut slots,
-            &crate::factory::placing::Alone,
-        )
-        .unwrap();
+        let step = advance(&rig.ctx(), run, &shared(), &mut slots, room).unwrap();
         (step, slots.gates_free)
     }
 
@@ -1830,6 +1833,112 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_retries_writes_and_
         assert!(gate_holds_slot(&rig.events(&run)));
         assert_eq!(step_count(&rig, &run, "machine-wait-over"), 1);
         assert_eq!(step_count(&rig, &run, "gate-session-retried"), 1);
+    }
+
+    #[test]
+    fn a_stop_pressed_while_a_gate_waits_for_its_machine_to_hear_ends_the_run() {
+        for heard in [false, true] {
+            let (mut rig, run) = waiting_after_a_failed_session();
+            hears(&mut rig, &run, (1, SessionState::Failed), heard);
+            rig.write(&run, Event::StopRequested { by: "tom".into() });
+            let (step, left) = go_with(&rig, &run, 0);
+            assert!(matches!(step, GateStep::Stuck { .. }), "{heard}: {step:?}");
+            assert_eq!(left, 0, "{heard}");
+            assert!(rig.finished(&run), "{heard}");
+            assert_eq!(step_count(&rig, &run, "machine-waiting"), 1, "{heard}");
+        }
+    }
+
+    fn sticks_while_its_gate_waits_to_hear(rig: &Rig, run: &RunId, code: &str, said: &str) {
+        assert!(crate::factory::runs::building::waits_for_a_machine(
+            &rig.events(run)
+        ));
+        let (step, left) = go_with(rig, run, 0);
+        assert_stuck(rig, run, &step, code, said);
+        assert_eq!(left, 0);
+        assert!(rig.finished(run));
+        assert_eq!(step_count(rig, run, "machine-waiting"), 1);
+    }
+
+    #[test]
+    fn a_build_session_that_is_gone_while_its_gate_waits_to_hear_ends_the_run() {
+        let (mut rig, run) = waiting_after_a_failed_session();
+        let mut held = super::gate_session_in_ci::gate_machine();
+        held.unheard = vec![project_id()];
+        rig.view = StoreView::builder()
+            .held(machine(), held)
+            .workspace(workspace_record(
+                machine(),
+                gate_ws(1),
+                &gate::name(&run, 1),
+            ))
+            .build();
+        sticks_while_its_gate_waits_to_hear(&rig, &run, "session-gone", SESSION_GONE);
+    }
+
+    #[test]
+    fn a_pull_request_moved_to_another_base_while_its_gate_waits_to_hear_ends_the_run() {
+        let (rig, run, hub) = waiting_on_its_pull_request();
+        hub.edit(12, |pull| pull.base = "release".into());
+        sticks_while_its_gate_waits_to_hear(
+            &rig,
+            &run,
+            "pr-not-bound",
+            "the session reported PR #12 but its base is not the base branch main",
+        );
+    }
+
+    #[test]
+    fn a_stuck_path_cut_short_while_its_gate_waits_to_hear_opens_no_second_wait() {
+        let (rig, run, hub) = waiting_on_its_pull_request();
+        hub.edit(12, |pull| pull.base = "release".into());
+        rig.sim.fail("issue edit", 1);
+        assert!(try_go(&rig, &run).is_err());
+        assert!(!rig.finished(&run));
+        assert!(
+            rig.events(&run).iter().any(|event| {
+                step_text(event).is_some_and(|text| text.starts_with("stuck-stop "))
+            })
+        );
+        assert_eq!(step_count(&rig, &run, "machine-waiting"), 1);
+        let (step, _) = go_with(&rig, &run, 0);
+        assert!(matches!(step, GateStep::Stuck { .. }), "{step:?}");
+        assert_eq!(step_count(&rig, &run, "machine-waiting"), 1);
+    }
+
+    #[test]
+    fn a_gate_that_waits_again_is_in_line_from_its_second_wait() {
+        let (mut rig, run, _hub) = on();
+        rig.ledger = rig.ledger.clone().with_wall(ticking(T0, 1000));
+        placed(&mut rig, &run, 1);
+        rig.worker.on_start_session(Ok(gsession(1)));
+        let line = Line::default();
+        let waits = |rig: &Rig| -> Vec<u64> {
+            rig.events(&run)
+                .iter()
+                .filter(|event| step_text(event).as_deref() == Some("machine-waiting"))
+                .map(|event| event.ms)
+                .collect()
+        };
+        for wait in 1..=2 {
+            hears(&mut rig, &run, (1, SessionState::Failed), false);
+            let (step, _) = go_with(&rig, &run, 0);
+            assert!(matches!(step, GateStep::Waiting { .. }), "{step:?}");
+            hears(&mut rig, &run, (1, SessionState::Failed), true);
+            let (step, _) = go_in(&rig, &run, 0, &line);
+            assert_eq!(
+                step,
+                GateStep::Waiting {
+                    reason: NO_GATE_SLOT.into()
+                }
+            );
+            let from = waits(&rig);
+            assert_eq!(from.len(), wait);
+            assert_eq!(line.joined(), [from.last().copied()]);
+            if wait == 1 {
+                assert_eq!(go_with(&rig, &run, 1), (GateStep::Running, 0));
+            }
+        }
     }
 
     #[test]
