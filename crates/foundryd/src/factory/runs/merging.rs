@@ -2515,6 +2515,22 @@ mod merging {
         }
 
         #[test]
+        fn a_merge_the_queue_was_refused_is_no_lost_answer_and_is_never_sent_again_without_it() {
+            let flow = ready();
+            flow.sent();
+            flow.wrote(&Step::QueueRefused {
+                head: HEAD.into(),
+                k: 1,
+                tip: SQUASHED_AS.into(),
+                words: "Base branch was modified.".into(),
+            });
+            let steps = flow.steps();
+            assert_eq!(finishes(&flow), LATER);
+            assert_eq!(flow.steps(), steps);
+            assert!(flow.merges().is_empty());
+        }
+
+        #[test]
         fn a_clean_pass_with_no_merge_sent_is_left_for_the_queue() {
             each_with_the_queue_on(|flow| {
                 let (steps, calls) = (flow.steps(), flow.rig.fake.calls().len());

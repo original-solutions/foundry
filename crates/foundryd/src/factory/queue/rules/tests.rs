@@ -755,6 +755,29 @@ mod landing_tree {
     }
 
     #[test]
+    fn one_built_on_the_tip_is_held_for_another_tree_only_when_its_landing_was_made_there() {
+        let made_at = |tip: &str| {
+            snapshot(vec![with(
+                testing(1, "tip", all(CheckState::Passed)),
+                |c| {
+                    c.landing = landing(tip, Some(Landed::Tree("other".into())));
+                },
+            )])
+        };
+        assert_eq!(actions(&made_at("old")), vec![merge(1)]);
+        assert_eq!(
+            actions(&made_at("tip")),
+            vec![hold(
+                1,
+                Hold::OtherTree {
+                    landing: "other".into(),
+                    candidate: "t1".into(),
+                }
+            )]
+        );
+    }
+
+    #[test]
     fn a_landing_that_conflicts_is_sent_back_and_one_that_adds_nothing_is_held() {
         assert_eq!(
             actions(&front(landing("tip", Some(Landed::Conflict)))),
