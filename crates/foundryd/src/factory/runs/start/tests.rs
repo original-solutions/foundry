@@ -10481,6 +10481,48 @@ mod the_launch {
             assert_eq!(calls_of(&rig, true).len(), 4);
         }
     }
+
+    mod first_build_activity {
+        use foundry_proto::factory::RunActivity;
+
+        use super::*;
+        use crate::factory::runs::activity::live_activity;
+
+        #[test]
+        fn the_events_a_first_start_writes_read_as_set_up_until_the_state_moves_then_as_building() {
+            let (rig, run) = started();
+            let events = rig.events(&run);
+            let moved = events
+                .iter()
+                .position(|e| e.event == "state_changed" && e.data["to"] == "building")
+                .unwrap();
+            assert_eq!(events[moved - 1].event, "session_launched");
+            assert_eq!(
+                live_activity(&events[..moved]).0,
+                Some(RunActivity::SettingUp)
+            );
+            assert_eq!(
+                live_activity(&events),
+                (Some(RunActivity::Building), Some(events[moved].ms))
+            );
+        }
+
+        #[test]
+        fn a_start_whose_label_change_failed_is_building_once_the_next_pass_moves_it() {
+            let (rig, run) = workspace_shown();
+            rig.sim.fail("--add-label factory:building", 1);
+            assert!(advance(&rig.ctx(), &run).is_err());
+            assert_eq!(
+                live_activity(&rig.events(&run)).0,
+                Some(RunActivity::SettingUp)
+            );
+            assert_eq!(pass(&rig, &run), StartStep::Started { session: session() });
+            assert_eq!(
+                live_activity(&rig.events(&run)).0,
+                Some(RunActivity::Building)
+            );
+        }
+    }
 }
 
 mod guarding_a_resumed_run {

@@ -8188,3 +8188,49 @@ mod factory_build_session {
         assert_eq!(interruptions(&rig, &run).len(), 1);
     }
 }
+
+mod first_build_activity {
+    use foundry_proto::factory::RunActivity;
+
+    use super::*;
+    use crate::factory::runs::activity::live_activity;
+
+    #[test]
+    fn the_events_a_resume_that_moves_the_state_writes_do_not_read_as_building_once_it_is_interrupted()
+     {
+        let mut rig = Rig::on_fake();
+        let run = run_id(1);
+        rig.step(&run, &format!("approved {LABELED_AT}"));
+        rig.write(
+            &run,
+            Event::Claimed {
+                machine: m1().to_string(),
+                github_user: LOGIN.into(),
+            },
+        );
+        rig.moved(&run, State::Ready, State::Triage);
+        rig.step(&run, "launch-model opus");
+        rig.step(&run, &format!("workspace-requested {BRANCH}"));
+        rig.step(&run, &format!("workspace-created {OLD}"));
+        rig.step(&run, "approval-rechecked");
+        rig.write(&run, launch(Some(BRANCH), Some("main")));
+        rig.fake.set_labels(REPO, ISSUE, &["factory:triage"]);
+        rig.fake.set_assignees(REPO, ISSUE, &[LOGIN]);
+        rig.view = failed();
+        never_written(&rig);
+        pass_one(&rig, &run);
+        let events = rig.events(&run);
+        let at = |name: &str| events.iter().rposition(|e| e.event == name).unwrap();
+        assert!(at("session_launched") < at("state_changed"));
+        assert!(at("state_changed") < at("session_interrupted"));
+        assert_eq!(events[at("state_changed")].data["to"], "building");
+        for upto in at("session_interrupted") + 1..=events.len() {
+            assert_eq!(
+                live_activity(&events[..upto]).0,
+                Some(RunActivity::SettingUp),
+                "{}",
+                events[upto - 1].event
+            );
+        }
+    }
+}

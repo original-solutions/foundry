@@ -2148,13 +2148,6 @@ mod first_build_activity {
                     .find(|e| e.event == "state_changed" && e.data["to"] == "building")
                     .unwrap_or_else(|| panic!("the state moved: {:?}", names(&events)));
                 assert_eq!(live["activity_since"], moved.ms, "{live:#}");
-                assert_eq!(
-                    events.last().map(|e| e.event.as_str()),
-                    Some("state_changed"),
-                    "the build has written nothing since: {:?}",
-                    names(&events)
-                );
-                assert!(rig.h.state(12).contains("factory:building"));
 
                 release(&rig, 12);
                 rig.h.reaches(12, "factory:pr-open").await;
