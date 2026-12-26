@@ -18,6 +18,7 @@ use foundry_proto::factory::{
     NotHolding, QueueLine, RunId, Waiting,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
+use foundry_proto::settings::{Project, SharedSettings};
 
 use crate::clock::Clock;
 
@@ -25,6 +26,16 @@ use crate::clock::Clock;
 pub const FINISHED_KEPT: usize = 20;
 
 pub const SPENT_UNTIL: &str = " is spent until ";
+
+pub(crate) fn factory_on(settings: &SharedSettings) -> impl Iterator<Item = &Project> {
+    settings.projects.iter().filter(|project| {
+        settings
+            .project_factory
+            .get(&project.id)
+            .is_some_and(|f| f.on)
+            || settings.project_host.get(&project.id).is_some_and(|h| h.on)
+    })
+}
 
 /// The status a machine believes for one project, from every writer's status of it, with the
 /// writer that wrote it.
@@ -244,6 +255,7 @@ pub struct Freshness {
     /// The clock's reading when this was made: a project never held nor heard counts from it.
     made: Duration,
     projects: Mutex<BTreeMap<ProjectId, Heard>>,
+    factories: Mutex<BTreeMap<ProjectId, Duration>>,
 }
 
 /// What [`Freshness`] knows of one project.
@@ -265,6 +277,7 @@ impl Freshness {
             clock,
             made,
             projects: Mutex::new(BTreeMap::new()),
+            factories: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -300,12 +313,32 @@ impl Freshness {
     /// How long it is since this machine held `project`'s lease or heard from its holder. A
     /// project never held nor heard counts from when this was made.
     pub fn since_holding(&self, project: ProjectId) -> Duration {
-        let at = self
-            .projects()
-            .get(&project)
-            .and_then(|heard| heard.at)
-            .unwrap_or(self.made);
-        self.clock.now().saturating_sub(at)
+        self.since_heard(project)
+            .unwrap_or_else(|| self.clock.now().saturating_sub(self.made))
+    }
+
+    pub fn since_heard(&self, project: ProjectId) -> Option<Duration> {
+        let at = self.projects().get(&project).and_then(|heard| heard.at)?;
+        Some(self.clock.now().saturating_sub(at))
+    }
+
+    pub(super) fn since_holding_while_on(
+        &self,
+        on: &BTreeSet<ProjectId>,
+    ) -> BTreeMap<ProjectId, Duration> {
+        let now = self.clock.now();
+        let mut factories = self
+            .factories
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        factories.retain(|project, _| on.contains(project));
+        on.iter()
+            .map(|project| {
+                let first = *factories.entry(*project).or_insert(now);
+                let since = self.since_holding(*project).min(now.saturating_sub(first));
+                (*project, since)
+            })
+            .collect()
     }
 
     fn projects(&self) -> MutexGuard<'_, BTreeMap<ProjectId, Heard>> {
@@ -558,6 +591,22 @@ mod tests {
 
         clock.advance(MINUTE);
         assert_eq!(freshness.since_holding(project), 10 * MINUTE);
+    }
+
+    #[test]
+    fn since_heard_is_none_until_the_lease_is_held_or_its_holder_heard() {
+        let project = ProjectId::random();
+        let (clock, freshness) = freshness();
+        clock.advance(3 * MINUTE);
+        freshness.received(&no_token(project));
+        assert_eq!(freshness.since_heard(project), None);
+
+        freshness.received(&holding(project, 5, 1));
+        clock.advance(MINUTE);
+
+        assert_eq!(freshness.since_heard(project), Some(MINUTE));
+        freshness.held(project);
+        assert_eq!(freshness.since_heard(project), Some(Duration::ZERO));
     }
 
     #[test]

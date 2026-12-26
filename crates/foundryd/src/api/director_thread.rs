@@ -1879,6 +1879,7 @@ mod tests {
                         run: None,
                         origin: None,
                         director_thread: true,
+                        cut_off: false,
                     },
                 });
                 let mut store = served.store.lock().unwrap();

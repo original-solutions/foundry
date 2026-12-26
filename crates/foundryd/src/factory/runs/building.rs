@@ -107,6 +107,7 @@ use foundry_proto::factory::{RunEvent, RunId, SessionTurn};
 use foundry_proto::ids::SessionId;
 use foundry_proto::state::SessionState;
 
+use super::activity::{MachineWaits, read_machine_waits};
 use super::binding::{self, Unbound};
 use super::progress::{self, Seen, SendTries, pending_relaunch, read_progress};
 use super::resumed::{self, Carried};
@@ -559,34 +560,6 @@ pub(crate) fn sandbox_waits(events: &[RunEvent], now_ms: u64) -> Vec<(u64, u64)>
         .collect()
 }
 
-struct MachineWaits {
-    ended: Vec<(u64, u64)>,
-    open: Option<u64>,
-}
-
-fn read_machine_waits(events: &[RunEvent]) -> MachineWaits {
-    let mut waits = MachineWaits {
-        ended: Vec::new(),
-        open: None,
-    };
-    for event in events {
-        let step = progress::step_text(event).map(|text| steps::Step::parse(&text));
-        if step == Some(steps::Step::MachineWaiting) {
-            waits.open.get_or_insert(event.ms);
-            continue;
-        }
-        if step != Some(steps::Step::MachineWaitOver)
-            && step.as_ref().is_some_and(super::activity::aside)
-        {
-            continue;
-        }
-        if let Some(from) = waits.open.take() {
-            waits.ended.push((from, event.ms));
-        }
-    }
-    waits
-}
-
 pub(crate) fn waits_for_a_machine(events: &[RunEvent]) -> bool {
     read_machine_waits(events).open.is_some()
 }
@@ -603,18 +576,30 @@ pub(crate) fn note_machine_wait(
     cause: CauseStep,
     refused: &placing::Refused,
 ) -> Result<(), RunError> {
-    if refused.allowed == placing::Allowed::Any {
+    if refused.allowed == placing::Allowed::Any && !refused.unheard {
         return end_machine_wait(ctx, run, cause);
     }
+    open_machine_wait(ctx, run, cause)
+}
+
+pub(crate) fn open_machine_wait(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    cause: CauseStep,
+) -> Result<(), RunError> {
     if waits_for_a_machine(&ctx.ledger.read(run)?) {
         return Ok(());
     }
+    write_machine_wait(ctx, run, &Cause::new(cause, "machine-waiting"))
+}
+
+pub(super) fn write_machine_wait(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    cause: &Cause,
+) -> Result<(), RunError> {
     ctx.held()?;
-    ctx.write_step(
-        run,
-        &steps::Step::MachineWaiting,
-        &Cause::new(cause, "machine-waiting"),
-    )
+    ctx.write_step(run, &steps::Step::MachineWaiting, cause)
 }
 
 pub(crate) fn end_machine_wait(
@@ -625,12 +610,16 @@ pub(crate) fn end_machine_wait(
     if !waits_for_a_machine(&ctx.ledger.read(run)?) {
         return Ok(());
     }
+    write_machine_wait_over(ctx, run, &Cause::new(cause, "machine-wait-over"))
+}
+
+pub(super) fn write_machine_wait_over(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    cause: &Cause,
+) -> Result<(), RunError> {
     ctx.held()?;
-    ctx.write_step(
-        run,
-        &steps::Step::MachineWaitOver,
-        &Cause::new(cause, "machine-wait-over"),
-    )
+    ctx.write_step(run, &steps::Step::MachineWaitOver, cause)
 }
 
 pub(crate) fn excused_waits(events: &[RunEvent], now_ms: u64) -> Vec<(u64, u64)> {
@@ -5145,6 +5134,27 @@ mod tests {
                 waits(&[(2, "machine-waiting"), (4, "machine-wait-over")], 9),
                 vec![(2, 4)]
             );
+        }
+
+        #[test]
+        fn a_wait_for_a_machine_that_has_not_heard_from_the_coordinator_excuses_its_time() {
+            let (rig, run, cell) = timed_built();
+            let minutes = rig.config.limits.minutes;
+            stamp(&cell, MINUTE);
+            let refused = placing::Refused {
+                unheard: true,
+                ..placing::Refused::default()
+            };
+            for _ in 0..2 {
+                note_machine_wait(&rig.ctx(), &run, CauseStep::Advance, &refused).unwrap();
+            }
+            clock_to(&cell, 50 * 60 * MINUTE);
+            assert_eq!(limit(&rig, &run, &cell), LimitStep::Within);
+            let other = placing::Refused::default();
+            note_machine_wait(&rig.ctx(), &run, CauseStep::Advance, &other).unwrap();
+            assert_eq!(times_over(&rig, &run), 1);
+            clock_to(&cell, (50 * 60 + minutes) * MINUTE);
+            assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT));
         }
 
         #[test]

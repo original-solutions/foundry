@@ -1497,6 +1497,8 @@ fn context<'c>(
     }
 }
 
+const START_WAITS: &str = "the start waits for its machine: ";
+
 impl<'a, 'w> Pass<'a, 'w> {
     fn ctx(&self, config: &'a ProjectConfig) -> RunContext<'a> {
         context(self.world, self.ledger, self.settings, config, self.memo)
@@ -1504,7 +1506,10 @@ impl<'a, 'w> Pass<'a, 'w> {
 
     fn note(&mut self, run: &RunId, said: impl Into<String>) {
         let said = said.into();
-        if said.starts_with("error: ") || said.starts_with("the resume waits") {
+        if ["error: ", "the resume waits", START_WAITS]
+            .iter()
+            .any(|kept| said.starts_with(kept))
+        {
             self.notes.insert(run.clone(), said.clone());
         }
         self.report.runs.push((run.clone(), said));
@@ -1739,6 +1744,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         for run in carry {
             let ctx = self.ctx(self.config);
             let said = match start::advance(&ctx, &run) {
+                Ok(StartStep::NeedsMachine { reason }) => format!("{START_WAITS}{reason}"),
                 Ok(step) => format!("carried on from its claim: {step:?}"),
                 Err(error) => ending(error)?,
             };
@@ -2125,15 +2131,17 @@ impl<'a, 'w> Pass<'a, 'w> {
         // flight, which is not read while the session may be at work, does not hide it.
         let resume_has_it = gate_holds && resume::takes_from_the_gate(&ctx, &k.events);
         if gating::gate_running(&k.events) && !resume_has_it {
-            let unmade = !gating::gate_holds_slot(&k.events);
-            if (unmade || gating::gate_session_running(&k.events) || k.seen.working_since.is_some())
+            let slotless = !gating::gate_holds_slot(&k.events);
+            if (slotless
+                || gating::gate_session_running(&k.events)
+                || k.seen.working_since.is_some())
                 && let Some(said) = self.time_limit(&ctx, k)?
             {
                 return Ok(said);
             }
-            // Its slot is already counted: a gate in flight is polled, not placed. A gate at a
-            // host not yet made holds none, so the pass takes one for it to be made with.
-            return self.gate(&ctx, run, unmade, None);
+            // A gate in flight is polled, its slot already counted. One at a host not yet made, or
+            // one that waits for its machine to hear, holds none, so the pass takes one for it.
+            return self.gate(&ctx, run, slotless, None);
         }
         if let Some(said) = self.stop_by_hand(&ctx, k)? {
             return Ok(said);
@@ -2150,7 +2158,10 @@ impl<'a, 'w> Pass<'a, 'w> {
             let waiting = building::waits_for_a_machine(&k.events);
             let waited = holds_slot(&k.info) && waiting;
             let resumed = resume::advance(&ctx, run)?;
-            let goes_on = !matches!(resumed, ResumeStep::NeedsMachine(_));
+            let start_waits = matches!(state, None | Some(State::Triage))
+                && matches!(resumed, ResumeStep::Skipped { .. })
+                && start::waits_to_hear(&ctx, &k.seen);
+            let goes_on = !start_waits && !matches!(resumed, ResumeStep::NeedsMachine(_));
             if goes_on && waiting && building::waits_for_a_machine(&ctx.ledger.read(run)?) {
                 if waited && !self.take_run() {
                     return Ok(NO_SLOT_TO_RESUME.into());
@@ -2173,7 +2184,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                         &world.project.fleet_login,
                         world.shared,
                         world.project.id,
-                    );
+                    )
+                    .heard_in(world.project.id);
                     let avoid: &[MachineId] = match &placing {
                         resume::Placing::MovedClaim { avoid } => avoid,
                         resume::Placing::Resume { .. } => &[],
@@ -2224,7 +2236,10 @@ impl<'a, 'w> Pass<'a, 'w> {
                 if feedback::round_owns(&k.events) {
                     return Ok("the feedback round carries it".into());
                 }
-                Ok(format!("start: {:?}", start::advance(&ctx, run)?))
+                Ok(match start::advance(&ctx, run)? {
+                    StartStep::NeedsMachine { reason } => format!("{START_WAITS}{reason}"),
+                    step => format!("start: {step:?}"),
+                })
             }
             Some(State::Building) => {
                 let step = building::advance(&ctx, run)?;
@@ -2641,7 +2656,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                         &world.project.fleet_login,
                         world.shared,
                         world.project.id,
-                    ),
+                    )
+                    .heard_in(world.project.id),
                     reserved,
                     kept,
                     &[],
@@ -2719,6 +2735,9 @@ impl<'a, 'w> Pass<'a, 'w> {
                     let said = match started {
                         Ok(step) => match step {
                             StartStep::Started { .. } => "claimed, session started".to_owned(),
+                            StartStep::NeedsMachine { reason } => {
+                                format!("{START_WAITS}{reason}")
+                            }
                             other => format!("claimed on {target}: {other:?}"),
                         },
                         Err(error) => format!("claimed on {target}; {}", ending(error)?),
@@ -2769,6 +2788,12 @@ impl<'a, 'w> Pass<'a, 'w> {
         let world = self.world;
         let now = world.clock.now();
         let online = world.view_online();
+        self.memo.orphans_owed |= self
+            .memo
+            .reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take_owed_archive();
         let heard_again = self.memo.orphans_owed
             || match &self.memo.online {
                 None => true,
@@ -2970,7 +2995,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                             waits_on: place.and_then(|place| place.waits_on),
                         }
                     });
-                    let (activity, activity_since) = super::runs::activity::activity_now(&k.events);
+                    let (activity, activity_since) =
+                        super::runs::activity::live_activity(&k.events);
                     let ruling = super::runs::activity::ruling_now(&k.events);
                     let decision = super::runs::activity::decision_now(&k.events);
                     let used = gating::gate_retries_used(

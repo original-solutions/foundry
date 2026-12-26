@@ -90,6 +90,7 @@ fn each_form_of_the_machine_reason_gains_vims_s_why() {
         paused: false,
         gates: 2,
         all_gates,
+        unheard: false,
         allowed: placing::Allowed::Any,
     };
     assert_eq!(
@@ -131,6 +132,7 @@ mod machine_pause {
             paused: true,
             gates: 0,
             all_gates: false,
+            unheard: false,
             allowed: placing::Allowed::Any,
         };
         assert_eq!(

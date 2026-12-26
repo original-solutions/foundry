@@ -355,6 +355,7 @@ mod tests {
                 run: None,
                 origin: None,
                 director_thread: false,
+                cut_off: false,
             },
         })
     }

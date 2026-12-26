@@ -1,13 +1,13 @@
 use super::{
     ARCHIVE_TRIES, Archive, GATE_CUT_OFF, Gate, GateStep, Kind, LEFT_GONE, LEFT_UNREACHABLE, Log,
-    Mode, Req, ReqKind, SavedRound, end_call, end_session_in, end_surfacing_refusal_in, live,
-    session_shown, stop_council_in,
+    Mode, NO_GATE_SLOT, Req, ReqKind, SavedRound, WAITS_TO_HEAR, end_call, end_session_in,
+    end_surfacing_refusal_in, live, session_shown, stop_council_in, waiting_to_hear,
 };
 use std::sync::Arc;
 use std::time::Duration;
 
 use foundry_proto::factory::{RunEvent, RunId};
-use foundry_proto::ids::WorkspaceId;
+use foundry_proto::ids::{MachineId, WorkspaceId};
 use foundry_proto::messages::{COUNCIL_REVIEW_SINCE, REVIEW_SESSION_SINCE};
 use foundry_proto::settings::{CouncilLens, SharedSettings};
 
@@ -16,11 +16,13 @@ use crate::factory::council;
 use crate::factory::gate;
 use crate::factory::gate_spend;
 use crate::factory::github::{CouncilPoster, NoPoster};
+use crate::factory::ledger::events::CauseStep;
 use crate::factory::ledger::steps::Step;
 use crate::factory::ledger::steps::{CouncilEnd, CouncilKind, CouncilSeatEnd, SessionStuck};
 use crate::factory::messages::{self, Message, prepare_output_tail};
 use crate::factory::placing;
 use crate::factory::review::{self, Outcome, Saved, Stuck};
+use crate::factory::runs::building;
 use crate::factory::runs::progress::{PassRecord, parse_machine};
 use crate::factory::runs::stuck::StuckCode;
 use crate::factory::runs::{RunContext, RunError, Stop, workspace_id};
@@ -568,8 +570,10 @@ impl Gate<'_, '_> {
         self.read_council(&req, workspace, turn, log)
     }
 
-    fn council_paused(&self, machine: &str) -> Option<GateStep> {
-        let machine = parse_machine(machine)?;
+    fn council_waits(&self, machine: &str) -> Result<Option<GateStep>, RunError> {
+        let Some(machine) = parse_machine(machine) else {
+            return Ok(None);
+        };
         let paused = placing::paused(self.shared);
         let can_take = placing::could_take(
             self.ctx.view,
@@ -577,16 +581,49 @@ impl Gate<'_, '_> {
             placing::For::any(&self.ctx.project.fleet_login),
             placing::Need::Council,
         );
-        if can_take.contains(&machine) {
-            return None;
+        if !can_take.contains(&machine) && paused.contains(&machine) {
+            return Ok(Some(GateStep::Waiting {
+                reason: format!(
+                    "{}{}: paused",
+                    placing::MACHINES_PAUSED,
+                    self.ctx.target_name(Target::Machine(machine))
+                ),
+            }));
         }
-        paused.contains(&machine).then(|| GateStep::Waiting {
-            reason: format!(
-                "{}{}: paused",
-                placing::MACHINES_PAUSED,
-                self.ctx.target_name(Target::Machine(machine))
-            ),
-        })
+        self.waits_to_hear(machine)
+    }
+
+    pub(super) fn waits_to_hear(&self, machine: MachineId) -> Result<Option<GateStep>, RunError> {
+        let unheard = self.ctx.not_heard(Target::Machine(machine));
+        let slot_wait = self.slot_wait.get();
+        if unheard.is_none() && slot_wait.is_none() {
+            building::end_machine_wait(self.ctx, self.run, CauseStep::Gate)?;
+            return Ok(None);
+        }
+        let events = self.ctx.ledger.read(self.run)?;
+        if !waiting_to_hear(&events) || !building::waits_for_a_machine(&events) {
+            building::end_machine_wait(self.ctx, self.run, CauseStep::Gate)?;
+            building::write_machine_wait(self.ctx, self.run, &self.cause(WAITS_TO_HEAR))?;
+        }
+        if let Some(reason) = unheard {
+            return Ok(Some(GateStep::Waiting {
+                reason: format!("waiting for its machine: {reason}"),
+            }));
+        }
+        if let Some((attempt, need, since)) = slot_wait {
+            self.room.wait(placing::GateWait {
+                run: self.run,
+                attempt,
+                need,
+                room: false,
+                login: &self.ctx.project.fleet_login,
+                since: Some(since),
+                now: self.ctx.ledger.now_ms(),
+            });
+        }
+        Ok(Some(GateStep::Waiting {
+            reason: NO_GATE_SLOT.into(),
+        }))
     }
 
     fn council_on_record(&self) -> Result<council::Record, RunError> {
@@ -615,7 +652,7 @@ impl Gate<'_, '_> {
             return Ok(step);
         }
         if self.gate_machine_gone(gate_req).is_none()
-            && let Some(step) = self.council_paused(&gate_req.machine)
+            && let Some(step) = self.council_waits(&gate_req.machine)?
         {
             return Ok(step);
         }
@@ -680,7 +717,7 @@ impl Gate<'_, '_> {
         if let Some(reason) = self.gate_machine_gone(req) {
             return could_not(&reason);
         }
-        if let Some(step) = self.council_paused(&req.machine) {
+        if let Some(step) = self.council_waits(&req.machine)? {
             return Ok(step);
         }
         if self.round_left_in(req, log) {
@@ -742,7 +779,7 @@ impl Gate<'_, '_> {
         if let Some(reason) = self.gate_machine_gone(req) {
             return could_not(&reason);
         }
-        if let Some(step) = self.council_paused(&req.machine) {
+        if let Some(step) = self.council_waits(&req.machine)? {
             return Ok(step);
         }
         if self.ctx.reads().council_start_holds(
@@ -1159,6 +1196,11 @@ impl Gate<'_, '_> {
         }
         if self.round_left_in(req, log) {
             return Ok(GateStep::Running);
+        }
+        if let Some(machine) = parse_machine(&req.machine)
+            && let Some(step) = self.waits_to_hear(machine)?
+        {
+            return Ok(step);
         }
         let review = match self.review_setup(req) {
             Ok(Ok(review)) => review,

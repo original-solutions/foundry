@@ -471,10 +471,354 @@ mod interrupted_a_resume {
     }
 }
 
+mod a_session_its_worker_cut_off {
+    use super::interrupted_the_cap::{fail_the_session, resume_the_ended_session};
+    use super::*;
+
+    const NOT_HEARD: &str = "the worker had not heard from the coordinator";
+
+    fn cut_off_view(thread: SessionId, workspace: WorkspaceId) -> StoreView {
+        StoreView::builder()
+            .online(m1())
+            .online(m2())
+            .workspace(workspace_record(m2(), workspace, "w"))
+            .session(
+                session_record(m1(), thread, workspace, SessionState::Failed)
+                    .with(|body| body.cut_off = true),
+            )
+            .turn(turn_of(thread, workspace, 0, 1))
+            .build()
+    }
+
+    fn cut_off_the_session(rig: &mut Rig, thread: SessionId, workspace: WorkspaceId) {
+        rig.view = cut_off_view(thread, workspace);
+        never_written(rig);
+    }
+
+    fn made(k: u32) -> WorkspaceId {
+        WorkspaceId(uuid::Uuid::from_u128(0xc00 + u128::from(k)))
+    }
+
+    fn causes_of_interruptions(rig: &Rig, run: &RunId) -> Vec<String> {
+        rig.events(run)
+            .into_iter()
+            .filter(|event| event.event == "session_interrupted")
+            .map(|event| event.cause.unwrap()["reason"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn uses_none_of_the_interruption_resumes_and_a_failed_one_still_uses_one() {
+        let (mut rig, run) = failed_with_turns_unasked();
+        let mut thread = session();
+        let mut workspace = old();
+        for k in 1..=4 {
+            cut_off_the_session(&mut rig, thread, workspace);
+            thread = resume_the_ended_session(&mut rig, &run, k);
+            workspace = made(k);
+        }
+        for k in 5..=6 {
+            fail_the_session(&mut rig, thread, workspace);
+            thread = resume_the_ended_session(&mut rig, &run, k);
+            workspace = made(k);
+        }
+        assert_eq!(
+            causes_of_interruptions(&rig, &run),
+            [
+                "session-cut-off",
+                "session-cut-off",
+                "session-cut-off",
+                "session-cut-off",
+                "session-interrupted",
+                "session-interrupted"
+            ]
+        );
+        cut_off_the_session(&mut rig, thread, workspace);
+        thread = resume_the_ended_session(&mut rig, &run, 7);
+        fail_the_session(&mut rig, thread, made(7));
+        assert_eq!(
+            pass(&rig, &run),
+            ResumeStep::Stuck {
+                reason: "the session run ended as failed".into()
+            }
+        );
+    }
+
+    #[test]
+    fn is_resumed_under_a_cap_of_zero() {
+        let (mut rig, run) = failed_with_turns_unasked();
+        rig.config.limits.interruption_resumes = 0;
+        cut_off_the_session(&mut rig, session(), old());
+        resume_the_ended_session(&mut rig, &run, 1);
+        assert!(!rig.finished(&run));
+    }
+
+    #[test]
+    fn before_it_took_its_launch_is_resumed_and_is_not_a_failed_launch() {
+        let (mut rig, run) = failed_with_turns_unasked();
+        rig.view = StoreView::builder()
+            .online(m1())
+            .online(m2())
+            .workspace(workspace_record(m1(), old(), "w"))
+            .session(
+                session_record(m1(), session(), old(), SessionState::Failed)
+                    .with(|body| body.cut_off = true),
+            )
+            .turn(turn_of(session(), old(), 0, 0))
+            .build();
+        never_written(&rig);
+        pass_one(&rig, &run);
+        assert_eq!(causes_of_interruptions(&rig, &run), ["session-cut-off"]);
+    }
+
+    #[test]
+    fn on_a_machine_unreachable_since_is_resumed_and_uses_none() {
+        let (mut rig, run) = failed_with_turns_unasked();
+        rig.config.limits.interruption_resumes = 0;
+        rig.view = StoreView::builder()
+            .online(m2())
+            .unreachable(m1(), UNREACHABLE_FOR)
+            .workspace(workspace_record(m1(), old(), "w"))
+            .session(
+                session_record(m1(), session(), old(), SessionState::Failed)
+                    .with(|body| body.cut_off = true),
+            )
+            .build();
+        let step = pass(&rig, &run);
+        assert!(!matches!(step, ResumeStep::Stuck { .. }), "{step:?}");
+        assert_eq!(causes_of_interruptions(&rig, &run), ["session-cut-off"]);
+    }
+
+    #[test]
+    fn with_a_gate_failure_owed_to_it_is_resumed_under_a_cap_of_zero() {
+        let (mut rig, run) = failed_with_turns_unasked();
+        rig.config.limits.interruption_resumes = 0;
+        cut_off_the_session(&mut rig, session(), old());
+        let step = gate_failure_owed(&rig.ctx(), &run, 1, "failed").unwrap();
+        assert!(
+            matches!(step, ResumeStep::Archiving { resumes: 1, .. }),
+            "{step:?}"
+        );
+        assert_eq!(causes_of_interruptions(&rig, &run), ["session-cut-off"]);
+    }
+
+    #[test]
+    fn with_no_recorded_approval_goes_stuck_saying_the_worker_had_not_heard() {
+        let mut rig = Rig::on_fake();
+        let run = run_id(1);
+        rig.write(
+            &run,
+            Event::Claimed {
+                machine: m1().to_string(),
+                github_user: LOGIN.into(),
+            },
+        );
+        rig.moved(&run, State::Ready, State::Triage);
+        rig.step(&run, "approval-rechecked");
+        rig.write(&run, launch(Some(BRANCH), Some("main")));
+        rig.moved(&run, State::Triage, State::Building);
+        rig.fake.set_labels(REPO, ISSUE, &["factory:building"]);
+        rig.fake.set_assignees(REPO, ISSUE, &[LOGIN]);
+        cut_off_the_session(&mut rig, session(), old());
+        let step = pass(&rig, &run);
+        assert!(
+            matches!(&step, ResumeStep::Stuck { reason }
+                if reason.contains(NOT_HEARD) && reason.contains(messages::CANNOT_CONFIRM)),
+            "{step:?}"
+        );
+        let comment = the_stuck_comment(&rig);
+        assert!(comment.contains(NOT_HEARD), "{comment}");
+        assert!(!comment.contains("ended as failed"), "{comment}");
+        assert!(interruptions(&rig, &run).is_empty());
+    }
+}
+
+mod a_machine_that_stops_hearing_the_coordinator_before_its_resume_session {
+    use super::*;
+    use foundry_proto::factory::MachineHeld;
+    use foundry_proto::ids::ProjectId;
+
+    fn placed_and_made(unheard: &[ProjectId]) -> StoreView {
+        with_resume_workspace("fac/8-1-r1", None)
+            .held(
+                m2(),
+                MachineHeld {
+                    unheard: unheard.to_vec(),
+                    ..Default::default()
+                },
+            )
+            .build()
+    }
+
+    fn at_the_start(unheard: &[ProjectId]) -> (Rig, RunId) {
+        let (mut rig, run) = archived_and_waiting_for_a_machine();
+        resume_workspace_made(&mut rig, &run);
+        rig.view = placed_and_made(unheard);
+        (rig, run)
+    }
+
+    #[test]
+    fn starts_none_and_starts_one_in_the_same_workspace_once_it_hears() {
+        let (mut rig, run) = at_the_start(&[project_id()]);
+        for _ in 0..3 {
+            assert_eq!(
+                pass(&rig, &run),
+                ResumeStep::NeedsMachine(Placing::Resume { resumes: 1 })
+            );
+        }
+        assert!(start_calls(&rig).is_empty());
+        rig.view = placed_and_made(&[]);
+        rig.worker.on_create(Ok(fresh()));
+        assert_eq!(
+            placed_on(&rig, &run, m2()),
+            ResumeStep::Waiting(Wait::Workspace)
+        );
+        assert_eq!(
+            resumed(&mut rig, &run),
+            ResumeStep::Started {
+                resumes: 1,
+                session: resumed_session()
+            }
+        );
+        assert_eq!(start_calls(&rig).len(), 1);
+        assert_eq!(interruptions(&rig, &run).len(), 1);
+    }
+
+    #[test]
+    fn leaves_a_copy_that_is_an_orphan_while_another_is_asked_for() {
+        let (rig, run) = at_the_start(&[project_id()]);
+        let orphaned = || orphans(&rig.view, project_id(), &run, &rig.events(&run));
+        assert_eq!(orphaned(), vec![]);
+        pass(&rig, &run);
+        assert_eq!(orphaned(), vec![fresh()]);
+        rig.worker
+            .on_create(Err(WorkerError::Unreachable("timed out".into())));
+        placed(&rig.ctx(), &run, Target::Machine(m1())).unwrap_err();
+        assert!(read_round(&rig.events(&run)).unwrap().requested);
+        assert_eq!(orphaned(), vec![fresh()]);
+    }
+
+    #[test]
+    fn keeps_its_copy_there_when_it_is_placed_on_that_machine_again() {
+        let (rig, run) = at_the_start(&[project_id()]);
+        let orphaned = || orphans(&rig.view, project_id(), &run, &rig.events(&run));
+        pass(&rig, &run);
+        assert_eq!(orphaned(), vec![fresh()]);
+        rig.worker
+            .on_create(Err(WorkerError::Unreachable("timed out".into())));
+        placed(&rig.ctx(), &run, Target::Machine(m2())).unwrap_err();
+        let asked = read_round(&rig.events(&run)).unwrap();
+        assert!(asked.requested && asked.workspace.is_none());
+        assert_eq!(orphaned(), vec![], "asked for and not recorded");
+        rig.worker.on_create(Ok(fresh()));
+        pass(&rig, &run);
+        let made = read_round(&rig.events(&run)).unwrap();
+        assert_eq!(made.workspace, Some(fresh()));
+        assert_eq!(orphaned(), vec![], "recorded");
+    }
+
+    #[test]
+    fn keeps_a_feedback_round_s_copy_there_when_it_is_placed_on_that_machine_again() {
+        let rig = Rig::on_fake();
+        let run = run_id(1);
+        building(&rig, &run);
+        rig.write(
+            &run,
+            Event::FeedbackRelaunching {
+                n: 1,
+                branch: BRANCH.into(),
+                items: vec![],
+                message: String::new(),
+            },
+        );
+        let view = StoreView::builder()
+            .online(m1())
+            .online(m2())
+            .workspace(workspace_record(m2(), fresh(), "fac/8-1-f1"))
+            .build();
+        let orphaned = || orphans(&view, project_id(), &run, &rig.events(&run));
+        let asked = "feedback-requested 1 fac/8-1-f1".to_owned();
+        let made = format!("feedback-workspace 1 {}", fresh());
+        for (text, left) in [
+            (format!("feedback-machine 1 {}", m2()), vec![]),
+            (asked.clone(), vec![]),
+            (made.clone(), vec![]),
+            (
+                format!("feedback-machine-given-up 1 {}", m2()),
+                vec![fresh()],
+            ),
+            (format!("feedback-machine 1 {}", m2()), vec![]),
+            (asked, vec![]),
+            (made, vec![]),
+        ] {
+            rig.step(&run, &text);
+            assert_eq!(orphaned(), left, "after {text}");
+        }
+    }
+
+    #[test]
+    fn of_another_project_starts_it() {
+        let other = ProjectId(uuid::Uuid::from_u128(0x99));
+        let (mut rig, run) = at_the_start(&[other]);
+        assert!(matches!(
+            resumed(&mut rig, &run),
+            ResumeStep::Started { .. }
+        ));
+    }
+
+    #[test]
+    fn after_the_launch_was_sent_is_asked_again_in_the_same_workspace() {
+        let (mut rig, run) = at_the_start(&[]);
+        rig.worker
+            .on_start_session(Err(WorkerError::Unreachable("timed out".into())));
+        advance(&rig.ctx(), &run).unwrap_err();
+        rig.view = placed_and_made(&[project_id()]);
+        assert_eq!(
+            resumed(&mut rig, &run),
+            ResumeStep::Started {
+                resumes: 1,
+                session: resumed_session()
+            }
+        );
+        assert_eq!(start_calls(&rig).len(), 2);
+    }
+
+    #[test]
+    fn is_still_recorded_as_started_when_its_session_already_runs() {
+        let (mut rig, run) = at_the_start(&[]);
+        rig.worker
+            .on_start_session(Err(WorkerError::Unreachable("timed out".into())));
+        advance(&rig.ctx(), &run).unwrap_err();
+        rig.view = with_resume_workspace("fac/8-1-r1", None)
+            .held(
+                m2(),
+                MachineHeld {
+                    unheard: vec![project_id()],
+                    ..Default::default()
+                },
+            )
+            .session(session_record(
+                m2(),
+                resumed_session(),
+                fresh(),
+                SessionState::Working,
+            ))
+            .turn(turn_of(resumed_session(), fresh(), 0, 1))
+            .build();
+        assert_eq!(
+            pass(&rig, &run),
+            ResumeStep::Started {
+                resumes: 1,
+                session: resumed_session()
+            }
+        );
+    }
+}
+
 mod interrupted_the_cap {
     use super::*;
 
-    fn fail_the_session(rig: &mut Rig, thread: SessionId, workspace: WorkspaceId) {
+    pub(super) fn fail_the_session(rig: &mut Rig, thread: SessionId, workspace: WorkspaceId) {
         rig.view = StoreView::builder()
             .online(m1())
             .online(m2())
@@ -498,6 +842,10 @@ mod interrupted_the_cap {
         ws: WorkspaceId,
     ) -> SessionId {
         fail_the_session(rig, thread, ws);
+        resume_the_ended_session(rig, run, k)
+    }
+
+    pub(super) fn resume_the_ended_session(rig: &mut Rig, run: &RunId, k: u32) -> SessionId {
         let step = pass(rig, run);
         assert!(
             matches!(step, ResumeStep::Archiving { resumes, .. } if resumes == k),
@@ -5090,6 +5438,24 @@ mod a_turn_probe_that_keeps_failing {
         assert_eq!(rig.worker.calls(), vec![probe(1), probe(1), probe(1)]);
         assert!(is_skipped(&pass(&rig, &run)));
         assert_eq!(rig.worker.calls().len(), 3);
+    }
+
+    #[test]
+    fn in_a_session_its_worker_cut_off_goes_stuck_for_a_person_past_the_limit() {
+        let (mut rig, run) = failed_with_turns_unasked();
+        rig.view = StoreView::builder()
+            .online(m1())
+            .online(m2())
+            .workspace(workspace_record(m1(), old(), "w"))
+            .session(
+                session_record(m1(), session(), old(), SessionState::Failed)
+                    .with(|body| body.cut_off = true),
+            )
+            .turn(turn_of(session(), old(), 1, 32))
+            .build();
+        fails(&rig, &run);
+        minutes(&rig, 15);
+        goes_stuck(&rig, &run);
     }
 
     #[test]

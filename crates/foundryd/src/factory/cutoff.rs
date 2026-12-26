@@ -242,6 +242,7 @@ mod tests {
         store: Arc<Mutex<Store>>,
         clock: Arc<FakeClock>,
         freshness: Arc<Freshness>,
+        terminals: Arc<Terminals>,
         sessions: Arc<Sessions>,
         server: tokio::task::JoinHandle<()>,
     }
@@ -294,7 +295,7 @@ mod tests {
             )
             .unwrap();
             let sessions = Arc::new(
-                Sessions::new(me, store.clone(), terminals, data.path(), config)
+                Sessions::new(me, store.clone(), terminals.clone(), data.path(), config)
                     .with_git_home(git_home.path().to_path_buf())
                     .with_secrets(secrets),
             );
@@ -319,6 +320,7 @@ mod tests {
                 store,
                 clock,
                 freshness,
+                terminals,
                 sessions,
                 server,
             }
@@ -366,6 +368,11 @@ mod tests {
         fn state(&self, id: SessionId) -> Option<SessionState> {
             let store = self.store.lock().unwrap();
             store.session(id).unwrap().map(|record| record.body.state)
+        }
+
+        fn recorded_as_cut_off(&self, id: SessionId) -> bool {
+            let store = self.store.lock().unwrap();
+            store.session(id).unwrap().unwrap().body.cut_off
         }
 
         fn ended(&self, id: SessionId) -> bool {
@@ -468,6 +475,69 @@ mod tests {
                 });
             }
         })
+    }
+
+    fn holder_that_answers_nonsense(socket: &Path) -> tokio::task::JoinHandle<()> {
+        let listener = tokio::net::UnixListener::bind(socket).unwrap();
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let _ = foundry_holder::protocol::read_request(&mut stream).await;
+                    let _ = stream.write_all(&[0; 4]).await;
+                });
+            }
+        })
+    }
+
+    async fn ended_after_closes_that_failed(
+        holders: &[fn(&Path) -> tokio::task::JoinHandle<()>],
+    ) -> bool {
+        let f = Fx::new().await;
+        let session = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+        let mut cutoff = f.cutoff();
+        assert_eq!(cutoff.tick().await, []);
+        let socket = f.socket(session);
+        let aside = socket.with_extension("aside");
+        let paused = HolderStopped::of(f.terminal(session));
+        std::fs::rename(&socket, &aside).unwrap();
+        f.clock.advance(CUT_OFF_AFTER);
+        for holder in holders {
+            let holder = holder(&socket);
+            assert_eq!(cutoff.tick().await, []);
+            assert!(!f.ended(session));
+            holder.abort();
+            std::fs::remove_file(&socket).unwrap();
+        }
+
+        std::fs::rename(&aside, &socket).unwrap();
+        drop(paused);
+        let mut stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
+        stream
+            .write_all(&foundry_holder::protocol::Request::Close.encode())
+            .await
+            .unwrap();
+        f.until_ended(session).await;
+        f.recorded_as_cut_off(session)
+    }
+
+    #[tokio::test]
+    async fn a_close_the_holder_may_have_taken_keeps_the_session_cut_off() {
+        assert!(ended_after_closes_that_failed(&[holder_that_answers_nonsense]).await);
+    }
+
+    #[tokio::test]
+    async fn a_close_the_holder_refused_leaves_the_session_not_cut_off() {
+        assert!(!ended_after_closes_that_failed(&[refusing_holder]).await);
+    }
+
+    #[tokio::test]
+    async fn a_refused_close_after_one_the_holder_may_have_taken_keeps_the_session_cut_off() {
+        assert!(
+            ended_after_closes_that_failed(&[holder_that_answers_nonsense, refusing_holder]).await
+        );
     }
 
     #[tokio::test]
@@ -685,6 +755,37 @@ mod tests {
         assert_eq!(cutoff.tick().await, [workspace]);
         f.until_ended(session).await;
         assert_eq!(f.state(session), Some(SessionState::Failed));
+    }
+
+    #[tokio::test]
+    async fn a_session_the_cut_off_ends_is_recorded_as_cut_off() {
+        let f = Fx::new().await;
+        let (project, workspace) = (ProjectId::random(), WorkspaceId::random());
+        let session = f.start_factory(workspace, project).await;
+        let mut cutoff = f.cutoff();
+        assert_eq!(cutoff.tick().await, []);
+        assert!(!f.recorded_as_cut_off(session));
+
+        f.clock.advance(CUT_OFF_AFTER);
+        assert_eq!(cutoff.tick().await, [workspace]);
+        f.until_ended(session).await;
+        assert!(f.recorded_as_cut_off(session));
+    }
+
+    #[tokio::test]
+    async fn a_session_that_ends_any_other_way_is_not_recorded_as_cut_off() {
+        let f = Fx::new().await;
+        let project = ProjectId::random();
+        let (ended_in, died_in) = (WorkspaceId::random(), WorkspaceId::random());
+        let ended = f.start_factory(ended_in, project).await;
+        let died = f.start_factory(died_in, project).await;
+        f.sessions.end_factory(ended_in).await.unwrap();
+        f.terminals.close(f.terminal(died)).await.unwrap();
+        f.until_ended(ended).await;
+        f.until_ended(died).await;
+        assert_eq!(f.state(died), Some(SessionState::Failed));
+        assert!(!f.recorded_as_cut_off(ended));
+        assert!(!f.recorded_as_cut_off(died));
     }
 
     #[tokio::test]

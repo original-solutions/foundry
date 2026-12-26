@@ -3613,6 +3613,7 @@ mod field_lessons {
                     run: None,
                     origin: None,
                     director_thread: false,
+                    cut_off: false,
                 },
             };
             store.apply(&AnyRecord::Session(record), f.me).unwrap();
@@ -4210,6 +4211,7 @@ mod unsettle {
             run: None,
             origin: None,
             director_thread: false,
+            cut_off: false,
         }
     }
 
@@ -6635,6 +6637,7 @@ mod resume_on_its_account {
             run: None,
             origin: None,
             director_thread: false,
+            cut_off: false,
         };
         let id = body.id;
         let mut store = f.store.lock().unwrap();
@@ -9904,6 +9907,7 @@ mod scheduled {
                     run: None,
                     origin: Some(origin()),
                     director_thread: false,
+                    cut_off: false,
                 },
             };
             store.apply(&AnyRecord::Session(record), f.me).unwrap();
@@ -12961,6 +12965,7 @@ mod limit {
                             slot: run.slot,
                         }),
                         director_thread: false,
+                        cut_off: false,
                     },
                 })
             });

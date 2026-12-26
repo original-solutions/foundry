@@ -73,17 +73,25 @@ function Activity({ card, machines, now, reach }: { card: Placed; machines: Mach
       <span className="min-w-0 truncate text-(--flow-muted)">{text}</span>
     </>
   );
+  const waits = live.activity === "waiting_on_machine" && live.note;
   return (
-    <div role="status" aria-label={age === undefined ? text : `${text}, ${age}`} className="flex min-w-0 items-center gap-1.5 text-xs leading-[normal]">
-      {checks && live.pr_url ? (
-        <a href={`${live.pr_url}/checks`} target="_blank" rel="noreferrer" className="flex min-w-0 items-center gap-1.5 text-(--flow-muted) hover:underline">
-          {parts}
-        </a>
-      ) : (
-        parts
+    <>
+      <div role="status" aria-label={age === undefined ? text : `${text}, ${age}`} className="flex min-w-0 items-center gap-1.5 text-xs leading-[normal]">
+        {checks && live.pr_url ? (
+          <a href={`${live.pr_url}/checks`} target="_blank" rel="noreferrer" className="flex min-w-0 items-center gap-1.5 text-(--flow-muted) hover:underline">
+            {parts}
+          </a>
+        ) : (
+          parts
+        )}
+        {age !== undefined && <span className="ml-auto shrink-0 text-(--flow-dim)">{age}</span>}
+      </div>
+      {waits && (
+        <p data-wait-note className="text-xs leading-[17px] break-words text-(--flow-muted)">
+          {waits}
+        </p>
       )}
-      {age !== undefined && <span className="ml-auto shrink-0 text-(--flow-dim)">{age}</span>}
-    </div>
+    </>
   );
 }
 
