@@ -409,12 +409,14 @@ The config folder is written as one whose first-run setup is finished, so the ke
 
 | Question | Test | System | Claude Code version | Date | Result |
 |---|---|---|---|---|---|
-| A key approved once in a config folder is not asked about again there | `a_key_approved_once_in_a_config_folder_is_not_asked_about_again_there` | macOS |  |  | not run yet |
-| A key approved once in a config folder is not asked about again there | `a_key_approved_once_in_a_config_folder_is_not_asked_about_again_there` | Linux |  |  | not run yet |
+| A key approved once in a config folder is not asked about again there | `a_key_approved_once_in_a_config_folder_is_not_asked_about_again_there` | macOS | 2.1.358 | 2026-12-27 | not produced |
+| A key approved once in a config folder is not asked about again there | `a_key_approved_once_in_a_config_folder_is_not_asked_about_again_there` | Linux | 2.1.358 | 2026-12-27 | not produced |
 | A key at its spending limit returns `billing_error` or `rate_limit` | `a_key_at_its_spending_limit_returns_billing_error_or_rate_limit` | macOS | 2.1.358 | 2026-12-27 | not produced |
 | A key at its spending limit returns `billing_error` or `rate_limit` | `a_key_at_its_spending_limit_returns_billing_error_or_rate_limit` | Linux | 2.1.358 | 2026-12-27 | not produced |
 
 A result is `passed`, `failed`, `not produced` (no key at its limit could be had) or `not run yet`.
+
+**The first question is answered, though its test did not pass.** On 2026-12-27 a valid key whose account had too little credit was used on both systems. Claude Code asked about the key once in the new config folder. The second session on that folder did not ask, at its start or after its prompt. Only the test's last step failed, a turn the key pays for: `the approved key did not pay for a turn`. So the lines say `not produced`, and not `failed`.
 
 If the first fails, Claude keys are for manual sessions only. For the second, `billing_error` makes the key Failed and `rate_limit` makes it At limit.
 
