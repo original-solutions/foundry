@@ -1315,6 +1315,23 @@ fn no_machine_reason(refused: &placing::Refused) -> String {
     }
 }
 
+#[derive(Clone)]
+struct NoMachine {
+    reason: String,
+    kept: bool,
+    held: bool,
+}
+
+impl NoMachine {
+    fn said(&self, vims_why: Option<&str>) -> String {
+        if self.held {
+            self.reason.clone()
+        } else {
+            and_vims_reason(&self.reason, vims_why)
+        }
+    }
+}
+
 fn and_vims_reason(reason: &str, why: Option<&str>) -> String {
     match why {
         Some(why) => format!("{reason}, and Vims cannot take it: {why}"),
@@ -2413,7 +2430,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         // one whose claim takes no new slot when a machine was kept: no machine is kept from
         // that claim, and its own refusal is not kept here, as it would hide the kept machines
         // from the later claims that take a new slot.
-        let mut no_machine: Option<(String, bool)> = None;
+        let mut no_machine: Option<NoMachine> = None;
         let mut no_room = false;
         // Whether an unblocked ready issue was left for want of a slot or a machine, which makes
         // the project a waiting one. A claim that placement gave a machine and that was then
@@ -2548,11 +2565,11 @@ impl<'a, 'w> Pass<'a, 'w> {
                         && !k.info.session
                 })
                 .count();
-            if let Some((reason, kept)) = &no_machine
-                && !(freed > 0 && *kept)
-                && vims.is_none()
+            if let Some(refusal) = &no_machine
+                && !(freed > 0 && refusal.kept)
+                && (refusal.held || vims.is_none())
             {
-                leave(self, and_vims_reason(reason, vims_why.as_deref()));
+                leave(self, refusal.said(vims_why.as_deref()));
                 continue;
             }
             // Read before the blockers, so an issue the limit holds back costs no read. Such an
@@ -2616,20 +2633,36 @@ impl<'a, 'w> Pass<'a, 'w> {
             };
             // A machine of the fleet is picked and held under the book's lock: another project's
             // pass may have placed a run on it since this one began.
-            let placed = placing::place_claim(
-                world.view,
-                world.shared,
-                placing::For::project(&world.project.fleet_login, world.shared, world.project.id),
-                reserved,
-                &kept,
-                &[],
-            );
-            let target = match placed {
+            let place = |reserved: &mut Reserved<'_>, kept: &[placing::Kept]| {
+                placing::place_claim(
+                    world.view,
+                    world.shared,
+                    placing::For::project(
+                        &world.project.fleet_login,
+                        world.shared,
+                        world.project.id,
+                    ),
+                    reserved,
+                    kept,
+                    &[],
+                )
+            };
+            let target = match place(reserved, &kept) {
                 Ok(target) => target,
                 Err(refused) => {
-                    let reason = no_machine_reason(&refused);
+                    let kept = !refused.kept_for.is_empty();
+                    let refusal = NoMachine {
+                        reason: no_machine_reason(&refused),
+                        kept,
+                        held: kept && place(&mut reserved.counting(), &[]).is_ok(),
+                    };
                     if taken {
-                        no_machine = Some((reason.clone(), !refused.kept_for.is_empty()));
+                        no_machine = Some(refusal.clone());
+                    }
+                    if refusal.held {
+                        give_back(book);
+                        leave(self, refusal.said(vims_why.as_deref()));
+                        continue;
                     }
                     let room = vims.map(|kind| {
                         world
@@ -2644,12 +2677,12 @@ impl<'a, 'w> Pass<'a, 'w> {
                             no_room = true;
                             vims_why = Some(world.tracker.hide(&why));
                             give_back(book);
-                            leave(self, and_vims_reason(&reason, vims_why.as_deref()));
+                            leave(self, refusal.said(vims_why.as_deref()));
                             continue;
                         }
                         None => {
                             give_back(book);
-                            leave(self, and_vims_reason(&reason, vims_why.as_deref()));
+                            leave(self, refusal.said(vims_why.as_deref()));
                             continue;
                         }
                     }
