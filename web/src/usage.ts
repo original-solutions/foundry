@@ -1,5 +1,4 @@
-
-import { ApiError, post, refused } from "./api";
+import { ApiError, post, refused, within } from "./api";
 import type { UsageAnswer, UsagePoint } from "./generated/rest";
 import { readStoredJson, storeJson } from "./storage";
 
@@ -9,29 +8,8 @@ export type { UsageAnswer, UsagePoint } from "./generated/rest";
 
 export const USAGE_WAIT_MS = 30_000;
 
-export const NO_ANSWER = `no answer in ${USAGE_WAIT_MS / 1000} s`;
-
 export async function carriedPost(path: string, body: unknown, signal?: AbortSignal): Promise<Record<string, unknown>> {
-  signal?.throwIfAborted();
-  const stop = new AbortController();
-  let late = false;
-  const timer = setTimeout(() => {
-    late = true;
-    stop.abort();
-  }, USAGE_WAIT_MS);
-  const follow = () => stop.abort(signal?.reason);
-  signal?.addEventListener("abort", follow, { once: true });
-  let answer: { status: number; json: Record<string, unknown> };
-  try {
-    answer = await post(path, body, { signal: stop.signal });
-  } catch (error) {
-    if (late && !signal?.aborted) throw new Error(NO_ANSWER, { cause: error });
-    throw error;
-  } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener("abort", follow);
-  }
-  const { status, json } = answer;
+  const { status, json } = await within(USAGE_WAIT_MS, signal, (signal) => post(path, body, { signal }));
   if (status < 200 || status >= 300) throw refused(status, json);
   return json;
 }
