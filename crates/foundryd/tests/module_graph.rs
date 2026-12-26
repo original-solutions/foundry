@@ -3230,6 +3230,19 @@ mod rules_still_copied_after_161 {
         ("skills/deliver.rs", 2, "the bytes of a tar builder"),
     ];
 
+    const TRIES: &[(&str, usize, &str)] = &[
+        (
+            "factory/vims/relay/terminal.rs",
+            1,
+            "a viewer's renewal, skipped when the lock is held or poisoned",
+        ),
+        (
+            "join.rs",
+            1,
+            "a save, which may be held, and takes a poisoned lock",
+        ),
+    ];
+
     fn takes_a_result_by_hand(tokens: &[String]) -> usize {
         ["unwrap", "expect", "unwrap_or_else", "ok", "map_err"]
             .iter()
@@ -3260,6 +3273,19 @@ mod rules_still_copied_after_161 {
             counted(|tokens| count(tokens, &[".", "into_inner", "("])),
             inner,
             "take a mutex with crate::lock::lock"
+        );
+    }
+
+    #[test]
+    fn only_the_listed_files_try_a_lock_that_may_be_held() {
+        let listed = TRIES
+            .iter()
+            .map(|(path, n, _)| (path.to_string(), *n))
+            .collect();
+        assert_eq!(
+            counted(|tokens| count(tokens, &["try_lock"])),
+            listed,
+            "say here and in decision 164 what a poisoned lock means to a new try_lock"
         );
     }
 
