@@ -16,14 +16,15 @@ The resume step read a session with no state and a shown workspace as one whose 
 - The record Foundry keeps of the hosted run decides, not the time that has passed. A session with no state has ended when its workspace has an `end-turn`, a `stop` or a `remove` attempted. While an owner still shows a state, the session has not ended, whatever is recorded.
 - A workspace that sleeps between turns, or rests while its gate runs, has only `pause` and `start` recorded, so it is never read as ended.
 - Vims must answer in the same read. In an outage nothing is read as ended, and the run waits.
-- The run goes stuck at once, with `session-ended-badly` and the reason that the session on Vims ended without a result. No resume is spent, and the workspace is stopped and kept. On a run that is still building, the only thing that records such an end is a stop to stuck that was cut short before its decision was written. A resume would undo that decision, and it would remove the workspace the stop was keeping for a person.
-- The reason of the stop that was cut short is not recovered, because it was never written.
+- The run goes stuck at once, with `session-ended-badly` and the reason that the session on Vims ended without a result. No resume is spent, and the workspace is stopped and kept. A passing gate, a merged or closed pull request and a closed issue also record such an end on a run that is still building, but the gate step or the closed-issue step finishes those before this rule applies. What is left for the resume step is a stop to stuck that was cut short before its decision was written. A resume would undo that decision, and it would remove the workspace the stop was keeping for a person.
+- The reason of the stop that was cut short was never written, so the resume step looks for it again. It reads the issue live, not from the snapshot, and when the issue's text changed, the `factory:building` label was removed or someone else was assigned, the run goes stuck with that code and reason. A changed text matters most, because such a run must not be retried on the old approval. A cause that cannot be read again is lost, and the run says that the session on Vims ended without a result.
 - A result that was captured before the end and not read is not acted on. Its files stay on the kept workspace for the person who takes the run up.
 - Ending a session whose workspace already has a stop or a removal recorded, and that no owner holds, has nothing left to do. It answers done, so the stuck stop is written and the slot is freed.
 
 ## Code
 
 - `crates/foundryd/src/factory/runs/resume.rs`: `SESSION_ON_VIMS_ENDED`
+- `crates/foundryd/src/factory/runs/stop.rs`: `standing_cause`
 - `crates/foundryd/src/factory/worker.rs`: `session_ended`
 - `crates/foundryd/src/factory/vims/worker.rs`: `VimsView`, `end_recorded`
 - `crates/foundryd/src/factory/vims/worker/relay.rs`: `relay_end`
