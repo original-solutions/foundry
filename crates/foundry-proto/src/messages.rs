@@ -2177,6 +2177,17 @@ mod merge_queue_tests {
     #[test]
     fn turning_the_merge_queue_on_is_the_newest_thing_this_build_speaks() {
         assert_eq!(MERGE_QUEUE_SINCE, NEWER_KINDS_SINCE + 1);
-        assert_eq!(PROTOCOL, MERGE_QUEUE_SINCE);
+        const { assert!(PROTOCOL >= MERGE_QUEUE_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod antigravity_tests {
+    use super::*;
+
+    #[test]
+    fn running_antigravity_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(ANTIGRAVITY_SINCE, MERGE_QUEUE_SINCE + 1);
+        assert_eq!(PROTOCOL, ANTIGRAVITY_SINCE);
     }
 }

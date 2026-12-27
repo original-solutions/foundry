@@ -2391,7 +2391,7 @@ mod tests {
                 const START: &str = r#"{"model":"m","prompt":"go","provider":"codex"}"#;
                 const SIGN_IN: &str = r#"{"provider":"codex","label":"work"}"#;
 
-                async fn sent(
+                pub(super) async fn sent(
                     protocol: u16,
                     calls: &[(bool, &str)],
                 ) -> (Vec<(u16, serde_json::Value)>, Vec<serde_json::Value>) {
@@ -2475,6 +2475,83 @@ mod tests {
                         (false, r#"{"provider":"claude"}"#),
                     ];
                     let (answers, heard) = sent(AGENT_PROVIDERS_SINCE - 1, &calls).await;
+                    assert!(answers.iter().all(|(status, _)| *status == 202));
+                    assert_eq!(heard.len(), 2);
+                }
+            }
+
+            mod antigravity {
+                use foundry_proto::messages::{AGENT_PROVIDERS_SINCE, ANTIGRAVITY_SINCE};
+                use serde_json::{Value, json};
+
+                use super::agent_providers::sent;
+                use super::*;
+
+                const START: &str = r#"{"model":"m","prompt":"go","provider":"antigravity"}"#;
+                const SIGN_IN: &str = r#"{"provider":"antigravity"}"#;
+                const CODEX_START: &str = r#"{"model":"m","prompt":"go","provider":"codex"}"#;
+                const CODEX_SIGN_IN: &str = r#"{"provider":"codex","label":"work"}"#;
+
+                fn older(name: &str) -> (u16, Value) {
+                    let sentence = format!(
+                        "vps runs an older Foundry, which cannot run {name}. Update it first."
+                    );
+                    (503, json!({ "error": sentence }))
+                }
+
+                fn read(bodies: [&str; 2]) -> [Value; 2] {
+                    bodies.map(|body| serde_json::from_str(body).unwrap())
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_call_that_names_it_is_refused_for_an_older_owner_and_never_sent() {
+                    for protocol in [
+                        ACCOUNTS_SINCE - 1,
+                        AGENT_PROVIDERS_SINCE - 1,
+                        AGENT_PROVIDERS_SINCE,
+                        ANTIGRAVITY_SINCE - 1,
+                    ] {
+                        let (answers, heard) =
+                            sent(protocol, &[(true, START), (false, SIGN_IN)]).await;
+                        assert_eq!(
+                            answers,
+                            [older("Antigravity"), older("Antigravity")],
+                            "protocol {protocol}"
+                        );
+                        assert_eq!(heard, Vec::<Value>::new(), "protocol {protocol}");
+                    }
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_call_that_names_it_is_sent_to_an_owner_at_the_constant() {
+                    let (answers, heard) =
+                        sent(ANTIGRAVITY_SINCE, &[(true, START), (false, SIGN_IN)]).await;
+                    assert!(answers.iter().all(|(status, _)| *status == 202));
+                    assert_eq!(heard, read([START, SIGN_IN]));
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn codex_keeps_its_own_sentence_and_its_own_protocol() {
+                    let calls = [(true, CODEX_START), (false, CODEX_SIGN_IN)];
+                    let (answers, heard) = sent(ANTIGRAVITY_SINCE - 1, &calls).await;
+                    assert!(
+                        answers.iter().all(|(status, _)| *status == 202),
+                        "{answers:?}"
+                    );
+                    assert_eq!(heard, read([CODEX_START, CODEX_SIGN_IN]));
+
+                    let (answers, heard) = sent(AGENT_PROVIDERS_SINCE - 1, &calls).await;
+                    assert_eq!(answers, [older("Codex"), older("Codex")]);
+                    assert_eq!(heard, Vec::<Value>::new());
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_call_that_only_mentions_it_is_sent_to_an_older_owner() {
+                    let calls = [
+                        (true, r#"{"prompt":"antigravity","effort":"high"}"#),
+                        (false, r#"{"provider":"claude"}"#),
+                    ];
+                    let (answers, heard) = sent(ANTIGRAVITY_SINCE - 1, &calls).await;
                     assert!(answers.iter().all(|(status, _)| *status == 202));
                     assert_eq!(heard.len(), 2);
                 }

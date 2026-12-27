@@ -5538,3 +5538,33 @@ pub(crate) mod codex_sign_in {
         }));
     }
 }
+
+#[cfg(test)]
+mod antigravity {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_machine_that_signed_in_is_told_with_its_state_and_nothing_else() {
+        assert_eq!(
+            serde_json::to_value(Outcome::MachineSignedIn).unwrap(),
+            json!({ "state": "machine_signed_in" })
+        );
+    }
+
+    #[test]
+    fn the_outcomes_an_older_page_reads_are_written_as_before() {
+        for (outcome, written) in [
+            (Outcome::Pending, json!({ "state": "pending" })),
+            (
+                Outcome::Failed {
+                    reason: "why".into(),
+                },
+                json!({ "state": "failed", "reason": "why" }),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(outcome).unwrap(), written);
+        }
+    }
+}
