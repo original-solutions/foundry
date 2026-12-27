@@ -3009,6 +3009,14 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_project_is_found_by_its_id_and_an_unknown_id_finds_none() {
+        let settings = settings();
+        let held = &settings.projects[0];
+        assert_eq!(settings.project(held.id), Some(held));
+        assert_eq!(settings.project(ProjectId::random()), None);
+    }
+
+    #[test]
     fn a_project_is_found_by_its_name_trimmed_and_in_any_case() {
         let mut settings = settings();
         settings.projects[0].name = " Foundry ".into();

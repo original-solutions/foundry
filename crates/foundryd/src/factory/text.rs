@@ -983,6 +983,20 @@ mod tests {
     }
 
     #[test]
+    fn a_reason_is_one_trimmed_line_of_at_most_the_given_characters() {
+        assert_eq!(reason_line("  one\ntwo  ", 500), "one two");
+        assert_eq!(reason_line("one two", 4), "one");
+        assert_eq!(reason_line("ééé", 2), "éé");
+        assert_eq!(reason_line(" \n ", 5), "");
+    }
+
+    #[test]
+    fn line_ends_are_written_as_escapes() {
+        assert_eq!(escape_line_ends("a\r\nb"), "a\\r\\nb");
+        assert_eq!(escape_line_ends("a\tb"), "a\tb");
+    }
+
+    #[test]
     fn sanitize_replaces_control_and_invisible_characters_with_a_space() {
         assert_eq!(sanitize("a\u{1b}[31mb", false), "a [31mb");
         assert_eq!(sanitize("a\u{0}b\u{7f}c\u{85}d", false), "a b c d");

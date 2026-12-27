@@ -2272,6 +2272,12 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_text_with_nothing_left_is_prepared_as_none() {
+        assert_eq!(super::prepared(" one\r\n"), Some("one".to_owned()));
+        assert_eq!(super::prepared(" \r\n "), None);
+    }
+
     mod prepare_session_text {
         use super::*;
 

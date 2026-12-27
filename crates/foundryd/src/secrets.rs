@@ -1991,6 +1991,15 @@ mod tests {
     }
 
     #[test]
+    fn a_list_holds_a_login_whatever_its_case_and_only_whole() {
+        let logins = ["Octocat".to_owned(), "softfac-bot".to_owned()];
+        assert!(lists_login(&logins, "octocat"));
+        assert!(lists_login(&logins, "SOFTFAC-BOT"));
+        assert!(!lists_login(&logins, "octo"));
+        assert!(!lists_login(&[], "octocat"));
+    }
+
+    #[test]
     fn is_login_takes_39_characters_and_refuses_40() {
         assert!(is_login(&"a".repeat(39)));
         assert!(!is_login(&"a".repeat(40)));
