@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::File;
@@ -191,9 +192,15 @@ fn printable_word(word: &str) -> String {
     }
 }
 
+thread_local! {
+    static SHOWN: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
 fn show(text: &str) {
     let removed = REMOVED_TEXT.lock().unwrap_or_else(|held| held.into_inner());
-    println!("{}", printable(text, &removed));
+    let text = printable(text, &removed);
+    println!("{text}");
+    SHOWN.with_borrow_mut(|shown| *shown += &text);
 }
 
 fn write(path: &Path, text: &str) {
@@ -1219,6 +1226,12 @@ fn one_turn(rig: &Rig) -> (Line, Value) {
     (stop, last)
 }
 
+fn went_wrong(stop: &Line) {
+    if stop.seen["terminationReason"] == "ERROR" {
+        not_produced("the turn itself ended with an error");
+    }
+}
+
 fn hedgehog(text: &str) -> bool {
     text.to_lowercase().contains("hedgehog")
 }
@@ -1230,6 +1243,7 @@ mod row4 {
         let run = rig.start(rig.folder("session", Rules::Fixture), HEDGEHOG);
         let stop = run.stop_after(0);
         let stop = stop.expect("the turn that ended sent no `Stop`");
+        went_wrong(&stop);
         assert_eq!(stop.seen["terminationReason"], "NO_TOOL_CALL");
     }
 
@@ -1526,7 +1540,13 @@ mod row10 {
 
 struct Resumed {
     ended: String,
-    lines: Vec<Line>,
+    run: Run,
+}
+
+impl Resumed {
+    fn lines(&self) -> Vec<Line> {
+        self.run.folder.lines()
+    }
 }
 
 const LESSONS: &str = "Lesson LARKSPUR-41: boil the water before the tea.";
@@ -1545,19 +1565,18 @@ fn resumed(rig: &Rig, lessons: bool) -> Resumed {
     drop(run);
     let run = rig.launched(second, HEDGEHOG, Some(&ended), &[]);
     run.stop_after(0);
-    Resumed {
-        ended,
-        lines: run.folder.lines(),
-    }
+    Resumed { ended, run }
 }
 
 mod row17 {
     use super::*;
 
     pub fn stop_ran(rig: &Rig) {
-        let lines = resumed(rig, false).lines;
+        let resumed = resumed(rig, false);
+        let lines = resumed.lines();
         let stop = lines.iter().find(|line| line.event() == "Stop");
         let stop = stop.expect("the resumed session sent no `Stop`");
+        went_wrong(stop);
         assert_eq!(stop.seen["terminationReason"], "NO_TOOL_CALL");
     }
 
@@ -1569,8 +1588,7 @@ mod row17 {
 mod g1 {
     use super::*;
 
-    fn first_of_all() {
-        let rig = Rig::new();
+    pub fn first_of_all(rig: &Rig) {
         let run = rig.idle(Rules::Fixture);
         for prompt in [HEDGEHOG, "Read the file notes.txt, then reply DONE."] {
             let from = run.sent(prompt);
@@ -1588,7 +1606,7 @@ mod g1 {
     }
 
     by_hand! {
-        each_later_prompt_sends_a_pre_invocation_before_any_other_hook: first_of_all();
+        each_later_prompt_sends_a_pre_invocation_before_any_other_hook: first_of_all(&Rig::new());
     }
 }
 
@@ -1597,13 +1615,14 @@ mod g2 {
 
     pub fn keeps_all(rig: &Rig) {
         let resumed = resumed(rig, false);
+        let lines = resumed.lines();
         for event in ["PreInvocation", "Stop"] {
-            let sent = resumed.lines.iter().any(|line| line.event() == event);
+            let sent = lines.iter().any(|line| line.event() == event);
             assert!(sent, "the resumed session sent no {event}");
         }
-        let status = resumed.lines.iter().any(|line| line.kind == "status");
+        let status = lines.iter().any(|line| line.kind == "status");
         assert!(status, "the resumed session ran no status line command");
-        let of_the_hooks = resumed.lines.iter().filter(|line| line.kind == "hook");
+        let of_the_hooks = lines.iter().filter(|line| line.kind == "hook");
         for line in of_the_hooks {
             assert_eq!(line.conversation(), resumed.ended);
         }
@@ -1618,7 +1637,8 @@ mod g3 {
     use super::*;
 
     pub fn fires(rig: &Rig) {
-        let lines = resumed(rig, false).lines;
+        let resumed = resumed(rig, false);
+        let lines = resumed.lines();
         let sent = lines.iter().any(|line| line.event() == "SessionStart");
         assert!(sent, "the resumed session sent no `SessionStart`");
     }
@@ -1633,8 +1653,9 @@ mod g3 {
             .count()
     }
 
-    fn once() {
-        let lines = resumed(&Rig::new(), true).lines;
+    pub fn once(rig: &Rig) {
+        let resumed = resumed(rig, true);
+        let lines = resumed.lines();
         let stop = lines.iter().find(|line| line.event() == "Stop");
         let stop = stop.unwrap_or_else(|| not_produced("the resumed turn sent no `Stop`"));
         let transcript = std::fs::read(stop.seen["transcriptPath"].as_str().unwrap()).unwrap();
@@ -1654,15 +1675,14 @@ mod g3 {
 
     by_hand! {
         a_resume_sends_session_start: fires(&Rig::new());
-        a_resume_does_not_give_the_lessons_twice: once();
+        a_resume_does_not_give_the_lessons_twice: once(&Rig::new());
     }
 }
 
 mod g4 {
     use super::*;
 
-    fn cleared() {
-        let rig = Rig::new();
+    pub fn cleared(rig: &Rig) {
         let run = rig.idle(Rules::Fixture);
         let old = run.folder.lines();
         let old = old.iter().find(|line| line.event() == "Stop").unwrap();
@@ -1685,7 +1705,7 @@ mod g4 {
     }
 
     by_hand! {
-        clear_keeps_the_hooks_and_the_status_line_with_a_new_id: cleared();
+        clear_keeps_the_hooks_and_the_status_line_with_a_new_id: cleared(&Rig::new());
     }
 }
 
@@ -1969,7 +1989,14 @@ mod g10 {
             run.has_begun(),
             "`agy` ran no hook and no status line command: it refused an argument or a setting"
         );
-        run.stop_after(0);
+        let stop = run.stop_after(0);
+        let drawn = plain(&run.session.screen.lock().unwrap());
+        for refusal in ["stack_with_default", "unknown setting"] {
+            assert!(!drawn.contains(refusal), "the screen has {refusal:?}");
+        }
+        if let Some(stop) = &stop {
+            went_wrong(stop);
+        }
         let lines = run.folder.lines();
         let events = [
             "SessionStart",
@@ -1983,10 +2010,6 @@ mod g10 {
         }
         let status = lines.iter().any(|line| line.kind == "status");
         assert!(status, "no status line command ran");
-        let drawn = plain(&run.session.screen.lock().unwrap());
-        for refusal in ["stack_with_default", "unknown setting"] {
-            assert!(!drawn.contains(refusal), "the screen has {refusal:?}");
-        }
     }
 
     by_hand! {
@@ -2140,6 +2163,71 @@ mod rig {
             }
         }
         assert_eq!(said(STOP, row17::stop_ran), "passed");
+    }
+
+    #[test]
+    fn a_resumed_session_that_fails_shows_the_end_of_its_screen() {
+        let does = format!("[ -n \"$resumed\" ] && {{ echo connection lost; exit; }}\n{STOP}");
+        for test in [row17::stop_ran, g2::keeps_all, g3::fires, g3::once] {
+            SHOWN.take();
+            let said = said(&does, test);
+            let shown = SHOWN.take();
+            assert!(shown.contains("connection lost"), "{said}: {shown}");
+        }
+    }
+
+    #[test]
+    fn a_turn_that_ends_with_an_error_proves_nothing() {
+        let ends = |why: &str| [STOP.replace("NO_TOOL_CALL", why), STATUS.into()].join("\n");
+        for test in [row4::sends_stop, row17::stop_ran, g10::takes_them] {
+            let said_of = |why| said(&ends(why), test);
+            let error = said_of("ERROR");
+            assert!(error.starts_with("not produced"), "{error}");
+            let other = said_of("DONE");
+            assert!(failed(&other), "{other}");
+        }
+    }
+
+    const TURNS: &str = r#"id=c
+        turn() {
+            tell hook '{"hookEventName":"PreInvocation","conversationId":"'$id'","lastUserInput":"'"$1"'"}'
+            echo hedgehog
+            tell hook '{"hookEventName":"Stop","conversationId":"'$id'","terminationReason":"NO_TOOL_CALL"}'
+            tell status '{"agent_state":"idle","conversation_id":"'$id'"}'
+        }
+        turn READY"#;
+
+    #[test]
+    fn a_later_prompt_that_sends_no_hook_is_a_failure() {
+        let answers = r#"while read -r prompt; do turn "$prompt"; done"#;
+        let said_of = |then: &str| said(&format!("{TURNS}\n{then}"), g1::first_of_all);
+        assert_eq!(said_of(answers), "passed");
+        let silent = said_of(r#"read -r prompt; turn "$prompt"; read -r prompt"#);
+        assert!(failed(&silent), "{silent}");
+    }
+
+    #[test]
+    fn a_clear_that_drops_the_hooks_is_a_failure() {
+        let said_of = |then: &str| said(&format!("{TURNS}\nread -r clear\n{then}"), g4::cleared);
+        assert_eq!(said_of(r#"id=d; read -r prompt; turn "$prompt""#), "passed");
+        let silent = said_of("read -r prompt");
+        assert!(failed(&silent), "{silent}");
+    }
+
+    #[test]
+    fn a_setting_that_is_refused_on_the_screen_is_a_failure() {
+        let tools = r#"tell hook '{"hookEventName":"SessionStart"}'
+            tell hook '{"hookEventName":"PreToolUse"}'
+            tell hook '{"hookEventName":"PostToolUse"}'"#;
+        let said_of = |drawn: &str| {
+            let does = format!("echo '{drawn}'\n{tools}\n{STOP}\n{STATUS}");
+            said(&does, g10::takes_them)
+        };
+        assert_eq!(said_of("Welcome"), "passed");
+        for refusal in ["unknown setting", "stack_with_default is ignored"] {
+            let said = said_of(refusal);
+            assert!(said.contains("the screen has"), "{said}");
+        }
     }
 
     #[test]
