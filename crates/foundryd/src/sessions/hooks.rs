@@ -183,12 +183,20 @@ pub(super) async fn answered(
             ran_model: ran_model_of(&payload).map(str::to_owned),
             turn_id: turn_id_of(&payload).to_owned(),
         };
+        let (before_it, after_it) = if turn_failed {
+            (ended, None)
+        } else {
+            (None, ended)
+        };
+        let marked = match before_it {
+            Some(end) => mark_account(&inner, &live, end, give_up_at).await,
+            None => StatusCode::NO_CONTENT,
+        };
         let status = apply(&inner, &live, hook, &said, at_rest, give_up_at).await;
-        let status = match ended {
-            Some(end) if status == StatusCode::NO_CONTENT => {
-                mark_account(&inner, &live, end, give_up_at).await
-            }
-            _ => status,
+        let status = match after_it {
+            _ if status != StatusCode::NO_CONTENT => status,
+            Some(end) => mark_account(&inner, &live, end, give_up_at).await,
+            None => marked,
         };
         drop(applied_now);
         status
@@ -1518,6 +1526,10 @@ const CODEX_SHORT_WINDOWS: [&str; 3] = [" per second ", " per minute ", " per ho
 
 const CODEX_TIME_FOLLOWS: [&str; 3] = [" retry in ", " retry after ", " try again in "];
 
+const CODEX_SHORT_TIMES: [&str; 8] = [
+    "moment", "moments", "second", "seconds", "minute", "minutes", "hour", "hours",
+];
+
 const CODEX_STATUS_FOLLOWS: [&str; 2] =
     ["unexpected status ", "exceeded retry limit, last status: "];
 
@@ -1569,12 +1581,14 @@ fn says_the_quota_is_spent(message: &str) -> bool {
 
 fn says_the_limit_passes(message: &str) -> bool {
     let words = spaced_words(message);
-    let names_a_time = |before: &str| {
-        words
-            .split(before)
-            .skip(1)
-            .any(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+    let starts_with_a_time = |rest: &str| {
+        rest.starts_with(|c: char| c.is_ascii_digit())
+            || rest
+                .split(' ')
+                .take(4)
+                .any(|word| CODEX_SHORT_TIMES.contains(&word))
     };
+    let names_a_time = |before: &str| words.split(before).skip(1).any(starts_with_a_time);
     CODEX_SHORT_WINDOWS.iter().any(|text| words.contains(text))
         || CODEX_TIME_FOLLOWS.iter().any(|before| names_a_time(before))
 }
