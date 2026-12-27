@@ -57,6 +57,7 @@ use crate::terminals::{TerminalError, Terminals};
 use factory::FactoryLaunch;
 use state::{Event, Hook, next_state};
 
+pub mod antigravity_events;
 pub mod brief;
 pub mod claude;
 pub mod codex;
