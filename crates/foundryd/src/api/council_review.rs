@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use foundry_proto::factory::RunId;
+use foundry_proto::factory::{Provider, RunId};
 use foundry_proto::ids::{SessionId, WorkspaceId};
 use foundry_proto::settings::CouncilLens;
 use futures::future::BoxFuture;
@@ -124,8 +124,11 @@ pub(crate) trait CouncilHost: Send + Sync + 'static {
     fn end(&self, session: SessionId) -> BoxFuture<'static, ()>;
 }
 
-fn refused(failed: Failed) -> Refused {
+fn refused(failed: Failed, provider: Provider) -> Refused {
     match failed {
+        Failed::Session(SessionError::Account { said, .. }) if provider == Provider::Codex => {
+            Refused::Account(redact(&said))
+        }
         Failed::Session(SessionError::Account { reason, .. }) => {
             Refused::Account(reason.to_owned())
         }
@@ -220,6 +223,7 @@ impl CouncilHost for LiveCouncil {
     ) -> BoxFuture<'static, Result<SessionId, Refused>> {
         let workspaces = self.workspaces.clone();
         let sessions = self.sessions.clone();
+        let provider = start.provider;
         Box::pin(async move {
             workspaces
                 .start_in(workspace, move |worktree| async move {
@@ -229,7 +233,7 @@ impl CouncilHost for LiveCouncil {
                         .map_err(Failed::Session)
                 })
                 .await
-                .map_err(refused)
+                .map_err(|failed| refused(failed, provider))
         })
     }
 
@@ -714,13 +718,24 @@ impl Job {
                     None,
                 );
             };
+            let brief = match seat.provider {
+                Provider::Codex => match tokio::fs::canonicalize(worktree).await {
+                    Ok(whole) => council::codex_brief(lens, &whole),
+                    Err(error) => {
+                        let why = format!("the worktree is not resolved: {error}");
+                        return could(CouncilNoRun::Unprepared, why, None);
+                    }
+                },
+                Provider::Claude | Provider::Unknown => council::brief(lens),
+            };
             let start = CouncilStart {
+                provider: seat.provider,
                 project: self.start.project,
                 lens,
                 model: seat.model.clone(),
                 effort: seat.effort.clone(),
             };
-            let first = Message::new(council::SEAT_LINE.to_owned(), council::brief(lens));
+            let first = Message::new(council::SEAT_LINE.to_owned(), brief);
             match seats.open(self.workspace, start, first, stopped).await {
                 Ok(session) => opened.push((seat.clone(), session)),
                 Err(Refused::Account(reason)) => return CouncilReviewRead::Waits { reason },

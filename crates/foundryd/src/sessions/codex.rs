@@ -71,6 +71,7 @@ pub(super) struct Launch {
     pub(super) conversation: Option<String>,
     pub(super) first: Option<String>,
     pub(super) account: Account,
+    pub(super) start_in: Option<PathBuf>,
 }
 
 impl Launch {
@@ -100,6 +101,10 @@ impl Launch {
             env.push((KEY_VAR.into(), key.value.clone()));
         }
         env
+    }
+
+    pub(super) fn folder<'a>(&'a self, worktree: &'a Path) -> &'a Path {
+        self.start_in.as_deref().unwrap_or(worktree)
     }
 
     pub(super) fn profile(&self) -> PathBuf {

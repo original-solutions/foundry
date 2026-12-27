@@ -237,6 +237,9 @@ async fn decided(
     if !matches!(hook, Hook::PreToolUse | Hook::PreSkillShellCommand) {
         return None;
     }
+    if live.provider == Provider::Codex {
+        return None;
+    }
     let payload = payload.clone();
     if let Some((worktree, folder)) = inner.seat_roots(live.id) {
         return Some(

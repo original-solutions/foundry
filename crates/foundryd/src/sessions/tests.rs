@@ -7430,6 +7430,8 @@ mod codex_sessions {
     }
 
     mod seats {
+        use foundry_proto::ids::ProjectId;
+
         use foundry_proto::settings::CouncilLens;
 
         use super::*;
@@ -10762,6 +10764,7 @@ mod scheduled {
     fn launch() -> FactoryLaunch {
         let project = ProjectId::random();
         FactoryLaunch {
+            provider: Provider::Claude,
             id: SessionId::random(),
             mark: Mark {
                 owner: MarkOwner::Project(project),

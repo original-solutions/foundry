@@ -9121,6 +9121,7 @@ mod council_seat {
         let workspace = daemon.create_workspace(project, "gate").await;
         let sessions = daemon.sessions.clone();
         let start = crate::sessions::factory::CouncilStart {
+            provider: foundry_proto::factory::Provider::Claude,
             project,
             lens: foundry_proto::settings::CouncilLens::Correctness,
             model: MODEL.into(),

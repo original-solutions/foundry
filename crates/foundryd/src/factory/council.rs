@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::settings::CouncilLens;
@@ -427,8 +428,30 @@ fn instructions() -> String {
 }
 
 pub fn brief(lens: CouncilLens) -> String {
+    brief_with(
+        lens,
+        COUNCIL_PATCH_PATH,
+        COUNCIL_BODY_PATH,
+        "You may read the repository's files for context, and you never write, edit or run anything.",
+    )
+}
+
+pub fn codex_brief(lens: CouncilLens, worktree: &Path) -> String {
+    let whole = |path: &str| worktree.join(path).display().to_string();
+    brief_with(
+        lens,
+        &whole(COUNCIL_PATCH_PATH),
+        &whole(COUNCIL_BODY_PATH),
+        &format!(
+            "The repository is in `{}`. You may read its files for context, with commands that only read, and you never write or edit anything.",
+            worktree.display()
+        ),
+    )
+}
+
+fn brief_with(lens: CouncilLens, patch: &str, body: &str, may: &str) -> String {
     format!(
-        "# Council seat\n\nYou are one of three seats that review a pull request. {}\n\nThe diff from the base to the pull request's head is in `{COUNCIL_PATCH_PATH}`. The issue, the pull request's title and body, the project's council notes and the pull request's findings are in `{COUNCIL_BODY_PATH}`. You may read the repository's files for context, and you never write, edit or run anything. {DATA}\n\n## The rubric\n\n{RUBRIC}\n\n{}",
+        "# Council seat\n\nYou are one of three seats that review a pull request. {}\n\nThe diff from the base to the pull request's head is in `{patch}`. The issue, the pull request's title and body, the project's council notes and the pull request's findings are in `{body}`. {may} {DATA}\n\n## The rubric\n\n{RUBRIC}\n\n{}",
         lens_line(lens),
         instructions(),
     )

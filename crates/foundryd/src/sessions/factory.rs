@@ -23,7 +23,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use foundry_proto::factory::RunId;
+use foundry_proto::factory::{Provider, RunId};
 use foundry_proto::ids::{ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::settings::{CouncilLens, SharedSettings};
 use foundry_proto::state::SessionState;
@@ -115,6 +115,7 @@ pub struct ArbiterStart {
 
 #[derive(Clone, Debug)]
 pub struct CouncilStart {
+    pub provider: Provider,
     pub project: ProjectId,
     pub lens: CouncilLens,
     pub model: String,
@@ -123,9 +124,16 @@ pub struct CouncilStart {
 
 impl CouncilStart {
     pub fn for_seat(project: ProjectId, lens: CouncilLens, settings: &SharedSettings) -> Self {
-        let factory = settings.factory.clone().unwrap_or_default();
-        let (model, effort) = settings.council.model_and_effort(lens, &factory);
+        let (provider, model, effort) = match &settings.council.seat(lens).codex {
+            Some(codex) => (Provider::Codex, codex.model.clone(), codex.effort.clone()),
+            None => {
+                let factory = settings.factory.clone().unwrap_or_default();
+                let (model, effort) = settings.council.model_and_effort(lens, &factory);
+                (Provider::Claude, model, effort)
+            }
+        };
         Self {
+            provider,
             project,
             lens,
             model,
@@ -366,6 +374,7 @@ impl FactoryState {
 
 /// What [`Inner::start`] adds for a factory session. It holds the token, so it has no `Debug`.
 pub(super) struct FactoryLaunch {
+    pub provider: Provider,
     pub id: SessionId,
     pub mark: Mark,
     pub effort: String,
@@ -381,6 +390,62 @@ pub(super) struct FactoryLaunch {
     pub hub: Option<crate::skills::hub::Listed>,
     pub run: Option<RunId>,
     pub suite_elsewhere: bool,
+}
+
+struct GateKind {
+    mark: Mark,
+    args: FactoryArgs,
+    provider: Provider,
+}
+
+impl GateKind {
+    fn claude(mark: Mark, args: FactoryArgs) -> Self {
+        Self {
+            mark,
+            args,
+            provider: Provider::Claude,
+        }
+    }
+}
+
+pub(super) struct SeatFiles {
+    pub folder: PathBuf,
+    pub mark: Mark,
+    pub workspace: WorkspaceId,
+    pub body: Option<String>,
+    pub hider: turns::Hider,
+}
+
+pub(super) struct SeatPlace {
+    pub messages: PathBuf,
+    pub body: Option<PathBuf>,
+}
+
+impl SeatFiles {
+    pub(super) fn write(&self, worktree: &Path) -> Result<SeatPlace, SessionError> {
+        let messages = claude::private_dir(&self.folder.join(MESSAGES))?;
+        let folder = messages.parent().unwrap_or(&self.folder);
+        let body = write_files(
+            folder,
+            self.mark,
+            self.workspace,
+            self.body.as_deref(),
+            &self.hider,
+            true,
+        )?;
+        write_seat(folder, worktree)?;
+        Ok(SeatPlace { messages, body })
+    }
+}
+
+fn messages_home(folder: PathBuf, provider: Provider) -> Result<PathBuf, SessionError> {
+    if provider != Provider::Codex {
+        return Ok(folder);
+    }
+    std::fs::canonicalize(&folder).map_err(|source| SessionError::Io {
+        what: format!("{}: resolve the session's folder", folder.display()),
+        source,
+    })
 }
 
 /// Session `id`'s own folder, in the sessions folder `dir`.
@@ -1214,6 +1279,7 @@ async fn local_launch(
     })
     .await??;
     Ok(FactoryLaunch {
+        provider: Provider::Claude,
         id,
         mark: Mark::of(start.project, MarkKind::Build),
         effort: start.effort,
@@ -1315,6 +1381,7 @@ impl Sessions {
         let first_body = first.body;
         tokio::spawn(async move {
             let launch = FactoryLaunch {
+                provider: Provider::Claude,
                 comment,
                 ..local_launch(&inner, &worktree, start, generation, first_body).await?
             };
@@ -1340,7 +1407,8 @@ impl Sessions {
         first: Message,
     ) -> Result<SessionId, SessionError> {
         let mark = Mark::of(start.project, MarkKind::Gate);
-        self.start_gate_kind(workspace, worktree, start, first, mark, FactoryArgs::Local)
+        let kind = GateKind::claude(mark, FactoryArgs::Local);
+        self.start_gate_kind(workspace, worktree, start, first, kind)
             .await
     }
 
@@ -1352,15 +1420,9 @@ impl Sessions {
         first: Message,
     ) -> Result<SessionId, SessionError> {
         let mark = Mark::of(start.project, MarkKind::Review);
-        self.start_gate_kind(
-            workspace,
-            worktree,
-            start,
-            first,
-            mark,
-            FactoryArgs::Watching,
-        )
-        .await
+        let kind = GateKind::claude(mark, FactoryArgs::Watching);
+        self.start_gate_kind(workspace, worktree, start, first, kind)
+            .await
     }
 
     pub async fn start_arbiter_session(
@@ -1410,15 +1472,9 @@ impl Sessions {
             model: reader_model(kind).into(),
             effort: start.effort,
         };
-        self.start_gate_kind(
-            workspace,
-            worktree,
-            start,
-            first,
-            mark,
-            FactoryArgs::Arbiter,
-        )
-        .await
+        let kind = GateKind::claude(mark, FactoryArgs::Arbiter);
+        self.start_gate_kind(workspace, worktree, start, first, kind)
+            .await
     }
 
     pub async fn start_council_session(
@@ -1428,6 +1484,7 @@ impl Sessions {
         start: CouncilStart,
         first: Message,
     ) -> Result<SessionId, SessionError> {
+        let provider = start.provider;
         let start = GateStart {
             project: start.project,
             model: start.model,
@@ -1437,15 +1494,13 @@ impl Sessions {
             owner: MarkOwner::Project(start.project),
             kind: None,
         };
-        self.start_gate_kind(
-            workspace,
-            worktree,
-            start,
-            first,
+        let kind = GateKind {
             mark,
-            FactoryArgs::Council,
-        )
-        .await
+            args: FactoryArgs::Council,
+            provider,
+        };
+        self.start_gate_kind(workspace, worktree, start, first, kind)
+            .await
     }
 
     pub fn seat_reads_refused(&self, session: SessionId) -> u32 {
@@ -1494,6 +1549,7 @@ impl Sessions {
             let mut env = git_auth::helpers_off_env();
             env.push((claude::NO_AUTO_COMPACT_VAR.into(), "1".into()));
             let launch = FactoryLaunch {
+                provider: Provider::Claude,
                 id: SessionId::random(),
                 mark: Mark {
                     owner: MarkOwner::Director,
@@ -1675,10 +1731,14 @@ impl Sessions {
         worktree: &Path,
         start: GateStart,
         first: Message,
-        mark: Mark,
-        args: FactoryArgs,
+        kind: GateKind,
     ) -> Result<SessionId, SessionError> {
         check_body(&first)?;
+        let GateKind {
+            mark,
+            args,
+            provider,
+        } = kind;
         let generation = self.ends_so_far(workspace);
         let inner = self.inner.clone();
         let worktree = worktree.to_path_buf();
@@ -1692,6 +1752,7 @@ impl Sessions {
                 env.extend(local_env(&inner.data, &folder(&inner.dir, id)));
             }
             let launch = FactoryLaunch {
+                provider,
                 id,
                 mark,
                 effort: start.effort,
@@ -2009,10 +2070,14 @@ impl Inner {
         let written = match message.body {
             Some(text) => {
                 let hider = self.hider();
-                let path = blocking(move || write_body(&folder, &hider.hide_body(&text)?))
-                    .await
-                    .and_then(|r| r)
-                    .map_err(|error| SendRefused::after_count(error, prompts))?;
+                let provider = live.provider;
+                let path = blocking(move || {
+                    let folder = messages_home(folder, provider)?;
+                    write_body(&folder, &hider.hide_body(&text)?)
+                })
+                .await
+                .and_then(|r| r)
+                .map_err(|error| SendRefused::after_count(error, prompts))?;
                 Some(path)
             }
             None => None,
@@ -7871,6 +7936,7 @@ exec "$agent" "$@""#;
                     WorkspaceId::random(),
                     f.worktree.path(),
                     CouncilStart {
+                        provider: Provider::Claude,
                         project,
                         lens: foundry_proto::settings::CouncilLens::Correctness,
                         model: "opus".into(),
@@ -8083,6 +8149,7 @@ exec "$agent" "$@""#;
                     WorkspaceId::random(),
                     at,
                     CouncilStart {
+                        provider: Provider::Claude,
                         project,
                         lens: foundry_proto::settings::CouncilLens::Correctness,
                         model: "opus".into(),
@@ -8605,6 +8672,7 @@ exec "$agent" "$@""#;
 
         fn council(project: ProjectId) -> CouncilStart {
             CouncilStart {
+                provider: Provider::Claude,
                 project,
                 lens: CouncilLens::Intent,
                 model: MODEL.into(),
@@ -10397,6 +10465,7 @@ exec "$agent" "$@""#;
                 }
                 Start::Council => {
                     let seat = CouncilStart {
+                        provider: Provider::Claude,
                         project,
                         lens: CouncilLens::Correctness,
                         model: MODEL.into(),

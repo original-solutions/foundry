@@ -878,6 +878,11 @@ mod paused {
 }
 
 mod start {
+    use foundry_proto::factory::{
+        AccountKind, AccountRecord, AccountStatus, AgentCan, AgentHeld, IdentityKey, Plan, Provider,
+    };
+    use foundry_proto::ids::AccountId;
+
     use super::*;
 
     #[test]
@@ -994,6 +999,40 @@ mod start {
         );
     }
 
+    fn with_a_codex_seat() -> MachineHeld {
+        MachineHeld {
+            agents: vec![AgentHeld {
+                provider: Provider::Codex,
+                version: Some("0.180.0".into()),
+                models: Vec::new(),
+                seat: AgentCan {
+                    can: true,
+                    why: None,
+                },
+                build: AgentCan::default(),
+            }],
+            ..gate_machine()
+        }
+    }
+
+    fn openai_key() -> AccountRecord {
+        let id = AccountId::random();
+        AccountRecord {
+            id,
+            owner: machine(),
+            provider: Provider::Codex,
+            kind: AccountKind::ApiKey,
+            identity: IdentityKey::new("key", "council"),
+            email: "council".into(),
+            plan: Plan::default(),
+            directory: format!("/accounts/{id}"),
+            default_login: false,
+            status: AccountStatus::Ready,
+            at_limit: None,
+            removed: false,
+        }
+    }
+
     #[test]
     fn a_codex_seat_is_sent_its_agent_its_model_and_its_effort_and_the_others_stay() {
         let mut flow = begin(Review::Council);
@@ -1005,18 +1044,22 @@ mod start {
             model: Some("sonnet".into()),
             effort: Some("low".into()),
         };
+        flow.rig.view = built_at(&flow.run, SessionState::Idle, None, None, flow.turn)
+            .held(machine(), with_a_codex_seat())
+            .account(openai_key())
+            .build();
         flow.started();
 
         let starts = flow.starts();
         for seat in &starts[0].seats {
             if seat.lens == CouncilLens::ShippingRisk {
-                assert_eq!(seat.provider, foundry_proto::factory::Provider::Codex);
+                assert_eq!(seat.provider, Provider::Codex);
                 assert_eq!(
                     (seat.model.as_str(), seat.effort.as_str()),
                     ("gpt-5.5-codex", "xhigh")
                 );
             } else {
-                assert_eq!(seat.provider, foundry_proto::factory::Provider::Claude);
+                assert_eq!(seat.provider, Provider::Claude);
             }
         }
     }
