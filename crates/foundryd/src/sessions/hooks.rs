@@ -3831,6 +3831,7 @@ mod codex_failed_turn {
         for message in [
             "unexpected status 402 Payment Required: Payment is required., url: http://localhost/responses",
             "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan.",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. For more information on this error, read the docs., url: http://localhost/responses",
             "unexpected status 429 Too Many Requests: Quota exceeded. Check your plan and billing details., url: http://localhost/responses",
             "Quota exceeded. Check your plan and billing details.",
         ] {
@@ -3845,6 +3846,15 @@ mod codex_failed_turn {
             "unexpected status 429 Too Many Requests: Slow down., url: http://localhost/responses",
             "unexpected status 429 Too Many Requests: Quota exceeded for requests per minute, retry in 20s., url: http://localhost/responses",
             "unexpected status 429 Too Many Requests: Your per-minute quota resets in 20s.",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Quota exceeded for metric: requests, limit: 10 per minute, retry in 20s",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Limit: 10 requests per minute., url: http://localhost/responses",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. QuotaId: GenerateRequestsPerMinutePerProject",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Your per-second limit is 5.",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Limit: 100 requests per hour.",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Please retry in 20.5s.",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Retry after 20 seconds.",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Please try again in 20s.",
+            "unexpected status 429 Too Many Requests: Quota exceeded. Check your plan and billing details. Please retry in 20s.",
             "unexpected status 429 Too Many Requests: Slow down., url: http://quota.localhost/quota/responses",
             "unexpected status 500 Internal Server Error: Oops.",
             "exceeded retry limit, last status: 503 Service Unavailable",
