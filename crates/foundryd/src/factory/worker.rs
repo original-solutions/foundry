@@ -11,8 +11,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    HostKind, HostWorkspace, MachineHeld, OnHost, Power, Provider, ResumeFailure, RunId,
-    SessionTurn, TurnMode,
+    AccountRecord, HostKind, HostWorkspace, MachineHeld, OnHost, Power, Provider, ResumeFailure,
+    RunId, SessionTurn, TurnMode,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::PROTOCOL;
@@ -960,6 +960,7 @@ pub struct StoreView {
     samples: Vec<Record<MachineSample>>,
     held: BTreeMap<MachineId, MachineHeld>,
     protocols: BTreeMap<MachineId, u16>,
+    accounts: Vec<AccountRecord>,
 }
 
 #[derive(Default)]
@@ -1045,6 +1046,9 @@ impl StoreView {
                 builder.view.held.insert(machine, held);
             }
         }
+        builder.view.accounts = store.accounts().inspect_err(|error| {
+            tracing::warn!("factory: reading the AI accounts of the machines failed: {error}");
+        })?;
         let links = store.last_links();
         let whole = links.is_ok();
         builder.view.protocols = links.unwrap_or_else(|error| {
@@ -1184,9 +1188,17 @@ pub trait FleetView: Send + Sync {
     fn held(&self, target: Target) -> Option<&MachineHeld>;
 
     fn protocol(&self, target: Target) -> Option<u16>;
+
+    fn accounts(&self) -> &[AccountRecord] {
+        &[]
+    }
 }
 
 impl FleetView for StoreView {
+    fn accounts(&self) -> &[AccountRecord] {
+        &self.accounts
+    }
+
     fn workspace(&self, id: WorkspaceId) -> Option<&Record<Workspace>> {
         self.workspaces
             .iter()
@@ -1327,6 +1339,11 @@ impl FleetViewBuilder {
     /// Adds a terminal record.
     pub fn terminal(mut self, record: Record<Terminal>) -> Self {
         self.view.terminals.insert(record.body.id, record);
+        self
+    }
+
+    pub fn account(mut self, record: AccountRecord) -> Self {
+        self.view.accounts.push(record);
         self
     }
 
@@ -1722,6 +1739,10 @@ impl HostedView<'_> {
 }
 
 impl FleetView for HostedView<'_> {
+    fn accounts(&self) -> &[AccountRecord] {
+        self.fleet.accounts()
+    }
+
     fn workspace(&self, id: WorkspaceId) -> Option<&Record<Workspace>> {
         self.fleet.workspace(id)
     }

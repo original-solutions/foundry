@@ -24,7 +24,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use foundry_proto::factory::{FactorySettings, MachineHeld, ProjectFactory, RunId};
+use foundry_proto::factory::{
+    AccountStatus, FactorySettings, MachineHeld, ProjectFactory, Provider, RunId,
+};
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
     ARBITER_SINCE, COUNCIL_REVIEW_SINCE, CREATE_LOGIN_SINCE, DIRECTOR_CALLS_SINCE, DIRECTOR_SINCE,
@@ -32,7 +34,7 @@ use foundry_proto::messages::{
     SANDBOX_SINCE,
 };
 use foundry_proto::record::{MachineSample, Record};
-use foundry_proto::settings::{Limits, SharedSettings};
+use foundry_proto::settings::{CouncilLens, Limits, SharedSettings};
 
 use crate::factory::held::SANDBOX_NOT_SAID;
 use crate::factory::ledger::list::{RunInfo, holds_slot};
@@ -40,7 +42,7 @@ use crate::factory::worker::{FleetView, Target};
 use crate::machine::Over;
 use crate::placement;
 use crate::sandbox::SANDBOX_REASON;
-use crate::sessions::claude::{ClaudeVersion, OLDEST_PASSING};
+use crate::sessions::claude::{ClaudeVersion, OLDEST_PASSING, factory_candidate};
 
 /// The runs placed on each machine, each counting its machine one session fuller for every
 /// later pick: those [`place_claim`] picked with this one.
@@ -118,11 +120,13 @@ pub(crate) fn not_heard(machine: &str) -> String {
     format!("{machine}: {NOT_HEARD}")
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct For<'a> {
     login: &'a str,
     allowed: Option<BTreeSet<MachineId>>,
     heard: Option<ProjectId>,
+    claude_seats: bool,
+    codex_seats: Option<&'a SharedSettings>,
 }
 
 impl<'a> For<'a> {
@@ -131,10 +135,12 @@ impl<'a> For<'a> {
             login,
             allowed: None,
             heard: None,
+            claude_seats: true,
+            codex_seats: None,
         }
     }
 
-    pub fn project(login: &'a str, settings: &SharedSettings, project: ProjectId) -> Self {
+    pub fn project(login: &'a str, settings: &'a SharedSettings, project: ProjectId) -> Self {
         let allowed = allowed_machines(settings, project).map(|allowed| {
             settings
                 .machines
@@ -143,10 +149,13 @@ impl<'a> For<'a> {
                 .filter(|machine| allowed.contains(machine))
                 .collect()
         });
+        let on_codex = |lens: &CouncilLens| settings.council.seat(*lens).codex.is_some();
         For {
             login,
             allowed,
             heard: None,
+            claude_seats: !CouncilLens::ALL.iter().all(on_codex),
+            codex_seats: CouncilLens::ALL.iter().any(on_codex).then_some(settings),
         }
     }
 
@@ -168,6 +177,32 @@ impl<'a> For<'a> {
         self.allowed
             .as_ref()
             .filter(|_| need.keeps_to_allowed_machines())
+    }
+
+    fn codex_seat_reason(
+        &self,
+        view: &dyn FleetView,
+        machine: MachineId,
+        held: &MachineHeld,
+        need: Need,
+    ) -> Option<String> {
+        let settings = self
+            .codex_seats
+            .filter(|_| matches!(need, Need::Council | Need::Shadow))?;
+        let name = settings.machine_name(machine);
+        let Some(codex) = held
+            .agents
+            .iter()
+            .find(|agent| agent.provider == Provider::Codex)
+        else {
+            return Some(format!("Codex is not installed on {name}."));
+        };
+        if !codex.seat.can {
+            return Some(codex.seat.why.clone().unwrap_or_else(|| {
+                format!("{name} has not reported that it can run a Codex seat.")
+            }));
+        }
+        no_factory_account(view, settings, machine)
     }
 
     pub fn only_allows(&self, machines: &[MachineId]) -> bool {
@@ -514,7 +549,7 @@ pub fn could_take<'a>(
             view.online(target)
                 && !paused.contains(machine)
                 && allowed.is_none_or(|allowed| allowed.contains(machine))
-                && not_held(view.held(target), view.protocol(target), who.login, need).is_none()
+                && not_held(view, *machine, &who, need).is_none()
                 && !who.unheard(view.held(target), need)
         })
         .collect()
@@ -666,7 +701,7 @@ fn pick(
         // be out of date.
         let online = view.online(target);
         let why = if online {
-            not_held(view.held(target), view.protocol(target), who.login, need)
+            not_held(view, machine, who, need)
         } else {
             None
         };
@@ -867,12 +902,9 @@ fn kept_for(machine: MachineId, held: Option<&MachineHeld>, kept: &[Kept]) -> Ve
 
 /// Why a machine that holds `held` cannot take a run of `login`, or `None` when it can. The
 /// login is matched in its exact case, as the machine's secret store looks its token up.
-fn not_held(
-    held: Option<&MachineHeld>,
-    speaks: Option<u16>,
-    login: &str,
-    need: Need,
-) -> Option<String> {
+fn not_held(view: &dyn FleetView, machine: MachineId, who: &For<'_>, need: Need) -> Option<String> {
+    let target = Target::Machine(machine);
+    let (held, speaks, login) = (view.held(target), view.protocol(target), who.login);
     if let Need::Thread { .. } = need {
         let why: Vec<String> = [
             below(speaks, SANDBOX_SINCE, "SANDBOX_SINCE"),
@@ -918,12 +950,15 @@ fn not_held(
         ),
         Need::Run | Need::Gate | Need::Thread { .. } => {}
     }
-    if matches!(
-        need,
-        Need::Run | Need::Gate | Need::GateSession | Need::Council | Need::Shadow
-    ) {
+    let runs_claude = match need {
+        Need::Run | Need::Gate | Need::GateSession => true,
+        Need::Council | Need::Shadow => who.claude_seats,
+        _ => false,
+    };
+    if runs_claude {
         why.extend(claude_code_reason(held));
     }
+    why.extend(who.codex_seat_reason(view, machine, held, need));
     if matches!(
         need,
         Need::Run | Need::GateSession | Need::Council | Need::Shadow
@@ -931,6 +966,25 @@ fn not_held(
         why.extend(sandbox_reason(held));
     }
     (!why.is_empty()).then(|| why.join(", "))
+}
+
+fn no_factory_account(
+    view: &dyn FleetView,
+    settings: &SharedSettings,
+    machine: MachineId,
+) -> Option<String> {
+    let Some(account) = factory_candidate(view.accounts(), settings, machine, Provider::Codex)
+    else {
+        return Some("no OpenAI API key or endpoint".to_owned());
+    };
+    let status = match account.status {
+        AccountStatus::Ready => return None,
+        AccountStatus::AtLimit => "At limit",
+        AccountStatus::SignedOut => "Signed out",
+        AccountStatus::Failed => "Failed",
+        AccountStatus::Unknown => "Unknown",
+    };
+    Some(format!("{} is {status}", account.email))
 }
 
 fn sandbox_reason(held: &MachineHeld) -> Option<String> {
@@ -1006,6 +1060,23 @@ mod tests {
     use foundry_proto::units::Bytes;
 
     const LOGIN: &str = "rawphp";
+
+    fn not_held(
+        held: Option<&MachineHeld>,
+        speaks: Option<u16>,
+        login: &str,
+        need: Need,
+    ) -> Option<String> {
+        let machine = MachineId::random();
+        let mut builder = StoreView::builder();
+        if let Some(held) = held {
+            builder = builder.held(machine, held.clone());
+        }
+        if let Some(speaks) = speaks {
+            builder = builder.speaks(machine, speaks);
+        }
+        super::not_held(&builder.build(), machine, &For::any(login), need)
+    }
 
     fn sample(owner: MachineId, sessions: u32, load_per_core: f64) -> Record<MachineSample> {
         Record {

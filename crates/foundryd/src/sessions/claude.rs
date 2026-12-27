@@ -1397,6 +1397,7 @@ pub enum Refusal {
     Failed,
     TurnFailed,
     NoAccount(Provider),
+    NoFactoryKey,
     Gone,
     Changed,
     Disabled,
@@ -1410,7 +1411,7 @@ impl Refusal {
             Self::AtLimit => "account_at_limit",
             Self::Failed => "account_failed",
             Self::TurnFailed => "account_turn_failed",
-            Self::NoAccount(_) => "no_account",
+            Self::NoAccount(_) | Self::NoFactoryKey => "no_account",
             Self::Gone => "account_gone",
             Self::Changed => "account_changed",
             Self::Disabled => "account_disabled",
@@ -1434,6 +1435,9 @@ impl Refusal {
             ),
             Self::NoAccount(Provider::Codex) => format!("No Codex account is on {machine}."),
             Self::NoAccount(_) => format!("No Claude account is signed in on {machine}."),
+            Self::NoFactoryKey => {
+                format!("Codex factory work needs an OpenAI API key or an endpoint on {machine}.")
+            }
             Self::Gone => format!(
                 "{email} is no longer signed in on {machine}: its sign-in directory is gone. Start a new session to use another account."
             ),
@@ -1481,11 +1485,34 @@ fn chosen<'a>(
     provider: Provider,
     pick: Option<&IdentityKey>,
 ) -> Option<&'a AccountRecord> {
+    first_usable(records, settings, me, provider, |record| {
+        pick.is_none_or(|pick| *pick == record.identity)
+    })
+}
+
+pub(crate) fn factory_candidate<'a>(
+    records: &'a [AccountRecord],
+    settings: &SharedSettings,
+    machine: MachineId,
+    provider: Provider,
+) -> Option<&'a AccountRecord> {
+    first_usable(records, settings, machine, provider, |record| {
+        provider != Provider::Codex || !record.kind.is_subscription()
+    })
+}
+
+fn first_usable<'a>(
+    records: &'a [AccountRecord],
+    settings: &SharedSettings,
+    me: MachineId,
+    provider: Provider,
+    takes: impl Fn(&AccountRecord) -> bool,
+) -> Option<&'a AccountRecord> {
     let mut usable: Vec<&AccountRecord> = records
         .iter()
         .filter(|record| startable(me, provider)(record))
         .filter(|record| barred(settings, provider, &record.identity).is_none())
-        .filter(|record| pick.is_none_or(|pick| *pick == record.identity))
+        .filter(|record| takes(record))
         .collect();
     usable.sort_by_key(|record| {
         let at = place(settings, provider, &record.identity);
@@ -2013,6 +2040,27 @@ impl Login {
             directory: candidate.directory.clone(),
         };
         self.with_codex_key(account).await
+    }
+
+    pub(super) async fn choose_codex_for_factory_work(
+        &self,
+        try_again: bool,
+    ) -> Result<codex::Account, SessionError> {
+        let none = Refusal::NoFactoryKey;
+        let Some(held) = self.held.get() else {
+            return Err(none.refused("", "this machine"));
+        };
+        let (records, settings) = held.read().await?;
+        let machine = machine_name(&settings, held.me);
+        let candidate = factory_candidate(&records, &settings, held.me, Provider::Codex)
+            .ok_or_else(|| none.refused("", &machine))?;
+        judged(candidate, try_again)
+            .map_err(|refusal| refusal.refused(&candidate.email, &machine))?;
+        self.with_codex_key(SessionAccount {
+            identity: candidate.identity.clone(),
+            directory: candidate.directory.clone(),
+        })
+        .await
     }
 
     pub async fn resume(&self, account: &SessionAccount) -> Result<Option<PathBuf>, SessionError> {
