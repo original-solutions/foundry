@@ -8,7 +8,7 @@ Status: approved 2026-12-03. Drafted from a brainstorm the same day. Claude, Gem
 
 Foundry is open source, but a session cannot start without a model gateway. `Sessions::gateway_now` refuses every start, manual or factory, when `FOUNDRY_GATEWAY_URL` or the `gateway` secret is missing (`crates/foundryd/src/sessions/mod.rs:910`). `launch` then sets `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` on every child (`mod.rs:946`), and those override any login Claude Code has. Someone with plain Claude Code and no CLIProxyAPI cannot use Foundry at all.
 
-This is step 1 of three. Step 2 adds Codex CLI for manual sessions. Step 3 adds Grok Build. Gemini (`agy`) waits for its own spec: it says when it needs a person ([antigravity-contract.md](../antigravity-contract.md)). Each later step gets its own spec. This one changes Claude only.
+This is step 1 of three. Step 2 adds Codex CLI, and its spec is [agent-providers.md](agent-providers.md). Step 3 adds Grok Build. Gemini (`agy`) waits for its own spec: it says when it needs a person ([antigravity-contract.md](../antigravity-contract.md)). Each later step gets its own spec. This one changes Claude only.
 
 ## Goal
 
@@ -33,7 +33,7 @@ Out:
 - Showing other machines' modes. Each machine's mode is local. Showing it fleet-wide needs a wire field, and nothing needs it yet.
 - Passing more variables from the installing shell into the service (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_USE_BEDROCK` and the like). A person who wants them sets them in the service's environment by hand. `service.rs` keeps copying only `PATH`, `FOUNDRY_GATEWAY_URL`, `FOUNDRY_PORT` and `CLAUDE_CONFIG_DIR`.
 - Counting usage or limits of a machine on its own login. The gateway's cooldown view does not cover it.
-- A provider added as a raw API key. Foundry runs vendors' CLIs and never calls a model API itself.
+- A provider's own API key. A person adds one as an account ([agent-providers.md](agent-providers.md), AP19). Foundry runs vendors' CLIs and never calls a model API itself.
 
 ## Decisions
 
