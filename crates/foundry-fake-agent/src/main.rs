@@ -30,6 +30,8 @@
 //! reads as `wait_prompt` does, prints `LINE=` and a JSON string, and fires no hook. With a
 //! non-empty argument it reads until a line starts with that text, or the input ends.
 
+mod agy;
+
 use std::collections::BTreeMap;
 use std::io::{BufRead as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -115,6 +117,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.split_first() {
         Some((first, rest)) if first == "codex" => codex(rest),
+        Some((first, rest)) if first == "agy" => agy::main(rest),
         _ => run(Cli::parse()),
     };
     match result {
