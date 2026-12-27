@@ -15296,3 +15296,66 @@ mod limit {
         }
     }
 }
+
+mod antigravity {
+    use foundry_proto::factory::Provider;
+
+    use super::*;
+
+    async fn taken_up_as(f: &mut Fixture, id: SessionId, provider: Provider) {
+        f.until_state(id, SessionState::Idle).await;
+        f.server.abort();
+        let _ = (&mut f.server).await;
+        let next = Sessions::new(
+            f.me,
+            f.store.clone(),
+            f.terminals.clone(),
+            f.data.path(),
+            f.sessions.inner.config.clone(),
+        )
+        .with_secrets(f.secrets.clone())
+        .with_folders(crate::workspaces::folder_in);
+        drop(std::mem::replace(&mut f.sessions, next));
+        let mut body = f.record(id).unwrap().body;
+        body.provider = provider;
+        let owner = f.me;
+        f.store
+            .lock()
+            .unwrap()
+            .write_own(|version| {
+                AnyRecord::Session(Record {
+                    owner,
+                    version,
+                    deleted: false,
+                    body,
+                })
+            })
+            .unwrap();
+        std::fs::remove_file(f.given_file(id)).unwrap();
+        f.sessions.adopt().await;
+    }
+
+    #[tokio::test]
+    async fn only_a_claude_session_taken_up_gets_the_gateway_key_and_is_held() {
+        for (provider, claude) in [
+            (Provider::Claude, true),
+            (Provider::Codex, false),
+            (Provider::Antigravity, false),
+        ] {
+            let mut f =
+                Fixture::new("- hook: {event: SessionStart}\n- wait_input\n- exit: 0\n").await;
+            let id = f.start().await;
+            taken_up_as(&mut f, id, provider).await;
+
+            let given = std::fs::read_to_string(f.given_file(id)).unwrap_or_default();
+            assert_eq!(given.contains(&f.key), claude, "{provider:?}");
+            let live = f.sessions.inner.live(id).expect("taken up");
+            assert_eq!(
+                live.first_pending.load(Ordering::SeqCst),
+                claude,
+                "{provider:?}"
+            );
+            assert_eq!(f.record(id).unwrap().body.provider, provider);
+        }
+    }
+}

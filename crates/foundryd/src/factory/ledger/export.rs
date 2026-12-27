@@ -133,10 +133,7 @@ fn write_whole(dir: &Path, name: &str, text: &str) -> Result<(), ExportError> {
         path: path.clone(),
         source,
     };
-    match fs::remove_file(&part) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(failed(error)),
-        _ => {}
-    }
+    crate::removal::gone(fs::remove_file(&part)).map_err(failed)?;
     let written = fs::OpenOptions::new()
         .write(true)
         .create_new(true)

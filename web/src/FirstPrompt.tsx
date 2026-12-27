@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { outlined } from "./AddAccount";
 import { jumpKey } from "./JumpPalette";
+import { sendsNow } from "./shortcut";
 
 export const sendKey = jumpKey === "⌘K" ? "⌘ Enter" : "Ctrl Enter";
 
@@ -54,7 +55,7 @@ export function FirstPrompt({
             onFiles(Array.from(e.clipboardData.files));
           }}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+            if (sendsNow(e)) {
               e.preventDefault();
               e.currentTarget.form?.requestSubmit();
             }

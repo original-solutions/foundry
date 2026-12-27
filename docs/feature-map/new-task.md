@@ -1,12 +1,12 @@
 # New task
 
-A user starts Claude on a task from the first-run screen, the New task dialog or the jump palette, and adds a session or shell to a workspace that already exists.
+A user starts Claude or Codex on a task from the first-run screen, the New task dialog or the jump palette, and adds a session or shell to a workspace that already exists.
 
-Source: web/src/Launchpad.tsx, web/src/slashSkills.ts, web/src/FirstPrompt.tsx, web/src/FirstRepo.tsx, web/src/NewTask.tsx, web/src/NewSession.tsx, web/src/SplitTasks.tsx, web/src/Composer.tsx, web/src/composerPlan.ts, web/src/ScheduleFields.tsx, web/src/composerDraft.tsx, web/src/Attachments.tsx, web/src/launch.ts
+Source: web/src/Launchpad.tsx, web/src/slashSkills.ts, web/src/FirstPrompt.tsx, web/src/FirstRepo.tsx, web/src/NewTask.tsx, web/src/NewSession.tsx, web/src/SplitTasks.tsx, web/src/Composer.tsx, web/src/composerPlan.ts, web/src/ScheduleFields.tsx, web/src/composerDraft.tsx, web/src/Attachments.tsx, web/src/launch.ts, web/src/ModelPicker.tsx, web/src/EffortPicker.tsx, web/src/accounts.ts
 
 ## Sub-features
 
-- **First-run screen**: with no workspaces and no live factory runs, `/` opens on heading `What should Claude work on?` with the task box, project, base, model and workspace fields, and the list `What you will see`.
+- **First-run screen**: with no workspaces and no factory run live, held up or ready to build, `/` opens on heading `What should Claude work on?` with the task box, project, base, model and workspace fields, and the list `What you will see`.
 - **First repo step**: with no project at all, the screen asks for a repo before the task box shows.
 - **Dialog start**: the top bar's button `New task` opens dialog `New task`.
 - **Name and branch**: the task text names the workspace and branch. A name typed into `Workspace name` replaces it.
@@ -16,8 +16,9 @@ Source: web/src/Launchpad.tsx, web/src/slashSkills.ts, web/src/FirstPrompt.tsx, 
 - **Skill suggestions**: a task box holding only `/` and a name lists the skills in the hub of the machine the on menu names, this machine's for Vims, and every fleet machine's with let Foundry choose or Repeat on; `Tab` or `Enter` fills in `/<name> `.
 - **Split**: a task written as a list starts one workspace per item.
 - **Attach files**: files go with the task, and their paths are added to the first prompt.
-- **New session**: another Claude session in an existing workspace.
+- **New session**: another Claude or Codex session in an existing workspace.
 - **Model and effort**: the task box's button `Model <model>`, with a chevron that points up while open, opens the model picker: group `Models` with a button per known model, textbox `Search models` and `Custom model…`. Combobox `Effort` beside it picks the effort. On a named machine without start choices, or on Vims, `Effort` shows `auto` and cannot be changed, and no effort is sent. Otherwise the effort goes with each start: in the session body on this machine or a named machine with start choices; in the `POST /api/workspaces` body, and in the session body when the chosen machine takes start choices, for `Let Foundry choose`; and in the `POST /api/schedules` body for `Repeat`.
+- **Codex**: in both pickers, on this machine or a named one that has Codex, group `Provider` has buttons `Claude` (pressed at first) and `Codex`. `Codex` swaps in the machine's Codex models, or textbox `Model` when none could be read, and `Effort` starts on `auto`. Without Codex the picker shows only `Claude` and `Codex is not installed on <machine>.` `Let Foundry choose`, Vims and Repeat start Claude.
 - **Stored defaults**: New task and New session start on the model and effort set under Settings → AI accounts.
 - **New shell**: a plain shell in an existing workspace.
 - **Jump palette task**: the palette's last row starts a task from what you typed, and `⌘ Enter` / `Ctrl Enter` in the palette does the same from any option. A number that matches nothing, such as `4242` or `#4242`, gets no such row. With nothing typed, option `New task` opens the dialog empty. With two or more projects the row names the project the dialog opens set to and `Tab` lists the others.
@@ -26,7 +27,7 @@ Source: web/src/Launchpad.tsx, web/src/slashSkills.ts, web/src/FirstPrompt.tsx, 
 
 ## How to get to it (user POV)
 
-- First-run screen: open `/` on a fleet with no workspaces and no live factory runs.
+- First-run screen: open `/` on a fleet with no workspaces and no factory run live, held up or ready to build.
 - Button `New task` in the top bar (role `banner`), on every page.
 - Button `Jump to` in the top bar, or `⌘K` / `Ctrl K`. With nothing typed, click option `New task` (below the session rows, not first) to open the dialog empty. Type words and pick option `New task “<words>”`, or press `⌘ Enter` / `Ctrl Enter` with any option picked (with nothing typed it opens the dialog empty). A number that matches nothing offers no `New task` row and `⌘ Enter` does nothing; add a word (`4242 things`). With two or more projects the option is `New task “<words>” in <project>`: a project name typed as the first word, with or without a colon, picks it and leaves the task (`storefront add a dark mode toggle` → `New task “add a dark mode toggle” in storefront`), else the open terminal's project, else the project `Filter Flow` shows, else the first project. `Tab` on it lists listbox `Actions for New task “<words>” in <project>` with options `New task in <project>`, its own project first; each opens dialog `New task` with that project's radio checked. The wide preview (region `Preview of New task “<words>” in <project>`) reads `In <project>.` and why (`You typed it first.`, `The project of the terminal you have open.`, `Flow shows only its cards.` or `The first project, since nothing typed or open names one.`) and list `Tab lists` (driven on the seed stack, four projects: `storefront add a dark mode toggle`, Enter, radio `storefront` checked; `cart coupon`, `⌘ Enter` on the first option opens the dialog with `cart coupon`).
 - `⌘ Enter` / `Ctrl Enter` in the task box presses `Start`.
@@ -61,7 +62,7 @@ Preconditions:
 
 ## Gotchas
 
-- The first-run screen shows whenever the fleet has no workspaces and no live factory runs, including after every workspace is archived. A live factory run, such as one waiting for its pull request to merge, keeps `/` on the Flow columns; a held-up run does not.
+- The first-run screen shows whenever the fleet has no workspaces and no factory work, including after every workspace is archived. A live factory run, such as one waiting for its pull request to merge, a held-up run or an issue ready to build keeps `/` on the Flow columns.
 - The first repo step (heading `Two steps to Claude at work`, textbox `Repo URL`, textbox `Project name`, button `Add`) needs a fleet with no project. `demo` must stay, so it is not driven here. Likewise the `Projects` dialog's `Add a project` only shows with no projects.
 - The `Machine` combobox replaces `on this machine` only with a second machine or Vims. Paste or drop and the Share messages were not driven. Attaching 12 files keeps 10 and alerts `At most 10 files. Left out many-11.txt, many-12.txt.`; removing a chip clears that alert and moves the keyboard to the next chip's `Remove` button, or to `Attach files` after the last.
 - A task text matching an existing workspace is not refused. The name is numbered instead (`fm-newtask-custom-2`). Only a name typed into `Workspace name` is refused.
@@ -71,7 +72,7 @@ Preconditions:
 - `Start` is disabled with no task text, even with files attached.
 - `Start` is also disabled when the machine menu is set to a named machine, this machine or Vims, and the task starts with `/<name>` for a skill some machine's hub holds but that machine's hub lacks. The line under the box reads `<machine name> has no <name> skill. Pick a machine that has it, or let Foundry choose.`: the session would open on `Unknown command`, so pick a machine whose hub has the skill or choose `let Foundry choose`, which places it on one. Skill suggestions then list only that machine's hub. It needs a second machine with a different hub, so it is not driven here; it follows the component tests of #2080.
 - `Start 3` keeps you on the Flow board. Every other start moves to the new terminal.
-- A skill task's workspace is named from the whole command, `foundry:weekly-deps bump everything`, on branch `foundry-weekly-deps-bump-everything`.
+- A skill task's workspace is named from the whole command, `weekly-deps bump everything`, on branch `weekly-deps-bump-everything`.
 - The jump palette's option uses curly quotes: `New task “<words>”`.
 - A palette query that is only a number, with or without `#`, and that matches nothing reads `No issue or pull request #<n> is on the Flow board.`, lists no option and `Enter` does nothing. A number that matches a row keeps the New task row: with workspace `fm-newtask-4242`, `4242` lists `fm-newtask-4242 / opus fm-newtask-4242 Ready`, `New shell in fm-newtask-4242` and `New task “4242”`, and `Enter` opens the session's terminal. Clicking `New task “4242”` opens dialog `New task` with `4242`. `#4242` matches nothing there and shows the message. Add a word for a task that starts with a number: `4242 things` still offers `New task “4242 things”`.
 - The dialog never keeps a draft.

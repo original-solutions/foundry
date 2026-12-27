@@ -62,7 +62,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use foundry_proto::factory::Provider;
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::messages::{ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE};
+use foundry_proto::messages::{ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, ANTIGRAVITY_SINCE};
 use serde::Deserialize;
 
 use super::{Api, ApiError, error, on_store, redact};
@@ -445,9 +445,14 @@ pub(super) async fn carry(State(api): State<Api>, request: Request, next: Next) 
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok());
     let speaks = api.peers.protocols().get(&owner).copied();
+    if speaks.is_some_and(|speaks| speaks < ANTIGRAVITY_SINCE)
+        && names(parts.uri.path(), &body, Provider::Antigravity)
+    {
+        return older_for_agent(&machine_name(&api, owner).await, "Antigravity");
+    }
     let body = if speaks.is_some_and(|speaks| speaks < AGENT_PROVIDERS_SINCE) {
-        if names_codex(parts.uri.path(), &body) {
-            return older_for_codex(&machine_name(&api, owner).await);
+        if names(parts.uri.path(), &body, Provider::Codex) {
+            return older_for_agent(&machine_name(&api, owner).await, "Codex");
         }
         if starts(parts.uri.path()) {
             claude_left_out(body)
@@ -525,11 +530,11 @@ fn signs_in(path: &str) -> bool {
     )
 }
 
-fn names_codex(path: &str, body: &[u8]) -> bool {
+fn names(path: &str, body: &[u8], provider: Provider) -> bool {
     (starts(path) || signs_in(path))
         && serde_json::from_slice::<serde_json::Value>(body).is_ok_and(|body| {
             body.get("provider")
-                .is_some_and(|provider| provider == Provider::Codex.as_str())
+                .is_some_and(|named| named == provider.as_str())
         })
 }
 
@@ -570,10 +575,10 @@ fn older(speaks: Option<u16>) -> bool {
     speaks.is_some_and(|speak| speak < ACCOUNTS_SINCE)
 }
 
-fn older_for_codex(name: &str) -> Response {
+fn older_for_agent(name: &str, agent: &str) -> Response {
     error(
         StatusCode::SERVICE_UNAVAILABLE,
-        format!("{name} runs an older Foundry, which cannot run Codex. Update it first."),
+        format!("{name} runs an older Foundry, which cannot run {agent}. Update it first."),
     )
 }
 
@@ -2391,7 +2396,7 @@ mod tests {
                 const START: &str = r#"{"model":"m","prompt":"go","provider":"codex"}"#;
                 const SIGN_IN: &str = r#"{"provider":"codex","label":"work"}"#;
 
-                async fn sent(
+                pub(super) async fn sent(
                     protocol: u16,
                     calls: &[(bool, &str)],
                 ) -> (Vec<(u16, serde_json::Value)>, Vec<serde_json::Value>) {
@@ -2475,6 +2480,83 @@ mod tests {
                         (false, r#"{"provider":"claude"}"#),
                     ];
                     let (answers, heard) = sent(AGENT_PROVIDERS_SINCE - 1, &calls).await;
+                    assert!(answers.iter().all(|(status, _)| *status == 202));
+                    assert_eq!(heard.len(), 2);
+                }
+            }
+
+            mod antigravity {
+                use foundry_proto::messages::{AGENT_PROVIDERS_SINCE, ANTIGRAVITY_SINCE};
+                use serde_json::{Value, json};
+
+                use super::agent_providers::sent;
+                use super::*;
+
+                const START: &str = r#"{"model":"m","prompt":"go","provider":"antigravity"}"#;
+                const SIGN_IN: &str = r#"{"provider":"antigravity"}"#;
+                const CODEX_START: &str = r#"{"model":"m","prompt":"go","provider":"codex"}"#;
+                const CODEX_SIGN_IN: &str = r#"{"provider":"codex","label":"work"}"#;
+
+                fn older(name: &str) -> (u16, Value) {
+                    let sentence = format!(
+                        "vps runs an older Foundry, which cannot run {name}. Update it first."
+                    );
+                    (503, json!({ "error": sentence }))
+                }
+
+                fn read(bodies: [&str; 2]) -> [Value; 2] {
+                    bodies.map(|body| serde_json::from_str(body).unwrap())
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_call_that_names_it_is_refused_for_an_older_owner_and_never_sent() {
+                    for protocol in [
+                        ACCOUNTS_SINCE - 1,
+                        AGENT_PROVIDERS_SINCE - 1,
+                        AGENT_PROVIDERS_SINCE,
+                        ANTIGRAVITY_SINCE - 1,
+                    ] {
+                        let (answers, heard) =
+                            sent(protocol, &[(true, START), (false, SIGN_IN)]).await;
+                        assert_eq!(
+                            answers,
+                            [older("Antigravity"), older("Antigravity")],
+                            "protocol {protocol}"
+                        );
+                        assert_eq!(heard, Vec::<Value>::new(), "protocol {protocol}");
+                    }
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_call_that_names_it_is_sent_to_an_owner_at_the_constant() {
+                    let (answers, heard) =
+                        sent(ANTIGRAVITY_SINCE, &[(true, START), (false, SIGN_IN)]).await;
+                    assert!(answers.iter().all(|(status, _)| *status == 202));
+                    assert_eq!(heard, read([START, SIGN_IN]));
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn codex_keeps_its_own_sentence_and_its_own_protocol() {
+                    let calls = [(true, CODEX_START), (false, CODEX_SIGN_IN)];
+                    let (answers, heard) = sent(ANTIGRAVITY_SINCE - 1, &calls).await;
+                    assert!(
+                        answers.iter().all(|(status, _)| *status == 202),
+                        "{answers:?}"
+                    );
+                    assert_eq!(heard, read([CODEX_START, CODEX_SIGN_IN]));
+
+                    let (answers, heard) = sent(AGENT_PROVIDERS_SINCE - 1, &calls).await;
+                    assert_eq!(answers, [older("Codex"), older("Codex")]);
+                    assert_eq!(heard, Vec::<Value>::new());
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_call_that_only_mentions_it_is_sent_to_an_older_owner() {
+                    let calls = [
+                        (true, r#"{"prompt":"antigravity","effort":"high"}"#),
+                        (false, r#"{"provider":"claude"}"#),
+                    ];
+                    let (answers, heard) = sent(ANTIGRAVITY_SINCE - 1, &calls).await;
                     assert!(answers.iter().all(|(status, _)| *status == 202));
                     assert_eq!(heard.len(), 2);
                 }

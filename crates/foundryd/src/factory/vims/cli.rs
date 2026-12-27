@@ -16,8 +16,9 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::answer::{self, OpState, Streams};
-use super::{Call, Exec, Refusal, Tty, Vims, VimsError, one_line, tty_args};
+use super::{Call, Exec, Refusal, Tty, Vims, VimsError, tty_args};
 use crate::clock::Clock;
+use crate::factory::text::escape_line_ends;
 use crate::process;
 use crate::secrets::{self, Secrets};
 
@@ -169,7 +170,7 @@ fn opened(data: &Value) -> &Value {
 fn quoted(text: &str) -> String {
     let kept = crate::tail::tail_bytes(text, QUOTED);
     let cut = if kept.len() < text.len() { "…" } else { "" };
-    format!("{cut}{}", one_line(kept))
+    format!("{cut}{}", escape_line_ends(kept))
 }
 
 /// The JSON object `text` answers: all of it, or its last line, or, when `any_line`, its last

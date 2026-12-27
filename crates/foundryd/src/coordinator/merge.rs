@@ -1211,12 +1211,7 @@ fn get(settings: &SharedSettings, key: &StampKey) -> Option<Value> {
             .map(SettingValue::Machine),
         SettingKey::Priority => (!settings.priority.is_empty())
             .then(|| SettingValue::Priority(settings.priority.clone())),
-        SettingKey::Project(id) => settings
-            .projects
-            .iter()
-            .find(|p| p.id == *id)
-            .cloned()
-            .map(SettingValue::Project),
+        SettingKey::Project(id) => settings.project(*id).cloned().map(SettingValue::Project),
         SettingKey::Limits(id) => settings.limits.get(id).cloned().map(SettingValue::Limits),
         SettingKey::Factory => settings.factory.clone().map(SettingValue::Factory),
         SettingKey::ProjectFactory(id) => settings

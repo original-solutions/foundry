@@ -120,6 +120,11 @@ pub fn prepare_session_text(text: &str) -> String {
     escape_for_github(&prepared)
 }
 
+pub fn prepared(text: &str) -> Option<String> {
+    let text = prepare_session_text(text);
+    (!text.is_empty()).then_some(text)
+}
+
 /// What [`prepare_session_text`] does, except that a text over [`OUTPUT_TAIL_LIMIT`] characters
 /// keeps its last ones under a first line `[cut]`. For command output, where the error is at
 /// the end.
@@ -2265,6 +2270,12 @@ mod tests {
                 "the run passed its time limit; a launch attempt may have started a session (launch command id softfac:rawphp__softfac__7__1:launch)"
             );
         }
+    }
+
+    #[test]
+    fn a_text_with_nothing_left_is_prepared_as_none() {
+        assert_eq!(super::prepared(" one\r\n"), Some("one".to_owned()));
+        assert_eq!(super::prepared(" \r\n "), None);
     }
 
     mod prepare_session_text {

@@ -18,7 +18,7 @@ const KEY_PROVIDER: &str = "foundry";
 const EFFORT: &str = "model_reasoning_effort";
 const SHORT_HOOK_SECONDS: i64 = 3;
 
-const REMOVED: [&str; 7] = [
+pub(super) const REMOVED: [&str; 7] = [
     "OPENAI_API_KEY",
     "CODEX_API_KEY",
     "CODEX_ACCESS_TOKEN",
@@ -271,9 +271,7 @@ fn session_of(profile: &str) -> Option<SessionId> {
 }
 
 fn remove(profile: &Path) {
-    if let Err(error) = std::fs::remove_file(profile)
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
+    if let Err(error) = crate::removal::gone(std::fs::remove_file(profile)) {
         tracing::warn!(profile = %profile.display(), %error, "the session's Codex profile was not removed");
     }
 }

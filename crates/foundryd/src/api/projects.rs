@@ -22,7 +22,7 @@
 //! checks the name, live workspaces and a removed project again as it numbers the edit
 //! ([`crate::coordinator`]), `409` too. Only this machine checks an id another project holds. A
 //! remove lands when no machine holds the record of a workspace being made, and a split fleet holds
-//! neither rule; the rest answer through [`edit_status`]. No project answer names a repo
+//! neither rule; the rest answer through [`ApiError`]. No project answer names a repo
 //! ([`redact`](crate::secrets::redact)); a factory config answer can, in the opened pull request's
 //! url and in GitHub's failure text, every stored secret hidden.
 
@@ -40,9 +40,7 @@ use foundry_proto::settings::{Edit, Project};
 use serde::{Deserialize, Serialize};
 
 use super::actions::conflict;
-use super::{
-    ApiError, Body, answered, created, edit_status, not_carried, on_store, parse_id, unprocessable,
-};
+use super::{ApiError, Body, answered, created, not_carried, on_store, parse_id, unprocessable};
 use crate::attention::{Acting, Retrier, acting_for, no_answer};
 use crate::coordinator::{Coordinator, holding};
 use crate::factory::config::{self, ConfigErrors};
@@ -97,7 +95,7 @@ async fn add(
     let settings = on_store(&projects.store, |store| store.settings()).await?;
     let id = add.id.unwrap_or_else(ProjectId::random);
     // The caller's own add, sent again after it landed: the same answer, and nothing sent.
-    if let Some(held) = settings.projects.iter().find(|p| p.id == id) {
+    if let Some(held) = settings.project(id) {
         if held.name == name && held.repo == repo {
             return Ok(created(id));
         }
@@ -129,7 +127,7 @@ async fn remove(
         Ok((store.settings()?, holding(store, id)?))
     })
     .await?;
-    let Some(project) = settings.projects.iter().find(|p| p.id == id) else {
+    let Some(project) = settings.project(id) else {
         return Err(ApiError::NotFound(format!("no project {id} here")));
     };
     let names: Vec<String> = live
@@ -162,7 +160,7 @@ async fn rename(
 ) -> Result<Response, ApiError> {
     let id = parse_id(&id, "project", ProjectId)?;
     let settings = on_store(&projects.store, |store| store.settings()).await?;
-    let Some(held) = settings.projects.iter().find(|p| p.id == id) else {
+    let Some(held) = settings.project(id) else {
         return Err(ApiError::NotFound(format!("no project {id} here")));
     };
     let name = project_name(&rename.name)?;
@@ -200,7 +198,7 @@ fn project_name(name: &str) -> Result<&str, ApiError> {
 async fn edit(projects: &Projects, edit: Edit) -> Result<(), ApiError> {
     match projects.coordinator.edit(edit).await {
         Ok(_) => Ok(()),
-        Err(e) => Err(ApiError::Rejected(edit_status(&e), e.to_string())),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -379,7 +377,7 @@ async fn propose_config(
 async fn config_target(configs: &Configs, id: &str) -> Result<Target, ApiError> {
     let id = parse_id(id, "project", ProjectId)?;
     let settings = on_store(&configs.store, |store| store.settings()).await?;
-    let Some(project) = settings.projects.iter().find(|p| p.id == id) else {
+    let Some(project) = settings.project(id) else {
         return Err(ApiError::NotFound(format!("no project {id} here")));
     };
     let Some(repo) = github_repo(&project.repo) else {

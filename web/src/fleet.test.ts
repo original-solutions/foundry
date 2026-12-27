@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AnyRecord, FactoryStatus, HostSession, MachineHeld, ManualWorkspace, UiMessage } from "./api";
-import { apply, applyBatch, buildSessionHeld, buildSessionLetGo, offlineCount, rankedMachines, waitingReleases, branchOf, builtByFactory, liveMachines, supersedes, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, machineName, needingRows, relayOwner, relayState, rows, runStage, settledSessions, terminalRunning, withFactory, type MachineView, type WorkspaceView } from "./fleet";
+import { apply, applyBatch, buildSessionHeld, buildSessionLetGo, offlineCount, workspaceIn, rankedMachines, waitingReleases, branchOf, builtByFactory, liveMachines, supersedes, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, machineName, needingRows, relayOwner, relayState, rows, runStage, settledSessions, terminalRunning, withFactory, type MachineView, type WorkspaceView } from "./fleet";
 import type { AccountRecord } from "./generated/wire";
 import type { Glyph } from "./labels";
 import { factoryStatus, heldUp, liveRun, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
@@ -1529,5 +1529,18 @@ describe("the model version a session ran", () => {
     expect(view(gone).workspaces[0].ended).toEqual({ model: "opus 5.6", state: "finished", since: NOW - 1000 });
     const talked = { ...gone, body: { ...gone.body, conversation: "c1" } } as AnyRecord;
     expect(view(talked).settled).toMatchObject([{ id: "s1", model: "opus 5.6", ranModel: "claude-opus-5-6" }]);
+  });
+});
+
+describe("workspaceIn", () => {
+  const machines = fleet([sample(ME, 1), sample(OTHER, 1), workspace(ME, "w1", "one"), workspace(OTHER, "w2", "two")], settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] }));
+
+  it("gives a workspace with the machine that holds it", () => {
+    expect(workspaceIn(machines, "w2")?.workspace.id).toBe("w2");
+    expect(workspaceIn(machines, "w2")?.machine.id).toBe(OTHER);
+  });
+
+  it("gives nothing for a workspace no machine holds", () => {
+    expect(workspaceIn(machines, "w3")).toBeUndefined();
   });
 });

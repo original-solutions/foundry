@@ -411,12 +411,8 @@ pub(super) async fn plain_factory(worktree: &Path) -> Result<(), String> {
 }
 
 pub(super) async fn remove_stale(worktree: &Path, path: &str) -> Result<(), String> {
-    match tokio::fs::remove_file(worktree.join(path)).await {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            Err(format!("{path} cannot be removed: {error}"))
-        }
-        _ => Ok(()),
-    }
+    crate::removal::gone(tokio::fs::remove_file(worktree.join(path)).await)
+        .map_err(|error| format!("{path} cannot be removed: {error}"))
 }
 
 pub(super) async fn write_new(worktree: &Path, path: &str, bytes: &[u8]) -> Result<(), String> {

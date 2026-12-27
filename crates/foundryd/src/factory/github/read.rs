@@ -9,13 +9,13 @@ use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 
-use super::gh::{invalid_argument, one_line, parse_error};
+use super::gh::{invalid_argument, parse_error};
 use super::write::queue_branch;
 use super::{Gh, OtherKind, TrackerError};
 use crate::factory::decision;
 use crate::factory::lifecycle::approval::{Approval, Refusal, TextCheck};
 use crate::factory::lifecycle::{State, depends_on};
-use crate::factory::text::{digits, is_commit_id};
+use crate::factory::text::{digits, escape_line_ends, is_commit_id};
 
 // ---------------------------------------------------------------------------------------------
 // Shared: running a read and decoding its answer.
@@ -104,7 +104,7 @@ pub(crate) fn issue_query_args(
 
 /// `text` quoted for an error message, on one line.
 pub(crate) fn quoted(text: &str) -> String {
-    format!("\"{}\"", one_line(text))
+    format!("\"{}\"", escape_line_ends(text))
 }
 
 /// Whether `text` is GitHub's uniform UTC form `YYYY-MM-DDTHH:MM:SSZ`, so ordering the text
@@ -130,11 +130,7 @@ pub fn is_utc_second(text: &str) -> bool {
 /// Whether an account's login is an instructor's, in ASCII case. A deleted account (none)
 /// never is.
 pub fn is_instructor(login: Option<&str>, instructors: &[String]) -> bool {
-    login.is_some_and(|login| {
-        instructors
-            .iter()
-            .any(|name| name.eq_ignore_ascii_case(login))
-    })
+    login.is_some_and(|login| crate::secrets::lists_login(instructors, login))
 }
 
 // Listings, one issue, blockers, pull requests, checks, branches and files.
@@ -2838,9 +2834,7 @@ impl FactoryIdentity {
     }
 
     pub fn is_own_login(&self, login: &str) -> bool {
-        self.logins
-            .iter()
-            .any(|own| own.eq_ignore_ascii_case(login))
+        crate::secrets::lists_login(&self.logins, login)
     }
 }
 

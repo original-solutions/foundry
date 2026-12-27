@@ -564,9 +564,7 @@ fn run_line(word: &str, run: &DigestRun) -> String {
 
 fn held_line(held: &DigestHeld, settings: &SharedSettings, root: &str) -> String {
     let repo = settings
-        .projects
-        .iter()
-        .find(|project| project.id == held.project)
+        .project(held.project)
         .and_then(|project| crate::factory::github_repo(&project.repo));
     let link = repo.as_ref().map_or_else(
         || root.to_owned(),

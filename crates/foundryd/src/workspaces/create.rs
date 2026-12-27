@@ -71,11 +71,7 @@ impl Inner {
             .with_store(move |store| {
                 let settings = store.settings_shared()?;
                 let logins = carried_logins(&settings, project, login);
-                Ok(settings
-                    .projects
-                    .iter()
-                    .find(|p| p.id == project)
-                    .map(|p| (p.repo.clone(), logins)))
+                Ok(settings.project(project).map(|p| (p.repo.clone(), logins)))
             })
             .await?
             .ok_or(WorkspaceError::UnknownProject(project))?;
@@ -708,10 +704,7 @@ fn write_request(
         Err(error) => return Err(error.into()),
     }
     let path = folder.join(super::REVIEW_REQUEST);
-    match std::fs::remove_file(&path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
-        _ => {}
-    }
+    crate::removal::gone(std::fs::remove_file(&path))?;
     let request = ReviewRequest {
         repo: &review.repo,
         pr: review.pr,

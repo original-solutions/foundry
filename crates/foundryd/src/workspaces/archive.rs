@@ -1,4 +1,3 @@
-use std::io;
 use std::path::{Path, PathBuf};
 
 use foundry_proto::ids::{SessionId, WorkspaceId};
@@ -120,9 +119,7 @@ impl Inner {
         )
         .await;
         let files = self.files(id);
-        if let Err(e) = tokio::fs::remove_dir_all(&files).await
-            && e.kind() != io::ErrorKind::NotFound
-        {
+        if let Err(e) = crate::removal::gone(tokio::fs::remove_dir_all(&files).await) {
             tracing::warn!(
                 workspace = %id,
                 folder = %files.display(),

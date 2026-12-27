@@ -1,4 +1,4 @@
-export const OWNERS = { ended: "src/labels.ts", workspaceName: "src/factory.ts", runStep: "src/factory.ts", relayState: "src/fleet.ts", upNext: "src/factory.ts", offline: "src/fleet.ts", ranked: "src/fleet.ts", releases: "src/fleet.ts", checksPending: "src/shippingRead.ts", quietGlyph: "src/labels.ts", attentionCall: "src/attention/attention.ts", copyCommand: "src/useCopyCommand.ts", listeners: "src/listeners.ts", timeLimit: "src/api.ts" };
+export const OWNERS = { ended: "src/labels.ts", workspaceName: "src/factory.ts", runStep: "src/factory.ts", relayState: "src/fleet.ts", upNext: "src/factory.ts", offline: "src/fleet.ts", ranked: "src/fleet.ts", releases: "src/fleet.ts", checksPending: "src/shippingRead.ts", quietGlyph: "src/labels.ts", attentionCall: "src/attention/attention.ts", copyCommand: "src/useCopyCommand.ts", listeners: "src/listeners.ts", timeLimit: "src/api.ts", workspaceIn: "src/fleet.ts", sendsNow: "src/shortcut.ts" };
 
 export const FAKE_DAEMON = "src/test-utils.tsx";
 
@@ -87,6 +87,28 @@ const abortsLater = (node, keys) => isNamed(node.callee, "setTimeout") && node.a
 
 const calledWith = (node, method) => node.callee.type === "MemberExpression" && propertyName(node.callee) === method && node.arguments.length > 0;
 
+const comparesId = (node) => {
+  const test = unwrap(node);
+  return test.type === "BinaryExpression" && EQUALITY.has(test.operator) && [test.left, test.right].some((side) => memberNamed(unwrap(side), "id") && unwrap(side).object.type === "Identifier");
+};
+
+const asksId = (node, method, keys) => calledWith(node, method) && holds(node.arguments[0], comparesId, keys);
+
+const ofAnyMachine = (node) => node.type === "CallExpression" && calledWith(node, "flatMap") && node.arguments[0].body !== undefined && memberNamed(unwrap(node.arguments[0].body), "workspaces");
+
+const ownsWorkspace = (node, keys) => {
+  if (node.type !== "CallExpression" || !asksId(node, "some", keys)) return false;
+  const list = unwrap(node.callee.object);
+  return memberNamed(list, "workspaces") && list.object.type === "Identifier";
+};
+
+const FINDERS = ["find", "some", "filter"];
+
+const findsWorkspace = (node, keys) =>
+  (FINDERS.some((method) => asksId(node, method, keys)) && ofAnyMachine(unwrap(node.callee.object))) || (calledWith(node, "find") && holds(node.arguments[0], (n) => ownsWorkspace(n, keys), keys));
+
+const sendChord = (tests, keys) => tests.some((test) => comparesMember(test, "Enter", "key")) && tests.some((test) => ["metaKey", "ctrlKey"].every((name) => holds(test, (n) => memberNamed(n, name), keys)));
+
 export default {
   meta: {
     type: "problem",
@@ -105,6 +127,8 @@ export default {
       attentionCall: `The daemon's attention routes are called only from ${OWNERS.attentionCall}: read the list with allAttention.`,
       copyCommand: `A command is copied, or selected when the clipboard is refused, by useCopyCommand in ${OWNERS.copyCommand}.`,
       listeners: `Who listens to a store, and telling them, is kept by createListeners in ${OWNERS.listeners}.`,
+      workspaceIn: `A workspace and its machine are found by id with workspaceIn in ${OWNERS.workspaceIn}.`,
+      sendsNow: `Whether a key press sends what is typed is decided by sendsNow in ${OWNERS.sendsNow}.`,
       timeLimit: `A timer that gives up on a request is kept by within in ${OWNERS.timeLimit}.`,
     },
     schema: [],
@@ -162,6 +186,7 @@ export default {
         const keys = context.sourceCode.visitorKeys;
         if (!owns("offline") && calledWith(node, "filter") && holds(node.arguments[0], isOfflineTest, keys)) context.report({ node, messageId: "offline" });
         if (!owns("ranked") && (calledWith(node, "sort") || calledWith(node, "toSorted")) && holds(node.arguments[0], (n) => memberNamed(n, "rank"), keys)) context.report({ node, messageId: "ranked" });
+        if (!owns("workspaceIn") && findsWorkspace(node, keys)) context.report({ node, messageId: "workspaceIn" });
         if (!owns("timeLimit") && abortsLater(node, keys)) context.report({ node, messageId: "timeLimit" });
         const callee = node.callee;
         if (callee.type === "MemberExpression" && !callee.computed && MEMBERSHIP.has(callee.property.name) && node.arguments.some(isStep)) step(node);
@@ -182,6 +207,7 @@ export default {
         if (node.parent.type === "LogicalExpression" && node.parent.operator === node.operator) return;
         const tests = chain(node, node.operator);
         endedBySubject(node, tests);
+        if (!owns("sendsNow") && sendChord(tests, context.sourceCode.visitorKeys)) context.report({ node, messageId: "sendsNow" });
         const values = tests.map(comparison).flatMap((found) => (found ? [found.value] : []));
         if (values.includes("unreachable") && values.includes("offline")) relay(node);
         if (node.operator === "&&" && !owns("checksPending") && tests.some((test) => comparesMember(test, "pending", "checks")) && tests.some((test) => comparesMember(test, "open", "state")))
