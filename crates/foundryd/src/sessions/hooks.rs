@@ -3850,6 +3850,8 @@ mod codex_failed_turn {
             "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan.",
             "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. For more information on this error, read the docs., url: http://localhost/responses",
             "unexpected status 429 Too Many Requests: Quota exceeded. Check your plan and billing details., url: http://localhost/responses",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Add credits before retrying.",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Each retry increases your bill.",
             "Quota exceeded. Check your plan and billing details.",
         ] {
             assert_eq!(read(message), "billing_error", "{message}");

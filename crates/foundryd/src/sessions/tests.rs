@@ -8601,6 +8601,7 @@ mod codex_failed_turn {
     };
     use super::codex_sessions::SCRIPT;
     use super::*;
+    use crate::sessions::brief::StepKind;
     use crate::sessions::factory::{Mark, MarkKind, MarkOwner, Seat};
     use crate::sessions::turns::TurnText;
     use crate::test_log::Logged;
@@ -8738,6 +8739,37 @@ mod codex_failed_turn {
     }
 
     #[tokio::test]
+    async fn a_later_end_of_a_failed_turn_leaves_the_brief_and_the_trail_alone() {
+        for runs in [Runs::Seat, Runs::Build] {
+            let (f, id, _) = on_a_key(runs, AccountStatus::Ready).await;
+            let noted = || {
+                (
+                    f.sessions.briefs()[&id].clone(),
+                    f.sessions.trail(id).unwrap(),
+                )
+            };
+            let kinds = || noted().1.iter().map(|step| step.kind).collect::<Vec<_>>();
+            post(&f, id, &payload(PROMPT)).await;
+            post(&f, id, &failed(BAD_KEY)).await;
+            let at_its_failure = noted();
+            assert_eq!(kinds(), [StepKind::Prompt, StepKind::Done], "{runs:?}");
+
+            let late = with(STOP, "last_assistant_message", json!("Too late."));
+            for end in [late, failed(LOST), payload(INTERRUPT)] {
+                post(&f, id, &end).await;
+                assert_eq!(noted(), at_its_failure, "{runs:?} {end}");
+            }
+
+            post(&f, id, &payload(PROMPT)).await;
+            let done = with(STOP, "last_assistant_message", json!("All done."));
+            post(&f, id, &done).await;
+            assert_eq!(noted().0.said.as_deref(), Some("All done."));
+            let twice = [StepKind::Prompt, StepKind::Done].repeat(2);
+            assert_eq!(kinds(), twice, "{runs:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_stop_is_refused_while_it_cannot_be_told_whether_its_turn_failed() {
         let (f, id, key) = on_a_key(Runs::Build, AccountStatus::Ready).await;
         post(&f, id, &payload(PROMPT)).await;
@@ -8746,10 +8778,12 @@ mod codex_failed_turn {
         let aside = kept.with_extension("aside");
         std::fs::rename(&kept, &aside).unwrap();
         std::os::unix::fs::symlink(&kept, &kept).unwrap();
+        let trail = f.sessions.trail(id);
 
         let (status, _) = answer(&f, id, &payload(STOP)).await;
 
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(f.sessions.trail(id), trail);
         assert_eq!(turns(&f, id), Some((1, 1)));
         assert_eq!(held(&f, &key).status, AccountStatus::Failed);
 
@@ -8961,15 +8995,14 @@ mod codex_failed_turn {
     }
 
     #[tokio::test]
-    async fn a_refused_turn_fails_a_subscription_too_and_no_new_start_takes_a_failed_account() {
+    async fn a_refused_turn_fails_an_endpoint_too_and_no_new_start_takes_a_failed_account() {
         let (f, id, key) = on_a_key(Runs::Build, AccountStatus::Ready).await;
-        let mail = "a@example.com";
-        let plan = codex(&f, mail, AccountKind::Subscription, AccountStatus::Ready);
-        let other = runs_on(&f, on_codex(Some(&plan)), &plan).await;
+        let own = codex(&f, "Own", AccountKind::Endpoint, AccountStatus::Ready);
+        let other = runs_on(&f, on_codex(Some(&own)), &own).await;
         f.until_state(other, SessionState::Idle).await;
         mark(&f, other, Runs::Seat);
 
-        for (session, record) in [(id, &key), (other, &plan)] {
+        for (session, record) in [(id, &key), (other, &own)] {
             post(&f, session, &payload(PROMPT)).await;
             post(&f, session, &failed(BAD_KEY)).await;
 
