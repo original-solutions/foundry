@@ -156,13 +156,15 @@ On each machine, one Mac and one Linux machine:
 FOUNDRY_ANTIGRAVITY_CONTRACT=1 cargo test -p foundryd --test antigravity_contract -- --ignored --nocapture --test-threads=1
 ```
 
-To run one question, put its name before `--ignored`, as `g5::`. For a row, use `row8::`. To run one test, put its whole name there.
+To run one question, put its name before `--ignored`, as `g5::`. For a row, use `row8::`. To run one test, put its whole name there and add `--exact`, as `-- g9::escape_during_an_answer --exact --ignored --nocapture --test-threads=1`. Without `--exact`, `cargo test` also runs every test whose name contains that name, such as `g9::escape_during_an_answer_with_a_slow_reporter`.
 
 **When a test needs you**, it shows the screen of `agy` in your terminal and asks for one thing in one plain sentence. Your keys go to `agy` until the test has what it waits for. It waits 3 minutes, and 15 minutes for the sign-in of `g7`. If nothing came by then, it says `not produced`, so run it again.
 
 **`g7` signs in again** in a temporary `HOME` under Cargo's `target/tmp`, so your own sign-in is not touched. The test deletes that folder when it ends. If you stop the test yourself, the folder stays, with a sign-in in it: delete it.
 
-**What a test prints.** The version and the system, then every payload that arrived, as JSON, then what went wrong if it failed. `email`, `plan_tier` and `quota` are taken out of each payload, and their values out of the screen's text. Any email address, anything shaped like a key and the path of your home folder are replaced too. Read it yourself before you paste it anywhere.
+**What a test prints.** The version and the system, then every payload that arrived, as JSON. A test that fails also prints what went wrong, which may come before the payloads, and the end of the screen if its session was still open. In these lines `email`, `plan_tier` and `quota` are taken out of each payload, and their values are replaced wherever else they appear. Email addresses, the path of your home folder, and keys that start as those of Google, GitHub, OpenAI or Anthropic do, or as a JSON web token does, are replaced too. A secret of any other shape is not, so read the lines yourself before you paste them anywhere.
+
+**Do not paste the live screen.** While a test waits for you, your terminal shows the screen of `agy` as it is, with nothing taken out: it can show your email address and your plan. Paste only the lines that the test itself printed.
 
 ## How the tests start Antigravity
 
@@ -176,7 +178,7 @@ Three things differ from a real session:
 
 ## Results of the tests
 
-`passed` and `failed` are what the test reported. `not produced` means the case did not happen, so the test settles nothing: the output says `not produced`. `not run yet` means nobody has run it. G7 and G8 are questions about Linux only, so they have no macOS line. If there is no Linux machine with a keyring, G8 is `not produced`.
+`passed` and `failed` are what the test reported. `not produced` means the case did not happen, so the test settles nothing: the output says `not produced`. When a test says `failed` because an event did not come, look at the end of the screen that it printed. If `agy` shows a network or account error there, the turn itself went wrong and the test settles nothing, so run it again. `not run yet` means nobody has run it. G7 and G8 are questions about Linux only, so they have no macOS line. If there is no Linux machine with a keyring, G8 is `not produced`.
 
 Whoever records a run fills in the version and the system from the test's first line, the date and the result, in a pull request that changes only this page and, for a `failed`, writes the spec's fallback into [antigravity.md](specs/antigravity.md). A line that says `failed` is a result: do not change a test to make it pass. The results of 2026-12-27 above stay as they are.
 
