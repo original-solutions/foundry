@@ -282,6 +282,20 @@ fn is_invisible_or_separator(c: char) -> bool {
     )
 }
 
+pub fn escape_line_ends(text: &str) -> String {
+    text.replace('\r', "\\r").replace('\n', "\\n")
+}
+
+pub fn reason_line(text: &str, max_chars: usize) -> String {
+    sanitize(text, false)
+        .trim()
+        .chars()
+        .take(max_chars)
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+}
+
 /// `text` with what could fake a line break, hide text or drive a terminal replaced with a
 /// space. Newline and tab are kept only when `keep_layout` is set.
 pub fn sanitize(text: &str, keep_layout: bool) -> String {

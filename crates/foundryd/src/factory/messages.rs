@@ -120,6 +120,11 @@ pub fn prepare_session_text(text: &str) -> String {
     escape_for_github(&prepared)
 }
 
+pub fn prepared(text: &str) -> Option<String> {
+    let text = prepare_session_text(text);
+    (!text.is_empty()).then_some(text)
+}
+
 /// What [`prepare_session_text`] does, except that a text over [`OUTPUT_TAIL_LIMIT`] characters
 /// keeps its last ones under a first line `[cut]`. For command output, where the error is at
 /// the end.

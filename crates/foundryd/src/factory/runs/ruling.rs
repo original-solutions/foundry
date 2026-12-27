@@ -25,7 +25,7 @@ use crate::factory::github::{NoPoster, Poster, newest_opening};
 use crate::factory::job_failure::JobFailure;
 use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
 use crate::factory::lifecycle::State;
-use crate::factory::messages::{self, prepare_session_text};
+use crate::factory::messages::{self, prepared};
 use crate::factory::placing::{self, Slots};
 use crate::factory::receipt;
 use crate::factory::worker::{
@@ -713,11 +713,6 @@ pub fn ruled_again_stop(rulings: &[arbiter::Ruling], session_text: Option<&str>)
         session_text: prepared(&text),
         ..Stop::default()
     }
-}
-
-fn prepared(text: &str) -> Option<String> {
-    let text = prepare_session_text(text);
-    (!text.is_empty()).then_some(text)
 }
 
 pub fn advance(

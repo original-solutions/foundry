@@ -9,13 +9,13 @@ use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 
-use super::gh::{invalid_argument, one_line, parse_error};
+use super::gh::{invalid_argument, parse_error};
 use super::write::queue_branch;
 use super::{Gh, OtherKind, TrackerError};
 use crate::factory::decision;
 use crate::factory::lifecycle::approval::{Approval, Refusal, TextCheck};
 use crate::factory::lifecycle::{State, depends_on};
-use crate::factory::text::{digits, is_commit_id};
+use crate::factory::text::{digits, escape_line_ends, is_commit_id};
 
 // ---------------------------------------------------------------------------------------------
 // Shared: running a read and decoding its answer.
@@ -104,7 +104,7 @@ pub(crate) fn issue_query_args(
 
 /// `text` quoted for an error message, on one line.
 pub(crate) fn quoted(text: &str) -> String {
-    format!("\"{}\"", one_line(text))
+    format!("\"{}\"", escape_line_ends(text))
 }
 
 /// Whether `text` is GitHub's uniform UTC form `YYYY-MM-DDTHH:MM:SSZ`, so ordering the text

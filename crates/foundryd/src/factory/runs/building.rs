@@ -129,7 +129,7 @@ use crate::factory::ledger::events::{Cause, CauseStep, Event, Outcome, names};
 use crate::factory::ledger::steps;
 use crate::factory::lifecycle::{Event as LifecycleEvent, State, transition};
 use crate::factory::messages::{
-    self, SESSION_GONE, WRONG_ACCOUNT, WRONG_ACCOUNT_PREFIX, prepare_session_text,
+    self, SESSION_GONE, WRONG_ACCOUNT, WRONG_ACCOUNT_PREFIX, prepare_session_text, prepared,
     time_limit_reason,
 };
 use crate::factory::placing;
@@ -396,12 +396,6 @@ fn not_this_steps(run: &RunId, seen: &Seen) -> Option<String> {
         };
     };
     Some(format!("run {run} {reason}"))
-}
-
-/// `text` prepared as session text, or `None` when nothing is left of it.
-fn prepared(text: &str) -> Option<String> {
-    let text = prepare_session_text(text);
-    (!text.is_empty()).then_some(text)
 }
 
 /// The final message and the question of turn `n` of `session`.
