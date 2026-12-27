@@ -860,7 +860,7 @@ mod tests {
             let folder = Folder::new();
             folder.append("");
             let held = File::open(folder.at(JOURNAL)).unwrap();
-            let held = Flock::lock(held, FlockArg::LockExclusive).unwrap();
+            let held = Flock::lock(held, FlockArg::LockShared).unwrap();
             std::thread::scope(|scope| {
                 let waiting = scope.spawn(|| folder.hook(&payload("Stop")));
                 std::thread::sleep(Duration::from_millis(300));
@@ -1214,6 +1214,8 @@ mod tests {
             let last = said(&"x".repeat(300_000));
             assert_eq!(message_in(&last), None);
             assert_eq!(message_in(&format!("{}{last}", said("first"))), None);
+            let spaces = " ".repeat(300_000);
+            assert_eq!(message_in(&format!("no{spaces}{}", said("cut"))), None);
         }
 
         #[test]
