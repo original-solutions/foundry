@@ -8759,6 +8759,19 @@ mod codex_failed_turn {
     }
 
     #[tokio::test]
+    async fn a_completed_turn_leaves_the_next_stop_to_write_a_turn_with_no_prompt_between() {
+        let (f, id, _) = on_a_key(Runs::Build, AccountStatus::Ready).await;
+        post(&f, id, &payload(PROMPT)).await;
+
+        for (n, said) in [(1, "One."), (2, "Two.")] {
+            let done = with(STOP, "last_assistant_message", json!(said));
+            assert_eq!(post(&f, id, &done).await, SessionState::Idle);
+            assert_eq!(turns(&f, id), Some((n, 1)));
+            assert_eq!(turn(&f, id, n).await.message, said);
+        }
+    }
+
+    #[tokio::test]
     async fn a_failed_attempt_in_a_manual_session_changes_nothing_and_its_retry_completes_the_turn()
     {
         let (f, id, key) = on_a_key(Runs::Manual, AccountStatus::Failed).await;
