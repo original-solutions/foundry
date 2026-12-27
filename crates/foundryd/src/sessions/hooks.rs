@@ -151,8 +151,11 @@ pub(super) async fn answered(
         };
         let ends_the_turn = matches!(hook, Hook::Stop | Hook::StopFailure);
         let hook = if on_codex_for_the_factory && ends_the_turn {
-            match already_failed(&inner, live.id, give_up_at).await {
-                Ok(true) => Hook::Interrupt,
+            match already_failed(&inner, live.id, turn_id_of(&payload), give_up_at).await {
+                Ok(true) => {
+                    tracing::warn!(session = %live.id, "turn already failed, its later end not recorded");
+                    Hook::Interrupt
+                }
                 Ok(false) => hook,
                 Err(status) => return status,
             }
@@ -171,6 +174,7 @@ pub(super) async fn answered(
             prompted: prompted_of(hook, &payload),
             transcript: transcript_of(&payload).map(str::to_owned),
             ran_model: ran_model_of(&payload).map(str::to_owned),
+            turn_id: turn_id_of(&payload).to_owned(),
         };
         let status = apply(&inner, &live, hook, &said, at_rest, give_up_at).await;
         let status = match ended {
@@ -1243,6 +1247,7 @@ struct Said {
     prompted: Option<Prompted>,
     transcript: Option<String>,
     ran_model: Option<String>,
+    turn_id: String,
 }
 
 fn transcript_of(payload: &serde_json::Value) -> Option<&str> {
@@ -1250,6 +1255,13 @@ fn transcript_of(payload: &serde_json::Value) -> Option<&str> {
         .get("transcript_path")
         .and_then(|path| path.as_str())
         .filter(|path| !path.is_empty())
+}
+
+fn turn_id_of(payload: &serde_json::Value) -> &str {
+    payload
+        .get("turn_id")
+        .and_then(|id| id.as_str())
+        .unwrap_or_default()
 }
 
 fn ran_model_of(payload: &serde_json::Value) -> Option<&str> {
@@ -1297,7 +1309,7 @@ impl Ending {
         match ended {
             Hook::Stop => Some(Self::Completed),
             Hook::StopFailure => Some(Self::Failed {
-                error: text("error").unwrap_or("unknown").to_owned(),
+                error: text("error").unwrap_or(UNKNOWN).to_owned(),
                 agent_at_work,
             }),
             _ => None,
@@ -1430,6 +1442,7 @@ async fn apply(
                     hook,
                     &said.text,
                     said.api_error.as_deref(),
+                    &said.turn_id,
                     captured,
                     ran_model,
                     &mut prepared,
@@ -1510,6 +1523,7 @@ fn codex_failed_turn(payload: &serde_json::Value) -> Option<serde_json::Value> {
             "session_id": payload["session_id"],
             "transcript_path": payload["transcript_path"],
             "model": payload["model"],
+            "turn_id": payload["turn_id"],
             "error": codex_api_error(text("error"), &CODEX_PASSING_TEXTS),
         })
     })
@@ -1521,7 +1535,7 @@ fn codex_api_error(message: Option<&str>, passing_texts: &[&str]) -> &'static st
     match codex_status(message) {
         Some(401 | 403) => refused,
         Some(402) => unpaid,
-        Some(429) if names_a_quota(message) => unpaid,
+        Some(429) if says_the_quota_is_spent(message) => unpaid,
         None if message == CODEX_SPENT_QUOTA => unpaid,
         Some(429 | 500..=599) => SERVER_ERROR,
         _ if passing_texts.contains(&message) => SERVER_ERROR,
@@ -1537,20 +1551,21 @@ fn codex_status(message: &str) -> Option<u16> {
     (digits.len() == 3).then(|| digits.parse().ok()).flatten()
 }
 
-fn names_a_quota(message: &str) -> bool {
-    message
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|word| word.eq_ignore_ascii_case("quota"))
+fn says_the_quota_is_spent(message: &str) -> bool {
+    [CODEX_SPENT_QUOTA, "exceeded your current quota"]
+        .iter()
+        .any(|spent| message.contains(spent))
 }
 
 async fn already_failed(
     inner: &Inner,
     session: SessionId,
+    turn_id: &str,
     give_up_at: Instant,
 ) -> Result<bool, StatusCode> {
     let mut backoff = Backoff::new();
     loop {
-        let error = match inner.turn_failed(session).await {
+        let error = match inner.turn_failed(session, turn_id).await {
             Ok(failed) => return Ok(failed),
             Err(error) => error,
         };

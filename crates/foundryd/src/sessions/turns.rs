@@ -350,6 +350,7 @@ impl Inner {
         hook: Hook,
         text: &str,
         api_error: Option<&str>,
+        turn_id: &str,
         prompted: Option<(&str, Option<&str>)>,
         ran_model: Option<&str>,
         prepared: &mut bool,
@@ -363,7 +364,7 @@ impl Inner {
                 .await;
         };
         if !*prepared {
-            self.prepare(&body, hook, text, api_error).await?;
+            self.prepare(&body, hook, text, api_error, turn_id).await?;
             *prepared = true;
         }
         let kept = body.clone();
@@ -402,6 +403,7 @@ impl Inner {
         hook: Hook,
         text: &str,
         api_error: Option<&str>,
+        turn_id: &str,
     ) -> Result<(), SessionError> {
         let id = body.id;
         let folder = factory::folder(&self.dir, id);
@@ -417,7 +419,8 @@ impl Inner {
                 self.save_counts(&folder, next).await?;
                 remove(asked_file(&folder), "the asked file").await?;
                 if body.provider == Provider::Codex && hook == Hook::StopFailure {
-                    self.write_file(failed_file(&folder), "").await?;
+                    let (failed, turn_id) = (failed_file(&folder), turn_id.to_owned());
+                    blocking(move || write_text(&failed, &turn_id)).await??;
                 }
                 self.change(id, |want| *want = next);
             }
@@ -473,14 +476,20 @@ impl Inner {
         Ok(())
     }
 
-    pub(super) async fn turn_failed(&self, session: SessionId) -> Result<bool, SessionError> {
+    pub(super) async fn turn_failed(
+        &self,
+        session: SessionId,
+        turn_id: &str,
+    ) -> Result<bool, SessionError> {
         let failed = failed_file(&factory::folder(&self.dir, session));
-        blocking(move || failed.try_exists())
-            .await?
-            .map_err(|source| SessionError::Io {
-                what: "the failed file: look for it".to_owned(),
+        match blocking(move || std::fs::read_to_string(failed)).await? {
+            Ok(kept) => Ok(kept == turn_id),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(source) => Err(SessionError::Io {
+                what: "the failed file: read it".to_owned(),
                 source,
-            })
+            }),
+        }
     }
 
     /// Writes `counts` to the session's `counts` file, whole or not at all.
