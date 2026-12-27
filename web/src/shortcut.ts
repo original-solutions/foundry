@@ -6,6 +6,8 @@ export function isShortcut(event: KeyboardEvent, key: string): boolean {
   return event.metaKey || (event.ctrlKey && !inTerminal);
 }
 
+export const sendsNow = (event: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey">): boolean => event.key === "Enter" && (event.metaKey || event.ctrlKey);
+
 export function useShortcut(key: string, run: (() => void) | undefined) {
   const latest = useRef(run);
   useLayoutEffect(() => {

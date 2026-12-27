@@ -11,6 +11,7 @@ import { couldNot } from "./labels";
 import { button, field, primaryButton } from "./Modal";
 import { BOARD_BUSY_EVERY, pollEvery } from "./poll";
 import { ReplyText } from "./ReplyText";
+import { sendsNow } from "./shortcut";
 
 const WAITING_EVERY = 3000;
 const threadKey = ["director-thread"];
@@ -140,7 +141,7 @@ function MessageBox() {
         aria-describedby={long ? `${id}-line ${id}-long` : `${id}-line`}
         onChange={(event) => setText(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
+          if (!sendsNow(event)) return;
           event.preventDefault();
           event.currentTarget.form?.requestSubmit();
         }}

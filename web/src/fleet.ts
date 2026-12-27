@@ -306,6 +306,14 @@ export interface WorkspaceView {
   factory?: FactoryRun;
   statusUnknown?: true;
 }
+export function workspaceIn(machines: MachineView[], id: string): { machine: MachineView; workspace: WorkspaceView } | undefined {
+  for (const machine of machines) {
+    const workspace = machine.workspaces.find((w) => w.id === id);
+    if (workspace) return { machine, workspace };
+  }
+  return undefined;
+}
+
 export interface MachineView {
   id: string;
   name: string;
