@@ -1,17 +1,19 @@
 use std::path::Path;
 use std::process::Command;
 
-use foundry_proto::factory::AgentHeldModel;
+use foundry_proto::factory::{AgentCan, AgentHeldModel};
 use foundry_proto::settings::is_effort;
 use serde::Deserialize;
 
 use crate::clock::Clock;
 use crate::process::{PROBE_LIMIT, Ran, ran, run_bounded};
 use crate::sessions::claude::ClaudeVersion;
+use crate::sessions::codex::seat_check;
 
 pub(crate) const CODEX_READ_HOME: &str = "codex-models";
 
 const MODELS_OUTPUT: usize = 8 * 1024 * 1024;
+const REASON_OUTPUT: usize = 64 * 1024;
 const LINE_SHOWN: usize = 100;
 const REASON_SHOWN: usize = 200;
 
@@ -19,6 +21,7 @@ const REASON_SHOWN: usize = 200;
 pub(crate) struct CodexRead {
     pub(crate) version: String,
     pub(crate) models: Result<Vec<AgentHeldModel>, String>,
+    pub(crate) seat: AgentCan,
 }
 
 #[derive(Deserialize)]
@@ -53,7 +56,19 @@ pub(crate) fn read(codex: &[String], home: &Path, clock: &dyn Clock) -> Result<C
         version: version_in(&printed)?,
         models: listed(&mut command(&["debug", "models"]), clock)
             .map_err(|why| cut(&why, REASON_SHOWN)),
+        seat: seat(codex, home, clock),
     })
+}
+
+fn seat(codex: &[String], home: &Path, clock: &dyn Clock) -> AgentCan {
+    const WHAT: &str = "codex sandbox";
+    let checked = seat_check(codex, home)
+        .map_err(|error| format!("{WHAT} did not start: {error}"))
+        .and_then(|mut check| answered(WHAT, &mut check.command, REASON_OUTPUT, clock));
+    AgentCan {
+        can: checked.is_ok(),
+        why: checked.err().map(|why| cut(&why, REASON_SHOWN)),
+    }
 }
 
 fn private(folder: &Path) -> std::io::Result<()> {
@@ -83,34 +98,41 @@ fn is_version(word: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
 }
 
-fn listed(command: &mut Command, clock: &dyn Clock) -> Result<Vec<AgentHeldModel>, String> {
-    const WHAT: &str = "codex debug models";
-    let (stdout, truncated) = match run_bounded(command, PROBE_LIMIT, MODELS_OUTPUT, clock, None) {
+fn answered(
+    what: &str,
+    command: &mut Command,
+    output: usize,
+    clock: &dyn Clock,
+) -> Result<(Vec<u8>, bool), String> {
+    match run_bounded(command, PROBE_LIMIT, output, clock, None) {
         Ran::Exit {
             code: Some(0),
             stdout,
             truncated,
             ..
-        } => (stdout, truncated),
+        } => Ok((stdout, truncated)),
         Ran::Exit { code, stderr, .. } => {
             let code = code.map_or_else(
                 || "was killed by a signal".to_owned(),
                 |code| format!("exited with code {code}"),
             );
             let stderr = String::from_utf8_lossy(&stderr);
-            return Err(match stderr.lines().rfind(|line| !line.trim().is_empty()) {
-                Some(line) => format!("{WHAT} {code}: {}", line.trim()),
-                None => format!("{WHAT} {code}"),
-            });
+            Err(match stderr.lines().rfind(|line| !line.trim().is_empty()) {
+                Some(line) => format!("{what} {code}: {}", line.trim()),
+                None => format!("{what} {code}"),
+            })
         }
-        Ran::TimedOut => {
-            return Err(format!(
-                "{WHAT} did not finish in {} s",
-                PROBE_LIMIT.as_secs()
-            ));
-        }
-        Ran::NotStarted(error) => return Err(format!("{WHAT} did not start: {error}")),
-    };
+        Ran::TimedOut => Err(format!(
+            "{what} did not finish in {} s",
+            PROBE_LIMIT.as_secs()
+        )),
+        Ran::NotStarted(error) => Err(format!("{what} did not start: {error}")),
+    }
+}
+
+fn listed(command: &mut Command, clock: &dyn Clock) -> Result<Vec<AgentHeldModel>, String> {
+    const WHAT: &str = "codex debug models";
+    let (stdout, truncated) = answered(WHAT, command, MODELS_OUTPUT, clock)?;
     let printed: Printed = serde_json::from_slice(&stdout).map_err(|error| {
         if truncated {
             format!("{WHAT} printed more than {} MiB", MODELS_OUTPUT >> 20)
@@ -315,16 +337,11 @@ pub(crate) mod tests {
             clock.advance(crate::process::PROBE_LIMIT);
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        let read = reading.join().unwrap().unwrap();
+        assert_eq!(read.version, "0.179.0");
         assert_eq!(
-            reading.join().unwrap(),
-            Ok(CodexRead {
-                version: "0.179.0".into(),
-                models: Err("codex debug models did not finish in 30 s".into()),
-                seat: AgentCan {
-                    can: true,
-                    why: None,
-                },
-            })
+            read.models,
+            Err("codex debug models did not finish in 30 s".into())
         );
     }
 
@@ -431,10 +448,7 @@ pub(crate) mod tests {
             let asked = sandboxed.split('|').next().unwrap();
             let words: Vec<&str> = asked.split(' ').collect();
             assert_eq!(words[..4], ["sandbox", "-P", "foundry-seat", "-p"]);
-            assert_eq!(
-                words[5..],
-                ["-C", messages.to_str().unwrap(), "--", "true"]
-            );
+            assert_eq!(words[5..], ["-C", messages.to_str().unwrap(), "--", "true"]);
             assert_eq!(
                 std::fs::read_to_string(dir.path().join("kept.from")).unwrap(),
                 format!("{}\n", messages.display())
@@ -499,7 +513,7 @@ pub(crate) mod tests {
             read_in(dir.path(), VERSION, "exit 1").unwrap();
             let mode = std::fs::metadata(&home).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o700);
-            std::fs::remove_dir(&home).unwrap();
+            std::fs::remove_dir_all(&home).unwrap();
         }
         let home = home.display();
         let once = [format!("--version|{home}"), format!("debug models|{home}")];

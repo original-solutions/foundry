@@ -1234,7 +1234,9 @@ impl Inner {
                     worktree,
                     curl_config: &curl,
                     effort: effort.as_deref(),
-                    lessons: lessons.as_deref(),
+                    bounds: codex::Bounds::Person {
+                        lessons: lessons.as_deref(),
+                    },
                     key: key.as_ref(),
                 }
                 .write(&profile)?;

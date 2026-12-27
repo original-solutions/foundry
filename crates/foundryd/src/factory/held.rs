@@ -14,7 +14,6 @@
 //! alone cannot be read.
 
 use std::ffi::{OsStr, OsString};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -321,7 +320,7 @@ impl CodexWatch {
                 provider: Provider::Codex,
                 version: Some(read.version.clone()),
                 models: read.models.clone().unwrap_or_default(),
-                seat: AgentCan::default(),
+                seat: read.seat.clone(),
                 build: AgentCan::default(),
             })
             .collect()
@@ -819,26 +818,12 @@ struct Binary {
 }
 
 fn binary_of(command: &[String], search: Option<&OsStr>) -> Option<Binary> {
-    let name = command.first()?;
-    let candidate = if name.contains('/') {
-        PathBuf::from(name)
-    } else {
-        std::env::split_paths(search?)
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .map(|dir| dir.join(name))
-            .find(|path| executable(path))?
-    };
-    let path = std::fs::canonicalize(candidate).ok()?;
+    let path = crate::process::program_file(command, search)?;
     let metadata = std::fs::metadata(&path).ok()?;
     Some(Binary {
         stamp: FileStamp::of(&metadata),
         path,
     })
-}
-
-fn executable(path: &Path) -> bool {
-    std::fs::metadata(path)
-        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
 trait Kept {
