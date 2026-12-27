@@ -2008,7 +2008,7 @@ mod codex_hooks {
     const SESSION_START: &str = include_str!("../fixtures/codex/hooks/recorded/session_start.json");
     pub(super) const PROMPT: &str =
         include_str!("../fixtures/codex/hooks/recorded/user_prompt_submit.json");
-    const MODEL_REQUEST_ENDED: &str =
+    pub(super) const MODEL_REQUEST_ENDED: &str =
         include_str!("../fixtures/codex/hooks/recorded/post_model_request.json");
     pub(super) const STOP: &str = include_str!("../fixtures/codex/hooks/recorded/stop.json");
     const TOOL_CALL: &str = include_str!("../fixtures/codex/hooks/recorded/pre_tool_use.json");
@@ -2023,13 +2023,13 @@ mod codex_hooks {
         serde_json::from_str(fixture).unwrap()
     }
 
-    fn with(fixture: &str, field: &str, value: Value) -> Value {
+    pub(super) fn with(fixture: &str, field: &str, value: Value) -> Value {
         let mut payload = payload(fixture);
         payload[field] = value;
         payload
     }
 
-    async fn on_codex(f: &mut Fixture, id: SessionId) {
+    pub(super) async fn on_codex(f: &mut Fixture, id: SessionId) {
         f.until_state(id, SessionState::Idle).await;
         f.server.abort();
         let _ = (&mut f.server).await;
@@ -2100,7 +2100,7 @@ mod codex_hooks {
         f.sessions.briefs()[&id].said.clone()
     }
 
-    fn files_holding(folder: &Path, marker: &str) -> Vec<PathBuf> {
+    pub(super) fn files_holding(folder: &Path, marker: &str) -> Vec<PathBuf> {
         let mut found = Vec::new();
         for entry in std::fs::read_dir(folder).unwrap().flatten() {
             let path = entry.path();
@@ -7998,7 +7998,7 @@ mod codex_accounts {
         AccountKind::Endpoint,
     ];
 
-    fn held_codex(f: &mut Fixture, gateway: Option<&str>) -> Held {
+    pub(super) fn held_codex(f: &mut Fixture, gateway: Option<&str>) -> Held {
         let held = held_login(f, gateway);
         let codex = f.data.path().join("codex.sh");
         std::fs::write(
@@ -8020,7 +8020,12 @@ mod codex_accounts {
         held
     }
 
-    fn codex(f: &Fixture, email: &str, kind: AccountKind, status: AccountStatus) -> AccountRecord {
+    pub(super) fn codex(
+        f: &Fixture,
+        email: &str,
+        kind: AccountKind,
+        status: AccountStatus,
+    ) -> AccountRecord {
         let record = if kind == AccountKind::Subscription {
             let record = account(f, email, status);
             let home = Path::new(&record.directory);
@@ -8073,7 +8078,7 @@ mod codex_accounts {
         });
     }
 
-    fn on_codex(pick: Option<&AccountRecord>) -> StartChoice {
+    pub(super) fn on_codex(pick: Option<&AccountRecord>) -> StartChoice {
         StartChoice {
             provider: Provider::Codex,
             account: pick.map(|record| record.identity.clone()),
@@ -8081,7 +8086,11 @@ mod codex_accounts {
         }
     }
 
-    async fn runs_on(f: &Fixture, choice: StartChoice, record: &AccountRecord) -> SessionId {
+    pub(super) async fn runs_on(
+        f: &Fixture,
+        choice: StartChoice,
+        record: &AccountRecord,
+    ) -> SessionId {
         let id = chosen(f, choice).await.unwrap();
         let body = f.record(id).unwrap().body;
         assert_eq!(body.provider, Provider::Codex);
@@ -8089,7 +8098,7 @@ mod codex_accounts {
         id
     }
 
-    async fn refusal(f: &Fixture, choice: StartChoice) -> (&'static str, String) {
+    pub(super) async fn refusal(f: &Fixture, choice: StartChoice) -> (&'static str, String) {
         let before = session_records(&f.store, f.me);
         let error = chosen(f, choice).await.unwrap_err();
         let SessionError::Account { reason, said } = error else {
@@ -8577,6 +8586,293 @@ mod codex_accounts {
             assert!(!text.contains(URL), "{text}");
         }
         assert!(!run.contains(KEPT_OUT), "{run}");
+    }
+}
+
+mod codex_failed_turn {
+    use foundry_proto::factory::{AccountKind, AccountRecord, AccountStatus};
+    use foundry_proto::ids::ProjectId;
+    use serde_json::{Value, json};
+
+    use super::at_limit_from_its_hooks::{held, served};
+    use super::codex_accounts::{codex, held_codex, on_codex, refusal, runs_on};
+    use super::codex_hooks::{
+        INTERRUPT, MODEL_REQUEST_ENDED, PROMPT, STOP, files_holding, payload, post, with,
+    };
+    use super::codex_sessions::SCRIPT;
+    use super::*;
+    use crate::sessions::factory::{Mark, MarkKind, MarkOwner, Seat};
+    use crate::sessions::turns::TurnText;
+    use crate::test_log::Logged;
+
+    const BAD_KEY: &str = "unexpected status 401 Unauthorized: Incorrect API key provided., url: http://127.0.0.1:9/v1/responses";
+    const TOO_LONG: &str = "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.";
+    const LOST: &str = "Connection failed: error sending request";
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Runs {
+        Seat,
+        Build,
+        Manual,
+    }
+
+    fn mark(f: &Fixture, id: SessionId, runs: Runs) {
+        let kind = match runs {
+            Runs::Manual => return,
+            Runs::Seat => None,
+            Runs::Build => Some(MarkKind::Build),
+        };
+        let mut factory = lock(&f.sessions.inner.factory);
+        factory.marks.insert(
+            id,
+            Mark {
+                owner: MarkOwner::Project(ProjectId::random()),
+                kind,
+            },
+        );
+        if runs == Runs::Seat {
+            let seat = Seat::new(f.worktree.path().to_owned());
+            factory.seats.insert(id, seat);
+        }
+    }
+
+    async fn on_a_key(runs: Runs, status: AccountStatus) -> (Fixture, SessionId, AccountRecord) {
+        let mut f = Fixture::new(SCRIPT).await;
+        held_codex(&mut f, None);
+        served(&mut f).await;
+        let key = codex(&f, "Work key", AccountKind::ApiKey, status);
+        let choice = StartChoice {
+            try_again: true,
+            ..on_codex(Some(&key))
+        };
+        let id = runs_on(&f, choice, &key).await;
+        f.until_state(id, SessionState::Idle).await;
+        mark(&f, id, runs);
+        (f, id, key)
+    }
+
+    fn failed(error: &str) -> Value {
+        let mut failed = with(MODEL_REQUEST_ENDED, "status", json!("failed"));
+        failed["error"] = json!(error);
+        failed["response_id"] = Value::Null;
+        failed["token_usage"] = Value::Null;
+        failed
+    }
+
+    fn turns(f: &Fixture, id: SessionId) -> Option<(u64, u64)> {
+        let turn = f.store.lock().unwrap().session_turn(id).unwrap();
+        turn.map(|held| (held.turn, held.prompts))
+    }
+
+    async fn turn(f: &Fixture, id: SessionId, turn: u64) -> TurnText {
+        f.sessions.turn_text(id, turn).await.unwrap()
+    }
+
+    fn failed_turn(api_error: &str) -> TurnText {
+        TurnText {
+            message: String::new(),
+            question: None,
+            api_error: Some(api_error.to_owned()),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_request_of_a_seat_or_a_build_is_its_failed_turn_and_no_later_stop_or_interrupt_writes_it_again()
+     {
+        for runs in [Runs::Seat, Runs::Build] {
+            let (f, id, key) = on_a_key(runs, AccountStatus::Ready).await;
+            assert_eq!(post(&f, id, &payload(PROMPT)).await, SessionState::Working);
+
+            assert_eq!(post(&f, id, &failed(BAD_KEY)).await, SessionState::Idle);
+
+            let written = failed_turn("authentication_failed");
+            assert_eq!(turns(&f, id), Some((1, 1)), "{runs:?}");
+            assert_eq!(turn(&f, id, 1).await, written);
+            assert_eq!(held(&f, &key).status, AccountStatus::Failed);
+
+            for late in [payload(STOP), payload(INTERRUPT), failed(LOST)] {
+                assert_eq!(post(&f, id, &late).await, SessionState::Idle);
+                assert_eq!(turns(&f, id), Some((1, 1)), "{runs:?} {late}");
+                assert_eq!(turn(&f, id, 1).await, written);
+                assert_eq!(held(&f, &key).status, AccountStatus::Failed);
+            }
+
+            assert_eq!(post(&f, id, &payload(PROMPT)).await, SessionState::Working);
+            let done = with(STOP, "last_assistant_message", json!("All done."));
+            assert_eq!(post(&f, id, &done).await, SessionState::Idle);
+            assert_eq!(turns(&f, id), Some((2, 2)), "{runs:?}");
+            let completed = turn(&f, id, 2).await;
+            assert_eq!(completed.message, "All done.");
+            assert_eq!(completed.api_error, None);
+            assert_eq!(held(&f, &key).status, AccountStatus::Ready);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stop_after_a_restart_does_not_write_a_failed_turn_again() {
+        let (mut f, id, key) = on_a_key(Runs::Build, AccountStatus::Ready).await;
+        post(&f, id, &payload(PROMPT)).await;
+        assert_eq!(post(&f, id, &failed(BAD_KEY)).await, SessionState::Idle);
+
+        super::codex_hooks::on_codex(&mut f, id).await;
+        mark(&f, id, Runs::Build);
+
+        assert_eq!(post(&f, id, &payload(STOP)).await, SessionState::Idle);
+        assert_eq!(turns(&f, id), Some((1, 1)));
+        assert_eq!(turn(&f, id, 1).await, failed_turn("authentication_failed"));
+        assert_eq!(held(&f, &key).status, AccountStatus::Failed);
+
+        post(&f, id, &payload(PROMPT)).await;
+        assert_eq!(post(&f, id, &payload(STOP)).await, SessionState::Idle);
+        assert_eq!(turns(&f, id), Some((2, 2)));
+        assert_eq!(held(&f, &key).status, AccountStatus::Ready);
+    }
+
+    #[tokio::test]
+    async fn a_failed_request_of_another_thread_or_kind_changes_nothing_and_the_stop_after_it_completes_the_turn()
+     {
+        let mut elsewhere = failed(BAD_KEY);
+        elsewhere["thread_id"] = json!("01a29fb0-0000-7000-8000-000000000000");
+        let mut other_kind = failed(BAD_KEY);
+        other_kind["kind"] = json!("compaction");
+        for runs in [Runs::Seat, Runs::Build] {
+            let (f, id, key) = on_a_key(runs, AccountStatus::Ready).await;
+            for (n, other) in [&elsewhere, &other_kind].into_iter().enumerate() {
+                let n = u64::try_from(n).unwrap();
+                post(&f, id, &payload(PROMPT)).await;
+                let before = f.record(id).unwrap().body;
+
+                assert_eq!(post(&f, id, other).await, SessionState::Working);
+
+                assert_eq!(f.record(id).unwrap().body, before);
+                assert_eq!(turns(&f, id), Some((n, n + 1)), "{runs:?} {other}");
+                assert_eq!(held(&f, &key).status, AccountStatus::Ready);
+
+                assert_eq!(post(&f, id, &payload(STOP)).await, SessionState::Idle);
+                assert_eq!(turns(&f, id), Some((n + 1, n + 1)));
+                assert_eq!(turn(&f, id, n + 1).await.api_error, None);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_attempt_in_a_manual_session_changes_nothing_and_its_retry_completes_the_turn()
+    {
+        let (f, id, key) = on_a_key(Runs::Manual, AccountStatus::Failed).await;
+        post(&f, id, &payload(PROMPT)).await;
+        let before = f.record(id).unwrap().body;
+
+        assert_eq!(post(&f, id, &failed(LOST)).await, SessionState::Working);
+        assert_eq!(f.record(id).unwrap().body, before);
+        assert_eq!(turns(&f, id), None);
+        assert_eq!(held(&f, &key).status, AccountStatus::Failed);
+
+        let retried = payload(MODEL_REQUEST_ENDED);
+        assert_eq!(post(&f, id, &retried).await, SessionState::Working);
+        assert_eq!(post(&f, id, &payload(STOP)).await, SessionState::Idle);
+        assert_eq!(held(&f, &key).status, AccountStatus::Ready);
+    }
+
+    #[tokio::test]
+    async fn each_failure_is_written_with_its_api_error_and_marks_its_account_as_its_row_says() {
+        const SHAPE: &str = "Payment is required., url: http://127.0.0.1:9/v1/responses";
+        let payment = format!("unexpected status 402 Payment Required: {SHAPE}");
+        let rows = [
+            (BAD_KEY, "authentication_failed", true),
+            (payment.as_str(), "billing_error", true),
+            (
+                "Quota exceeded. Check your plan and billing details.",
+                "billing_error",
+                true,
+            ),
+            (
+                "exceeded retry limit, last status: 429 Too Many Requests",
+                "server_error",
+                false,
+            ),
+            (LOST, "server_error", false),
+            (
+                "stream disconnected before completion: idle timeout waiting for SSE",
+                "server_error",
+                false,
+            ),
+            (
+                "We\u{2019}re currently experiencing high demand, which may cause temporary errors.",
+                "server_error",
+                false,
+            ),
+            (TOO_LONG, "unknown", false),
+        ];
+        for at_start in [AccountStatus::Ready, AccountStatus::Failed] {
+            let (f, id, key) = on_a_key(Runs::Build, at_start).await;
+            for (n, (error, api_error, refused)) in (1..).zip(rows) {
+                if at_start == AccountStatus::Failed && refused {
+                    continue;
+                }
+                let before = held(&f, &key);
+                post(&f, id, &payload(PROMPT)).await;
+
+                assert_eq!(post(&f, id, &failed(error)).await, SessionState::Idle);
+
+                let (newest, _) = turns(&f, id).unwrap();
+                assert_eq!(turn(&f, id, newest).await, failed_turn(api_error), "{n}");
+                if refused {
+                    assert_eq!(held(&f, &key).status, AccountStatus::Failed, "{error}");
+                    post(&f, id, &payload(PROMPT)).await;
+                    post(&f, id, &payload(STOP)).await;
+                    assert_eq!(held(&f, &key).status, AccountStatus::Ready, "{error}");
+                } else {
+                    assert_eq!(held(&f, &key), before, "{error}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_turn_fails_a_subscription_too_and_no_new_start_takes_a_failed_account() {
+        let (f, id, key) = on_a_key(Runs::Build, AccountStatus::Ready).await;
+        let mail = "a@example.com";
+        let plan = codex(&f, mail, AccountKind::Subscription, AccountStatus::Ready);
+        let other = runs_on(&f, on_codex(Some(&plan)), &plan).await;
+        f.until_state(other, SessionState::Idle).await;
+        mark(&f, other, Runs::Seat);
+
+        for (session, record) in [(id, &key), (other, &plan)] {
+            post(&f, session, &payload(PROMPT)).await;
+            post(&f, session, &failed(BAD_KEY)).await;
+
+            assert_eq!(held(&f, record).status, AccountStatus::Failed);
+            let (reason, _) = refusal(&f, on_codex(Some(record))).await;
+            assert_eq!(reason, "account_turn_failed");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_vendors_message_is_kept_nowhere() {
+        const MARKER: &str = "sk-part-marker-2244";
+        let logged = Logged::everywhere();
+        let (f, id, _) = on_a_key(Runs::Build, AccountStatus::Ready).await;
+        let errors = [
+            format!("unexpected status 401 Unauthorized: Incorrect API key provided: {MARKER}."),
+            format!("exceeded retry limit, last status: 429 {MARKER}"),
+            MARKER.to_owned(),
+        ];
+        for error in errors {
+            post(&f, id, &payload(PROMPT)).await;
+            assert_eq!(post(&f, id, &failed(&error)).await, SessionState::Idle);
+        }
+
+        assert_eq!(turns(&f, id), Some((3, 3)));
+        let kept = [
+            format!("{:?}", f.record(id).unwrap()),
+            format!("{:?}", f.sessions.briefs()),
+            format!("{:?}", f.sessions.trail(id).unwrap()),
+            logged.text(),
+        ];
+        for text in kept {
+            assert!(!text.is_empty() && !text.contains(MARKER), "{text}");
+        }
+        assert_eq!(files_holding(f.data.path(), MARKER), Vec::<PathBuf>::new());
     }
 }
 
