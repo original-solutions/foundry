@@ -327,7 +327,7 @@ The same `Edit` rule form on a path outside the plugin is allowed, so the lesson
 
 ## A Console login
 
-`docs/specs/onboarding-personas.md` has a persona, PB, whose only credential is an Anthropic Console account. PB signs in through **Add Claude account** by choosing the Console login in `claude auth login`, and Foundry holds no API key (ADR 0112). The account code needs only `loggedIn`, `email` and `orgId` from `claude auth status --json` (A3 of `docs/specs/ai-accounts.md`), and a missing `subscriptionType` or `planTier` gives an empty plan, which the row hides.
+`docs/specs/onboarding-personas.md` has a persona, PB, whose only credential is an Anthropic Console account. PB signs in through **Add account**, with **Claude** and **Sign-in** picked, by choosing the Console login in `claude auth login`. Foundry stores no key for that sign-in. The only model provider keys it stores for accounts are the ones a person adds as an account, on the machines they pick (ADR 0112). A machine's gateway keys are stored apart from accounts, in that machine's secret store. The account code needs only `loggedIn`, `email` and `orgId` from `claude auth status --json` (A3 of `docs/specs/ai-accounts.md`), and a missing `subscriptionType` or `planTier` gives an empty plan, which the row hides.
 
 `a_signed_in_account_directory_reports_logged_in_with_an_email_and_an_org_id` (`crates/foundryd/tests/claude_contract.rs`, `mod account_directories`) is the PB contract when `FOUNDRY_CONTRACT_ACCOUNT_A` names a config directory signed in through the Console login:
 

@@ -23,7 +23,7 @@ use serde_json::{Map, Value, json};
 
 use crate::accounts::{
     GITHUB_SIGN_INS, Keys, PROVIDERS, kept_of, key_name, live_any, live_here, live_of,
-    removed_claude, removed_of,
+    removed_claude, removed_of, url_name,
 };
 use crate::claude_auth::{CONFIG_DIR_VAR, LoggedOut, logged_in};
 use crate::codex_auth;
@@ -40,7 +40,7 @@ use super::factory::{
     WORKSPACE,
 };
 use super::state::Hook;
-use super::{Credential, GIVEN, KEYCURL, SessionError};
+use super::{Credential, GIVEN, KEYCURL, SessionError, codex};
 
 /// The events registered. Claude Code calls each with the event as JSON on stdin.
 const EVENTS: [Hook; 8] = [
@@ -1324,8 +1324,8 @@ pub const LOGIN_EVERY: Duration = Duration::from_secs(5 * 60);
 
 type Answer = Result<Result<SignIn, AuthStatusError>, LoggedOut>;
 
-fn startable(me: MachineId) -> impl Fn(&AccountRecord) -> bool {
-    let kept = kept_of(me, Provider::Claude);
+fn startable(me: MachineId, provider: Provider) -> impl Fn(&AccountRecord) -> bool {
+    let kept = kept_of(me, provider);
     move |record| {
         kept(record)
             && match record.kind {
@@ -1396,7 +1396,7 @@ pub enum Refusal {
     AtLimit,
     Failed,
     TurnFailed,
-    NoAccount,
+    NoAccount(Provider),
     Gone,
     Changed,
     Disabled,
@@ -1410,7 +1410,7 @@ impl Refusal {
             Self::AtLimit => "account_at_limit",
             Self::Failed => "account_failed",
             Self::TurnFailed => "account_turn_failed",
-            Self::NoAccount => "no_account",
+            Self::NoAccount(_) => "no_account",
             Self::Gone => "account_gone",
             Self::Changed => "account_changed",
             Self::Disabled => "account_disabled",
@@ -1432,7 +1432,8 @@ impl Refusal {
             Self::TurnFailed => format!(
                 "{email} has completed no turn on {machine} since it was added or since the vendor refused it. Try again, or check the account with its vendor."
             ),
-            Self::NoAccount => format!("No Claude account is signed in on {machine}."),
+            Self::NoAccount(Provider::Codex) => format!("No Codex account is on {machine}."),
+            Self::NoAccount(_) => format!("No Claude account is signed in on {machine}."),
             Self::Gone => format!(
                 "{email} is no longer signed in on {machine}: its sign-in directory is gone. Start a new session to use another account."
             ),
@@ -1468,8 +1469,8 @@ pub(crate) fn listed_name(settings: &SharedSettings, machine: MachineId) -> Opti
         .map(|listed| listed.name.clone())
 }
 
-fn place(settings: &SharedSettings, identity: &IdentityKey) -> Option<usize> {
-    let held = settings.accounts.providers.get(&Provider::Claude)?;
+fn place(settings: &SharedSettings, provider: Provider, identity: &IdentityKey) -> Option<usize> {
+    let held = settings.accounts.providers.get(&provider)?;
     held.order.iter().position(|key| key == identity)
 }
 
@@ -1477,16 +1478,17 @@ fn chosen<'a>(
     records: &'a [AccountRecord],
     settings: &SharedSettings,
     me: MachineId,
+    provider: Provider,
     pick: Option<&IdentityKey>,
 ) -> Option<&'a AccountRecord> {
     let mut usable: Vec<&AccountRecord> = records
         .iter()
-        .filter(|record| startable(me)(record))
-        .filter(|record| barred(settings, Provider::Claude, &record.identity).is_none())
+        .filter(|record| startable(me, provider)(record))
+        .filter(|record| barred(settings, provider, &record.identity).is_none())
         .filter(|record| pick.is_none_or(|pick| *pick == record.identity))
         .collect();
     usable.sort_by_key(|record| {
-        let at = place(settings, &record.identity);
+        let at = place(settings, provider, &record.identity);
         let by_key = !record.kind.is_subscription();
         (at.is_none(), at, by_key, record.identity.clone())
     });
@@ -1544,10 +1546,12 @@ pub(crate) fn rule<'a>(
     records: &'a [AccountRecord],
     settings: &SharedSettings,
     me: MachineId,
+    provider: Provider,
     pick: Option<&IdentityKey>,
     try_again: bool,
 ) -> Result<&'a AccountRecord, (Refusal, String)> {
-    let record = chosen(records, settings, me, pick).ok_or((Refusal::NoAccount, String::new()))?;
+    let record = chosen(records, settings, me, provider, pick)
+        .ok_or((Refusal::NoAccount(provider), String::new()))?;
     judged(record, try_again).map_err(|refusal| (refusal, record.email.clone()))?;
     Ok(record)
 }
@@ -1577,6 +1581,27 @@ impl Held {
             Ok::<_, StoreError>((store.accounts()?, store.settings()?))
         })
         .await?)
+    }
+
+    async fn still_chosen(
+        &self,
+        candidate: &AccountRecord,
+        try_again: bool,
+    ) -> Result<Result<(), Refusal>, SessionError> {
+        let (records, settings) = self.read().await?;
+        let ruled = rule(
+            &records,
+            &settings,
+            self.me,
+            candidate.provider,
+            Some(&candidate.identity),
+            try_again,
+        );
+        Ok(match ruled {
+            Ok(record) if record.id == candidate.id => Ok(()),
+            Ok(_) | Err((Refusal::NoAccount(_), _)) => Err(Refusal::SignedOut),
+            Err((refusal, _)) => Err(refusal),
+        })
     }
 
     async fn directories(&self) -> Vec<(AccountId, PathBuf)> {
@@ -1702,6 +1727,7 @@ impl Held {
 
     async fn turn_ended(
         &self,
+        provider: Provider,
         on: SessionAccount,
         end: TurnEnd,
         by: AtLimit,
@@ -1711,7 +1737,7 @@ impl Held {
             let owed: Vec<AccountRecord> = store
                 .accounts()?
                 .into_iter()
-                .filter(startable(me))
+                .filter(startable(me, provider))
                 .filter_map(|record| after_turn(&record, &on, end, &by))
                 .collect();
             for record in owed {
@@ -1895,10 +1921,11 @@ impl Login {
         };
         let me = held.me;
         let (records, settings) = held.read().await?;
-        let mut candidate = chosen(&records, &settings, me, pick).cloned();
+        let mut candidate = chosen(&records, &settings, me, Provider::Claude, pick).cloned();
         let mut no_identity = false;
         let last_resort = |record: &AccountRecord, settings: &SharedSettings| {
-            !record.kind.is_subscription() && place(settings, &record.identity).is_none()
+            !record.kind.is_subscription()
+                && place(settings, Provider::Claude, &record.identity).is_none()
         };
         if pick.is_none()
             && candidate
@@ -1916,7 +1943,7 @@ impl Login {
             let (records, settings) = held.read().await?;
             let no_login = signed_out
                 || login.is_some_and(|login| barred(&settings, Provider::Claude, &login).is_some());
-            candidate = chosen(&records, &settings, me, None)
+            candidate = chosen(&records, &settings, me, Provider::Claude, None)
                 .filter(|record| no_login || !last_resort(record, &settings))
                 .cloned();
         }
@@ -1925,16 +1952,7 @@ impl Login {
             if no_identity {
                 return Ok(None);
             }
-            let codex = records.iter().filter(|r| live_of(me, Provider::Codex)(r));
-            if let Some(record) = codex
-                .filter(|record| pick == Some(&record.identity))
-                .find(|record| barred(&settings, Provider::Codex, &record.identity).is_none())
-            {
-                let answer = self.check_codex(held, record).await;
-                seen(&answer, &record.identity, Refusal::SignedOut)
-                    .map_err(|refusal| refusal.refused(&record.email, &machine))?;
-            }
-            return Err(Refusal::NoAccount.refused("", &machine));
+            return Err(Refusal::NoAccount(Provider::Claude).refused("", &machine));
         };
         let refused = |refusal: Refusal| refusal.refused(&candidate.email, &machine);
         let at_default = held.at_default()(&candidate);
@@ -1961,31 +1979,72 @@ impl Login {
             held.settle(candidate.id, answer).await;
         }
         seen.map_err(refused)?;
+        held.still_chosen(&candidate, try_again)
+            .await?
+            .map_err(refused)?;
+        Ok(Some(bound))
+    }
+
+    pub(super) async fn choose_codex(
+        &self,
+        pick: Option<&IdentityKey>,
+        try_again: bool,
+    ) -> Result<codex::Account, SessionError> {
+        let none = Refusal::NoAccount(Provider::Codex);
+        let Some(held) = self.held.get() else {
+            return Err(none.refused("", "this machine"));
+        };
         let (records, settings) = held.read().await?;
-        match rule(
-            &records,
-            &settings,
-            me,
-            Some(&candidate.identity),
-            try_again,
-        ) {
-            Ok(record) if record.id == candidate.id => Ok(Some(bound)),
-            Ok(_) | Err((Refusal::NoAccount, _)) => Err(refused(Refusal::SignedOut)),
-            Err((refusal, _)) => Err(refused(refusal)),
+        let machine = machine_name(&settings, held.me);
+        let candidate = chosen(&records, &settings, held.me, Provider::Codex, pick)
+            .ok_or_else(|| none.refused("", &machine))?;
+        let refused = |refusal: Refusal| refusal.refused(&candidate.email, &machine);
+        if candidate.kind.is_subscription() {
+            let answer = self.check_codex(held, candidate).await;
+            seen(&answer, &candidate.identity, Refusal::SignedOut).map_err(refused)?;
+            held.still_chosen(candidate, try_again)
+                .await?
+                .map_err(refused)?;
+        } else {
+            judged(candidate, try_again).map_err(refused)?;
         }
+        let account = SessionAccount {
+            identity: candidate.identity.clone(),
+            directory: candidate.directory.clone(),
+        };
+        self.with_codex_key(account).await
     }
 
     pub async fn resume(&self, account: &SessionAccount) -> Result<Option<PathBuf>, SessionError> {
         let Some(held) = self.held.get() else {
             return self.check().await.map(|()| None);
         };
+        self.resume_on(held, Provider::Claude, account).await
+    }
+
+    pub(super) async fn resume_codex(
+        &self,
+        account: &SessionAccount,
+    ) -> Result<codex::Account, SessionError> {
+        let Some(held) = self.held.get() else {
+            return Err(Refusal::Removed.refused(account.identity.email(), "this machine"));
+        };
+        self.resume_on(held, Provider::Codex, account).await?;
+        self.with_codex_key(account.clone()).await
+    }
+
+    async fn resume_on(
+        &self,
+        held: &Held,
+        provider: Provider,
+        account: &SessionAccount,
+    ) -> Result<Option<PathBuf>, SessionError> {
         let me = held.me;
         let (records, settings) = held.read().await?;
         let there = records
             .iter()
-            .filter(|record| startable(me)(record) || live_of(me, Provider::Codex)(record))
+            .filter(|record| startable(me, provider)(record))
             .find(|record| record.directory == account.directory);
-        let provider = there.map_or(Provider::Claude, |record| record.provider);
         let email = there
             .filter(|record| record.identity == account.identity)
             .map_or(account.identity.email(), |record| record.email.as_str());
@@ -1994,17 +2053,12 @@ impl Login {
             return Err(refused(refusal));
         }
         let dir = PathBuf::from(&account.directory);
-        let at_default = held.is_default_dir()(&account.directory);
+        let at_default = provider == Provider::Claude && held.is_default_dir()(&account.directory);
         if !at_default && !directory_there(&dir).await? {
             return Err(refused(Refusal::Gone));
         }
         if !at_default && there.is_none() {
             return Err(refused(Refusal::Removed));
-        }
-        if let Some(record) = there.filter(|_| provider == Provider::Codex) {
-            let answer = self.check_codex(held, record).await;
-            seen(&answer, &account.identity, Refusal::Changed).map_err(refused)?;
-            return Ok(Some(dir));
         }
         if let Some(record) = there.filter(|record| !record.kind.is_subscription()) {
             return if record.identity == account.identity {
@@ -2012,6 +2066,11 @@ impl Login {
             } else {
                 Err(refused(Refusal::Changed))
             };
+        }
+        if let Some(record) = there.filter(|_| provider == Provider::Codex) {
+            let answer = self.check_codex(held, record).await;
+            seen(&answer, &account.identity, Refusal::Changed).map_err(refused)?;
+            return Ok(Some(dir));
         }
         let answer = if at_default {
             self.ask().await
@@ -2033,22 +2092,63 @@ impl Login {
         &self,
         account: &SessionAccount,
     ) -> Result<Option<String>, SessionError> {
+        let stored = self.stored_key(Provider::Claude, account).await?;
+        Ok(stored.map(|(_, key)| key))
+    }
+
+    async fn with_codex_key(
+        &self,
+        account: SessionAccount,
+    ) -> Result<codex::Account, SessionError> {
+        let key = match self.stored_key(Provider::Codex, &account).await? {
+            None => None,
+            Some((record, value)) => {
+                let base_url = match record.kind {
+                    AccountKind::Endpoint => {
+                        Some(self.stored(&account, Some(&record), url_name).await?)
+                    }
+                    _ => None,
+                };
+                Some(codex::Key { value, base_url })
+            }
+        };
+        Ok(codex::Account { account, key })
+    }
+
+    async fn stored_key(
+        &self,
+        provider: Provider,
+        account: &SessionAccount,
+    ) -> Result<Option<(AccountRecord, String)>, SessionError> {
         if !account.identity.is_key() {
             return Ok(None);
         }
+        let record = match self.held.get() {
+            Some(held) => {
+                let (records, _) = held.read().await?;
+                records
+                    .into_iter()
+                    .filter(kept_of(held.me, provider))
+                    .find(|record| record.identity == account.identity)
+            }
+            None => None,
+        };
+        let value = self.stored(account, record.as_ref(), key_name).await?;
+        Ok(record.map(|record| (record, value)))
+    }
+
+    async fn stored(
+        &self,
+        account: &SessionAccount,
+        record: Option<&AccountRecord>,
+        name: fn(AccountId) -> String,
+    ) -> Result<String, SessionError> {
         let (Some(held), Some(secrets)) = (self.held.get(), self.secrets.get()) else {
             return Err(Refusal::Removed.refused(account.identity.email(), "this machine"));
         };
-        let me = held.me;
-        let (records, settings) = held.read().await?;
-        let record = records
-            .iter()
-            .filter(|record| kept_of(me, Provider::Claude)(record))
-            .find(|record| record.identity == account.identity);
-        let label = record.map_or(account.identity.email(), |record| record.email.as_str());
         let stored = match record {
             Some(record) => {
-                let (secrets, name) = (secrets.clone(), key_name(record.id));
+                let (secrets, name) = (secrets.clone(), name(record.id));
                 super::blocking(move || secrets.get(&name))
                     .await?
                     .map_err(|error| {
@@ -2059,9 +2159,12 @@ impl Login {
             }
             None => None,
         };
-        stored
-            .map(Some)
-            .ok_or_else(|| Refusal::Removed.refused(label, &machine_name(&settings, me)))
+        if let Some(stored) = stored {
+            return Ok(stored);
+        }
+        let label = record.map_or(account.identity.email(), |record| record.email.as_str());
+        let (_, settings) = held.read().await?;
+        Err(Refusal::Removed.refused(label, &machine_name(&settings, held.me)))
     }
 
     pub(crate) async fn round(&self) {
@@ -2089,6 +2192,7 @@ impl Login {
 
     pub(crate) async fn turn_ended(
         &self,
+        provider: Provider,
         on: &SessionAccount,
         end: TurnEnd,
         by: &AtLimit,
@@ -2096,7 +2200,9 @@ impl Login {
         let Some(held) = self.held.get() else {
             return Ok(());
         };
-        Ok(held.turn_ended(on.clone(), end, by.clone()).await?)
+        Ok(held
+            .turn_ended(provider, on.clone(), end, by.clone())
+            .await?)
     }
 
     pub(crate) async fn removals(&self) {
@@ -6607,20 +6713,19 @@ mod account_checks {
                 store.apply_settings(held).unwrap();
             }
 
-            async fn resumed(
-                &self,
-                record: &AccountRecord,
-            ) -> Result<Option<PathBuf>, &'static str> {
+            async fn resumed(&self, record: &AccountRecord) -> Result<String, &'static str> {
                 let account = SessionAccount {
                     identity: record.identity.clone(),
                     directory: record.directory.clone(),
                 };
-                self.rig.login.resume(&account).await.map_err(reason)
+                let resumed = self.rig.login.resume_codex(&account).await;
+                resumed.map(|bound| bound.account.directory).map_err(reason)
             }
 
-            async fn chosen(&self, record: &AccountRecord) -> &'static str {
-                let chosen = self.rig.login.choose(Some(&record.identity), false).await;
-                reason(chosen.expect_err("no session can start on Codex yet"))
+            async fn chosen(&self, record: &AccountRecord) -> Result<String, &'static str> {
+                let pick = Some(&record.identity);
+                let chosen = self.rig.login.choose_codex(pick, false).await;
+                chosen.map(|bound| bound.account.directory).map_err(reason)
             }
         }
 
@@ -6673,8 +6778,8 @@ mod account_checks {
         async fn a_resume_answers_from_the_check() {
             let codex = Codex::new();
             let record = codex.account("Work", AccountStatus::Ready, 0);
-            let there = PathBuf::from(&record.directory);
-            assert_eq!(codex.resumed(&record).await, Ok(Some(there)));
+            let there = record.directory.clone();
+            assert_eq!(codex.resumed(&record).await, Ok(there));
 
             codex.exits(&record, 1);
             assert_eq!(
@@ -6687,16 +6792,79 @@ mod account_checks {
         }
 
         #[tokio::test]
-        async fn a_start_answers_from_the_check_and_never_binds_a_codex_folder() {
+        async fn a_start_answers_from_the_check_and_binds_the_accounts_folder() {
             let codex = Codex::new();
             let record = codex.account("Work", AccountStatus::Ready, 0);
-            assert_eq!(codex.chosen(&record).await, Refusal::NoAccount.reason());
+            let there = record.directory.clone();
+            assert_eq!(codex.chosen(&record).await, Ok(there));
 
             codex.exits(&record, 1);
-            assert_eq!(codex.chosen(&record).await, Refusal::SignedOut.reason());
+            assert_eq!(
+                codex.chosen(&record).await,
+                Err(Refusal::SignedOut.reason())
+            );
 
             codex.exits(&record, 3);
-            assert_eq!(codex.chosen(&record).await, Refusal::Failed.reason());
+            assert_eq!(codex.chosen(&record).await, Err(Refusal::Failed.reason()));
+        }
+
+        #[tokio::test]
+        async fn an_account_disabled_while_it_is_checked_does_not_start() {
+            let codex = Codex::new();
+            let record = codex.account("Work", AccountStatus::Ready, 0);
+            let exit = Path::new(&record.directory).join("exit");
+            std::fs::remove_file(&exit).unwrap();
+
+            let (chosen, ()) = tokio::join!(codex.chosen(&record), async {
+                while codex.asked().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                codex.set(|held| {
+                    held.disabled.insert(record.identity.clone());
+                });
+                codex.exits(&record, 0);
+            });
+
+            assert_eq!(chosen, Err(Refusal::SignedOut.reason()));
+        }
+
+        #[tokio::test]
+        async fn a_start_binds_the_account_it_picks_and_not_the_first_in_the_order() {
+            let codex = Codex::new();
+            let first = codex.account("First", AccountStatus::Ready, 0);
+            let picked = codex.account("Picked", AccountStatus::Ready, 0);
+            codex.set(|held| {
+                held.order = vec![first.identity.clone(), picked.identity.clone()];
+            });
+
+            assert_eq!(codex.chosen(&picked).await, Ok(picked.directory.clone()));
+            assert_eq!(
+                codex.asked(),
+                [format!("login status {}", picked.directory)]
+            );
+        }
+
+        #[tokio::test]
+        async fn an_account_signed_in_again_elsewhere_while_it_is_checked_does_not_start() {
+            let codex = Codex::new();
+            let record = codex.account("Work", AccountStatus::Ready, 0);
+            let exit = Path::new(&record.directory).join("exit");
+            std::fs::remove_file(&exit).unwrap();
+
+            let (chosen, ()) = tokio::join!(codex.chosen(&record), async {
+                while codex.asked().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                codex.rig.write(&AccountRecord {
+                    removed: true,
+                    ..record.clone()
+                });
+                let again = codex.account("Work", AccountStatus::Ready, 0);
+                assert_ne!(again.id, record.id);
+                codex.exits(&record, 0);
+            });
+
+            assert_eq!(chosen, Err(Refusal::SignedOut.reason()));
         }
 
         #[tokio::test]
@@ -6714,7 +6882,10 @@ mod account_checks {
                 });
 
                 assert_eq!(codex.resumed(&record).await, Err(refusal.reason()));
-                assert_eq!(codex.chosen(&record).await, Refusal::NoAccount.reason());
+                assert_eq!(
+                    codex.chosen(&record).await,
+                    Err(Refusal::NoAccount(Provider::Codex).reason())
+                );
                 assert!(codex.asked().is_empty());
             }
         }
@@ -7243,7 +7414,7 @@ mod account_checks {
                 name: "build".into(),
             };
             let spent = on(&key);
-            let turn = |end| rig.login.turn_ended(&spent, end, &by);
+            let turn = |end| rig.login.turn_ended(Provider::Claude, &spent, end, &by);
 
             turn(TurnEnd::Refused).await.unwrap();
             assert_eq!(rig.record(key.id).status, AccountStatus::Failed);
@@ -7264,7 +7435,7 @@ mod account_checks {
                 name: "build".into(),
             };
             let spent = on(&key);
-            let turn = |end| rig.login.turn_ended(&spent, end, &by);
+            let turn = |end| rig.login.turn_ended(Provider::Claude, &spent, end, &by);
 
             turn(TurnEnd::RateLimited).await.unwrap();
             assert_eq!(rig.record(key.id).at_limit, Some(by.clone()));
@@ -7297,12 +7468,37 @@ mod account_checks {
             };
 
             rig.login
-                .turn_ended(&on(&key), TurnEnd::Refused, &by)
+                .turn_ended(Provider::Claude, &on(&key), TurnEnd::Refused, &by)
                 .await
                 .unwrap();
 
             assert_eq!(rig.record(key.id).status, AccountStatus::Failed);
             assert_eq!(rig.record(codex.id), codex);
+        }
+
+        #[tokio::test]
+        async fn a_turn_on_a_codex_key_leaves_a_claude_account_of_its_identity_alone() {
+            let rig = Rig::new(None);
+            let claude = held_key(&rig, AccountKind::ApiKey, AccountStatus::AtLimit);
+            let codex = AccountRecord {
+                id: AccountId::random(),
+                provider: Provider::Codex,
+                status: AccountStatus::Failed,
+                ..claude.clone()
+            };
+            rig.write(&codex);
+            let by = AtLimit {
+                session: SessionId::random(),
+                name: "build".into(),
+            };
+
+            rig.login
+                .turn_ended(Provider::Codex, &on(&codex), TurnEnd::Completed, &by)
+                .await
+                .unwrap();
+
+            assert_eq!(rig.record(codex.id).status, AccountStatus::Ready);
+            assert_eq!(rig.record(claude.id), claude);
         }
 
         #[tokio::test]
@@ -7750,6 +7946,8 @@ mod account_at_start {
         (AccountStatus::Unknown, true, Err(Refusal::Failed)),
     ];
 
+    const NO_CLAUDE: Refusal = Refusal::NoAccount(Provider::Claude);
+
     fn judged_as(status: AccountStatus, try_again: bool) -> Result<(), Refusal> {
         JUDGED
             .iter()
@@ -7766,7 +7964,7 @@ mod account_at_start {
         RecordRemoved,
         Absent,
         OnAnotherMachine,
-        AnotherProvider,
+        AnotherProvider(Provider),
     }
 
     #[test]
@@ -7779,7 +7977,8 @@ mod account_at_start {
             First::RecordRemoved,
             First::Absent,
             First::OnAnotherMachine,
-            First::AnotherProvider,
+            First::AnotherProvider(Provider::Codex),
+            First::AnotherProvider(Provider::Unknown),
         ];
         for first in cases {
             for status in STATUSES {
@@ -7802,7 +8001,7 @@ mod account_at_start {
                             }
                             First::RecordRemoved => a.removed = true,
                             First::OnAnotherMachine => a.owner = MachineId::random(),
-                            First::AnotherProvider => a.provider = Provider::Unknown,
+                            First::AnotherProvider(provider) => a.provider = provider,
                         }
                         let records = match first {
                             First::Absent => vec![b.clone()],
@@ -7810,8 +8009,15 @@ mod account_at_start {
                         };
                         let pick = picked.then(|| identity("a@example.com"));
 
-                        let got = rule(&records, &settings, me, pick.as_ref(), try_again)
-                            .map(|record| record.id);
+                        let got = rule(
+                            &records,
+                            &settings,
+                            me,
+                            Provider::Claude,
+                            pick.as_ref(),
+                            try_again,
+                        )
+                        .map(|record| record.id);
 
                         let case = format!("{first:?} {status:?} picked {picked} try {try_again}");
                         match (first, picked) {
@@ -7823,13 +8029,62 @@ mod account_at_start {
                             },
                             (_, false) => assert_eq!(got, Ok(b.id), "{case}"),
                             (_, true) => {
-                                assert_eq!(got, Err((Refusal::NoAccount, String::new())), "{case}")
+                                assert_eq!(got, Err((NO_CLAUDE, String::new())), "{case}")
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    #[test]
+    fn each_provider_goes_by_its_own_order_bars_and_accounts() {
+        let me = MachineId::random();
+        let (a, b) = (identity("a@example.com"), identity("b@example.com"));
+        let codex = |email: &str| AccountRecord {
+            provider: Provider::Codex,
+            ..record(me, email, AccountStatus::Ready)
+        };
+        let records = [
+            record(me, "a@example.com", AccountStatus::Ready),
+            record(me, "b@example.com", AccountStatus::Ready),
+            codex("a@example.com"),
+            codex("b@example.com"),
+        ];
+        let mut settings = settings(me, &["a@example.com", "b@example.com"]);
+        let of_codex = settings
+            .accounts
+            .providers
+            .entry(Provider::Codex)
+            .or_default();
+        of_codex.order = vec![b.clone(), a.clone()];
+        let first = |settings: &SharedSettings, provider, pick| {
+            rule(&records, settings, me, provider, pick, false).map(|record| record.id)
+        };
+
+        assert_eq!(first(&settings, Provider::Claude, None), Ok(records[0].id));
+        assert_eq!(first(&settings, Provider::Codex, None), Ok(records[3].id));
+        assert_eq!(
+            first(&settings, Provider::Codex, Some(&a)),
+            Ok(records[2].id)
+        );
+
+        let of_codex = settings.accounts.providers.get_mut(&Provider::Codex);
+        of_codex.unwrap().disabled.insert(b.clone());
+        assert_eq!(first(&settings, Provider::Codex, None), Ok(records[2].id));
+        assert_eq!(
+            first(&settings, Provider::Claude, Some(&b)),
+            Ok(records[1].id)
+        );
+        assert_eq!(
+            first(&settings, Provider::Codex, Some(&b)),
+            Err((Refusal::NoAccount(Provider::Codex), String::new()))
+        );
+        assert_eq!(
+            first(&settings, Provider::Unknown, None),
+            Err((Refusal::NoAccount(Provider::Unknown), String::new()))
+        );
     }
 
     #[test]
@@ -7842,11 +8097,11 @@ mod account_at_start {
         ];
 
         assert_eq!(
-            rule(&records, &settings, me, None, false).map(|record| record.id),
+            rule(&records, &settings, me, Provider::Claude, None, false).map(|record| record.id),
             Err((Refusal::AtLimit, "a@example.com".to_owned()))
         );
         assert_eq!(
-            rule(&records, &settings, me, None, true).map(|record| record.id),
+            rule(&records, &settings, me, Provider::Claude, None, true).map(|record| record.id),
             Ok(records[0].id)
         );
     }
@@ -7865,7 +8120,8 @@ mod account_at_start {
             ];
             for try_again in [false, true] {
                 assert_eq!(
-                    rule(&records, &settings, me, None, try_again).map(|record| record.id),
+                    rule(&records, &settings, me, Provider::Claude, None, try_again)
+                        .map(|record| record.id),
                     Err((refusal, "a@example.com".to_owned())),
                     "{status:?}"
                 );
@@ -7885,6 +8141,7 @@ mod account_at_start {
             &records,
             &settings(me, &["b@example.com", "a@example.com"]),
             me,
+            Provider::Claude,
             None,
             false,
         );
@@ -7901,8 +8158,22 @@ mod account_at_start {
             record(me, "a@example.com", AccountStatus::Ready),
         ];
 
-        let ordered = rule(&records, &settings(me, &["c@example.com"]), me, None, false);
-        let unordered = rule(&records, &settings(me, &[]), me, None, false);
+        let ordered = rule(
+            &records,
+            &settings(me, &["c@example.com"]),
+            me,
+            Provider::Claude,
+            None,
+            false,
+        );
+        let unordered = rule(
+            &records,
+            &settings(me, &[]),
+            me,
+            Provider::Claude,
+            None,
+            false,
+        );
 
         assert_eq!(ordered.map(|record| record.id), Ok(records[0].id));
         assert_eq!(unordered.map(|record| record.id), Ok(records[2].id));
@@ -7927,11 +8198,12 @@ mod account_at_start {
                     &records,
                     &settings(me, &["a@example.com", "b@example.com"]),
                     me,
+                    Provider::Claude,
                     None,
                     false
                 )
                 .map(|record| record.id),
-                Err((Refusal::NoAccount, String::new()))
+                Err((NO_CLAUDE, String::new()))
             );
         }
     }
@@ -7960,9 +8232,14 @@ mod account_at_start {
                 "a@example.com has completed no turn on studio since it was added or since the vendor refused it. Try again, or check the account with its vendor.",
             ),
             (
-                Refusal::NoAccount,
+                Refusal::NoAccount(Provider::Claude),
                 "no_account",
                 "No Claude account is signed in on studio.",
+            ),
+            (
+                Refusal::NoAccount(Provider::Codex),
+                "no_account",
+                "No Codex account is on studio.",
             ),
         ];
         for (refusal, reason, sentence) in cases {
@@ -8185,7 +8462,7 @@ mod refused_turns {
         let mut settings = SharedSettings::default();
         let first = |records: &[&AccountRecord], settings: &SharedSettings| {
             let records: Vec<AccountRecord> = records.iter().map(|r| (*r).clone()).collect();
-            chosen(&records, settings, me, None).map(|record| record.id)
+            chosen(&records, settings, me, Provider::Claude, None).map(|record| record.id)
         };
 
         assert_eq!(first(&[&two, &one, &sign_in], &settings), Some(sign_in.id));

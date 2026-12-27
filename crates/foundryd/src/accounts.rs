@@ -1227,7 +1227,7 @@ pub(crate) fn key_name(id: AccountId) -> String {
     format!("{PROVIDER_KEY_PREFIX}{id}")
 }
 
-fn url_name(id: AccountId) -> String {
+pub(crate) fn url_name(id: AccountId) -> String {
     format!("{PROVIDER_URL_PREFIX}{id}")
 }
 

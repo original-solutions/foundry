@@ -457,7 +457,7 @@ fn the_web_reads_what_of_codex_is_open_and_the_protocol_it_needs() {
     let written = build();
     for line in [
         format!("export const AGENT_PROVIDERS_SINCE = {AGENT_PROVIDERS_SINCE};\n"),
-        "export const CODEX_OPEN = {\"builds\":false,\"seats\":false,\"sessions\":false};\n"
+        "export const CODEX_OPEN = {\"builds\":false,\"seats\":false,\"sessions\":true};\n"
             .to_owned(),
     ] {
         assert!(written.contains(&line), "{line} in {written}");

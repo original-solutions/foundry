@@ -49,7 +49,7 @@ Record: minutes for C1, and each command that did not run as written.
 
    It prints `http://127.0.0.1:7433/` and opens it in the browser.
 2. **Before signing in.** With no sign-in yet, the machine lists a **Claude Code logged out** item ([Before you install](../../install.md#before-you-install)). Note whether it names the next step: [When something needs you](../../guide/board.md#when-something-needs-you) says it is cleared with `claude auth login` run as the user `foundryd` runs as.
-3. **Sign in**, as [AI accounts](../../guide/settings.md#ai-accounts) says. Open **Settings**, then **AI accounts**, and click **Add Claude account**. Pick this Mac and click **Open sign-in terminal**. A terminal opens running `claude auth login`. Choose the Claude subscription login and finish it in the browser, in Anthropic's own flow, with the Pro or Max account.
+3. **Sign in**, as [AI accounts](../../guide/settings.md#ai-accounts) says. Open **Settings**, then **AI accounts**, and click **Add account**. Leave **Claude** and **Sign-in** picked, pick this Mac and click **Open sign-in terminal**. A terminal opens running `claude auth login`. Choose the Claude subscription login and finish it in the browser, in Anthropic's own flow, with the Pro or Max account.
 
    The other way, in Terminal as this user: `claude auth login`. A login made that way is listed in Settings › AI accounts as the machine's default login.
 4. **Check the row.** Under **Claude**, the account has a row with its plan, and its sign-in line reads `Ready`. A row that reads anything else, or a sign-in that adds no row, says the next step on screen.

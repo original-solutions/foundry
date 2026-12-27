@@ -796,6 +796,7 @@ impl Start {
         check_limit(self.limit_minutes)?;
         let on_limit = read_on_limit(self.on_limit.as_deref())?;
         Ok(StartChoice {
+            provider: self.provider,
             account: self.account.clone(),
             try_again: self.try_again,
             effort: self.effort.clone(),
@@ -1471,7 +1472,8 @@ mod agent_providers {
             said(start.choice(false)),
             "This build cannot run Codex yet."
         );
-        assert!(start.choice(true).is_ok());
+        let choice = start.choice(true).ok();
+        assert_eq!(choice.map(|choice| choice.provider), Some(Provider::Codex));
     }
 
     #[test]
