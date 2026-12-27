@@ -1,6 +1,6 @@
 # Foundry user guide
 
-Foundry runs Claude Code sessions on the machines of your fleet, and you watch and steer them from one web page. Every machine runs `foundryd`, which serves the same UI. Open it on any machine and you see the whole fleet.
+Foundry runs Claude Code and Codex sessions on the machines of your fleet, and you watch and steer them from one web page. Every machine runs `foundryd`, which serves the same UI. Open it on any machine and you see the whole fleet.
 
 To install `foundryd` on a machine, add a machine to the fleet, or set up GitHub tokens for the factory, see [Installing foundryd](../install.md).
 
@@ -16,7 +16,7 @@ To install `foundryd` on a machine, add a machine to the fleet, or set up GitHub
 ## Words this guide uses
 
 - **Workspace**: a folder with a branch of its own, made from a project for one task.
-- **Session**: Claude Code running in a workspace. A workspace can hold several.
+- **Session**: Claude Code or Codex running in a workspace. A workspace can hold several.
 - **Shell**: a plain command line in a workspace, next to its sessions.
 - **Terminal**: a session or a shell.
 - **This machine**: the machine whose address you opened the UI at. Some things work only for its workspaces and terminals, and the guide says where.
