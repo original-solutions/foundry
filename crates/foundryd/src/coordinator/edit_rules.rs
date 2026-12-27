@@ -1384,11 +1384,9 @@ fn project_host(
         if let Some((machine, speaks)) = held.behind(facts.me, &facts.protocols, OVERFLOW_SINCE) {
             return breaks(rules::overflow_behind(machine, speaks), Some(field::ON));
         }
-        let holds_token = store.held(facts.me)?.is_some_and(|held| {
-            held.logins
-                .iter()
-                .any(|login| login.eq_ignore_ascii_case(&fleet_login))
-        });
+        let holds_token = store
+            .held(facts.me)?
+            .is_some_and(|held| crate::secrets::lists_login(&held.logins, &fleet_login));
         if !holds_token {
             return breaks(rules::NO_TOKEN.to_owned(), Some(field::LOGIN));
         }

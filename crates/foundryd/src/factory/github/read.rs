@@ -130,11 +130,7 @@ pub fn is_utc_second(text: &str) -> bool {
 /// Whether an account's login is an instructor's, in ASCII case. A deleted account (none)
 /// never is.
 pub fn is_instructor(login: Option<&str>, instructors: &[String]) -> bool {
-    login.is_some_and(|login| {
-        instructors
-            .iter()
-            .any(|name| name.eq_ignore_ascii_case(login))
-    })
+    login.is_some_and(|login| crate::secrets::lists_login(instructors, login))
 }
 
 // Listings, one issue, blockers, pull requests, checks, branches and files.
@@ -2838,9 +2834,7 @@ impl FactoryIdentity {
     }
 
     pub fn is_own_login(&self, login: &str) -> bool {
-        self.logins
-            .iter()
-            .any(|own| own.eq_ignore_ascii_case(login))
+        crate::secrets::lists_login(&self.logins, login)
     }
 }
 

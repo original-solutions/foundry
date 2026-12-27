@@ -1814,7 +1814,7 @@ impl Arbiter<'_, '_> {
         let identity = self.ctx.project.identity();
         let mut logins: Vec<String> = Vec::new();
         for login in ask.login.iter().cloned().chain([self.login()]) {
-            let fresh = !logins.iter().any(|seen| seen.eq_ignore_ascii_case(&login));
+            let fresh = !crate::secrets::lists_login(&logins, &login);
             if fresh && is_login(&login) && !identity.is_own_login(&login) {
                 logins.push(login);
             }
@@ -1829,11 +1829,10 @@ impl Arbiter<'_, '_> {
             .tracker()?
             .issue_comments(self.ctx.repo(), self.pr)?;
         let found = comments.iter().rev().find_map(|comment| {
-            let by_arbiter = comment.author.as_deref().is_some_and(|author| {
-                logins
-                    .iter()
-                    .any(|login| author.eq_ignore_ascii_case(login))
-            });
+            let by_arbiter = comment
+                .author
+                .as_deref()
+                .is_some_and(|author| crate::secrets::lists_login(&logins, author));
             if !by_arbiter {
                 return None;
             }

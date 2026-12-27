@@ -3650,7 +3650,7 @@ async fn project_factory(
                 rules::field::LOGINS,
             ));
         }
-        if !named.iter().any(|kept| kept.eq_ignore_ascii_case(login)) {
+        if !secrets::lists_login(&named, login) {
             named.push(login.to_owned());
         }
     }

@@ -1338,10 +1338,7 @@ impl Drafter<'_> {
                 continue;
             }
             let author = comment.author.unwrap_or_default();
-            let instructor = self
-                .instructors
-                .iter()
-                .any(|login| login.eq_ignore_ascii_case(&author));
+            let instructor = crate::secrets::lists_login(self.instructors, &author);
             let made = DirectorComment {
                 author,
                 body: comment.body,

@@ -175,10 +175,7 @@ impl RunAnswers {
 }
 
 pub fn tried_under(record: &RunAnswerRecord, login: &str) -> bool {
-    record
-        .logins
-        .iter()
-        .any(|tried| tried.eq_ignore_ascii_case(login))
+    crate::secrets::lists_login(&record.logins, login)
 }
 
 #[cfg(test)]
