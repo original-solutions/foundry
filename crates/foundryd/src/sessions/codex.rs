@@ -223,7 +223,8 @@ impl Profile<'_> {
         );
         if let Bounds::Seat { .. } = self.bounds {
             for (event, entry) in seat_refusals() {
-                if let Some(Value::Array(entries)) = hooks.get_mut(event) {
+                let entries = event.name().and_then(|event| hooks.get_mut(event));
+                if let Some(Value::Array(entries)) = entries {
                     entries.push(entry);
                 }
             }
@@ -264,16 +265,16 @@ fn hook_entry<const N: usize>(settings: [(&str, Value); N]) -> Value {
     table([("hooks", Value::Array(vec![command.into()]))])
 }
 
-fn seat_refusals() -> [(&'static str, Value); 2] {
+fn seat_refusals() -> [(Hook, Value); 2] {
     let denied = serde_json::json!({
         "hookSpecificOutput": {
-            "hookEventName": "PermissionRequest",
+            "hookEventName": Hook::PermissionRequest.name(),
             "decision": {"behavior": "deny", "message": "A seat has no approvals."},
         }
     });
     let refused = serde_json::json!({
         "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
+            "hookEventName": Hook::PreToolUse.name(),
             "permissionDecision": "deny",
             "permissionDecisionReason": "A seat changes no files.",
         }
@@ -283,9 +284,9 @@ fn seat_refusals() -> [(&'static str, Value); 2] {
         patch.insert("matcher".into(), "^apply_patch$".into());
     }
     [
-        ("PreToolUse", patch),
+        (Hook::PreToolUse, patch),
         (
-            "PermissionRequest",
+            Hook::PermissionRequest,
             hook_entry([("command", printing(&denied).into())]),
         ),
     ]
