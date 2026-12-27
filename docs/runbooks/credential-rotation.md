@@ -90,10 +90,12 @@ A sign-in is a login its vendor's own command made, and it stays in a folder on 
 
 1. **End the login with its vendor**, signed in there as that account: Anthropic for Claude, OpenAI for Codex. This is the step that stops it. If you cannot tell the suspect machine's login from the others, end all of that account's logins. Sessions on it on other machines may then stop until step 3.
    Record: the time.
-2. **Remove the account** if its logins on the other machines ended too, or if nothing should use it any more. On its row press **Remove**, then **Remove** in the dialog. This takes it off every machine. A row can go on saying **Ready** after its login was ended, so do not wait for it to change.
-3. **Sign in again** on each healthy machine that needs the account: **Add account → Sign-in**, with the same Claude account, or the same **Label** for Codex. It comes back with its folder and its conversations. Drag it to where it stood in the order.
+2. **Remove the account** if its logins on the other machines ended too, or if nothing should use it any more. On its row press **Remove**, then **Remove** in the dialog. This takes it off every online machine. An offline machine takes it off when it next joins, and only if the account is still removed then, so bring every healthy offline machine that has it back online before step 3. A row can go on saying **Ready** after its login was ended, so do not wait for it to change.
+   Record: any machine that stayed offline.
+3. **Sign in again** on each healthy machine that needs the account: **Add account → Sign-in**, with the same Claude account, or the same **Label** for Codex. It comes back with its folder and its conversations. The exception is an account that was Claude Code's default login on that machine: it comes back in a new Foundry folder, and its earlier conversations stay in the default location, usually `~/.claude`. Drag the account to where it stood in the order.
+4. **If a machine was offline during steps 2 and 3**, it still lists the account when it is back, with the login that was ended. For Codex, sign in there with the same **Label**: the new login replaces the old one. For Claude, a new sign-in there is discarded, because the machine still has the account: press **Remove** again now that the machine is online, then do step 3 again on every machine that needs the account.
 
-Record: how many sign-ins, how many machines, and the time from step 1 to step 3.
+Record: how many sign-ins, how many machines, and the time from step 1 to the last sign-in.
 
 ## Retiring the old secrets
 
