@@ -16,6 +16,7 @@ Where each part of Foundry lives. `crates/foundryd/tests/no_comments.rs` checks 
 | Module | Job |
 |--------|-----|
 | `crates/foundryd/src/accounts.rs` | Which Claude and Codex sign-ins are removed or live on this machine, and a Claude or Codex sign-in on this machine: its private folder under `$FOUNDRY_HOME/accounts/`, the held `claude auth login` or `codex login` terminal, the record it ends in, and the sweep of unnamed folders at daemon start. `crates/foundryd/src/api/accounts.rs` serves its two routes. |
+| `crates/foundryd/src/antigravity.rs` | What the `agy` on this machine is: signed in or not, read from the exit code of `agy login --status` alone within 10 seconds, whether `agy` needs `SSH_CONNECTION` set (AG3 of `docs/specs/antigravity.md`), its version, its models, and the oldest version Foundry accepts. What `agy` prints is never logged or quoted, since it has the person's email address. It keeps nothing, so its callers ask each time. |
 | `crates/foundryd/src/api/mod.rs` | The HTTP and WebSocket API the web UI calls, with its same-site and carry layers. `crates/foundryd/src/api/hidden.rs` hides the known secrets in an answer. When the secret store cannot be read, a read is refused and a factory write already made is answered with its texts masked. |
 | `crates/foundryd/src/attention.rs` | Raises and clears attention items: what needs a person and what to do. |
 | `crates/foundryd/src/base64.rs` | Base64 as GitHub writes it, and base64url for JSON Web Tokens. |
