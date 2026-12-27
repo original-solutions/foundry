@@ -414,6 +414,7 @@ mod recorded_session {
                 "PreInvocation",
                 "PreToolUse run_command",
                 "status tool_use pending=true",
+                "status tool_use",
                 "PostToolUse run_command",
                 "status working",
                 "PreToolUse ask_question",
@@ -482,7 +483,7 @@ mod recorded_session {
                 }
             }
         }
-        assert_eq!(statuses, 6);
+        assert_eq!(statuses, 7);
     }
 }
 
@@ -518,7 +519,12 @@ mod steps {
         assert_eq!(waiting.len(), 5);
         assert_eq!(
             agy.names()[5..],
-            ["PostToolUse run_command", "status working", "status idle"]
+            [
+                "status tool_use",
+                "PostToolUse run_command",
+                "status working",
+                "status idle"
+            ]
         );
     }
 
@@ -572,8 +578,9 @@ mod steps {
                 "PreToolUse run_command",
                 "status tool_use pending=true",
                 "PostToolUse run_command",
-                "PostToolUse run_command",
                 "status tool_use pending=true",
+                "PostToolUse run_command",
+                "status tool_use",
                 "PostToolUse run_command",
                 "status working",
                 "status idle",
