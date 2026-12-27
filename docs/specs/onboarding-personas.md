@@ -96,7 +96,7 @@ J6 and J7 cover manual sessions only, and factory builds with an OpenAI API key,
 | C3 | Project | an `https://github.com/` project is added from the first-run screen |
 | C4 | Manual session | a session finishes a prompt and shows Done from its hooks |
 | C5 | Factory | `foundryd factory init --login <login> --gate '<test command>'` output passes `factory check`; a `factory:ready` issue becomes a pull request with a green gate |
-| C6 | Schedule | a schedule fires on time and carries its effort (#1877); not J6 or J7, until a scheduled task can run Codex |
+| C6 | Schedule; not J6 or J7, until a scheduled task can run Codex | a schedule fires on time and carries its effort (#1877) |
 | C7 | Director | when on: a question gets an answer through the project's own GitHub connection, its App or its login, with no second login (OP-Q3). Only a ruling on a disputed review finding needs the Director login and its token; while that token is missing, a ruling that waits for it shows the `director_token_missing` card ([one-director.md](one-director.md), M6; built in #1916) |
 | C8 | Pause | on one machine, a pause makes work wait with "every machine that can take it is paused", not fail (#1875) |
 | C9 | No dead end | every refusal, hold or alert names the next step |
