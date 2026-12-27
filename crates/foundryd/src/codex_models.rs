@@ -171,8 +171,8 @@ pub(crate) mod tests {
         std::fs::write(
             &path,
             format!(
-                "#!/bin/sh\nprintf '%s|%s\\n' \"$*\" \"$CODEX_HOME\" >> '{}'\ncase \"$*\" in\n*--version) {version} ;;\n*'debug models') {models} ;;\n*) exit 64 ;;\nesac\n",
-                dir.join("codex-calls").display()
+                "#!/bin/sh\ncase \"$*\" in\n*'sandbox -P '*)\n  printf '%s|%s\\n' \"$*\" \"$CODEX_HOME\" >> '{0}/codex-sandboxed'\n  if [ -f '{0}/seat-check' ]; then . '{0}/seat-check'; fi\n  exit 0 ;;\nesac\nprintf '%s|%s\\n' \"$*\" \"$CODEX_HOME\" >> '{0}/codex-calls'\ncase \"$*\" in\n*--version) {version} ;;\n*'debug models') {models} ;;\n*) exit 64 ;;\nesac\n",
+                dir.display()
             ),
         )
         .unwrap();
@@ -320,8 +320,151 @@ pub(crate) mod tests {
             Ok(CodexRead {
                 version: "0.179.0".into(),
                 models: Err("codex debug models did not finish in 30 s".into()),
+                seat: AgentCan {
+                    can: true,
+                    why: None,
+                },
             })
         );
+    }
+
+    mod seat_check {
+        use super::*;
+
+        const YES: AgentCan = AgentCan {
+            can: true,
+            why: None,
+        };
+
+        fn seat_when(sandbox: &str) -> AgentCan {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("seat-check"), sandbox).unwrap();
+            read_in(dir.path(), VERSION, "exit 1").unwrap().seat
+        }
+
+        fn no(why: &str) -> AgentCan {
+            AgentCan {
+                can: false,
+                why: Some(why.to_owned()),
+            }
+        }
+
+        #[test]
+        fn a_sandbox_that_runs_the_command_reports_the_seat() {
+            assert_eq!(seat_when("exit 0"), YES);
+        }
+
+        #[test]
+        fn a_sandbox_that_fails_reports_no_with_its_last_line() {
+            assert_eq!(
+                seat_when("echo first >&2; echo 'bwrap: no user namespace' >&2; exit 1"),
+                no("codex sandbox exited with code 1: bwrap: no user namespace")
+            );
+            assert_eq!(
+                seat_when("exit 101"),
+                no("codex sandbox exited with code 101")
+            );
+        }
+
+        #[test]
+        fn a_long_reason_is_cut() {
+            let seat = seat_when("printf '%0500d\\n' 7 >&2; exit 1");
+
+            assert_eq!(seat.why.unwrap().chars().count(), REASON_SHOWN);
+        }
+
+        #[test]
+        fn a_codex_that_is_gone_when_the_sandbox_is_asked_reports_no_with_the_reason() {
+            let dir = tempfile::tempdir().unwrap();
+            let program = dir.path().join("codex-under-test").display().to_string();
+            let models = format!("rm '{program}'; exit 1");
+
+            let seat = read_in(dir.path(), VERSION, &models).unwrap().seat;
+
+            assert!(!seat.can);
+            let why = seat.why.unwrap();
+            assert!(why.starts_with("codex sandbox did not start: "), "{why}");
+        }
+
+        #[test]
+        fn a_sandbox_that_gives_no_answer_is_stopped_and_reports_no() {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("seat-check"), "exec sleep 41").unwrap();
+            let clock = std::sync::Arc::new(FakeClock::new());
+            let codex = stand_in(dir.path(), VERSION, "exit 1");
+            let (command, home) = (vec![codex.display().to_string()], dir.path().join("home"));
+            let reading = std::thread::spawn({
+                let clock = clock.clone();
+                move || read(&command, &home, &*clock)
+            });
+            while !dir.path().join("codex-sandboxed").exists() && !reading.is_finished() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            while !reading.is_finished() {
+                clock.advance(crate::process::PROBE_LIMIT);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+
+            assert_eq!(
+                reading.join().unwrap().unwrap().seat,
+                no("codex sandbox did not finish in 30 s")
+            );
+        }
+
+        #[test]
+        fn it_runs_a_harmless_command_from_the_messages_folder_of_a_seats_own_profile() {
+            let dir = tempfile::tempdir().unwrap();
+            let kept = dir.path().join("kept");
+            std::fs::write(
+                dir.path().join("seat-check"),
+                format!(
+                    "cp \"$CODEX_HOME/$5.config.toml\" '{0}'; test -d \"$7\" && pwd > '{0}.from'",
+                    kept.display()
+                ),
+            )
+            .unwrap();
+            assert_eq!(read_in(dir.path(), VERSION, "exit 1").unwrap().seat, YES);
+
+            let sandboxed = std::fs::read_to_string(dir.path().join("codex-sandboxed")).unwrap();
+            let home = dir.path().canonicalize().unwrap().join("home");
+            let messages = home.join("seat-check/messages");
+            let asked = sandboxed.split('|').next().unwrap();
+            let words: Vec<&str> = asked.split(' ').collect();
+            assert_eq!(words[..4], ["sandbox", "-P", "foundry-seat", "-p"]);
+            assert_eq!(
+                words[5..],
+                ["-C", messages.to_str().unwrap(), "--", "true"]
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("kept.from")).unwrap(),
+                format!("{}\n", messages.display())
+            );
+            assert_eq!(
+                std::fs::read_to_string(&kept).unwrap(),
+                crate::sessions::codex::tests::seat_profile(
+                    &home.join("seat-check/workspace"),
+                    &messages,
+                    &dir.path().canonicalize().unwrap(),
+                    &home.join("seat-check/seat.curl"),
+                )
+            );
+        }
+
+        #[test]
+        fn the_profile_it_wrote_is_gone_after_it() {
+            let dir = tempfile::tempdir().unwrap();
+            for _ in 0..2 {
+                assert_eq!(read_in(dir.path(), VERSION, "exit 1").unwrap().seat, YES);
+            }
+
+            let left = std::fs::read_dir(dir.path().join("home"))
+                .unwrap()
+                .flatten()
+                .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "toml"))
+                .count();
+
+            assert_eq!(left, 0);
+        }
     }
 
     fn padded_to(size: usize) -> String {

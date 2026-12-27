@@ -102,6 +102,8 @@ timeout = 3
 name = "Foundry"
 base_url = "@BASE_URL@"
 env_key = "FOUNDRY_PROVIDER_KEY"
+request_max_retries = 0
+stream_max_retries = 0
 
 [shell_environment_policy]
 filters = { "FOUNDRY_PROVIDER_KEY" = "exclude" }

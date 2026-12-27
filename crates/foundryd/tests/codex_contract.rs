@@ -1378,7 +1378,11 @@ fn giving_up_soon(profile: &str) -> String {
     let key = "env_key = \"FOUNDRY_PROVIDER_KEY\"\n";
     let retries =
         "request_max_retries = 1\nstream_max_retries = 1\nstream_idle_timeout_ms = 5000\n";
-    profile.replace(key, &format!("{key}{retries}"))
+    let kept: String = profile
+        .split_inclusive('\n')
+        .filter(|line| !line.contains("_max_retries = "))
+        .collect();
+    kept.replace(key, &format!("{key}{retries}"))
 }
 
 fn answering(decision: &Value) -> String {
@@ -2239,9 +2243,17 @@ mod rig {
                 assert_eq!(text.matches(&hook).count(), 1, "{event} in {kind:?}");
             }
             assert_eq!(text.contains("sandbox_mode"), kind == Kind::Manual);
-            assert!(giving_up_soon(text).contains("stream_max_retries = 1\n"));
+            let soon = giving_up_soon(text);
+            for name in ["request_max_retries", "stream_max_retries"] {
+                let line = format!("{name} = 1\n");
+                assert_eq!(soon.matches(name).count(), 1, "{name} in {kind:?}");
+                assert!(soon.contains(&line), "{name} in {kind:?}");
+            }
         }
         assert!(Kind::Seat.fixture().contains("project_doc_max_bytes = 0\n"));
+        for name in ["request_max_retries", "stream_max_retries"] {
+            assert!(Kind::Seat.fixture().contains(&format!("{name} = 0\n")));
+        }
     }
 
     #[test]

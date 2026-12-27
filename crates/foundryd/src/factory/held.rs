@@ -3468,7 +3468,10 @@ mod tests {
                 provider: Provider::Codex,
                 version: Some(version.to_owned()),
                 models,
-                seat: AgentCan::default(),
+                seat: AgentCan {
+                    can: true,
+                    why: None,
+                },
                 build: AgentCan::default(),
             }
         }
@@ -3497,7 +3500,7 @@ mod tests {
         }
 
         #[tokio::test(start_paused = true)]
-        async fn codex_is_one_entry_that_can_neither_seat_nor_build_and_claude_keeps_its_field() {
+        async fn codex_is_one_entry_that_can_seat_and_not_build_and_claude_keeps_its_field() {
             let rig = rig_of(VERSION);
             agents_become(&rig, &[codex("0.179.0", listed())]).await;
             assert_eq!(
@@ -3509,6 +3512,28 @@ mod tests {
                 calls(rig.dir.path()),
                 [format!("--version|{home}"), format!("debug models|{home}")]
             );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_machine_whose_sandbox_does_not_start_reports_no_seat_and_why() {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(
+                dir.path().join("seat-check"),
+                "echo 'no user namespace' >&2; exit 1",
+            )
+            .unwrap();
+            let models = printing(dir.path(), PRINTED);
+            stand_in(dir.path(), VERSION, &models);
+            let rig = rig_running(dir);
+            let wanted = AgentHeld {
+                seat: AgentCan {
+                    can: false,
+                    why: Some("codex sandbox exited with code 1: no user namespace".into()),
+                },
+                ..codex("0.179.0", listed())
+            };
+
+            agents_become(&rig, &[wanted]).await;
         }
 
         #[tokio::test(start_paused = true)]

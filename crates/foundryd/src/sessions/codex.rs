@@ -106,8 +106,13 @@ pub(super) struct Profile<'a> {
     pub(super) worktree: &'a str,
     pub(super) curl_config: &'a Path,
     pub(super) effort: Option<&'a str>,
-    pub(super) lessons: Option<&'a str>,
+    pub(super) bounds: Bounds<'a>,
     pub(super) key: Option<&'a Key>,
+}
+
+pub(super) enum Bounds<'a> {
+    Person { lessons: Option<&'a str> },
+    Seat { messages: &'a str, program: &'a str },
 }
 
 impl Profile<'_> {
@@ -117,14 +122,46 @@ impl Profile<'_> {
             profile.insert(name.into(), value);
         };
         set("check_for_update_on_startup", false.into());
-        set("approval_policy", "on-request".into());
-        set("sandbox_mode", "workspace-write".into());
         if let Some(effort) = self.effort {
             set(EFFORT, effort.into());
         }
-        if let Some(lessons) = self.lessons {
-            set("developer_instructions", lessons.into());
-        }
+        let trusted = match self.bounds {
+            Bounds::Person { lessons } => {
+                set("approval_policy", "on-request".into());
+                set("sandbox_mode", "workspace-write".into());
+                if let Some(lessons) = lessons {
+                    set("developer_instructions", lessons.into());
+                }
+                self.worktree
+            }
+            Bounds::Seat { messages, program } => {
+                set("approval_policy", "never".into());
+                set("web_search", "disabled".into());
+                set(
+                    "developer_instructions",
+                    worktree_words(self.worktree).into(),
+                );
+                set("project_doc_max_bytes", 0.into());
+                set("tui", table([("resume_cwd", "current".into())]));
+                set("default_permissions", SEAT_PERMISSIONS.into());
+                let files = [
+                    (":root", "deny"),
+                    (":minimal", "read"),
+                    (self.worktree, "read"),
+                    (messages, "read"),
+                    (program, "read"),
+                ];
+                let seat = table([
+                    (
+                        "filesystem",
+                        table(files.map(|(place, access)| (place, access.into()))),
+                    ),
+                    ("network", table([("enabled", false.into())])),
+                ]);
+                set("permissions", table([(SEAT_PERMISSIONS, seat)]));
+                messages
+            }
+        };
         set(
             "projects",
             table([(self.worktree, table([("trust_level", "trusted".into())]))]),
@@ -279,7 +316,7 @@ fn remove(profile: &Path) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::{Read, Write};
     use std::os::unix::fs::PermissionsExt;
     use std::process::{Command, Stdio};
@@ -504,6 +541,151 @@ mod tests {
         }
     }
 
+    pub(crate) fn seat_profile(
+        worktree: &Path,
+        messages: &Path,
+        program: &Path,
+        curl_config: &Path,
+    ) -> String {
+        Profile {
+            worktree: worktree.to_str().unwrap(),
+            curl_config,
+            effort: Some("high"),
+            bounds: Bounds::Seat {
+                messages: messages.to_str().unwrap(),
+                program: program.to_str().unwrap(),
+            },
+            key: Some(&Key {
+                value: SECRET.into(),
+                base_url: None,
+            }),
+        }
+        .text()
+        .unwrap()
+    }
+
+    mod seat {
+        use super::*;
+
+        const SEAT: &str = include_str!("../../tests/fixtures/codex/seat.config.toml");
+        const SESSION: &str = "/data/sessions/one";
+        const MESSAGES: &str = "/data/sessions/one/messages";
+        const PROGRAM: &str = "/usr/lib/node_modules/@openai";
+        const DENY_REQUEST: &str = r#"cat >/dev/null; printf '%s' '{"hookSpecificOutput":{"decision":{"behavior":"deny","message":"A seat has no approvals."},"hookEventName":"PermissionRequest"}}'"#;
+        const REFUSE_PATCH: &str = r#"cat >/dev/null; printf '%s' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"A seat changes no files."}}'"#;
+
+        fn seat(key: Option<&Key>) -> Profile<'_> {
+            Profile {
+                worktree: WORKTREE,
+                curl_config: Path::new(CURL),
+                effort: Some("high"),
+                bounds: Bounds::Seat {
+                    messages: MESSAGES,
+                    program: PROGRAM,
+                },
+                key,
+            }
+        }
+
+        fn parsed(profile: &Profile<'_>) -> toml::Table {
+            profile.text().unwrap().parse().unwrap()
+        }
+
+        fn filled(table: toml::Table) -> toml::Table {
+            table
+                .into_iter()
+                .map(|(name, value)| (name, filled_value(value)))
+                .collect()
+        }
+
+        fn filled_value(value: Value) -> Value {
+            match value {
+                Value::Table(table) => Value::Table(filled(table)),
+                Value::Array(entries) => entries.into_iter().map(filled_value).collect(),
+                Value::String(text) => Value::String(
+                    text.replace("@POST_HOOK@", &claude::post_command(Path::new(CURL)))
+                        .replace("@DENY_REQUEST@", DENY_REQUEST)
+                        .replace("@REFUSE_PATCH@", REFUSE_PATCH),
+                ),
+                other => other,
+            }
+        }
+
+        fn fixture(base_url: &str) -> toml::Table {
+            let mut table = filled(
+                SEAT.replace("@EFFORT@", "high")
+                    .replace("@WORKTREE@", WORKTREE)
+                    .replace("@SESSION@", SESSION)
+                    .replace("@CODEX_PROGRAM@", PROGRAM)
+                    .replace("@BASE_URL@", base_url)
+                    .parse()
+                    .unwrap(),
+            );
+            table["hooks"]["Interrupt"][0]["hooks"][0]["command"] = one_try(Path::new(CURL)).into();
+            table
+        }
+
+        #[test]
+        fn the_profile_that_ships_is_the_one_the_contract_runs() {
+            for (url, wanted) in [
+                (None, "https://api.openai.com/v1"),
+                (Some("https://own.example/v1"), "https://own.example/v1"),
+            ] {
+                assert_eq!(parsed(&seat(Some(&key(url)))), fixture(wanted));
+            }
+        }
+
+        #[test]
+        fn it_reads_four_places_and_nothing_else_and_trusts_only_its_messages() {
+            let profile = parsed(&seat(Some(&key(None))));
+
+            let files = profile["permissions"]["foundry-seat"]["filesystem"]
+                .as_table()
+                .unwrap();
+            let read: Vec<&str> = files
+                .iter()
+                .filter(|(_, access)| access.as_str() == Some("read"))
+                .map(|(place, _)| place.as_str())
+                .collect();
+            assert_eq!(read, [MESSAGES, PROGRAM, WORKTREE, ":minimal"]);
+            assert_eq!(files.len(), 5);
+            assert_eq!(files[":root"].as_str(), Some("deny"));
+            let trusted = profile["projects"].as_table().unwrap();
+            assert_eq!(trusted.keys().collect::<Vec<_>>(), [MESSAGES]);
+            assert!(!profile.contains_key("mcp_servers"));
+            assert!(!profile.contains_key("sandbox_mode"));
+        }
+
+        #[test]
+        fn it_never_holds_the_key() {
+            let text = seat(Some(&key(None))).text().unwrap();
+
+            assert!(!text.contains(SECRET));
+        }
+
+        #[test]
+        fn the_program_folder_holds_every_part_of_the_npm_package() {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let (bin, alone) = (root.join("bin"), root.join("alone"));
+            let script = root.join("lib/node_modules/@openai/codex/bin/codex.js");
+            for folder in [&bin, &alone, &script.parent().unwrap().to_path_buf()] {
+                std::fs::create_dir_all(folder).unwrap();
+            }
+            for program in [&script, &alone.join("codex")] {
+                std::fs::write(program, "").unwrap();
+                std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            std::os::unix::fs::symlink(&script, bin.join("codex")).unwrap();
+            let on = |folder: &Path| program_folder(&command(), Some(folder.as_os_str()));
+
+            assert_eq!(on(&bin), Some(root.join("lib/node_modules/@openai")));
+            assert_eq!(on(&alone), Some(alone.clone()));
+            assert_eq!(on(&root), None);
+            assert_eq!(program_folder(&[], Some(bin.as_os_str())), None);
+        }
+    }
+
     mod profile {
         use super::*;
 
@@ -512,7 +694,7 @@ mod tests {
                 worktree: WORKTREE,
                 curl_config: Path::new(CURL),
                 effort: Some("high"),
-                lessons,
+                bounds: Bounds::Person { lessons },
                 key,
             }
         }
