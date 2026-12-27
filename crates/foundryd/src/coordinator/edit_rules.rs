@@ -660,7 +660,7 @@ fn schedule_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option
     };
     match edit {
         Edit::CreateSchedule { schedule } => {
-            if !held.projects.iter().any(|p| p.id == schedule.project) {
+            if held.project(schedule.project).is_none() {
                 return breaks("cannot create a schedule for a project this copy does not hold");
             }
             if held.schedules.contains_key(&schedule.id)
@@ -724,7 +724,7 @@ fn schedule_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option
             if schedule.paused {
                 return breaks("holds that schedule paused");
             }
-            if !held.projects.iter().any(|p| p.id == schedule.project) {
+            if held.project(schedule.project).is_none() {
                 return breaks("holds no project for that schedule");
             }
             if schedule.fired.is_some_and(|fired| fired >= *slot) {
@@ -992,7 +992,7 @@ fn learning_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
         .learnings
         .get(project)
         .is_some_and(|learnings| !learnings.is_empty());
-    if !held.projects.iter().any(|p| p.id == *project) && (text.is_some() || !has_learnings) {
+    if held.project(*project).is_none() && (text.is_some() || !has_learnings) {
         return breaks(
             "holds no project with that id to add a learning to",
             "project",
@@ -1055,14 +1055,14 @@ fn host_refusal(
         Edit::SetProject { project } if project_removed(held, project.id) => {
             Some("holds that project removed".to_owned())
         }
-        Edit::SetProject { project } if !held.projects.iter().any(|p| p.id == project.id) => held
+        Edit::SetProject { project } if held.project(project.id).is_none() => held
             .project_named(&project.name)
             .map(|_| "holds another project with that name".to_owned()),
         Edit::SetProject { project } if renamed_onto_another(held, project) => {
             Some("holds another project with that name".to_owned())
         }
         Edit::SetProject { project } => {
-            let prev = held.projects.iter().find(|p| p.id == project.id);
+            let prev = held.project(project.id);
             match prev.filter(|prev| repo_key(&prev.repo) != repo_key(&project.repo)) {
                 Some(_) => keeps_repo(store, held, project.id)?,
                 None => None,
@@ -1108,7 +1108,7 @@ fn renamed_onto_another(held: &SharedSettings, project: &Project) -> bool {
 fn project_removed(held: &SharedSettings, id: ProjectId) -> bool {
     held.stamps
         .contains_key(&StampKey::Setting(SettingKey::Project(id)))
-        && !held.projects.iter().any(|p| p.id == id)
+        && held.project(id).is_none()
 }
 
 fn factory_refusal(
@@ -1162,11 +1162,7 @@ fn project_host_run_not_ended(
     held: &SharedSettings,
     project: ProjectId,
 ) -> Result<bool, StoreError> {
-    let repo = held
-        .projects
-        .iter()
-        .find(|p| p.id == project)
-        .and_then(|p| github_repo(&p.repo));
+    let repo = held.project(project).and_then(|p| github_repo(&p.repo));
     match repo {
         Some(repo) => host_run_not_ended(store, &repo, HostKind::Vims),
         None => Ok(false),
@@ -1231,11 +1227,7 @@ fn left_on_host(
     held: &SharedSettings,
     project: ProjectId,
 ) -> Result<bool, StoreError> {
-    let repo = held
-        .projects
-        .iter()
-        .find(|p| p.id == project)
-        .and_then(|p| github_repo(&p.repo));
+    let repo = held.project(project).and_then(|p| github_repo(&p.repo));
     if let Some(repo) = repo {
         let held_one = store.host_runs(&repo)?.iter().any(|host| {
             let foundry_proto::factory::HostRunBody::Vims(vims) = &host.body;
@@ -1268,7 +1260,7 @@ fn project_host(
     let breaks =
         |why: String, field: Option<&'static str>| Ok(Verdict::Breaks(Refusal::of(why, field)));
     let kind = new.kind();
-    let Some(entry) = held.projects.iter().find(|p| p.id == project) else {
+    let Some(entry) = held.project(project) else {
         return breaks("holds no project for that host setting".to_owned(), None);
     };
     let HostOptions::Vims(options) = &new.options;

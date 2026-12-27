@@ -229,9 +229,8 @@ async fn list(State(schedules): State<Arc<Schedules>>) -> Result<Response, ApiEr
         .into_iter()
         .map(|s| Entry {
             next: settings
-                .projects
-                .iter()
-                .any(|p| p.id == s.project)
+                .project(s.project)
+                .is_some()
                 .then(|| schedule::next(s, now))
                 .flatten(),
             schedule: s.clone(),
@@ -305,7 +304,7 @@ async fn create(
     let on_limit = read_on_limit(create.on_limit.as_deref())?;
     let when = checked_when(create.when)?;
     let settings = on_store(&schedules.store, |store| store.settings()).await?;
-    if !settings.projects.iter().any(|p| p.id == create.project) {
+    if settings.project(create.project).is_none() {
         return Err(unprocessable(format!(
             "project: no project {} here",
             create.project

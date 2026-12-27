@@ -863,7 +863,7 @@ async fn state_is_every_record_and_the_settings() {
         UiMessage::State {
             records, settings, ..
         } => {
-            assert!(settings.projects.iter().any(|p| p.id == project));
+            assert!(settings.project(project).is_some());
             assert!(records.iter().any(
                 |r| matches!(r, AnyRecord::Workspace(w) if w.body.id == workspace && w.owner == daemon.me)
             ));
@@ -1443,7 +1443,7 @@ async fn events_send_the_settings_when_they_change() {
     let project = daemon.project();
     loop {
         if let UiMessage::Settings { settings, .. } = next_message(&mut socket).await {
-            assert!(settings.projects.iter().any(|p| p.id == project));
+            assert!(settings.project(project).is_some());
             break;
         }
     }
@@ -3745,7 +3745,7 @@ async fn events_send_a_settings_change_once() {
     let project = daemon.project();
     loop {
         if let UiMessage::Settings { settings, .. } = next_message(&mut socket).await {
-            assert!(settings.projects.iter().any(|p| p.id == project));
+            assert!(settings.project(project).is_some());
             break;
         }
     }

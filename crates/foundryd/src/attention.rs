@@ -510,7 +510,7 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
             SettingKey::Limits(id) => format!("the limits of {}", fleet.name(*id)),
             SettingKey::Paused(id) => format!("the pause of {}", fleet.name(*id)),
             SettingKey::Project(id) => {
-                let named = fleet.settings.projects.iter().find(|p| p.id == *id);
+                let named = fleet.settings.project(*id);
                 let held = [&overwritten.kept, &overwritten.lost]
                     .into_iter()
                     .flatten()
@@ -524,19 +524,15 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
                 }
             }
             SettingKey::Factory => "the factory settings".to_owned(),
-            SettingKey::ProjectFactory(id) => {
-                match fleet.settings.projects.iter().find(|p| p.id == *id) {
-                    Some(project) => format!("the factory of the project {}", project.name),
-                    None => "the factory of a project".to_owned(),
-                }
-            }
+            SettingKey::ProjectFactory(id) => match fleet.settings.project(*id) {
+                Some(project) => format!("the factory of the project {}", project.name),
+                None => "the factory of a project".to_owned(),
+            },
             SettingKey::Host(kind) => format!("the {kind} host settings"),
-            SettingKey::ProjectHost(id) => {
-                match fleet.settings.projects.iter().find(|p| p.id == *id) {
-                    Some(project) => format!("the host of the project {}", project.name),
-                    None => "the host of a project".to_owned(),
-                }
-            }
+            SettingKey::ProjectHost(id) => match fleet.settings.project(*id) {
+                Some(project) => format!("the host of the project {}", project.name),
+                None => "the host of a project".to_owned(),
+            },
             SettingKey::Schedule(id) => {
                 let held = fleet.settings.schedules.get(id).or_else(|| {
                     [&overwritten.kept, &overwritten.lost]
@@ -596,18 +592,16 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
             SettingKey::Council => "the council setting".to_owned(),
             SettingKey::Away => "the notification settings".to_owned(),
             SettingKey::ProjectQueue(id) => {
-                let named = fleet.settings.projects.iter().find(|p| p.id == *id);
+                let named = fleet.settings.project(*id);
                 match named {
                     Some(project) => format!("the merge queue of the project {}", project.name),
                     None => "the merge queue of a project".to_owned(),
                 }
             }
-            SettingKey::Learning(id, _) => {
-                match fleet.settings.projects.iter().find(|p| p.id == *id) {
-                    Some(project) => format!("a learning of the project {}", project.name),
-                    None => "a learning of a project".to_owned(),
-                }
-            }
+            SettingKey::Learning(id, _) => match fleet.settings.project(*id) {
+                Some(project) => format!("a learning of the project {}", project.name),
+                None => "a learning of a project".to_owned(),
+            },
         };
         let text = |value: Option<&SettingValue>| match (key, value) {
             (SettingKey::Paused(_), None) => "unpaused".to_owned(),

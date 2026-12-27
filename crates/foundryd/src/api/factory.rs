@@ -2627,7 +2627,7 @@ async fn issue_labels(
         }
     };
     let settings = on_store(&view.store, |store| store.settings()).await?;
-    let Some(known) = settings.projects.iter().find(|p| p.id == project) else {
+    let Some(known) = settings.project(project) else {
         return Err(ApiError::NotFound(format!("no project {project} here")));
     };
     let Some(repo) = github_repo(&known.repo) else {
@@ -2978,7 +2978,7 @@ async fn queue_try_again(
 ) -> Result<Response, ApiError> {
     let project = parse_id(&id, "project", ProjectId)?;
     let settings = on_store(&view.store, |store| store.settings()).await?;
-    let Some(known) = settings.projects.iter().find(|p| p.id == project) else {
+    let Some(known) = settings.project(project) else {
         return Err(ApiError::NotFound(format!("no project {project} here")));
     };
     let Some(repo) = github_repo(&known.repo) else {
@@ -3563,7 +3563,7 @@ async fn merge_queue(
 ) -> Result<Response, ApiError> {
     let project = parse_id(&id, "project", ProjectId)?;
     let settings = on_store(&view.store, |store| store.settings()).await?;
-    let Some(held_project) = settings.projects.iter().find(|held| held.id == project) else {
+    let Some(held_project) = settings.project(project) else {
         return Err(ApiError::NotFound(format!("no project {project} here")));
     };
     let held = settings.project_factory.get(&project);
@@ -3655,7 +3655,7 @@ async fn project_factory(
         }
     }
     let settings = on_store(&view.store, |store| store.settings()).await?;
-    let Some(held_project) = settings.projects.iter().find(|p| p.id == project) else {
+    let Some(held_project) = settings.project(project) else {
         return Err(ApiError::NotFound(format!("no project {project} here")));
     };
     let refused_url = || {
@@ -3961,7 +3961,7 @@ async fn project_host(
         ));
     };
     let settings = on_store(&view.store, |store| store.settings()).await?;
-    if !settings.projects.iter().any(|p| p.id == project) {
+    if settings.project(project).is_none() {
         return Err(ApiError::NotFound(format!("no project {project} here")));
     }
     // The coordinator writes the login, so the edit is made there and answered with the setting

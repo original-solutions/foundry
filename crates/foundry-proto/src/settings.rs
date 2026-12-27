@@ -936,6 +936,10 @@ impl SharedSettings {
         machine_name(&self.machines, machine)
     }
 
+    pub fn project(&self, id: ProjectId) -> Option<&Project> {
+        self.projects.iter().find(|p| p.id == id)
+    }
+
     pub fn project_named(&self, name: &str) -> Option<&Project> {
         let wanted = name.trim().to_lowercase();
         self.projects

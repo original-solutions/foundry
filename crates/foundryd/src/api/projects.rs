@@ -95,7 +95,7 @@ async fn add(
     let settings = on_store(&projects.store, |store| store.settings()).await?;
     let id = add.id.unwrap_or_else(ProjectId::random);
     // The caller's own add, sent again after it landed: the same answer, and nothing sent.
-    if let Some(held) = settings.projects.iter().find(|p| p.id == id) {
+    if let Some(held) = settings.project(id) {
         if held.name == name && held.repo == repo {
             return Ok(created(id));
         }
@@ -127,7 +127,7 @@ async fn remove(
         Ok((store.settings()?, holding(store, id)?))
     })
     .await?;
-    let Some(project) = settings.projects.iter().find(|p| p.id == id) else {
+    let Some(project) = settings.project(id) else {
         return Err(ApiError::NotFound(format!("no project {id} here")));
     };
     let names: Vec<String> = live
@@ -160,7 +160,7 @@ async fn rename(
 ) -> Result<Response, ApiError> {
     let id = parse_id(&id, "project", ProjectId)?;
     let settings = on_store(&projects.store, |store| store.settings()).await?;
-    let Some(held) = settings.projects.iter().find(|p| p.id == id) else {
+    let Some(held) = settings.project(id) else {
         return Err(ApiError::NotFound(format!("no project {id} here")));
     };
     let name = project_name(&rename.name)?;
@@ -377,7 +377,7 @@ async fn propose_config(
 async fn config_target(configs: &Configs, id: &str) -> Result<Target, ApiError> {
     let id = parse_id(id, "project", ProjectId)?;
     let settings = on_store(&configs.store, |store| store.settings()).await?;
-    let Some(project) = settings.projects.iter().find(|p| p.id == id) else {
+    let Some(project) = settings.project(id) else {
         return Err(ApiError::NotFound(format!("no project {id} here")));
     };
     let Some(repo) = github_repo(&project.repo) else {

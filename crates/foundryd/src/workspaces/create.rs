@@ -71,11 +71,7 @@ impl Inner {
             .with_store(move |store| {
                 let settings = store.settings_shared()?;
                 let logins = carried_logins(&settings, project, login);
-                Ok(settings
-                    .projects
-                    .iter()
-                    .find(|p| p.id == project)
-                    .map(|p| (p.repo.clone(), logins)))
+                Ok(settings.project(project).map(|p| (p.repo.clone(), logins)))
             })
             .await?
             .ok_or(WorkspaceError::UnknownProject(project))?;

@@ -53,13 +53,9 @@ async fn list(State(lessons): State<Arc<Lessons>>) -> Result<Response, ApiError>
     let lessons = held
         .into_iter()
         .map(|lesson| HeldLesson {
-            project_name: lesson.project.and_then(|id| {
-                settings
-                    .projects
-                    .iter()
-                    .find(|p| p.id == id)
-                    .map(|p| p.name.clone())
-            }),
+            project_name: lesson
+                .project
+                .and_then(|id| settings.project(id).map(|p| p.name.clone())),
             lesson: lesson.clone(),
         })
         .collect();

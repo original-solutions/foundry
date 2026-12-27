@@ -89,7 +89,7 @@ pub fn refused(
     holds_vims: bool,
     start: &Start,
 ) -> Result<(Project, String), Refused> {
-    let Some(project) = held.projects.iter().find(|p| p.id == start.project) else {
+    let Some(project) = held.project(start.project) else {
         return Err(Refused::of(
             format!("project {} is not in the shared settings", start.project),
             Some("project"),

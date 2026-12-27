@@ -198,9 +198,7 @@ async fn create_on_pull_request(
 ) -> Result<(StatusCode, WorkspaceId, Made), ApiError> {
     let settings = on_store(&api.store, |store| store.settings()).await?;
     let repo = settings
-        .projects
-        .iter()
-        .find(|p| p.id == project)
+        .project(project)
         .map(|p| p.repo.clone())
         .ok_or(WorkspaceError::UnknownProject(project))?;
     let Some(github) = crate::factory::github_repo(&repo) else {
@@ -389,7 +387,7 @@ async fn choose(api: &Api, create: Create) -> Result<Response, ApiError> {
     check_prompt(create.prompt.as_deref())?;
     check_effort(create.effort.as_deref())?;
     let settings = on_store(&api.store, |store| store.settings()).await?;
-    if !settings.projects.iter().any(|p| p.id == create.project) {
+    if settings.project(create.project).is_none() {
         return Err(WorkspaceError::UnknownProject(create.project).into());
     }
     let placements = Arc::clone(&api.placements);
