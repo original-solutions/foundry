@@ -2069,7 +2069,7 @@ mod codex_hooks {
         id
     }
 
-    async fn answer(f: &Fixture, id: SessionId, payload: &Value) -> (StatusCode, Bytes) {
+    pub(super) async fn answer(f: &Fixture, id: SessionId, payload: &Value) -> (StatusCode, Bytes) {
         let mut headers = HeaderMap::new();
         headers.insert(
             "authorization",
@@ -8597,7 +8597,7 @@ mod codex_failed_turn {
     use super::at_limit_from_its_hooks::{held, served};
     use super::codex_accounts::{codex, held_codex, on_codex, refusal, runs_on};
     use super::codex_hooks::{
-        INTERRUPT, MODEL_REQUEST_ENDED, PROMPT, STOP, files_holding, payload, post, with,
+        INTERRUPT, MODEL_REQUEST_ENDED, PROMPT, STOP, answer, files_holding, payload, post, with,
     };
     use super::codex_sessions::SCRIPT;
     use super::*;
@@ -8706,6 +8706,78 @@ mod codex_failed_turn {
             assert_eq!(completed.api_error, None);
             assert_eq!(held(&f, &key).status, AccountStatus::Ready);
         }
+    }
+
+    #[tokio::test]
+    async fn a_later_turn_whose_prompt_never_arrived_is_written_and_settles_its_account() {
+        const LATER: &str = "01a29fb0-0000-7000-8000-000000000001";
+        let (f, id, key) = on_a_key(Runs::Build, AccountStatus::Ready).await;
+        post(&f, id, &payload(PROMPT)).await;
+        post(&f, id, &failed(BAD_KEY)).await;
+
+        let mut done = with(STOP, "last_assistant_message", json!("All done."));
+        done["turn_id"] = json!(LATER);
+        assert_eq!(post(&f, id, &done).await, SessionState::Idle);
+
+        assert_eq!(turns(&f, id), Some((2, 1)));
+        let completed = turn(&f, id, 2).await;
+        assert_eq!(completed.message, "All done.");
+        assert_eq!(completed.api_error, None);
+        assert_eq!(held(&f, &key).status, AccountStatus::Ready);
+
+        post(&f, id, &payload(PROMPT)).await;
+        post(&f, id, &failed(LOST)).await;
+        let mut refused = failed(BAD_KEY);
+        refused["turn_id"] = json!(LATER);
+        for _ in 0..2 {
+            assert_eq!(post(&f, id, &refused).await, SessionState::Idle);
+            assert_eq!(turns(&f, id), Some((4, 2)));
+        }
+        assert_eq!(turn(&f, id, 4).await, failed_turn("authentication_failed"));
+        assert_eq!(held(&f, &key).status, AccountStatus::Failed);
+    }
+
+    #[tokio::test]
+    async fn a_stop_is_refused_while_it_cannot_be_told_whether_its_turn_failed() {
+        let (f, id, key) = on_a_key(Runs::Build, AccountStatus::Ready).await;
+        post(&f, id, &payload(PROMPT)).await;
+        post(&f, id, &failed(BAD_KEY)).await;
+        let kept = factory::folder(&f.sessions.inner.dir, id).join("failed");
+        let aside = kept.with_extension("aside");
+        std::fs::rename(&kept, &aside).unwrap();
+        std::os::unix::fs::symlink(&kept, &kept).unwrap();
+
+        let (status, _) = answer(&f, id, &payload(STOP)).await;
+
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(turns(&f, id), Some((1, 1)));
+        assert_eq!(held(&f, &key).status, AccountStatus::Failed);
+
+        std::fs::rename(&aside, &kept).unwrap();
+        assert_eq!(post(&f, id, &payload(STOP)).await, SessionState::Idle);
+        assert_eq!(turns(&f, id), Some((1, 1)));
+        assert_eq!(held(&f, &key).status, AccountStatus::Failed);
+    }
+
+    #[tokio::test]
+    async fn a_failed_turn_is_not_counted_while_it_cannot_be_marked_as_failed() {
+        let (f, id, key) = on_a_key(Runs::Build, AccountStatus::Ready).await;
+        post(&f, id, &payload(PROMPT)).await;
+        let blocked = factory::folder(&f.sessions.inner.dir, id).join("failed.new");
+        std::fs::create_dir(&blocked).unwrap();
+
+        let (status, _) = answer(&f, id, &failed(BAD_KEY)).await;
+
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(f.state(id), Some(SessionState::Working));
+        assert_eq!(turns(&f, id), Some((0, 1)));
+        assert_eq!(held(&f, &key).status, AccountStatus::Ready);
+
+        std::fs::remove_dir(&blocked).unwrap();
+        assert_eq!(post(&f, id, &failed(BAD_KEY)).await, SessionState::Idle);
+        assert_eq!(turns(&f, id), Some((1, 1)));
+        assert_eq!(turn(&f, id, 1).await, failed_turn("authentication_failed"));
+        assert_eq!(held(&f, &key).status, AccountStatus::Failed);
     }
 
     #[tokio::test]

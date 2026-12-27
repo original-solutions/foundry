@@ -3816,6 +3816,7 @@ mod codex_failed_turn {
         for message in [
             "unexpected status 402 Payment Required: Payment is required., url: http://localhost/responses",
             "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan.",
+            "unexpected status 429 Too Many Requests: Quota exceeded. Check your plan and billing details., url: http://localhost/responses",
             "Quota exceeded. Check your plan and billing details.",
         ] {
             assert_eq!(read(message), "billing_error", "{message}");
@@ -3827,6 +3828,9 @@ mod codex_failed_turn {
         for message in [
             "exceeded retry limit, last status: 429 Too Many Requests",
             "unexpected status 429 Too Many Requests: Slow down., url: http://localhost/responses",
+            "unexpected status 429 Too Many Requests: Quota exceeded for requests per minute, retry in 20s., url: http://localhost/responses",
+            "unexpected status 429 Too Many Requests: Your per-minute quota resets in 20s.",
+            "unexpected status 429 Too Many Requests: Slow down., url: http://quota.localhost/quota/responses",
             "unexpected status 500 Internal Server Error: Oops.",
             "exceeded retry limit, last status: 503 Service Unavailable",
             "unexpected status 599 <unknown status code>: Oops.",
@@ -3904,6 +3908,7 @@ mod codex_failed_turn {
                 "session_id": payload["session_id"],
                 "transcript_path": payload["transcript_path"],
                 "model": payload["model"],
+                "turn_id": payload["turn_id"],
                 "error": "authentication_failed",
             }))
         );
