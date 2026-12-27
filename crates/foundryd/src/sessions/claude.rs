@@ -1336,7 +1336,7 @@ fn startable(me: MachineId, provider: Provider) -> impl Fn(&AccountRecord) -> bo
 }
 
 fn fails_by_turn(record: &AccountRecord) -> bool {
-    !record.kind.is_subscription() || record.provider == Provider::Codex
+    !record.kind.is_subscription() || !record.provider.is_claude()
 }
 
 fn status_after(record: &AccountRecord, answer: &Answer) -> Option<AccountStatus> {
@@ -1374,7 +1374,7 @@ fn after_turn(
     }
     let failed = record.status == AccountStatus::Failed && fails_by_turn(record);
     let (status, at_limit) = match end {
-        TurnEnd::RateLimited if failed || record.provider == Provider::Codex => return None,
+        TurnEnd::RateLimited if failed || !record.provider.is_claude() => return None,
         TurnEnd::RateLimited => (AccountStatus::AtLimit, Some(by.clone())),
         TurnEnd::Refused if fails_by_turn(record) => (AccountStatus::Failed, None),
         TurnEnd::Completed if failed || record.status == AccountStatus::AtLimit => {

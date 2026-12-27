@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = MERGE_QUEUE_SINCE;
+pub const PROTOCOL: u16 = ANTIGRAVITY_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -110,6 +110,8 @@ pub const RUN_ANSWER_SINCE: u16 = 61;
 pub const PIECES_SINCE: u16 = 62;
 pub const NEWER_KINDS_SINCE: u16 = 63;
 pub const MERGE_QUEUE_SINCE: u16 = 64;
+
+pub const ANTIGRAVITY_SINCE: u16 = 65;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {

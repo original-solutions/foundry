@@ -1217,6 +1217,7 @@ pub enum Provider {
     #[default]
     Claude,
     Codex,
+    Antigravity,
     #[serde(other)]
     Unknown,
 }
@@ -1230,6 +1231,7 @@ impl Provider {
         match self {
             Provider::Claude => "claude",
             Provider::Codex => "codex",
+            Provider::Antigravity => "antigravity",
             Provider::Unknown => "unknown",
         }
     }
@@ -1279,6 +1281,9 @@ pub struct AgentHeld {
     #[serde(default, skip_serializing_if = "AgentCan::is_empty")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<AgentCan>"))]
     pub build: AgentCan,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub signed_in: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1319,6 +1324,8 @@ pub const CODEX_OPEN: CodexOpen = CodexOpen {
     seats: false,
     builds: false,
 };
+
+pub const ANTIGRAVITY_OPEN: bool = false;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]

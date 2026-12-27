@@ -5,7 +5,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use foundry_proto::factory::{CODEX_OPEN, IdentityKey, Provider};
+use foundry_proto::factory::{ANTIGRAVITY_OPEN, CODEX_OPEN, IdentityKey, Provider};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::Origin;
 use foundry_proto::settings::{OnLimit, Schedule};
@@ -19,7 +19,7 @@ use crate::sessions::{Forgot, StartChoice, Unsettled};
 use crate::sync::call::CallError;
 use crate::workspaces::{PrHead, Restored, WorkspaceError};
 
-use super::accounts::can_run;
+use super::accounts::can_start;
 use super::{Api, ApiError, Blockers, Body, carry, created, on_store, parse_id, redacted};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -772,8 +772,35 @@ pub(super) fn read_on_limit(on_limit: Option<&str>) -> Result<Option<OnLimit>, A
 }
 
 impl Start {
-    fn choice(&self, codex_open: bool) -> Result<StartChoice, ApiError> {
-        can_run(self.provider, codex_open)?;
+    fn only_antigravity(&self) -> Result<(), ApiError> {
+        let refused = if self.account.is_some() {
+            Some((
+                "account",
+                "it uses the Google account signed in on the machine",
+            ))
+        } else if self.try_again {
+            Some(("try_again", "it has no other account to try"))
+        } else if self.effort.is_some() {
+            Some(("effort", "its model sets how much it thinks"))
+        } else if self.origin.is_some() {
+            Some(("origin", "a schedule cannot start it"))
+        } else {
+            None
+        };
+        match refused {
+            Some((field, why)) => Err(unprocessable_field(
+                format!("An Antigravity session takes no {field}: {why}."),
+                field,
+            )),
+            None => Ok(()),
+        }
+    }
+
+    fn choice(&self, codex_open: bool, antigravity_open: bool) -> Result<StartChoice, ApiError> {
+        can_start(self.provider, codex_open, antigravity_open)?;
+        if self.provider == Provider::Antigravity {
+            self.only_antigravity()?;
+        }
         check_effort(self.effort.as_deref())?;
         if self.origin == Some(Origin::Unknown) {
             return Err(unprocessable_field(
@@ -827,7 +854,7 @@ pub(super) async fn start_session(
 ) -> Result<Response, ApiError> {
     let id = parse_id(&id, "workspace", WorkspaceId)?;
     check_prompt(start.prompt.as_deref())?;
-    let choice = start.choice(CODEX_OPEN.sessions)?;
+    let choice = start.choice(CODEX_OPEN.sessions, ANTIGRAVITY_OPEN)?;
     let session = start_here(&api, id, start.model, start.prompt, choice).await?;
     Ok(created(session))
 }

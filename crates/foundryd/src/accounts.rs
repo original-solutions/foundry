@@ -175,6 +175,7 @@ pub(crate) enum Watch {
 pub enum Outcome {
     Pending,
     SignedIn { email: String, plan: Plan },
+    MachineSignedIn,
     Duplicate { email: String },
     Failed { reason: String },
 }

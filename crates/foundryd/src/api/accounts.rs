@@ -9,7 +9,7 @@ use axum::http::StatusCode;
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use foundry_proto::factory::{CODEX_OPEN, IdentityKey, Provider};
+use foundry_proto::factory::{ANTIGRAVITY_OPEN, CODEX_OPEN, IdentityKey, Provider};
 use foundry_proto::ids::{AccountId, MachineId};
 use foundry_proto::settings::{EFFORTS, Edit, SessionDefaults, is_effort};
 use serde::Deserialize;
@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use super::{Api, ApiError, Body, carry, edit_status, error, on_store, parse_id, unprocessable};
 use crate::accounts::{Hidden, KeyError, Keys, NewKey, NotOrdered, SignInError, SignIns};
-use crate::coordinator::{Coordinator, codex_behind};
+use crate::coordinator::{ANTIGRAVITY_HAS_NO_ACCOUNTS, Coordinator, codex_behind};
 use crate::secrets::{Secrets, check_value, is_web_url};
 use crate::store::Store;
 
@@ -57,10 +57,11 @@ fn bad(message: String) -> ApiError {
 const NO_KNOWN_PROVIDER: &str = "no provider this build knows is named";
 
 fn known(provider: Provider) -> Result<Provider, ApiError> {
-    if provider == Provider::Unknown {
-        return Err(bad(NO_KNOWN_PROVIDER.to_owned()));
+    match provider {
+        Provider::Claude | Provider::Codex => Ok(provider),
+        Provider::Antigravity => Err(bad(ANTIGRAVITY_HAS_NO_ACCOUNTS.to_owned())),
+        Provider::Unknown => Err(bad(NO_KNOWN_PROVIDER.to_owned())),
     }
-    Ok(provider)
 }
 
 pub(super) fn can_run(provider: Provider, codex_open: bool) -> Result<(), ApiError> {
@@ -68,8 +69,24 @@ pub(super) fn can_run(provider: Provider, codex_open: bool) -> Result<(), ApiErr
         Provider::Claude => Ok(()),
         Provider::Codex if codex_open => Ok(()),
         Provider::Codex => Err(unprocessable("This build cannot run Codex yet.".to_owned())),
+        Provider::Antigravity => Err(antigravity_shut()),
         Provider::Unknown => Err(unprocessable(NO_KNOWN_PROVIDER.to_owned())),
     }
+}
+
+fn antigravity_shut() -> ApiError {
+    unprocessable("This build cannot run Antigravity yet.".to_owned())
+}
+
+pub(super) fn can_start(
+    provider: Provider,
+    codex_open: bool,
+    antigravity_open: bool,
+) -> Result<(), ApiError> {
+    if provider == Provider::Antigravity && antigravity_open {
+        return Ok(());
+    }
+    can_run(provider, codex_open)
 }
 
 fn done() -> Response {
@@ -205,9 +222,10 @@ const MOST_LABEL: usize = 64;
 enum Asked {
     Claude,
     Codex { label: String, device_auth: bool },
+    Antigravity,
 }
 
-fn sign_in_asked(body: &[u8], codex_open: bool) -> Result<Asked, ApiError> {
+fn sign_in_asked(body: &[u8], codex_open: bool, antigravity_open: bool) -> Result<Asked, ApiError> {
     let start = serde_json::from_slice::<Start>(body).ok();
     match start {
         Some(start) if start.provider == Provider::Codex.as_str() => {
@@ -222,6 +240,15 @@ fn sign_in_asked(body: &[u8], codex_open: bool) -> Result<Asked, ApiError> {
                 label: label.to_owned(),
                 device_auth: start.device_auth,
             })
+        }
+        Some(start) if start.provider == Provider::Antigravity.as_str() => {
+            can_start(Provider::Antigravity, codex_open, antigravity_open)?;
+            if start.label.is_some() || start.device_auth {
+                return Err(bad(
+                    r#"the body must be exactly {"provider": "antigravity"}"#.to_owned(),
+                ));
+            }
+            Ok(Asked::Antigravity)
         }
         Some(Start {
             provider,
@@ -253,17 +280,23 @@ async fn start(
     if let Some(answer) = refused(sign_ins.me(), &id) {
         return answer;
     }
-    started(&sign_ins, &body, CODEX_OPEN.sessions).await
+    started(&sign_ins, &body, CODEX_OPEN.sessions, ANTIGRAVITY_OPEN).await
 }
 
-async fn started(sign_ins: &SignIns, body: &[u8], codex_open: bool) -> Response {
-    let asked = match sign_in_asked(body, codex_open) {
+async fn started(
+    sign_ins: &SignIns,
+    body: &[u8],
+    codex_open: bool,
+    antigravity_open: bool,
+) -> Response {
+    let asked = match sign_in_asked(body, codex_open, antigravity_open) {
         Ok(asked) => asked,
         Err(refused) => return refused.into_response(),
     };
     let started = match asked {
         Asked::Claude => sign_ins.start().await,
         Asked::Codex { label, device_auth } => sign_ins.start_codex(&label, device_auth).await,
+        Asked::Antigravity => return antigravity_shut().into_response(),
     };
     match started {
         Ok((sign_in, terminal)) => Json(serde_json::json!({
@@ -350,6 +383,9 @@ const NOT_A_KEY_BODY: &str =
 fn key_asked(body: &[u8]) -> Result<NewKey, ApiError> {
     let asked =
         serde_json::from_slice::<KeyBody>(body).map_err(|_| bad(NOT_A_KEY_BODY.to_owned()))?;
+    if asked.provider == Provider::Antigravity.as_str() {
+        return Err(unprocessable(ANTIGRAVITY_HAS_NO_ACCOUNTS.to_owned()));
+    }
     let provider = [Provider::Claude, Provider::Codex]
         .into_iter()
         .find(|provider| provider.as_str() == asked.provider)
