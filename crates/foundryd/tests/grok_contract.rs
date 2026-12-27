@@ -235,14 +235,24 @@ fn without_private_json(text: &str, of: &str, found: &mut Vec<String>) -> String
     clean + rest
 }
 
-fn note_the_owners(owners: &mut Vec<String>, between: &str, last: &str) {
+#[derive(Clone, Default)]
+struct Owner {
+    name: String,
+    private: bool,
+}
+
+fn note_the_owners(owners: &mut Vec<Owner>, between: &str, last: &str, private: bool) {
     let mut named = false;
     for c in between.chars() {
         match c {
             ':' => named = true,
             '{' | '[' => {
-                let above = owners.last().cloned().unwrap_or_default();
-                owners.push(if named { last.to_string() } else { above });
+                let mut owner = owners.last().cloned().unwrap_or_default();
+                if named {
+                    owner.name = last.to_string();
+                    owner.private |= private;
+                }
+                owners.push(owner);
                 named = false;
             }
             '}' | ']' => {
@@ -262,7 +272,8 @@ fn printable_payload(payload: &Value) -> String {
     for value in found {
         text = text.replace(&value, "<removed>");
     }
-    printable(&text)
+    let lines: Vec<_> = text.lines().map(printable).collect();
+    lines.join("\n")
 }
 
 fn printable(text: &str) -> String {
@@ -288,21 +299,22 @@ fn printable(text: &str) -> String {
         }
         let near = between.chars().all(|c| "\\\"': =".contains(c));
         let scheme = ["bearer", "basic"].contains(&normalised(word).as_str());
-        let owner = owners.last().map_or("", String::as_str);
+        let owner = owners.last().map_or("", |owner: &Owner| &owner.name);
         let owner = owner.strip_suffix('s').unwrap_or(owner);
         let named = ["", &before, owner]
             .iter()
             .any(|whose| is_private(&format!("{whose}{last}")));
         let given = named && between.contains([':', '=']) && !tells_nothing(&last, word);
         let carried = normalised(&last) == "bearer";
+        note_the_owners(&mut owners, &between, &last, named);
+        let within = owners.last().is_some_and(|owner| owner.private);
         if near && given && scheme {
             clean.push_str(word);
-        } else if near && (given || carried) {
+        } else if within || (near && (given || carried)) {
             clean.push_str("<removed>");
         } else {
             clean.push_str(&printable_word(word));
         }
-        note_the_owners(&mut owners, &between, &last);
         before = if between == " " { last } else { String::new() };
         last = word.to_string();
         between.clear();
@@ -1195,7 +1207,8 @@ fn request_of_a_subagent(run: &Run, text: &str, made: impl Fn() -> bool) -> (usi
         .expect("not produced: Grok ran the command and asked for something else");
     assert!(
         ![command, &ran, request].into_iter().all(is_of_main),
-        "not produced: the main agent ran the command"
+        "not produced: the main agent ran the command: \
+         it is failed when the screen showed a subagent run it"
     );
     let id = id_of(request, "subagent_id");
     assert!(
@@ -2166,6 +2179,9 @@ mod rig {
             "output": "HTTP 200\n{\"account\":{\"id\":\"acct-993\"},\"teams\":[{\"name\":\"x\",\"id\":71},{\"ids\":[\"t-1\",\"t-2\"]}]} ok-1",
             "cut": "[1] {\"teams\":[{\"id\":\"t-3\"},{\"plan\":{\"id\":\"d-plan\"},\"id\":\"t-4\"}],\"user\":{\"id\":\"u-9\"",
             "again": "short-secret and 88123456",
+            "lists": "{\"accountIds\":[\"a-771\",\"a-772\"],\"access_token\":{\"value\":\"s-1\",\"more\":[{\"x\":\"s-2\"}]},\"account\":{\"ids\":[\"a-773\"]},\"plan\":\"e-plan\",\"x\":\"tru",
+            "open": "{\"plan\":\"f-plan\",\"refresh_tokens\":[\"s-3\",\"s-4",
+            "opened": "g-plan",
         });
         let printed = printable_payload(&payload);
         for private in [
@@ -2188,6 +2204,13 @@ mod rig {
             "t-3",
             "t-4",
             "u-9",
+            "a-771",
+            "a-772",
+            "a-773",
+            "s-1",
+            "s-2",
+            "s-3",
+            "s-4",
             "team-42",
             "acct-882",
             "5512345",
@@ -2203,6 +2226,9 @@ mod rig {
             "b-plan",
             "c-plan",
             "d-plan",
+            "e-plan",
+            "f-plan",
+            "g-plan",
             "HTTP 200\\n{",
             " ok-1",
             "\"inputTokens\": 1234",
@@ -2458,7 +2484,8 @@ mod rig {
             (
                 vec![&of_main, &none, &ran(&of_main)],
                 true,
-                "not produced: the main",
+                "not produced: the main agent ran the command: \
+                 it is failed when the screen showed a subagent",
             ),
             (
                 vec![&touch, &one, &refused],

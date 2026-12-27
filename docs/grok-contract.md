@@ -76,6 +76,7 @@ The command, the environment and the names that are removed from it are the ones
 - `failed`: the answer is another one, or no event arrived in time.
 - `not produced`: the case did not happen, for example because Grok did not call the tool. The test fails with a message that begins `not produced:`. Run it again. Two tests can say it when the result is `failed`, because they cannot see the screen:
   - The R3 test of a subagent says it when no request for approval arrived. If you saw a request on the screen, the result is `failed`: Grok asked and sent no event.
+  - The same test says it when the events say that the main agent ran the command. If you saw a subagent run it on the screen, the result is `failed`: Grok's events do not name the subagent.
   - An R8 test says it when no event of a question arrived. If you saw Grok's question tool on the screen and the test still says so, the result is `failed`: the question was asked and sent no event.
 - `not run yet`: nobody has run it on this system.
 
