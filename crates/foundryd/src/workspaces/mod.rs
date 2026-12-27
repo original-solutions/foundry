@@ -1365,8 +1365,8 @@ impl Inner {
     /// Either way it no longer answers [`Workspaces::factory_project`].
     async fn drop_marker(&self, project: ProjectId, id: WorkspaceId, left: &str) {
         lock(&self.factory).remove(&id);
-        if let Err(e) = tokio::fs::remove_file(self.marker_path(project, id)).await
-            && e.kind() != io::ErrorKind::NotFound
+        if let Err(e) =
+            crate::removal::gone(tokio::fs::remove_file(self.marker_path(project, id)).await)
         {
             tracing::warn!(workspace = %id, error = %e, "{left}");
         }
@@ -1853,15 +1853,11 @@ async fn same_folder(a: &Path, b: &Path) -> bool {
 
 /// Removes what is at `path`, a folder, a file or a link, as it is; nothing there is no error.
 async fn remove_any(path: &Path) -> io::Result<()> {
-    let removed = match tokio::fs::symlink_metadata(path).await {
+    crate::removal::gone(match tokio::fs::symlink_metadata(path).await {
         Ok(meta) if meta.is_dir() => tokio::fs::remove_dir_all(path).await,
         Ok(_) => tokio::fs::remove_file(path).await,
         Err(e) => Err(e),
-    };
-    match removed {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
-    }
+    })
 }
 
 /// Deletes `folder`, an archived workspace's folder of `files/`, in the

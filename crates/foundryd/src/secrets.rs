@@ -1623,10 +1623,7 @@ impl FileSecrets {
     fn write(&self, secrets: &BTreeMap<String, String>) -> Result<(), SecretsError> {
         let temporary = self.beside(".tmp");
         // A leftover temporary file keeps its own mode when opened, so it is removed first.
-        match fs::remove_file(&temporary) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(self.io(error)),
-            _ => {}
-        }
+        crate::removal::gone(fs::remove_file(&temporary)).map_err(|error| self.io(error))?;
         let text = serde_json::to_string(secrets).map_err(|_| SecretsError::Unreadable {
             path: self.path.clone(),
         })?;

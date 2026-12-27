@@ -392,10 +392,7 @@ pub(super) fn remove_folder(folder: &Path) -> std::io::Result<()> {
     if let Some(short) = claude::short_tmp(folder) {
         claude::remove_short_tmp(&short, &folder.join(claude::TMP))?;
     }
-    match std::fs::remove_dir_all(folder) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    }
+    crate::removal::gone(std::fs::remove_dir_all(folder))
 }
 
 fn keep_in(folder: &Path, name: &str, text: &str) -> Result<(), SessionError> {

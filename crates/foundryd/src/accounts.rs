@@ -1049,25 +1049,21 @@ fn re_add_of(marker: &Path) -> Option<ReAddId> {
 }
 
 async fn clear(marker: PathBuf) {
-    let cleared = tokio::task::spawn_blocking(move || match std::fs::remove_file(marker) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    })
-    .await
-    .unwrap_or_else(|_| Err(io::Error::other("the folder was not cleared")));
+    let cleared =
+        tokio::task::spawn_blocking(move || crate::removal::gone(std::fs::remove_file(marker)))
+            .await
+            .unwrap_or_else(|_| Err(io::Error::other("the folder was not cleared")));
     if let Err(error) = cleared {
         tracing::warn!(%error, "an account folder still says it is owed a return to the removed accounts");
     }
 }
 
 async fn sent(home: PathBuf) {
-    let cleared =
-        tokio::task::spawn_blocking(move || match std::fs::remove_file(home.join(ADDING)) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        })
-        .await
-        .unwrap_or_else(|_| Err(io::Error::other("the folder was not cleared")));
+    let cleared = tokio::task::spawn_blocking(move || {
+        crate::removal::gone(std::fs::remove_file(home.join(ADDING)))
+    })
+    .await
+    .unwrap_or_else(|_| Err(io::Error::other("the folder was not cleared")));
     if let Err(error) = cleared {
         tracing::warn!(%error, "an account folder still says its place in the order is owed");
     }
@@ -1457,9 +1453,8 @@ pub(crate) fn private_folder(dir: &Path) -> io::Result<()> {
 }
 
 pub(crate) async fn remove(dir: PathBuf) {
-    let gone = tokio::task::spawn_blocking(move || match std::fs::remove_dir_all(&dir) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err((dir, error)),
-        _ => Ok(()),
+    let gone = tokio::task::spawn_blocking(move || {
+        crate::removal::gone(std::fs::remove_dir_all(&dir)).map_err(|error| (dir, error))
     })
     .await;
     if let Ok(Err((dir, error))) = gone {

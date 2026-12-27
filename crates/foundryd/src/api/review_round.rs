@@ -688,14 +688,12 @@ async fn run(job: Job) {
 }
 
 async fn sweep(reviews: PathBuf) {
-    match tokio::fs::remove_dir_all(&reviews).await {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => tracing::warn!(
+    if let Err(error) = crate::removal::gone(tokio::fs::remove_dir_all(&reviews).await) {
+        tracing::warn!(
             path = %reviews.display(),
             %error,
             "review round folders left by an earlier run cannot be removed"
-        ),
+        );
     }
 }
 
@@ -704,10 +702,7 @@ struct Folder(PathBuf);
 impl Folder {
     async fn make(reviews: &Path, workspace: WorkspaceId) -> std::io::Result<Self> {
         let mine = reviews.join(workspace.to_string());
-        match tokio::fs::remove_dir_all(&mine).await {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
-            _ => {}
-        }
+        crate::removal::gone(tokio::fs::remove_dir_all(&mine).await)?;
         tokio::fs::create_dir_all(&mine).await?;
         let folder = mine.join(uuid::Uuid::new_v4().to_string());
         tokio::fs::create_dir(&folder).await?;
@@ -727,9 +722,7 @@ impl Drop for Folder {
     fn drop(&mut self) {
         let folder = std::mem::take(&mut self.0);
         let remove = move || {
-            if let Err(error) = std::fs::remove_dir_all(&folder)
-                && error.kind() != std::io::ErrorKind::NotFound
-            {
+            if let Err(error) = crate::removal::gone(std::fs::remove_dir_all(&folder)) {
                 tracing::warn!(folder = %folder.display(), %error, "a review round's folder was not removed");
             }
         };

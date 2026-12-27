@@ -866,14 +866,13 @@ async fn review(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Ap
                 crate::workspaces::REVIEW_RESULT,
                 crate::workspaces::REVIEW_REVIEWED,
             ] {
-                match tokio::fs::remove_file(worktree.join(stale)).await {
-                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                        return Err(ApiError::Rejected(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            format!("{stale} cannot be removed: {error}"),
-                        ));
-                    }
-                    _ => {}
+                if let Err(error) =
+                    crate::removal::gone(tokio::fs::remove_file(worktree.join(stale)).await)
+                {
+                    return Err(ApiError::Rejected(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("{stale} cannot be removed: {error}"),
+                    ));
                 }
             }
             Ok(())

@@ -708,10 +708,7 @@ fn write_request(
         Err(error) => return Err(error.into()),
     }
     let path = folder.join(super::REVIEW_REQUEST);
-    match std::fs::remove_file(&path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
-        _ => {}
-    }
+    crate::removal::gone(std::fs::remove_file(&path))?;
     let request = ReviewRequest {
         repo: &review.repo,
         pr: review.pr,

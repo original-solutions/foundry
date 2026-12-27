@@ -76,6 +76,7 @@ Where each part of Foundry lives. `crates/foundryd/tests/no_comments.rs` checks 
 | `crates/foundryd/src/placement.rs` | Picks a machine for a workspace, or says why none fits, and holds requests that wait. |
 | `crates/foundryd/src/plain_file.rs` | Reads a file from a worktree without following a link. The daemon and `foundryd review-round` read what a factory session leaves through it. |
 | `crates/foundryd/src/private_folder.rs` | Makes a folder only this user can open, and closes one that was open to others. Every module that keeps a private folder makes it here. |
+| `crates/foundryd/src/removal.rs` | Says that removing a file or folder that was not there is no error. |
 | `crates/foundryd/src/process.rs` | Runs a child process with a time bound and kills its process group when the bound passes. |
 | `crates/foundryd/src/raise.rs` | The attention item and the `Source` port a module raises items through, so the gateway, placement and skills raise theirs without naming what decides the list. |
 | `crates/foundryd/src/sandbox.rs` | Whether this machine can start the sandbox a factory session's commands run in: the `bwrap` and `socat` check, and the reason a machine that fails it gives. `crates/foundryd/src/factory/held.rs` runs it on a timer, and a session start runs it again. |
