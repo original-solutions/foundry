@@ -184,7 +184,6 @@ fn numbers(version: &str) -> Option<([u32; 3], bool)> {
 
 #[cfg(test)]
 mod stand_in {
-    use std::os::unix::fs::PermissionsExt as _;
     use std::path::{Path, PathBuf};
 
     pub(super) struct StandIn {
@@ -200,11 +199,10 @@ mod stand_in {
             std::fs::write(
                 &path,
                 format!(
-                    "#!/bin/sh\ncd \"$(dirname \"$0\")\" || exit 70\nprintf '%s|%s\\n' \"$*\" \"${{SSH_CONNECTION-unset}}\" >> calls\n{script}\n"
+                    "cd \"$(dirname \"$0\")\" || exit 70\nprintf '%s|%s\\n' \"$*\" \"${{SSH_CONNECTION-unset}}\" >> calls\n{script}\n"
                 ),
             )
             .unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
             stand_in
         }
 
@@ -215,7 +213,10 @@ mod stand_in {
         }
 
         pub(super) fn command(&self) -> Vec<String> {
-            vec![self.path("agy").to_string_lossy().into_owned()]
+            vec![
+                "/bin/sh".to_owned(),
+                self.path("agy").to_string_lossy().into_owned(),
+            ]
         }
 
         pub(super) fn path(&self, name: &str) -> PathBuf {
