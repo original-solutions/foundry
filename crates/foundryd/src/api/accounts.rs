@@ -15,7 +15,7 @@ use foundry_proto::settings::{EFFORTS, Edit, SessionDefaults, is_effort};
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::{Api, ApiError, Body, carry, edit_status, error, on_store, parse_id, unprocessable};
+use super::{Api, ApiError, Body, carry, error, on_store, parse_id, unprocessable};
 use crate::accounts::{Hidden, KeyError, Keys, NewKey, NotOrdered, SignInError, SignIns};
 use crate::coordinator::{Coordinator, codex_behind};
 use crate::secrets::{Secrets, check_value, is_web_url};
@@ -82,7 +82,7 @@ impl Accounts {
             .edit(edit)
             .await
             .map(|_| ())
-            .map_err(|e| ApiError::Rejected(edit_status(&e), e.to_string()))
+            .map_err(ApiError::from)
     }
 }
 

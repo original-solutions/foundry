@@ -1693,7 +1693,7 @@ impl View {
                 let (field, runs) = match &e {
                     CoordinatorError::Refused { field, .. } => (field.clone(), Vec::new()),
                     CoordinatorError::Conflict { field, runs, .. } => (field.clone(), runs.clone()),
-                    _ => return Err(ApiError::Rejected(edit_status(&e), e.to_string())),
+                    _ => return Err(e.into()),
                 };
                 Err(ApiError::Refused {
                     status: edit_status(&e),

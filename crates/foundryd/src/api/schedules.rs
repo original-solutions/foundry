@@ -43,9 +43,7 @@ use serde::{Deserialize, Serialize};
 
 use super::actions::{check_effort, check_limit, conflict, read_on_limit};
 use super::factory::one_word;
-use super::{
-    ApiError, Body, blocking, check_prompt, edit_status, hidden, on_store, parse_id, unprocessable,
-};
+use super::{ApiError, Body, blocking, check_prompt, hidden, on_store, parse_id, unprocessable};
 use crate::coordinator::{Coordinator, fold};
 use crate::digest::shape::SlotEnd;
 use crate::digest::{readable, slot_end, unreadable};
@@ -493,7 +491,7 @@ async fn known(schedules: &Schedules, text: &str) -> Result<ScheduleId, ApiError
 async fn edit(schedules: &Schedules, edit: Edit) -> Result<(), ApiError> {
     match schedules.coordinator.edit(edit).await {
         Ok(_) => Ok(()),
-        Err(e) => Err(ApiError::Rejected(edit_status(&e), e.to_string())),
+        Err(e) => Err(e.into()),
     }
 }
 

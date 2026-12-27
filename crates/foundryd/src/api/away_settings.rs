@@ -9,7 +9,7 @@ use foundry_proto::settings::{AwayKind, AwaySettings, Edit};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::{ApiError, Body, edit_status, unprocessable, unprocessable_field};
+use super::{ApiError, Body, unprocessable, unprocessable_field};
 use crate::coordinator::Coordinator;
 use crate::schedule;
 use crate::store::Store;
@@ -117,7 +117,7 @@ async fn save(
         .await
     {
         Ok(_) => Ok(Json(AwaySaved { settings }).into_response()),
-        Err(e) => Err(ApiError::Rejected(edit_status(&e), e.to_string())),
+        Err(e) => Err(e.into()),
     }
 }
 

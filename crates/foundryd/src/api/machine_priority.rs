@@ -20,7 +20,7 @@ use foundry_proto::ids::MachineId;
 use foundry_proto::settings::Edit;
 use serde::Deserialize;
 
-use super::{ApiError, Body, edit_status, on_store, unprocessable};
+use super::{ApiError, Body, on_store, unprocessable};
 use crate::coordinator::Coordinator;
 use crate::store::Store;
 
@@ -65,7 +65,7 @@ async fn set(
     }
     match held.coordinator.edit(Edit::Priority { order }).await {
         Ok(_) => Ok(StatusCode::NO_CONTENT.into_response()),
-        Err(e) => Err(ApiError::Rejected(edit_status(&e), e.to_string())),
+        Err(e) => Err(e.into()),
     }
 }
 

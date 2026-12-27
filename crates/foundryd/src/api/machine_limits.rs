@@ -26,7 +26,7 @@ use foundry_proto::settings::{Edit, Limits};
 use foundry_proto::units::Bytes;
 use serde::Deserialize;
 
-use super::{ApiError, Body, edit_status, on_store, parse_id, unprocessable, unprocessable_field};
+use super::{ApiError, Body, on_store, parse_id, unprocessable, unprocessable_field};
 use crate::coordinator::Coordinator;
 use crate::store::Store;
 
@@ -153,7 +153,7 @@ async fn listed(held: &Held, id: &str) -> Result<MachineId, ApiError> {
 async fn send(held: &Held, edit: Edit) -> Result<Response, ApiError> {
     match held.coordinator.edit(edit).await {
         Ok(_) => Ok(StatusCode::NO_CONTENT.into_response()),
-        Err(e) => Err(ApiError::Rejected(edit_status(&e), e.to_string())),
+        Err(e) => Err(e.into()),
     }
 }
 

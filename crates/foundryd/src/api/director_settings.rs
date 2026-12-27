@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::{ApiError, Body, edit_status, on_store, parse_id, unprocessable, unprocessable_field};
+use super::{ApiError, Body, on_store, parse_id, unprocessable, unprocessable_field};
 use crate::coordinator::{Coordinator, CoordinatorError};
 use crate::factory::director_records::{DECIDED_SAMPLE, newest_decided};
 use crate::store::Store;
@@ -95,7 +95,7 @@ async fn save(
         .await
     {
         Ok(_) => Ok(Json(DirectorSaved { settings }).into_response()),
-        Err(e) => Err(ApiError::Rejected(edit_status(&e), e.to_string())),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -202,7 +202,7 @@ pub(super) fn learning_refusal(error: CoordinatorError) -> ApiError {
             _ => {}
         }
     }
-    ApiError::Rejected(edit_status(&error), error.to_string())
+    error.into()
 }
 
 struct Added {

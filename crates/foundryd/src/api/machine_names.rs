@@ -42,7 +42,7 @@ use serde::Deserialize;
 use tokio::time::Instant;
 
 use super::actions::conflict;
-use super::{ApiError, Body, edit_status, on_store, parse_id, unprocessable};
+use super::{ApiError, Body, on_store, parse_id, unprocessable};
 use crate::coordinator::{Coordinator, CoordinatorError};
 use crate::store::Store;
 use crate::tailscale::Entry;
@@ -273,7 +273,7 @@ async fn rename(
         .await
     {
         Ok(_) => Ok(StatusCode::NO_CONTENT.into_response()),
-        Err(e) => Err(ApiError::Rejected(edit_status(&e), e.to_string())),
+        Err(e) => Err(e.into()),
     }
 }
 

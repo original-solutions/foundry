@@ -9,7 +9,7 @@ use foundry_proto::ids::LessonId;
 use foundry_proto::settings::{Edit, Lesson, SettingKey, SharedSettings, StampKey};
 use serde::Serialize;
 
-use super::{ApiError, edit_status, on_store};
+use super::{ApiError, on_store};
 use crate::coordinator::Coordinator;
 use crate::store::Store;
 
@@ -77,11 +77,7 @@ async fn remove(
     if !settings.lessons.contains_key(&id) {
         return Err(ApiError::NotFound(format!("no lesson {id} here")));
     }
-    lessons
-        .coordinator
-        .edit(Edit::RemoveLesson { id })
-        .await
-        .map_err(|e| ApiError::Rejected(edit_status(&e), e.to_string()))?;
+    lessons.coordinator.edit(Edit::RemoveLesson { id }).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

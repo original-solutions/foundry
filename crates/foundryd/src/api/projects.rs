@@ -40,9 +40,7 @@ use foundry_proto::settings::{Edit, Project};
 use serde::{Deserialize, Serialize};
 
 use super::actions::conflict;
-use super::{
-    ApiError, Body, answered, created, edit_status, not_carried, on_store, parse_id, unprocessable,
-};
+use super::{ApiError, Body, answered, created, not_carried, on_store, parse_id, unprocessable};
 use crate::attention::{Acting, Retrier, acting_for, no_answer};
 use crate::coordinator::{Coordinator, holding};
 use crate::factory::config::{self, ConfigErrors};
@@ -200,7 +198,7 @@ fn project_name(name: &str) -> Result<&str, ApiError> {
 async fn edit(projects: &Projects, edit: Edit) -> Result<(), ApiError> {
     match projects.coordinator.edit(edit).await {
         Ok(_) => Ok(()),
-        Err(e) => Err(ApiError::Rejected(edit_status(&e), e.to_string())),
+        Err(e) => Err(e.into()),
     }
 }
 

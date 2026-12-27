@@ -21,7 +21,7 @@ use foundry_proto::ids::MachineId;
 use foundry_proto::settings::Edit;
 
 use super::actions::conflict;
-use super::{ApiError, edit_status, on_store, parse_id};
+use super::{ApiError, on_store, parse_id};
 use crate::coordinator::Coordinator;
 use crate::store::Store;
 
@@ -62,7 +62,7 @@ async fn remove(
     }
     match held.coordinator.edit(Edit::RemoveMachine { id }).await {
         Ok(_) => Ok(StatusCode::NO_CONTENT.into_response()),
-        Err(e) => Err(ApiError::Rejected(edit_status(&e), e.to_string())),
+        Err(e) => Err(e.into()),
     }
 }
 
