@@ -448,6 +448,92 @@ mod recorded_session {
         );
     }
 
+    fn fields(payload: &Value) -> Vec<String> {
+        let mut fields = Vec::new();
+        for place in ["", "/toolCall", "/toolCall/args"] {
+            if let Some(Value::Object(object)) = payload.pointer(place) {
+                fields.extend(object.keys().map(|key| format!("{place}/{key}")));
+            }
+        }
+        for key in [
+            "hookEventName",
+            "error",
+            "terminationReason",
+            "fullyIdle",
+            "continuationActive",
+        ] {
+            fields.push(format!("{key}={}", payload[key]));
+        }
+        fields.retain(|field| field != "/tool_confirmation_pending");
+        fields.sort();
+        fields
+    }
+
+    #[test]
+    fn one_session_through_each_kind_of_step_has_the_fields_of_the_contract_page() {
+        let agy = Agy::new("each-step");
+        let script = "
+- sign_in
+- wait_prompt
+- approval: touch l.txt
+- question: {question: 'Do you prefer red or blue?', options: [Red, Blue]}
+- at_once: [approval: first, run: second]
+- wait_line: go
+- stop: {last_assistant_message: PROBE-DONE}
+- wait_prompt
+- run: ls
+- cancel
+- wait_prompt
+";
+        let input = "hello\ny\nRed\ny\ngo on\nagain\n/exit\n";
+        assert_ok(&agy.session(script, &[], input));
+
+        assert_eq!(
+            agy.names(),
+            [
+                "SessionStart",
+                "status idle",
+                "status working",
+                "PreInvocation",
+                "PreToolUse run_command",
+                "status tool_use pending=true",
+                "status tool_use",
+                "PostToolUse run_command",
+                "status working",
+                "PreToolUse ask_question",
+                "status tool_use",
+                "PostToolUse ask_question",
+                "status working",
+                "PreToolUse run_command",
+                "PreToolUse run_command",
+                "status tool_use pending=true",
+                "PostToolUse run_command",
+                "status tool_use",
+                "PostToolUse run_command",
+                "status working",
+                "PostInvocation",
+                "Stop",
+                "status idle",
+                "status working",
+                "PreInvocation",
+                "PreToolUse run_command",
+                "status tool_use",
+                "PostToolUse run_command",
+                "status working",
+                "status idle",
+            ]
+        );
+        for payload in agy.payloads() {
+            let name = name(&payload);
+            let recorded = if name.starts_with("status ") {
+                page_payload("The status line's input at an approval prompt")
+            } else {
+                page_payload(&heading(&name))
+            };
+            assert_eq!(fields(&payload), fields(&recorded), "{name}");
+        }
+    }
+
     #[test]
     fn a_tool_has_one_call_id_before_and_after_and_no_other_tool_has_it() {
         let agy = Agy::new("call-ids").sign_in();
