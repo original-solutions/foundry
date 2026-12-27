@@ -2,7 +2,7 @@
 
 Product: Foundry, a dark software factory that also runs manual sessions.
 
-Status: draft. See [docs/specs/README.md](README.md) for build status. This is step 3 of [optional-gateway.md](optional-gateway.md). It fits Grok Build (`grok`) to the shape in [agent-providers.md](agent-providers.md). It rests on the user guide that ships with Grok Build 1.0.116, read on 2026-12-27. **Nothing here has been run.** The contract tests below settle what the guide leaves open, before anything is built. Tom approves this spec by merging its pull request.
+Status: draft. See [docs/specs/README.md](README.md) for build status. This is step 3 of [optional-gateway.md](optional-gateway.md). It fits Grok Build (`grok`) to the shape in [agent-providers.md](agent-providers.md). It rests on the user guide that ships with Grok Build 1.0.116, read on 2026-12-27. **None of this has been run.** The contract tests below settle what the guide leaves open, before anything is built. Tom approves this spec by merging its pull request.
 
 ## Why
 
@@ -139,7 +139,7 @@ Read on 2026-12-22 and quoted in agent-providers.md under "xAI". They forbid sha
 
 | Risk | What limits it |
 |---|---|
-| The guide is wrong, or 1.0.116's behaviour differs from it | Nothing is built before issue B's runs |
+| The guide is wrong, or 1.0.116's behaviour differs from it | Issue B's runs come before any build |
 | Grok changes weekly, and a new version changes a field | An unknown event changes no state. The contract page records the version, and the tests are run again when a session's state looks wrong |
 | The session can edit the hooks in its account folder, and other sessions share them | A manual session only, with a person at it. The files are written again at the next start. The harm is wrong state, not new rights. This is one reason why builds are out |
 | The repo's own `.grok/` hooks and MCP servers run, since the worktree is trusted | The same as Claude's and Codex's in a manual session (AP14) |
