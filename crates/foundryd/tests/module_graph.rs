@@ -3570,6 +3570,41 @@ mod rules_still_copied_after_164 {
     ];
 
     fn searches_a_list_in_any_case(tokens: &[String]) -> usize {
+        searches_inline(tokens) + passes_a_named_search(tokens)
+    }
+
+    fn passes_a_named_search(tokens: &[String]) -> usize {
+        let kept: Vec<&str> = tokens
+            .iter()
+            .map(String::as_str)
+            .filter(|token| !matches!(*token, "{" | "&" | "&&" | "*"))
+            .collect();
+        (0..kept.len())
+            .filter(|at| kept[*at] == "let")
+            .filter_map(|at| match kept[at + 1..] {
+                [name, "=", "|", x, "|", y, ".", "eq_ignore_ascii_case", ..] if x == y => {
+                    Some(name)
+                }
+                [
+                    name,
+                    "=",
+                    "|",
+                    x,
+                    ":",
+                    _,
+                    "|",
+                    y,
+                    ".",
+                    "eq_ignore_ascii_case",
+                    ..,
+                ] if x == y => Some(name),
+                _ => None,
+            })
+            .filter(|name| kept.windows(4).any(|w| w == ["any", "(", *name, ")"]))
+            .count()
+    }
+
+    fn searches_inline(tokens: &[String]) -> usize {
         (0..tokens.len())
             .filter(|at| tokens[*at] == "any")
             .filter(|at| {
@@ -3601,6 +3636,7 @@ mod rules_still_copied_after_164 {
             "fn f() { logins.iter().any(|l| l.eq_ignore_ascii_case(&login)) }",
             "fn f() { logins\n.iter()\n.any(|login| author.eq_ignore_ascii_case(login)) }",
             "fn f() { logins.iter().any(|l| { l.eq_ignore_ascii_case(login) }) }",
+            "fn f() { let instructs = |name: &String| name.eq_ignore_ascii_case(login);\n if !instructors.iter().any(instructs) { refuse() } }",
         ] {
             assert_eq!(
                 searches_a_list_in_any_case(&code_tokens(source)),
@@ -3611,6 +3647,7 @@ mod rules_still_copied_after_164 {
         for source in [
             "fn f() { lists_login(&logins, login) }",
             "fn f() { login.eq_ignore_ascii_case(other) }",
+            "fn f() { let same = |name: &String| name.eq_ignore_ascii_case(login); names.iter().find(same) }",
         ] {
             assert_eq!(
                 searches_a_list_in_any_case(&code_tokens(source)),
@@ -3625,7 +3662,40 @@ mod rules_still_copied_after_164 {
     }
 
     fn cuts_a_reason(tokens: &[String]) -> usize {
-        followed_by(tokens, &["sanitize"], 16, "take")
+        followed_by(tokens, &["sanitize"], 16, "take") + cuts_through_a_helper(tokens)
+    }
+
+    fn cuts_through_a_helper(tokens: &[String]) -> usize {
+        let helpers = sanitizing_helpers(tokens);
+        tokens
+            .iter()
+            .enumerate()
+            .filter(|(_, token)| helpers.contains(&token.as_str()))
+            .filter(|(at, _)| {
+                let next: Vec<&String> = tokens[at + 1..]
+                    .iter()
+                    .take(16)
+                    .take_while(|token| *token != "fn")
+                    .collect();
+                next.windows(5)
+                    .any(|cut| cut == ["chars", "(", ")", ".", "take"])
+            })
+            .count()
+    }
+
+    fn sanitizing_helpers(tokens: &[String]) -> Vec<&str> {
+        tokens
+            .windows(2)
+            .enumerate()
+            .filter(|(_, pair)| pair[0] == "fn")
+            .filter(|(at, _)| {
+                tokens[at + 2..]
+                    .iter()
+                    .take_while(|token| *token != "fn")
+                    .any(|token| token == "sanitize")
+            })
+            .map(|(_, pair)| pair[1].as_str())
+            .collect()
     }
 
     #[test]
@@ -3653,6 +3723,12 @@ mod rules_still_copied_after_164 {
         assert_eq!(drops_an_empty_session_text(&code_tokens(prepared)), 1);
         let cut = "fn f() { sanitize(text, false).trim().chars().take(LIMIT).collect::<String>() }";
         assert_eq!(cuts_a_reason(&code_tokens(cut)), 1);
+        for helped in [
+            "fn clean(text: &str) -> String { sanitize(text, false).trim().to_string() }\nfn cut(text: &str, most: usize) -> String { let kept: String = clean(text).chars().take(most).collect(); kept.trim_end().to_string() }",
+            "fn line(text: &str) -> String { sanitize(text, false).trim().to_string() }\nfn one_line(text: &str) -> String { let cut: String = line(text).chars().take(REASON_LIMIT).collect(); cut.trim_end().to_string() }",
+        ] {
+            assert_eq!(cuts_a_reason(&code_tokens(helped)), 1, "{helped}");
+        }
         let plain = "fn f() { prepared(text); prepare_session_text(base); sanitize(text, false) }";
         assert_eq!(drops_an_empty_session_text(&code_tokens(plain)), 0);
         assert_eq!(cuts_a_reason(&code_tokens(plain)), 0);

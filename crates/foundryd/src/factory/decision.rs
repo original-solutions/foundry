@@ -1,5 +1,5 @@
 use super::arbiter::{Finding, Ruling, SETTLE, Verdict, for_github, last_line, names};
-use super::text::{code_block, digits, sanitize};
+use super::text::{code_block, digits, reason_line, sanitize};
 use foundry_proto::factory::{AnswerKind, GivenAnswer, RunId};
 use serde::{Deserialize, Serialize};
 
@@ -127,11 +127,6 @@ fn clean(text: &str) -> String {
     sanitize(text, false).trim().to_string()
 }
 
-fn cut(text: &str, most: usize) -> String {
-    let kept: String = clean(text).chars().take(most).collect();
-    kept.trim_end().to_string()
-}
-
 fn first_sentence(text: &str) -> &str {
     for (at, mark) in text.char_indices() {
         if !matches!(mark, '.' | '!' | '?') {
@@ -163,7 +158,7 @@ fn usable(choices: impl IntoIterator<Item = Choice>) -> Vec<Choice> {
     for choice in choices {
         let choice = Choice::new(
             choice.kind,
-            &cut(first_sentence(&clean(&choice.text)), TEXT_LIMIT),
+            &reason_line(first_sentence(&clean(&choice.text)), TEXT_LIMIT),
         );
         if !is_blank(&choice.text) && !kept.contains(&choice) && kept.len() < MOST_CHOICES {
             kept.push(choice);
@@ -226,7 +221,12 @@ pub fn complete(asked: Vec<Question>, rulings: &[Ruling]) -> Vec<Question> {
             let (text, choices) = asked
                 .iter()
                 .find(|question| question.id == ruling.id)
-                .map(|question| (cut(&question.text, TEXT_LIMIT), question.choices.clone()))
+                .map(|question| {
+                    (
+                        reason_line(&question.text, TEXT_LIMIT),
+                        question.choices.clone(),
+                    )
+                })
                 .unwrap_or_default();
             Question {
                 id: ruling.id.clone(),
@@ -516,7 +516,7 @@ pub fn pointer(asked: &Asked, open: &[&Question]) -> String {
 fn answer_line(line: &str) -> Option<(ChoiceKind, &str, String)> {
     let (head, text) = line.trim().split_once(':')?;
     let (word, id) = head.split_once([' ', '\t'])?;
-    let text = cut(text, ANSWER_LIMIT);
+    let text = reason_line(text, ANSWER_LIMIT);
     (!is_blank(&text)).then_some((ChoiceKind::from_word(word)?, id.trim(), text))
 }
 

@@ -9,8 +9,8 @@ Decisions [161](0161-a-rule-two-modules-share-has-one-owner.md) and [164](0164-a
 - Removing a file or a folder that is not there is no error. About 30 places in 22 files each looked for that error by hand.
 - A settings edit the coordinator could not make answers with a status and its own words. Thirteen route files built that answer.
 - A project was looked up by its id in the shared settings in 43 places.
-- A list of GitHub logins was searched, whatever the case, in 14 places.
-- Three modules each turned a session's text into the text to keep, or none when it was empty. Two each cut a reason to one line, and two each wrote a line end as an escape.
+- A list of GitHub logins was searched, whatever the case, in 15 places.
+- Three modules each turned a session's text into the text to keep, or none when it was empty. Three each cut a reason to one line, and two each wrote a line end as an escape.
 - The web looked up a workspace, or its machine, by id in nine places, and spelled the keys that send (Ctrl or ⌘ with Enter) in six.
 
 ## Decision
