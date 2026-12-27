@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::{ApiError, Body, edit_status, on_store, parse_id, unprocessable, unprocessable_field};
+use super::{ApiError, Body, on_store, parse_id, unprocessable, unprocessable_field};
 use crate::coordinator::{Coordinator, CoordinatorError};
 use crate::factory::director_records::{DECIDED_SAMPLE, newest_decided};
 use crate::store::Store;
@@ -95,7 +95,7 @@ async fn save(
         .await
     {
         Ok(_) => Ok(Json(DirectorSaved { settings }).into_response()),
-        Err(e) => Err(ApiError::Rejected(edit_status(&e), e.to_string())),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -142,7 +142,7 @@ async fn held_settings(held: &Held) -> Result<SharedSettings, ApiError> {
 
 fn known_project(settings: &SharedSettings, text: &str) -> Result<ProjectId, ApiError> {
     let id = parse_id(text, "project", ProjectId)?;
-    if settings.projects.iter().any(|p| p.id == id) {
+    if settings.project(id).is_some() {
         Ok(id)
     } else {
         Err(ApiError::NotFound(format!("no project {text:?} here")))
@@ -151,7 +151,7 @@ fn known_project(settings: &SharedSettings, text: &str) -> Result<ProjectId, Api
 
 fn learnings_project(settings: &SharedSettings, text: &str) -> Result<ProjectId, ApiError> {
     let id = parse_id(text, "project", ProjectId)?;
-    let held = settings.projects.iter().any(|p| p.id == id)
+    let held = settings.project(id).is_some()
         || settings
             .learnings
             .get(&id)
@@ -202,7 +202,7 @@ pub(super) fn learning_refusal(error: CoordinatorError) -> ApiError {
             _ => {}
         }
     }
-    ApiError::Rejected(edit_status(&error), error.to_string())
+    error.into()
 }
 
 struct Added {
@@ -289,9 +289,7 @@ async fn counts(
     let settings = held_settings(&held).await?;
     let project = known_project(&settings, &of.project)?;
     let repo = settings
-        .projects
-        .iter()
-        .find(|p| p.id == project)
+        .project(project)
         .and_then(|p| crate::factory::github_repo(&p.repo))
         .unwrap_or_default();
     let (needs_info, stuck_retry) = on_store(&held.store, move |store| {

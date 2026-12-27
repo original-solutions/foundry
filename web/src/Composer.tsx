@@ -18,6 +18,7 @@ import { ProjectFace } from "./ProjectFace";
 import { idleSchedule, ScheduleFields, type ScheduleHandle } from "./ScheduleFields";
 import { FleetViewContext } from "./FleetView";
 import { hubOf, hubSkills, skillCommand, useSkillSuggest } from "./slashSkills";
+import { sendsNow } from "./shortcut";
 
 export function useCreateWorkspace() {
   const [step, setStep] = useState<"branch" | "session">("branch");
@@ -282,7 +283,7 @@ export function Composer({
           submit();
         }}
         onKeyDown={(event) => {
-          if (event.defaultPrevented || event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
+          if (event.defaultPrevented || !sendsNow(event)) return;
           event.preventDefault();
           submit();
         }}
@@ -308,7 +309,7 @@ export function Composer({
               }}
               onKeyDown={(e) => {
                 if (suggesting(e)) return;
-                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                if (sendsNow(e)) {
                   e.preventDefault();
                   submit();
                 }

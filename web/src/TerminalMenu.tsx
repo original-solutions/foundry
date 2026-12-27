@@ -7,7 +7,7 @@ import { FleetViewContext, useFleetView } from "./FleetView";
 import { ArchiveDialog, useArchive, useLeaving } from "./Archive";
 import { archivesAtOnce, ended, endOf } from "./ends";
 import { matches, MD } from "./media";
-import { locate, type Located, type MachineView, type WorkspaceView } from "./fleet";
+import { locate, workspaceIn, type Located, type MachineView, type WorkspaceView } from "./fleet";
 import { button, dangerButton, Modal } from "./Modal";
 import { StateGlyph, StateLabel } from "./StateGlyph";
 import { shellFrom, ShellNotStarted, type ShellFrom } from "./launch";
@@ -223,7 +223,7 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
       resuming,
       archive: (workspace, asks = false) => {
         if (archive.archiving(workspace)) return;
-        const found = machines.flatMap((m) => m.workspaces).find((w) => w.id === workspace);
+        const found = workspaceIn(machines, workspace)?.workspace;
         if (!asks && found && archivesAtOnce(found, stale)) start(found, false);
         else ask({ workspace });
       },
@@ -275,15 +275,15 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
     };
   }, []);
   const openFound = openMenu?.kind === "terminal" ? locate(machines, openMenu.id) : undefined;
-  const openOwner = openMenu?.kind === "workspace" ? machines.find((m) => m.workspaces.some((w) => w.id === openMenu.workspace)) : undefined;
-  const openWorkspace = openMenu?.kind === "workspace" ? openOwner?.workspaces.find((w) => w.id === openMenu.workspace) : undefined;
+  const opened = openMenu?.kind === "workspace" ? workspaceIn(machines, openMenu.workspace) : undefined;
+  const openOwner = opened?.machine;
+  const openWorkspace = opened?.workspace;
   if (openMenu && !openFound && !openWorkspace) setOpenMenu(undefined);
   const openedBy = openMenu && (openFound || openWorkspace) ? openMenu.by : undefined;
   const target = asking ? locate(machines, asking) : undefined;
   const shown = asks.flatMap((a) => {
-    const owner = machines.find((m) => m.workspaces.some((w) => w.id === a.workspace));
-    const leaving = owner?.workspaces.find((w) => w.id === a.workspace);
-    return owner && leaving ? [{ ...a, owner, leaving }] : [];
+    const found = workspaceIn(machines, a.workspace);
+    return found ? [{ ...a, owner: found.machine, leaving: found.workspace }] : [];
   })[0];
   return (
     <Terminals.Provider value={context}>

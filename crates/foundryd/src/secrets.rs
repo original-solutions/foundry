@@ -265,6 +265,12 @@ pub fn is_login(login: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+pub fn lists_login(logins: &[String], login: &str) -> bool {
+    logins
+        .iter()
+        .any(|listed| listed.eq_ignore_ascii_case(login))
+}
+
 /// The logins a GitHub token is held for, sorted. A `github:` name whose rest is no login is
 /// not listed.
 pub fn github_logins(secrets: &dyn Secrets) -> Result<Vec<String>, SecretsError> {
@@ -1623,10 +1629,7 @@ impl FileSecrets {
     fn write(&self, secrets: &BTreeMap<String, String>) -> Result<(), SecretsError> {
         let temporary = self.beside(".tmp");
         // A leftover temporary file keeps its own mode when opened, so it is removed first.
-        match fs::remove_file(&temporary) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(self.io(error)),
-            _ => {}
-        }
+        crate::removal::gone(fs::remove_file(&temporary)).map_err(|error| self.io(error))?;
         let text = serde_json::to_string(secrets).map_err(|_| SecretsError::Unreadable {
             path: self.path.clone(),
         })?;
@@ -1985,6 +1988,15 @@ mod tests {
         );
         let text = refused.unwrap_err().to_string();
         assert!(text.contains(LOGIN_RULE), "{text}");
+    }
+
+    #[test]
+    fn a_list_holds_a_login_whatever_its_case_and_only_whole() {
+        let logins = ["Octocat".to_owned(), "softfac-bot".to_owned()];
+        assert!(lists_login(&logins, "octocat"));
+        assert!(lists_login(&logins, "SOFTFAC-BOT"));
+        assert!(!lists_login(&logins, "octo"));
+        assert!(!lists_login(&[], "octocat"));
     }
 
     #[test]

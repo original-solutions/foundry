@@ -166,3 +166,4 @@
 - [164. A poisoned lock, an unread secret store and three small rules have one owner](0164-a-poisoned-lock-an-unread-secret-store-and-three-small-rules-have-one-owner.md)
 - [165. A merge queue on `auto` merges without the council's evidence](0165-a-merge-queue-on-auto-merges-without-the-councils-evidence.md)
 - [166. A failed Codex request is read as a StopFailure of a seat or a build](0166-a-failed-codex-request-is-read-as-a-stopfailure-of-a-seat-or-a-build.md)
+- [167. A removal, a refused edit and four small rules have one owner](0167-a-removal-an-edit-refusal-and-four-small-rules-have-one-owner.md)

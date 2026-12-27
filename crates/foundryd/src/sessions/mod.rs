@@ -1674,10 +1674,7 @@ impl Inner {
             if at_rest {
                 return std::fs::write(&file, "");
             }
-            match std::fs::remove_file(&file) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
-                _ => Ok(()),
-            }
+            crate::removal::gone(std::fs::remove_file(&file))
         })
         .await?
         .map_err(|source| SessionError::Io {

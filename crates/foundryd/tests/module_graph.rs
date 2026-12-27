@@ -21,6 +21,7 @@ const SECRETS_REACHES: &[&str] = &[
     "home",
     "lock",
     "private_folder",
+    "removal",
     "update",
 ];
 
@@ -1053,6 +1054,21 @@ fn count(tokens: &[String], shape: &[&str]) -> usize {
         .windows(shape.len())
         .filter(|found| found.iter().zip(shape).all(|(token, want)| token == want))
         .count()
+}
+
+fn counted(measure: impl Fn(&[String]) -> usize) -> BTreeMap<String, usize> {
+    TOKENS_PER_FILE
+        .iter()
+        .map(|(path, tokens)| (path.clone(), measure(tokens)))
+        .filter(|(_, n)| *n > 0)
+        .collect()
+}
+
+fn pinned(files: &[(&str, usize)]) -> BTreeMap<String, usize> {
+    files
+        .iter()
+        .map(|(path, n)| (path.to_string(), *n))
+        .collect()
 }
 
 fn files_that_name(name: &str) -> BTreeSet<String> {
@@ -3202,21 +3218,6 @@ mod rules_shared_by_modules {
 mod rules_still_copied_after_161 {
     use super::*;
 
-    fn counted(measure: impl Fn(&[String]) -> usize) -> BTreeMap<String, usize> {
-        TOKENS_PER_FILE
-            .iter()
-            .map(|(path, tokens)| (path.clone(), measure(tokens)))
-            .filter(|(_, n)| *n > 0)
-            .collect()
-    }
-
-    fn pinned(files: &[(&str, usize)]) -> BTreeMap<String, usize> {
-        files
-            .iter()
-            .map(|(path, n)| (path.to_string(), *n))
-            .collect()
-    }
-
     const LOCK: &str = "lock.rs";
 
     const OTHER_POISON: &[(&str, usize, &str)] = &[(
@@ -3414,5 +3415,322 @@ mod rules_still_copied_after_161 {
         ] {
             assert_eq!(reads_a_machine_id(&code_tokens(source)), 0, "{source}");
         }
+    }
+}
+
+mod rules_still_copied_after_164 {
+    use super::*;
+
+    fn followed_by(tokens: &[String], starts: &[&str], within: usize, wanted: &str) -> usize {
+        tokens
+            .iter()
+            .enumerate()
+            .filter(|(_, token)| starts.contains(&token.as_str()))
+            .filter(|(at, _)| {
+                tokens[at + 1..]
+                    .iter()
+                    .take(within)
+                    .take_while(|token| *token != "fn")
+                    .any(|token| token == wanted)
+            })
+            .count()
+    }
+
+    fn forgives_a_missing_target(tokens: &[String]) -> usize {
+        followed_by(
+            tokens,
+            &["remove_file", "remove_dir_all", "remove_dir"],
+            60,
+            "NotFound",
+        )
+    }
+
+    #[test]
+    fn only_removal_says_that_what_was_not_there_is_gone() {
+        assert_eq!(
+            counted(forgives_a_missing_target),
+            pinned(&[("session_keys.rs", 1)]),
+            "ask removal::gone; session_keys.rs syncs the folder only when it removed a file"
+        );
+    }
+
+    #[test]
+    fn each_way_to_forgive_a_missing_target_is_seen() {
+        for source in [
+            "fn f() { match fs::remove_file(path) { Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()), other => other } }",
+            "fn f() { if let Err(e) = tokio::fs::remove_dir_all(&dir).await && e.kind() != std::io::ErrorKind::NotFound { warn(e); } }",
+            "fn f() { match fs::remove_dir(path) { Err(e) if e.kind() != NotFound => Err(e), _ => Ok(()) } }",
+        ] {
+            assert_eq!(
+                forgives_a_missing_target(&code_tokens(source)),
+                1,
+                "{source}"
+            );
+        }
+        for source in [
+            "fn f() { gone(fs::remove_file(path)) }",
+            "fn f() { let _ = fs::remove_file(path); }\nfn g() { e.kind() == NotFound }",
+        ] {
+            assert_eq!(
+                forgives_a_missing_target(&code_tokens(source)),
+                0,
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_api_error_answers_a_settings_edit_that_was_not_made() {
+        assert_eq!(
+            counted(|tokens| count(tokens, &["edit_status", "("])),
+            pinned(&[
+                ("api/attention.rs", 1),
+                ("api/error.rs", 2),
+                ("api/factory.rs", 1),
+            ]),
+            "turn a CoordinatorError into an ApiError with `?` or into(); factory.rs adds the field and the runs, and attention.rs maps its own Refusal kinds to a status"
+        );
+    }
+
+    fn finds_by_id(tokens: &[String], list: &str) -> usize {
+        let tokens: Vec<String> = tokens
+            .iter()
+            .filter(|token| *token != "{")
+            .cloned()
+            .collect();
+        tokens
+            .windows(14)
+            .filter(|found| {
+                let [
+                    named,
+                    dot,
+                    iter,
+                    open,
+                    close,
+                    dot2,
+                    find,
+                    open2,
+                    bar,
+                    x,
+                    bar2,
+                    y,
+                    dot3,
+                    id,
+                ] = found
+                else {
+                    return false;
+                };
+                named == list
+                    && [dot, open, close, dot2, open2, bar, bar2, dot3]
+                        .iter()
+                        .zip([".", "(", ")", ".", "(", "|", "|", "."])
+                        .all(|(token, want)| *token == want)
+                    && matches!(iter.as_str(), "iter" | "into_iter")
+                    && matches!(find.as_str(), "find" | "any" | "position")
+                    && x == y
+                    && id == "id"
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_project_is_found_by_its_id_only_by_the_shared_settings() {
+        assert_eq!(
+            counted(|tokens| finds_by_id(tokens, "projects")),
+            BTreeMap::new(),
+            "ask SharedSettings::project"
+        );
+    }
+
+    #[test]
+    fn each_way_to_find_a_project_by_id_is_seen() {
+        for source in [
+            "fn f() { settings.projects.iter().find(|p| p.id == id) }",
+            "fn f() { held\n.projects\n.iter()\n.any(|project| project.id == *id) }",
+            "fn f() { settings.projects.into_iter().find(|p| p.id == id) }",
+            "fn f() { held.projects.iter().any(|p| {\n p.id == project.id && p.name != project.name\n}) }",
+        ] {
+            assert_eq!(finds_by_id(&code_tokens(source), "projects"), 1, "{source}");
+        }
+        for source in [
+            "fn f() { settings.project(id) }",
+            "fn f() { settings.projects.iter().find(|p| p.name == name) }",
+            "fn f() { settings.machines.iter().find(|m| m.id == id) }",
+        ] {
+            assert_eq!(finds_by_id(&code_tokens(source), "projects"), 0, "{source}");
+        }
+    }
+
+    const OTHER_LISTS: &[(&str, usize, &str)] = &[
+        ("factory/github/fake.rs", 3, "a fake issue's labels"),
+        ("factory/github/write.rs", 1, "a commit's parents"),
+        ("factory/pass.rs", 2, "an issue's labels"),
+        ("factory/vims/answer.rs", 1, "the repos of a sign-in"),
+        ("sessions/hooks.rs", 1, "folder names macOS keeps"),
+    ];
+
+    fn searches_a_list_in_any_case(tokens: &[String]) -> usize {
+        searches_inline(tokens) + passes_a_named_search(tokens)
+    }
+
+    fn passes_a_named_search(tokens: &[String]) -> usize {
+        let kept: Vec<&str> = tokens
+            .iter()
+            .map(String::as_str)
+            .filter(|token| !matches!(*token, "{" | "&" | "&&" | "*"))
+            .collect();
+        (0..kept.len())
+            .filter(|at| kept[*at] == "let")
+            .filter_map(|at| match kept[at + 1..] {
+                [name, "=", "|", x, "|", y, ".", "eq_ignore_ascii_case", ..] if x == y => {
+                    Some(name)
+                }
+                [
+                    name,
+                    "=",
+                    "|",
+                    x,
+                    ":",
+                    _,
+                    "|",
+                    y,
+                    ".",
+                    "eq_ignore_ascii_case",
+                    ..,
+                ] if x == y => Some(name),
+                _ => None,
+            })
+            .filter(|name| kept.windows(4).any(|w| w == ["any", "(", *name, ")"]))
+            .count()
+    }
+
+    fn searches_inline(tokens: &[String]) -> usize {
+        (0..tokens.len())
+            .filter(|at| tokens[*at] == "any")
+            .filter(|at| {
+                let rest: Vec<&str> = tokens[at + 1..]
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|token| !matches!(*token, "{" | "&" | "*"))
+                    .take(7)
+                    .collect();
+                matches!(rest[..], ["(", "|", _, "|", _, ".", "eq_ignore_ascii_case"])
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_list_of_logins_is_searched_in_one_place() {
+        let mut searchers = pinned(&[("secrets.rs", 1)]);
+        searchers.extend(OTHER_LISTS.iter().map(|(p, n, _)| (p.to_string(), *n)));
+        assert_eq!(
+            counted(searches_a_list_in_any_case),
+            searchers,
+            "ask secrets::lists_login whether a list holds a GitHub login"
+        );
+    }
+
+    #[test]
+    fn each_way_to_search_a_list_of_logins_is_seen() {
+        for source in [
+            "fn f() { logins.iter().any(|l| l.eq_ignore_ascii_case(&login)) }",
+            "fn f() { logins\n.iter()\n.any(|login| author.eq_ignore_ascii_case(login)) }",
+            "fn f() { logins.iter().any(|l| { l.eq_ignore_ascii_case(login) }) }",
+            "fn f() { let instructs = |name: &String| name.eq_ignore_ascii_case(login);\n if !instructors.iter().any(instructs) { refuse() } }",
+        ] {
+            assert_eq!(
+                searches_a_list_in_any_case(&code_tokens(source)),
+                1,
+                "{source}"
+            );
+        }
+        for source in [
+            "fn f() { lists_login(&logins, login) }",
+            "fn f() { login.eq_ignore_ascii_case(other) }",
+            "fn f() { let same = |name: &String| name.eq_ignore_ascii_case(login); names.iter().find(same) }",
+        ] {
+            assert_eq!(
+                searches_a_list_in_any_case(&code_tokens(source)),
+                0,
+                "{source}"
+            );
+        }
+    }
+
+    fn drops_an_empty_session_text(tokens: &[String]) -> usize {
+        followed_by(tokens, &["prepare_session_text"], 16, "is_empty")
+    }
+
+    fn cuts_a_reason(tokens: &[String]) -> usize {
+        followed_by(tokens, &["sanitize"], 16, "take") + cuts_through_a_helper(tokens)
+    }
+
+    fn cuts_through_a_helper(tokens: &[String]) -> usize {
+        let helpers = sanitizing_helpers(tokens);
+        tokens
+            .iter()
+            .enumerate()
+            .filter(|(_, token)| helpers.contains(&token.as_str()))
+            .filter(|(at, _)| {
+                let next: Vec<&String> = tokens[at + 1..]
+                    .iter()
+                    .take(16)
+                    .take_while(|token| *token != "fn")
+                    .collect();
+                next.windows(5)
+                    .any(|cut| cut == ["chars", "(", ")", ".", "take"])
+            })
+            .count()
+    }
+
+    fn sanitizing_helpers(tokens: &[String]) -> Vec<&str> {
+        tokens
+            .windows(2)
+            .enumerate()
+            .filter(|(_, pair)| pair[0] == "fn")
+            .filter(|(at, _)| {
+                tokens[at + 2..]
+                    .iter()
+                    .take_while(|token| *token != "fn")
+                    .any(|token| token == "sanitize")
+            })
+            .map(|(_, pair)| pair[1].as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_text_is_made_ready_to_store_or_show_in_one_place_each() {
+        assert_eq!(
+            counted(drops_an_empty_session_text),
+            pinned(&[("factory/messages.rs", 1)]),
+            "ask messages::prepared"
+        );
+        assert_eq!(
+            counted(cuts_a_reason),
+            pinned(&[("factory/text.rs", 1)]),
+            "ask text::reason_line"
+        );
+        assert_eq!(
+            files_with_string("\\\\r"),
+            set(&["factory/text.rs", "service.rs"]),
+            "ask text::escape_line_ends; service.rs escapes a systemd word"
+        );
+    }
+
+    #[test]
+    fn each_way_to_make_a_text_ready_is_seen() {
+        let prepared = "fn f(text: &str) -> Option<String> { let text = prepare_session_text(text); (!text.is_empty()).then_some(text) }";
+        assert_eq!(drops_an_empty_session_text(&code_tokens(prepared)), 1);
+        let cut = "fn f() { sanitize(text, false).trim().chars().take(LIMIT).collect::<String>() }";
+        assert_eq!(cuts_a_reason(&code_tokens(cut)), 1);
+        for helped in [
+            "fn clean(text: &str) -> String { sanitize(text, false).trim().to_string() }\nfn cut(text: &str, most: usize) -> String { let kept: String = clean(text).chars().take(most).collect(); kept.trim_end().to_string() }",
+            "fn line(text: &str) -> String { sanitize(text, false).trim().to_string() }\nfn one_line(text: &str) -> String { let cut: String = line(text).chars().take(REASON_LIMIT).collect(); cut.trim_end().to_string() }",
+        ] {
+            assert_eq!(cuts_a_reason(&code_tokens(helped)), 1, "{helped}");
+        }
+        let plain = "fn f() { prepared(text); prepare_session_text(base); sanitize(text, false) }";
+        assert_eq!(drops_an_empty_session_text(&code_tokens(plain)), 0);
+        assert_eq!(cuts_a_reason(&code_tokens(plain)), 0);
     }
 }

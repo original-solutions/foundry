@@ -271,9 +271,7 @@ fn session_of(profile: &str) -> Option<SessionId> {
 }
 
 fn remove(profile: &Path) {
-    if let Err(error) = std::fs::remove_file(profile)
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
+    if let Err(error) = crate::removal::gone(std::fs::remove_file(profile)) {
         tracing::warn!(profile = %profile.display(), %error, "the session's Codex profile was not removed");
     }
 }

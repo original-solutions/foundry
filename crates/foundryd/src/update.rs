@@ -324,11 +324,7 @@ fn save(home: &Path, state: &State) -> io::Result<()> {
 /// Points `current` at `versions/<version>`, replacing the link in one rename.
 pub fn point_current(home: &Path, version: &str) -> io::Result<()> {
     let next = home.join("current.new");
-    match fs::remove_file(&next) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
+    crate::removal::gone(fs::remove_file(&next))?;
     symlink(Path::new("versions").join(version), &next)?;
     fs::rename(next, home.join("current"))
 }
@@ -707,11 +703,8 @@ fn sweep_stages(home: &Path) {
 /// that must not race the check calls it under [`lock`], as [`make_ready`] does.
 fn swap_in(home: &Path, stage: &Path, version: &str) -> Result<(), UpdateError> {
     let target = home.join("versions").join(version);
-    match fs::remove_dir_all(&target) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(io_error("cannot clear the old copy")(error)),
-    }
+    crate::removal::gone(fs::remove_dir_all(&target))
+        .map_err(io_error("cannot clear the old copy"))?;
     fs::rename(stage, &target).map_err(io_error("cannot move the new version into place"))
 }
 

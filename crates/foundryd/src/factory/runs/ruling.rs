@@ -25,7 +25,7 @@ use crate::factory::github::{NoPoster, Poster, newest_opening};
 use crate::factory::job_failure::JobFailure;
 use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
 use crate::factory::lifecycle::State;
-use crate::factory::messages::{self, prepare_session_text};
+use crate::factory::messages::{self, prepared};
 use crate::factory::placing::{self, Slots};
 use crate::factory::receipt;
 use crate::factory::worker::{
@@ -713,11 +713,6 @@ pub fn ruled_again_stop(rulings: &[arbiter::Ruling], session_text: Option<&str>)
         session_text: prepared(&text),
         ..Stop::default()
     }
-}
-
-fn prepared(text: &str) -> Option<String> {
-    let text = prepare_session_text(text);
-    (!text.is_empty()).then_some(text)
 }
 
 pub fn advance(
@@ -1814,7 +1809,7 @@ impl Arbiter<'_, '_> {
         let identity = self.ctx.project.identity();
         let mut logins: Vec<String> = Vec::new();
         for login in ask.login.iter().cloned().chain([self.login()]) {
-            let fresh = !logins.iter().any(|seen| seen.eq_ignore_ascii_case(&login));
+            let fresh = !crate::secrets::lists_login(&logins, &login);
             if fresh && is_login(&login) && !identity.is_own_login(&login) {
                 logins.push(login);
             }
@@ -1829,11 +1824,10 @@ impl Arbiter<'_, '_> {
             .tracker()?
             .issue_comments(self.ctx.repo(), self.pr)?;
         let found = comments.iter().rev().find_map(|comment| {
-            let by_arbiter = comment.author.as_deref().is_some_and(|author| {
-                logins
-                    .iter()
-                    .any(|login| author.eq_ignore_ascii_case(login))
-            });
+            let by_arbiter = comment
+                .author
+                .as_deref()
+                .is_some_and(|author| crate::secrets::lists_login(&logins, author));
             if !by_arbiter {
                 return None;
             }
