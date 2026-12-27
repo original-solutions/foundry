@@ -291,7 +291,7 @@ export function NewSession({
         });
   const gateway = machine === undefined ? undefined : fleet?.held[machine.id]?.gateway?.url;
   const gatewayed = provider === "claude" && (gateway === "stored" || gateway === "install");
-  const picked = account?.provider === provider ? signed.find((s) => s.identity === account.identity) : undefined;
+  const picked = signed.find((s) => s.identity === account?.identity);
   const current = picked ?? signed[0];
   const claudeOrder = fleet?.settings.accounts?.providers?.claude?.order ?? [];
   const unsure = provider === "claude" && picked === undefined && current !== undefined && isKey(current.kind) && !claudeOrder.includes(current.identity) ? current : undefined;
