@@ -1514,14 +1514,9 @@ const CODEX_PASSING_TEXTS: [&str; 3] = [
 
 const CODEX_SPENT_QUOTA: &str = "Quota exceeded. Check your plan and billing details.";
 
-const CODEX_LIMIT_PASSES: [&str; 6] = [
-    " per second ",
-    " per minute ",
-    " per hour ",
-    " retry in ",
-    " retry after ",
-    " try again in ",
-];
+const CODEX_SHORT_WINDOWS: [&str; 3] = [" per second ", " per minute ", " per hour "];
+
+const CODEX_TIME_FOLLOWS: [&str; 3] = [" retry in ", " retry after ", " try again in "];
 
 const CODEX_STATUS_FOLLOWS: [&str; 2] =
     ["unexpected status ", "exceeded retry limit, last status: "];
@@ -1574,7 +1569,14 @@ fn says_the_quota_is_spent(message: &str) -> bool {
 
 fn says_the_limit_passes(message: &str) -> bool {
     let words = spaced_words(message);
-    CODEX_LIMIT_PASSES.iter().any(|text| words.contains(text))
+    let names_a_time = |before: &str| {
+        words
+            .split(before)
+            .skip(1)
+            .any(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+    };
+    CODEX_SHORT_WINDOWS.iter().any(|text| words.contains(text))
+        || CODEX_TIME_FOLLOWS.iter().any(|before| names_a_time(before))
 }
 
 fn spaced_words(message: &str) -> String {
