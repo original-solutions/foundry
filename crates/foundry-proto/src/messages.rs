@@ -2190,6 +2190,17 @@ mod antigravity_tests {
     #[test]
     fn running_antigravity_is_the_newest_thing_this_build_speaks() {
         assert_eq!(ANTIGRAVITY_SINCE, MERGE_QUEUE_SINCE + 1);
-        assert_eq!(PROTOCOL, ANTIGRAVITY_SINCE);
+        const { assert!(PROTOCOL >= ANTIGRAVITY_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod dismissed_tests {
+    use super::*;
+
+    #[test]
+    fn a_dismissed_card_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(DISMISSED_SINCE, ANTIGRAVITY_SINCE + 1);
+        assert_eq!(PROTOCOL, DISMISSED_SINCE);
     }
 }
