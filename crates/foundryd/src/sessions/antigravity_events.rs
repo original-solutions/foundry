@@ -1533,6 +1533,7 @@ mod tests {
                 status("tool_use", 5),
             ];
             assert_eq!(state_of(&lines[..5]), SessionState::WaitingForYou);
+            assert_eq!(state_of(&lines), SessionState::WaitingForYou);
             let mut granted = lines[..4].to_vec();
             granted.push(status("working", 6));
             assert_eq!(state_of(&granted), SessionState::Working);
