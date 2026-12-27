@@ -7,6 +7,7 @@
 - Tailscale, signed in. The daemon listens on the Tailscale address and on localhost only.
 - `gh`, logged in to any GitHub account. `original-solutions/foundry` is public, and the daemon uses `gh` to find and download new releases.
 - Claude Code on the `PATH` of the user that runs the service.
+- To run Codex sessions on the machine: Codex CLI, installed on that machine and on the `PATH` of the same user. Foundry does not install it. A machine without it still runs Claude Code, and **New session** says `Codex is not installed on <machine>.` Sign in to Codex from **Settings → AI accounts** ([AI accounts](guide/settings.md#ai-accounts)), not with `codex login` in a shell: Foundry does not use the sign-in in `~/.codex`.
 - On a Linux machine that takes factory runs: `bwrap`, `socat` and unprivileged user namespaces. See [Factory runs on Linux](#factory-runs-on-linux).
 
 ## Get the binary
@@ -30,7 +31,7 @@ The two binaries are then in `target/release/`.
 
 ## Before you install
 
-A gateway is optional. No gateway: sign in from Settings › AI accounts, or run `claude auth login` as the user foundryd runs as, and leave `FOUNDRY_GATEWAY_URL` unset. Sessions then run Claude Code on the account their start chose, and the gateway steps below are skipped. A login made with `claude auth login` is listed in Settings › AI accounts as that machine's default login.
+A gateway is optional. No gateway: sign in from Settings › AI accounts, or run `claude auth login` as the user foundryd runs as, and leave `FOUNDRY_GATEWAY_URL` unset. Claude Code sessions then run on the account their start chose, and the gateway steps below are skipped. Codex sessions run on the account their start chose with or without a gateway. A login made with `claude auth login` is listed in Settings › AI accounts as that machine's default login.
 
 With no gateway, the daemon checks the machine's default login (`~/.claude`, or `CLAUDE_CONFIG_DIR` from the service) when it starts and every 5 minutes, and while that check does not answer logged in the machine lists a **Claude Code logged out** item. The item is about the default login only: a machine whose accounts were all signed in from Settings › AI accounts shows it and still starts sessions, and you can leave it. Each session start checks the sign-in its start chose, in that account's own directory, and a start whose sign-in is not Ready is refused with the reason ([ai-accounts.md](specs/ai-accounts.md), A6).
 

@@ -35,13 +35,15 @@ The goal: each persona installs Foundry, signs in, adds a project, runs a manual
 
 ## Where each persona stands today
 
+The table and the list under it are the audit this spec was written from, before phase 3, except where a cell says what holds after phase 3. Since then a person can add a Codex account, an API key or an endpoint under **Settings → AI accounts** and run a manual session on it, with its state tracked. [agent-providers.md](agent-providers.md) says what phase 3 changes, and its build status is in [README.md](README.md).
+
 | Capability | PA | PB | PC | PD | PE |
 |------------|----|----|----|----|----|
 | Interactive session | works | partial: the key only works when put in the service environment by hand | partial: gateway mode sends calls to any Anthropic-compatible URL, untested | partial: a plain shell, the person types `codex`; Foundry tracks no state | partial: as PD |
 | Factory build | works for Tom only: `factory-build` is not in this repo | as PA | partial | blocked | blocked |
 | Review stage | blocked outside Trilogy: review-gate is the private `Trilogy-Care/tc-review-gate`. [council.md](council.md) replaces it with a review built into the binary | as PA | as PA | blocked | blocked |
-| Director and arbiter | works, on `fable` | works | partial: `fable` is pinned (`crates/foundryd/src/sessions/claude.rs:351`) | blocked | blocked |
-| Scheduled tasks | works | works | partial | blocked | blocked |
+| Director and arbiter | works, on `fable` | works | partial: `fable` is pinned (`crates/foundryd/src/sessions/claude.rs:351`) | blocked, and still blocked after phase 3 ([agent-providers.md](agent-providers.md#out), Out) | blocked |
+| Scheduled tasks | works | works | partial | blocked, and still blocked after phase 3 ([agent-providers.md](agent-providers.md#out), Out) | blocked |
 
 The couplings behind every "blocked":
 
@@ -80,10 +82,10 @@ Eight public journeys cover every public value of every choice at least once, no
 | J4 | PC | one Linux | provider endpoint | local | off | on | CLI | 2 |
 | J5 | PC | two machines | provider endpoint | local | `council` | off | web | 2 |
 | J6 | PD | one Mac | off | local | off | off | web | 3 |
-| J7 | PD | Mac and Linux | off | local | off | on | web | 3 |
+| J7 | PD | Mac and Linux | off | local | off | off | web | 3 |
 | J8 | PE | one Linux | off | local | off | off | CLI | 4 |
 
-J6 and J7 cover manual sessions only until the Codex spec allows factory work (OP-Q2).
+J6 and J7 cover manual sessions only, and factory builds with an OpenAI API key, once step 3 of [agent-providers.md](agent-providers.md) has landed (OP-Q2). J7 runs with the Director off, because the Director stays on Claude ([agent-providers.md](agent-providers.md#out), Out).
 
 **Tom's runbook, not a public journey.** PA on a Mac and a Linux machine, the gateway on CLIProxyAPI, local builds with Overflow to Vims, review on, the Director on, web. It covers Tom's own fleet and lives outside this repo, which is public. It is not published as a journey: routing a Claude subscription through a gateway service is what Anthropic's Usage Policy prohibits ([ai-accounts.md](ai-accounts.md), A12), and Vims is not offered outside Trilogy (OP-Q4).
 
@@ -96,7 +98,7 @@ J6 and J7 cover manual sessions only until the Codex spec allows factory work (O
 | C3 | Project | an `https://github.com/` project is added from the first-run screen |
 | C4 | Manual session | a session finishes a prompt and shows Done from its hooks |
 | C5 | Factory | `foundryd factory init --login <login> --gate '<test command>'` output passes `factory check`; a `factory:ready` issue becomes a pull request with a green gate |
-| C6 | Schedule | a schedule fires on time and carries its effort (#1877) |
+| C6 | Schedule; not J6 or J7, until a scheduled task can run Codex | a schedule fires on time and carries its effort (#1877) |
 | C7 | Director | when on: a question gets an answer through the project's own GitHub connection, its App or its login, with no second login (OP-Q3). Only a ruling on a disputed review finding needs the Director login and its token; while that token is missing, a ruling that waits for it shows the `director_token_missing` card ([one-director.md](one-director.md), M6; built in #1916) |
 | C8 | Pause | on one machine, a pause makes work wait with "every machine that can take it is paused", not fail (#1875) |
 | C9 | No dead end | every refusal, hold or alert names the next step |
@@ -128,7 +130,7 @@ Tier B also records time to first pull request and every dead end met.
 | OP3 (#1928) | `docs/guide/getting-started.md` uses an HTTPS example, `https://github.com/you/shop`. The web's placeholders do the same: `web/src/FirstRepo.tsx` (`git@github.com:you/repo.git`) and `web/src/SettingsProjects.tsx` | the factory refuses SSH URLs (`docs/guide/factory.md:40`). The web placeholders are not filed yet: #1928 is docs only |
 | OP4 (#1928) | `docs/install.md:8` says `gh` is logged in to any account | the repo is public |
 | OP5 (#1929) | `foundryd factory init --login <login> --gate <command> [--gate …] [--base <branch>]` prints a starter `.dw/config.yml` to stdout, next to `factory export` and `factory check`: the login as the only instructor, the gates in order, base `main` unless given, no provision, `gate_retries: 2`, `autonomy: pr` | CLI only: Foundry never commits to a person's repo. Its output passes `factory check` (`settings-clarity.md`, SC8). Login and gate are required, since a placeholder readies nothing or tests nothing |
-| OP6 (#1932) | PB signs in through Add account's `claude auth login`, choosing the Console login, and the guide says so | no code: `read_auth_status` needs only `loggedIn`, `email` and `orgId`. Foundry holds no key (ADR 0112); contract test OP-T6 |
+| OP6 (#1932) | PB signs in through Add account's `claude auth login`, choosing the Console login, and the guide says so | no code: `read_auth_status` needs only `loggedIn`, `email` and `orgId`. Foundry holds no key for a sign-in (ADR 0112); contract test OP-T6 |
 | OP7 (#1930) | G6 amendment: a gateway with a URL and no `gateway-management` key is taken as one that is not CLIProxyAPI; it reads no health and raises no standing item, so the fresh app no longer shows "The gateway cannot be checked" | `optional-gateway.md` G6; matches scoped-session-credentials SK8. Its pool stays `Pool::Unknown`, not "no gateway" (pool-pressure PP2, PP5), so `defer_bulk` holds nothing for it. The feature-map files that describe the fresh app's alert change with it |
 
 ### Phase 1: the persona tests
@@ -147,14 +149,14 @@ J4 and J5 pass.
 
 ### Phase 3: ChatGPT through Codex
 
-This phase is step 2 of `optional-gateway.md` and needs its own spec. That spec:
+This phase is step 2 of `optional-gateway.md`. Its spec is [agent-providers.md](agent-providers.md), which:
 
 - adds an agent per session and a Codex variant of `Provider`, behind a `*_SINCE` constant;
 - launches Codex with the model, effort, resume and settings isolation Foundry passes Claude Code;
 - names Codex's source of session state, amending the AGENTS.md invariant that state comes from Claude Code's hooks;
 - signs in through Codex's own flow, one config directory per account, as ADR 0112 does for Claude;
 - maps session permissions (SP1 to SP4) onto Codex's own sandbox;
-- decides, from OpenAI's terms, whether factory work may run on a ChatGPT plan or needs an API key (ai-accounts, Out).
+- decides, from OpenAI's terms, whether factory work may run on a ChatGPT plan or needs an API key: it needs a key (AP24).
 
 Manual sessions ship first. The Director stays on Claude, and so does review-gate, whose reviewers run `claude` (P2b, R8). Council seats can be Codex sessions once the Codex launcher has a read-only start that matches [council.md](council.md) CN2 (council.md, Out): that is how PD gets review. The phase starts after `session-permissions.md` is approved, so the Codex spec copies a settled shape.
 
@@ -164,7 +166,7 @@ J6 and J7 pass.
 
 ### Phase 4: Gemini
 
-Reuses phase 3's agent support for `agy`. [antigravity-contract.md](../antigravity-contract.md) records that it says when it needs a person and runs with no Node, and lists what its spec must settle.
+Reuses phase 3's agent support for `agy`. What blocks it is in the table [Antigravity, Gemini CLI and Grok](agent-providers.md#antigravity-gemini-cli-and-grok). [antigravity-contract.md](../antigravity-contract.md) records that it says when it needs a person and runs with no Node, and lists what its spec must settle.
 
 J8 passes.
 
@@ -178,21 +180,21 @@ J8 passes.
 | OP-T5 | OP1, OP5, OP6, #1875, #1876, #1877, #1878 |
 | OP9 | #1864 |
 | Phase 3 | `session-permissions.md` approved |
-| Phase 4 | phase 3, a spec for `agy` |
+| Phase 4 | phase 3, a spec for `agy` that settles the blockers in [agent-providers.md](agent-providers.md#antigravity-gemini-cli-and-grok) |
 | Linux checks in J2, J3, J4, J5, J7, J8 and Tom's runbook | gain session permissions SP6's sandbox needs once it lands |
 | `review: council` in J3 and J5 | council.md's CN11 exit criteria, and every machine at `COUNCIL_REVIEW_SINCE` |
 
 ## Open questions
 
 - **OP-Q1. review-gate outside Trilogy.** Answered by [council.md](council.md): review-gate stays private, and the journeys use `review: council` once every machine is at `COUNCIL_REVIEW_SINCE` and its shadow run has met CN11's exit criteria.
-- **OP-Q2. Factory work on a ChatGPT plan.** If OpenAI's terms rule out unattended runs on a subscription, PD gets manual sessions and needs an OpenAI API key for the factory. Recommendation: follow the terms and say so on the sign-in screen.
-- **OP-Q3. The Director needs a second GitHub login.** Answered (#2099): it does not. Answers and retries post through the project's own GitHub connection ([director.md](director.md), D10), so J3, J4 and J7 need no second account for them. Only rulings on review-gate findings still post under a Director login, and they go away with review-gate.
+- **OP-Q2. Factory work on a ChatGPT plan.** Answered by [agent-providers.md](agent-providers.md) (AP-Q1, AP24): manual sessions run on a plan, and factory work needs an OpenAI API key. The sign-in screen says so.
+- **OP-Q3. The Director needs a second GitHub login.** Answered (#2099): it does not. Answers and retries post through the project's own GitHub connection ([director.md](director.md), D10), so J3 and J4 need no second account for them. Only rulings on review-gate findings still post under a Director login, and they go away with review-gate.
 - **OP-Q4. Vims and CLIProxyAPI outside Trilogy.** Vims is Care Vicinity's platform, reached as Tom's login, and a Vims run's model calls use Vims's own proxy, not the machine's gateway ([P2c-vims-host.md](P2c-vims-host.md), V3; [pool-pressure.md](pool-pressure.md), PP7). CLIProxyAPI pools subscriptions, which Anthropic's Usage Policy prohibits for a service. Decided: both stay in Tom's runbook and out of the public journeys, as review-gate does.
 
 ## Out
 
 - Linear as a tracker.
 - Grok Build as a persona.
-- Foundry holding any model credential or API key (ADR 0112).
+- Foundry holding a subscription's credential (ADR 0112).
 - A built-in copy of `factory-build` (`machine-skills.md`, MS3).
 - A web step that writes `.dw/config.yml` into a person's repo.

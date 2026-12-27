@@ -1,6 +1,6 @@
 # Working in a terminal
 
-A terminal is where you talk to Claude Code, watch what it does, read its changes and answer it. Open one from a card on the Flow board or from the jump palette. See [The Flow board](board.md).
+A terminal is where you talk to Claude Code or Codex, watch what it does, read its changes and answer it. Open one from a card on the Flow board or from the jump palette. See [The Flow board](board.md).
 
 ## The header
 
@@ -26,7 +26,7 @@ When the bar is short of room, for example in a split with Steps open, what you 
 
 ## Sessions and shells
 
-A session is Claude Code. A shell is a plain command line in the same worktree, for running tests, checking git or making an edit yourself. Both show in the tab strip and the jump palette, and both take typing: click in the terminal and type.
+A session is Claude Code, or [Codex](#start-codex) when you pick it. A shell is a plain command line in the same worktree, for running tests, checking git or making an edit yourself. Both show in the tab strip and the jump palette, and both take typing: click in the terminal and type.
 
 Only a session reports what it is doing. A shell shows **Open** while it is open, **Ended** after a clean exit and **Failed · exit N** after any other. In a factory run's workspace, a terminal that has ended says where the run stands instead, and so does an open shell. See [Session states](#session-states).
 
@@ -34,12 +34,35 @@ Only a session reports what it is doing. A shell shows **Open** while it is open
 
 Press **+**, then choose:
 
-- **New session…** opens the **New session** dialog. **Workspace** names the project, branch and machine the session starts in. Write an optional **Prompt**, and Claude starts on it the moment it opens; the paperclip in the prompt box attaches files. **Model** reads like **Claude · opus · high**: it starts on the model and effort **Settings → AI accounts** shows, `opus` and `high` when none is set. On a machine whose Foundry is too old to take a chosen effort or account it reads **auto**, its efforts are greyed out, and Claude Code picks the effort. Click it to pick another model or effort. **Account** says which account the session runs on; on such a machine it is plain text and the machine picks the account. **Start session**, or `Cmd+Enter` (`Ctrl+Enter` elsewhere) from the prompt box, starts it. If the machine refuses the start because the account is at its usage limit or signed out, the dialog says why, with **Try again** for an account at its limit, **Sign in again** for one signed out, and **Pick another account**.
+- **New session…** opens the **New session** dialog. **Workspace** names the project, branch and machine the session starts in. Write an optional **Prompt**, and the agent you pick starts on it the moment it opens; the paperclip in the prompt box attaches files. **Model** reads like **Claude · opus · high**: it starts on the model and effort **Settings → AI accounts** shows, `opus` and `high` when none is set. On a machine whose Foundry is too old to take a chosen effort or account it reads **auto**, its efforts are greyed out, and Claude Code picks the effort. Click it to pick another model or effort, or Codex. **Account** says which account the session runs on; on such a machine it is plain text and the machine picks the account. **Start session**, or `Cmd+Enter` (`Ctrl+Enter` elsewhere) from the prompt box, starts it. If the machine refuses the start because the account is at its usage limit, signed out or failed, the dialog says why, with **Try again** for an account at its limit or failed, **Sign in again** for one signed out, and **Pick another account**. See [Try a failed account again](#try-a-failed-account-again), and [AI accounts](settings.md#ai-accounts) for a signed-out Claude account, which **Sign in again** does not bring back today.
 - **New shell** opens a shell at once and takes you to it.
 
 ![The plus menu with New session and New shell](images/sessions-new-menu.png)
 
 ![The New session dialog with a workspace, a prompt, the model and effort, and the account](images/sessions-new-dialog.png)
+
+### Start Codex
+
+Codex runs on a machine you name, and only when you pick it. Codex must be installed there ([What you need](../install.md#what-you-need)), and its account must be signed in or its key added under [Settings → AI accounts](settings.md#ai-accounts).
+
+1. In **New session**, or in **New task** with a machine picked under **on.**, open the model list. When the machine has Codex, the list has **Claude** and **Codex** at its side. When it does not, it says `Codex is not installed on <machine>.` The dialog always opens on Claude.
+2. Click **Codex**, then pick a model and an effort. With no effort picked it reads **auto** and Codex uses its own.
+3. In **New session**, check **Account**. It names the account and what pays for it: **Subscription**, **API key** or **Endpoint**. With nothing picked, the first account in the **Codex** list that is not disabled and is on that machine is used. When that one cannot start, Foundry refuses the start and never moves on to the next. A Codex session never uses the machine's gateway.
+4. Press **Start session**, or **Start** in **New task**.
+
+What is different from a Claude session:
+
+- **The repo's own Codex setup loads.** Its `.codex/` settings, hooks, rules and MCP servers, its `AGENTS.md` and its `.agents/skills` load, as `.claude/` does for Claude. The settings can change what Codex may do without asking. The hooks run with no review. Start Codex only in a repo you trust.
+- **Codex asks before each `git commit`.** It edits files and runs commands inside the workspace on its own, and asks before it writes outside the workspace or uses the network. A commit writes to the project's clone, which is outside the workspace, so it asks each time. You can allow it for the rest of the session when it asks.
+- **Codex does not ask before it reads.** Its sandbox limits writes and the network, not reads. A command in the session, or a hook, can read any file the user Foundry runs as can read, wherever it is. That includes every key and token Foundry keeps on that machine, whichever account the session runs on. A Claude session's commands can read them too. If you mind that, use keys with a spending limit, and keep a key off a machine that runs sessions you do not trust.
+- **Skills.** On a machine with a skills hub the dialog says `Codex reads its own skills folder, not this machine's skills hub.`
+- **States.** A session you start with no prompt stays **Starting** until you send the first one, because Codex reports nothing before that. A model call that fails, for a usage limit or a refused key, leaves the session **Working** and then **Stuck**, and only the terminal says why. [Session states](#session-states) says when a Codex session shows **Needs you**.
+
+### Try a failed account again
+
+A Claude key shows **Failed** under **Settings → AI accounts** from the moment you add it until a model turn completes on it on that machine, and again when its vendor refuses it. A Codex account does not show it today: Foundry does not learn that a Codex session's call was refused, so its row does not change and Codex's own message is in the terminal. A start on a failed account is refused with `<label> has completed no turn on <machine> since it was added or since the vendor refused it. Try again, or check the account with its vendor.`
+
+The refusal shows in the **New session** dialog. Press **Try again** there to let that one start through. The account stays **Failed** until a model turn completes on it, so send the session a prompt. If the turn fails too, check the key, its credit and its spending limit with the vendor. A key cannot be changed in place: [remove the account and add the new key](settings.md#ai-accounts).
 
 ### Rename a session
 
@@ -61,7 +84,7 @@ The tab, the jump palette and the Flow board all show a session's state the same
 
 A Codex session shows **Needs you** only when Codex asks for permission. When Codex asks you any other question, the session stays **Working**, because Codex does not tell Foundry that it is waiting. Open the terminal to see the question and answer it.
 
-You may also see **Starting**, before the session has reported anything, and **Stuck**, after ten minutes with no output. Open a stuck session and see what it is doing. A session in a live factory run reads **Quiet 10+ min** instead, wherever it shows, because the factory watches it. See [The columns](board.md#the-columns). **Failed** and **Ended** mean it stopped. **Unreachable** means its machine cannot be reached right now.
+You may also see **Starting**, before the session has reported anything (for a Codex session with no prompt, until you send the first one), and **Stuck**, after ten minutes with no output. Open a stuck session and see what it is doing. A session in a live factory run reads **Quiet 10+ min** instead, wherever it shows, because the factory watches it. See [The columns](board.md#the-columns). **Failed** and **Ended** mean it stopped. **Unreachable** means its machine cannot be reached right now.
 
 In a factory run's workspace, a session or shell that has ended or failed reads where the run stands instead: **Stuck ·** or **Needs info ·** followed by the reason the factory gave while the run waits on you, else the run's step, such as **Claimed**, **Building**, **Building · gate attempt 2**, **Gate · attempt 2** or **Waiting for merge**. While the run waits on you, a **Ready** session and an open shell read its reason too, since nothing moves until you act. While the run is live, a **Ready** session or an open shell reads the run's step too, such as **Building**, so it does not read as done: the factory still has it, and it archives that workspace itself when the run moves on. A stuck run here is held up on its issue, not ten minutes quiet: read the reason, then act on the issue. A failed one still says it failed: hover its label, or listen with a screen reader, for **Failed** (**Failed · exit N** for a shell) before the run's stage, and type `failed` in **Jump to** to find it. The reason is cut to fit; hover the label to see all of it. The **#N** in the header opens the run's issue.
 

@@ -1,6 +1,6 @@
 # Getting started
 
-Foundry runs Claude Code on tasks for you, each in a workspace of its own, and shows them all in one page. This page covers opening that page, starting your first task, and starting every task after it.
+Foundry runs Claude Code, or Codex where you pick it, on tasks for you, each in a workspace of its own, and shows them all in one page. This page covers opening that page, starting your first task, and starting every task after it.
 
 ## Open the UI
 
@@ -20,15 +20,15 @@ Under the box, from left to right:
 
 - **Project.** One button per project, with its face: the two letters and colour its workspaces carry everywhere. The first one is picked. Pick the repo the task belongs to. **Projects** next to them opens the project list, described below.
 - **from.** The base branch the new branch starts from. Left empty, it reads **default branch**, and the new branch starts from the repo's default branch, whatever the repo calls it. Type a branch to start from that one.
-- **with.** The model Claude Code runs on. It starts on the model set under **Settings → AI accounts**, `opus` when none is set. Pick another from the list, or type one under **Custom model…**. The list has the aliases `opus`, `sonnet`, `haiku` and `fable`, then the two newest versions of each by full id, such as `claude-opus-5-5`. An alias follows the newest version; an id stays on that version.
+- **with.** The model the task's agent runs on. That agent is Claude Code unless you pick Codex. It starts on the model set under **Settings → AI accounts**, `opus` when none is set. Pick another from the list, or type one under **Custom model…**. The list has the aliases `opus`, `sonnet`, `haiku` and `fable`, then the two newest versions of each by full id, such as `claude-opus-5-5`. An alias follows the newest version; an id stays on that version. When the machine under **on.** is one you named, or this machine, and it has Codex installed, the list also offers **Codex** with its own models and efforts. See [Start Codex](sessions.md#start-codex). **let Foundry choose**, **Vims** and a repeated task run Claude.
 - **on.** Only appears when the fleet has other machines or when Vims is offered. Choose **this machine**, **let Foundry choose**, a machine by name, or **Vims**. **let Foundry choose** is listed only when there are other machines. An offline machine is listed but cannot be picked. With no other machine and no Vims, the line just says "on this machine".
-- **Start.** Makes the workspace and starts Claude. `Cmd+Enter` (`Ctrl+Enter` on Windows and Linux) does the same from the box.
+- **Start.** Makes the workspace and starts the agent you picked. `Cmd+Enter` (`Ctrl+Enter` on Windows and Linux) does the same from the box.
 
 **Vims** is offered when this machine holds the Vims token (see [What a machine keeps](settings.md#what-a-machine-keeps)), the project has a Vims template under [Settings → Projects](settings.md#projects), and the project's repo is on GitHub. Choose it and Foundry makes the workspace on Vims with the model and the task, and starts no session from the browser. The session shows as a card on the Flow board. Files can't be sent with a task on Vims, so with files attached **Start** stays off until you pick a machine.
 
 The **Workspace** field under the box holds the name. Leave it empty to use the one made from the task, or type your own. Foundry numbers a name made from a task when the project already has its branch, so a second "fix the login redirect" becomes `fix the login redirect 2`. It never changes a name you typed. If the project already has a workspace on that name's branch, the branch turns amber, a line asks for another name, and **Start** stays off.
 
-The task is optional. With a name and no task, Foundry makes the workspace and starts Claude with nothing to do yet.
+The task is optional. With a name and no task, Foundry makes the workspace and starts the agent with nothing to do yet.
 
 Below the box, the screen explains the three states every session shows: **Working**, **Needs you** and **Ready**. The Flow board, the jump palette, the tab icon and every notification use them. [Session states](sessions.md#session-states) says what each one means and what to do.
 
@@ -50,8 +50,8 @@ While Foundry works, a line under the box says what it is doing: "Making fix-the
 When it finishes, you have:
 
 - A workspace with its own git branch and its own folder, made from the base branch you chose.
-- Claude Code already running in that folder, with your task as its first prompt.
-- The session's terminal open on screen, where you can watch Claude work or type to it. See [Working in a terminal](sessions.md).
+- Claude Code, or Codex if you picked it, already running in that folder, with your task as its first prompt.
+- The session's terminal open on screen, where you can watch the agent work or type to it. See [Working in a terminal](sessions.md).
 
 If the workspace was made but its session did not start, the box stays on screen and says why. The workspace exists, so a second try would only find its name taken. To archive it or open a shell in it, type its name in **Jump to anything** (`Cmd+K` on a Mac, `Ctrl+K` elsewhere); it has no card on the board. **Go to the board** under the message takes you on. If the daemon only has a warning about the workspace's setup, you still land in the session, and an amber card at the top right keeps the message until you press **Dismiss**.
 
@@ -90,19 +90,19 @@ Each file shows as a chip under the task box with its name and size, and an imag
 
 ![The New task dialog with a screenshot attached: a chip under the task box with a small picture, the file's name and size, and a ×](images/getting-started-attach.png)
 
-When you press **Start**, Foundry makes the workspace, sends each file to the machine the workspace is on and keeps it there, outside the workspace's folder, so `git status` shows nothing new. Claude Code then starts on your task with the files' paths after it, and reads an image as an image. The workspace's name comes from the task alone. Archiving the workspace deletes its files.
+When you press **Start**, Foundry makes the workspace, sends each file to the machine the workspace is on and keeps it there, outside the workspace's folder, so `git status` shows nothing new. The agent you picked then starts on your task with the files' paths after it. Claude Code reads the path of an image as the image. The workspace's name comes from the task alone. Archiving the workspace deletes its files.
 
 - A file can be up to 25 MB, and you can attach up to 10. A larger file, or an eleventh, is not added, and the dialog says why.
-- The machine the workspace is on keeps at most 1 GB of files in all, counting the files sent to its terminals and workspaces and its shares, as [Hand a file to Claude](sessions.md#hand-a-file-to-claude) says. A file that would take it over is refused: the workspace is made, but Claude Code does not start, and the dialog says why.
+- The machine the workspace is on keeps at most 1 GB of files in all, counting the files sent to its terminals and workspaces and its shares, as [Hand a file to Claude](sessions.md#hand-a-file-to-claude) says. A file that would take it over is refused: the workspace is made, but the agent does not start, and the dialog says why.
 - A file sent to a workspace on another machine can be up to 4 MB, which is what the link between machines carries. With a larger one attached and another machine picked, **Start** stays off and the dialog names the file. Pick this machine, or remove the file.
-- Say what Claude should do with the files: **Start** stays off until the task has some words.
+- Say what the agent should do with the files: **Start** stays off until the task has some words.
 - Pick a machine. With **let Foundry choose**, **Start** stays off, because a task that waits for a machine carries only its words.
 - Files go with a single task: a list does not offer **Split into 3 tasks** while files are attached. Choosing a **Repeat** hides the paperclip and removes the files.
-- If a file cannot be sent, the workspace is still made, but Claude Code does not start. The dialog says which file failed and why.
+- If a file cannot be sent, the workspace is still made, but the agent does not start. The dialog says which file failed and why.
 
 Files are not kept in the box's draft. Closing the dialog drops them.
 
-The New session dialog, which adds a session to a workspace that already exists, takes files the same way by the paperclip and by paste. Drop is New task's only. Each file is sent to the workspace's machine before the session starts, and Claude Code starts on your first prompt with the files' paths after it. With no first prompt written, it starts on the paths alone. A file can be up to 25 MB and you can attach up to 10, as above. The 1 GB and 4 MB limits are checked only when the file is sent. If a file cannot be sent, or you cancel while files are being sent, no session starts. After a failed send, the dialog keeps your prompt and files and says which file failed and why, and the next **Start** sends every file again.
+The New session dialog, which adds a session to a workspace that already exists, takes files the same way by the paperclip and by paste. Drop is New task's only. Each file is sent to the workspace's machine before the session starts, and the agent you picked starts on your first prompt with the files' paths after it. With no first prompt written, it starts on the paths alone. A file can be up to 25 MB and you can attach up to 10, as above. The 1 GB and 4 MB limits are checked only when the file is sent. If a file cannot be sent, or you cancel while files are being sent, no session starts. After a failed send, the dialog keeps your prompt and files and says which file failed and why, and the next **Start** sends every file again.
 
 ## Repeat a task on a schedule
 
@@ -125,7 +125,7 @@ A schedule is a task of words only: **Schedule** stays off until the task has so
 
 ## Start a task from a phone's share sheet
 
-On a phone, share a screenshot, a photo, a file, a link or some text to Foundry, and the New task dialog opens with it already in it. Shared text becomes the task: the title, the text and the link, one per line, with the link left out when the text already holds it. Shared files are attached, as in [Attach images and files](#attach-images-and-files). Add what Claude should do and press **Start**.
+On a phone, share a screenshot, a photo, a file, a link or some text to Foundry, and the New task dialog opens with it already in it. Shared text becomes the task: the title, the text and the link, one per line, with the link left out when the text already holds it. Shared files are attached, as in [Attach images and files](#attach-images-and-files). Add what the agent should do and press **Start**.
 
 The share is kept on the machine the phone reached for a day. Open it later than that and New task opens empty, saying "That share is gone. Shares are kept for a day." If the machine cannot read a share it still keeps, New task says "That share could not be read. Reload to try again." and the share stays in the address, so reloading the page tries again. A share can hold up to 10 files of up to 25 MB each. A larger file, or an eleventh, is refused and nothing is kept. A share that would take the machine's kept files over 1 GB is refused too, and nothing is kept: see [Hand a file to Claude](sessions.md#hand-a-file-to-claude).
 
@@ -155,7 +155,7 @@ Write the tasks as a list of two or more items, one per line, each starting with
 
 ![The New task dialog with a list of three tasks, split: Split into 3 tasks pressed, Start 3, and the branch each item makes](images/getting-started-split.png)
 
-- Press it and the box lists the workspace and branch each item makes. **Start 3** makes them one after another, each with Claude at work on its item, in the project, base, model and machine you picked.
+- Press it and the box lists the workspace and branch each item makes. **Start 3** makes them one after another, each with the agent you picked at work on its item, in the project, base, model and machine you picked.
 - You stay where you are. The new workspaces show up on the Flow board and in the jump palette as they start.
 - An item's name is numbered as a single task's is, so a branch the repo already has does not stop it.
 - If one cannot be made, the others start all the same. The box keeps that item and says why.

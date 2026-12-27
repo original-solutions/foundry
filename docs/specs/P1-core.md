@@ -24,7 +24,7 @@ Each piece gets its own spec and plan. This spec covers P1 only. "Decisions alre
 
 ## Goal
 
-One Rust binary, `foundryd`, runs on every machine and the machines find each other over Tailscale. From a browser on any of them Tom can create a workspace on a machine he picks, or let Foundry pick one by load, and work in a terminal running Claude Code through the model gateway. Every machine, workspace and session shows its state at all times.
+One Rust binary, `foundryd`, runs on every machine and the machines find each other over Tailscale. From a browser on any of them Tom can create a workspace on a machine he picks, or let Foundry pick one by load, and work in a terminal running Claude Code or Codex, with a Claude session going through the model gateway when the machine has one. Every machine, workspace and session shows its state at all times.
 
 Exit criterion: for one week Tom runs his manual agent sessions in Foundry on at least two machines and does not open Paradev for them.
 
@@ -37,8 +37,8 @@ In:
 - Projects as a repo URL and a name.
 - Workspaces: a git worktree and branch on one machine, with setup commands.
 - Terminals: PTYs that outlive the UI and the daemon.
-- Agent sessions: Claude Code in a terminal, with the gateway address and key set when the machine has a gateway, and on the account its start chose otherwise ([ai-accounts.md](ai-accounts.md), A6).
-- Session state from Claude Code's hooks.
+- Agent sessions: Claude Code or Codex in a terminal. A Claude session has the gateway address and key set when the machine has a gateway, and runs on the account its start chose otherwise ([ai-accounts.md](ai-accounts.md), A6). A Codex session always runs on the account its start chose ([agent-providers.md](agent-providers.md), AP23).
+- Session state from the hooks of the session's own agent, Claude Code or Codex.
 - Load, memory, disk and session counts per machine, with limits.
 - Placement by headroom, with a visible wait queue.
 - Sync of every machine's records to every other machine.
@@ -64,11 +64,11 @@ Out, and where it goes:
 | D2 | Form of the app | A web UI served by the daemon. A thin desktop wrapper comes in P3 |
 | D3 | UI libraries | React, Tailwind, Radix, TanStack Query and Router, xterm.js with its serialize add-on. Chosen to match what Paradev ships |
 | D4 | Daemon to UI | One WebSocket carrying JSON events and terminal bytes. No tRPC, because that needs a TypeScript server |
-| D5 | How a session is hosted | A real terminal running interactive Claude Code. No headless mode. A session Tom cannot open and look at does not exist |
-| D6 | Session state | From Claude Code's hooks calling the local daemon, never from reading the screen |
+| D5 | How a session is hosted | A real terminal running interactive Claude Code or Codex. No headless mode. A session Tom cannot open and look at does not exist |
+| D6 | Session state | From the hooks of the session's own agent, Claude Code or Codex, calling the local daemon, never from reading the screen |
 | D7 | Topology | Every machine is a worker. One is the acting coordinator. The role moves by a priority order when the coordinator disappears |
 | D8 | Who owns a record | The machine a workspace, terminal or session lives on. No two machines write the same record |
-| D9 | Models | A machine with a gateway runs every session through it (`ANTHROPIC_BASE_URL` is set on the session, and its key comes from the daemon through `apiKeyHelper`, see [scoped-session-credentials.md](scoped-session-credentials.md); a machine in `static` key mode sets `ANTHROPIC_AUTH_TOKEN` instead), as the `ccp` alias does. A machine without one runs Claude Code on the account chosen at start (see [ai-accounts.md](ai-accounts.md)). See [optional-gateway.md](optional-gateway.md) |
+| D9 | Models | A machine with a gateway runs every Claude session through it (`ANTHROPIC_BASE_URL` is set on the session, and its key comes from the daemon through `apiKeyHelper`, see [scoped-session-credentials.md](scoped-session-credentials.md); a machine in `static` key mode sets `ANTHROPIC_AUTH_TOKEN` instead), as the `ccp` alias does. A Codex session never uses the gateway ([agent-providers.md](agent-providers.md), AP23). A machine without one runs Claude Code or Codex on the account chosen at start (see [ai-accounts.md](ai-accounts.md)). See [optional-gateway.md](optional-gateway.md) |
 | D10 | Local data | SQLite on each machine |
 | D11 | Network | Tailscale only. The daemon never listens on a public interface |
 
@@ -84,7 +84,7 @@ Out, and where it goes:
    worker                     worker + acting            worker
                               coordinator
         │                          │                          │
-   holder ─ PTY ─ claude      holder ─ PTY ─ claude      holder ─ PTY ─ shell
+   holder ─ PTY ─ claude      holder ─ PTY ─ codex       holder ─ PTY ─ shell
         └────────── every machine syncs its records to every other ─────────┘
                                    │
                           model gateway :8317
@@ -96,7 +96,7 @@ Units, each with one job:
 |---|---|---|
 | `holder` | Owns one PTY and its child process. Keeps a scrollback buffer. Speaks a small protocol on a Unix socket | Nothing but the OS |
 | `terminals` | Starts holders, reattaches to them after a restart, relays bytes | `holder` |
-| `sessions` | Starts Claude Code in a terminal, receives hook calls, keeps each session's state | `terminals` |
+| `sessions` | Starts Claude Code or Codex in a terminal, receives hook calls, keeps each session's state | `terminals` |
 | `workspaces` | Bare clones, worktrees, branches, setup commands, archiving | git, `terminals` |
 | `machine` | Reads load, memory, disk. Applies the machine's limits | The OS |
 | `placement` | Picks a machine for a workspace, or queues it with a reason | `machine` records from sync |
@@ -119,8 +119,8 @@ Units, each with one job:
 
 ### Sessions
 
-- A session is a terminal whose child is `claude`, started in the workspace's worktree with the gateway variables set when the machine has a gateway.
-- `foundryd` passes Claude Code a settings file that registers hooks. Each hook calls the local daemon with the session's id.
+- A session is a terminal whose child is `claude` or `codex`, started in the workspace's worktree. A Claude session has the gateway variables set when the machine has a gateway.
+- `foundryd` passes Claude Code a settings file that registers hooks, and Codex a profile that does ([agent-providers.md](agent-providers.md)). Each hook calls the local daemon with the session's id.
 - States a session can show:
 
 | State | Meaning | Set by |
@@ -342,7 +342,7 @@ One thing the check found that the design did not expect: in a folder Claude Cod
 1. `foundryd` installed on two Macs and one Linux machine shows all three in the UI of each, with live load, memory, disk and session counts.
 2. A workspace created with "let Foundry choose" lands on the machine with the lowest load per core among those under their limits.
 3. With every machine over a limit, the request waits in the queue with each machine's reason, and is placed within 10 seconds of a machine qualifying.
-4. A session started in a workspace on a machine with a gateway runs Claude Code through it. One on a machine without a gateway runs it with neither `ANTHROPIC_BASE_URL` nor `ANTHROPIC_AUTH_TOKEN` set by Foundry, and anything the daemon's own environment holds, those two names included, still reaches it. Both are checked by the environment of the running process.
+4. A session started in a workspace on a machine with a gateway runs Claude Code through it. One on a machine without a gateway, on a Claude subscription, runs it with neither `ANTHROPIC_BASE_URL` nor `ANTHROPIC_AUTH_TOKEN` set by Foundry, and anything the daemon's own environment holds, those two names included, still reaches it. A session on a key account and a Codex session do not get the variables that [agent-providers.md](agent-providers.md) names (AP21). Both are checked by the environment of the running process.
 5. Closing the browser and restarting `foundryd` loses no session. Reopening the terminal shows the screen as it was and continues live.
 6. Each state in the session table is reached and shown in a scripted run with the fake agent.
 7. A session that needs input raises a "waiting for you" item within 5 seconds.
