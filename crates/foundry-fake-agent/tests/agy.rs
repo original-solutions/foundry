@@ -634,6 +634,35 @@ mod steps {
     }
 
     #[test]
+    fn an_approval_runs_its_tool_on_a_yes_and_on_nothing_else() {
+        let ran = |name: &str, typed: &str| {
+            let agy = Agy::new(name).sign_in();
+            let script = "[wait_prompt, approval: ls, cancel]";
+            let output = agy.session(script, &["-i", "go"], &format!("{typed}\n"));
+            let names = agy.names();
+            assert!(names.contains(&"PreToolUse run_command".to_string()));
+            let ended = names.iter().any(|name| name.starts_with("PostToolUse"));
+            (output, ended)
+        };
+        std::thread::scope(|scope| {
+            for (at, yes) in ["y", "Y", "yes", " Yes "].into_iter().enumerate() {
+                scope.spawn(move || {
+                    let (output, ended) = ran(&format!("yes-{at}"), yes);
+                    assert_ok(&output);
+                    assert!(ended, "{yes:?}");
+                });
+            }
+            for (at, no) in ["", "n", "no", "yes but wait"].into_iter().enumerate() {
+                scope.spawn(move || {
+                    let (output, ended) = ran(&format!("no-{at}"), no);
+                    assert_refused(&output, "the approval was not answered with y or yes");
+                    assert!(!ended, "{no:?}");
+                });
+            }
+        });
+    }
+
+    #[test]
     fn tools_at_once_are_all_open_before_the_first_ends_and_pend_until_the_last_approval() {
         let agy = Agy::new("at-once").sign_in();
         let script = "
@@ -745,14 +774,20 @@ mod steps {
     #[test]
     fn a_status_starts_at_least_300_ms_after_the_command_before_it() {
         let agy = Agy::new("spacing").sign_in();
-        let script = "[wait_prompt, run: ls, stop: {last_assistant_message: done}]";
+        let script = "
+- wait_prompt
+- sleep_ms: 300
+- run: ls
+- sleep_ms: 300
+- stop: {last_assistant_message: done}
+";
         let started = Instant::now();
         assert_ok(&agy.session(script, &["-i", "go"], ""));
         let took = started.elapsed();
         let names = agy.names();
         let spaced = names[1..].iter().filter(|name| name.starts_with("status "));
         assert_eq!(spaced.count(), 3, "{names:?}");
-        assert!(took >= Duration::from_millis(3 * 300), "{took:?}");
+        assert!(took >= Duration::from_millis((3 + 2) * 300), "{took:?}");
     }
 
     #[test]
@@ -910,7 +945,7 @@ mod terminal {
         screen.until("\x1b[?2004h");
         screen.type_when_raw(&format!("\x1b[200~{pasted}\x1b[201~\r"));
         screen.until("Allow this command? ls");
-        screen.type_when_raw("typed-approval\r");
+        screen.type_when_raw("yes\r");
         screen.until("Which? [Red / Blue]");
         screen.type_when_raw("typed-answer\r");
         screen.until("NEXT-LINE");

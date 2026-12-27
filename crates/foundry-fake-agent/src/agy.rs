@@ -417,7 +417,10 @@ impl Session {
         let mut waiting = approvals.len();
         for (call, command) in approvals {
             say(&format!("Allow this command? {command}"));
-            answer().ok_or("the input ended at an approval")?;
+            let answer = answer().ok_or("the input ended at an approval")?;
+            if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
+                return Err("the approval was not answered with y or yes".to_string());
+            }
             waiting -= 1;
             self.status("tool_use", waiting > 0);
             self.finish(call, RAN);

@@ -1,34 +1,34 @@
-//! Stands in for Claude Code in tests, or for Codex when `codex` is the first argument. It reads
-//! a script of steps and acts them out: waits for input, sleeps, prints, and fires hooks by
-//! running every command registered for the event, with the payload on stdin. Claude mode reads
-//! them from the `--settings` file, Codex mode from `$CODEX_HOME/<profile>.config.toml` for
-//! `-p <profile>` (`$HOME/.codex` when unset), adding `transcript_path` to every payload.
+//! Stands in for Claude Code in tests, or for Codex or Antigravity when `codex` or `agy` is the
+//! first argument. It acts out a script of steps and fires hooks by running every command
+//! registered for the event, with the payload on stdin. Claude mode reads them from `--settings`,
+//! Codex mode from `$CODEX_HOME/<profile>.config.toml` for `-p <profile>` (`$HOME/.codex` when
+//! unset), adding `transcript_path` to every payload, and agy mode from `.agents/hooks.json` in
+//! `--add-dir`, with the `statusLine` command from `--settings`.
 //!
 //! ```yaml
-//! - wait_input                          # read one line from stdin; EOF carries on
-//! - wait_prompt                         # take one prompt as Claude Code does (below)
-//! - first_prompt                        # codex only: the `-- <prompt>` argument (below)
-//! - hook: {event: PreToolUse, tool_name: Bash}   # extra keys join the payload
-//! - stop: {last_assistant_message: "done"}       # fires Stop with that message
-//! - notify: "may I?"                    # fires Notification with that message
-//! - wait_line: ""                       # read one line or paste, report no hook (below)
-//! - wait_line: "/factory-build"         # read lines until one starts with that text
-//! - sleep_ms: 200
-//! - print: "some text"
+//! - wait_input                          # not agy: read one line from stdin; EOF carries on
+//! - wait_prompt                         # take one prompt (below)
+//! - first_prompt                        # codex only: the `-- <prompt>` argument, as a prompt
+//! - hook: {event: PreToolUse, tool_name: Bash}   # not agy: extra keys join the payload
+//! - notify: "may I?"                    # not agy: fires Notification with that message
+//! - stop: {last_assistant_message: "done"}       # fires Stop; in agy mode ends the turn
+//! - wait_line: "/factory-build"         # read lines until one starts with that; "" takes any
+//! - sleep_ms: 200                       # all modes: also print: "text", print_args, exit: 3
 //! - print_env: ANTHROPIC_AUTH_TOKEN     # prints NAME=value, or "NAME unset"
-//! - print_args                          # one ARG=<argument> line per argument
-//! - exit: 3
+//! - sign_in                             # this and the rest agy only: signs `$HOME` in
+//! - run: "ls"                           # a tool that ends; tools need a turn (wait_prompt)
+//! - approval: "ls"                      # a tool that waits for y or yes; else an error, exit 2
+//! - question: {question: "Which?", options: [Red, Blue]}   # any line answers it
+//! - at_once: [run: "ls", approval: "rm x"]       # opens every tool before the first ends
+//! - cancel                              # ends the turn with no Stop
 //! ```
+//! A script is that list, or a mapping of `steps` and, not in agy mode, `login` (what a login
+//! writes). `models` is what `debug models` prints in Codex mode, and an id-to-name mapping for
+//! `agy models` in agy mode, where `version` is what `--version` prints. The end exits 0.
 //!
-//! A script is that list, or a mapping of `steps`, `login` (what a login writes, so status reads
-//! signed in) and, in Codex mode only, `models` (what `debug models` prints). The end exits 0.
-//!
-//! `wait_prompt` acts out Claude Code's raw-mode input box: echo and line editing off, bracketed
-//! paste on, it reads one paste and the Enter after it, or else one typed line. It prints `PROMPT=`
-//! and the prompt as a JSON string, and fires `UserPromptSubmit` with it as `prompt`.
-//! `first_prompt` does the same with the prompt argument, and nothing without one. `wait_line`
-//! reads as `wait_prompt` does, prints `LINE=` and a JSON string, and fires no hook. With a
-//! non-empty argument it reads until a line starts with that text, or the input ends.
+//! `wait_prompt` reads one bracketed paste and its Enter, or one typed line, with echo off, prints
+//! `PROMPT=` and it as JSON, and fires `UserPromptSubmit`. In agy mode it takes the `-i` message
+//! first, fires `PreInvocation`, and ends at `/exit`. `wait_line` prints `LINE=`, fires no hook.
 
 mod agy;
 
