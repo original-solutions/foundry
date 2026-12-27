@@ -1748,6 +1748,30 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_codex_seat_starts_on_codex_with_the_brief_that_names_full_paths() {
+            let repo = repo();
+            let host = Scripted::new(&repo, vec![answers(yes(), None); 3]);
+            let mut start = start(&repo);
+            start.seats[1].provider = Provider::Codex;
+
+            let limit = Duration::from_secs(20);
+            let (_, done) = review_of(&host, &repo, start, limit, limit).await;
+
+            assert!(matches!(done, CouncilReviewRead::Done(_)), "{done:?}");
+            let worktree = std::fs::canonicalize(&repo.path).unwrap();
+            let started = host.started();
+            for ((_, start, first), lens) in started.iter().zip(CouncilLens::ALL) {
+                let (provider, brief) = if lens == CouncilLens::ALL[1] {
+                    (Provider::Codex, council::codex_brief(lens, &worktree))
+                } else {
+                    (Provider::Claude, council::brief(lens))
+                };
+                assert_eq!(start.provider, provider);
+                assert_eq!(*first, Message::new(council::SEAT_LINE.to_owned(), brief));
+            }
+        }
+
+        #[tokio::test]
         async fn a_seat_that_is_not_ready_sends_every_seat_the_follow_up_and_numbers_both_turns() {
             let repo = repo();
             let one = no_with("FINDING: new | a.rs:1 | b is never tested");
@@ -3033,23 +3057,36 @@ mod tests {
                 let failed = Failed::Session(refusal.refused("a@example.com", "box"));
 
                 assert_eq!(
-                    refused(failed),
+                    refused(failed, Provider::Claude),
                     Refused::Account(refusal.reason().to_owned())
                 );
             }
-            let other = refused(Failed::Session(SessionError::Refused(format!(
-                "no room at {SECRET}"
-            ))));
-            let unwritten = refused(Failed::Unwritten(
-                PathBuf::from("/tree"),
-                "not written".to_owned(),
-            ));
+            let other = refused(
+                Failed::Session(SessionError::Refused(format!("no room at {SECRET}"))),
+                Provider::Claude,
+            );
+            let unwritten = refused(
+                Failed::Unwritten(PathBuf::from("/tree"), "not written".to_owned()),
+                Provider::Claude,
+            );
 
             assert!(
                 matches!(&other, Refused::Other(why) if why.contains("no room") && !why.contains("pw0123")),
                 "{other:?}"
             );
             assert_eq!(unwritten, Refused::Other("not written".to_owned()));
+        }
+
+        #[test]
+        fn a_codex_seat_with_no_key_or_endpoint_waits_with_the_sentence_that_says_what_to_add() {
+            let failed = Failed::Session(Refusal::NoFactoryKey.refused("", "box"));
+
+            assert_eq!(
+                refused(failed, Provider::Codex),
+                Refused::Account(
+                    "Codex factory work needs an OpenAI API key or an endpoint on box.".to_owned()
+                )
+            );
         }
     }
 

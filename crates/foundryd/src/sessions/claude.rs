@@ -290,7 +290,7 @@ pub fn deny_foundry(settings: &mut Value, data: &Path) {
     }
 }
 
-fn foundry_secrets() -> Vec<String> {
+pub(super) fn foundry_secrets() -> Vec<String> {
     vec![
         "/secrets.json*".to_owned(),
         "/store.sqlite*".to_owned(),

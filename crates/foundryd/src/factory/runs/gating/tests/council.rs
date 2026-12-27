@@ -995,6 +995,33 @@ mod start {
     }
 
     #[test]
+    fn a_codex_seat_is_sent_its_agent_its_model_and_its_effort_and_the_others_stay() {
+        let mut flow = begin(Review::Council);
+        flow.settings.council.shipping_risk = CouncilSeat {
+            codex: Some(foundry_proto::factory::AgentModel {
+                model: "gpt-5.5-codex".into(),
+                effort: "xhigh".into(),
+            }),
+            model: Some("sonnet".into()),
+            effort: Some("low".into()),
+        };
+        flow.started();
+
+        let starts = flow.starts();
+        for seat in &starts[0].seats {
+            if seat.lens == CouncilLens::ShippingRisk {
+                assert_eq!(seat.provider, foundry_proto::factory::Provider::Codex);
+                assert_eq!(
+                    (seat.model.as_str(), seat.effort.as_str()),
+                    ("gpt-5.5-codex", "xhigh")
+                );
+            } else {
+                assert_eq!(seat.provider, foundry_proto::factory::Provider::Claude);
+            }
+        }
+    }
+
+    #[test]
     fn a_refused_start_could_not_run() {
         let mut flow = begin(Review::Council);
         flow.requested();

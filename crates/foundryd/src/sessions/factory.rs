@@ -11143,8 +11143,107 @@ exec "$agent" "$@""#;
         const ALLOW: &str = r#""permissionDecision":"allow""#;
         const DENY: &str = r#""permissionDecision":"deny""#;
 
+        mod on_codex {
+            use foundry_proto::factory::{AgentModel, Provider};
+
+            use super::*;
+
+            fn settings(codex: Option<AgentModel>) -> SharedSettings {
+                let mut settings = SharedSettings::default();
+                settings.council.intent = CouncilSeat {
+                    model: Some("sonnet".into()),
+                    effort: Some("low".into()),
+                    codex,
+                };
+                settings
+            }
+
+            fn started(settings: &SharedSettings, lens: CouncilLens) -> (Provider, String, String) {
+                let start = CouncilStart::for_seat(ProjectId::random(), lens, settings);
+                (start.provider, start.model, start.effort)
+            }
+
+            #[test]
+            fn a_seat_with_codex_runs_its_codex_model_and_effort_and_no_other_seat_does() {
+                let settings = settings(Some(AgentModel {
+                    model: "gpt-5.5-codex".into(),
+                    effort: "xhigh".into(),
+                }));
+
+                assert_eq!(
+                    started(&settings, CouncilLens::Intent),
+                    (Provider::Codex, "gpt-5.5-codex".into(), "xhigh".into())
+                );
+                for lens in [CouncilLens::Correctness, CouncilLens::ShippingRisk] {
+                    assert_eq!(started(&settings, lens).0, Provider::Claude);
+                }
+            }
+
+            #[test]
+            fn a_seat_whose_codex_is_cleared_runs_the_claude_model_beside_it() {
+                assert_eq!(
+                    started(&settings(None), CouncilLens::Intent),
+                    (Provider::Claude, "sonnet".into(), "low".into())
+                );
+            }
+
+            #[test]
+            fn a_follow_ups_path_is_the_one_a_codex_seats_profile_grants() {
+                let data = tempfile::tempdir().unwrap();
+                let real = data.path().canonicalize().unwrap().join("real");
+                std::fs::create_dir(&real).unwrap();
+                let link = data.path().join("link");
+                std::os::unix::fs::symlink(&real, &link).unwrap();
+
+                assert_eq!(messages_home(link.clone(), Provider::Codex).unwrap(), real);
+                assert_eq!(messages_home(link.clone(), Provider::Claude).unwrap(), link);
+            }
+
+            #[test]
+            fn a_seats_messages_folder_is_made_for_this_user_only_also_with_no_message() {
+                use std::os::unix::fs::PermissionsExt as _;
+                let data = tempfile::tempdir().unwrap();
+                let worktree = tempfile::tempdir().unwrap();
+                for body in [None, Some("the brief")] {
+                    let id = SessionId::random();
+                    let seat = SeatFiles {
+                        folder: folder(data.path(), id),
+                        mark: Mark {
+                            owner: MarkOwner::Project(ProjectId::random()),
+                            kind: None,
+                        },
+                        workspace: WorkspaceId::random(),
+                        body: body.map(str::to_owned),
+                        hider: turns::Hider {
+                            memory: Vec::new(),
+                            secrets: Some(Arc::new(crate::secrets::MemorySecrets::default())),
+                        },
+                    };
+
+                    let place = seat.write(worktree.path()).unwrap();
+
+                    let messages = std::fs::canonicalize(data.path())
+                        .unwrap()
+                        .join(id.to_string())
+                        .join("messages");
+                    assert_eq!(place.messages, messages);
+                    let mode = std::fs::metadata(&messages).unwrap().permissions().mode();
+                    assert_eq!(mode & 0o777, 0o700);
+                    match body {
+                        None => assert_eq!(place.body, None),
+                        Some(body) => {
+                            let file = place.body.unwrap();
+                            assert_eq!(file.parent(), Some(&*messages));
+                            assert_eq!(std::fs::read_to_string(file).unwrap(), body);
+                        }
+                    }
+                }
+            }
+        }
+
         fn seat(project: ProjectId) -> CouncilStart {
             CouncilStart {
+                provider: Provider::Claude,
                 project,
                 lens: CouncilLens::Correctness,
                 model: SEAT_MODEL.into(),

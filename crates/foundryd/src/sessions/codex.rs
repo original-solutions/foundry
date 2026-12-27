@@ -481,6 +481,7 @@ pub(crate) mod tests {
             conversation: conversation.map(str::to_owned),
             first: first.map(str::to_owned),
             account: account(Path::new("/accounts/one"), key),
+            start_in: None,
         }
     }
 
@@ -491,6 +492,24 @@ pub(crate) mod tests {
 
     fn command() -> Vec<String> {
         vec!["codex".into()]
+    }
+
+    #[test]
+    fn a_launch_starts_in_the_worktree_unless_it_names_its_own_folder() {
+        let worktree = Path::new("/trees/one");
+        let person = launch(None, None, None);
+        assert_eq!(person.folder(worktree), worktree);
+
+        for conversation in [None, Some("7d1a")] {
+            let seat = Launch {
+                start_in: Some("/data/sessions/one/messages".into()),
+                ..launch(None, conversation, None)
+            };
+            assert_eq!(
+                seat.folder(worktree),
+                Path::new("/data/sessions/one/messages")
+            );
+        }
     }
 
     #[test]
@@ -715,6 +734,40 @@ pub(crate) mod tests {
 
         fn parsed(profile: &Profile<'_>) -> toml::Table {
             profile.text().unwrap().parse().unwrap()
+        }
+
+        #[test]
+        fn it_grants_no_credential_no_secret_of_foundrys_and_no_account_folder() {
+            let (home, data) = (Path::new("/home/me"), "/data");
+            let account = home.join(".codex-accounts/key");
+            let mut shut = claude::credential_paths(home, std::slice::from_ref(&account));
+            shut.extend([home.join(".codex"), account, home.to_path_buf()]);
+            shut.extend(claude::foundry_secrets().into_iter().map(|pattern| {
+                let (folder, _) = pattern.split_once('*').unwrap_or((&pattern, ""));
+                PathBuf::from(format!("{data}{folder}"))
+            }));
+
+            let profile = parsed(&seat(None));
+            let files = profile["permissions"][SEAT_PERMISSIONS]["filesystem"]
+                .as_table()
+                .unwrap();
+
+            assert_eq!(files[":root"].as_str(), Some("deny"));
+            let granted: Vec<&str> = files
+                .iter()
+                .filter(|(path, access)| path.starts_with('/') && access.as_str() != Some("deny"))
+                .map(|(path, _)| path.as_str())
+                .collect();
+            assert_eq!(granted.len(), 3, "{granted:?}");
+            for path in &shut {
+                for granted in &granted {
+                    assert!(
+                        !path.starts_with(granted),
+                        "{granted} opens {}",
+                        path.display()
+                    );
+                }
+            }
         }
 
         fn filled(table: toml::Table) -> toml::Table {
