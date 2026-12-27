@@ -2156,6 +2156,9 @@ mod rig {
         assert_eq!(shown(&lines), Shown::Idle);
         let in_order: Vec<_> = lines.into_iter().rev().collect();
         assert!(!came_late(&in_order));
+        let mut newer = status(2, "working", false);
+        newer.waited = true;
+        assert!(!came_late(&[status(1, "idle", false), newer]));
     }
 
     #[test]
