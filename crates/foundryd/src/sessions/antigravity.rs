@@ -24,18 +24,27 @@ pub struct Launch {
 
 impl Launch {
     pub fn argv(&self, command: &[String]) -> Vec<String> {
-        let _ = (
-            self,
-            &codex::REMOVED,
-            SSH,
-            SETTINGS,
-            HOOKS,
-            LESSONS,
-            PROMPT,
-            TURN_EVENTS,
-            TOOL_EVENTS,
-        );
-        command.to_vec()
+        let folder = self.folder.to_string_lossy().into_owned();
+        let settings = self.folder.join(SETTINGS).to_string_lossy().into_owned();
+        let mut argv = Vec::new();
+        if self.ssh {
+            argv.push(format!("{SSH}=1"));
+        }
+        argv.extend_from_slice(command);
+        argv.push("--no-server".into());
+        let mut pair = |flag: &str, value: Option<String>| {
+            argv.extend(value.into_iter().flat_map(|value| [flag.into(), value]));
+        };
+        pair("--model", self.model.clone());
+        pair("--settings", Some(settings));
+        pair("--add-dir", Some(folder));
+        pair("--conversation", self.conversation.clone());
+        pair("-i", self.first.clone());
+        let removed: Vec<&str> = codex::REMOVED
+            .into_iter()
+            .chain(["GEMINI_API_KEY", SSH])
+            .collect();
+        claude::without(&removed, argv)
     }
 }
 
@@ -64,17 +73,87 @@ impl Parts<'_> {
         id: SessionId,
         put: impl Fn(&Path, &[u8]) -> Result<(), SessionError>,
     ) -> Result<Written, SessionError> {
-        let _ = (
-            put,
-            claude::LINE_AT_MOST,
-            Map::<String, Value>::new(),
-            json!({}),
-        );
-        Ok(Written {
-            folder: folder(home, id),
-            first: self.prompt.map(str::to_owned),
-        })
+        let folder = folder(home, id);
+        let made = crate::private_folder::make(&root(home))
+            .and_then(|()| crate::private_folder::make_new(&folder));
+        made.map_err(io(&folder, "create the folder"))?;
+        let written = self.fill(&folder, put);
+        if written.is_err() {
+            remove(&folder);
+        }
+        written
     }
+
+    fn fill(
+        &self,
+        folder: &Path,
+        put: impl Fn(&Path, &[u8]) -> Result<(), SessionError>,
+    ) -> Result<Written, SessionError> {
+        let folder = std::fs::canonicalize(folder).map_err(io(folder, "resolve the folder"))?;
+        let worktree = std::fs::canonicalize(self.worktree)
+            .map_err(io(self.worktree, "resolve the worktree"))?;
+        let settings = json!({
+            "trustedWorkspaces": [text(&worktree)?, text(&folder)?],
+            "statusLine": {
+                "type": "command",
+                "command": self.reporter(&folder, "status")?,
+                "enabled": true,
+                "stack_with_default": true,
+            },
+        });
+        put(&folder.join(SETTINGS), settings.to_string().as_bytes())?;
+        let hooks = hooks(&self.reporter(&folder, "hook")?);
+        put(&folder.join(HOOKS), hooks.to_string().as_bytes())?;
+        if let Some(lessons) = self.lessons {
+            let steps = json!({"injectSteps": [{"systemMessage": {"systemMessage": lessons}}]});
+            put(&folder.join(LESSONS), steps.to_string().as_bytes())?;
+        }
+        let first = match self.prompt {
+            Some(prompt) => {
+                let path = folder.join(PROMPT);
+                let (line, body) = codex::first_message(prompt, &path)?;
+                if let Some(body) = body {
+                    put(&path, body.as_bytes())?;
+                }
+                Some(line)
+            }
+            None => None,
+        };
+        Ok(Written { folder, first })
+    }
+
+    fn reporter(&self, folder: &Path, event: &str) -> Result<String, SessionError> {
+        Ok(format!(
+            "exec {} agy-event --session-dir {} --curl {} {event}",
+            claude::shell_quote(text(self.foundryd)?),
+            claude::shell_quote(text(folder)?),
+            claude::shell_quote(text(self.curl_config)?),
+        ))
+    }
+}
+
+fn hooks(command: &str) -> Value {
+    let run = json!([{"type": "command", "command": command}]);
+    let turns = TURN_EVENTS.map(|event| (event.to_owned(), run.clone()));
+    let tools = TOOL_EVENTS.map(|event| {
+        let matched = json!([{"matcher": "*", "hooks": run.clone()}]);
+        (event.to_owned(), matched)
+    });
+    json!({"foundry": turns.into_iter().chain(tools).collect::<Map<String, Value>>()})
+}
+
+fn text(path: &Path) -> Result<&str, SessionError> {
+    path.to_str().ok_or_else(|| {
+        SessionError::Refused(format!(
+            "the path {} is not text, so Antigravity's settings cannot name it.",
+            path.display()
+        ))
+    })
+}
+
+fn io(path: &Path, step: &str) -> impl FnOnce(std::io::Error) -> SessionError {
+    let what = format!("{}: {step}", path.display());
+    move |source| SessionError::Io { what, source }
 }
 
 fn root(home: &Path) -> PathBuf {
@@ -86,11 +165,35 @@ pub fn folder(home: &Path, id: SessionId) -> PathBuf {
 }
 
 pub fn remove_folder(home: &Path, id: SessionId) {
-    let _ = folder(home, id);
+    remove(&folder(home, id));
 }
 
 pub fn sweep(home: &Path, keep: &HashSet<SessionId>) {
-    let _ = (home, keep);
+    let root = root(home);
+    if !std::fs::symlink_metadata(&root).is_ok_and(|found| found.is_dir()) {
+        return;
+    }
+    for entry in std::fs::read_dir(&root).into_iter().flatten().flatten() {
+        let id = entry.file_name().to_str().and_then(session_of);
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && id.is_some_and(|id| !keep.contains(&id) && path == folder(home, id))
+        {
+            remove(&path);
+        }
+    }
+}
+
+fn session_of(name: &str) -> Option<SessionId> {
+    uuid::Uuid::parse_str(name).ok().map(SessionId)
+}
+
+fn remove(folder: &Path) {
+    if let Err(error) = std::fs::remove_dir_all(folder)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(folder = %folder.display(), %error, "the session's Antigravity folder was not removed");
+    }
 }
 
 #[cfg(test)]
