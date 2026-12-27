@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
-import { CODEX_SKILLS, codexOn, codexPick, notInstalled, providerLabel, sessionDefaults, startEffort, type SessionProvider } from "./accounts";
+import { agentsOn, ANTIGRAVITY_SKILLS, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexPick, providerLabel, providerOn, sessionDefaults, startEffort } from "./accounts";
+import { useAntigravitySignIn, Words } from "./AddAccount";
 import { ChevronIcon, ChevronUpIcon } from "./accountIcons";
 import { AttachButton, addFiles, FileChips, removeFile } from "./Attachments";
 import { cannotFetch, listMachines, MAX_CARRIED_FILE, type FactoryStatus, type MachineHeld, type ManualWorkspace, type Project, type SharedSettings, type When } from "./api";
@@ -123,15 +124,18 @@ export function Composer({
   const allSkills = hubSkills(heldHubs);
   const machineSkills = repeating ? undefined : hubOf(heldHubs, machine, listed.data?.me);
   const runsOn = repeating || machine === "choose" || machine === "vims" ? undefined : (machine ?? view?.here ?? listed.data?.me);
-  const codexThere = codexOn(view?.state, view?.here, runsOn);
-  const installed = codexThere === "missing" ? undefined : codexThere;
-  const provider: SessionProvider = installed !== undefined && draft.provider === "codex" ? "codex" : "claude";
-  const codex = installed && provider === "codex" ? codexPick(installed.models, draft.codexModel, draft.codexEffort) : undefined;
-  const { matches, at, active, optionId, complete, dismiss, suggesting } = useSkillSuggest({ id, task, setTask, hub: codex ? [] : (machineSkills ?? allSkills), box });
+  const listedName = listed.data?.machines.find((m) => m.id === (machine ?? listed.data?.me))?.name ?? machine;
+  const runsOnName = listedName ?? "this machine";
+  const on = agentsOn(view?.state, view?.here, runsOn, runsOnName);
+  const provider = providerOn(on, draft.provider ?? "claude");
+  const antigravity = provider === "antigravity" ? on.agents.antigravity : undefined;
+  const agent = antigravity ? antigravityPick(antigravity.models, draft.antigravityModel) : provider === "codex" ? codexPick(on.agents.codex?.models, draft.codexModel, draft.codexEffort) : undefined;
+  const refusal = antigravity && antigravityRefusal(antigravity, runsOnName);
+  const antigravitySignIn = useAntigravitySignIn({ here: view?.here });
+  const { matches, at, active, optionId, complete, dismiss, suggesting } = useSkillSuggest({ id, task, setTask, hub: agent ? [] : (machineSkills ?? allSkills), box });
   useEffect(() => {
     if (backRef) backRef.current = dismiss;
   });
-  const listedName = listed.data?.machines.find((m) => m.id === (machine ?? listed.data?.me))?.name ?? machine;
   const machineName = machine === "vims" ? "Vims" : (listedName ?? "This machine");
   const { create, step, made } = launch;
   const warning = create.data?.warning ?? null;
@@ -139,8 +143,8 @@ export function Composer({
   const here = view?.here;
   const takesEffort = repeating || effortTaken(machine, { capabilities, here });
   const effort = draft.effort ?? startEffort(sessionDefaults(settings?.accounts).effort);
-  const sentEffort = codex ? codex.effort : takesEffort ? effort : undefined;
-  const shownModel = codex ? codex.model : model;
+  const sentEffort = agent ? agent.effort : takesEffort ? effort : undefined;
+  const shownModel = agent ? agent.model : model;
   const startModel = shownModel.trim();
   const sent = each.run.isPending ? each.run.variables : undefined;
   const busy = create.isPending || each.run.isPending || sched.pending;
@@ -154,7 +158,7 @@ export function Composer({
     if (next.files.length > 0) setSplit(false);
   };
   const { prompt, suggestions, suggested, chosen, taken, shown, branch, items, plan, ready, startOff, noSkill } = composerPlan({
-    draft: codex ? { ...draft, model: codex.model } : draft,
+    draft: agent ? { ...draft, model: agent.model } : draft,
     machine,
     repeating,
     split: split && !onPr,
@@ -170,7 +174,7 @@ export function Composer({
     workspaces,
     launch: { pending: create.isPending, name: launch.name },
     agent: providerLabel(provider),
-    skills: codex ? { all: [], there: undefined } : { all: allSkills, there: machineSkills && { name: machineName, hub: machineSkills } },
+    skills: agent ? { all: [], there: undefined } : { all: allSkills, there: machineSkills && { name: machineName, hub: machineSkills } },
   });
   const filesHint = startOff === filesNeedTask(providerLabel(provider)) || startOff === filesNeedMachine || (tooBig && startOff === filesTooBig(tooBig.name)) ? startOff : undefined;
   const ended = each.run.data;
@@ -220,7 +224,7 @@ export function Composer({
   const others = listed.data ? listed.data.machines.filter((m) => m.id !== listed.data.me) : [];
 
   const submit = () => {
-    if (!ready || !project) return;
+    if (!ready || !project || refusal) return;
     if (repeating) {
       scheduler.current?.send();
       return;
@@ -381,31 +385,35 @@ export function Composer({
               with
               <ModelPicker
                 model={shownModel}
-                models={codex?.models}
+                models={agent?.models}
                 providers={{
                   current: provider,
-                  offered: installed !== undefined,
-                  missing: codexThere === "missing" ? notInstalled("codex", listedName ?? "this machine") : undefined,
+                  offered: on.offered,
+                  missing: on.missing,
                   onPick: (picked) => change({ provider: picked }),
                 }}
-                onModel={(picked) => change(codex ? { codexModel: picked } : { model: picked })}
+                onModel={(picked) => change({ claude: { model: picked }, codex: { codexModel: picked }, antigravity: { antigravityModel: picked } }[provider])}
                 trigger={(open) => (
                   <button type="button" aria-label={`Model ${shownModel}`} className={`${inlineField} flex items-center gap-1`}>
-                    {codex ? shownModel || "Model name" : shownModel}
+                    {agent ? shownModel || "Model name" : shownModel}
                     {open ? <ChevronUpIcon className="text-(--set-muted)" /> : <ChevronIcon className="text-(--set-muted)" />}
                   </button>
                 )}
               />
             </span>
-            <EffortPicker
-              aria-label="Effort"
-              value={sentEffort}
-              unset={codex ? "auto" : undefined}
-              efforts={codex?.efforts}
-              disabled={codex ? codex.efforts.length === 0 : !takesEffort}
-              onChange={(picked) => change(codex ? { codexEffort: picked } : { effort: picked })}
-              className={`${inlineField} font-sans`}
-            />
+            {antigravity ? (
+              <span>{antigravityPays(runsOnName)}</span>
+            ) : (
+              <EffortPicker
+                aria-label="Effort"
+                value={sentEffort}
+                unset={agent ? "auto" : undefined}
+                efforts={agent?.efforts}
+                disabled={agent ? agent.efforts.length === 0 : !takesEffort}
+                onChange={(picked) => change(agent ? { codexEffort: picked } : { effort: picked })}
+                className={`${inlineField} font-sans`}
+              />
+            )}
             {schedules && (
               <ScheduleFields
                 ref={scheduler}
@@ -448,7 +456,7 @@ export function Composer({
               <kbd className="rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] text-neutral-500 pointer-coarse:hidden">
                 {sendKey}
               </kbd>
-              <button type="submit" disabled={!ready} title={startOff} className={`${primaryButton} px-3 py-1 pointer-coarse:min-h-10 pointer-coarse:px-5`}>
+              <button type="submit" disabled={!ready || refusal !== undefined} title={refusal?.words.replaceAll("`", "") ?? startOff} className={`${primaryButton} px-3 py-1 pointer-coarse:min-h-10 pointer-coarse:px-5`}>
                 {repeating ? "Schedule" : plan ? `Start ${plan.length}` : "Start"}
               </button>
             </span>
@@ -473,7 +481,19 @@ export function Composer({
         ))}
         {attaching && filesHint && <p className="px-1 text-xs text-amber-300">{filesHint}</p>}
         {noSkill && <p className="px-1 text-xs text-amber-300">{noSkill}</p>}
-        {codex && machineSkills && machineSkills.length > 0 && <p className="px-1 text-xs text-neutral-400">{CODEX_SKILLS}</p>}
+        {agent && machineSkills && machineSkills.length > 0 && <p className="px-1 text-xs text-neutral-400">{antigravity ? ANTIGRAVITY_SKILLS : CODEX_SKILLS}</p>}
+        {refusal && (
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-1 text-xs">
+            <p role="alert" className="text-red-400">
+              <Words>{refusal.words}</Words>
+            </p>
+            {refusal.signIn && runsOn !== undefined && (
+              <button type="button" onClick={() => antigravitySignIn.signIn({ id: runsOn, name: runsOnName })} className="font-medium text-neutral-200 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
+                Sign in
+              </button>
+            )}
+          </div>
+        )}
 
         {plan && (
           <div className="space-y-2">
@@ -580,6 +600,7 @@ export function Composer({
         )}
       </form>
       <Projects open={managing} onOpenChange={setManaging} projects={projects} onAdded={(added) => change({ projectId: added })} hosts={settings?.project_host} vimsLogin={settings?.host?.vims?.login} />
+      {antigravitySignIn.dialog}
     </>
   );
 }

@@ -8,8 +8,8 @@ export const popover = `z-50 flex items-start overflow-hidden rounded-[10px] bg-
 
 export interface ProviderChoice {
   current: SessionProvider;
-  offered: boolean;
-  missing?: string;
+  offered: boolean | readonly SessionProvider[];
+  missing?: string | readonly string[];
   disabled?: boolean;
   onPick: (provider: SessionProvider) => void;
 }
@@ -18,11 +18,13 @@ const row = "flex w-full shrink-0 items-center gap-2 rounded-md px-2.5 py-[7px] 
 const chosenRow = "bg-(--set-raised) font-semibold text-(--set-text)";
 
 function ProviderRail({ current, offered, missing, disabled, onPick }: ProviderChoice) {
+  const choices = typeof offered === "boolean" ? (offered ? (["claude", "codex"] as const) : []) : offered;
+  const notes = typeof missing === "string" ? [missing] : (missing ?? []);
   return (
     <>
-      {offered ? (
+      {choices.length > 0 ? (
         <div role="group" aria-label="Provider" className="flex w-full shrink-0 flex-col items-start gap-0.5">
-          {(["claude", "codex"] as const).map((provider) => (
+          {choices.map((provider) => (
             <button key={provider} type="button" aria-pressed={provider === current} disabled={disabled} onClick={() => onPick(provider)} className={`${row} text-left disabled:opacity-50 ${provider === current ? chosenRow : "text-(--set-muted)"}`}>
               {providerLabel(provider)}
             </button>
@@ -33,7 +35,11 @@ function ProviderRail({ current, offered, missing, disabled, onPick }: ProviderC
           {providerLabel("claude")}
         </div>
       )}
-      {missing && <p className="w-full px-2.5 py-1 text-[11px] leading-[15px] break-words text-(--set-dim)">{missing}</p>}
+      {notes.map((note) => (
+        <p key={note} className="w-full px-2.5 py-1 text-[11px] leading-[15px] break-words text-(--set-dim)">
+          {note}
+        </p>
+      ))}
     </>
   );
 }

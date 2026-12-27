@@ -27,7 +27,7 @@ afterEach(() => {
 });
 
 const HELP = "Each machine uses the one Google account that Antigravity is signed in to there. To change it, run /logout in an Antigravity session, then sign in again.";
-const machine = (id: string): MachineView => ({ id, name: `name-${id}`, listed: true, status: "online", sample: { load_per_core: 0.1, free_memory: 1, free_disk: 1, sessions: 0, update_refused: null, version: null, update_ready: null }, workspaces: [] });
+const machine = (id: string): MachineView => ({ id, name: `name-${id}`, listed: true, status: "online", sample: { update_refused: null, version: null, update_ready: null }, workspaces: [] });
 const holds = (...agents: AgentHeld[]) => ({ logins: [], skill: false, default: null, gateway: null, vims: null, agents });
 const agy = (signed_in?: boolean): AgentHeld => ({ provider: "antigravity", version: "1.6.4", models: [{ model: "gemini-4-neon-low" }], signed_in });
 
