@@ -359,9 +359,11 @@ Under **Claude** and under **Codex**, each account of that provider has its row,
 A row names each machine the account is on, with its state there:
 
 - **Ready**: a session can start on it.
-- **Signed out**: the row says `Signed out on <machine>.` **Sign in again** opens the same sign-in there. The account keeps its folder and its conversations, and a sign-in you cancel changes nothing. Codex says no more than that it is signed out, and it says the same when its `config.toml` or its saved sign-in on that machine is damaged.
-- **At limit**, for a Claude account: a session on it hit its usage limit. **Try again** lets starts through. Foundry does not learn of a Codex account's limit, so read Codex's own message in the terminal.
-- **Failed**, for a key: see [Try a failed account again](sessions.md#try-a-failed-account-again).
+- **Signed out**: the row says `Signed out on <machine>.` **Sign in again** opens the same sign-in there, and a sign-in you cancel changes nothing.
+  - For a **Codex** account, finishing it signs the account back in, with its folder and its conversations. Codex says no more than that it is signed out, and it says the same when its `config.toml` or its saved sign-in on that machine is damaged.
+  - For a **Claude** account, finishing it does not bring the account back today. Foundry still lists the account on that machine, so it says `<email> is already signed in on <machine>. The new sign-in was discarded.` and the row stays signed out. Press **Remove** on the row instead, then **Add account → Sign-in** with the same Claude account. It comes back with its folder and its conversations. **Remove** takes the account off every machine, so sign in again on each machine it was on. Running sessions are untouched.
+- **At limit**, for a Claude account: a session on it hit its usage limit, and starts on it there stop until a model turn completes. **Try again** on the row only opens that session's terminal. To start a new session on the account anyway, pick it in **New session** and press **Try again** when the start is refused. Foundry does not learn of a Codex account's limit, so read Codex's own message in the terminal.
+- **Failed**, for a key: its vendor refused it, or it has completed no turn there yet. The row has no button for this. You try it again from **New session**: see [Try a failed account again](sessions.md#try-a-failed-account-again).
 
 **Add account**, at the top right of the page, asks for a provider, **Claude** or **Codex**, and an account type:
 

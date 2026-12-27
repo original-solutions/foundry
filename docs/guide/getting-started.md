@@ -22,13 +22,13 @@ Under the box, from left to right:
 - **from.** The base branch the new branch starts from. Left empty, it reads **default branch**, and the new branch starts from the repo's default branch, whatever the repo calls it. Type a branch to start from that one.
 - **with.** The model the task's agent runs on. That agent is Claude Code unless you pick Codex. It starts on the model set under **Settings → AI accounts**, `opus` when none is set. Pick another from the list, or type one under **Custom model…**. The list has the aliases `opus`, `sonnet`, `haiku` and `fable`, then the two newest versions of each by full id, such as `claude-opus-5-5`. An alias follows the newest version; an id stays on that version. When the machine under **on.** is one you named, or this machine, and it has Codex installed, the list also offers **Codex** with its own models and efforts. See [Start Codex](sessions.md#start-codex). **let Foundry choose**, **Vims** and a repeated task run Claude.
 - **on.** Only appears when the fleet has other machines or when Vims is offered. Choose **this machine**, **let Foundry choose**, a machine by name, or **Vims**. **let Foundry choose** is listed only when there are other machines. An offline machine is listed but cannot be picked. With no other machine and no Vims, the line just says "on this machine".
-- **Start.** Makes the workspace and starts Claude. `Cmd+Enter` (`Ctrl+Enter` on Windows and Linux) does the same from the box.
+- **Start.** Makes the workspace and starts the agent you picked. `Cmd+Enter` (`Ctrl+Enter` on Windows and Linux) does the same from the box.
 
 **Vims** is offered when this machine holds the Vims token (see [What a machine keeps](settings.md#what-a-machine-keeps)), the project has a Vims template under [Settings → Projects](settings.md#projects), and the project's repo is on GitHub. Choose it and Foundry makes the workspace on Vims with the model and the task, and starts no session from the browser. The session shows as a card on the Flow board. Files can't be sent with a task on Vims, so with files attached **Start** stays off until you pick a machine.
 
 The **Workspace** field under the box holds the name. Leave it empty to use the one made from the task, or type your own. Foundry numbers a name made from a task when the project already has its branch, so a second "fix the login redirect" becomes `fix the login redirect 2`. It never changes a name you typed. If the project already has a workspace on that name's branch, the branch turns amber, a line asks for another name, and **Start** stays off.
 
-The task is optional. With a name and no task, Foundry makes the workspace and starts Claude with nothing to do yet.
+The task is optional. With a name and no task, Foundry makes the workspace and starts the agent with nothing to do yet.
 
 Below the box, the screen explains the three states every session shows: **Working**, **Needs you** and **Ready**. The Flow board, the jump palette, the tab icon and every notification use them. [Session states](sessions.md#session-states) says what each one means and what to do.
 
@@ -50,8 +50,8 @@ While Foundry works, a line under the box says what it is doing: "Making fix-the
 When it finishes, you have:
 
 - A workspace with its own git branch and its own folder, made from the base branch you chose.
-- Claude Code already running in that folder, with your task as its first prompt.
-- The session's terminal open on screen, where you can watch Claude work or type to it. See [Working in a terminal](sessions.md).
+- Claude Code, or Codex if you picked it, already running in that folder, with your task as its first prompt.
+- The session's terminal open on screen, where you can watch the agent work or type to it. See [Working in a terminal](sessions.md).
 
 If the workspace was made but its session did not start, the box stays on screen and says why. The workspace exists, so a second try would only find its name taken. To archive it or open a shell in it, type its name in **Jump to anything** (`Cmd+K` on a Mac, `Ctrl+K` elsewhere); it has no card on the board. **Go to the board** under the message takes you on. If the daemon only has a warning about the workspace's setup, you still land in the session, and an amber card at the top right keeps the message until you press **Dismiss**.
 

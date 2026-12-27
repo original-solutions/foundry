@@ -35,6 +35,8 @@ The goal: each persona installs Foundry, signs in, adds a project, runs a manual
 
 ## Where each persona stands today
 
+The table and the list under it are the audit this spec was written from, before phase 3, except where a cell says what holds after phase 3. Since then a person can add a Codex account, an API key or an endpoint under **Settings → AI accounts** and run a manual session on it, with its state tracked. [agent-providers.md](agent-providers.md) says what phase 3 changes, and its build status is in [README.md](README.md).
+
 | Capability | PA | PB | PC | PD | PE |
 |------------|----|----|----|----|----|
 | Interactive session | works | partial: the key only works when put in the service environment by hand | partial: gateway mode sends calls to any Anthropic-compatible URL, untested | partial: a plain shell, the person types `codex`; Foundry tracks no state | partial: as PD |
