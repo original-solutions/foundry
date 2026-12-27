@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use foundry_holder::pty::Pty;
 use foundryd::sessions::claude::shell_quote;
+use nix::libc;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -35,6 +36,19 @@ const HOOKS: &str = include_str!("fixtures/antigravity/hooks.json");
 const REPORTER: &str = include_str!("fixtures/antigravity/reporter.sh");
 
 const PRIVATE: [&str; 3] = ["email", "plan_tier", "quota"];
+
+const KEYS: [&str; 10] = [
+    "sk-",
+    "eyJ",
+    "AIza",
+    "ya29.",
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
+];
 
 const NEVER_INHERITED: [&str; 13] = [
     "OPENAI_API_KEY",
@@ -131,9 +145,11 @@ fn without_private(value: Value, removed: &mut BTreeSet<String>) -> Value {
     }
 }
 
-fn printable(text: &str, secrets: &[String]) -> String {
+fn printable(text: &str, secrets: &BTreeSet<String>) -> String {
     let mut out = text.to_string();
-    for secret in secrets.iter().filter(|s| !s.is_empty()) {
+    let mut longest_first: Vec<_> = secrets.iter().filter(|s| !s.is_empty()).collect();
+    longest_first.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+    for secret in longest_first {
         out = out.replace(secret.as_str(), "<removed>");
     }
     if let Some(home) = std::env::var("HOME").ok().filter(|home| home.len() > 1) {
@@ -164,7 +180,7 @@ fn printable_word(word: &str) -> String {
         let before = &word[..*at];
         !before.ends_with(|c: char| c.is_ascii_alphanumeric()) || ["n", "r", "t"].contains(&before)
     };
-    let key = ["sk-", "eyJ"]
+    let key = KEYS
         .iter()
         .flat_map(|start| word.match_indices(start).map(|(at, _)| at))
         .filter(begins)
@@ -177,7 +193,6 @@ fn printable_word(word: &str) -> String {
 
 fn show(text: &str) {
     let removed = REMOVED_TEXT.lock().unwrap_or_else(|held| held.into_inner());
-    let removed: Vec<String> = removed.iter().cloned().collect();
     println!("{}", printable(text, &removed));
 }
 
@@ -348,11 +363,21 @@ impl Session {
             .join("\n")
     }
 
+    fn over(&self) -> bool {
+        let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        // SAFETY: `siginfo_t` is a C struct of plain values, for which zeroes are valid.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: `info` is a valid `siginfo_t` on this stack, and WNOWAIT leaves the child unreaped.
+        let done = unsafe { libc::waitid(libc::P_PID, self.child.id(), &mut info, flags) };
+        // SAFETY: `info` holds what waitid wrote, or the zeroes when nothing exited.
+        done == 0 && unsafe { info.si_pid() } != 0
+    }
+
     fn quiet(&self) {
         let until = Instant::now() + Duration::from_secs(20);
         let drawn = || self.screen.lock().unwrap().len();
         let mut seen = drawn();
-        while Instant::now() < until {
+        while Instant::now() < until && !self.over() {
             std::thread::sleep(Duration::from_secs(1));
             if seen > 0 && drawn() == seen {
                 return;
@@ -845,6 +870,10 @@ impl Rig {
         let env = env.unwrap_or_else(|| {
             not_produced("`agy` is not signed in on this machine, so run `agy` and sign in first")
         });
+        Rig::with(agy, env)
+    }
+
+    fn with(agy: PathBuf, env: Vec<(String, String)>) -> Self {
         let root = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let base = root.path().canonicalize().unwrap();
         let worktree = base.join("worktree");
@@ -888,18 +917,24 @@ impl Rig {
         resumed: Option<&str>,
         more: &[(String, String)],
     ) -> Run {
-        let settings = folder.0.join("settings.json");
-        let args = arguments(&self.model, &settings, Some(&folder.0), resumed, prompt);
-        let session = self.spawned(&args, more);
-        let run = Run { session, folder };
-        if run
-            .folder
-            .wait(STARTUP, |lines| !lines.is_empty())
-            .is_none()
-        {
+        let run = self.launched(folder, prompt, resumed, more);
+        if !run.has_begun() {
             not_produced("`agy` ran no hook and no status line command in its first minute");
         }
         run
+    }
+
+    fn launched(
+        &self,
+        folder: Folder,
+        prompt: &str,
+        resumed: Option<&str>,
+        more: &[(String, String)],
+    ) -> Run {
+        let settings = folder.0.join("settings.json");
+        let args = arguments(&self.model, &settings, Some(&folder.0), resumed, prompt);
+        let session = self.spawned(&args, more);
+        Run { session, folder }
     }
 
     fn idle(&self, rules: Rules) -> Run {
@@ -918,17 +953,40 @@ impl Rig {
 }
 
 impl Run {
+    fn wait(&self, within: Duration, wanted: impl Fn(&[Line]) -> bool) -> Option<Vec<Line>> {
+        let seen = until(within, || {
+            let over = self.session.over();
+            let lines = self.folder.lines();
+            let found = wanted(&lines);
+            (found || over).then_some((found, lines))
+        });
+        seen.filter(|(found, _)| *found).map(|(_, lines)| lines)
+    }
+
+    fn has_begun(&self) -> bool {
+        self.wait(STARTUP, |lines| !lines.is_empty()).is_some()
+    }
+
+    fn stop_after(&self, from: usize) -> Option<Line> {
+        let stop = |lines: &[Line]| {
+            let mut turn = lines.iter().skip(from);
+            turn.position(|line| line.event() == "Stop")
+        };
+        let lines = self.wait(TURN, |lines| stop(lines).is_some());
+        self.session.quiet();
+        let lines = lines?;
+        let at = from + stop(&lines)?;
+        lines.into_iter().nth(at)
+    }
+
     fn ended_turn(&self, from: usize) -> Line {
-        let stopped = |lines: &[Line]| lines.iter().skip(from).any(|l| l.event() == "Stop");
-        let lines = self.folder.wait(TURN, stopped);
-        let lines = lines.unwrap_or_else(|| not_produced("the turn sent no `Stop` in time"));
+        let stop = self.stop_after(from);
+        let stop = stop.unwrap_or_else(|| not_produced("the turn sent no `Stop` in time"));
         let idle = |lines: &[Line]| shown(lines) == Shown::Idle;
-        if self.folder.wait(RIGHT_AFTER, idle).is_none() {
+        if self.wait(RIGHT_AFTER, idle).is_none() {
             not_produced("the session did not come to rest after its turn");
         }
-        self.session.quiet();
-        let mut turn = lines.into_iter().skip(from);
-        turn.find(|line| line.event() == "Stop").unwrap()
+        stop
     }
 
     fn count(&self) -> usize {
@@ -1150,11 +1208,13 @@ mod row3 {
     }
 }
 
-fn one_turn() -> (Line, Value) {
-    let rig = Rig::new();
+fn one_turn(rig: &Rig) -> (Line, Value) {
     let run = rig.idle(Rules::Fixture);
     let from = run.sent(HEDGEHOG);
     let stop = run.ended_turn(from);
+    if stop.seen["terminationReason"] != "NO_TOOL_CALL" {
+        not_produced("the turn did not end with a message");
+    }
     let last = run.folder.last_line_at(&stop);
     (stop, last)
 }
@@ -1166,18 +1226,40 @@ fn hedgehog(text: &str) -> bool {
 mod row4 {
     use super::*;
 
+    pub fn sends_stop(rig: &Rig) {
+        let run = rig.start(rig.folder("session", Rules::Fixture), HEDGEHOG);
+        let stop = run.stop_after(0);
+        let stop = stop.expect("the turn that ended sent no `Stop`");
+        assert_eq!(stop.seen["terminationReason"], "NO_TOOL_CALL");
+    }
+
     by_hand! {
-        a_turn_that_ends_sends_stop_with_no_tool_call:
-            assert_eq!(one_turn().0.seen["terminationReason"], "NO_TOOL_CALL");
+        a_turn_that_ends_sends_stop_with_no_tool_call: sends_stop(&Rig::new());
     }
 }
 
 mod row5 {
     use super::*;
 
+    pub fn carried(stop: &Line, last: &Value, transcript: &str) -> Option<bool> {
+        let ended = stop.seen["terminationReason"] == "NO_TOOL_CALL";
+        let last = last["content"].as_str().unwrap_or_default();
+        let written = hedgehog(last) || hedgehog(transcript);
+        (ended && written).then(|| hedgehog(&stop.seen.to_string()))
+    }
+
+    fn not_in_stop(rig: &Rig) {
+        let (stop, last) = one_turn(rig);
+        let path = stop.seen["transcriptPath"].as_str().unwrap_or_default();
+        let transcript = std::fs::read(path).unwrap_or_default();
+        match carried(&stop, &last, &String::from_utf8_lossy(&transcript)) {
+            None => not_produced("the turn did not end with the message that was asked for"),
+            Some(carried) => assert!(!carried, "`Stop` carries the last message"),
+        }
+    }
+
     by_hand! {
-        stop_does_not_carry_the_last_message:
-            assert!(!hedgehog(&one_turn().0.seen.to_string()));
+        stop_does_not_carry_the_last_message: not_in_stop(&Rig::new());
     }
 }
 
@@ -1185,7 +1267,7 @@ mod row6 {
     use super::*;
 
     fn on_the_last_line() {
-        let (stop, last) = one_turn();
+        let (stop, last) = one_turn(&Rig::new());
         let transcript = Path::new(stop.seen["transcriptPath"].as_str().unwrap());
         assert_eq!(transcript.file_name().unwrap(), "transcript_full.jsonl");
         assert_eq!(last["type"], "PLANNER_RESPONSE");
@@ -1449,8 +1531,7 @@ struct Resumed {
 
 const LESSONS: &str = "Lesson LARKSPUR-41: boil the water before the tea.";
 
-fn resumed(lessons: bool) -> Resumed {
-    let rig = Rig::new();
+fn resumed(rig: &Rig, lessons: bool) -> Resumed {
     let (first, second) = (
         rig.folder("first", Rules::Fixture),
         rig.folder("second", Rules::Fixture),
@@ -1462,8 +1543,8 @@ fn resumed(lessons: bool) -> Resumed {
     let run = rig.start(first, READY);
     let ended = run.ended_turn(0).conversation().to_string();
     drop(run);
-    let run = rig.start_with(second, HEDGEHOG, Some(&ended), &[]);
-    run.ended_turn(0);
+    let run = rig.launched(second, HEDGEHOG, Some(&ended), &[]);
+    run.stop_after(0);
     Resumed {
         ended,
         lines: run.folder.lines(),
@@ -1473,14 +1554,15 @@ fn resumed(lessons: bool) -> Resumed {
 mod row17 {
     use super::*;
 
-    fn stop_ran() {
-        let lines = resumed(false).lines;
-        let stop = lines.iter().find(|line| line.event() == "Stop").unwrap();
+    pub fn stop_ran(rig: &Rig) {
+        let lines = resumed(rig, false).lines;
+        let stop = lines.iter().find(|line| line.event() == "Stop");
+        let stop = stop.expect("the resumed session sent no `Stop`");
         assert_eq!(stop.seen["terminationReason"], "NO_TOOL_CALL");
     }
 
     by_hand! {
-        a_resumed_session_runs_the_stop_hook_of_its_new_folder: stop_ran();
+        a_resumed_session_runs_the_stop_hook_of_its_new_folder: stop_ran(&Rig::new());
     }
 }
 
@@ -1492,12 +1574,16 @@ mod g1 {
         let run = rig.idle(Rules::Fixture);
         for prompt in [HEDGEHOG, "Read the file notes.txt, then reply DONE."] {
             let from = run.sent(prompt);
-            run.ended_turn(from);
+            let stop = run.stop_after(from);
             let turn = run.folder.since(from);
-            let first = turn.iter().find(|line| line.kind == "hook").unwrap();
+            let first = turn.iter().find(|line| line.kind == "hook");
+            let first = first.expect("the prompt sent no hook");
             assert_eq!(first.event(), "PreInvocation", "after {prompt:?}");
             let said = first.seen["lastUserInput"].as_str().unwrap_or_default();
             assert!(said.contains(prompt), "the prompt is {said:?}");
+            if stop.is_none() {
+                not_produced("the turn sent no `Stop` in time");
+            }
         }
     }
 
@@ -1509,12 +1595,14 @@ mod g1 {
 mod g2 {
     use super::*;
 
-    fn keeps_all() {
-        let resumed = resumed(false);
+    pub fn keeps_all(rig: &Rig) {
+        let resumed = resumed(rig, false);
         for event in ["PreInvocation", "Stop"] {
-            assert!(resumed.lines.iter().any(|line| line.event() == event));
+            let sent = resumed.lines.iter().any(|line| line.event() == event);
+            assert!(sent, "the resumed session sent no {event}");
         }
-        assert!(resumed.lines.iter().any(|line| line.kind == "status"));
+        let status = resumed.lines.iter().any(|line| line.kind == "status");
+        assert!(status, "the resumed session ran no status line command");
         let of_the_hooks = resumed.lines.iter().filter(|line| line.kind == "hook");
         for line in of_the_hooks {
             assert_eq!(line.conversation(), resumed.ended);
@@ -1522,16 +1610,17 @@ mod g2 {
     }
 
     by_hand! {
-        a_resumed_session_runs_its_hooks_and_status_line_and_keeps_its_id: keeps_all();
+        a_resumed_session_runs_its_hooks_and_status_line_and_keeps_its_id: keeps_all(&Rig::new());
     }
 }
 
 mod g3 {
     use super::*;
 
-    fn fires() {
-        let lines = resumed(false).lines;
-        assert!(lines.iter().any(|line| line.event() == "SessionStart"));
+    pub fn fires(rig: &Rig) {
+        let lines = resumed(rig, false).lines;
+        let sent = lines.iter().any(|line| line.event() == "SessionStart");
+        assert!(sent, "the resumed session sent no `SessionStart`");
     }
 
     fn times_given(transcript: &str) -> usize {
@@ -1545,8 +1634,9 @@ mod g3 {
     }
 
     fn once() {
-        let lines = resumed(true).lines;
-        let stop = lines.iter().find(|line| line.event() == "Stop").unwrap();
+        let lines = resumed(&Rig::new(), true).lines;
+        let stop = lines.iter().find(|line| line.event() == "Stop");
+        let stop = stop.unwrap_or_else(|| not_produced("the resumed turn sent no `Stop`"));
         let transcript = std::fs::read(stop.seen["transcriptPath"].as_str().unwrap()).unwrap();
         match times_given(&String::from_utf8_lossy(&transcript)) {
             0 => not_produced("the transcript does not show the lessons"),
@@ -1563,7 +1653,7 @@ mod g3 {
     }
 
     by_hand! {
-        a_resume_sends_session_start: fires();
+        a_resume_sends_session_start: fires(&Rig::new());
         a_resume_does_not_give_the_lessons_twice: once();
     }
 }
@@ -1579,7 +1669,8 @@ mod g4 {
         let from = run.sent("/clear");
         std::thread::sleep(Duration::from_secs(3));
         run.sent(HEDGEHOG);
-        let stop = run.ended_turn(from);
+        let stop = run.stop_after(from);
+        let stop = stop.expect("no `Stop` came after `/clear`");
         assert_ne!(stop.conversation(), old.conversation());
         assert!(!stop.conversation().is_empty());
         let new = run.folder.since(from);
@@ -1871,11 +1962,14 @@ mod g9 {
 mod g10 {
     use super::*;
 
-    fn takes_them() {
-        let rig = Rig::new();
+    pub fn takes_them(rig: &Rig) {
         let prompt = "Read the file README.md in this folder, then reply DONE.";
-        let run = rig.start(rig.folder("session", Rules::Fixture), prompt);
-        run.ended_turn(0);
+        let run = rig.launched(rig.folder("session", Rules::Fixture), prompt, None, &[]);
+        assert!(
+            run.has_begun(),
+            "`agy` ran no hook and no status line command: it refused an argument or a setting"
+        );
+        run.stop_after(0);
         let lines = run.folder.lines();
         let events = [
             "SessionStart",
@@ -1887,13 +1981,16 @@ mod g10 {
         for event in events {
             assert!(lines.iter().any(|l| l.event() == event), "no {event}");
         }
-        assert!(lines.iter().any(|line| line.kind == "status"));
+        let status = lines.iter().any(|line| line.kind == "status");
+        assert!(status, "no status line command ran");
         let drawn = plain(&run.session.screen.lock().unwrap());
-        assert!(!drawn.contains("stack_with_default"));
+        for refusal in ["stack_with_default", "unknown setting"] {
+            assert!(!drawn.contains(refusal), "the screen has {refusal:?}");
+        }
     }
 
     by_hand! {
-        agy_takes_the_exact_arguments_and_settings: takes_them();
+        agy_takes_the_exact_arguments_and_settings: takes_them(&Rig::new());
     }
 }
 
@@ -1939,7 +2036,7 @@ mod rig {
             "agent_state": "idle",
             "email": "mole@garden.example",
             "plan_tier": "Marigold Plan",
-            "quota": {"weekly": {"left": 0.5, "name": "larkspur"}},
+            "quota": {"weekly": {"left": 0.5, "name": "Marigold Plan larkspur"}},
             "more": [{"email": "vole@garden.example", "kept": 1}],
         });
         let line = json!({"start": 7, "kind": "status", "waited": false, "seen": sample});
@@ -1947,8 +2044,8 @@ mod rig {
         let left = json!({"agent_state": "idle", "more": [{"kept": 1}]});
         assert_eq!(line.seen, left);
         let removed = REMOVED_TEXT.lock().unwrap().clone();
-        let removed: Vec<String> = removed.into_iter().collect();
-        let screen = "mole@garden.example has the Marigold Plan, larkspur, and is idle";
+        let screen =
+            "mole@garden.example has the Marigold Plan, Marigold Plan larkspur, and is idle";
         let printed = printable(screen, &removed);
         assert_eq!(
             printed,
@@ -1958,12 +2055,110 @@ mod rig {
 
     #[test]
     fn keys_and_addresses_are_not_printed() {
+        let none = BTreeSet::new();
         let text = "sk-abcdefghijkl {\"to\":\"a@b.example\"} task-force eyJhbGciOiJIUzI1";
-        let printed = printable(text, &[]);
         assert_eq!(
-            printed,
+            printable(text, &none),
             "<removed> {\"to\":\"<address>\"} task-force <removed>"
         );
+        for start in [
+            "AIza",
+            "ya29.",
+            "ghp_",
+            "gho_",
+            "ghu_",
+            "ghs_",
+            "ghr_",
+            "github_pat_",
+        ] {
+            let text = format!("key={start}abcdefghijkl, and {start}");
+            let left = format!("key=<removed>, and {start}");
+            assert_eq!(printable(&text, &none), left);
+        }
+        let home = std::env::var("HOME").unwrap();
+        let printed = printable(&format!("in {home}/.gemini/x"), &none);
+        assert_eq!(printed, "in ~/.gemini/x");
+    }
+
+    fn stand_in(root: &TempDir, does: &str) -> Rig {
+        let agy = root.path().join("stand-in");
+        let script = format!(
+            "#!/bin/sh\nfor word; do\n\
+            [ \"$last\" = --add-dir ] && folder=$word\n\
+            [ \"$last\" = --conversation ] && resumed=$word\n\
+            last=$word\ndone\n\
+            tell() {{ printf '%s' \"$2\" | \"$folder/reporter.sh\" \"$1\"; }}\n{does}\n"
+        );
+        write(&agy, &script);
+        let may_run = std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(&agy, may_run).unwrap();
+        Rig::with(agy, Vec::new())
+    }
+
+    fn said(does: &str, test: impl FnOnce(&Rig)) -> String {
+        let root = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let rig = stand_in(&root, does);
+        let judged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| test(&rig)));
+        let Err(why) = judged else {
+            return "passed".to_string();
+        };
+        let why = why.downcast::<String>().map(|why| *why);
+        why.unwrap_or_else(|why| why.downcast_ref::<&str>().unwrap().to_string())
+    }
+
+    fn failed(said: &str) -> bool {
+        said != "passed" && !said.starts_with("not produced")
+    }
+
+    #[test]
+    fn a_refused_setting_is_a_failure() {
+        let refused = "echo 'Error: --settings: unknown setting \"stack_with_default\"'; exit 1";
+        let said = said(refused, g10::takes_them);
+        assert!(failed(&said), "{said}");
+    }
+
+    const STATUS: &str = r#"tell status '{"agent_state":"working"}'; echo hedgehog; tell status '{"agent_state":"idle"}'"#;
+    const STOP: &str = r#"tell hook '{"hookEventName":"PreInvocation","conversationId":"c"}'
+        echo hedgehog
+        tell hook '{"hookEventName":"Stop","conversationId":"c","terminationReason":"NO_TOOL_CALL"}'"#;
+
+    #[test]
+    fn a_turn_that_ends_without_stop_is_a_failure() {
+        let said_of = |does| said(does, row4::sends_stop);
+        assert!(failed(&said_of(STATUS)));
+        assert_eq!(said_of(STOP), "passed");
+    }
+
+    #[test]
+    fn a_resumed_session_with_no_hooks_is_a_failure() {
+        let silent = format!("[ -n \"$resumed\" ] && exit\n{STOP}");
+        let no_stop = format!("[ -n \"$resumed\" ] && {{ {STATUS}; exit; }}\n{STOP}");
+        for does in [silent, no_stop] {
+            for test in [row17::stop_ran, g2::keeps_all, g3::fires] {
+                let said = said(&does, test);
+                assert!(failed(&said), "{said}");
+            }
+        }
+        assert_eq!(said(STOP, row17::stop_ran), "passed");
+    }
+
+    #[test]
+    fn a_stop_proves_nothing_about_a_message_that_was_not_written() {
+        let stop = |why: &str, error: &str| {
+            let seen = json!({"terminationReason": why, "error": error});
+            hook(1, "Stop", seen)
+        };
+        let judged = |stop: &Line, content: &str, transcript: &str| {
+            let last = json!({"content": content});
+            row5::carried(stop, &last, transcript)
+        };
+        let ended = stop("NO_TOOL_CALL", "");
+        assert_eq!(judged(&ended, "Hedgehog", ""), Some(false));
+        assert_eq!(judged(&ended, "", "a hedgehog"), Some(false));
+        assert_eq!(judged(&ended, "hedge", "hedge and hog"), None);
+        assert_eq!(judged(&stop("ERROR", "x"), "hedgehog", ""), None);
+        let carries = stop("NO_TOOL_CALL", "hedgehog");
+        assert_eq!(judged(&carries, "hedgehog", ""), Some(true));
     }
 
     #[test]
