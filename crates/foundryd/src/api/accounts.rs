@@ -9,7 +9,7 @@ use axum::http::StatusCode;
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use foundry_proto::factory::{CODEX_OPEN, IdentityKey, Provider};
+use foundry_proto::factory::{ANTIGRAVITY_OPEN, CODEX_OPEN, IdentityKey, Provider};
 use foundry_proto::ids::{AccountId, MachineId};
 use foundry_proto::settings::{EFFORTS, Edit, SessionDefaults, is_effort};
 use serde::Deserialize;
@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use super::{Api, ApiError, Body, carry, error, on_store, parse_id, unprocessable};
 use crate::accounts::{Hidden, KeyError, Keys, NewKey, NotOrdered, SignInError, SignIns};
-use crate::coordinator::{Coordinator, codex_behind};
+use crate::coordinator::{ANTIGRAVITY_HAS_NO_ACCOUNTS, Coordinator, codex_behind};
 use crate::secrets::{Secrets, check_value, is_web_url};
 use crate::store::Store;
 
@@ -57,10 +57,11 @@ fn bad(message: String) -> ApiError {
 const NO_KNOWN_PROVIDER: &str = "no provider this build knows is named";
 
 fn known(provider: Provider) -> Result<Provider, ApiError> {
-    if provider == Provider::Unknown {
-        return Err(bad(NO_KNOWN_PROVIDER.to_owned()));
+    match provider {
+        Provider::Claude | Provider::Codex => Ok(provider),
+        Provider::Antigravity => Err(bad(ANTIGRAVITY_HAS_NO_ACCOUNTS.to_owned())),
+        Provider::Unknown => Err(bad(NO_KNOWN_PROVIDER.to_owned())),
     }
-    Ok(provider)
 }
 
 pub(super) fn can_run(provider: Provider, codex_open: bool) -> Result<(), ApiError> {
@@ -68,8 +69,24 @@ pub(super) fn can_run(provider: Provider, codex_open: bool) -> Result<(), ApiErr
         Provider::Claude => Ok(()),
         Provider::Codex if codex_open => Ok(()),
         Provider::Codex => Err(unprocessable("This build cannot run Codex yet.".to_owned())),
+        Provider::Antigravity => Err(antigravity_shut()),
         Provider::Unknown => Err(unprocessable(NO_KNOWN_PROVIDER.to_owned())),
     }
+}
+
+fn antigravity_shut() -> ApiError {
+    unprocessable("This build cannot run Antigravity yet.".to_owned())
+}
+
+pub(super) fn can_start(
+    provider: Provider,
+    codex_open: bool,
+    antigravity_open: bool,
+) -> Result<(), ApiError> {
+    if provider == Provider::Antigravity && antigravity_open {
+        return Ok(());
+    }
+    can_run(provider, codex_open)
 }
 
 fn done() -> Response {
@@ -205,9 +222,10 @@ const MOST_LABEL: usize = 64;
 enum Asked {
     Claude,
     Codex { label: String, device_auth: bool },
+    Antigravity,
 }
 
-fn sign_in_asked(body: &[u8], codex_open: bool) -> Result<Asked, ApiError> {
+fn sign_in_asked(body: &[u8], codex_open: bool, antigravity_open: bool) -> Result<Asked, ApiError> {
     let start = serde_json::from_slice::<Start>(body).ok();
     match start {
         Some(start) if start.provider == Provider::Codex.as_str() => {
@@ -222,6 +240,15 @@ fn sign_in_asked(body: &[u8], codex_open: bool) -> Result<Asked, ApiError> {
                 label: label.to_owned(),
                 device_auth: start.device_auth,
             })
+        }
+        Some(start) if start.provider == Provider::Antigravity.as_str() => {
+            can_start(Provider::Antigravity, codex_open, antigravity_open)?;
+            if start.label.is_some() || start.device_auth {
+                return Err(bad(
+                    r#"the body must be exactly {"provider": "antigravity"}"#.to_owned(),
+                ));
+            }
+            Ok(Asked::Antigravity)
         }
         Some(Start {
             provider,
@@ -253,17 +280,23 @@ async fn start(
     if let Some(answer) = refused(sign_ins.me(), &id) {
         return answer;
     }
-    started(&sign_ins, &body, CODEX_OPEN.sessions).await
+    started(&sign_ins, &body, CODEX_OPEN.sessions, ANTIGRAVITY_OPEN).await
 }
 
-async fn started(sign_ins: &SignIns, body: &[u8], codex_open: bool) -> Response {
-    let asked = match sign_in_asked(body, codex_open) {
+async fn started(
+    sign_ins: &SignIns,
+    body: &[u8],
+    codex_open: bool,
+    antigravity_open: bool,
+) -> Response {
+    let asked = match sign_in_asked(body, codex_open, antigravity_open) {
         Ok(asked) => asked,
         Err(refused) => return refused.into_response(),
     };
     let started = match asked {
         Asked::Claude => sign_ins.start().await,
         Asked::Codex { label, device_auth } => sign_ins.start_codex(&label, device_auth).await,
+        Asked::Antigravity => return antigravity_shut().into_response(),
     };
     match started {
         Ok((sign_in, terminal)) => Json(serde_json::json!({
@@ -350,6 +383,9 @@ const NOT_A_KEY_BODY: &str =
 fn key_asked(body: &[u8]) -> Result<NewKey, ApiError> {
     let asked =
         serde_json::from_slice::<KeyBody>(body).map_err(|_| bad(NOT_A_KEY_BODY.to_owned()))?;
+    if asked.provider == Provider::Antigravity.as_str() {
+        return Err(unprocessable(ANTIGRAVITY_HAS_NO_ACCOUNTS.to_owned()));
+    }
     let provider = [Provider::Claude, Provider::Codex]
         .into_iter()
         .find(|provider| provider.as_str() == asked.provider)
@@ -1024,6 +1060,105 @@ mod tests {
         }
     }
 
+    mod antigravity {
+        use foundry_proto::settings::SessionDefaults;
+
+        use super::*;
+        use crate::coordinator::CoordinatorError;
+
+        const ITS_OWN: &str = "Antigravity uses the Google account signed in on each machine.";
+        const IT: Provider = Provider::Antigravity;
+
+        async fn served() -> Served {
+            Served::new(holding(ProviderAccounts {
+                order: vec![who(1), who(2)],
+                ..Default::default()
+            }))
+            .await
+        }
+
+        #[tokio::test]
+        async fn every_account_route_refuses_it_and_the_settings_stay() {
+            let served = served().await;
+            let before = served.settings();
+            let one = json!({ "provider": IT, "identity": who(1) });
+            for (path, body) in [
+                (
+                    "/api/accounts/order",
+                    json!({ "provider": IT, "order": [who(1)] }),
+                ),
+                ("/api/accounts/disable", one.clone()),
+                ("/api/accounts/enable", one.clone()),
+                ("/api/accounts/remove", one),
+                (
+                    "/api/accounts/defaults",
+                    json!({ "provider": IT, "model": "gemini", "effort": "high" }),
+                ),
+            ] {
+                let (status, answer) = served.post(path, &body).await;
+                assert_eq!(status, 400, "{path}: {answer}");
+                assert_eq!(error_of(&answer), ITS_OWN, "{path}");
+                assert_eq!(served.settings(), before, "{path}");
+            }
+        }
+
+        #[tokio::test]
+        async fn the_coordinator_refuses_the_same_edits_and_the_settings_stay() {
+            let served = served().await;
+            let before = served.settings();
+            for edit in [
+                Edit::SetAccountOrder {
+                    provider: IT,
+                    order: vec![who(1)],
+                },
+                Edit::AppendAccount {
+                    provider: IT,
+                    identity: who(1),
+                },
+                Edit::SetDisabledAccounts {
+                    provider: IT,
+                    disabled: set_of(&[1]),
+                },
+                Edit::DisableAccount {
+                    provider: IT,
+                    identity: who(1),
+                    disabled: true,
+                },
+                Edit::DisableAccount {
+                    provider: IT,
+                    identity: who(1),
+                    disabled: false,
+                },
+                Edit::SetRemovedAccounts {
+                    provider: IT,
+                    removed: set_of(&[1]),
+                },
+                Edit::RemoveAccount {
+                    provider: IT,
+                    identity: who(1),
+                    removed: true,
+                    re_add: None,
+                },
+                Edit::SetAccountDefaults {
+                    defaults: SessionDefaults {
+                        provider: IT.as_str().into(),
+                        model: "gemini".into(),
+                        effort: "high".into(),
+                    },
+                },
+            ] {
+                let named = format!("{edit:?}");
+                match served.coordinator.edit(edit).await {
+                    Err(CoordinatorError::RefusedInFull { sentence, .. }) => {
+                        assert_eq!(sentence, ITS_OWN, "{named}");
+                    }
+                    other => panic!("{named}: {other:?}"),
+                }
+                assert_eq!(served.settings(), before, "{named}");
+            }
+        }
+    }
+
     mod effort_on_change {
         use super::*;
 
@@ -1360,7 +1495,7 @@ mod agent_providers {
             let body = serde_json::json!({ "provider": "codex", "label": label }).to_string();
             for open in [false, true] {
                 assert_eq!(
-                    said(sign_in_asked(body.as_bytes(), open)),
+                    said(sign_in_asked(body.as_bytes(), open, false)),
                     (
                         StatusCode::BAD_REQUEST,
                         "Type a name for this account, up to 64 characters.".to_owned()
@@ -1369,7 +1504,7 @@ mod agent_providers {
                 );
             }
         }
-        let missing = sign_in_asked(br#"{"provider":"codex"}"#, true);
+        let missing = sign_in_asked(br#"{"provider":"codex"}"#, true, false);
         assert_eq!(said(missing).0, StatusCode::BAD_REQUEST);
     }
 
@@ -1378,14 +1513,14 @@ mod agent_providers {
         let label = "é".repeat(64);
         let body = serde_json::json!({ "provider": "codex", "label": label }).to_string();
         assert_eq!(
-            said(sign_in_asked(body.as_bytes(), false)),
+            said(sign_in_asked(body.as_bytes(), false, false)),
             (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "This build cannot run Codex yet.".to_owned()
             )
         );
         assert_eq!(
-            sign_in_asked(body.as_bytes(), true).ok(),
+            sign_in_asked(body.as_bytes(), true, false).ok(),
             Some(Asked::Codex {
                 label,
                 device_auth: false
@@ -1397,7 +1532,7 @@ mod agent_providers {
     fn a_claude_sign_in_is_taken_open_or_not() {
         for open in [false, true] {
             assert_eq!(
-                sign_in_asked(br#"{"provider":"claude"}"#, open).ok(),
+                sign_in_asked(br#"{"provider":"claude"}"#, open, false).ok(),
                 Some(Asked::Claude)
             );
         }
@@ -1411,7 +1546,7 @@ mod agent_providers {
         const WORK: &[u8] = br#"{"provider":"codex","label":"  Work ","device_auth":true}"#;
 
         async fn answered(rig: &Rig, open: bool) -> (StatusCode, serde_json::Value) {
-            let response = started(&rig.sign_ins, WORK, open).await;
+            let response = started(&rig.sign_ins, WORK, open, false).await;
             let status = response.status();
             let body = axum::body::to_bytes(response.into_body(), usize::MAX)
                 .await
@@ -1499,3 +1634,111 @@ mod agent_providers {
 #[cfg(not(macos_check))]
 #[path = "accounts/key_tests.rs"]
 mod key_accounts;
+
+#[cfg(test)]
+#[cfg(not(macos_check))]
+mod antigravity {
+    use super::*;
+
+    const SHUT: &str = "This build cannot run Antigravity yet.";
+    const BARE: &[u8] = br#"{"provider":"antigravity"}"#;
+
+    fn said<T>(refused: Result<T, ApiError>) -> (StatusCode, String) {
+        match refused {
+            Err(ApiError::Rejected(status, message)) => (status, message),
+            Err(_) => panic!("not a refusal with a sentence"),
+            Ok(_) => panic!("it was taken"),
+        }
+    }
+
+    #[test]
+    fn a_shut_sign_in_is_refused_whatever_else_its_body_says() {
+        for body in [
+            BARE,
+            br#"{"provider":"antigravity","label":"work"}"#,
+            br#"{"provider":"antigravity","device_auth":true}"#,
+        ] {
+            for codex_open in [false, true] {
+                assert_eq!(
+                    said(sign_in_asked(body, codex_open, false)),
+                    (StatusCode::UNPROCESSABLE_ENTITY, SHUT.to_owned())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_open_sign_in_takes_the_provider_alone() {
+        assert_eq!(
+            sign_in_asked(BARE, false, true).ok(),
+            Some(Asked::Antigravity)
+        );
+        for body in [
+            br#"{"provider":"antigravity","label":"work"}"#.as_slice(),
+            br#"{"provider":"antigravity","device_auth":true}"#,
+        ] {
+            assert_eq!(
+                said(sign_in_asked(body, true, true)),
+                (
+                    StatusCode::BAD_REQUEST,
+                    r#"the body must be exactly {"provider": "antigravity"}"#.to_owned()
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn opening_antigravity_changes_no_other_sign_in() {
+        for open in [false, true] {
+            assert_eq!(
+                sign_in_asked(br#"{"provider":"claude"}"#, false, open).ok(),
+                Some(Asked::Claude)
+            );
+            assert_eq!(
+                said(sign_in_asked(
+                    br#"{"provider":"codex","label":"work"}"#,
+                    false,
+                    open
+                )),
+                (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "This build cannot run Codex yet.".to_owned()
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_build_never_runs_on_antigravity_and_a_start_waits_for_the_switch() {
+        for codex_open in [false, true] {
+            assert_eq!(
+                said(can_run(Provider::Antigravity, codex_open)),
+                (StatusCode::UNPROCESSABLE_ENTITY, SHUT.to_owned())
+            );
+            assert_eq!(
+                said(can_start(Provider::Antigravity, codex_open, false)),
+                (StatusCode::UNPROCESSABLE_ENTITY, SHUT.to_owned())
+            );
+            assert!(can_start(Provider::Antigravity, codex_open, true).is_ok());
+        }
+    }
+
+    #[tokio::test]
+    async fn neither_a_shut_nor_an_open_route_starts_a_terminal_yet() {
+        use crate::accounts::codex_sign_in::Rig;
+
+        for open in [false, true] {
+            let rig = Rig::new();
+            let response = started(&rig.sign_ins, BARE, true, open).await;
+            assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+                serde_json::json!({ "error": SHUT })
+            );
+            assert!(rig.plain.opened.lock().unwrap().is_empty());
+        }
+    }
+}

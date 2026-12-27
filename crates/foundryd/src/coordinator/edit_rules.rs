@@ -197,7 +197,7 @@ fn is_codex(provider: Provider, identity: &IdentityKey) -> bool {
     match provider {
         Provider::Codex => true,
         Provider::Claude => identity.is_key(),
-        Provider::Unknown => false,
+        Provider::Antigravity | Provider::Unknown => false,
     }
 }
 
@@ -809,6 +809,9 @@ fn director_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
     })
 }
 
+pub(crate) const ANTIGRAVITY_HAS_NO_ACCOUNTS: &str =
+    "Antigravity uses the Google account signed in on each machine.";
+
 fn account_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
     if !edit.key().setting().is_account() {
         return None;
@@ -826,6 +829,11 @@ fn account_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
         }
         _ => return None,
     };
+    if provider == Provider::Antigravity {
+        return Some(Verdict::Breaks(Refusal::in_full(
+            ANTIGRAVITY_HAS_NO_ACCOUNTS,
+        )));
+    }
     if provider == Provider::Unknown {
         return breaks("names a provider this build does not know");
     }

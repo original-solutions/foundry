@@ -12,7 +12,7 @@ export type ActingAs = { "kind": "app", slug: string, text?: string, } | { "kind
 
 export type AgentCan = { can?: boolean, why?: string, };
 
-export type AgentHeld = { provider: Provider, version?: string, models?: Array<AgentHeldModel>, seat?: AgentCan, build?: AgentCan, };
+export type AgentHeld = { provider: Provider, version?: string, models?: Array<AgentHeldModel>, seat?: AgentCan, build?: AgentCan, signed_in?: boolean, };
 
 export type AgentHeldModel = { model: string, efforts?: Array<string>, };
 
@@ -204,7 +204,7 @@ export type ProjectQueue = { merge_queue: MergeQueue, release_manager: boolean, 
 
 export type ProposedLearning = { project: ProjectId, text: string, quotes?: Array<DirectorQuote>, };
 
-export type Provider = "claude" | "codex" | "unknown";
+export type Provider = "claude" | "codex" | "antigravity" | "unknown";
 
 export type ProviderAccounts = { order?: Array<IdentityKey>, disabled?: Array<IdentityKey>, removed?: Array<IdentityKey>, returned?: { [key in IdentityKey]: Returned }, };
 
