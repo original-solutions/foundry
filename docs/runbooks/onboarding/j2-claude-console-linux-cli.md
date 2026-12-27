@@ -4,14 +4,12 @@ Status: outline, drafted with [onboarding-personas.md](../../specs/onboarding-pe
 
 Journey J2: persona PB (an Anthropic Console account), one Linux VPS, gateway off, local builds, review off, Director off, the CLI. Walk it with the `onboarding-friction-loop` skill, before each release that touches install, sign-in, projects or the factory. [The onboarding runbooks](README.md) lists the other journeys and says which steps a CLI journey still does in the web.
 
-The spec's Linux checks gain the session permissions SP6's sandbox needs once it lands ([Order and dependencies](../../specs/onboarding-personas.md#order-and-dependencies)). Until then this runbook has none.
-
 ## Before you start
 
 1. **A fresh VPS.** A new x86_64 Linux VPS with systemd, made for this walk. Do not reuse one an earlier walk used.
 2. **A service user.** Make a user that is not root, with `sudo`, and do every step below as that user. `whoami` prints that user, never `root`. Clean means nothing of Foundry or Claude Code is in its home: no `~/.local/share/foundry`, no `~/.claude` and no `~/rawphp-skills`, and no `/etc/systemd/system/foundryd.service` on the VPS.
 3. **The one credential.** PB's credential is an Anthropic Console account. It is signed in during C2, through Claude Code's own `claude auth login`, and nowhere before. No other credential that reaches a model may be present: no Claude subscription login, no `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL` or `ANTHROPIC_AUTH_TOKEN` in the shell, no `FOUNDRY_GATEWAY_URL` and no gateway key. This walk uses no API key account, so do not make a key for it. `env | grep -i -e anthropic -e foundry_gateway` prints nothing.
-4. **What installing needs besides it.** As [What you need](../../install.md#what-you-need) says: Tailscale signed in on the VPS, `gh` logged in to a GitHub account as the service user, and Claude Code on the `PATH` of the service user. The GitHub login is not an AI credential. It is also the login the factory acts as in C5, so it needs write access to the test repo.
+4. **What installing needs besides it.** As [What you need](../../install.md#what-you-need) says: Tailscale signed in on the VPS, `gh` logged in to a GitHub account as the service user, and Claude Code on the `PATH` of the service user. For C5 it also needs `bwrap`, `socat` and unprivileged user namespaces: without them the VPS takes no factory run. Both check commands under [Factory runs on Linux](../../install.md#factory-runs-on-linux) exit 0. The GitHub login is not an AI credential. It is also the login the factory acts as in C5, so it needs write access to the test repo.
 5. **A browser on the same tailnet.** Your own machine, signed in to the same Tailscale network, with a browser. The VPS has no desktop, so the web steps open the UI from there.
 6. **A test repo.** A repo at `https://github.com/<owner>/<repo>` that the GitHub login can push to, with a test command that passes on its default branch. The factory gate runs that command in C5.
 7. **Names used below.** `<home>` is the data directory, `~/.local/share/foundry` unless `FOUNDRY_HOME` is set. `<login>` is the GitHub login. `<tag>` is the release being walked. `<tailscale address>` is the VPS's Tailscale address, as `tailscale ip -4` prints it.
@@ -161,8 +159,6 @@ A schedule is saved from the web's New task, so this check runs in your own brow
 3. **Wait for it.** At the time, a workspace named from the task with the date and time after it, such as `list-the-files-261221-0930`, appears and its session starts. The row then reads `Last fired …`.
 4. **Check the effort.** While the fired session runs, `ps ax -o args= | grep -e --effort` on the VPS shows its `claude` command with `--effort low`, the effort the schedule was saved with.
 5. **Remove it.** On the row, click **Remove**, then **Remove schedule**.
-
-The effort picker in New task is newer than the guide: [AI accounts](../../guide/settings.md#ai-accounts) still says a schedule has no effort. Record it as a dead end if the screen agrees with the guide and not with this step.
 
 Passes when: a schedule fires on time and carries its effort (#1877)
 

@@ -7,7 +7,7 @@ Checked against **Claude Code 2.1.322** on macOS, on 2026-11-18, with the `sonne
 `OLDEST_PASSING` in `crates/foundryd/src/sessions/claude.rs` is 2.1.322. It is the oldest version on which `claude_code_posts_the_hooks_sessions_reads` ("The hooks as they arrived"), the factory tests ("The MCP server prompt") and `a_long_skill_prompt_loads_the_skill_and_its_body_is_read_unasked` ("The first prompt") passed. Not every test on this page has run on 2.1.322:
 
 - the failed turn (`StopFailure`, "A failed turn") and `claude_resume_reopens` ("Resuming a conversation") ran only on 2.1.332;
-- `a_delivered_skills_lessons_file` ("Field lessons") ran on 2.1.336 and 2.1.332;
+- `a_delivered_skills_lessons_file_is_named_by_the_prompt_and_appended_unasked`, a test that is gone ("Field lessons"), ran on 2.1.336 and 2.1.332;
 - `a_resumed_factory_session_reopens_its_conversation_and_reads_the_first_prompt` ("Resuming a conversation") ran only on 2.1.354;
 - `a_director_sessions_hooks_carry_transcript_path_and_the_newest_is_kept_after_clear` ("A Director session") ran only on 2.1.355;
 - `a_factory_session_refuses_a_permission_request_and_never_waits_on_it` ("The permission prompt"), the account tests ("Account directories") and the two tests of `mod provider_keys` ("Provider keys") have not run against a model.
