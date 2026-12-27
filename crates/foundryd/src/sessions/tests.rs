@@ -8815,6 +8815,25 @@ mod codex_failed_turn {
     }
 
     #[tokio::test]
+    async fn a_failed_turn_whose_account_the_store_never_takes_is_kept_and_answered_500() {
+        let (f, id, key) = on_a_key(Runs::Manual, AccountStatus::Ready).await;
+        let director = Mark {
+            owner: MarkOwner::Director,
+            kind: None,
+        };
+        lock(&f.sessions.inner.factory).marks.insert(id, director);
+        post(&f, id, &payload(PROMPT)).await;
+        f.store.lock().unwrap().fail(Op::ApplyFactory, usize::MAX);
+
+        let (status, _) = answer(&f, id, &failed(BAD_KEY)).await;
+
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(f.state(id), Some(SessionState::Idle));
+        assert_eq!(turn(&f, id, 1).await, failed_turn("authentication_failed"));
+        assert_eq!(held(&f, &key).status, AccountStatus::Ready);
+    }
+
+    #[tokio::test]
     async fn a_failed_turn_counted_only_on_disk_at_a_restart_is_still_known_as_failed() {
         let (mut f, id, _) = on_a_key(Runs::Build, AccountStatus::Ready).await;
         post(&f, id, &payload(PROMPT)).await;
