@@ -2,7 +2,7 @@
 
 `docs/specs/grok.md` rests on what Grok Build does in cases that its documentation does not settle. The spec lists them as questions R1 to R12. This page says how to run the tests that settle them, and records what a run found. The tests are in `crates/foundryd/tests/grok_contract.rs`.
 
-A line that says `failed` is a result. What Foundry does about it is in the last column of the spec's table, in the row with the same number. Do not change a test to make it pass.
+A line that says `failed` is a result. What Foundry does about it is in the last column of the spec's table, in the row with the same number. The two `Events` lines have no row there: "Results" says what follows from them. Do not change a test to make a line pass.
 
 ## What a run needs
 
@@ -45,7 +45,7 @@ The tests write `hooks/foundry.json` and `hooks/foundry.sh` in that folder. Grok
 | R12 | no | yes | signs in two times, and answers what the first start asks |
 | Events | yes | yes | nothing |
 
-The `Events` tests answer no question of the spec. They make Grok send two payloads that the R tests do not: `idle_prompt`, about a minute after a turn, and the event after a command that fails.
+The `Events` tests answer no question of the spec, but its State table rests on what they find. They make Grok send two payloads that the R tests do not: `idle_prompt`, about a minute after a turn, and the event after a command that fails.
 
 ## Running it
 
@@ -74,7 +74,9 @@ The command, the environment and the names that are removed from it are the ones
 
 - `passed`: the answer is what the spec expects.
 - `failed`: the answer is another one, or no event arrived in time.
-- `not produced`: the case did not happen, for example because Grok did not call the tool. The test fails with a message that begins `not produced:`. Run it again. An R8 test says it when no event of a question arrived. If you saw Grok's question tool on the screen and the test still says so, the result is `failed`: the question was asked and sent no event.
+- `not produced`: the case did not happen, for example because Grok did not call the tool. The test fails with a message that begins `not produced:`. Run it again. Two tests can say it when the result is `failed`, because they cannot see the screen:
+  - The R3 test of a subagent says it when no request for approval arrived. If you saw a request on the screen, the result is `failed`: Grok asked and sent no event.
+  - An R8 test says it when no event of a question arrived. If you saw Grok's question tool on the screen and the test still says so, the result is `failed`: the question was asked and sent no event.
 - `not run yet`: nobody has run it on this system.
 
 The person who runs the tests fills in the version, the date and the result of every line, from a Mac and from a Linux machine. A later run replaces a line. A second try has its own line. It decides something only when the first try failed.
@@ -86,6 +88,11 @@ One pull request carries the results and what follows from them:
 - `docs/specs/agent-providers.md`: the Grok column, Out and S1, as "Changes to other documents" in `docs/specs/grok.md` says.
 
 When the answer is a no and the last column of its row says Blocked, stop. Do not write a fallback and do not close the issue: the spec goes back to Tom.
+
+The two `Events` lines have no row in the spec's table. This is what follows from them:
+
+- `events::a_session_left_alone_sends_idle_prompt` is `failed`: the spec goes back to Tom before the issue closes. The State table and the rule for a lost `Stop` rest on `idle_prompt`. Without it nothing makes a session Idle when its turn sent none of `Stop`, `StopFailure` and `StopCancelled`, or when its `Stop` was lost. Write in `docs/specs/grok.md` that `idle_prompt` did not arrive, and do not write a fallback.
+- `events::a_command_that_fails_sends_an_event_after_the_tool` is `passed` with either event, `PostToolUse` or `PostToolUseFailure`: the State table treats both as Working, so nothing in the spec changes. When it is `failed`, neither event arrived. Write that in the State table of `docs/specs/grok.md`: a session whose command fails keeps the state it had, Working, or Waiting for you when a person approved the command, until the next event.
 
 | Row | Question | Test | System | Grok version | Date | Result |
 |-----|----------|------|--------|--------------|------|--------|

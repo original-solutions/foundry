@@ -211,13 +211,45 @@ fn without_private_values(value: &Value, of: &str, found: &mut Vec<String>) -> V
             .iter()
             .map(|value| without_private_values(value, of, found))
             .collect(),
-        Value::String(text) => {
-            if let Ok(inside @ (Value::Object(_) | Value::Array(_))) = serde_json::from_str(text) {
-                without_private_values(&inside, of, found);
-            }
-            value.clone()
-        }
+        Value::String(text) => json!(without_private_json(text, of, found)),
         other => other.clone(),
+    }
+}
+
+fn without_private_json(text: &str, of: &str, found: &mut Vec<String>) -> String {
+    let mut clean = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(['{', '[']) {
+        clean.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let mut values = serde_json::Deserializer::from_str(rest).into_iter::<Value>();
+        let inside = values.next().and_then(Result::ok);
+        let end = inside.as_ref().map_or(1, |_| values.byte_offset());
+        let changed = inside.and_then(|inside| {
+            let clean = without_private_values(&inside, of, found);
+            (clean != inside).then(|| clean.to_string())
+        });
+        clean.push_str(changed.as_deref().unwrap_or(&rest[..end]));
+        rest = &rest[end..];
+    }
+    clean + rest
+}
+
+fn note_the_owners(owners: &mut Vec<String>, between: &str, last: &str) {
+    let mut named = false;
+    for c in between.chars() {
+        match c {
+            ':' => named = true,
+            '{' | '[' => {
+                let above = owners.last().cloned().unwrap_or_default();
+                owners.push(if named { last.to_string() } else { above });
+                named = false;
+            }
+            '}' | ']' => {
+                owners.pop();
+            }
+            _ => {}
+        }
     }
 }
 
@@ -241,6 +273,7 @@ fn printable(text: &str) -> String {
     let of_a_word = |c: char| c.is_ascii_alphanumeric() || "-_.+@%".contains(c);
     let mut clean = String::with_capacity(out.len());
     let (mut before, mut last, mut between) = (String::new(), String::new(), String::new());
+    let mut owners = Vec::new();
     let mut rest = out.as_str();
     while !rest.is_empty() {
         let end = rest.find(of_a_word).unwrap_or(rest.len());
@@ -255,7 +288,11 @@ fn printable(text: &str) -> String {
         }
         let near = between.chars().all(|c| "\\\"': =".contains(c));
         let scheme = ["bearer", "basic"].contains(&normalised(word).as_str());
-        let named = is_private(&last) || is_private(&format!("{before}{last}"));
+        let owner = owners.last().map_or("", String::as_str);
+        let owner = owner.strip_suffix('s').unwrap_or(owner);
+        let named = ["", &before, owner]
+            .iter()
+            .any(|whose| is_private(&format!("{whose}{last}")));
         let given = named && between.contains([':', '=']) && !tells_nothing(&last, word);
         let carried = normalised(&last) == "bearer";
         if near && given && scheme {
@@ -265,6 +302,7 @@ fn printable(text: &str) -> String {
         } else {
             clean.push_str(&printable_word(word));
         }
+        note_the_owners(&mut owners, &between, &last);
         before = if between == " " { last } else { String::new() };
         last = word.to_string();
         between.clear();
@@ -1117,42 +1155,54 @@ fn is_before_the_tool(hook: &Value, text: &str) -> bool {
     is(hook, "PreToolUse") && is_of_the_shell(hook) && says(hook, text)
 }
 
-fn command_asked_for(run: &Run, at: usize, text: &str) -> Value {
-    let mut before = run.posted.all();
-    before.truncate(at + 1);
-    let request = before.pop().unwrap();
-    assert!(
-        is_request(&request),
-        "not produced: no approval was asked for"
-    );
-    let whose = field(&request, "subagent_id");
-    let of_the_asker = |hook: &&Value| {
-        is(hook, "PreToolUse") && !whose.is_empty() && field(hook, "subagent_id") == whose
-    };
-    let of_another = before
-        .iter()
-        .rev()
-        .find(of_the_asker)
-        .is_some_and(|hook| !is_before_the_tool(hook, text));
-    let command = before
-        .iter()
-        .rev()
-        .find(|hook| is_before_the_tool(hook, text))
-        .filter(|_| !of_another);
-    let command = command.expect("not produced: Grok asked for something else");
-    assert!(
-        !is_of_main(command),
-        "not produced: the main agent ran the command"
-    );
-    command.clone()
-}
-
 fn after_the_tool(run: &Run, from: usize, before: &Value, within: Duration) -> (usize, Value) {
     let id = id_of(before, "tool_use_id");
     run.first(from, "event after the command", within, |hook| {
         let after = is(hook, "PostToolUse") || is(hook, "PostToolUseFailure");
         after && field(hook, "tool_use_id") == id
     })
+}
+
+fn request_of_a_subagent(run: &Run, text: &str, made: impl Fn() -> bool) -> (usize, String) {
+    let answered = |hook: &Value| is_request(hook) || is_completed(hook);
+    let (at, hook) = run.first(0, "request for approval", TURN, answered);
+    assert!(
+        is_request(&hook),
+        "not produced: no request for approval arrived: \
+         it is failed when the screen showed one"
+    );
+    let before = run.posted.all();
+    let asked = before[..at]
+        .iter()
+        .rposition(|hook| is_before_the_tool(hook, text));
+    let asked = asked.expect("not produced: Grok asked for something else");
+    let command = &before[asked];
+    let (ran_at, ran) = after_the_tool(run, asked + 1, command, PERSON);
+    assert!(
+        made(),
+        "not produced: the command was not approved or did not work"
+    );
+    assert_eq!(event(&ran), "PostToolUse");
+    let whose = field(&ran, "subagent_id");
+    let hooks = run.posted.all();
+    let requests = || {
+        let between = hooks.iter().enumerate().take(ran_at).skip(asked);
+        between.rev().filter(|(_, hook)| is_request(hook))
+    };
+    let (at, request) = requests()
+        .find(|(_, hook)| field(hook, "subagent_id") == whose)
+        .or_else(|| requests().next())
+        .expect("not produced: Grok ran the command and asked for something else");
+    assert!(
+        ![command, &ran, request].into_iter().all(is_of_main),
+        "not produced: the main agent ran the command"
+    );
+    let id = id_of(request, "subagent_id");
+    assert!(
+        whose == id,
+        "the request names the subagent {id:?} and the event after its command names {whose:?}"
+    );
+    (at, id.to_string())
 }
 
 fn asks_before_a_command(rig: &Rig, mode: &str) {
@@ -1321,17 +1371,8 @@ mod r3 {
              Then wait for both.",
             "Approve the command that the subagent asks for.",
         );
-        let answered = |hook: &Value| is_request(hook) || is_completed(hook);
-        let (at, request) = run.first(0, "request for approval", TURN, answered);
-        let command = command_asked_for(&run, at, "made-by-a-subagent.txt");
-        let (_, ran) = after_the_tool(&run, at + 1, &command, PERSON);
-        assert!(
-            rig.worktree.join("made-by-a-subagent.txt").exists(),
-            "not produced: the command was not approved or did not work"
-        );
-        assert_eq!(event(&ran), "PostToolUse");
-        let id = id_of(&request, "subagent_id");
-        assert_eq!(id_of(&ran, "subagent_id"), id);
+        let made = || rig.worktree.join("made-by-a-subagent.txt").exists();
+        let (at, id) = request_of_a_subagent(&run, "made-by-a-subagent.txt", made);
         let another = |hook: &Value| {
             let other = field(hook, "subagent_id");
             !other.is_empty() && other != id
@@ -2121,7 +2162,9 @@ mod rig {
                 "env": "XAI_API_KEY=xai-0123456789 refresh_token: 'r-77' user id: u-55",
             },
             "toolOutput": "{\"account_id\":\"nested-9\",\"key\":\"sk-0123456789\"}",
-            "toolResult": "{\"team\":{\"id\":\"nested-10\"}}",
+            "toolResult": "{\"team\":{\"id\":\"org-8\"}, \"plan\": \"c-plan\"}",
+            "output": "HTTP 200\n{\"account\":{\"id\":\"acct-993\"},\"teams\":[{\"name\":\"x\",\"id\":71},{\"ids\":[\"t-1\",\"t-2\"]}]} ok-1",
+            "cut": "[1] {\"teams\":[{\"id\":\"t-3\"},{\"plan\":{\"id\":\"d-plan\"},\"id\":\"t-4\"}],\"user\":{\"id\":\"u-9\"",
             "again": "short-secret and 88123456",
         });
         let printed = printable_payload(&payload);
@@ -2137,7 +2180,14 @@ mod rig {
             "r-77",
             "u-55",
             "nested-9",
-            "nested-10",
+            "org-8",
+            "acct-993",
+            "71",
+            "t-1",
+            "t-2",
+            "t-3",
+            "t-4",
+            "u-9",
             "team-42",
             "acct-882",
             "5512345",
@@ -2151,6 +2201,10 @@ mod rig {
             "0b0e6a52-7c1d-4a57-9f0e-1f2f3a4b5c6d",
             "a-plan",
             "b-plan",
+            "c-plan",
+            "d-plan",
+            "HTTP 200\\n{",
+            " ok-1",
             "\"inputTokens\": 1234",
             "\"orgId\": null",
             "PostToolUse",
@@ -2184,6 +2238,7 @@ mod rig {
             "timestamp": "2026-12-27T10:00:00Z",
             "stopHookActive": false,
             "backgroundTasks": [],
+            "toolOutput": "{ \"id\": 7, \"a\": [1, 2] } and [x] {",
         });
         let printed = printable_payload(&payload);
         assert_eq!(serde_json::from_str::<Value>(&printed).unwrap(), payload);
@@ -2361,37 +2416,97 @@ mod rig {
 
     #[test]
     fn a_subagents_request_is_matched_to_its_own_command() {
-        let touch = before_tool("run_terminal_command", "touch a", "one");
-        let read = before_tool("run_terminal_command", "cat b", "two");
-        let after = |before: &Value| {
+        let shell = "run_terminal_command";
+        let touch = before_tool(shell, "touch a", "one");
+        let read = before_tool(shell, "cat b", "two");
+        let of_main = before_tool(shell, "touch a", "");
+        let look = before_tool("read_file", "", "");
+        let sent = |name: &str, before: &Value| {
             let mut hook = before.clone();
-            hook["hookEventName"] = json!("PostToolUse");
+            hook["hookEventName"] = json!(name);
             hook
         };
-        let hooks = [
-            touch.clone(),
-            read.clone(),
-            request("one"),
-            after(&read),
-            after(&touch),
-        ];
-        with_hooks(&hooks, |run| {
-            let command = command_asked_for(run, 2, "touch a");
-            assert_eq!(command, touch);
-            assert_eq!(after_the_tool(run, 3, &command, WATCH).0, 4);
-        });
-        let of_main = before_tool("run_terminal_command", "touch a", "");
-        for (hooks, said) in [
-            (vec![read.clone(), end_of_turn()], "not produced: no app"),
-            (vec![read.clone(), request("two")], "not produced: Grok"),
-            (vec![touch, read, request("two")], "not produced: Grok"),
-            (vec![of_main, request("")], "not produced: the main"),
+        let ran = |before: &Value| sent("PostToolUse", before);
+        let (one, two, none) = (request("one"), request("two"), request(""));
+        for (hooks, at) in [
+            (vec![&touch, &read, &one, &ran(&read), &ran(&touch)], 2),
+            (
+                vec![&touch, &read, &two, &ran(&read), &one, &ran(&touch)],
+                4,
+            ),
+            (vec![&touch, &one, &read, &two, &ran(&touch)], 1),
         ] {
+            let hooks: Vec<_> = hooks.into_iter().cloned().collect();
+            with_hooks(&hooks, |run| {
+                let found = request_of_a_subagent(run, "touch a", || true);
+                assert_eq!(found, (at, "one".to_string()));
+            });
+        }
+        let refused = sent("PostToolUseFailure", &touch);
+        for (hooks, made, said) in [
+            (
+                vec![&read, &end_of_turn()],
+                true,
+                "not produced: no request",
+            ),
+            (vec![&read, &two], true, "not produced: Grok asked"),
+            (
+                vec![&touch, &ran(&touch), &two],
+                true,
+                "not produced: Grok ran",
+            ),
+            (
+                vec![&of_main, &none, &ran(&of_main)],
+                true,
+                "not produced: the main",
+            ),
+            (
+                vec![&touch, &one, &refused],
+                false,
+                "not produced: the command",
+            ),
+            (
+                vec![&touch, &one, &refused],
+                true,
+                "assertion `left == right`",
+            ),
+            (
+                vec![&of_main, &one, &ran(&of_main)],
+                true,
+                "the request names",
+            ),
+            (
+                vec![&touch, &read, &two, &ran(&read), &ran(&touch)],
+                true,
+                "the request names",
+            ),
+            (
+                vec![&look, &touch, &none, &ran(&touch)],
+                true,
+                "Notification carries no",
+            ),
+        ] {
+            let hooks: Vec<_> = hooks.into_iter().cloned().collect();
             with_hooks(&hooks, |run| {
                 let heard = said_by(|| {
-                    command_asked_for(run, hooks.len() - 1, "touch a");
+                    request_of_a_subagent(run, "touch a", || made);
                 });
                 assert!(heard.starts_with(said), "{said}: {heard}");
+            });
+        }
+    }
+
+    #[test]
+    fn the_event_after_a_command_is_found_by_its_id() {
+        let touch = before_tool("run_terminal_command", "touch a", "one");
+        for name in ["PostToolUse", "PostToolUseFailure"] {
+            let after = |command: &str| {
+                let mut hook = before_tool("run_terminal_command", command, "one");
+                hook["hookEventName"] = json!(name);
+                hook
+            };
+            with_hooks(&[touch.clone(), after("cat b"), after("touch a")], |run| {
+                assert_eq!(after_the_tool(run, 1, &touch, WATCH).0, 2);
             });
         }
     }
