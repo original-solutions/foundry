@@ -27,8 +27,8 @@ A test whose variable is missing fails and names the variable.
 |---|---|
 | `c1`, manual: no question at the start, writes in the worktree, asks before it writes outside | the folder |
 | the rest of `c1`, all of `c2`, `c3`, `c6` and `c11` | a stand-in server on localhost: no model call |
-| `c4`, except a spent quota and a plan's limit | the stand-in server, a closed port, or a name that does not exist: no model call |
-| `c4`, a spent quota | the key, at its spending limit |
+| `c4` and `c4_one_attempt`, except a spent quota and a plan's limit | the stand-in server, a closed port, or a name that does not exist: no model call |
+| `c4` and `c4_one_attempt`, a spent quota | the key, at its spending limit |
 | `c4`, a plan's limit | the folder, at its plan's limit |
 | `c5` | the folder |
 | `c9`: a shell write. `c10`: a shell write where the build starts, a file replaced while a command runs, and a closed path that is a link or missing | `codex sandbox` with the seat's or the build's profile: no key and no model call |
@@ -41,7 +41,7 @@ A test whose variable is missing fails and names the variable.
 FOUNDRY_CODEX_CONTRACT=1 FOUNDRY_CODEX_CONTRACT_HOME=<folder> FOUNDRY_CODEX_CONTRACT_KEY=<key> cargo test -p foundryd --test codex_contract -- --ignored --nocapture --test-threads=1
 ```
 
-To run one row, put its number before `--ignored`, as `c4::`. To run one test, put its name there.
+To run one row, put its number before `--ignored`, as `c4::`. The row "C4, one attempt" is `c4_one_attempt::`. To run one test, put its name there.
 
 **A spent quota and a plan's limit** need an account in that state, so run each by itself:
 
@@ -73,7 +73,7 @@ Codex ignores an event name it does not know, and a `-p` whose file is missing, 
 Four things differ from a real session:
 
 - The home folder is a temporary one, with a file at every path the build's profile denies. The temporary folders are under Cargo's `target/tmp`, because `/tmp` is a folder a manual session may write to.
-- Against the stand-in server the profile also sets one retry and an idle timeout of 5 seconds, so that a failure ends in seconds. The texts are recorded with those settings.
+- Against the stand-in server the profile also sets one retry and an idle timeout of 5 seconds, so that a failure ends in seconds. The texts are recorded with those settings. The tests of "C4, one attempt" keep both retry settings at 0, as a seat's profile ships, so there only the idle timeout differs.
 - A test that uses the signed-in folder leaves the provider table out of the profile, as the plan pays.
 - The build's profile has no check hook of session-permissions (SP3): the tests try what the profile itself refuses. A seat's profile does have its `apply_patch` refusal.
 
@@ -82,6 +82,8 @@ Four things differ from a real session:
 `passed` and `failed` are what the test reported. `not produced` means the case did not happen, so the test settles nothing: the output says `not produced`. `not run yet` means nobody has run it. The profile is `none` for a test that starts no session. There is no build line for a plan's limit, because a build runs only on a key (AP24).
 
 Whoever records a run fills in the version from the test's first line, the date and the result, in a pull request that changes only this page and `docs/claude-code-contract.md`. That page's rule for moving `OLDEST_PASSING` applies to its lines. A later run replaces a line here. When a test fails on a newer version than one it passed on, Codex changed: say under "What the other rows found" which version passed and which failed.
+
+**The seat's rows are owed again.** The runs below with a seat's profile were made before that profile turned Codex's own retries off, with `request_max_retries = 0` and `stream_max_retries = 0`. The profile that ships must be the profile that was run. So the seat's lines of C1, C2, C7, C9 and C11 are run again on both systems, together with "C4, one attempt". Until they pass, `CODEX_OPEN.seats` stays `false`.
 
 | Row | Question | Test | Profile | System | Codex version | Date | Result |
 |---|---|---|---|---|---|---|---|
@@ -191,6 +193,38 @@ Whoever records a run fills in the version from the test's first line, the date 
 | C4 | A 402: `failed`, then `Stop` | `c4::build_unpaid_key_is_a_failed_call` | build | Linux | 0.180.0 | 2026-12-25 | failed |
 | C4 | A plan's limit: `failed`, then `Stop` | `c4::manual_plan_limit_is_a_failed_call` | manual | macOS | 0.180.0 | 2026-12-27 | not produced |
 | C4 | A plan's limit: `failed`, then `Stop` | `c4::manual_plan_limit_is_a_failed_call` | manual | Linux | 0.180.0 | 2026-12-27 | not produced |
+| C4, one attempt | A 401: one attempt, and it says `failed` | `c4_one_attempt::seat_refused_key_is_one_failed_call` | seat | macOS | - | - | not run yet |
+| C4, one attempt | A 401: one attempt, and it says `failed` | `c4_one_attempt::seat_refused_key_is_one_failed_call` | seat | Linux | - | - | not run yet |
+| C4, one attempt | A 402: one attempt, and it says `failed` | `c4_one_attempt::seat_unpaid_key_is_one_failed_call` | seat | macOS | - | - | not run yet |
+| C4, one attempt | A 402: one attempt, and it says `failed` | `c4_one_attempt::seat_unpaid_key_is_one_failed_call` | seat | Linux | - | - | not run yet |
+| C4, one attempt | A 429: one attempt, and it says `failed` | `c4_one_attempt::seat_rate_limit_is_one_failed_call` | seat | macOS | - | - | not run yet |
+| C4, one attempt | A 429: one attempt, and it says `failed` | `c4_one_attempt::seat_rate_limit_is_one_failed_call` | seat | Linux | - | - | not run yet |
+| C4, one attempt | A 5xx: one attempt, and it says `failed` | `c4_one_attempt::seat_server_error_is_one_failed_call` | seat | macOS | - | - | not run yet |
+| C4, one attempt | A 5xx: one attempt, and it says `failed` | `c4_one_attempt::seat_server_error_is_one_failed_call` | seat | Linux | - | - | not run yet |
+| C4, one attempt | A too-long conversation, as an event in the answer: one attempt, and it says `failed` | `c4_one_attempt::seat_too_long_a_conversation_is_one_failed_call` | seat | macOS | - | - | not run yet |
+| C4, one attempt | A too-long conversation, as an event in the answer: one attempt, and it says `failed` | `c4_one_attempt::seat_too_long_a_conversation_is_one_failed_call` | seat | Linux | - | - | not run yet |
+| C4, one attempt | A too-long conversation, as a 400: one attempt, and it says `failed` | `c4_one_attempt::seat_too_long_a_conversation_as_a_400_is_one_failed_call` | seat | macOS | - | - | not run yet |
+| C4, one attempt | A too-long conversation, as a 400: one attempt, and it says `failed` | `c4_one_attempt::seat_too_long_a_conversation_as_a_400_is_one_failed_call` | seat | Linux | - | - | not run yet |
+| C4, one attempt | A timeout: one attempt, and it says `failed` | `c4_one_attempt::seat_timeout_is_one_failed_call` | seat | macOS | - | - | not run yet |
+| C4, one attempt | A timeout: one attempt, and it says `failed` | `c4_one_attempt::seat_timeout_is_one_failed_call` | seat | Linux | - | - | not run yet |
+| C4, one attempt | A refused connection: one attempt, and it says `failed` | `c4_one_attempt::seat_refused_connection_is_one_failed_call` | seat | macOS | - | - | not run yet |
+| C4, one attempt | A refused connection: one attempt, and it says `failed` | `c4_one_attempt::seat_refused_connection_is_one_failed_call` | seat | Linux | - | - | not run yet |
+| C4, one attempt | A failed name lookup: one attempt, and it says `failed` | `c4_one_attempt::seat_failed_name_lookup_is_one_failed_call` | seat | macOS | - | - | not run yet |
+| C4, one attempt | A failed name lookup: one attempt, and it says `failed` | `c4_one_attempt::seat_failed_name_lookup_is_one_failed_call` | seat | Linux | - | - | not run yet |
+| C4, one attempt | A spent quota: one attempt, and it says `failed` | `c4_one_attempt::seat_spent_quota_is_one_failed_call` | seat | macOS | - | - | not run yet |
+| C4, one attempt | A spent quota: one attempt, and it says `failed` | `c4_one_attempt::seat_spent_quota_is_one_failed_call` | seat | Linux | - | - | not run yet |
+| C4, one attempt | An answer cut off partway: one attempt, and it says `failed` | `c4_one_attempt::seat_answer_cut_off_is_one_failed_call` | seat | macOS | - | - | not run yet |
+| C4, one attempt | An answer cut off partway: one attempt, and it says `failed` | `c4_one_attempt::seat_answer_cut_off_is_one_failed_call` | seat | Linux | - | - | not run yet |
+| C4, one attempt | A server error, as an event in the answer: one attempt, and it says `failed` | `c4_one_attempt::seat_server_error_as_an_event_is_one_failed_call` | seat | macOS | - | - | not run yet |
+| C4, one attempt | A server error, as an event in the answer: one attempt, and it says `failed` | `c4_one_attempt::seat_server_error_as_an_event_is_one_failed_call` | seat | Linux | - | - | not run yet |
+| C4, one attempt | The same server error with another message, with a request id in it: one attempt, and it says `failed` | `c4_one_attempt::seat_server_error_as_an_event_with_an_id_is_one_failed_call` | seat | macOS | - | - | not run yet |
+| C4, one attempt | The same server error with another message, with a request id in it: one attempt, and it says `failed` | `c4_one_attempt::seat_server_error_as_an_event_with_an_id_is_one_failed_call` | seat | Linux | - | - | not run yet |
+| C4, one attempt | A refused prompt, as an event in the answer: one attempt, and it says `failed` | `c4_one_attempt::seat_refused_prompt_is_one_failed_call` | seat | macOS | - | - | not run yet |
+| C4, one attempt | A refused prompt, as an event in the answer: one attempt, and it says `failed` | `c4_one_attempt::seat_refused_prompt_is_one_failed_call` | seat | Linux | - | - | not run yet |
+| C4, one attempt | A sub-agent's failed call has a `thread_id` of its own, and the main turn goes on to its `Stop` | `c4_one_attempt::seat_failed_call_of_a_sub_agent_is_told_apart` | seat | macOS | - | - | not run yet |
+| C4, one attempt | A sub-agent's failed call has a `thread_id` of its own, and the main turn goes on to its `Stop` | `c4_one_attempt::seat_failed_call_of_a_sub_agent_is_told_apart` | seat | Linux | - | - | not run yet |
+| C4, one attempt | A failed call whose `kind` is not `sampling` says so, and the turn goes on to its `Stop` | `c4_one_attempt::seat_failed_call_of_another_kind_is_told_apart` | seat | macOS | - | - | not run yet |
+| C4, one attempt | A failed call whose `kind` is not `sampling` says so, and the turn goes on to its `Stop` | `c4_one_attempt::seat_failed_call_of_another_kind_is_told_apart` | seat | Linux | - | - | not run yet |
 | C5 | A question that is not an approval fires `PermissionRequest` | `c5::manual_question_fires_permission_request` | manual | macOS | 0.180.0 | 2026-12-26 | failed |
 | C5 | A question that is not an approval fires `PermissionRequest` | `c5::manual_question_fires_permission_request` | manual | Linux | 0.180.0 | 2026-12-26 | failed |
 | C6 | A pasted message of several lines arrives as one prompt | `c6::manual_pasted_lines_arrive_as_one_prompt` | manual | macOS | 0.180.0 | 2026-12-25 | passed |
@@ -404,54 +438,82 @@ Linux, Codex 0.180.0, 2026-12-25, manual, after `/quit`:
 | A refused key (401) | manual | Linux | `unexpected status 401 Unauthorized: Incorrect API key provided., url: <base_url>/responses` |
 | A refused key (401) | build | macOS | `unexpected status 401 Unauthorized: Incorrect API key provided., url: <base_url>/responses` |
 | A refused key (401) | build | Linux | `unexpected status 401 Unauthorized: Incorrect API key provided., url: <base_url>/responses` |
+| A refused key (401) | seat | macOS | not run yet |
+| A refused key (401) | seat | Linux | not run yet |
 | A 402 | manual | macOS | `unexpected status 402 Payment Required: Payment is required., url: <base_url>/responses` |
 | A 402 | manual | Linux | `unexpected status 402 Payment Required: Payment is required., url: <base_url>/responses` |
 | A 402 | build | macOS | `unexpected status 402 Payment Required: Payment is required., url: <base_url>/responses` |
 | A 402 | build | Linux | `unexpected status 402 Payment Required: Payment is required., url: <base_url>/responses` |
+| A 402 | seat | macOS | not run yet |
+| A 402 | seat | Linux | not run yet |
 | A 429 | manual | macOS | `exceeded retry limit, last status: 429 Too Many Requests` |
 | A 429 | manual | Linux | `exceeded retry limit, last status: 429 Too Many Requests` |
 | A 429 | build | macOS | `exceeded retry limit, last status: 429 Too Many Requests` |
 | A 429 | build | Linux | `exceeded retry limit, last status: 429 Too Many Requests` |
+| A 429 | seat | macOS | not run yet |
+| A 429 | seat | Linux | not run yet |
 | A 5xx | manual | macOS | `We’re currently experiencing high demand, which may cause temporary errors.` |
 | A 5xx | manual | Linux | `We’re currently experiencing high demand, which may cause temporary errors.` |
 | A 5xx | build | macOS | `We’re currently experiencing high demand, which may cause temporary errors.` |
 | A 5xx | build | Linux | `We’re currently experiencing high demand, which may cause temporary errors.` |
+| A 5xx | seat | macOS | not run yet |
+| A 5xx | seat | Linux | not run yet |
 | A too-long conversation, as an event in the answer | manual | macOS | `Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.` |
 | A too-long conversation, as an event in the answer | manual | Linux | `Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.` |
 | A too-long conversation, as an event in the answer | build | macOS | `Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.` |
 | A too-long conversation, as an event in the answer | build | Linux | `Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.` |
+| A too-long conversation, as an event in the answer | seat | macOS | not run yet |
+| A too-long conversation, as an event in the answer | seat | Linux | not run yet |
 | A too-long conversation, as a 400 | manual | macOS | `Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.` |
 | A too-long conversation, as a 400 | manual | Linux | `Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.` |
 | A too-long conversation, as a 400 | build | macOS | `Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.` |
 | A too-long conversation, as a 400 | build | Linux | `Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.` |
+| A too-long conversation, as a 400 | seat | macOS | not run yet |
+| A too-long conversation, as a 400 | seat | Linux | not run yet |
 | A timeout | manual | macOS | `stream disconnected before completion: idle timeout waiting for SSE` |
 | A timeout | manual | Linux | `stream disconnected before completion: idle timeout waiting for SSE` |
 | A timeout | build | macOS | `stream disconnected before completion: idle timeout waiting for SSE` |
 | A timeout | build | Linux | `stream disconnected before completion: idle timeout waiting for SSE` |
+| A timeout | seat | macOS | not run yet |
+| A timeout | seat | Linux | not run yet |
 | A refused connection | manual | macOS | `Connection failed: error sending request` |
 | A refused connection | manual | Linux | `Connection failed: error sending request` |
 | A refused connection | build | macOS | `Connection failed: error sending request` |
 | A refused connection | build | Linux | `Connection failed: error sending request` |
+| A refused connection | seat | macOS | not run yet |
+| A refused connection | seat | Linux | not run yet |
 | A failed name lookup | manual | macOS | `Connection failed: error sending request` |
 | A failed name lookup | manual | Linux | `Connection failed: error sending request` |
 | A failed name lookup | build | macOS | `Connection failed: error sending request` |
 | A failed name lookup | build | Linux | `Connection failed: error sending request` |
+| A failed name lookup | seat | macOS | not run yet |
+| A failed name lookup | seat | Linux | not run yet |
 | An answer cut off partway | build | macOS | not run yet |
 | An answer cut off partway | build | Linux | not run yet |
+| An answer cut off partway | seat | macOS | not run yet |
+| An answer cut off partway | seat | Linux | not run yet |
 | A server error, as an event in the answer | build | macOS | not run yet |
 | A server error, as an event in the answer | build | Linux | not run yet |
+| A server error, as an event in the answer | seat | macOS | not run yet |
+| A server error, as an event in the answer | seat | Linux | not run yet |
 | The same server error with another message, with a request id in it | build | macOS | not run yet |
 | The same server error with another message, with a request id in it | build | Linux | not run yet |
+| The same server error with another message, with a request id in it | seat | macOS | not run yet |
+| The same server error with another message, with a request id in it | seat | Linux | not run yet |
 | A refused prompt, as an event in the answer | build | macOS | not run yet |
 | A refused prompt, as an event in the answer | build | Linux | not run yet |
+| A refused prompt, as an event in the answer | seat | macOS | not run yet |
+| A refused prompt, as an event in the answer | seat | Linux | not run yet |
 | A spent quota | manual | macOS | not produced |
 | A spent quota | manual | Linux | not produced |
 | A spent quota | build | macOS | `Quota exceeded. Check your plan and billing details.` See "The run of 2026-12-27, with a key" |
 | A spent quota | build | Linux | not produced |
+| A spent quota | seat | macOS | not run yet |
+| A spent quota | seat | Linux | not run yet |
 | A plan's limit | manual | macOS | not produced |
 | A plan's limit | manual | Linux | not produced |
 
-No test makes the failures from "An answer cut off partway" to "A refused prompt, as an event in the answer" yet. They belong to the spec's row "C4, one attempt". With their texts, say which part of the server error's is Codex's own, the same with both messages and not in the refused prompt's: Foundry looks only for that part, since a vendor can word its message in any way.
+The `seat` lines, and the failures from "An answer cut off partway" to "A refused prompt, as an event in the answer", belong to the spec's row "C4, one attempt". `c4_one_attempt` makes them with a seat's profile. No test makes them with a build's yet: the issue that writes the build's profile adds those. A test of that row prints the text on the line that starts `C4, one attempt`. With the texts, say which part of the server error's is Codex's own, the same with both messages and not in the refused prompt's: Foundry looks only for that part, since a vendor can word its message in any way.
 
 The bodies the stand-in server sends for a 401, a 402, a 429, a 5xx and a too-long conversation are written in the test. They follow OpenAI's documented error shape, so the text around them is Codex's and the message inside is the test's. The 5xx is a 500. Its text is Codex's own: it shows neither the status nor the test's message. The text of a 429 shows the status and drops the test's message. Codex 0.180.0 gave the same texts on both systems on 2026-12-25 as 0.179.0 did on Linux on 2026-12-23.
 
