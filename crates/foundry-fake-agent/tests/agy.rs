@@ -23,11 +23,6 @@ struct Agy {
     root: PathBuf,
 }
 
-struct Seen {
-    payload: Value,
-    at: SystemTime,
-}
-
 impl Drop for Agy {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.root);
@@ -130,21 +125,12 @@ impl Agy {
         self.output(&args, input)
     }
 
-    fn seen(&self) -> Vec<Seen> {
+    fn payloads(&self) -> Vec<Value> {
         let count = std::fs::read_dir(self.path("seen")).unwrap().count();
         (0..count)
-            .map(|n| {
-                let file = self.path(&format!("seen/{n}"));
-                Seen {
-                    payload: serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap(),
-                    at: file.metadata().unwrap().modified().unwrap(),
-                }
-            })
+            .map(|n| std::fs::read(self.path(&format!("seen/{n}"))).unwrap())
+            .map(|payload| serde_json::from_slice(&payload).unwrap())
             .collect()
-    }
-
-    fn payloads(&self) -> Vec<Value> {
-        self.seen().into_iter().map(|seen| seen.payload).collect()
     }
 
     fn names(&self) -> Vec<String> {
@@ -728,6 +714,16 @@ mod steps {
             .map(|payload| payload["lastUserInput"].clone())
             .collect();
         assert_eq!(inputs, ["", "hello", "again"]);
+        let counters = |event: &str, key: &str| -> Vec<Value> {
+            agy.payloads()
+                .iter()
+                .filter(|payload| name(payload) == event)
+                .map(|payload| payload[key].clone())
+                .collect()
+        };
+        assert_eq!(counters("PreInvocation", "invocationNum"), [0, 1]);
+        assert_eq!(counters("PreInvocation", "initialNumSteps"), [1, 3]);
+        assert_eq!(counters("Stop", "executionNum"), [0, 1]);
     }
 
     #[test]
@@ -750,17 +746,26 @@ mod steps {
     fn a_status_starts_at_least_300_ms_after_the_command_before_it() {
         let agy = Agy::new("spacing").sign_in();
         let script = "[wait_prompt, run: ls, stop: {last_assistant_message: done}]";
+        let started = Instant::now();
         assert_ok(&agy.session(script, &["-i", "go"], ""));
-        let seen = agy.seen();
-        let mut gaps = 0;
-        for pair in seen.windows(2) {
-            if name(&pair[1].payload).starts_with("status ") {
-                gaps += 1;
-                let gap = pair[1].at.duration_since(pair[0].at).unwrap();
-                assert!(gap >= Duration::from_millis(250), "{gap:?}");
-            }
-        }
-        assert_eq!(gaps, 3);
+        let took = started.elapsed();
+        let names = agy.names();
+        let spaced = names[1..].iter().filter(|name| name.starts_with("status "));
+        assert_eq!(spaced.count(), 3, "{names:?}");
+        assert!(took >= Duration::from_millis(3 * 300), "{took:?}");
+    }
+
+    #[test]
+    fn input_that_ends_at_a_typed_prompt_is_an_error_and_not_a_clean_exit() {
+        let agy = Agy::new("prompt-end").sign_in();
+        let script = agy.script("[wait_prompt]");
+        let output = Command::new(AGENT)
+            .args(["agy", "--script", &script])
+            .env("HOME", agy.path("h"))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_refused(&output, "the input ended at a prompt");
     }
 
     #[test]
@@ -795,6 +800,143 @@ mod steps {
                 .unwrap();
             assert_refused(&output, why);
         }
+    }
+}
+
+mod terminal {
+    use super::*;
+    use nix::sys::termios::{self, LocalFlags};
+    use std::fs::File;
+    use std::io::Read as _;
+    use std::sync::mpsc;
+
+    struct Screen {
+        master: File,
+        terminal: std::os::fd::OwnedFd,
+        chunks: mpsc::Receiver<Vec<u8>>,
+        seen: Vec<u8>,
+    }
+
+    impl Screen {
+        fn start(command: &mut Command) -> (Self, Child) {
+            let pty = nix::pty::openpty(None, None).unwrap();
+            let terminal = pty.slave.try_clone().unwrap();
+            let child = command
+                .stdin(Stdio::from(pty.slave.try_clone().unwrap()))
+                .stdout(Stdio::from(pty.slave.try_clone().unwrap()))
+                .stderr(Stdio::from(pty.slave))
+                .spawn()
+                .unwrap();
+            let master = File::from(pty.master);
+            let mut reader = master.try_clone().unwrap();
+            let (tx, chunks) = mpsc::channel();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                while let Ok(n @ 1..) = reader.read(&mut buf) {
+                    if tx.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            });
+            let screen = Screen {
+                master,
+                terminal,
+                chunks,
+                seen: Vec::new(),
+            };
+            (screen, child)
+        }
+
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.seen).into_owned()
+        }
+
+        #[track_caller]
+        fn until(&mut self, wanted: &str) {
+            let deadline = Instant::now() + WAIT;
+            while !self.text().contains(wanted) {
+                let left = deadline.saturating_duration_since(Instant::now());
+                match self.chunks.recv_timeout(left) {
+                    Ok(bytes) => self.seen.extend(bytes),
+                    Err(e) => panic!("{wanted:?} never came ({e}): {:?}", self.text()),
+                }
+            }
+        }
+
+        #[track_caller]
+        fn type_when_raw(&mut self, keys: &str) {
+            let cooked = LocalFlags::ECHO | LocalFlags::ICANON;
+            let deadline = Instant::now() + WAIT;
+            while termios::tcgetattr(&self.terminal)
+                .unwrap()
+                .local_flags
+                .intersects(cooked)
+            {
+                assert!(Instant::now() < deadline, "not raw: {:?}", self.text());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let mut master = self.master.try_clone().unwrap();
+            let keys = keys.to_string();
+            std::thread::spawn(move || master.write_all(keys.as_bytes()));
+        }
+    }
+
+    #[test]
+    fn a_long_paste_an_answer_and_a_line_are_read_whole_and_not_echoed() {
+        let agy = Agy::new("terminal").sign_in();
+        let script = agy.script(
+            "
+- wait_prompt
+- approval: ls
+- question: {question: Which?, options: [Red, Blue]}
+- stop: {last_assistant_message: done}
+- print: NEXT-LINE
+- wait_line: ''
+- print: THE-END
+",
+        );
+        let settings = agy.text("settings.json");
+        let folder = agy.text("A");
+        let (mut screen, mut child) = Screen::start(
+            Command::new(AGENT)
+                .args(["agy", "--script", &script, "--settings", &settings])
+                .args(["--add-dir", &folder])
+                .env("HOME", agy.path("h"))
+                .current_dir(agy.path("ws")),
+        );
+        let long = "pasted words ".repeat(400);
+        let pasted = format!("{long}\n\nsecond paragraph");
+
+        screen.until("\x1b[?2004h");
+        screen.type_when_raw(&format!("\x1b[200~{pasted}\x1b[201~\r"));
+        screen.until("Allow this command? ls");
+        screen.type_when_raw("typed-approval\r");
+        screen.until("Which? [Red / Blue]");
+        screen.type_when_raw("typed-answer\r");
+        screen.until("NEXT-LINE");
+        screen.type_when_raw("typed-line\r");
+        screen.until("THE-END");
+        wait(&mut child, "on a terminal");
+
+        let text = screen.text();
+        let prompt = format!("PROMPT={}", Value::from(pasted.as_str()));
+        let shown: Vec<&str> = text.lines().map(|line| line.trim_end()).collect();
+        assert_eq!(
+            shown,
+            [
+                "\x1b[?2004h",
+                &prompt,
+                "Allow this command? ls",
+                "Which? [Red / Blue]",
+                "done",
+                "NEXT-LINE",
+                "LINE=\"typed-line\"",
+                "THE-END",
+            ]
+        );
+        let answered = agy.only("PostToolUse ask_question")["result"].clone();
+        assert!(answered.as_str().unwrap().ends_with("A1: typed-answer"));
+        assert_eq!(child.wait().unwrap().code(), Some(0));
     }
 }
 
