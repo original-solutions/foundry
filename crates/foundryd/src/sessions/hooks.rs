@@ -125,6 +125,13 @@ pub(super) async fn answered(
     started: std::time::Instant,
 ) -> Response {
     let session = live.id;
+    let on_codex_for_the_factory =
+        live.provider == Provider::Codex && lock(&inner.factory).marks.contains_key(&live.id);
+    let failed = on_codex_for_the_factory
+        .then(|| codex_failed_turn(&payload))
+        .flatten();
+    let turn_failed = failed.is_some();
+    let payload = failed.unwrap_or(payload);
     let (applied_now, applied_before) = tokio::sync::oneshot::channel::<()>();
     let before = lock(&live.hook_applied).replace(applied_before);
     let answer_by = started + SEAT_ANSWER_WITHIN;
@@ -138,8 +145,19 @@ pub(super) async fn answered(
             let _ = before.await;
         }
         let hook = match live.provider {
+            Provider::Codex if turn_failed => Hook::StopFailure,
             Provider::Codex => Hook::from_codex_payload(&payload).unwrap_or(Hook::Other),
             Provider::Claude | Provider::Unknown => hook,
+        };
+        let ends_the_turn = matches!(hook, Hook::Stop | Hook::StopFailure);
+        let hook = if on_codex_for_the_factory && ends_the_turn {
+            match already_failed(&inner, live.id, give_up_at).await {
+                Ok(true) => Hook::Interrupt,
+                Ok(false) => hook,
+                Err(status) => return status,
+            }
+        } else {
+            hook
         };
         let ending = Ending::of(hook, &payload);
         let ended = ending.as_ref().and_then(Ending::turn);
@@ -1463,6 +1481,84 @@ async fn again(
 const RATE_LIMIT: &str = "rate_limit";
 
 const REFUSED: [&str; 2] = ["authentication_failed", "billing_error"];
+
+const SERVER_ERROR: &str = "server_error";
+
+const UNKNOWN: &str = "unknown";
+
+const CODEX_PASSING_TEXTS: [&str; 3] = [
+    "Connection failed: error sending request",
+    "stream disconnected before completion: idle timeout waiting for SSE",
+    "We’re currently experiencing high demand, which may cause temporary errors.",
+];
+
+const CODEX_SPENT_QUOTA: &str = "Quota exceeded. Check your plan and billing details.";
+
+const CODEX_STATUS_FOLLOWS: [&str; 2] =
+    ["unexpected status ", "exceeded retry limit, last status: "];
+
+fn codex_failed_turn(payload: &serde_json::Value) -> Option<serde_json::Value> {
+    let text = |key: &str| payload.get(key).and_then(serde_json::Value::as_str);
+    let own_thread = text("thread_id").is_some_and(|thread| text("session_id") == Some(thread));
+    let failed = text("hook_event_name") == Some("PostModelRequest")
+        && text("status") == Some("failed")
+        && text("kind") == Some("sampling")
+        && own_thread;
+    failed.then(|| {
+        serde_json::json!({
+            "hook_event_name": "StopFailure",
+            "session_id": payload["session_id"],
+            "transcript_path": payload["transcript_path"],
+            "model": payload["model"],
+            "error": codex_api_error(text("error"), &CODEX_PASSING_TEXTS),
+        })
+    })
+}
+
+fn codex_api_error(message: Option<&str>, passing_texts: &[&str]) -> &'static str {
+    let [refused, unpaid] = REFUSED;
+    let message = message.unwrap_or_default();
+    match codex_status(message) {
+        Some(401 | 403) => refused,
+        Some(402) => unpaid,
+        Some(429) if names_a_quota(message) => unpaid,
+        None if message == CODEX_SPENT_QUOTA => unpaid,
+        Some(429 | 500..=599) => SERVER_ERROR,
+        _ if passing_texts.contains(&message) => SERVER_ERROR,
+        _ => UNKNOWN,
+    }
+}
+
+fn codex_status(message: &str) -> Option<u16> {
+    let rest = CODEX_STATUS_FOLLOWS
+        .iter()
+        .find_map(|before| message.strip_prefix(before))?;
+    let digits = rest.split(|c: char| !c.is_ascii_digit()).next()?;
+    (digits.len() == 3).then(|| digits.parse().ok()).flatten()
+}
+
+fn names_a_quota(message: &str) -> bool {
+    message
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| word.eq_ignore_ascii_case("quota"))
+}
+
+async fn already_failed(
+    inner: &Inner,
+    session: SessionId,
+    give_up_at: Instant,
+) -> Result<bool, StatusCode> {
+    let mut backoff = Backoff::new();
+    loop {
+        let error = match inner.turn_failed(session).await {
+            Ok(failed) => return Ok(failed),
+            Err(error) => error,
+        };
+        if !again(&mut backoff, give_up_at, session, &error).await {
+            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+    }
+}
 
 fn limit_by(session: SessionId, name: Option<&str>) -> AtLimit {
     let name = name.filter(|name| !name.is_empty()).map_or_else(
@@ -3679,5 +3775,159 @@ mod codex_payloads {
             "../fixtures/codex/hooks/recorded/pre_model_request.json"
         ));
         assert!(prompted_of(request, &payload).is_none());
+    }
+}
+
+#[cfg(test)]
+mod codex_failed_turn {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    const TOO_LONG: &str = "Codex ran out of room in the model's context window. Start a new \
+         thread or clear earlier history before retrying.";
+
+    fn read(message: &str) -> &'static str {
+        codex_api_error(Some(message), &CODEX_PASSING_TEXTS)
+    }
+
+    fn failed_request() -> Value {
+        let mut payload: Value = serde_json::from_str(include_str!(
+            "../fixtures/codex/hooks/recorded/post_model_request.json"
+        ))
+        .unwrap();
+        payload["status"] = json!("failed");
+        payload["error"] = json!("unexpected status 401 Unauthorized: key sk-secret");
+        payload
+    }
+
+    #[test]
+    fn a_401_or_a_403_is_a_failed_sign_in() {
+        for message in [
+            "unexpected status 401 Unauthorized: Incorrect API key provided., url: http://localhost/responses",
+            "unexpected status 403 Forbidden: No access to the model or its quota., url: http://localhost/responses",
+        ] {
+            assert_eq!(read(message), "authentication_failed", "{message}");
+        }
+    }
+
+    #[test]
+    fn a_402_or_a_spent_quota_is_a_billing_error() {
+        for message in [
+            "unexpected status 402 Payment Required: Payment is required., url: http://localhost/responses",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan.",
+            "Quota exceeded. Check your plan and billing details.",
+        ] {
+            assert_eq!(read(message), "billing_error", "{message}");
+        }
+    }
+
+    #[test]
+    fn a_5xx_or_any_other_429_is_a_server_error() {
+        for message in [
+            "exceeded retry limit, last status: 429 Too Many Requests",
+            "unexpected status 429 Too Many Requests: Slow down., url: http://localhost/responses",
+            "unexpected status 500 Internal Server Error: Oops.",
+            "exceeded retry limit, last status: 503 Service Unavailable",
+            "unexpected status 599 <unknown status code>: Oops.",
+        ] {
+            assert_eq!(read(message), "server_error", "{message}");
+        }
+    }
+
+    #[test]
+    fn a_recorded_text_of_a_passing_failure_is_a_server_error() {
+        for message in [
+            "Connection failed: error sending request",
+            "stream disconnected before completion: idle timeout waiting for SSE",
+            "We\u{2019}re currently experiencing high demand, which may cause temporary errors.",
+        ] {
+            assert_eq!(read(message), "server_error", "{message}");
+        }
+    }
+
+    #[test]
+    fn only_the_exact_texts_of_the_list_passed_in_are_a_server_error() {
+        let lost = "the line went dead";
+        assert_eq!(
+            codex_api_error(Some(lost), &["other", lost]),
+            "server_error"
+        );
+        assert_eq!(codex_api_error(Some(lost), &[]), "unknown");
+        assert_eq!(
+            codex_api_error(Some("the line went dead."), &[lost]),
+            "unknown"
+        );
+        for recorded in CODEX_PASSING_TEXTS {
+            assert_eq!(
+                codex_api_error(Some(recorded), &[]),
+                "unknown",
+                "{recorded}"
+            );
+        }
+    }
+
+    #[test]
+    fn any_other_failure_is_unknown() {
+        for message in [
+            TOO_LONG,
+            "",
+            "unexpected status 400 Bad Request: Bad., url: http://localhost/responses",
+            "unexpected status 600 Odd: Oops.",
+            "unexpected status 4011 Odd: Oops.",
+            "unexpected status Unauthorized",
+            "The vendor's quota page moved",
+        ] {
+            assert_eq!(read(message), "unknown", "{message}");
+        }
+        assert_eq!(codex_api_error(None, &CODEX_PASSING_TEXTS), "unknown");
+    }
+
+    #[test]
+    fn a_status_is_read_only_where_codex_writes_it() {
+        for message in [
+            "unexpected status 400 Bad Request: status 401, url: http://localhost:401/responses",
+            "the vendor says: unexpected status 401 Unauthorized",
+            "401 Unauthorized",
+        ] {
+            assert_eq!(read(message), "unknown", "{message}");
+        }
+    }
+
+    #[test]
+    fn the_failed_turn_keeps_its_kind_and_not_the_message() {
+        let payload = failed_request();
+        assert_eq!(
+            codex_failed_turn(&payload),
+            Some(json!({
+                "hook_event_name": "StopFailure",
+                "session_id": payload["session_id"],
+                "transcript_path": payload["transcript_path"],
+                "model": payload["model"],
+                "error": "authentication_failed",
+            }))
+        );
+    }
+
+    #[test]
+    fn only_a_failed_sampling_call_of_the_sessions_own_thread_is_a_failed_turn() {
+        for (key, value) in [
+            ("hook_event_name", json!("PreModelRequest")),
+            ("status", json!("completed")),
+            ("kind", json!("compaction")),
+            ("thread_id", json!("another")),
+            ("status", Value::Null),
+            ("kind", Value::Null),
+            ("thread_id", Value::Null),
+        ] {
+            let mut payload = failed_request();
+            payload[key] = value.clone();
+            assert_eq!(codex_failed_turn(&payload), None, "{key}: {value}");
+        }
+        let mut payload = failed_request();
+        for key in ["thread_id", "session_id"] {
+            payload.as_object_mut().unwrap().remove(key);
+        }
+        assert_eq!(codex_failed_turn(&payload), None);
     }
 }

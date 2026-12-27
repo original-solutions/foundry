@@ -22,7 +22,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use foundry_proto::factory::{FactoryBody, SessionTurn};
+use foundry_proto::factory::{FactoryBody, Provider, SessionTurn};
 use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
 use foundry_proto::record::Session;
 use foundry_proto::state::SessionState;
@@ -45,6 +45,8 @@ const ASKED: &str = "asked.txt";
 
 /// The file in a session's folder that holds the counts it wants.
 const COUNTS: &str = "counts";
+
+const FAILED: &str = "failed";
 
 /// What replaces a secret in what is kept on disk.
 const HIDDEN: &str = "***";
@@ -138,6 +140,10 @@ pub(super) struct Tally {
 /// The file that holds turn `turn`'s message, in the session's `folder`.
 pub(super) fn turn_file(folder: &Path, turn: u64) -> PathBuf {
     folder.join(TURNS).join(format!("{turn}.txt"))
+}
+
+fn failed_file(folder: &Path) -> PathBuf {
+    folder.join(FAILED)
 }
 
 fn error_file(folder: &Path, turn: u64) -> PathBuf {
@@ -410,10 +416,14 @@ impl Inner {
                 }
                 self.save_counts(&folder, next).await?;
                 remove(asked_file(&folder), "the asked file").await?;
+                if body.provider == Provider::Codex && hook == Hook::StopFailure {
+                    self.write_file(failed_file(&folder), "").await?;
+                }
                 self.change(id, |want| *want = next);
             }
             Hook::UserPromptSubmit => {
                 let next = self.tally(id).await?.want.after_prompt();
+                remove(failed_file(&folder), "the failed file").await?;
                 remove(question_file(&folder), "the question file").await?;
                 remove(asked_file(&folder), "the asked file").await?;
                 self.save_counts(&folder, next).await?;
@@ -461,6 +471,16 @@ impl Inner {
             _ => {}
         }
         Ok(())
+    }
+
+    pub(super) async fn turn_failed(&self, session: SessionId) -> Result<bool, SessionError> {
+        let failed = failed_file(&factory::folder(&self.dir, session));
+        blocking(move || failed.try_exists())
+            .await?
+            .map_err(|source| SessionError::Io {
+                what: "the failed file: look for it".to_owned(),
+                source,
+            })
     }
 
     /// Writes `counts` to the session's `counts` file, whole or not at all.
