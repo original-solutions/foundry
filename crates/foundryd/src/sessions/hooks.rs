@@ -1500,13 +1500,13 @@ const CODEX_STATUS_FOLLOWS: [&str; 2] =
 fn codex_failed_turn(payload: &serde_json::Value) -> Option<serde_json::Value> {
     let text = |key: &str| payload.get(key).and_then(serde_json::Value::as_str);
     let own_thread = text("thread_id").is_some_and(|thread| text("session_id") == Some(thread));
-    let failed = text("hook_event_name") == Some("PostModelRequest")
+    let failed = Hook::from_codex_payload(payload) == Some(Hook::PostModelRequest)
         && text("status") == Some("failed")
         && text("kind") == Some("sampling")
         && own_thread;
     failed.then(|| {
         serde_json::json!({
-            "hook_event_name": "StopFailure",
+            "hook_event_name": Hook::StopFailure.name(),
             "session_id": payload["session_id"],
             "transcript_path": payload["transcript_path"],
             "model": payload["model"],
