@@ -136,7 +136,9 @@ pub(super) async fn answered(
     let before = lock(&live.hook_applied).replace(applied_before);
     let answer_by = started + SEAT_ANSWER_WITHIN;
     let decided = decided(&inner, &live, hook, &payload, answer_by).await;
-    note(&inner, &live, &payload);
+    if !on_codex_for_the_factory {
+        note(&inner, &live, &payload);
+    }
     let (applied_inner, applied_live) = (inner.clone(), live.clone());
     let applied = tokio::spawn(async move {
         let (inner, live) = (applied_inner, applied_live);
@@ -150,18 +152,23 @@ pub(super) async fn answered(
             Provider::Claude | Provider::Unknown => hook,
         };
         let ends_the_turn = matches!(hook, Hook::Stop | Hook::StopFailure);
-        let hook = if on_codex_for_the_factory && ends_the_turn {
+        let late = if on_codex_for_the_factory && ends_the_turn {
             match already_failed(&inner, live.id, turn_id_of(&payload), give_up_at).await {
-                Ok(true) => {
-                    tracing::warn!(session = %live.id, "turn already failed, its later end not recorded");
-                    Hook::Interrupt
-                }
-                Ok(false) => hook,
+                Ok(late) => late,
                 Err(status) => return status,
             }
         } else {
+            false
+        };
+        let hook = if late {
+            tracing::warn!(session = %live.id, "turn already failed, its later end not recorded");
+            Hook::Interrupt
+        } else {
             hook
         };
+        if on_codex_for_the_factory && !late {
+            note(&inner, &live, &payload);
+        }
         let ending = Ending::of(hook, &payload);
         let ended = ending.as_ref().and_then(Ending::turn);
         let at_rest = at_rest_after(hook, &payload);
@@ -1508,12 +1515,12 @@ const CODEX_PASSING_TEXTS: [&str; 3] = [
 const CODEX_SPENT_QUOTA: &str = "Quota exceeded. Check your plan and billing details.";
 
 const CODEX_LIMIT_PASSES: [&str; 6] = [
-    "persecond",
-    "perminute",
-    "perhour",
-    "retryin",
-    "retryafter",
-    "tryagainin",
+    " per second ",
+    " per minute ",
+    " per hour ",
+    " retry in ",
+    " retry after ",
+    " try again in ",
 ];
 
 const CODEX_STATUS_FOLLOWS: [&str; 2] =
@@ -1566,12 +1573,26 @@ fn says_the_quota_is_spent(message: &str) -> bool {
 }
 
 fn says_the_limit_passes(message: &str) -> bool {
-    let letters: String = message
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
-    CODEX_LIMIT_PASSES.iter().any(|text| letters.contains(text))
+    let words = spaced_words(message);
+    CODEX_LIMIT_PASSES.iter().any(|text| words.contains(text))
+}
+
+fn spaced_words(message: &str) -> String {
+    let mut words = String::from(" ");
+    let mut before = ' ';
+    for c in message.chars() {
+        let starts_a_word = before.is_ascii_lowercase() && c.is_ascii_uppercase();
+        let ends_a_word = !c.is_ascii_alphanumeric();
+        if (starts_a_word || ends_a_word) && !words.ends_with(' ') {
+            words.push(' ');
+        }
+        if !ends_a_word {
+            words.push(c.to_ascii_lowercase());
+        }
+        before = c;
+    }
+    words.push(' ');
+    words
 }
 
 async fn already_failed(
