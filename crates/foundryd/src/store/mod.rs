@@ -8,7 +8,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::watch;
 
 use db::{Db, Touched};
@@ -19,6 +19,8 @@ use foundry_proto::record::{AnyRecord, MachineSample, Record, Session, Terminal,
 use foundry_proto::settings::SharedSettings;
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
+
+use crate::lock::lock;
 
 pub mod cleanups;
 mod db;
@@ -320,7 +322,7 @@ impl SharedStore {
     }
 
     pub fn lock(&self) -> MutexGuard<'_, Store> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.0)
     }
 
     pub async fn run<T: Send + 'static>(

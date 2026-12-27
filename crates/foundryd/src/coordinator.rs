@@ -8766,6 +8766,103 @@ mod tests {
         }
     }
 
+    mod merge_queue_turned_on {
+        use foundry_proto::factory::{MergeQueue, ProjectQueue};
+        use foundry_proto::messages::MERGE_QUEUE_SINCE;
+
+        use super::*;
+
+        fn pid() -> ProjectId {
+            ProjectId(uuid::Uuid::from_u128(7))
+        }
+
+        const BELOW: u16 = MERGE_QUEUE_SINCE - 1;
+
+        fn facts(protocols: &[(u128, u16)]) -> Facts {
+            Facts {
+                me: id(A),
+                protocols: protocols.iter().map(|(n, p)| (id(*n), *p)).collect(),
+                now: 0,
+                vims: None,
+                sender_speaks: None,
+            }
+        }
+
+        fn in_mode(merge_queue: MergeQueue) -> ProjectFactory {
+            ProjectFactory::default().with_queue(ProjectQueue {
+                merge_queue,
+                release_manager: true,
+            })
+        }
+
+        fn holding(mode: MergeQueue) -> SharedSettings {
+            let mut held = base();
+            held.project_factory.insert(pid(), in_mode(mode));
+            held
+        }
+
+        fn sent(mode: MergeQueue, fields: &[&str]) -> Edit {
+            Edit::SetProjectFactory {
+                project: pid(),
+                factory: in_mode(mode),
+                fields: fields.iter().map(|field| (*field).to_owned()).collect(),
+                keeps: KeptFactory::default(),
+            }
+        }
+
+        fn turned(mode: MergeQueue) -> Edit {
+            sent(mode, &[ProjectFactory::MERGE_QUEUE])
+        }
+
+        fn judged(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Result<(), Refusal> {
+            let (_dir, coordinator) = alone();
+            let store = lock(&coordinator.store);
+            match breaks(&store, held, edit, facts).unwrap() {
+                Verdict::Holds(_) => Ok(()),
+                Verdict::Breaks(refusal) => Err(refusal),
+                Verdict::Ask(_) | Verdict::Removes { .. } => panic!("asked for more"),
+            }
+        }
+
+        #[test]
+        fn a_queue_is_not_turned_on_while_a_listed_machine_is_below_merge_queue_since() {
+            let name = base().machine_name(id(B));
+            for mode in [MergeQueue::Press, MergeQueue::Auto] {
+                for protocols in [&[(A, MERGE_QUEUE_SINCE), (B, BELOW)][..], &[]] {
+                    let held = holding(MergeQueue::Off);
+                    let refusal = judged(&held, &turned(mode), &facts(protocols)).unwrap_err();
+                    assert_eq!(refusal.why, format!("Waits for {name} to update."));
+                    assert_eq!(refusal.field, Some(field::MERGE_QUEUE));
+                }
+            }
+        }
+
+        #[test]
+        fn a_queue_is_turned_on_once_every_listed_machine_speaks_merge_queue_since() {
+            let all = facts(&[(B, MERGE_QUEUE_SINCE)]);
+            for mode in [MergeQueue::Press, MergeQueue::Auto] {
+                let held = holding(MergeQueue::Off);
+                assert_eq!(judged(&held, &turned(mode), &all), Ok(()));
+            }
+        }
+
+        #[test]
+        fn what_turns_no_queue_on_is_saved_beside_an_older_machine() {
+            let older = facts(&[(B, BELOW)]);
+            let on = holding(MergeQueue::Auto);
+            for edit in [
+                turned(MergeQueue::Off),
+                turned(MergeQueue::Auto),
+                sent(MergeQueue::Off, &[]),
+                sent(MergeQueue::Press, &[ProjectFactory::RELEASE_MANAGER]),
+            ] {
+                assert_eq!(judged(&on, &edit, &older), Ok(()), "{edit:?}");
+            }
+            let refused = judged(&on, &turned(MergeQueue::Press), &older);
+            assert_eq!(refused.unwrap_err().field, Some(field::MERGE_QUEUE));
+        }
+    }
+
     mod relay_setting {
         use foundry_proto::factory::{HostKind, HostSettings, VimsSettings};
         use foundry_proto::messages::{HOST_SESSIONS_SINCE, RELAY_TURNS_SINCE};

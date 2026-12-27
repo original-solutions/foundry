@@ -1256,7 +1256,7 @@ impl Clock for AheadClock {
             .ok()
             .and_then(|text| text.trim().parse::<u64>().ok())
             .map(Duration::from_secs);
-        let mut added = self.added.lock().unwrap_or_else(|e| e.into_inner());
+        let mut added = crate::lock::lock(&self.added);
         if let Some(read) = read {
             *added = (*added).max(read);
         }
@@ -2064,12 +2064,7 @@ mod tests {
             let task = tokio::spawn(held);
             let mut reported = None;
             for _ in 0..2_000 {
-                reported = node
-                    .store
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .held(node.me)
-                    .unwrap();
+                reported = crate::lock::lock(&node.store).held(node.me).unwrap();
                 if reported.is_some() {
                     break;
                 }

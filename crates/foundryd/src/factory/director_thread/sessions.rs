@@ -142,7 +142,7 @@ impl Default for FakeThreads {
 
 impl FakeThreads {
     fn lock(&self) -> MutexGuard<'_, FakeState> {
-        self.state.lock().unwrap()
+        crate::lock::lock(&self.state)
     }
 
     fn called(&self, call: ThreadCall) -> MutexGuard<'_, FakeState> {

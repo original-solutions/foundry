@@ -12,6 +12,7 @@ use super::*;
 use crate::factory::messages::{self, Message};
 use crate::factory::vims::turns;
 use crate::factory::worker::HostSource;
+use crate::lock::lock;
 use crate::sessions::claude::FACTORY_AUTOCOMPACT;
 use crate::sessions::factory::{BODY_PATH, FactoryStart, SendRefused};
 
@@ -3517,11 +3518,7 @@ pub(super) struct Watching {
 }
 
 pub(super) fn record_of(store: &Mutex<Store>) -> String {
-    let held = store
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .host_runs("acme/widgets")
-        .unwrap();
+    let held = lock(store).host_runs("acme/widgets").unwrap();
     format!("{held:?}")
 }
 

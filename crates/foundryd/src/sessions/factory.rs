@@ -10868,9 +10868,15 @@ exec "$agent" "$@""#;
     }
 
     mod factory_resume {
-        use foundry_proto::factory::RunId;
+        use foundry_proto::factory::{
+            AccountKind, AccountRecord, AccountStatus, FactoryBody, IdentityKey, Plan, Provider,
+            RunId,
+        };
+        use foundry_proto::ids::AccountId;
+        use foundry_proto::record::SessionAccount;
 
         use super::*;
+        use crate::accounts::key_name;
         use crate::sessions::Resume;
 
         pub(super) fn resume_of(workspace: WorkspaceId, from: SessionId) -> Resume {
@@ -10883,7 +10889,7 @@ exec "$agent" "$@""#;
                 conversation: "conv-a".into(),
                 transcript: None,
                 account: None,
-                provider: foundry_proto::factory::Provider::Claude,
+                provider: Provider::Claude,
             }
         }
 
@@ -10921,9 +10927,36 @@ exec "$agent" "$@""#;
         #[tokio::test]
         async fn a_codex_session_is_not_resumed_as_a_build_session() {
             let f = Fx::new("- wait_input\n").await;
+            f.sessions.login().hold(f.me, f.store.clone(), None);
+            let home = tempfile::tempdir().unwrap();
+            let id = AccountId::random();
+            let key = AccountRecord {
+                kind: AccountKind::ApiKey,
+                id,
+                owner: f.me,
+                provider: Provider::Codex,
+                identity: IdentityKey::new("key", &id.to_string()),
+                email: "Work key".into(),
+                plan: Plan::default(),
+                directory: home.path().display().to_string(),
+                default_login: false,
+                status: AccountStatus::Ready,
+                at_limit: None,
+                removed: false,
+            };
+            f.store
+                .lock()
+                .unwrap()
+                .write_own_factory(f.me, FactoryBody::Account(key.clone()))
+                .unwrap();
+            f.secrets.set(&key_name(id), "a-stored-key").unwrap();
             let project = ProjectId::random();
             let resume = Resume {
-                provider: foundry_proto::factory::Provider::Codex,
+                provider: Provider::Codex,
+                account: Some(SessionAccount {
+                    identity: key.identity,
+                    directory: key.directory,
+                }),
                 ..resume_of(WorkspaceId::random(), SessionId::random())
             };
 
@@ -10938,11 +10971,22 @@ exec "$agent" "$@""#;
                 )
                 .await;
 
-            assert!(
-                matches!(refused, Err(SessionError::Refused(_))),
-                "{refused:?}"
+            let Err(SessionError::Refused(said)) = refused else {
+                panic!("{refused:?}");
+            };
+            assert_eq!(
+                said,
+                "this build cannot start or resume a session on this agent here."
             );
             f.assert_nothing_left(&f.sessions, project);
+            assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
+            let written = f.store.lock().unwrap().since(f.me, 0).unwrap();
+            assert!(
+                !written
+                    .iter()
+                    .any(|record| matches!(record, AnyRecord::Terminal(_))),
+                "{written:?}"
+            );
         }
 
         #[tokio::test]

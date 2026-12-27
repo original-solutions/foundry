@@ -387,6 +387,10 @@ pub fn read_only_session_wrote(started_at: &str, head: Option<&str>, status: &[S
         || status.iter().any(|path| !under_factory(path))
 }
 
+pub fn read_only_job_wrote(started_at: &str, head: &str, status: &[String]) -> bool {
+    read_only_session_wrote(started_at, (!head.is_empty()).then_some(head), status)
+}
+
 fn under_factory(path: &str) -> bool {
     path.strip_prefix(FACTORY_DIR)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
@@ -1158,6 +1162,14 @@ mod tests {
                 None,
                 &["README.md".to_owned()]
             ));
+        }
+
+        #[test]
+        fn a_job_whose_read_has_an_empty_head_made_no_commit_and_its_paths_still_count() {
+            assert!(!read_only_job_wrote(SHA, "", &[]));
+            assert!(read_only_job_wrote(SHA, "", &["README.md".to_owned()]));
+            assert!(!read_only_job_wrote(SHA, SHA, &[]));
+            assert!(read_only_job_wrote(SHA, &"f".repeat(40), &[]));
         }
 
         #[test]

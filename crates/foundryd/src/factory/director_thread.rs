@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use foundry_proto::director_thread::{
     DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage, DirectorMessageId,
@@ -10,6 +10,7 @@ use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::Stamp;
 
 use crate::factory::ledger::{Hide, WallClock, format_ts};
+use crate::lock::lock;
 use crate::store::{Applied, Store, StoreError};
 
 pub mod body;
@@ -240,7 +241,7 @@ impl DirectorThread {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Store> {
-        self.store.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.store)
     }
 }
 

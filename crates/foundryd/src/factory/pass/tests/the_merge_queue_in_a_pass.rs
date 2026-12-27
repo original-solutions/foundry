@@ -152,6 +152,15 @@ fn github(autonomy: &str) -> FakeGitHub {
     fake
 }
 
+fn every_machine_is_up_to_date(rig: &Rig) {
+    let mut ledger = rig.ledger.lock();
+    for machine in &rig.shared.machines {
+        ledger
+            .note_factory_link(machine.id, foundry_proto::messages::MERGE_QUEUE_SINCE)
+            .unwrap();
+    }
+}
+
 struct Fleet {
     rig: Rig,
     run: RunId,
@@ -167,6 +176,7 @@ impl Fleet {
         let (mut rig, run) = council_passed(autonomy, None);
         rig.shared.limits.insert(me(), limits(8));
         rig.project_settings(|factory| factory.merge_queue = queue);
+        every_machine_is_up_to_date(&rig);
         Self {
             rig,
             run,

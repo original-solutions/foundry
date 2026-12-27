@@ -1863,7 +1863,7 @@ pub(crate) fn read_placement(events: &[RunEvent]) -> Placement {
 }
 
 /// A machine id as the ledger writes one.
-pub(super) fn parse_machine(text: &str) -> Option<MachineId> {
+pub(in crate::factory) fn parse_machine(text: &str) -> Option<MachineId> {
     uuid::Uuid::parse_str(text).ok().map(MachineId)
 }
 

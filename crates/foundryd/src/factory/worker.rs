@@ -7,7 +7,7 @@
 //! so a run is tested with no daemon.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use foundry_proto::factory::{
@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::factory::messages::Message;
 use crate::factory::release_manager::{Candidate, Placed};
 use crate::factory::runs::progress::names_a_factory_workspace;
+use crate::lock::lock;
 use crate::sessions::factory::{FactoryStart, GateStart, SendRefused};
 use crate::sessions::turns::TurnText;
 use crate::store::{Store, StoreError};
@@ -2288,7 +2289,7 @@ impl FakeWorker {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, FakeState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
 }
 

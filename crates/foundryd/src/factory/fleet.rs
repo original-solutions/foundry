@@ -41,6 +41,7 @@ use super::worker::{
     ReviewRead, ReviewStart, RulingRead, RulingStart, RulingStop, RulingStopRead, StoreView,
     Target, Worker, WorkerError, fleet_machine,
 };
+use crate::lock::lock;
 use crate::secrets::redact;
 use crate::sessions::factory::{FactoryStart, GateStart, SendRefused};
 use crate::sessions::turns::TurnText;
@@ -837,7 +838,7 @@ impl ThreadSessions for FleetThreads {
         let me = peers.me();
         let online = peers.online();
         let read = {
-            let store = store.lock().unwrap();
+            let store = lock(store);
             StoreView::read(&store, me, online, BTreeMap::new())
                 .and_then(|view| Ok((view, store.settings()?)))
         };
@@ -1123,9 +1124,7 @@ impl Worker for FleetWorker {
         self.runtime.block_on(async move {
             let store = reach.store.clone();
             let owner = tokio::task::spawn_blocking(move || {
-                store
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                lock(&store)
                     .workspace(workspace)
                     .map(|record| record.map(|record| record.owner))
             })
@@ -3160,6 +3159,20 @@ mod tests {
                 reason: "no gate slot is free".to_owned(),
                 paused: false,
             })
+        }
+
+        #[test]
+        fn a_thread_is_still_placed_after_a_panic_poisoned_the_store() {
+            let f = Fx::new();
+            let store = f.store.clone();
+            let panicked = std::thread::spawn(move || {
+                let _held = store.lock().unwrap();
+                panic!("panics while holding the store");
+            })
+            .join();
+            assert!(panicked.is_err());
+            assert!(f.store.is_poisoned());
+            assert_eq!(f.threads.place(ThreadKind::Conversation), Ok(f.me));
         }
 
         #[test]

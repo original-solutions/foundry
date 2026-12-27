@@ -1,4 +1,4 @@
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use foundry_proto::ids::{MachineId, WorkspaceId};
@@ -18,6 +18,8 @@ use crate::factory::worker::{
     CreateWorkspace, FleetView, Guard, LeaseLost, ReleaseManagerRead, ReleaseManagerResult,
     ReleaseManagerStart, ReleaseManagerState, Target, Worker, WorkerError,
 };
+use crate::lock::lock;
+use crate::secrets::if_read;
 use crate::workspaces::{Checkout, FactoryTag, Setup};
 
 pub const TAG: &str = "release-manager";
@@ -90,12 +92,7 @@ pub struct Asker<'a> {
 }
 
 pub fn holding(asked: &Mutex<Option<Asked>>) -> u32 {
-    u32::from(
-        asked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_some(),
-    )
+    u32::from(lock(asked).is_some())
 }
 
 enum Reading {
@@ -279,7 +276,7 @@ impl Asker<'_> {
     }
 
     fn reading(&self, asked: &Asked, read: ReleaseManagerRead) -> Reading {
-        let wrote = wrote(&read, &asked.commit);
+        let wrote = receipt::read_only_job_wrote(&asked.commit, &read.head, &read.status);
         let result = match read.state {
             ReleaseManagerState::Running => return Reading::Running,
             ReleaseManagerState::Unknown => return Reading::Unseen,
@@ -291,22 +288,31 @@ impl Asker<'_> {
         }
         Reading::Ended(match result {
             ReleaseManagerResult::Order { order } => {
-                match release_manager::check(&order, &asked.waiting) {
-                    Ok(()) => Answer::Order(
-                        order
-                            .into_iter()
-                            .map(|placed| Placed {
-                                why: self.tracker.hide(&placed.why),
-                                ..placed
-                            })
-                            .collect(),
-                    ),
-                    Err(why) => Answer::NoAnswer(why.to_owned()),
+                if let Err(why) = release_manager::check(&order, &asked.waiting) {
+                    return Reading::Ended(Answer::NoAnswer(why.to_owned()));
                 }
+                let Some(order) = self.hidden(order) else {
+                    self.warn(
+                        "the Release Manager's reasons were not read",
+                        "the secret store could not be read",
+                    );
+                    return Reading::Unseen;
+                };
+                Answer::Order(order)
             }
             ReleaseManagerResult::NoAnswer { why } => Answer::NoAnswer(self.tracker.hide(&why)),
             ReleaseManagerResult::Unknown => Answer::NoAnswer(LOST.to_owned()),
         })
+    }
+
+    fn hidden(&self, order: Vec<Placed>) -> Option<Vec<Placed>> {
+        order
+            .into_iter()
+            .map(|placed| {
+                let why = if_read(&placed.why, self.tracker.hide(&placed.why))?;
+                Some(Placed { why, ..placed })
+            })
+            .collect()
     }
 
     pub fn stop(&self) -> Result<(), LeaseLost> {
@@ -386,17 +392,12 @@ impl Asker<'_> {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Option<Asked>> {
-        self.asked.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(self.asked)
     }
 
     fn warn(&self, what: &str, error: &str) {
         tracing::warn!(project = %self.project.id, "factory: {what}: {error}");
     }
-}
-
-fn wrote(read: &ReleaseManagerRead, started_at: &str) -> bool {
-    let head = (!read.head.is_empty()).then_some(read.head.as_str());
-    receipt::read_only_session_wrote(started_at, head, &read.status)
 }
 
 #[cfg(test)]
@@ -429,6 +430,7 @@ mod tests {
         AlwaysHeld, Call, FakeWorker, FleetView, Guard, ReleaseManagerRead, ReleaseManagerResult,
         ReleaseManagerState, StoreView, Target, WorkerError,
     };
+    use crate::secrets::HIDDEN_UNREADABLE;
     use crate::workspaces::{Checkout, Setup};
 
     const REPO: &str = "acme/app";
@@ -883,6 +885,44 @@ mod tests {
         assert_eq!(order[1].why, "large");
     }
 
+    fn unread(desk: &mut Desk) {
+        desk.tracker = FakeGitHub::new(
+            "fleet",
+            std::sync::Arc::new(|_: &str| HIDDEN_UNREADABLE.to_owned()),
+        );
+    }
+
+    #[test]
+    fn an_answer_read_while_the_secrets_cannot_be_is_read_again_with_its_reasons() {
+        let mut desk = Desk::started();
+        unread(&mut desk);
+        for _ in 1..UNSEEN_PASSES {
+            desk.reads(answered());
+            assert_eq!(desk.follow(), Answer::Running);
+        }
+        assert_eq!(desk.free(), 0);
+        desk.tracker = FakeGitHub::new("fleet", hiding(TOKEN));
+        desk.reads(answered());
+        assert_eq!(
+            desk.follow(),
+            Answer::Order(vec![placed(9, "small"), placed(12, "large")])
+        );
+        desk.ended();
+    }
+
+    #[test]
+    fn an_answer_whose_secrets_stay_unread_is_no_answer() {
+        let mut desk = Desk::started();
+        unread(&mut desk);
+        for _ in 1..UNSEEN_PASSES {
+            desk.reads(answered());
+            assert_eq!(desk.follow(), Answer::Running);
+        }
+        desk.reads(answered());
+        assert_eq!(desk.follow(), Answer::NoAnswer(UNREAD.into()));
+        desk.ended();
+    }
+
     #[test]
     fn an_order_that_is_not_of_what_was_asked_is_no_answer() {
         for order in [
@@ -899,19 +939,34 @@ mod tests {
 
     #[test]
     fn a_read_with_an_empty_head_is_no_commit_and_its_paths_still_count() {
-        let wrote = |head: &str, status: &[&str]| {
-            let read = ReleaseManagerRead {
-                state: ReleaseManagerState::Running,
-                head: head.into(),
-                status: status.iter().map(|path| path.to_string()).collect(),
-            };
-            super::wrote(&read, TIP)
-        };
-        assert!(!wrote("", &[]));
-        assert!(wrote("", &["README.md"]));
-        assert!(!wrote(TIP, &[]));
-        assert!(wrote(TIP, &["README.md"]));
-        assert!(wrote(&"f".repeat(40), &[]));
+        for (head, status, wrote) in [
+            (String::new(), vec![], false),
+            (String::new(), vec!["README.md".to_owned()], true),
+            (TIP.to_owned(), vec![], false),
+            (TIP.to_owned(), vec!["README.md".to_owned()], true),
+            ("f".repeat(40), vec![], true),
+        ] {
+            let desk = Desk::started();
+            desk.worker.on_release_manager_state(Ok(ReleaseManagerRead {
+                state: answered(),
+                head: head.clone(),
+                status: status.clone(),
+            }));
+            let answer = desk.follow();
+            if wrote {
+                assert_eq!(
+                    answer,
+                    Answer::NoAnswer(WROTE.into()),
+                    "{head:?} {status:?}"
+                );
+            } else {
+                assert!(
+                    matches!(answer, Answer::Order(_)),
+                    "{head:?} {status:?}: {answer:?}"
+                );
+            }
+            desk.ended();
+        }
     }
 
     #[test]

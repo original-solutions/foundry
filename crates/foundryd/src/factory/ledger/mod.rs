@@ -17,7 +17,7 @@
 //! the data to its last [`OUTPUT_LIMIT`] bytes, and the cause's as the runner cuts them.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 #[cfg(test)]
 #[cfg(not(macos_check))]
@@ -26,6 +26,7 @@ use foundry_proto::factory::{CouncilSettleRecord, FactoryBody, RunEvent, RunId};
 use foundry_proto::ids::MachineId;
 use serde_json::Value;
 
+use crate::lock::lock;
 use crate::store::{Applied, Store, StoreError};
 
 use events::{Cause, Event, Outcome, PrEnd, names};
@@ -270,7 +271,7 @@ impl Ledger {
     /// The store, locked. A task that panicked while holding it leaves it consistent: SQLite
     /// rolls back what it did not commit.
     pub(in crate::factory) fn lock(&self) -> MutexGuard<'_, Store> {
-        self.store.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.store)
     }
 
     /// Writes `event` as the next event of `run`, stamped with this ledger's generation and the
@@ -351,7 +352,7 @@ impl Ledger {
         // that order.
         let mut store = self.lock();
         let before = store.revision()?;
-        let mut tallies = self.tallies.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut tallies = lock(&self.tallies);
         let tally = tallies.entry(run.clone()).or_default();
         // Only the events stored since the ledger last read the run are read, so a write does
         // not read the run's whole history again. A run once finished stays finished, so it is
@@ -396,7 +397,7 @@ impl Ledger {
         if stored {
             tally.settle();
             let after = store.revision().ok();
-            let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut cache = lock(&self.cache);
             match after {
                 Some(after) if cache.at(before).is_some() => {
                     cache.revision = Some(after);

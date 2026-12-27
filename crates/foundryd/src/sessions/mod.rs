@@ -531,66 +531,11 @@ impl Sessions {
         worktree: &Path,
         resume: &Resume,
     ) -> Result<TerminalId, SessionError> {
-        self.resume_with(worktree, resume, None).await
-    }
-
-    pub async fn start_codex(
-        &self,
-        workspace: WorkspaceId,
-        worktree: &Path,
-        model: &str,
-        prompt: Option<&str>,
-        choice: &StartChoice,
-        account: &codex::Account,
-    ) -> Result<SessionId, SessionError> {
-        let inner = self.inner.clone();
-        let (worktree, model) = (worktree.to_path_buf(), model.to_owned());
-        let (choice, account) = (choice.clone(), account.clone());
-        let prompt = prompt.and_then(first_prompt);
-        tokio::spawn(async move {
-            let kind = Kind::Codex(&choice, &account);
-            inner
-                .start_kind(workspace, &worktree, &model, prompt.as_deref(), kind)
-                .await
-        })
-        .await?
-    }
-
-    pub async fn resume_codex(
-        &self,
-        worktree: &Path,
-        resume: &Resume,
-        key: Option<codex::Key>,
-    ) -> Result<TerminalId, SessionError> {
-        if resume.provider != Provider::Codex {
-            return Err(SessionError::Refused(
-                "this session does not run Codex, so Codex cannot resume it.".into(),
-            ));
-        }
-        self.resume_with(worktree, resume, key).await
-    }
-
-    async fn resume_with(
-        &self,
-        worktree: &Path,
-        resume: &Resume,
-        key: Option<codex::Key>,
-    ) -> Result<TerminalId, SessionError> {
-        let codex = match (resume.provider, &resume.account) {
-            (Provider::Codex, Some(account)) => Some(codex::Account {
-                account: account.clone(),
-                key,
-            }),
-            _ => None,
-        };
         let inner = self.inner.clone();
         let (worktree, resume) = (worktree.to_path_buf(), resume.clone());
         tokio::spawn(async move {
             let model = resume.model.clone();
-            let kind = match &codex {
-                Some(account) => Kind::CodexResume(&resume, account),
-                None => Kind::Resume(&resume),
-            };
+            let kind = Kind::Resume(&resume);
             inner
                 .start_kind_with_terminal(resume.workspace, &worktree, &model, None, kind)
                 .await
@@ -755,14 +700,9 @@ impl Inner {
             gate,
             resume,
             choice,
-            codex,
         } = parts;
         refuse_scheduled_factory(choice.origin, factory)?;
-        if codex.is_none() && resume.is_some_and(|resume| resume.provider != Provider::Claude) {
-            return Err(SessionError::Refused(
-                "this session's agent or its account cannot be resumed by this start.".into(),
-            ));
-        }
+        let provider = resume.map_or(choice.provider, |resume| resume.provider);
         let id = factory.map_or_else(SessionId::random, |f| f.id);
         let Prepared {
             token,
@@ -770,14 +710,19 @@ impl Inner {
             bound,
             prompt,
             agent,
-        } = match codex {
-            Some(account) => {
-                self.prepare_codex(id, worktree, model, prompt, parts, account)
-                    .await?
-            }
-            None => {
+        } = match provider {
+            Provider::Claude => {
                 self.prepare_claude(id, workspace, worktree, prompt, parts)
                     .await?
+            }
+            Provider::Codex if factory.is_none() => {
+                self.prepare_codex(id, worktree, model, prompt, parts)
+                    .await?
+            }
+            Provider::Codex | Provider::Unknown => {
+                return Err(SessionError::Refused(
+                    "this build cannot start or resume a session on this agent here.".into(),
+                ));
             }
         };
 
@@ -1217,13 +1162,21 @@ impl Inner {
         model: &str,
         prompt: Option<&str>,
         parts: Parts<'_>,
-        account: &codex::Account,
     ) -> Result<Prepared, SessionError> {
-        if account.account.identity.is_key() && account.key.is_none() {
-            return Err(SessionError::Refused(
-                "this session's account is an API key, and the start was given no key.".into(),
-            ));
-        }
+        let choice = parts.choice;
+        let account = match parts.resume.map(|resume| &resume.account) {
+            Some(Some(bound)) => self.login.resume_codex(bound).await?,
+            Some(None) => {
+                return Err(SessionError::Refused(
+                    "this Codex session has no account on record, so it cannot be resumed.".into(),
+                ));
+            }
+            None => {
+                self.login
+                    .choose_codex(choice.account.as_ref(), choice.try_again)
+                    .await?
+            }
+        };
         let shared = self.on_store(|store| store.settings_shared()).await?;
         let home = PathBuf::from(&account.account.directory);
         let profile = codex::profile_path(&home, id);
@@ -1237,7 +1190,7 @@ impl Inner {
             let skills_folder = crate::skills::folder(&self.data, id);
             let hub_home = self.hub_home();
             let (worktree, prompt) = (worktree.to_path_buf(), prompt.map(str::to_owned));
-            let effort = parts.choice.effort.clone();
+            let effort = choice.effort.clone();
             let before = parts
                 .resume
                 .map(|resume| codex::profile_path(&home, resume.from));
@@ -1309,7 +1262,7 @@ impl Inner {
                 model: model.to_owned(),
                 conversation: parts.resume.map(|resume| resume.conversation.clone()),
                 first,
-                account: account.clone(),
+                account,
             }),
         })
     }
@@ -2595,6 +2548,7 @@ struct FirstPrompt {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StartChoice {
+    pub provider: Provider,
     pub account: Option<IdentityKey>,
     pub try_again: bool,
     pub effort: Option<String>,
@@ -2604,6 +2558,7 @@ pub struct StartChoice {
 }
 
 static PLAIN: StartChoice = StartChoice {
+    provider: Provider::Claude,
     account: None,
     try_again: false,
     effort: None,
@@ -2619,8 +2574,6 @@ enum Kind<'a> {
     Gate(&'a FactoryLaunch),
     Resume(&'a Resume),
     FactoryResume(&'a FactoryLaunch, &'a Resume),
-    Codex(&'a StartChoice, &'a codex::Account),
-    CodexResume(&'a Resume, &'a codex::Account),
 }
 
 #[derive(Clone, Copy)]
@@ -2629,7 +2582,6 @@ struct Parts<'a> {
     gate: bool,
     resume: Option<&'a Resume>,
     choice: &'a StartChoice,
-    codex: Option<&'a codex::Account>,
 }
 
 impl<'a> Kind<'a> {
@@ -2639,7 +2591,6 @@ impl<'a> Kind<'a> {
             gate: false,
             resume: None,
             choice: &PLAIN,
-            codex: None,
         };
         match self {
             Kind::Plain(choice) => Parts { choice, ..plain },
@@ -2659,16 +2610,6 @@ impl<'a> Kind<'a> {
             Kind::FactoryResume(launch, resume) => Parts {
                 factory: Some(launch),
                 resume: Some(resume),
-                ..plain
-            },
-            Kind::Codex(choice, account) => Parts {
-                choice,
-                codex: Some(account),
-                ..plain
-            },
-            Kind::CodexResume(resume, account) => Parts {
-                resume: Some(resume),
-                codex: Some(account),
                 ..plain
             },
         }

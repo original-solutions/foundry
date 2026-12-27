@@ -1,13 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use foundry_proto::factory::{QueueRecord, RunEvent, RunId, RunQueue};
+use foundry_proto::factory::{QueuePlace, QueueRecord, RunEvent, RunId, RunQueue};
 
 use super::candidate;
 use super::entry::{Facts, Project};
 use super::history::{self, Made, Now, Past, Written};
 use super::landed;
+use super::orders::Orders;
 use super::rules::{
-    Built, Candidate, Check, CheckState, Content, Landing, Merged, Place, Pull, StepOut,
+    Built, Candidate, Check, CheckState, Content, Landing, Merged, Named, Place, Pull, StepOut,
 };
 use crate::factory::config::ProjectConfig;
 use crate::factory::github::read::{CommitShape, Comparison};
@@ -37,6 +38,7 @@ pub struct Queues {
     pub(super) landed: BTreeMap<u64, landed::Read>,
     pub(super) verified: BTreeSet<String>,
     pub(super) untested: Option<(u64, String)>,
+    pub(super) orders: Orders,
 }
 
 #[derive(Clone, Debug)]
@@ -77,7 +79,7 @@ pub(super) struct Member {
     pub(super) events: Vec<RunEvent>,
     pub(super) past: Past,
     pub(super) now: Now,
-    pub(super) blocks: u32,
+    pub(super) blocks: Vec<u64>,
     older: Past,
 }
 
@@ -87,7 +89,7 @@ impl Member {
         pull: u64,
         events: Vec<RunEvent>,
         older: Past,
-        blocks: u32,
+        blocks: Vec<u64>,
         config: &ProjectConfig,
     ) -> Member {
         let history = history::read(&events);
@@ -117,7 +119,7 @@ impl Member {
             self.pull,
             events,
             self.older.clone(),
-            self.blocks,
+            self.blocks.clone(),
             config,
         );
         Ok(())
@@ -203,7 +205,7 @@ impl Gathered {
 pub(super) fn gather(
     ctx: &RunContext<'_>,
     config: &ProjectConfig,
-    blocks: &BTreeMap<u64, u32>,
+    blocks: &BTreeMap<u64, Vec<u64>>,
     only: Option<&BTreeSet<RunId>>,
 ) -> Result<Gathered, RunError> {
     let wanted = |run: &RunId| only.is_none_or(|only| only.contains(run));
@@ -262,7 +264,7 @@ pub(super) fn gather(
             continue;
         };
         let older = ended.remove(&pull).unwrap_or_default();
-        let blocks = blocks.get(&run.issue()).copied().unwrap_or_default();
+        let blocks = blocks.get(&run.issue()).cloned().unwrap_or_default();
         members.push(Member::read(run, pull, events, older, blocks, config));
     }
     Ok(Gathered { members, ended })
@@ -282,8 +284,8 @@ pub(super) fn state_of(check: &RefCheck) -> Check {
     }
 }
 
-pub(super) fn blocked(ctx: &RunContext<'_>) -> BTreeMap<u64, u32> {
-    let mut blocked = BTreeMap::new();
+pub(super) fn blocked(ctx: &RunContext<'_>) -> BTreeMap<u64, Vec<u64>> {
+    let mut blocked = BTreeMap::<u64, Vec<u64>>::new();
     for other in ctx
         .snapshot
         .as_deref()
@@ -302,7 +304,7 @@ pub(super) fn blocked(ctx: &RunContext<'_>) -> BTreeMap<u64, u32> {
             .map(|blocker| blocker.number)
             .collect();
         for issue in blockers {
-            *blocked.entry(issue).or_default() += 1;
+            blocked.entry(issue).or_default().push(other.number);
         }
     }
     blocked
@@ -363,7 +365,7 @@ pub(super) fn pulls(
                 number: member.pull,
                 issue: member.run.issue(),
                 head,
-                blocks: member.blocks,
+                blocks: u32::try_from(member.blocks.len()).unwrap_or(u32::MAX),
                 ready_ms: member.ready_ms,
                 marked: record
                     .and_then(|record| record.next.iter().position(|run| *run == member.run))
@@ -373,6 +375,19 @@ pub(super) fn pulls(
                 built: member.past.built,
                 candidate,
                 earlier,
+            })
+        })
+        .collect()
+}
+
+pub(super) fn named(members: &[Member], order: &[QueuePlace]) -> Vec<Named> {
+    order
+        .iter()
+        .filter_map(|place| {
+            let member = members.iter().find(|member| member.run == place.run)?;
+            Some(Named {
+                pull: member.pull,
+                head: place.head.clone(),
             })
         })
         .collect()

@@ -1,0 +1,9 @@
+{
+  "cwd": "~/codex-contract-2147/run3/target/tmp/.tmpl1g2PA/foundry/worktrees/w",
+  "hook_event_name": "Interrupt",
+  "model": "gpt-6.3-astra",
+  "permission_mode": "default",
+  "session_id": "01a2aac7-93a3-76e0-97d0-da1d2cdf9c5f",
+  "transcript_path": "~/codex-contract-2147/run3/target/tmp/.tmpl1g2PA/foundry/accounts/key/sessions/2026/12/25/rollout-2026-12-25T11-18-55-01a2aac7-93a3-76e0-97d0-da1d2cdf9c5f.jsonl",
+  "turn_id": "01a2aac7-93ea-71a3-9783-185e35e3a74b"
+}

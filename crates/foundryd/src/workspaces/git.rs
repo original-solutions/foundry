@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -99,10 +99,10 @@ impl Inner {
         staging: &Path,
         kept: &Path,
         refs: &BTreeMap<String, String>,
-    ) -> Result<(), WorkspaceError> {
+    ) -> Result<bool, WorkspaceError> {
         if !plain_objects(kept).await {
             remove_any(kept).await?;
-            return Ok(());
+            return Ok(false);
         }
         let objects = staging.join("objects");
         remove_any(&objects).await?;
@@ -115,7 +115,44 @@ impl Inner {
             .map(|(reference, at)| format!("{at} {reference}\n"))
             .collect();
         tokio::fs::write(staging.join("packed-refs"), packed).await?;
-        Ok(())
+        Ok(true)
+    }
+
+    pub(super) async fn borrow_from(
+        &self,
+        staging: &Path,
+        clone: &Path,
+        refs: &BTreeMap<String, String>,
+    ) -> Result<(), WorkspaceError> {
+        let commits: BTreeSet<&String> = refs.values().collect();
+        if commits.is_empty() {
+            return Ok(());
+        }
+        let wanted: String = commits
+            .iter()
+            .map(|at| format!("+{at}:refs/borrowed/{at}\n"))
+            .collect();
+        let list = staging.join("borrowed");
+        tokio::fs::write(&list, wanted).await?;
+        let list = tokio::fs::File::open(&list).await?.into_std().await;
+        self.run_git(
+            staging,
+            None,
+            None,
+            "fetch",
+            [
+                OsStr::new("--quiet"),
+                OsStr::new("--no-tags"),
+                OsStr::new("--no-write-fetch-head"),
+                OsStr::new("--no-auto-gc"),
+                OsStr::new("--stdin"),
+                OsStr::new("--"),
+                clone.as_os_str(),
+            ],
+            list.into(),
+        )
+        .await
+        .map(|_| ())
     }
 
     pub(super) async fn keep_from(&self, staging: &Path, kept: &Path) -> io::Result<()> {
@@ -292,7 +329,7 @@ impl Inner {
         .map(|_| ())
     }
 
-    async fn remote_head(
+    pub(super) async fn remote_head(
         &self,
         dir: &Path,
         repo: &str,
@@ -474,7 +511,8 @@ impl Inner {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        self.run_git(dir, index, None, command, args).await
+        self.run_git(dir, index, None, command, args, Stdio::null())
+            .await
     }
 
     async fn git_with<I, S>(
@@ -489,7 +527,7 @@ impl Inner {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        self.run_git(dir, None, Some((auth, repo)), command, args)
+        self.run_git(dir, None, Some((auth, repo)), command, args, Stdio::null())
             .await
     }
 
@@ -500,6 +538,7 @@ impl Inner {
         auth: Option<(&GitAuth, &str)>,
         command: &'static str,
         args: I,
+        stdin: Stdio,
     ) -> Result<String, WorkspaceError>
     where
         I: IntoIterator<Item = S>,
@@ -519,7 +558,7 @@ impl Inner {
             .args(args)
             .current_dir(dir)
             .env("GIT_TERMINAL_PROMPT", "0")
-            .stdin(Stdio::null());
+            .stdin(stdin);
         let out = match process::output_within(&mut run, self.git_within).await {
             Some(Ok(out)) => out,
             Some(Err(e)) => return Err(failed(format!("git could not be run: {e}"))),

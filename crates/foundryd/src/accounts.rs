@@ -824,11 +824,7 @@ impl Inner {
     }
 
     async fn left_removed(&self, provider: Provider, identity: &IdentityKey) {
-        let mut changes = self
-            .store
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .changes();
+        let mut changes = lock(&self.store).changes();
         loop {
             let held = identity.clone();
             let still = on_store(&self.store, move |store| {
@@ -1231,7 +1227,7 @@ pub(crate) fn key_name(id: AccountId) -> String {
     format!("{PROVIDER_KEY_PREFIX}{id}")
 }
 
-fn url_name(id: AccountId) -> String {
+pub(crate) fn url_name(id: AccountId) -> String {
     format!("{PROVIDER_URL_PREFIX}{id}")
 }
 

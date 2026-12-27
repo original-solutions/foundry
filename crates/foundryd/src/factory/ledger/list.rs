@@ -11,7 +11,7 @@
 //! of it a listing needs are read here, by the runner's rules.
 
 use std::collections::BTreeSet;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
 
 use foundry_proto::factory::{RunEvent, RunId};
 
@@ -20,6 +20,7 @@ use super::events::{Event, PrEnd, names};
 use super::read::events;
 use super::steps::Step;
 use crate::factory::lifecycle::State;
+use crate::lock::lock;
 use crate::store::{Store, StoreError};
 
 impl Ledger {
@@ -28,14 +29,14 @@ impl Ledger {
         let key = repo.to_ascii_lowercase();
         let revision = self.lock().revision()?;
         {
-            let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            let cache = lock(&self.cache);
             if let Some(hit) = cache.at(revision).and_then(|c| c.runs.get(&key)) {
                 return Ok(hit.clone());
             }
         }
         let listed = runs_with_events(&self.store, repo)?;
         if !listed.has_unreadable && self.lock().revision()? == revision {
-            let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut cache = lock(&self.cache);
             let cache = cache.at_mut(revision);
             cache.runs.insert(key, listed.runs.clone());
             cache.events.extend(listed.events);
@@ -213,11 +214,6 @@ fn unfinished(
     }
 }
 
-/// `store`, locked. A task that panicked while holding it leaves it consistent.
-fn locked(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
-    store.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// Every run of `repo` (`owner/name`, in any case) that is not finished, in run id order, with
 /// any whose events cannot be read last.
 ///
@@ -241,12 +237,10 @@ struct ListedRuns {
 
 fn runs_with_events(store: &Mutex<Store>, repo: &str) -> Result<ListedRuns, StoreError> {
     let pending = {
-        let st = locked(store);
+        let st = lock(store);
         not_finished(&st, st.runs_of(repo)?, repo)?
     };
-    Ok(unfinished(pending, |id| {
-        unless_finished(&locked(store), id)
-    }))
+    Ok(unfinished(pending, |id| unless_finished(&lock(store), id)))
 }
 
 pub fn unfinished_events(
@@ -280,10 +274,10 @@ pub fn issue_runs(
     issue: u64,
 ) -> Result<Vec<RunInfo>, StoreError> {
     let pending = {
-        let st = locked(store);
+        let st = lock(store);
         not_finished(&st, of_issue(st.runs_of(repo)?, issue), repo)?
     };
-    Ok(unfinished(pending, |id| unless_finished(&locked(store), id)).runs)
+    Ok(unfinished(pending, |id| unless_finished(&lock(store), id)).runs)
 }
 
 /// The runs among `ids` of `issue`.
@@ -460,16 +454,14 @@ fn cap_reason(reason: &str) -> String {
 /// One summary per run of `repo` (`owner/name`, in any case), finished runs included, in run
 /// id order with any whose events cannot be read last.
 pub fn summaries(store: &Mutex<Store>, repo: &str) -> Result<Vec<RunSummary>, StoreError> {
-    let ids = locked(store).runs_of(repo)?;
-    Ok(summaries_of(ids, |id| events(&locked(store), id)))
+    let ids = lock(store).runs_of(repo)?;
+    Ok(summaries_of(ids, |id| events(&lock(store), id)))
 }
 
 /// One summary per run among `ids`, as [`summaries`] gives them: in run id order, with any whose
 /// events cannot be read last. Only those runs' events are read, each under one lock.
 pub fn run_summaries(store: &Mutex<Store>, ids: &BTreeSet<RunId>) -> Vec<RunSummary> {
-    summaries_of(ids.iter().cloned().collect(), |id| {
-        events(&locked(store), id)
-    })
+    summaries_of(ids.iter().cloned().collect(), |id| events(&lock(store), id))
 }
 
 /// One summary per run among `ids`, each run's events got from `read`, unreadable ones last.

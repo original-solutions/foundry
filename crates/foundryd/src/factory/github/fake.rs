@@ -8,7 +8,7 @@
 //! and a label write it answers well is counted for its repo, as the `gh` seam counts it.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{RunId, TurnMode};
@@ -19,10 +19,10 @@ use super::read::{
     CheckState, CheckStatus, CommitShape, ComparedFile, Comparison, EditEntry, EditHistory,
     FactoryIdentity, Feedback, InstructorWords, IssueDetail, IssueLabels, IssueSnapshot,
     IssueSummary, LabelChange, LabelName, Listing, MAX_COMPARED_FILES, MergeState, Mergeable,
-    MergedHold, MergedPull, OpenPullRequest, PullFile, PullHead, PullRequest, PullSummary,
-    PullToMerge, RefAsked, RefCheck, RefJob, RefRun, ReviewState, RulesetView, SnapshotIssue,
-    Timeline, TimelineNode, WordsRead, WorkflowRun, edited_since, factory_state, full_id,
-    is_instructor, judge_approval, judge_claimed_approval, judge_merged_hold, plain_label,
+    MergedHold, MergedPull, OpenPullRequest, PullChange, PullFile, PullHead, PullRequest,
+    PullSummary, PullToMerge, RefAsked, RefCheck, RefJob, RefRun, ReviewState, RulesetView,
+    SnapshotIssue, Timeline, TimelineNode, WordsRead, WorkflowRun, edited_since, factory_state,
+    full_id, is_instructor, judge_approval, judge_claimed_approval, judge_merged_hold, plain_label,
     text_changes_since, timeline_reaches, words_of_the_issue,
 };
 use super::write::{
@@ -37,6 +37,7 @@ use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::approval::Approval;
 use crate::factory::text::sha256;
 use crate::factory::worker::Target;
+use crate::lock::lock;
 use crate::workspaces::{Checks, PrState, Review};
 
 /// A tracker that answers from a script and records every call.
@@ -103,7 +104,7 @@ impl FakeTracker {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Script> {
-        self.script.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.script)
     }
 }
 
@@ -179,10 +180,7 @@ impl TextChecked {
 
     /// Each text check's `since` and instructors, in order.
     pub fn checked(&self) -> Vec<(String, Vec<String>)> {
-        self.checked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        lock(&self.checked).clone()
     }
 
     fn fake_ref(&self) -> &FakeTracker {
@@ -191,7 +189,7 @@ impl TextChecked {
 }
 
 impl Tracker for TextChecked {
-    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks);
+    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks);
 
     fn default_branch(&self, _: &str) -> Result<String, TrackerError> {
         Ok("main".into())
@@ -215,10 +213,7 @@ impl Tracker for TextChecked {
         instructors: &[String],
         _: &[String],
     ) -> Result<TextCheck, TrackerError> {
-        self.checked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push((since.to_owned(), instructors.to_vec()));
+        lock(&self.checked).push((since.to_owned(), instructors.to_vec()));
         self.check.clone()
     }
 }
@@ -254,6 +249,7 @@ pub enum Op {
     OpenPullRequestsClosing,
     Checks,
     PullRequestFiles,
+    PullRequestChange,
     ActionsChecks,
     BranchRules,
     Ruleset,
@@ -360,6 +356,7 @@ impl Op {
             | Op::OpenPullRequestsClosing
             | Op::Checks
             | Op::PullRequestFiles
+            | Op::PullRequestChange
             | Op::ActionsChecks
             | Op::BranchRules
             | Op::Ruleset
@@ -1068,7 +1065,7 @@ struct FakeDirector {
 
 impl FakeDirector {
     fn lock(&self) -> std::sync::MutexGuard<'_, Hub> {
-        self.hub.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.hub)
     }
 
     fn call<T>(
@@ -1842,7 +1839,7 @@ impl FakeGitHub {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Hub> {
-        self.hub.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.hub)
     }
 
     fn edit(&self, repo: &str, change: impl FnOnce(&mut Repo)) {
@@ -2313,6 +2310,24 @@ impl Tracker for FakeGitHub {
             Ok(ChangedFiles {
                 files: fake.files.clone(),
                 complete: true,
+            })
+        })
+    }
+
+    fn pull_request_change(&self, repo: &str, pr: u64) -> Result<PullChange, TrackerError> {
+        self.read(Op::PullRequestChange, pr.to_string(), repo, |at| {
+            let fake = at.pulls.get(&pr).ok_or_else(not_found)?;
+            Ok(PullChange {
+                title: fake.title.clone(),
+                files: fake
+                    .files
+                    .iter()
+                    .map(|file| PullFile {
+                        path: file.filename.clone(),
+                        added: 1,
+                        removed: 0,
+                    })
+                    .collect(),
             })
         })
     }
@@ -3206,7 +3221,7 @@ mod fake_tracker_as_gh {
     }
 
     impl Tracker for Labelled {
-        crate::factory::github::forward_tracker!(fake => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks);
+        crate::factory::github::forward_tracker!(fake => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks);
 
         fn label_names(&self, _: &str) -> Result<Vec<String>, TrackerError> {
             Ok(State::ALL
@@ -4045,7 +4060,7 @@ mod fake_github_typed_calls {
                 Snapshot, ListIssues, Issue, IssueLabels, Approval, ClaimedApproval, TextCheck,
                 TextEditedSince, MergedHold, OpenBlockers, TextBlockers, ActivitySince, PrFeedback, PullRequest,
                 PullRequestText, PullRequestSummary, OpenPullRequestsOnHead, BranchMerged, OpenPullRequestsClosing, Checks,
-                PullRequestFiles, ActionsChecks, BranchRules, Ruleset, PullToMerge, WorkflowRun, PullHead,
+                PullRequestFiles, PullRequestChange, ActionsChecks, BranchRules, Ruleset, PullToMerge, WorkflowRun, PullHead,
                 ReviewState, InstructorWrote, InstructorWords,
                 SquashMessage, DefaultBranch, BranchTip, FileAt, IssueComments,
                 LabelNames, NewestOwn, DirectorComments, TypedComments, CouncilMarked,
