@@ -1099,9 +1099,9 @@ fn host_refusal(
 }
 
 fn renamed_onto_another(held: &SharedSettings, project: &Project) -> bool {
-    let renamed = held.projects.iter().any(|p| {
-        p.id == project.id && p.name.trim().to_lowercase() != project.name.trim().to_lowercase()
-    });
+    let renamed = held
+        .project(project.id)
+        .is_some_and(|p| p.name.trim().to_lowercase() != project.name.trim().to_lowercase());
     renamed && held.project_named(&project.name).is_some()
 }
 

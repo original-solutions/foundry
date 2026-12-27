@@ -1056,6 +1056,21 @@ fn count(tokens: &[String], shape: &[&str]) -> usize {
         .count()
 }
 
+fn counted(measure: impl Fn(&[String]) -> usize) -> BTreeMap<String, usize> {
+    TOKENS_PER_FILE
+        .iter()
+        .map(|(path, tokens)| (path.clone(), measure(tokens)))
+        .filter(|(_, n)| *n > 0)
+        .collect()
+}
+
+fn pinned(files: &[(&str, usize)]) -> BTreeMap<String, usize> {
+    files
+        .iter()
+        .map(|(path, n)| (path.to_string(), *n))
+        .collect()
+}
+
 fn files_that_name(name: &str) -> BTreeSet<String> {
     production_files()
         .into_keys()
@@ -3203,21 +3218,6 @@ mod rules_shared_by_modules {
 mod rules_still_copied_after_161 {
     use super::*;
 
-    fn counted(measure: impl Fn(&[String]) -> usize) -> BTreeMap<String, usize> {
-        TOKENS_PER_FILE
-            .iter()
-            .map(|(path, tokens)| (path.clone(), measure(tokens)))
-            .filter(|(_, n)| *n > 0)
-            .collect()
-    }
-
-    fn pinned(files: &[(&str, usize)]) -> BTreeMap<String, usize> {
-        files
-            .iter()
-            .map(|(path, n)| (path.to_string(), *n))
-            .collect()
-    }
-
     const LOCK: &str = "lock.rs";
 
     const OTHER_POISON: &[(&str, usize, &str)] = &[(
@@ -3421,21 +3421,6 @@ mod rules_still_copied_after_161 {
 mod rules_still_copied_after_164 {
     use super::*;
 
-    fn counted(measure: impl Fn(&[String]) -> usize) -> BTreeMap<String, usize> {
-        TOKENS_PER_FILE
-            .iter()
-            .map(|(path, tokens)| (path.clone(), measure(tokens)))
-            .filter(|(_, n)| *n > 0)
-            .collect()
-    }
-
-    fn pinned(files: &[(&str, usize)]) -> BTreeMap<String, usize> {
-        files
-            .iter()
-            .map(|(path, n)| (path.to_string(), *n))
-            .collect()
-    }
-
     fn followed_by(tokens: &[String], starts: &[&str], within: usize, wanted: &str) -> usize {
         tokens
             .iter()
@@ -3503,11 +3488,16 @@ mod rules_still_copied_after_164 {
                 ("api/error.rs", 2),
                 ("api/factory.rs", 1),
             ]),
-            "turn a CoordinatorError into an ApiError with `?` or into(); attention.rs and factory.rs name more in their answers"
+            "turn a CoordinatorError into an ApiError with `?` or into(); factory.rs adds the field and the runs, and attention.rs maps its own Refusal kinds to a status"
         );
     }
 
     fn finds_by_id(tokens: &[String], list: &str) -> usize {
+        let tokens: Vec<String> = tokens
+            .iter()
+            .filter(|token| *token != "{")
+            .cloned()
+            .collect();
         tokens
             .windows(14)
             .filter(|found| {
@@ -3558,6 +3548,7 @@ mod rules_still_copied_after_164 {
             "fn f() { settings.projects.iter().find(|p| p.id == id) }",
             "fn f() { held\n.projects\n.iter()\n.any(|project| project.id == *id) }",
             "fn f() { settings.projects.into_iter().find(|p| p.id == id) }",
+            "fn f() { held.projects.iter().any(|p| {\n p.id == project.id && p.name != project.name\n}) }",
         ] {
             assert_eq!(finds_by_id(&code_tokens(source), "projects"), 1, "{source}");
         }

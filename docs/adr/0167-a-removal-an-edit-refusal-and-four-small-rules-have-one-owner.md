@@ -8,7 +8,7 @@ Decisions [161](0161-a-rule-two-modules-share-has-one-owner.md) and [164](0164-a
 
 - Removing a file or a folder that is not there is no error. About 30 places in 22 files each looked for that error by hand.
 - A settings edit the coordinator could not make answers with a status and its own words. Thirteen route files built that answer.
-- A project was looked up by its id in the shared settings in 42 places.
+- A project was looked up by its id in the shared settings in 43 places.
 - A list of GitHub logins was searched, whatever the case, in 14 places.
 - Three modules each turned a session's text into the text to keep, or none when it was empty. Two each cut a reason to one line, and two each wrote a line end as an escape.
 - The web looked up a workspace, or its machine, by id in nine places, and spelled the keys that send (Ctrl or ⌘ with Enter) in six.
@@ -16,7 +16,7 @@ Decisions [161](0161-a-rule-two-modules-share-has-one-owner.md) and [164](0164-a
 ## Decision
 
 - `removal::gone` takes what a removal answered. The caller says its own words for any other error. `session_keys.rs` keeps its own check, because it syncs the folder only when it removed a file.
-- `CoordinatorError` becomes an `ApiError` through `From`. `api/attention.rs` and `api/factory.rs` still ask `edit_status`, because their answers hold more.
+- `CoordinatorError` becomes an `ApiError` through `From`. `api/factory.rs` still asks `edit_status`, because its answer adds the field and the runs. `api/attention.rs` still asks it too, because it maps its own `Refusal`, which holds a `CoordinatorError` as one kind, to a status.
 - `SharedSettings::project` finds a project by its id.
 - `secrets::lists_login` searches a list of logins. It sits beside `is_login`.
 - `messages::prepared`, `text::reason_line` and `text::escape_line_ends` make a text ready.
