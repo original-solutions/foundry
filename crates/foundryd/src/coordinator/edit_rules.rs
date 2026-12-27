@@ -6,14 +6,15 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
-    AGENT_PROVIDERS_SINCE, ALLOWED_MACHINES_SINCE, AWAY_SINCE, DIRECTOR_SETTINGS_SINCE,
-    HOST_GATES_SINCE, LESSONS_SINCE, MERGE_QUEUE_SINCE, OVERFLOW_SINCE, POOL_SINCE,
-    QUEUE_RECORD_SINCE, RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE,
-    SCHEDULES_SINCE,
+    AGENT_PROVIDERS_SINCE, ALLOWED_MACHINES_SINCE, AWAY_SINCE, CODEX_SEATS_SINCE,
+    DIRECTOR_SETTINGS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, MERGE_QUEUE_SINCE, OVERFLOW_SINCE,
+    POOL_SINCE, QUEUE_RECORD_SINCE, RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE,
+    SCHEDULE_EFFORT_SINCE, SCHEDULES_SINCE,
 };
 use foundry_proto::settings::{
-    CODEX_KEYS, Edit, KeptFactory, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Project,
-    ProviderAccounts, Schedule, SettingKey, SharedSettings, StampKey, learning_text, skill_name_ok,
+    CODEX_KEYS, CouncilLens, CouncilSettings, Edit, KeptFactory, LESSON_MAX_BYTES,
+    LESSONS_PER_SKILL, Lesson, Project, ProviderAccounts, Schedule, SettingKey, SharedSettings,
+    StampKey, learning_text, skill_name_ok,
 };
 use foundry_proto::units::EpochMs;
 
@@ -56,8 +57,8 @@ pub(super) fn breaks(
     if let Some(verdict) = learning_verdict(held, edit) {
         return Ok(verdict);
     }
-    if adds_codex(held, edit)
-        && let Some(why) = codex_behind(held, facts.me, &facts.protocols, AGENT_PROVIDERS_SINCE)
+    if let Some(needs) = adding_codex_needs(held, edit)
+        && let Some(why) = codex_behind(held, facts.me, &facts.protocols, needs)
     {
         return Ok(Verdict::Breaks(Refusal::in_full(why)));
     }
@@ -169,8 +170,14 @@ pub(super) fn codex_listing_refusal(
     name: &str,
     protocol: Option<u16>,
 ) -> Result<Option<String>, StoreError> {
-    if protocol.is_some_and(|speaks| speaks >= AGENT_PROVIDERS_SINCE) || !holds_codex(store, held)?
-    {
+    let needs = if has_codex_seat(&held.council) {
+        CODEX_SEATS_SINCE
+    } else if holds_codex(store, held)? {
+        AGENT_PROVIDERS_SINCE
+    } else {
+        return Ok(None);
+    };
+    if protocol.is_some_and(|speaks| speaks >= needs) {
         return Ok(None);
     }
     Ok(Some(format!(
@@ -201,7 +208,37 @@ fn is_codex(provider: Provider, identity: &IdentityKey) -> bool {
     }
 }
 
-pub(super) fn adds_codex(held: &SharedSettings, edit: &Edit) -> bool {
+fn has_codex_seat(council: &CouncilSettings) -> bool {
+    CouncilLens::ALL
+        .iter()
+        .any(|lens| council.seat(*lens).codex.is_some())
+}
+
+fn sets_codex_seat(held: &SharedSettings, council: &CouncilSettings) -> bool {
+    CouncilLens::ALL.iter().any(|lens| {
+        let codex = &council.seat(*lens).codex;
+        codex.is_some() && *codex != held.council.seat(*lens).codex
+    })
+}
+
+fn adding_codex_needs(held: &SharedSettings, edit: &Edit) -> Option<u16> {
+    if let Edit::SetCouncil { settings } = edit {
+        return sets_codex_seat(held, settings).then_some(CODEX_SEATS_SINCE);
+    }
+    adds_codex(held, edit).then_some(AGENT_PROVIDERS_SINCE)
+}
+
+fn passing_codex_needs(held: &SharedSettings, edit: &Edit) -> Option<u16> {
+    adding_codex_needs(held, edit).or_else(|| {
+        let carries = match edit {
+            Edit::SetCouncil { settings } => has_codex_seat(settings),
+            _ => CODEX_KEYS.contains(edit.key().setting()),
+        };
+        carries.then_some(AGENT_PROVIDERS_SINCE)
+    })
+}
+
+fn adds_codex(held: &SharedSettings, edit: &Edit) -> bool {
     let takes_out = |provider: &Provider,
                      set: fn(&ProviderAccounts) -> &BTreeSet<IdentityKey>,
                      kept: &BTreeSet<IdentityKey>| {
@@ -338,6 +375,12 @@ pub(super) fn held_pool(held: &SharedSettings) -> PoolMode {
         .map_or(PoolMode::Ignore, |factory| factory.pool)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct HeldCodex<'a> {
+    pub settings: &'a SharedSettings,
+    pub needs: u16,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Held<'a> {
     pub pool: PoolMode,
@@ -345,7 +388,7 @@ pub(super) struct Held<'a> {
     pub machines: Option<&'a BTreeSet<MachineId>>,
     pub queue: Option<ProjectQueue>,
     pub schedule_effort: Option<&'a str>,
-    pub codex: Option<&'a SharedSettings>,
+    pub codex: Option<HeldCodex<'a>>,
 }
 
 impl<'a> Held<'a> {
@@ -378,14 +421,13 @@ impl<'a> Held<'a> {
             machines,
             queue,
             schedule_effort,
-            codex: (adds_codex(settings, edit) || CODEX_KEYS.contains(edit.key().setting()))
-                .then_some(settings),
+            codex: passing_codex_needs(settings, edit).map(|needs| HeldCodex { settings, needs }),
         }
     }
 }
 
 pub(super) fn held_back_for_codex(speaks: u16, held: Held) -> bool {
-    held.codex.is_some() && speaks < AGENT_PROVIDERS_SINCE
+    held.codex.is_some_and(|codex| speaks < codex.needs)
 }
 
 #[cfg(test)]
@@ -594,10 +636,10 @@ pub(super) fn passed_on_refusal_of(
     held: Held,
 ) -> String {
     let setting = edit.key();
-    if let Some(settings) = held.codex
+    if let Some(codex) = held.codex
         && held_back_for_codex(speaks, held)
     {
-        return cannot_run_codex(&settings.machine_name(acting));
+        return cannot_run_codex(&codex.settings.machine_name(acting));
     }
     if held_back_for_pool(edit, speaks, held) {
         return format!(

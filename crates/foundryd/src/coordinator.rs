@@ -66,9 +66,8 @@ use std::time::Duration;
 use foundry_proto::factory::{HostRun, IdentityKey, Power, Provider, UnendedRun};
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, WorkspaceId};
 use foundry_proto::messages::{
-    AGENT_PROVIDERS_SINCE, ALLOWED_MACHINES_SINCE, AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE,
-    QUEUE_RECORD_SINCE, RE_ADDS_SINCE, RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE,
-    SCHEDULE_EFFORT_SINCE,
+    ALLOWED_MACHINES_SINCE, AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE, QUEUE_RECORD_SINCE,
+    RE_ADDS_SINCE, RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE,
 };
 #[cfg(test)]
 use foundry_proto::messages::{
@@ -1306,11 +1305,7 @@ impl Coordinator {
         } else {
             needs
         };
-        let needs = if held.codex.is_some() {
-            needs.max(AGENT_PROVIDERS_SINCE)
-        } else {
-            needs
-        };
+        let needs = held.codex.map_or(needs, |codex| needs.max(codex.needs));
         lock(&self.speaks)
             .get(&acting)
             .copied()
@@ -13551,8 +13546,7 @@ mod tests {
                     },
                 ] {
                     for protocol in [Some(BELOW_SEATS), Some(BELOW), None] {
-                        let (_dir, coordinator) =
-                            acting_here(stored(council.clone()), Some(BELOW));
+                        let (_dir, coordinator) = acting_here(stored(council.clone()), Some(BELOW));
                         assert!(!lists(&coordinator, protocol).await, "{council:?}");
                     }
                     let (_dir, coordinator) = acting_here(stored(council), Some(BELOW));
