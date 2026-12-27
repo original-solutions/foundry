@@ -5809,6 +5809,54 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_view_shows_an_account_as_soon_as_its_owner_says_it_changed() {
+        use foundry_proto::factory::{
+            AccountKind, AccountRecord, AccountStatus, IdentityKey, Plan, Provider,
+        };
+        use foundry_proto::ids::AccountId;
+
+        let (_dir, mut store) = open();
+        let (me, peer) = (machine(0), machine(2));
+        let mut kept = KeptView::default();
+        let mut read = |store: &Store| {
+            StoreView::read_kept(&mut kept, store, me, BTreeSet::new(), BTreeMap::new())
+                .unwrap()
+                .accounts()
+                .to_vec()
+        };
+        assert_eq!(read(&store), []);
+
+        let mut account = AccountRecord {
+            id: AccountId::random(),
+            owner: peer,
+            provider: Provider::Codex,
+            kind: AccountKind::ApiKey,
+            identity: IdentityKey::new("key", "ours"),
+            email: "ours".into(),
+            plan: Plan::default(),
+            directory: "/accounts/ours".into(),
+            default_login: false,
+            status: AccountStatus::Ready,
+            at_limit: None,
+            removed: false,
+        };
+        for (version, status) in [(1, AccountStatus::Ready), (2, AccountStatus::Failed)] {
+            account.status = status;
+            store
+                .apply_factory(
+                    &FactoryRecord {
+                        owner: peer,
+                        version,
+                        body: FactoryBody::Account(account.clone()),
+                    },
+                    peer,
+                )
+                .unwrap();
+            assert_eq!(read(&store), [account.clone()]);
+        }
+    }
+
+    #[test]
     fn a_kept_view_takes_the_online_and_unreachable_machines_of_each_read() {
         let (_dir, store) = open();
         let (me, m) = (machine(0), machine(1));

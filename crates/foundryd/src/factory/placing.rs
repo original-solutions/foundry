@@ -3263,6 +3263,358 @@ mod tests {
         }
     }
 
+    mod codex_seats {
+        use foundry_proto::factory::{
+            AccountKind, AccountRecord, AccountStatus, AgentCan, AgentHeld, AgentModel, ClaudeCode,
+            IdentityKey, Plan, Provider,
+        };
+        use foundry_proto::ids::AccountId;
+        use foundry_proto::messages::PROTOCOL;
+        use foundry_proto::settings::CouncilLens;
+
+        use super::*;
+
+        const PASSING: &str = "9.0.0";
+        const OLD: &str = "1.0.0";
+
+        fn able() -> AgentCan {
+            AgentCan {
+                can: true,
+                why: None,
+            }
+        }
+
+        fn held(seat: Option<AgentCan>, claude: &str) -> MachineHeld {
+            MachineHeld {
+                claude: Some(ClaudeCode {
+                    version: Some(claude.to_owned()),
+                }),
+                agents: seat
+                    .map(|seat| AgentHeld {
+                        provider: Provider::Codex,
+                        version: Some("0.180.0".into()),
+                        models: Vec::new(),
+                        seat,
+                        build: AgentCan::default(),
+                    })
+                    .into_iter()
+                    .collect(),
+                ..holds(&[LOGIN], false)
+            }
+        }
+
+        fn account(
+            owner: MachineId,
+            kind: AccountKind,
+            label: &str,
+            status: AccountStatus,
+        ) -> AccountRecord {
+            let id = AccountId::random();
+            AccountRecord {
+                id,
+                owner,
+                provider: Provider::Codex,
+                kind,
+                identity: IdentityKey::new("key", label),
+                email: label.to_owned(),
+                plan: Plan::default(),
+                directory: format!("/accounts/{id}"),
+                default_login: false,
+                status,
+                at_limit: None,
+                removed: false,
+            }
+        }
+
+        fn key(owner: MachineId, label: &str, status: AccountStatus) -> AccountRecord {
+            account(owner, AccountKind::ApiKey, label, status)
+        }
+
+        fn view(
+            machines: &[(MachineId, MachineHeld)],
+            accounts: impl IntoIterator<Item = AccountRecord>,
+        ) -> StoreView {
+            let mut view = StoreView::builder();
+            for (machine, held) in machines {
+                view = view
+                    .sample(sample(*machine, 0, 0.1))
+                    .held(*machine, held.clone())
+                    .online(*machine)
+                    .speaks(*machine, PROTOCOL);
+            }
+            for record in accounts {
+                view = view.account(record);
+            }
+            view.build()
+        }
+
+        fn on_codex(mut settings: SharedSettings, lenses: &[CouncilLens]) -> SharedSettings {
+            for lens in lenses {
+                let council = &mut settings.council;
+                let seat = match lens {
+                    CouncilLens::Correctness => &mut council.correctness,
+                    CouncilLens::ShippingRisk => &mut council.shipping_risk,
+                    CouncilLens::Intent => &mut council.intent,
+                };
+                seat.codex = Some(AgentModel {
+                    model: "gpt-5.5-codex".into(),
+                    effort: "high".into(),
+                });
+            }
+            settings
+        }
+
+        fn every() -> SharedSettings {
+            on_codex(two().2, &CouncilLens::ALL)
+        }
+
+        fn ordered(mut settings: SharedSettings, labels: &[&str]) -> SharedSettings {
+            settings
+                .accounts
+                .providers
+                .entry(Provider::Codex)
+                .or_default()
+                .order = labels
+                .iter()
+                .map(|label| IdentityKey::new("key", label))
+                .collect();
+            settings
+        }
+
+        fn named(settings: SharedSettings, named: &[(MachineId, &str)]) -> SharedSettings {
+            let listed = super::settings(named);
+            SharedSettings {
+                machines: listed.machines,
+                limits: listed.limits,
+                ..settings
+            }
+        }
+
+        fn placed(
+            view: &StoreView,
+            settings: &SharedSettings,
+            need: Need,
+        ) -> Result<MachineId, Vec<String>> {
+            let who = For::project(LOGIN, settings, ProjectId::random());
+            let taken = could_take(view, &BTreeSet::new(), who.clone(), need);
+            let placed = place_check(view, settings, who, need, &|_| 0, &ForGates::default());
+            assert_eq!(
+                placed.as_ref().ok().into_iter().collect::<Vec<_>>(),
+                taken.iter().take(1).collect::<Vec<_>>(),
+                "the gate queue asks the question a placement does"
+            );
+            placed.map_err(|refused| refused.reasons)
+        }
+
+        const NEEDS: [Need; 2] = [Need::Council, Need::Shadow];
+
+        #[test]
+        fn a_council_goes_where_the_first_codex_key_is_ready_and_never_to_the_next_key() {
+            let (b, c) = (MachineId::random(), MachineId::random());
+            let settings = named(ordered(every(), &["first", "next"]), &[(b, "b"), (c, "c")]);
+            let machines = [
+                (b, held(Some(able()), PASSING)),
+                (c, held(Some(able()), PASSING)),
+            ];
+            let accounts = [
+                key(b, "first", AccountStatus::Failed),
+                key(b, "next", AccountStatus::Ready),
+                key(c, "first", AccountStatus::Ready),
+            ];
+            let view = view(&machines, accounts);
+            for need in NEEDS {
+                assert_eq!(placed(&view, &settings, need), Ok(c), "{need:?}");
+            }
+        }
+
+        #[test]
+        fn a_council_waits_with_each_machines_reason_when_no_key_is_ready() {
+            let (b, c) = (MachineId::random(), MachineId::random());
+            let mut settings = named(ordered(every(), &["first"]), &[(b, "b"), (c, "c")]);
+            settings
+                .accounts
+                .providers
+                .get_mut(&Provider::Codex)
+                .unwrap()
+                .disabled
+                .insert(IdentityKey::new("key", "only c"));
+            let machines = [
+                (b, held(Some(able()), PASSING)),
+                (c, held(Some(able()), PASSING)),
+            ];
+            let accounts = [
+                key(b, "first", AccountStatus::Failed),
+                key(c, "only c", AccountStatus::Ready),
+            ];
+            let view = view(&machines, accounts);
+            for need in NEEDS {
+                let mut reasons = placed(&view, &settings, need).unwrap_err();
+                reasons.sort();
+                assert_eq!(
+                    reasons,
+                    ["b: first is Failed", "c: no OpenAI API key or endpoint"],
+                    "{need:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn each_status_but_ready_is_named_as_the_settings_page_names_it() {
+            for (status, word) in [
+                (AccountStatus::AtLimit, "At limit"),
+                (AccountStatus::SignedOut, "Signed out"),
+                (AccountStatus::Failed, "Failed"),
+                (AccountStatus::Unknown, "Unknown"),
+            ] {
+                let mac = MachineId::random();
+                let settings = named(every(), &[(mac, "mac")]);
+                let view = view(
+                    &[(mac, held(Some(able()), PASSING))],
+                    [key(mac, "Team key", status)],
+                );
+                assert_eq!(
+                    placed(&view, &settings, Need::Council),
+                    Err(vec![format!("mac: Team key is {word}")])
+                );
+            }
+        }
+
+        #[test]
+        fn a_chatgpt_plan_is_no_candidate_wherever_it_is_in_the_order() {
+            let mac = MachineId::random();
+            let settings = named(ordered(every(), &["plan", "ours"]), &[(mac, "mac")]);
+            let machines = [(mac, held(Some(able()), PASSING))];
+            let plan = || account(mac, AccountKind::Subscription, "plan", AccountStatus::Ready);
+            let alone = view(&machines, [plan()]);
+            assert_eq!(
+                placed(&alone, &settings, Need::Council),
+                Err(vec!["mac: no OpenAI API key or endpoint".to_owned()])
+            );
+            for kind in [AccountKind::ApiKey, AccountKind::Endpoint] {
+                let after = [plan(), account(mac, kind, "ours", AccountStatus::Ready)];
+                let view = view(&machines, after);
+                assert_eq!(placed(&view, &settings, Need::Council), Ok(mac), "{kind:?}");
+            }
+        }
+
+        #[test]
+        fn a_key_of_another_machine_or_of_claude_is_no_candidate() {
+            let (mac, other) = (MachineId::random(), MachineId::random());
+            let settings = named(every(), &[(mac, "mac")]);
+            let claude = AccountRecord {
+                provider: Provider::Claude,
+                ..key(mac, "claude", AccountStatus::Ready)
+            };
+            let removed = AccountRecord {
+                removed: true,
+                ..key(mac, "removed", AccountStatus::Ready)
+            };
+            let view = view(
+                &[(mac, held(Some(able()), PASSING))],
+                [key(other, "ours", AccountStatus::Ready), claude, removed],
+            );
+            assert_eq!(
+                placed(&view, &settings, Need::Council),
+                Err(vec!["mac: no OpenAI API key or endpoint".to_owned()])
+            );
+        }
+
+        #[test]
+        fn a_council_is_checked_for_each_agent_its_seats_use_and_for_no_other() {
+            let (codex, claude, both) = (
+                MachineId::random(),
+                MachineId::random(),
+                MachineId::random(),
+            );
+            let names = [(codex, "codex"), (claude, "claude"), (both, "both")];
+            let old = format!(
+                "Claude Code {OLD} is older than {OLDEST_PASSING}, the version the contract tests last passed on"
+            );
+            let of = |machine: MachineId| match machine {
+                m if m == codex => (codex, held(Some(able()), OLD)),
+                m if m == claude => (claude, held(None, PASSING)),
+                m => (m, held(Some(able()), PASSING)),
+            };
+            let accounts =
+                || [codex, both].map(|machine| key(machine, "ours", AccountStatus::Ready));
+            let none = SharedSettings::default();
+            let one = on_codex(SharedSettings::default(), &CouncilLens::ALL[..1]);
+            let all = on_codex(SharedSettings::default(), &CouncilLens::ALL);
+            let on = |machine: MachineId, settings: &SharedSettings, need: Need| {
+                let settings = named(settings.clone(), &names);
+                placed(&view(&[of(machine)], accounts()), &settings, need).map(|_| ())
+            };
+            let without_codex = "claude: Codex is not installed on claude.".to_owned();
+            for need in NEEDS {
+                assert_eq!(on(codex, &all, need), Ok(()), "{need:?}");
+                assert_eq!(on(codex, &one, need), Err(vec![format!("codex: {old}")]));
+                assert_eq!(on(codex, &none, need), Err(vec![format!("codex: {old}")]));
+                assert_eq!(on(claude, &all, need), Err(vec![without_codex.clone()]));
+                assert_eq!(on(claude, &one, need), Err(vec![without_codex.clone()]));
+                assert_eq!(on(claude, &none, need), Ok(()), "{need:?}");
+                for settings in [&all, &one, &none] {
+                    assert_eq!(on(both, settings, need), Ok(()), "{need:?}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_machine_that_does_not_report_it_can_run_a_seat_is_passed_over_with_a_reason() {
+            for (seat, why) in [
+                (None, "Codex is not installed on mac."),
+                (
+                    Some(AgentCan::default()),
+                    "mac has not reported that it can run a Codex seat.",
+                ),
+                (
+                    Some(AgentCan {
+                        can: false,
+                        why: Some("bwrap is not installed".into()),
+                    }),
+                    "bwrap is not installed",
+                ),
+            ] {
+                let mac = MachineId::random();
+                let settings = named(every(), &[(mac, "mac")]);
+                let view = view(
+                    &[(mac, held(seat, PASSING))],
+                    [key(mac, "ours", AccountStatus::Ready)],
+                );
+                for need in NEEDS {
+                    assert_eq!(
+                        placed(&view, &settings, need),
+                        Err(vec![format!("mac: {why}")])
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn a_need_that_no_seat_runs_for_is_not_asked_about_codex() {
+            let mac = MachineId::random();
+            let settings = named(every(), &[(mac, "mac")]);
+            let able = MachineHeld {
+                review: true,
+                skill: true,
+                ..held(None, PASSING)
+            };
+            let old = MachineHeld {
+                claude: held(None, OLD).claude,
+                ..able.clone()
+            };
+            for need in [Need::Run, Need::Gate, Need::GateSession] {
+                assert_eq!(
+                    placed(&view(&[(mac, able.clone())], []), &settings, need),
+                    Ok(mac)
+                );
+                assert!(
+                    placed(&view(&[(mac, old.clone())], []), &settings, need).is_err(),
+                    "{need:?} runs Claude whatever the seats run"
+                );
+            }
+        }
+    }
+
     mod council_seat {
         use super::*;
         use crate::sessions::claude::OLDEST_PASSING;

@@ -1072,6 +1072,116 @@ mod council {
 
 #[cfg(test)]
 #[cfg(not(macos_check))]
+mod codex_seats {
+    use foundry_proto::factory::{
+        AccountKind, AccountRecord, AccountStatus, AgentCan, AgentHeld, AgentModel, IdentityKey,
+        MachineHeld, Plan, Provider,
+    };
+    use foundry_proto::ids::AccountId;
+    use foundry_proto::messages::PROTOCOL;
+    use foundry_proto::record::{MachineSample, Record};
+    use foundry_proto::units::Bytes;
+
+    use super::*;
+    use crate::factory::worker::StoreView;
+
+    fn key(owner: MachineId, status: AccountStatus) -> AccountRecord {
+        AccountRecord {
+            id: AccountId::random(),
+            owner,
+            provider: Provider::Codex,
+            kind: AccountKind::ApiKey,
+            identity: IdentityKey::new("key", "ours"),
+            email: "ours".into(),
+            plan: Plan::default(),
+            directory: "/accounts/ours".into(),
+            default_login: false,
+            status,
+            at_limit: None,
+            removed: false,
+        }
+    }
+
+    #[test]
+    fn a_waiting_council_keeps_only_the_machines_that_could_run_its_codex_seats() {
+        let [ready, failed, without] = [(); 3].map(|()| MachineId::random());
+        let mut view = StoreView::builder()
+            .account(key(ready, AccountStatus::Ready))
+            .account(key(failed, AccountStatus::Failed));
+        for machine in [ready, failed, without] {
+            view = view
+                .sample(Record {
+                    owner: machine,
+                    version: 1,
+                    deleted: false,
+                    body: MachineSample {
+                        load_per_core: 0.1,
+                        free_memory: Bytes(8_000_000_000),
+                        free_data_volume: Bytes(100_000_000_000),
+                        sessions: 0,
+                        ..MachineSample::fixture()
+                    },
+                })
+                .held(
+                    machine,
+                    MachineHeld {
+                        logins: vec!["tom".to_owned()],
+                        sandbox: Some(true),
+                        agents: vec![AgentHeld {
+                            provider: Provider::Codex,
+                            version: None,
+                            models: Vec::new(),
+                            seat: AgentCan {
+                                can: true,
+                                why: None,
+                            },
+                            build: AgentCan::default(),
+                        }],
+                        ..Default::default()
+                    },
+                )
+                .online(machine)
+                .speaks(machine, PROTOCOL);
+        }
+        let view = view.build();
+        let project = ProjectId::random();
+        let mut state = BookState::default();
+        state.enqueue(
+            project,
+            &[Waited {
+                run: RunId::new("o/r", 8, 1).unwrap(),
+                attempt: 1,
+                kind: QueuedKind::Council,
+                ms: 5,
+                login: "tom".into(),
+            }],
+        );
+        let kept = |settings: &SharedSettings| {
+            state
+                .for_gates(
+                    &view,
+                    settings,
+                    &BTreeSet::new(),
+                    None,
+                    None,
+                    placing::Need::Council,
+                )
+                .machines
+        };
+
+        let mut settings = SharedSettings::default();
+        assert_eq!(kept(&settings), BTreeSet::from([ready, failed, without]));
+
+        settings.council.correctness.codex = Some(AgentModel {
+            model: "gpt-5.5-codex".into(),
+            effort: "high".into(),
+        });
+        assert_eq!(kept(&settings), BTreeSet::from([ready]));
+    }
+}
+
+#[cfg(test)]
+#[cfg(not(macos_check))]
 mod director_thread {
     use foundry_proto::factory::MachineHeld;
     use foundry_proto::ids::TerminalId;

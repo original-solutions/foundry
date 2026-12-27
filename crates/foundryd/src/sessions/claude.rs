@@ -6651,6 +6651,136 @@ mod account_checks {
         }
     }
 
+    mod codex_factory_work {
+        use foundry_proto::factory::AccountKind;
+
+        use super::*;
+        use crate::accounts::{key_name, url_name};
+        use crate::secrets::MemorySecrets;
+
+        struct Keys {
+            rig: Rig,
+            secrets: Arc<MemorySecrets>,
+        }
+
+        impl Keys {
+            fn new() -> Self {
+                let rig = Rig::new(None);
+                let secrets = Arc::new(MemorySecrets::default());
+                rig.login.set_secrets(secrets.clone());
+                Self { rig, secrets }
+            }
+
+            fn account(
+                &self,
+                kind: AccountKind,
+                label: &str,
+                status: AccountStatus,
+            ) -> AccountRecord {
+                let record = AccountRecord {
+                    provider: Provider::Codex,
+                    kind,
+                    identity: IdentityKey::new("key", label),
+                    ..self.rig.account(label, status)
+                };
+                self.secrets
+                    .set(&key_name(record.id), &format!("sk-{label}"))
+                    .unwrap();
+                self.secrets
+                    .set(&url_name(record.id), "https://models.test/v1")
+                    .unwrap();
+                self.rig.write(&record);
+                record
+            }
+
+            fn ordered(&self, first: &[&AccountRecord]) {
+                let mut store = self.rig.store.lock().unwrap();
+                let mut held = store.settings().unwrap();
+                held.seq += 1;
+                held.accounts
+                    .providers
+                    .entry(Provider::Codex)
+                    .or_default()
+                    .order = first.iter().map(|record| record.identity.clone()).collect();
+                store.apply_settings(held).unwrap();
+            }
+
+            async fn chosen(
+                &self,
+                try_again: bool,
+            ) -> Result<(String, String, Option<String>), (&'static str, String)> {
+                match self
+                    .rig
+                    .login
+                    .choose_codex_for_factory_work(try_again)
+                    .await
+                {
+                    Ok(bound) => {
+                        let key = bound.key.expect("factory work is paid for by a key");
+                        Ok((bound.account.directory, key.value, key.base_url))
+                    }
+                    Err(SessionError::Account { reason, said }) => Err((reason, said)),
+                    Err(other) => panic!("not an account refusal: {other}"),
+                }
+            }
+        }
+
+        const NONE: &str =
+            "Codex factory work needs an OpenAI API key or an endpoint on this machine.";
+
+        #[tokio::test]
+        async fn the_first_key_or_endpoint_pays_and_a_plan_before_it_never_does() {
+            for (kind, base_url) in [
+                (AccountKind::ApiKey, None),
+                (
+                    AccountKind::Endpoint,
+                    Some("https://models.test/v1".to_owned()),
+                ),
+            ] {
+                let keys = Keys::new();
+                let plan = keys.account(AccountKind::Subscription, "plan", AccountStatus::Ready);
+                let ours = keys.account(kind, "ours", AccountStatus::Ready);
+                keys.ordered(&[&plan, &ours]);
+                assert_eq!(
+                    keys.chosen(false).await,
+                    Ok((ours.directory, "sk-ours".to_owned(), base_url))
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_machine_with_only_a_plan_is_refused_with_the_sentence() {
+            let keys = Keys::new();
+            assert_eq!(
+                keys.chosen(false).await,
+                Err(("no_account", NONE.to_owned()))
+            );
+            keys.account(AccountKind::Subscription, "plan", AccountStatus::Ready);
+            assert_eq!(
+                keys.chosen(false).await,
+                Err(("no_account", NONE.to_owned()))
+            );
+        }
+
+        #[tokio::test]
+        async fn a_first_key_that_is_not_ready_is_refused_and_the_next_is_not_tried() {
+            for (status, refused) in [
+                (AccountStatus::Failed, "account_turn_failed"),
+                (AccountStatus::AtLimit, "account_at_limit"),
+            ] {
+                let keys = Keys::new();
+                let first = keys.account(AccountKind::ApiKey, "first", status);
+                let next = keys.account(AccountKind::ApiKey, "next", AccountStatus::Ready);
+                keys.ordered(&[&first, &next]);
+                let (reason, said) = keys.chosen(false).await.unwrap_err();
+                assert_eq!(reason, refused);
+                assert!(said.starts_with("first "), "{said}");
+                assert!(!said.contains("sk-"), "{said}");
+                assert_eq!(keys.chosen(true).await.unwrap().1, "sk-first");
+            }
+        }
+    }
+
     mod codex_checks {
         use foundry_proto::factory::AccountKind;
 
@@ -7931,6 +8061,111 @@ mod account_at_start {
             .providers
             .entry(Provider::Claude)
             .or_default()
+    }
+
+    mod factory_candidate {
+        use foundry_proto::factory::AccountKind;
+
+        use super::*;
+
+        fn key(owner: MachineId, label: &str) -> AccountRecord {
+            AccountRecord {
+                kind: AccountKind::ApiKey,
+                provider: Provider::Codex,
+                ..record(owner, label, AccountStatus::Ready)
+            }
+        }
+
+        fn ordered(me: MachineId, order: &[&str]) -> SharedSettings {
+            let mut settings = settings(me, &[]);
+            settings.accounts.providers.insert(
+                Provider::Codex,
+                foundry_proto::settings::ProviderAccounts {
+                    order: order.iter().map(|label| identity(label)).collect(),
+                    ..Default::default()
+                },
+            );
+            settings
+        }
+
+        fn codex<'a>(
+            records: &'a [AccountRecord],
+            settings: &SharedSettings,
+            me: MachineId,
+        ) -> Option<&'a str> {
+            super::super::factory_candidate(records, settings, me, Provider::Codex)
+                .map(|record| record.email.as_str())
+        }
+
+        #[test]
+        fn codex_work_takes_the_first_key_or_endpoint_and_never_a_plan() {
+            let me = MachineId::random();
+            let plan = AccountRecord {
+                kind: AccountKind::Subscription,
+                ..key(me, "plan")
+            };
+            let unknown = AccountRecord {
+                kind: AccountKind::Unknown,
+                ..key(me, "unknown")
+            };
+            let endpoint = AccountRecord {
+                kind: AccountKind::Endpoint,
+                ..key(me, "endpoint")
+            };
+            let other = key(MachineId::random(), "other");
+            let records = [other, key(me, "b"), key(me, "a"), endpoint, unknown, plan];
+            for (order, first) in [
+                (&["plan", "unknown", "other"][..], "a"),
+                (&["plan", "endpoint", "a"], "endpoint"),
+                (&["b", "endpoint"], "b"),
+                (&[], "a"),
+            ] {
+                let settings = ordered(me, order);
+                assert_eq!(codex(&records, &settings, me), Some(first), "{order:?}");
+            }
+            assert_eq!(codex(&records[4..], &ordered(me, &["plan"]), me), None);
+        }
+
+        #[test]
+        fn a_disabled_or_removed_key_is_passed_over_and_a_failed_one_is_not() {
+            let me = MachineId::random();
+            let mut settings = ordered(me, &["disabled", "removed", "failed", "ready"]);
+            let held = settings
+                .accounts
+                .providers
+                .get_mut(&Provider::Codex)
+                .unwrap();
+            held.disabled.insert(identity("disabled"));
+            held.removed.insert(identity("removed"));
+            let failed = AccountRecord {
+                status: AccountStatus::Failed,
+                ..key(me, "failed")
+            };
+            let records = [
+                key(me, "ready"),
+                failed,
+                key(me, "removed"),
+                key(me, "disabled"),
+            ];
+            assert_eq!(codex(&records, &settings, me), Some("failed"));
+        }
+
+        #[test]
+        fn claude_work_takes_the_account_a_start_would() {
+            let me = MachineId::random();
+            let records = [
+                record(me, "a@example.com", AccountStatus::Failed),
+                record(me, "b@example.com", AccountStatus::Ready),
+            ];
+            let settings = settings(me, &["b@example.com"]);
+            let candidate =
+                super::super::factory_candidate(&records, &settings, me, Provider::Claude);
+            assert_eq!(
+                candidate,
+                chosen(&records, &settings, me, Provider::Claude, None)
+            );
+            assert_eq!(candidate, Some(&records[1]));
+        }
     }
 
     const JUDGED: [(AccountStatus, bool, Result<(), Refusal>); 10] = [
