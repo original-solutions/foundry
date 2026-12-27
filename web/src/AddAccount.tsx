@@ -118,7 +118,7 @@ const signInWords: Record<AddProvider, string> = {
   codex: "Pick the machine to sign in on. A terminal opens there running codex login. Finish the sign-in in your browser, in OpenAI's own flow. Foundry never sees your token.",
 };
 
-const codeLook = "rounded bg-(--set-raised) px-1 py-px font-mono";
+const codeLook = "whitespace-nowrap rounded bg-(--set-raised) px-1 py-px font-mono";
 
 export function Words({ children }: { children: string }) {
   return children.split("`").map((part, at) =>
