@@ -2029,7 +2029,7 @@ mod codex_hooks {
         payload
     }
 
-    pub(super) async fn on_codex(f: &mut Fixture, id: SessionId) {
+    async fn on_codex(f: &mut Fixture, id: SessionId) {
         f.until_state(id, SessionState::Idle).await;
         f.server.abort();
         let _ = (&mut f.server).await;
@@ -8714,7 +8714,10 @@ mod codex_failed_turn {
         post(&f, id, &payload(PROMPT)).await;
         assert_eq!(post(&f, id, &failed(BAD_KEY)).await, SessionState::Idle);
 
-        super::codex_hooks::on_codex(&mut f, id).await;
+        held_codex(&mut f, None);
+        f.sessions.adopt().await;
+        served(&mut f).await;
+        assert_eq!(f.state(id), Some(SessionState::Idle));
         mark(&f, id, Runs::Build);
 
         assert_eq!(post(&f, id, &payload(STOP)).await, SessionState::Idle);
