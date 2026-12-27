@@ -3873,6 +3873,9 @@ mod codex_failed_turn {
             "unexpected status 429 Too Many Requests: Quota exceeded. Check your plan and billing details., url: http://localhost/responses",
             "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Add credits before retrying.",
             "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Each retry increases your bill.",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Retry after adding credits.",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. You can retry in the next billing period.",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Please try again in the new month, or pay for 20 more.",
             "Quota exceeded. Check your plan and billing details.",
         ] {
             assert_eq!(read(message), "billing_error", "{message}");
@@ -3894,6 +3897,7 @@ mod codex_failed_turn {
             "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Please retry in 20.5s.",
             "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Retry after 20 seconds.",
             "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Please try again in 20s.",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Retry after adding credits, or retry after 20 seconds.",
             "unexpected status 429 Too Many Requests: Quota exceeded. Check your plan and billing details. Please retry in 20s.",
             "unexpected status 429 Too Many Requests: Slow down., url: http://quota.localhost/quota/responses",
             "unexpected status 500 Internal Server Error: Oops.",
