@@ -82,7 +82,7 @@ Three read-only sessions review each pull request on their own, one per lens, an
 
 Each seat has a **Model**, picked as on **Factory**, and an **Effort**. A seat with no model or effort of its own uses the **Model** and **Effort** on [Factory](#factory): its picker reads `Factory's (sonnet)`, or `Factory's` while the factory's settings load, and its help ends with `Default: Factory's model, sonnet`. Choose `Factory's (medium)` in **Effort**, or press **Use default** under a value a seat holds, to give that value back to Factory's. Changes go through the bar, where a value given back reads `Factory's`.
 
-The page reads `One vendor: these seats can share blind spots.` when every seat's model runs on one provider. Every seat runs through Claude Code today, so the line always shows.
+The page reads `One vendor: these seats can share blind spots.` when all three seats are on one agent.
 
 ## Projects
 
@@ -350,7 +350,7 @@ A removal cannot be undone, and for now a removed machine cannot rejoin.
 
 ## AI accounts
 
-Which model new sessions start with, and which accounts they run on. Council seats and factory builds run on Claude.
+Which model new sessions start with, and which accounts they run on. Factory builds run on Claude.
 
 Under **Manual sessions and schedules start with**, **Provider**, **Model** and **Effort** set what a session you start from **New session** starts with. **Provider** offers only **Claude**; you pick Codex for one session at a time, when you [start it](sessions.md#start-codex). Pick the model from the list, or type another under **Custom model…**, and the effort from `low`, `medium`, `high`, `xhigh` and `max`. The list has the aliases `opus`, `sonnet`, `haiku` and `fable`, then the two newest versions of each by full id, such as `claude-opus-5-5`. An alias follows the newest version; an id stays on that version. With none set, it starts on `opus` at `high`, and an effort saved before that is not one of the five also starts at `high`. A pick is saved the moment you make it. You can change the model and effort in **New session** for that one session. A new task in the Composer takes its model from here when you start writing it, and so does a schedule you save from it. A schedule then keeps the model it was saved with, and it has no effort. The factory does not use them: its build, review and gate sessions start with **Model** and **Effort** in [Factory](#factory).
 
