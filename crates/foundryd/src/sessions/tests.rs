@@ -8790,6 +8790,50 @@ mod codex_failed_turn {
     }
 
     #[tokio::test]
+    async fn a_failed_request_then_an_interrupt_or_a_new_prompt_and_a_stop_is_idle_with_no_error() {
+        const ERROR: &str = "authentication_failed";
+        for ends in [vec![INTERRUPT], vec![PROMPT, STOP]] {
+            let (f, id, key) = on_a_key(Runs::Manual, AccountStatus::Ready).await;
+            post(&f, id, &payload(PROMPT)).await;
+            assert_eq!(post(&f, id, &failed(BAD_KEY)).await, SessionState::Working);
+
+            for hook in &ends {
+                post(&f, id, &payload(hook)).await;
+            }
+
+            assert_eq!(f.state(id), Some(SessionState::Idle), "{ends:?}");
+            assert_eq!(files_holding(f.data.path(), ERROR), Vec::<PathBuf>::new());
+            assert_eq!(held(&f, &key).status, AccountStatus::Ready, "{ends:?}");
+        }
+
+        let (f, id, _) = on_a_key(Runs::Build, AccountStatus::Ready).await;
+        post(&f, id, &payload(PROMPT)).await;
+        post(&f, id, &failed(BAD_KEY)).await;
+        assert_ne!(files_holding(f.data.path(), ERROR), Vec::<PathBuf>::new());
+    }
+
+    #[tokio::test]
+    async fn an_interrupt_straight_after_a_failed_request_of_a_seat_or_a_build_is_idle_and_adds_no_error()
+     {
+        for runs in [Runs::Seat, Runs::Build] {
+            let (f, id, key) = on_a_key(runs, AccountStatus::Ready).await;
+            post(&f, id, &payload(PROMPT)).await;
+            post(&f, id, &failed(LOST)).await;
+
+            assert_eq!(post(&f, id, &payload(INTERRUPT)).await, SessionState::Idle);
+
+            assert_eq!(turns(&f, id), Some((1, 1)), "{runs:?}");
+            assert_eq!(turn(&f, id, 1).await, failed_turn("server_error"));
+            assert_eq!(held(&f, &key).status, AccountStatus::Ready);
+
+            post(&f, id, &payload(PROMPT)).await;
+            assert_eq!(post(&f, id, &payload(STOP)).await, SessionState::Idle);
+            assert_eq!(turns(&f, id), Some((2, 2)), "{runs:?}");
+            assert_eq!(turn(&f, id, 2).await.api_error, None);
+        }
+    }
+
+    #[tokio::test]
     async fn each_failure_is_written_with_its_api_error_and_marks_its_account_as_its_row_says() {
         const SHAPE: &str = "Payment is required., url: http://127.0.0.1:9/v1/responses";
         let payment = format!("unexpected status 402 Payment Required: {SHAPE}");
