@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use foundry_proto::ids::SessionId;
 use serde_json::{Map, Value, json};
 
+use super::state::Hook;
 use super::{SessionError, claude, codex};
 
 const SSH: &str = "SSH_CONNECTION";
@@ -11,8 +12,7 @@ const SETTINGS: &str = "settings.json";
 const HOOKS: &str = ".agents/hooks.json";
 const LESSONS: &str = "lessons.json";
 const PROMPT: &str = "prompt.md";
-const TURN_EVENTS: [&str; 3] = ["SessionStart", "PreInvocation", "Stop"];
-const TOOL_EVENTS: [&str; 2] = ["PreToolUse", "PostToolUse"];
+const PRE_INVOCATION: &str = "PreInvocation";
 
 pub struct Launch {
     pub folder: PathBuf,
@@ -134,12 +134,17 @@ impl Parts<'_> {
 
 fn hooks(command: &str) -> Value {
     let run = json!([{"type": "command", "command": command}]);
-    let turns = TURN_EVENTS.map(|event| (event.to_owned(), run.clone()));
-    let tools = TOOL_EVENTS.map(|event| {
-        let matched = json!([{"matcher": "*", "hooks": run.clone()}]);
-        (event.to_owned(), matched)
-    });
-    json!({"foundry": turns.into_iter().chain(tools).collect::<Map<String, Value>>()})
+    let matched = json!([{"matcher": "*", "hooks": run.clone()}]);
+    let turns = [Hook::SessionStart, Hook::Stop]
+        .into_iter()
+        .filter_map(Hook::name)
+        .chain([PRE_INVOCATION])
+        .map(|event| (event.to_owned(), run.clone()));
+    let tools = [Hook::PreToolUse, Hook::PostToolUse]
+        .into_iter()
+        .filter_map(Hook::name)
+        .map(|event| (event.to_owned(), matched.clone()));
+    json!({"foundry": turns.chain(tools).collect::<Map<String, Value>>()})
 }
 
 fn text(path: &Path) -> Result<&str, SessionError> {
