@@ -1507,6 +1507,15 @@ const CODEX_PASSING_TEXTS: [&str; 3] = [
 
 const CODEX_SPENT_QUOTA: &str = "Quota exceeded. Check your plan and billing details.";
 
+const CODEX_LIMIT_PASSES: [&str; 6] = [
+    "persecond",
+    "perminute",
+    "perhour",
+    "retryin",
+    "retryafter",
+    "tryagainin",
+];
+
 const CODEX_STATUS_FOLLOWS: [&str; 2] =
     ["unexpected status ", "exceeded retry limit, last status: "];
 
@@ -1552,9 +1561,17 @@ fn codex_status(message: &str) -> Option<u16> {
 }
 
 fn says_the_quota_is_spent(message: &str) -> bool {
-    [CODEX_SPENT_QUOTA, "exceeded your current quota"]
-        .iter()
-        .any(|spent| message.contains(spent))
+    let has_any = |texts: &[&str]| texts.iter().any(|text| message.contains(text));
+    has_any(&[CODEX_SPENT_QUOTA, "exceeded your current quota"]) && !says_the_limit_passes(message)
+}
+
+fn says_the_limit_passes(message: &str) -> bool {
+    let letters: String = message
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    CODEX_LIMIT_PASSES.iter().any(|text| letters.contains(text))
 }
 
 async fn already_failed(
