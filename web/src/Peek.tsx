@@ -4,7 +4,7 @@ import { useLeaving } from "./Archive";
 import { changesQuery } from "./changesRead";
 import { totals } from "./changes";
 import { ageText, type FlowCard } from "./flow/place";
-import { branchOf, locate, rows, RUN_ENDED, type Located, type MachineView, type Row, type WorkspaceView } from "./fleet";
+import { branchOf, locate, rows, RUN_ENDED, workspaceIn, type Located, type MachineView, type Row, type WorkspaceView } from "./fleet";
 import { workOf, type Destination } from "./jump";
 import { addsSteps, words, type Glyph } from "./labels";
 import { topFiles } from "./lanes";
@@ -89,9 +89,9 @@ export function Peek({ at, machines, acts = [], below = false }: { at: Destinati
     );
   }
   if (at.kind === "shell") {
-    const owner = machines.find((m) => m.workspaces.some((w) => w.id === at.workspace));
-    const workspace = owner?.workspaces.find((w) => w.id === at.workspace);
-    if (!owner || !workspace) return <Shell>{null}</Shell>;
+    const found = workspaceIn(machines, at.workspace);
+    if (!found) return <Shell>{null}</Shell>;
+    const { machine: owner, workspace } = found;
     const all = rows(workspace);
     return (
       <Shell label={`Preview of ${workspace.name}`}>

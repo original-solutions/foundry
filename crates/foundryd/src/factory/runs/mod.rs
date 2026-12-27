@@ -169,7 +169,7 @@ impl RunProject {
             .chain(&self.logins)
             .chain(self.host_login.iter().filter(|_| on_host))
         {
-            if !logins.iter().any(|seen| seen.eq_ignore_ascii_case(login)) {
+            if !crate::secrets::lists_login(&logins, login) {
                 logins.push(login.clone());
             }
         }
@@ -608,7 +608,7 @@ impl<'a> RunContext<'a> {
         }
         let assignees = tracker.issue(self.repo(), issue)?.assignees;
         for login in &own {
-            if assignees.iter().any(|on| on.eq_ignore_ascii_case(login)) {
+            if crate::secrets::lists_login(&assignees, login) {
                 self.calls.tracker()?.unassign(self.repo(), issue, login)?;
             }
         }

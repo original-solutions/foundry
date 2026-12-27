@@ -936,6 +936,10 @@ impl SharedSettings {
         machine_name(&self.machines, machine)
     }
 
+    pub fn project(&self, id: ProjectId) -> Option<&Project> {
+        self.projects.iter().find(|p| p.id == id)
+    }
+
     pub fn project_named(&self, name: &str) -> Option<&Project> {
         let wanted = name.trim().to_lowercase();
         self.projects
@@ -3002,6 +3006,14 @@ pub(crate) mod tests {
             codex_seen: Box::default(),
             queue_seen: Box::default(),
         }
+    }
+
+    #[test]
+    fn a_project_is_found_by_its_id_and_an_unknown_id_finds_none() {
+        let settings = settings();
+        let held = &settings.projects[0];
+        assert_eq!(settings.project(held.id), Some(held));
+        assert_eq!(settings.project(ProjectId::random()), None);
     }
 
     #[test]

@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use super::factory::{codex_sent, known_efforts, one_word, one_word_rule};
-use super::{ApiError, Body, edit_status, on_store, unprocessable, unprocessable_field};
+use super::{ApiError, Body, on_store, unprocessable, unprocessable_field};
 use crate::coordinator::Coordinator;
 use crate::store::Store;
 
@@ -136,7 +136,7 @@ async fn save(
         .await
     {
         Ok(_) => Ok(Json(CouncilSaved { settings }).into_response()),
-        Err(e) => Err(ApiError::Rejected(edit_status(&e), e.to_string())),
+        Err(e) => Err(e.into()),
     }
 }
 

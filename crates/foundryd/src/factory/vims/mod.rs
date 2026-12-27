@@ -125,6 +125,8 @@ pub use keys::{Role, Step, key};
 
 use foundry_proto::factory::{VimsOptions, VimsSettings};
 
+use crate::factory::text::escape_line_ends;
+
 /// Vims's fleet settings in words, for an item that shows a setting's value: the login and the
 /// vCPU limit, leaving out a blank login.
 pub fn settings_text(settings: &VimsSettings) -> String {
@@ -254,7 +256,7 @@ impl Call {
     /// The command for messages, on one line, with its input shown as its size.
     pub fn text(&self) -> String {
         let mut shown = vec!["vims".to_string()];
-        shown.extend(self.argv().iter().map(|arg| one_line(arg)));
+        shown.extend(self.argv().iter().map(|arg| escape_line_ends(arg)));
         if !self.input.is_empty() {
             shown.push(format!("<{} bytes on stdin>", self.input.len()));
         }
@@ -897,11 +899,6 @@ fn change<V: Vims + ?Sized>(
         Change::read,
         "an operation, a workspace or nothing",
     )
-}
-
-/// `text` with `\r` and `\n` written as escapes.
-fn one_line(text: &str) -> String {
-    text.replace('\r', "\\r").replace('\n', "\\n")
 }
 
 /// `stdout` read by `parse`, or the call's answer that cannot be read.

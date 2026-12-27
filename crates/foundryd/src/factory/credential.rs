@@ -298,7 +298,7 @@ impl Trackers {
             None => return self.credential(repo, logins).map(given),
             Some(Chose::App { owner }) => self.app_token(&owner, self.clock.now()),
             Some(Chose::Login { login }) => {
-                if !logins.iter().any(|l| l.eq_ignore_ascii_case(&login)) {
+                if !crate::secrets::lists_login(logins, &login) {
                     return self.credential(repo, logins).map(given);
                 }
                 usable_token(&*self.secrets, &login)

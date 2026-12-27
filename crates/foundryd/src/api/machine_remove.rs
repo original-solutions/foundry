@@ -7,7 +7,7 @@
 //!
 //! The machine that serves the request cannot be removed from its own UI: that is `409`. An id
 //! the machine list does not hold is `404`. Nothing is sent when a request is refused, and an
-//! edit the coordinator could not make answers through [`edit_status`]. The machine's records
+//! edit the coordinator could not make answers through [`ApiError`]. The machine's records
 //! stay.
 
 use std::sync::{Arc, Mutex};
@@ -21,7 +21,7 @@ use foundry_proto::ids::MachineId;
 use foundry_proto::settings::Edit;
 
 use super::actions::conflict;
-use super::{ApiError, edit_status, on_store, parse_id};
+use super::{ApiError, on_store, parse_id};
 use crate::coordinator::Coordinator;
 use crate::store::Store;
 
@@ -62,7 +62,7 @@ async fn remove(
     }
     match held.coordinator.edit(Edit::RemoveMachine { id }).await {
         Ok(_) => Ok(StatusCode::NO_CONTENT.into_response()),
-        Err(e) => Err(ApiError::Rejected(edit_status(&e), e.to_string())),
+        Err(e) => Err(e.into()),
     }
 }
 

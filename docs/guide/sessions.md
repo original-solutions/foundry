@@ -46,7 +46,7 @@ Press **+**, then choose:
 Codex runs on a machine you name, and only when you pick it. Codex must be installed there ([What you need](../install.md#what-you-need)), and its account must be signed in or its key added under [Settings → AI accounts](settings.md#ai-accounts).
 
 1. In **New session**, or in **New task** with a machine picked under **on.**, open the model list. When the machine has Codex, the list has **Claude** and **Codex** at its side. When it does not, it says `Codex is not installed on <machine>.` The dialog always opens on Claude.
-2. Click **Codex**, then pick a model and an effort. With no effort picked it reads **auto** and Codex uses its own.
+2. Click **Codex**, then pick a model and an effort. When Foundry could not read the machine's Codex models, type the model's name instead. With no effort picked it reads **auto** and Codex uses its own.
 3. In **New session**, check **Account**. It names the account and what pays for it: **Subscription**, **API key** or **Endpoint**. With nothing picked, the first account in the **Codex** list that is not disabled and is on that machine is used. When that one cannot start, Foundry refuses the start and never moves on to the next. A Codex session never uses the machine's gateway.
 4. Press **Start session**, or **Start** in **New task**.
 
@@ -225,7 +225,19 @@ End and clear work for a terminal on any machine Foundry can reach. This machine
 - **Clear** removes a terminal that has already ended, with its final screen, without asking. **Clear N ended** does it for every ended terminal of a workspace. Both are in the terminal's menu.
 - **Archive** stops a workspace's terminals and removes its worktree. It is in the terminal's menu, which a card on the Flow board and the jump palette also open. When nothing in the workspace runs and no live factory run builds in it, it archives at once. Otherwise Foundry asks first. See [Archive a workspace](#archive-a-workspace) for when it still asks.
 
-When the open terminal goes, its neighbouring tab shows, or the Flow board if it was the last.
+When the open terminal goes, its neighbouring tab shows, or the Flow board if it was the last. A session you can resume is the exception: its page stays, with **Resume** on it.
+
+### Resume an ended session
+
+A session that has been sent at least one prompt can be resumed for 7 days after it ends, whether you ended it, it stopped by itself or its workspace was archived. **Resume** opens its last conversation in a new terminal, with the same agent and on the account it ran on. There are three places to press it:
+
+- The ended session's page, which reads **Ended. You can resume it until** and the date.
+- Under a session that stopped by itself, beside **Clear**, until you clear it.
+- The jump palette, under **Ended sessions**. `Enter` opens the session's page, and `Tab` lists **Resume**.
+
+If its workspace was archived, Foundry makes the worktree again from the branch. Uncommitted files lost with the worktree do not come back. **Resume** is off while the session's machine is unreachable. If Foundry refuses, the page says why. When the workspace cannot be made again, for example because its branch is gone, the page also shows **Forget**, which takes the session off the list. The agent keeps its own transcript.
+
+A factory run's session does not resume this way. It resumes through its run: see [Retry or Resume](factory.md#retry-or-resume).
 
 ### Archive a workspace
 

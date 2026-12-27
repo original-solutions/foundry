@@ -282,6 +282,20 @@ fn is_invisible_or_separator(c: char) -> bool {
     )
 }
 
+pub fn escape_line_ends(text: &str) -> String {
+    text.replace('\r', "\\r").replace('\n', "\\n")
+}
+
+pub fn reason_line(text: &str, max_chars: usize) -> String {
+    sanitize(text, false)
+        .trim()
+        .chars()
+        .take(max_chars)
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+}
+
 /// `text` with what could fake a line break, hide text or drive a terminal replaced with a
 /// space. Newline and tab are kept only when `keep_layout` is set.
 pub fn sanitize(text: &str, keep_layout: bool) -> String {
@@ -966,6 +980,20 @@ mod tests {
         for bad in ["", "+1", "-1", " 1", "1 ", "1a", "\u{0661}"] {
             assert_eq!(digits::<u64>(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_reason_is_one_trimmed_line_of_at_most_the_given_characters() {
+        assert_eq!(reason_line("  one\ntwo  ", 500), "one two");
+        assert_eq!(reason_line("one two", 4), "one");
+        assert_eq!(reason_line("ééé", 2), "éé");
+        assert_eq!(reason_line(" \n ", 5), "");
+    }
+
+    #[test]
+    fn line_ends_are_written_as_escapes() {
+        assert_eq!(escape_line_ends("a\r\nb"), "a\\r\\nb");
+        assert_eq!(escape_line_ends("a\tb"), "a\tb");
     }
 
     #[test]

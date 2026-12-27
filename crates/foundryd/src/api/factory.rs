@@ -866,14 +866,13 @@ async fn review(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Ap
                 crate::workspaces::REVIEW_RESULT,
                 crate::workspaces::REVIEW_REVIEWED,
             ] {
-                match tokio::fs::remove_file(worktree.join(stale)).await {
-                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                        return Err(ApiError::Rejected(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            format!("{stale} cannot be removed: {error}"),
-                        ));
-                    }
-                    _ => {}
+                if let Err(error) =
+                    crate::removal::gone(tokio::fs::remove_file(worktree.join(stale)).await)
+                {
+                    return Err(ApiError::Rejected(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("{stale} cannot be removed: {error}"),
+                    ));
                 }
             }
             Ok(())
@@ -1694,7 +1693,7 @@ impl View {
                 let (field, runs) = match &e {
                     CoordinatorError::Refused { field, .. } => (field.clone(), Vec::new()),
                     CoordinatorError::Conflict { field, runs, .. } => (field.clone(), runs.clone()),
-                    _ => return Err(ApiError::Rejected(edit_status(&e), e.to_string())),
+                    _ => return Err(e.into()),
                 };
                 Err(ApiError::Refused {
                     status: edit_status(&e),
@@ -2628,7 +2627,7 @@ async fn issue_labels(
         }
     };
     let settings = on_store(&view.store, |store| store.settings()).await?;
-    let Some(known) = settings.projects.iter().find(|p| p.id == project) else {
+    let Some(known) = settings.project(project) else {
         return Err(ApiError::NotFound(format!("no project {project} here")));
     };
     let Some(repo) = github_repo(&known.repo) else {
@@ -2979,7 +2978,7 @@ async fn queue_try_again(
 ) -> Result<Response, ApiError> {
     let project = parse_id(&id, "project", ProjectId)?;
     let settings = on_store(&view.store, |store| store.settings()).await?;
-    let Some(known) = settings.projects.iter().find(|p| p.id == project) else {
+    let Some(known) = settings.project(project) else {
         return Err(ApiError::NotFound(format!("no project {project} here")));
     };
     let Some(repo) = github_repo(&known.repo) else {
@@ -3564,7 +3563,7 @@ async fn merge_queue(
 ) -> Result<Response, ApiError> {
     let project = parse_id(&id, "project", ProjectId)?;
     let settings = on_store(&view.store, |store| store.settings()).await?;
-    let Some(held_project) = settings.projects.iter().find(|held| held.id == project) else {
+    let Some(held_project) = settings.project(project) else {
         return Err(ApiError::NotFound(format!("no project {project} here")));
     };
     let held = settings.project_factory.get(&project);
@@ -3651,12 +3650,12 @@ async fn project_factory(
                 rules::field::LOGINS,
             ));
         }
-        if !named.iter().any(|kept| kept.eq_ignore_ascii_case(login)) {
+        if !secrets::lists_login(&named, login) {
             named.push(login.to_owned());
         }
     }
     let settings = on_store(&view.store, |store| store.settings()).await?;
-    let Some(held_project) = settings.projects.iter().find(|p| p.id == project) else {
+    let Some(held_project) = settings.project(project) else {
         return Err(ApiError::NotFound(format!("no project {project} here")));
     };
     let refused_url = || {
@@ -3962,7 +3961,7 @@ async fn project_host(
         ));
     };
     let settings = on_store(&view.store, |store| store.settings()).await?;
-    if !settings.projects.iter().any(|p| p.id == project) {
+    if settings.project(project).is_none() {
         return Err(ApiError::NotFound(format!("no project {project} here")));
     }
     // The coordinator writes the login, so the edit is made there and answered with the setting

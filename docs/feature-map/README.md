@@ -34,7 +34,7 @@ Behaviour-level inventory of Foundry's web UI and `foundryd` commands. Agents re
 
 ### Fleet
 
-- [machines](machines.md): each machine's health, room and utilisation.
+- [machines](machines.md): each machine's health, room, storage and utilisation.
 
 ### Settings
 

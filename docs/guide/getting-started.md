@@ -21,6 +21,7 @@ Under the box, from left to right:
 - **Project.** One button per project, with its face: the two letters and colour its workspaces carry everywhere. The first one is picked. Pick the repo the task belongs to. **Projects** next to them opens the project list, described below.
 - **from.** The base branch the new branch starts from. Left empty, it reads **default branch**, and the new branch starts from the repo's default branch, whatever the repo calls it. Type a branch to start from that one.
 - **with.** The model the task's agent runs on. That agent is Claude Code unless you pick Codex. It starts on the model set under **Settings → AI accounts**, `opus` when none is set. Pick another from the list, or type one under **Custom model…**. The list has the aliases `opus`, `sonnet`, `haiku` and `fable`, then the two newest versions of each by full id, such as `claude-opus-5-5`. An alias follows the newest version; an id stays on that version. When the machine under **on.** is one you named, or this machine, and it has Codex installed, the list also offers **Codex** with its own models and efforts. See [Start Codex](sessions.md#start-codex). **let Foundry choose**, **Vims** and a repeated task run Claude.
+- **Effort.** The menu beside the model: `low`, `medium`, `high`, `xhigh` or `max`. It starts on the effort set under **Settings → AI accounts**, `high` when none is set. It reads **auto** and cannot be changed on **Vims**, or on a machine whose Foundry is too old to take one, and the agent then uses its own.
 - **on.** Only appears when the fleet has other machines or when Vims is offered. Choose **this machine**, **let Foundry choose**, a machine by name, or **Vims**. **let Foundry choose** is listed only when there are other machines. An offline machine is listed but cannot be picked. With no other machine and no Vims, the line just says "on this machine".
 - **Start.** Makes the workspace and starts the agent you picked. `Cmd+Enter` (`Ctrl+Enter` on Windows and Linux) does the same from the box.
 
@@ -59,7 +60,7 @@ If you chose **let Foundry choose** and no machine can take the task yet, nothin
 
 ## Start any later task
 
-Once the first workspace exists, there are two ways to start a task. Both use the same box, with the same project, base, model and name fields.
+Once the first workspace exists, there are two ways to start a task. Both use the same box, with the same project, base, model, effort and name fields.
 
 - **New task** in the top bar, on every page, opens the New task dialog.
 - The jump palette. Type a few words and pick the last row, **New task "your words"**, or press `⌘Enter` from any row. It opens the dialog with those words as the task, set to the project the row names, such as **in storefront** when you typed `storefront` first or have a storefront terminal open. See [Jump to anything](board.md#jump-to-anything).
@@ -106,7 +107,7 @@ The New session dialog, which adds a session to a workspace that already exists,
 
 ## Repeat a task on a schedule
 
-The **Repeat** menu in the New task dialog, beside the model, turns a task into a schedule. It reads **Don't repeat**, **Every day**, **Weekdays** or **Every week**. **Every week** adds a day menu, and each repeat adds a **Time** field. The time is in your browser's time zone, which the line names beside it. Where the dialog named a machine it now says "Runs on any machine with room", and **Start** becomes **Schedule**.
+The **Repeat** menu in the New task dialog, beside the effort, turns a task into a schedule. It reads **Don't repeat**, **Every day**, **Weekdays** or **Every week**. **Every week** adds a day menu, and each repeat adds a **Time** field. The time is in your browser's time zone, which the line names beside it. Where the dialog named a machine it now says "Runs on any machine with room", and **Start** becomes **Schedule**.
 
 ![The New task dialog set to repeat on weekdays at 09:00, with the branch it will use ending in YYMMDD-HHMM and the Schedule button](images/getting-started-repeat.png)
 
@@ -115,9 +116,9 @@ Nobody may be watching when a scheduled run works, so each run has a time limit:
 - **Stop after** is how long a run may take, from 1 to 1440 minutes. It starts at 120. **Schedule** stays off while it is out of range.
 - **Then** is what happens at the limit. **End it** ends the session. **Only tell me** leaves it running. Both put a **Scheduled session over its limit** alert in [Need you](board.md#when-something-needs-you).
 
-A session the limit ended keeps its conversation, and **Resume** carries it on. The limit does not touch a session that has finished its turn and sits idle, and once a person has sent a prompt to a scheduled session, the limit no longer applies to it.
+A session the limit ended keeps its conversation, and **Resume** carries it on, for 7 days. See [Resume an ended session](sessions.md#resume-an-ended-session). The limit does not touch a session that has finished its turn and sits idle, and once a person has sent a prompt to a scheduled session, the limit no longer applies to it.
 
-Write the task, pick the project, base and model as for any task, and press **Schedule**. The dialog says "Scheduled. Next run Mon 7 Dec, 09:00." with a **Close** button. The schedule is shared by every machine.
+Write the task, pick the project, base, model and effort as for any task, and press **Schedule**. The dialog says "Scheduled. Next run Mon 7 Dec, 09:00." with a **Close** button. The schedule is shared by every machine.
 
 When the time comes, Foundry makes a workspace and starts Claude on the task, on any machine with room. If none has room yet, the run waits in a **waiting for a machine** card, as [Let Foundry choose a machine](machines.md#let-foundry-choose-a-machine) describes. The workspace's name is the one you gave, made safe for a branch, with the date and time of the run after it, such as `update-the-dependencies-and-run-261207-0900`. The box shows the branch it will use with `YYMMDD-HHMM` in place of the date. A time that passed while no machine could start it gives one run when one can, up to ten days late, not one run for each missed time.
 
@@ -155,7 +156,7 @@ Write the tasks as a list of two or more items, one per line, each starting with
 
 ![The New task dialog with a list of three tasks, split: Split into 3 tasks pressed, Start 3, and the branch each item makes](images/getting-started-split.png)
 
-- Press it and the box lists the workspace and branch each item makes. **Start 3** makes them one after another, each with the agent you picked at work on its item, in the project, base, model and machine you picked.
+- Press it and the box lists the workspace and branch each item makes. **Start 3** makes them one after another, each with the agent you picked at work on its item, in the project, base, model, effort and machine you picked.
 - You stay where you are. The new workspaces show up on the Flow board and in the jump palette as they start.
 - An item's name is numbered as a single task's is, so a branch the repo already has does not stop it.
 - If one cannot be made, the others start all the same. The box keeps that item and says why.
