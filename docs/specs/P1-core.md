@@ -84,7 +84,7 @@ Out, and where it goes:
    worker                     worker + acting            worker
                               coordinator
         │                          │                          │
-   holder ─ PTY ─ claude      holder ─ PTY ─ claude      holder ─ PTY ─ shell
+   holder ─ PTY ─ claude      holder ─ PTY ─ codex       holder ─ PTY ─ shell
         └────────── every machine syncs its records to every other ─────────┘
                                    │
                           model gateway :8317
