@@ -18,7 +18,7 @@ const KEY_PROVIDER: &str = "foundry";
 const EFFORT: &str = "model_reasoning_effort";
 const SHORT_HOOK_SECONDS: i64 = 3;
 
-const REMOVED: [&str; 7] = [
+pub(super) const REMOVED: [&str; 7] = [
     "OPENAI_API_KEY",
     "CODEX_API_KEY",
     "CODEX_ACCESS_TOKEN",
