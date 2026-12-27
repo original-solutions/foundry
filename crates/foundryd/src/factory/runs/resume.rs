@@ -287,7 +287,6 @@
 //! - `is not resumed once a relaunch is decided, and nothing is written`
 
 use std::collections::BTreeSet;
-use std::sync::PoisonError;
 use std::time::Duration;
 
 use foundry_proto::factory::{RunEvent, RunId};
@@ -325,6 +324,7 @@ use crate::factory::messages::{
 };
 use crate::factory::text;
 use crate::factory::worker::{self, CreateWorkspace, FleetView, Target, WorkerError};
+use crate::lock::lock;
 use crate::sessions::factory::BODY_PATH;
 use crate::sessions::result_line::{self, SessionResult};
 use crate::workspaces::{Checkout, FactoryTag, Setup};
@@ -1549,11 +1549,7 @@ fn not_shown(ctx: &RunContext<'_>, run: &RunId, seen: &Seen) -> Option<Ended> {
         return Some(Ended::Unreachable);
     }
     let online = machine.is_none_or(|machine| ctx.view.online(machine));
-    let waited = ctx
-        .reads
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .not_shown_for(run, online, ctx.clock.now());
+    let waited = lock(&ctx.reads).not_shown_for(run, online, ctx.clock.now());
     if online {
         (waited >= RESTORED_SHOWS_WITHIN).then_some(Ended::Gone)
     } else {
@@ -1575,10 +1571,7 @@ fn ended(
     };
     let session = session_id(thread)?;
     let shown_now = || {
-        ctx.reads
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_shown(run);
+        lock(&ctx.reads).is_shown(run);
     };
     let Some(state) = ctx.view.session_state(session) else {
         // A session record syncs apart from its workspace's: one the view does not show while

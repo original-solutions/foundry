@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use foundry_proto::factory::RunId;
 
@@ -9,6 +9,7 @@ use crate::factory::github::{
 use crate::factory::ledger::Ledger;
 use crate::factory::lifecycle::State;
 use crate::factory::runs::progress::{read_progress, run_names};
+use crate::lock::lock;
 use crate::store::StoreError;
 
 const MARKER: &str = "foundry:merged-hold";
@@ -18,7 +19,7 @@ type Issue = (String, u64);
 static TELLING: Mutex<BTreeMap<Issue, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
 
 fn telling() -> MutexGuard<'static, BTreeMap<Issue, Arc<Mutex<()>>>> {
-    TELLING.lock().unwrap_or_else(PoisonError::into_inner)
+    lock(&TELLING)
 }
 
 fn one_at_a_time<T>(repo: &str, issue: u64, tell: impl FnOnce() -> T) -> T {
@@ -27,7 +28,7 @@ fn one_at_a_time<T>(repo: &str, issue: u64, tell: impl FnOnce() -> T) -> T {
         .or_default()
         .clone();
     let said = {
-        let _own = own.lock().unwrap_or_else(PoisonError::into_inner);
+        let _own = lock(&own);
         tell()
     };
     drop(own);

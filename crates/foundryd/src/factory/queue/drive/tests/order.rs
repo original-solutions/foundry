@@ -1,7 +1,7 @@
 use super::*;
 use crate::factory::github::read::{IssueSnapshot, SnapshotIssue};
 
-fn waits_for(number: u64, blocker: u64) -> SnapshotIssue {
+pub(super) fn waits_for(number: u64, blocker: u64) -> SnapshotIssue {
     SnapshotIssue {
         number,
         title: "Waits".into(),

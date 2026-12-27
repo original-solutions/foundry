@@ -1,7 +1,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use foundry_proto::ids::{MachineId, ProjectId};
@@ -10,6 +10,7 @@ use uuid::Uuid;
 use crate::clock::Clock;
 use crate::factory::worker::{Guard, LeaseLost};
 use crate::git_auth::GitAuth;
+use crate::lock::lock;
 use crate::process;
 
 pub const REF: &str = "refs/factory/lease";
@@ -106,7 +107,7 @@ struct Shared {
 
 impl Shared {
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
 
     fn check_at(&self, now: Duration) -> Result<u64, LeaseLost> {
@@ -306,7 +307,7 @@ impl Lease {
     }
 
     pub fn tick(&self, highest_seen_generation: u64) -> LeaseState {
-        let _ticking = self.ticking.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ticking = lock(&self.ticking);
         {
             let mut state = self.shared.state();
             state.highest = state.highest.max(highest_seen_generation.min(MAX_COUNT));
@@ -1326,7 +1327,7 @@ exec git "$@"
 
     impl Clock for Sleepy {
         fn now(&self) -> Duration {
-            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut state = lock(&self.state);
             if state.0 {
                 state.1 += 1;
                 while state.0 {

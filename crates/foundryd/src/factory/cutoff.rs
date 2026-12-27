@@ -15,13 +15,14 @@
 //! slept past the ten minutes ends its sessions on the first look after it wakes.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
 
 use crate::clock::Clock;
 use crate::factory::status::Freshness;
+use crate::lock::lock;
 use crate::sessions::Sessions;
 use crate::store::{Store, StoreError};
 
@@ -155,16 +156,11 @@ impl Cutoff {
     /// The workspaces of the factory sessions that run here, by project.
     async fn running(&self) -> Result<BTreeMap<ProjectId, BTreeSet<WorkspaceId>>, String> {
         let (store, me) = (self.store.clone(), self.me);
-        let records = tokio::task::spawn_blocking(move || {
-            store
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .sessions_of(me)
-        })
-        .await
-        // A JoinError's text carries a task id that differs each time: say a fixed one.
-        .map_err(|_| "the read of the store did not finish".to_owned())?
-        .map_err(|error: StoreError| error.to_string())?;
+        let records = tokio::task::spawn_blocking(move || lock(&store).sessions_of(me))
+            .await
+            // A JoinError's text carries a task id that differs each time: say a fixed one.
+            .map_err(|_| "the read of the store did not finish".to_owned())?
+            .map_err(|error: StoreError| error.to_string())?;
         let mut live: BTreeMap<ProjectId, BTreeSet<_>> = BTreeMap::new();
         let mut running: BTreeMap<ProjectId, BTreeSet<WorkspaceId>> = BTreeMap::new();
         for record in records {

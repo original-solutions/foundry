@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use foundry_proto::factory::{
     DirectorCitation, DirectorDecided, DirectorDecision, DirectorDraft, DirectorLearning,
@@ -11,6 +11,7 @@ use crate::factory::director_thread::{DirectorThread, Happened};
 use crate::factory::ledger::read::issue_events;
 use crate::factory::ledger::{Hide, WallClock};
 use crate::factory::text::sha256;
+use crate::lock::lock;
 use crate::store::factory::StoredDirector;
 use crate::store::{Applied, Store, StoreError};
 
@@ -336,7 +337,7 @@ impl DirectorRecords {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Store> {
-        self.store.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.store)
     }
 
     pub fn holds(

@@ -453,14 +453,7 @@ pub fn harvest_texts<E>(
 pub struct Unreadable;
 
 pub fn checked(hide: impl Fn(&str) -> String) -> impl Fn(&str) -> Result<String, Unreadable> {
-    move |text| {
-        let hidden = hide(text);
-        if hidden == crate::secrets::HIDDEN_UNREADABLE && text != hidden {
-            Err(Unreadable)
-        } else {
-            Ok(hidden)
-        }
-    }
+    move |text| crate::secrets::if_read(text, hide(text)).ok_or(Unreadable)
 }
 
 pub fn read_harvest(output: &str) -> Option<Vec<(String, String, String)>> {

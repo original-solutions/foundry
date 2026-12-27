@@ -246,11 +246,7 @@ impl Hider {
         if self.secrets.is_none() {
             return Err(SessionError::SecretsUnreadable);
         }
-        let hidden = self.hide(text);
-        if hidden == crate::secrets::HIDDEN_UNREADABLE && text != hidden {
-            return Err(SessionError::SecretsUnreadable);
-        }
-        Ok(hidden)
+        crate::secrets::if_read(text, self.hide(text)).ok_or(SessionError::SecretsUnreadable)
     }
 
     /// `text` as it is kept on disk. With no secret store, none of it is kept.

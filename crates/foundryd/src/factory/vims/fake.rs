@@ -15,7 +15,7 @@
 //! call is recorded, in order.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
 use foundry_proto::ids::SessionId;
 use serde_json::{Value, json};
@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 use super::cli::{Outcome, TOKEN_VAR, finish};
 use super::keys::accepted;
 use super::{ARGUMENT_LIMIT, ARGUMENT_RULE, Call, Exec, KEY_FLAG, Tty, Vims, VimsError, unsplit};
+use crate::lock::lock;
 
 mod workspace;
 
@@ -212,7 +213,7 @@ impl FakeVims {
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
 }
 

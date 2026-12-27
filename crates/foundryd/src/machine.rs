@@ -8,7 +8,7 @@
 //! per limit.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::ids::MachineId;
@@ -19,6 +19,7 @@ use nix::sys::statvfs::statvfs;
 use sysinfo::{CpuRefreshKind, LoadAvg, MemoryRefreshKind, RefreshKind, System};
 use tokio::time::MissedTickBehavior;
 
+use crate::lock::lock;
 use crate::store::{Store, StoreError};
 use crate::update;
 
@@ -259,7 +260,7 @@ fn store_sample(
     // A task that panicked while holding the store leaves it consistent: SQLite rolls back
     // a transaction that was not committed. Stopping here would freeze this machine's last
     // sample while it still looks online.
-    let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut store = lock(store);
     let mut kept = Vec::new();
     for refused in archive_refused {
         if store
@@ -346,7 +347,7 @@ pub async fn run(
         let (store, data_dir, system) = (store.clone(), data_dir.clone(), system.clone());
         let refusals = refusals.clone();
         match tokio::task::spawn_blocking(move || {
-            let mut sys = system.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut sys = lock(&system);
             write_sample_with(&mut sys, &store, me, &data_dir, &*refusals)
         })
         .await
@@ -1137,7 +1138,7 @@ mod tests {
     }
 
     fn held_version(store: &Arc<Mutex<Store>>, me: MachineId) -> Option<u64> {
-        let store = store.lock().unwrap_or_else(PoisonError::into_inner);
+        let store = lock(store);
         held_sample(&store, me).map(|r| r.version)
     }
 

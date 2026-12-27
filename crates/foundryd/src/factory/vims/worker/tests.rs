@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{
@@ -23,6 +23,7 @@ use crate::factory::vims::{Call, FakeVims, Reply, Role, Vims, VimsError};
 use crate::factory::worker::{
     AlwaysHeld, CreateWorkspace, HostPlace, HostState, Lost, Target, Worker, WorkerError,
 };
+use crate::lock::lock;
 use crate::store::Store;
 use crate::workspaces::{Checkout, FactoryTag, Setup};
 
@@ -116,7 +117,7 @@ impl Hub {
 }
 
 impl Tracker for Hub {
-    crate::factory::github::forward_tracker!(no_gh => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks);
+    crate::factory::github::forward_tracker!(no_gh => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks);
 
     fn default_branch(&self, _: &str) -> Result<String, TrackerError> {
         self.reads.lock().unwrap().push("default branch".into());
@@ -162,20 +163,12 @@ impl Vims for Spy {
             call.command()
         );
         if call.key().is_some() {
-            let held = self
-                .store
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .host_runs("acme/widgets")
-                .unwrap();
+            let held = lock(&self.store).host_runs("acme/widgets").unwrap();
             let entry = held.into_iter().find_map(|h| {
                 let HostRunBody::Vims(v) = h.body;
                 v.workspaces.into_iter().next()
             });
-            self.seen
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push((call.clone(), entry));
+            lock(&self.seen).push((call.clone(), entry));
         }
         self.inner.call(call)
     }

@@ -660,6 +660,11 @@ impl Store {
         Ok(held.behind(me, &protocols, needs))
     }
 
+    pub fn names_behind(&self, me: MachineId, needs: u16) -> Result<Vec<String>, StoreError> {
+        let settings = self.settings()?;
+        Ok(settings.names_behind(me, &self.last_links()?, needs))
+    }
+
     /// Notes that the last link to `peer` spoke `protocol`.
     pub fn note_factory_link(&mut self, peer: MachineId, protocol: u16) -> Result<(), StoreError> {
         self.db.write(Touched::Fleet, |tx| {

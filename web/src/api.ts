@@ -625,7 +625,7 @@ export async function sendDirectorMessage(text: string): Promise<void> {
   if (status !== 200) throw refused(status, json);
 }
 
-async function within<T>(ms: number, signal: AbortSignal | undefined, ask: (signal: AbortSignal) => Promise<T>): Promise<T> {
+export async function within<T>(ms: number, signal: AbortSignal | undefined, ask: (signal: AbortSignal) => Promise<T>): Promise<T> {
   signal?.throwIfAborted();
   const stop = new AbortController();
   let late = false;

@@ -28,11 +28,11 @@ pub(super) fn cause() -> Cause {
 }
 
 pub(super) fn said(ctx: &RunContext<'_>, words: &str) -> String {
-    let line = ctx
-        .hide(words)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    short(&ctx.hide(words))
+}
+
+pub(super) fn short(words: &str) -> String {
+    let line = words.split_whitespace().collect::<Vec<_>>().join(" ");
     match line.chars().take(SAID_AT_MOST).collect::<String>() {
         line if line.is_empty() => NO_WORDS.to_owned(),
         line => line,

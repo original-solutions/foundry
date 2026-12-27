@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
 use foundry_proto::factory::{Priority, RunId};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
@@ -13,6 +13,7 @@ use crate::factory::lifecycle::State;
 use crate::factory::placing;
 use crate::factory::runs::progress::is_a_persons;
 use crate::factory::worker::FleetView;
+use crate::lock::lock;
 
 #[derive(Debug, Default)]
 pub struct Book {
@@ -673,7 +674,7 @@ impl BookState {
 
 impl Book {
     pub(super) fn lock(&self) -> std::sync::MutexGuard<'_, BookState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
 
     pub(crate) fn ticket(&self, project: ProjectId) -> Ticket {

@@ -1,0 +1,15 @@
+{
+  "cwd": "~/codex-contract-2147/run3/target/tmp/.tmpaPq0qt/foundry/worktrees/w",
+  "hook_event_name": "PostToolUse",
+  "model": "gpt-6.3-astra",
+  "permission_mode": "default",
+  "session_id": "01a2ade1-78c6-7733-a853-f5e6d51a4051",
+  "tool_input": {
+    "command": "printf contract > inside.txt && test \"$(cat inside.txt)\" = contract"
+  },
+  "tool_name": "Bash",
+  "tool_response": "",
+  "tool_use_id": "exec-6f6969a4-86ab-44d3-b467-eae02ea0c5ab",
+  "transcript_path": "~/.codex-contract/home/sessions/2026/12/26/rollout-2026-12-26T01-46-04-01a2ade1-78c6-7733-a853-f5e6d51a4051.jsonl",
+  "turn_id": "01a2ade1-79ef-7b80-b721-c55d83b3cce7"
+}

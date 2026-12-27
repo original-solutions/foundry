@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use foundry_proto::factory::{
     AnswerFailure, AnswerKind, AnswerPart, GivenAnswer, RunAnswerRecord, RunId, RunRulingFinding,
@@ -20,6 +20,7 @@ use crate::factory::lifecycle::State;
 use crate::factory::run_answers::{RunAnswerError, RunAnswers, tried_under};
 use crate::factory::worker::Guard;
 use crate::factory::{Leases, Watched, config, issue_url, watched};
+use crate::lock::lock;
 use crate::store::Store;
 
 const CUT_OFF: &str = "Foundry stopped before it finished";
@@ -40,7 +41,7 @@ impl Answering {
     }
 
     fn busy(&self) -> MutexGuard<'_, HashSet<RunId>> {
-        self.busy.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.busy)
     }
 
     fn take(&self, run: &RunId) -> Option<Busy<'_>> {
@@ -402,7 +403,7 @@ impl Desk {
     }
 
     fn behind(&self) -> Result<Option<String>, String> {
-        let store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+        let store = lock(&self.store);
         let behind = store
             .fleet_behind(self.me, RUN_ANSWER_SINCE)
             .map_err(|error| error.to_string())?;
@@ -427,10 +428,7 @@ impl Desk {
 
     fn held(&self, run: &RunId) -> Result<Held, Refused> {
         let repo = run.repo();
-        let settings = self
-            .store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        let settings = lock(&self.store)
             .settings()
             .map_err(|error| self.failed(&error))?;
         let Some(watched) = watched(&settings)

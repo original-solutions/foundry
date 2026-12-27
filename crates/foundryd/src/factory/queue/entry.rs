@@ -26,6 +26,7 @@ const ISSUE_CLOSED: &str = "the issue is closed";
 pub(super) const ROUND_WAITING: &str = "a round of feedback or a conflict is waiting";
 const HEAD_MOVED: &str = "the head is not the one the gate passed";
 const NOT_REVIEWED: &str = "the project's review has not passed the head";
+pub const PROJECT_UNREAD: &str = "the project's repo could not be read with its login";
 const WORDS_UNREAD: &str = "what the instructors wrote could not be read";
 const NOT_AUTONOMY_PR: &str = "`factory.autonomy` is not `pr`";
 const UP_TO_DATE_REQUIRED: &str =
@@ -143,6 +144,14 @@ pub fn project<G: Tracker + ?Sized>(tracker: &G, repo: &str) -> Result<Project, 
         config,
         checks,
     })
+}
+
+pub fn waits_for(machines: &[String]) -> Option<String> {
+    (!machines.is_empty()).then(|| format!("Waits for {} to update.", machines.join(", ")))
+}
+
+pub fn refused(why: &str) -> String {
+    format!("The queue cannot run: {}.", why.trim_end_matches('.'))
 }
 
 fn stopped(why: impl Into<String>) -> Stopped {

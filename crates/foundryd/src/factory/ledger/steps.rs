@@ -1,5 +1,6 @@
 use super::events::{CauseStep, Event, names};
 
+use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::fmt;
 use std::str::FromStr;
@@ -845,6 +846,12 @@ pub enum Step {
     QueueSentBack {
         head: String,
         why: QueueSentBack,
+    },
+    QueueOrdered {
+        head: String,
+        gave: Vec<u64>,
+        rule: Vec<u64>,
+        why: String,
     },
     QueueWindow {
         head: String,
@@ -2045,6 +2052,19 @@ fn parse_gate(text: &str) -> Option<Step> {
                 why: QueueSentBack::parse(why)?,
             })
         }
+        ("queue-ordered", Some(rest)) => {
+            let [head, gave, rule, why] = rest.splitn(4, ' ').collect::<Vec<_>>()[..] else {
+                return None;
+            };
+            let (gave, rule) = (pull_order(gave)?, pull_order(rule)?);
+            let the_same = gave.iter().collect::<BTreeSet<_>>() == rule.iter().collect();
+            the_same.then_some(Step::QueueOrdered {
+                head: commit(head)?,
+                gave,
+                rule,
+                why: words(why)?,
+            })
+        }
         ("queue-window", Some(rest)) => {
             let (window, failed) = match rest.splitn(7, ' ').collect::<Vec<_>>()[..] {
                 [head, k, entered, on, misses] => ([head, k, entered, on, misses], None),
@@ -2189,6 +2209,21 @@ fn parse_round(name: &str, rest: &str) -> Option<Step> {
 
 fn words(text: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
+}
+
+fn pull_order(text: &str) -> Option<Vec<u64>> {
+    let mut seen = BTreeSet::new();
+    text.split(',')
+        .map(|number| canonical::<u64>(number).filter(|pull| *pull > 0 && seen.insert(*pull)))
+        .collect()
+}
+
+fn pull_order_text(pulls: &[u64]) -> String {
+    pulls
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 fn queue_build(text: &str) -> Option<u32> {
@@ -2755,6 +2790,17 @@ impl fmt::Display for Step {
             }
             Step::QueueLeft { head, why } => write!(f, "queue-left {head} {why}"),
             Step::QueueSentBack { head, why } => write!(f, "queue-sent-back {head} {why}"),
+            Step::QueueOrdered {
+                head,
+                gave,
+                rule,
+                why,
+            } => write!(
+                f,
+                "queue-ordered {head} {} {} {why}",
+                pull_order_text(gave),
+                pull_order_text(rule)
+            ),
             Step::QueueWindow {
                 head,
                 k,
@@ -3046,6 +3092,7 @@ mod tests {
                 Step::QueueResult { .. } => "QueueResult",
                 Step::QueueLeft { .. } => "QueueLeft",
                 Step::QueueSentBack { .. } => "QueueSentBack",
+                Step::QueueOrdered { .. } => "QueueOrdered",
                 Step::QueueWindow { .. } => "QueueWindow",
                 Step::QueueUnbuilt { .. } => "QueueUnbuilt",
                 Step::QueueSteppedOut { .. } => "QueueSteppedOut",
@@ -3844,6 +3891,15 @@ mod tests {
                             why: "the head moved".into(),
                         },
                         format!("queue-left {HEAD} the head moved"),
+                    ),
+                    (
+                        Step::QueueOrdered {
+                            head: head(),
+                            gave: vec![14, 12, 13],
+                            rule: vec![12, 13, 14],
+                            why: "it fixes what 12 needs".into(),
+                        },
+                        format!("queue-ordered {HEAD} 14,12,13 12,13,14 it fixes what 12 needs"),
                     ),
                     (
                         back(QueueSentBack::Conflict),
@@ -6959,6 +7015,7 @@ pub(crate) mod queue_forms {
         "QueueResult",
         "QueueLeft",
         "QueueSentBack",
+        "QueueOrdered",
         "QueueWindow",
         "QueueUnbuilt",
         "QueueSteppedOut",
@@ -6999,6 +7056,10 @@ pub(crate) mod queue_forms {
         (
             "QueueLeft",
             "queue-left 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 it was taken out",
+        ),
+        (
+            "QueueOrdered",
+            "queue-ordered 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 14,12 12,14 it fixes what 12 needs",
         ),
         (
             "QueueSentBack",
@@ -7192,6 +7253,35 @@ pub(crate) mod queue_forms {
             "queue-left 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 ",
         ),
         ("QueueLeft", "queue-left main it was taken out"),
+        ("QueueOrdered", "queue-ordered main 14,12 12,14 small"),
+        (
+            "QueueOrdered",
+            "queue-ordered 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 14,12 12,14",
+        ),
+        (
+            "QueueOrdered",
+            "queue-ordered 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 14,12 12,14 ",
+        ),
+        (
+            "QueueOrdered",
+            "queue-ordered 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 14,12 12,13 small",
+        ),
+        (
+            "QueueOrdered",
+            "queue-ordered 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 14,14 14,14 small",
+        ),
+        (
+            "QueueOrdered",
+            "queue-ordered 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0,12 12,0 small",
+        ),
+        (
+            "QueueOrdered",
+            "queue-ordered 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 14,,12 12,14 small",
+        ),
+        (
+            "QueueOrdered",
+            "queue-ordered 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 014,12 12,14 small",
+        ),
         (
             "QueueSentBack",
             "queue-sent-back 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",

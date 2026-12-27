@@ -1883,11 +1883,7 @@ impl RunContext<'_> {
         text: &str,
         waits: &str,
     ) -> Result<String, RunError> {
-        let hidden = self.hide(text);
-        if hidden == crate::secrets::HIDDEN_UNREADABLE && text != hidden {
-            return Err(store_unread(waits));
-        }
-        Ok(hidden)
+        crate::secrets::if_read(text, self.hide(text)).ok_or_else(|| store_unread(waits))
     }
 
     pub(in crate::factory::runs) fn machine_gone(

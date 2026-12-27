@@ -10,7 +10,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use foundry_proto::factory::{
@@ -21,6 +21,7 @@ use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::{Project, SharedSettings};
 
 use crate::clock::Clock;
+use crate::lock::lock;
 
 /// How many finished runs a status keeps.
 pub const FINISHED_KEPT: usize = 20;
@@ -327,10 +328,7 @@ impl Freshness {
         on: &BTreeSet<ProjectId>,
     ) -> BTreeMap<ProjectId, Duration> {
         let now = self.clock.now();
-        let mut factories = self
-            .factories
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut factories = lock(&self.factories);
         factories.retain(|project, _| on.contains(project));
         on.iter()
             .map(|project| {
@@ -342,7 +340,7 @@ impl Freshness {
     }
 
     fn projects(&self) -> MutexGuard<'_, BTreeMap<ProjectId, Heard>> {
-        self.projects.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.projects)
     }
 }
 

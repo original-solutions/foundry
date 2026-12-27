@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Json;
@@ -19,6 +19,7 @@ use crate::clock::Clock;
 use crate::coordinator::Coordinator;
 use crate::factory::github::{Gh, TrackerError};
 use crate::factory::github_repo;
+use crate::lock::lock;
 use crate::secrets::redact;
 use crate::store::Store;
 use crate::sync::Peers;
@@ -279,7 +280,7 @@ async fn search(
 impl Search {
     fn admit(&self, label: &str) -> Result<(), String> {
         let now = self.clock.now();
-        let mut limits = self.limits.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut limits = lock(&self.limits);
         let limit = limits.entry(label.to_owned()).or_default();
         while limit
             .sent
@@ -300,9 +301,7 @@ impl Search {
 
     fn hold(&self, label: &str) {
         let until = self.clock.now() + HOLD;
-        self.limits
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        lock(&self.limits)
             .entry(label.to_owned())
             .or_default()
             .held_until = Some(until);

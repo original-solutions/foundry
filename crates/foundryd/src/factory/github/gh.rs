@@ -35,12 +35,13 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::{Gh, OtherKind, TrackerError};
 use crate::clock::Clock;
 use crate::factory::ledger::{WallClock, format_ts, parse_ts};
+use crate::lock::lock;
 use crate::process;
 use crate::wall::system_ms;
 
@@ -733,7 +734,7 @@ pub struct Budgets(Mutex<BTreeMap<String, Arc<Mutex<LoginBudget>>>>);
 impl Budgets {
     /// The budget of `login`, the same one on every call.
     pub fn of(&self, login: &str) -> Arc<Mutex<LoginBudget>> {
-        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut all = lock(&self.0);
         all.entry(login.to_string()).or_default().clone()
     }
 }
@@ -866,17 +867,13 @@ impl GhCli {
                 None
             }
         };
-        let line = self
-            .budget
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .settle_rate_limit(
-                &self.login,
-                claimed,
-                self.clock.now(),
-                (self.wall)(),
-                numbers,
-            );
+        let line = lock(&self.budget).settle_rate_limit(
+            &self.login,
+            claimed,
+            self.clock.now(),
+            (self.wall)(),
+            numbers,
+        );
         if let Some(line) = line {
             line.log();
         }
@@ -942,16 +939,12 @@ impl GhCli {
 impl Gh for GhCli {
     fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
         let kind = budget_of(args);
-        let claimed = self
-            .budget
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .rate_limit_read_due(self.clock.now(), kind);
+        let claimed = lock(&self.budget).rate_limit_read_due(self.clock.now(), kind);
         if let Some(claimed) = claimed {
             self.read_rate_limit(claimed);
         }
         let line = {
-            let mut budget = self.budget.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut budget = lock(&self.budget);
             if let Some(refused) = budget.refusal(&self.login, self.clock.now(), kind) {
                 return Err(refused);
             }
@@ -965,11 +958,7 @@ impl Gh for GhCli {
         if api_path(args) == Some("graphql")
             && let Answer::Exit { stdout, .. } = &answer
         {
-            no_points_left = self
-                .budget
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .note_rate_limit(stdout);
+            no_points_left = lock(&self.budget).note_rate_limit(stdout);
         }
         let result = finish(args, answer);
         let ended = match &result {
@@ -987,27 +976,19 @@ impl Gh for GhCli {
             Ok(_) => CallEnd::Answered,
             Err(_) => CallEnd::Failed,
         };
-        let pause = self
-            .budget
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .settle(&self.login, self.clock.now(), (self.wall)(), kind, ended);
+        let pause =
+            lock(&self.budget).settle(&self.login, self.clock.now(), (self.wall)(), kind, ended);
         if let Some(pause) = pause {
             pause.log();
         }
         if result.is_ok() {
-            self.budget
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .note_label_write(args);
+            lock(&self.budget).note_label_write(args);
         }
         result
     }
 
     fn label_writes(&self, repo: &str) -> u64 {
-        self.budget
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        lock(&self.budget)
             .label_writes
             .get(repo)
             .copied()

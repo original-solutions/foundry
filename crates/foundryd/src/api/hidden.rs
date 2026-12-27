@@ -85,19 +85,14 @@ pub(super) fn hide_strings(
     if texts.is_empty() {
         return Ok(());
     }
-    let unread = |text: &str, hidden: &str| {
-        hidden == secrets::HIDDEN_UNREADABLE && text != secrets::HIDDEN_UNREADABLE
-    };
+    let read = |text: &str| secrets::if_read(text, hide(text)).ok_or(Unreadable);
     if !texts.iter().any(|text| text.contains(JOINT_MARK)) {
         let joined = texts
             .iter()
             .map(|text| text.as_str())
             .collect::<Vec<_>>()
             .join(JOINT);
-        let hidden = hide(&joined);
-        if unread(&joined, &hidden) {
-            return Err(Unreadable);
-        }
+        let hidden = read(&joined)?;
         let parts: Vec<&str> = hidden.split(JOINT).collect();
         if parts.len() == texts.len() {
             for (text, part) in texts.into_iter().zip(parts) {
@@ -108,11 +103,7 @@ pub(super) fn hide_strings(
     }
     let mut hidden = Vec::with_capacity(texts.len());
     for text in &texts {
-        let one = hide(text);
-        if unread(text, &one) {
-            return Err(Unreadable);
-        }
-        hidden.push(one);
+        hidden.push(read(text)?);
     }
     for (text, one) in texts.into_iter().zip(hidden) {
         *text = one;
@@ -168,5 +159,21 @@ mod tests {
         hide_strings(&mut value, &|text: &str| text.to_owned()).unwrap();
         let mut value = serde_json::json!({"a": "", "n": 1});
         hide_strings(&mut value, &unreadable).unwrap();
+    }
+
+    #[test]
+    fn strings_hidden_each_on_its_own_are_left_whole_when_one_cannot_be_read() {
+        let token = "ghp_0123456789abcdefghij";
+        let hide = |text: &str| {
+            if text == "b" {
+                crate::secrets::HIDDEN_UNREADABLE.to_owned()
+            } else {
+                text.replace(token, "***")
+            }
+        };
+        let shown = serde_json::json!([format!("a{JOINT_MARK} {token}"), "b"]);
+        let mut value = shown.clone();
+        assert!(hide_strings(&mut value, &hide).is_err());
+        assert_eq!(value, shown);
     }
 }

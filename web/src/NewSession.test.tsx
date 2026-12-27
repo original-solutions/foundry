@@ -676,14 +676,14 @@ describe("the account line", () => {
   it("reads the first enabled identity signed in on the machine, as automatic", async () => {
     const dialog = await openWith();
     const line = within(dialog).getByRole("button", { name: /^Account/ });
-    expect(line.textContent).toBe("Accountalex@acme.dev (automatic)");
+    expect(line.textContent).toBe("Accountalex@acme.dev (automatic)Subscription");
   });
 
   it("skips an identity with no record on the machine when choosing the automatic one", async () => {
     const state = fleet({ defaults });
     state.settings.accounts.providers.claude.order = ["acme/ci@acme.dev", "acme/alex@acme.dev"];
     const dialog = await openWith(state);
-    expect(within(dialog).getByRole("button", { name: /^Account/ }).textContent).toBe("Accountalex@acme.dev (automatic)");
+    expect(within(dialog).getByRole("button", { name: /^Account/ }).textContent).toBe("Accountalex@acme.dev (automatic)Subscription");
   });
 
   it("opens a menu headed by the machine, listing only enabled identities signed in on it with their status", async () => {
@@ -705,7 +705,7 @@ describe("the account line", () => {
     const menu = await accountMenu(dialog);
     fireEvent.click(menu.getByRole("menuitemradio", { name: /alex\.personal@gmail\.com/ }));
     await waitFor(() => expect(screen.queryByTestId("account-menu")).toBeNull());
-    expect(within(dialog).getByRole("button", { name: /^Account/ }).textContent).toBe("Accountalex.personal@gmail.com");
+    expect(within(dialog).getByRole("button", { name: /^Account/ }).textContent).toBe("Accountalex.personal@gmail.comSubscription");
     start(dialog);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(calls[0].body).toEqual({ model: "opus", effort: "high", account: "acme/alex.personal@gmail.com" });
@@ -746,7 +746,7 @@ describe("the account line", () => {
     const state = { ...fleet({ defaults }), capabilities: { m1: { machine_settings: true, hosts: true } } };
     const dialog = await openServed(state, "m0");
     expect(within(dialog).queryByRole("button", { name: /^Account/ })).toBeNull();
-    expect(within(dialog).getByText("Account").parentElement?.textContent).toBe("Accountalex@acme.dev (automatic)");
+    expect(within(dialog).getByText("Account").parentElement?.textContent).toBe("Accountalex@acme.dev (automatic)Subscription");
     start(dialog);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(calls[0].body).toEqual({ model: "opus" });
@@ -829,7 +829,7 @@ describe("a refused start", () => {
     const menu = within(await screen.findByTestId("account-menu"));
     fireEvent.click(menu.getByRole("menuitemradio", { name: /alex@acme\.dev/ }));
     await waitFor(() => expect(screen.queryByTestId("account-menu")).toBeNull());
-    expect(within(dialog).getByRole("button", { name: /^Account/ }).textContent).toBe("Accountalex@acme.dev");
+    expect(within(dialog).getByRole("button", { name: /^Account/ }).textContent).toBe("Accountalex@acme.devSubscription");
     expect(within(dialog).queryByTestId("usage-limit-notice")).toBeNull();
   });
 

@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
 
-use foundry_proto::factory::{QueueHold, QueueLine, QueueRecord, RunId, RunQueue, RunQueueState};
+use foundry_proto::factory::{
+    QueueHold, QueueLine, QueuePlace, QueueRecord, RunId, RunQueue, RunQueueState,
+};
 
 use super::entry;
 use super::history::PutAside;
-use super::members::Member;
+use super::members::{self, Member};
 use super::rules::{self, Hold, Notice, Place, Pull, Snapshot, Stop};
 use crate::factory::ledger::steps::{QueueHeldKind, QueueSentBack};
 use crate::factory::runs::feedback;
@@ -198,15 +200,33 @@ pub(super) fn out(head: &str, why: impl Into<String>) -> RunQueue {
     }
 }
 
+fn waits_for(member: &Member, head: &str, order: &[QueuePlace]) -> Option<String> {
+    if member.unanswered() {
+        return Some(NOT_ANSWERING.to_owned());
+    }
+    if matches!(member.now.place, Place::Window { .. }) {
+        return None;
+    }
+    order
+        .iter()
+        .find(|place| place.run == member.run && place.head == head)
+        .map(|place| place.why.clone())
+        .filter(|why| !why.is_empty())
+}
+
 pub(super) fn runs(
     members: &[Member],
     pulls: Vec<Pull>,
     record: Option<&QueueRecord>,
+    now_ms: u64,
     shown: &BTreeMap<RunId, RunQueue>,
     branch: &str,
 ) -> BTreeMap<RunId, RunQueue> {
+    let given = record.map_or(&[][..], |record| &record.order);
     let order = rules::line(&Snapshot {
+        now_ms,
         pulls,
+        order: Some(members::named(members, given)),
         ..Snapshot::default()
     });
     members
@@ -221,7 +241,7 @@ pub(super) fn runs(
                         .position(|pull| *pull == member.pull)
                         .and_then(|at| u32::try_from(at + 1).ok()),
                     next,
-                    why: member.unanswered().then(|| NOT_ANSWERING.to_owned()),
+                    why: waits_for(member, head, given),
                     ..card(
                         match member.now.place {
                             Place::Window { .. } => RunQueueState::Testing,
