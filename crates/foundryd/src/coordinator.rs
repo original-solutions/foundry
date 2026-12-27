@@ -13380,6 +13380,188 @@ mod tests {
                 assert!(lists(&coordinator, protocol).await);
             }
         }
+
+        mod seats {
+            use foundry_proto::messages::CODEX_SEATS_SINCE;
+            use foundry_proto::settings::{CouncilSeat, CouncilSettings};
+
+            use super::*;
+
+            const BELOW_SEATS: u16 = CODEX_SEATS_SINCE - 1;
+
+            fn on(model: &str, effort: &str) -> CouncilSeat {
+                CouncilSeat {
+                    model: Some("opus".into()),
+                    effort: None,
+                    codex: Some(AgentModel {
+                        model: model.into(),
+                        effort: effort.into(),
+                    }),
+                }
+            }
+
+            fn claude_seat() -> CouncilSeat {
+                CouncilSeat {
+                    model: Some("sonnet".into()),
+                    ..CouncilSeat::default()
+                }
+            }
+
+            fn set(settings: CouncilSettings) -> Edit {
+                Edit::SetCouncil { settings }
+            }
+
+            fn one(seat: CouncilSeat) -> CouncilSettings {
+                CouncilSettings {
+                    intent: seat,
+                    ..CouncilSettings::default()
+                }
+            }
+
+            fn stored(council: CouncilSettings) -> SharedSettings {
+                let mut settings = base();
+                settings.council = council;
+                settings
+            }
+
+            fn setting() -> Vec<Edit> {
+                vec![
+                    set(one(on("gpt-5.4", "high"))),
+                    set(one(on("gpt-5.5", "low"))),
+                    set(CouncilSettings {
+                        correctness: on("gpt-5.5", "high"),
+                        ..one(on("gpt-5.5", "high"))
+                    }),
+                    set(CouncilSettings {
+                        shipping_risk: on("gpt-5.5", "high"),
+                        ..CouncilSettings::default()
+                    }),
+                ]
+            }
+
+            fn clearing() -> Vec<Edit> {
+                vec![
+                    set(CouncilSettings::default()),
+                    set(one(claude_seat())),
+                    Edit::Dismiss {
+                        setting: SettingKey::Council,
+                    },
+                ]
+            }
+
+            #[tokio::test]
+            async fn a_seat_is_not_set_to_codex_while_a_machine_cannot_run_a_codex_seat() {
+                let held = one(on("gpt-5.5", "high"));
+                for (other, sentence) in [
+                    (Some(BELOW_SEATS), OLDER),
+                    (Some(BELOW), OLDER),
+                    (None, NOT_KNOWN),
+                ] {
+                    let (_dir, coordinator) = acting_here(stored(held.clone()), other);
+                    let before = coordinator.held().await.unwrap();
+                    for edit in setting() {
+                        for from in [None, Some(id(B))] {
+                            let answer = said(made(&coordinator, from, edit.clone()).await);
+                            assert_eq!(answer, sentence, "{edit:?}");
+                        }
+                    }
+                    assert_eq!(coordinator.held().await.unwrap(), before);
+                }
+                for edit in setting() {
+                    let (_dir, coordinator) =
+                        acting_here(stored(held.clone()), Some(CODEX_SEATS_SINCE));
+                    made(&coordinator, None, edit.clone()).await.unwrap();
+                    let now = coordinator.held().await.unwrap();
+                    assert_eq!(set(now.council), edit);
+                }
+            }
+
+            #[tokio::test]
+            async fn clearing_a_seats_codex_and_saving_what_is_stored_are_taken_in_every_fleet() {
+                let held = one(on("gpt-5.5", "high"));
+                let kept = set(CouncilSettings {
+                    correctness: claude_seat(),
+                    ..held.clone()
+                });
+                for other in [Some(BELOW_SEATS), Some(BELOW), None] {
+                    for edit in clearing().into_iter().chain([kept.clone()]) {
+                        let (_dir, coordinator) = acting_here(stored(held.clone()), other);
+                        made(&coordinator, None, edit).await.unwrap();
+                    }
+                }
+            }
+
+            #[tokio::test]
+            async fn a_codex_seat_is_never_passed_on_to_an_acting_machine_below_the_constant() {
+                let settings = stored(one(on("gpt-5.5", "high")));
+                let (_dir, coordinator) = acting_here(settings.clone(), None);
+                for edit in setting() {
+                    let held = Held::of(&settings, &edit);
+                    for speaks in [BELOW, AGENT_PROVIDERS_SINCE, BELOW_SEATS] {
+                        lock(&coordinator.speaks).insert(id(B), speaks);
+                        assert_eq!(
+                            coordinator.uncarried(id(B), &edit, held),
+                            Some(speaks),
+                            "{edit:?}"
+                        );
+                        for forwarded in [false, true] {
+                            let error =
+                                coordinator.held_back(&edit, id(B), speaks, forwarded, held);
+                            assert_eq!(said(Err(error)), OLDER, "{edit:?}");
+                        }
+                    }
+                    lock(&coordinator.speaks).insert(id(B), CODEX_SEATS_SINCE);
+                    assert_eq!(coordinator.uncarried(id(B), &edit, held), None);
+                }
+                lock(&coordinator.speaks).insert(id(B), BELOW);
+                for edit in clearing() {
+                    let held = Held::of(&settings, &edit);
+                    assert_eq!(coordinator.uncarried(id(B), &edit, held), None, "{edit:?}");
+                }
+            }
+
+            #[tokio::test]
+            async fn a_save_that_keeps_a_codex_seat_goes_only_where_the_seat_can_be_read() {
+                let settings = stored(one(on("gpt-5.5", "high")));
+                let (_dir, coordinator) = acting_here(settings.clone(), None);
+                let kept = set(CouncilSettings {
+                    correctness: claude_seat(),
+                    ..settings.council.clone()
+                });
+                let held = Held::of(&settings, &kept);
+                lock(&coordinator.speaks).insert(id(B), BELOW);
+                assert_eq!(coordinator.uncarried(id(B), &kept, held), Some(BELOW));
+                let error = coordinator.held_back(&kept, id(B), BELOW, false, held);
+                assert_eq!(said(Err(error)), OLDER);
+                lock(&coordinator.speaks).insert(id(B), AGENT_PROVIDERS_SINCE);
+                assert_eq!(coordinator.uncarried(id(B), &kept, held), None);
+            }
+
+            #[tokio::test]
+            async fn a_machine_below_is_not_listed_while_a_seat_has_codex() {
+                for council in [
+                    one(on("gpt-5.5", "high")),
+                    CouncilSettings {
+                        correctness: on("gpt-5.5", "high"),
+                        ..CouncilSettings::default()
+                    },
+                    CouncilSettings {
+                        shipping_risk: on("gpt-5.5", "high"),
+                        ..CouncilSettings::default()
+                    },
+                ] {
+                    for protocol in [Some(BELOW_SEATS), Some(BELOW), None] {
+                        let (_dir, coordinator) =
+                            acting_here(stored(council.clone()), Some(BELOW));
+                        assert!(!lists(&coordinator, protocol).await, "{council:?}");
+                    }
+                    let (_dir, coordinator) = acting_here(stored(council), Some(BELOW));
+                    assert!(lists(&coordinator, Some(CODEX_SEATS_SINCE)).await);
+                }
+                let (_dir, coordinator) = acting_here(stored(one(claude_seat())), Some(BELOW));
+                assert!(lists(&coordinator, Some(BELOW)).await);
+            }
+        }
     }
 
     mod relay_listing {

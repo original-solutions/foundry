@@ -2175,8 +2175,19 @@ mod merge_queue_tests {
     use super::*;
 
     #[test]
-    fn turning_the_merge_queue_on_is_the_newest_thing_this_build_speaks() {
+    fn turning_the_merge_queue_on_needs_the_protocol_after_newer_kinds_and_this_build_speaks_it() {
         assert_eq!(MERGE_QUEUE_SINCE, NEWER_KINDS_SINCE + 1);
-        assert_eq!(PROTOCOL, MERGE_QUEUE_SINCE);
+        const { assert!(PROTOCOL >= MERGE_QUEUE_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod codex_seats {
+    use super::*;
+
+    #[test]
+    fn a_codex_council_seat_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(CODEX_SEATS_SINCE, MERGE_QUEUE_SINCE + 1);
+        assert_eq!(PROTOCOL, CODEX_SEATS_SINCE);
     }
 }
