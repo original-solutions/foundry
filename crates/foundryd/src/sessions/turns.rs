@@ -851,6 +851,21 @@ mod tests {
     }
 
     #[test]
+    fn counts_are_read_from_the_first_line_and_the_failed_turn_after_it_is_no_part_of_them() {
+        let counts = Counts {
+            turn: 1,
+            prompts: 2,
+            question: true,
+        };
+        for text in ["1 2 1\n", "1 2 1\nan-id", "1 2 1\n4 5 0"] {
+            assert_eq!(Counts::parse(text), Some(counts), "{text:?}");
+        }
+        for junk in ["\n1 2 1", "1 2\n1", "junk\n1 2 1"] {
+            assert_eq!(Counts::parse(junk), None, "{junk:?}");
+        }
+    }
+
+    #[test]
     fn counts_in_a_file_are_ahead_of_a_record_only_when_neither_number_is_behind() {
         let at = |turn, prompts, question| Counts {
             turn,

@@ -8774,7 +8774,7 @@ mod codex_failed_turn {
         let (f, id, key) = on_a_key(Runs::Build, AccountStatus::Ready).await;
         post(&f, id, &payload(PROMPT)).await;
         post(&f, id, &failed(BAD_KEY)).await;
-        let kept = factory::folder(&f.sessions.inner.dir, id).join("failed");
+        let kept = factory::folder(&f.sessions.inner.dir, id).join("counts");
         let aside = kept.with_extension("aside");
         std::fs::rename(&kept, &aside).unwrap();
         std::os::unix::fs::symlink(&kept, &kept).unwrap();
@@ -8794,10 +8794,10 @@ mod codex_failed_turn {
     }
 
     #[tokio::test]
-    async fn a_failed_turn_is_not_counted_while_it_cannot_be_marked_as_failed() {
+    async fn a_failed_turn_whose_counts_cannot_be_kept_is_not_counted_and_its_account_is_failed() {
         let (f, id, key) = on_a_key(Runs::Build, AccountStatus::Ready).await;
         post(&f, id, &payload(PROMPT)).await;
-        let blocked = factory::folder(&f.sessions.inner.dir, id).join("failed.new");
+        let blocked = factory::folder(&f.sessions.inner.dir, id).join("counts.new");
         std::fs::create_dir(&blocked).unwrap();
 
         let (status, _) = answer(&f, id, &failed(BAD_KEY)).await;
@@ -8805,13 +8805,70 @@ mod codex_failed_turn {
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(f.state(id), Some(SessionState::Working));
         assert_eq!(turns(&f, id), Some((0, 1)));
-        assert_eq!(held(&f, &key).status, AccountStatus::Ready);
+        assert_eq!(held(&f, &key).status, AccountStatus::Failed);
 
         std::fs::remove_dir(&blocked).unwrap();
         assert_eq!(post(&f, id, &failed(BAD_KEY)).await, SessionState::Idle);
         assert_eq!(turns(&f, id), Some((1, 1)));
         assert_eq!(turn(&f, id, 1).await, failed_turn("authentication_failed"));
         assert_eq!(held(&f, &key).status, AccountStatus::Failed);
+    }
+
+    #[tokio::test]
+    async fn a_failed_turn_counted_only_on_disk_at_a_restart_is_still_known_as_failed() {
+        let (mut f, id, _) = on_a_key(Runs::Build, AccountStatus::Ready).await;
+        post(&f, id, &payload(PROMPT)).await;
+        let refused = failed(BAD_KEY);
+        f.store.lock().unwrap().fail(Op::ApplyFactory, usize::MAX);
+
+        let (status, _) = answer(&f, id, &refused).await;
+
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(turns(&f, id), Some((0, 1)));
+        let counts = factory::folder(&f.sessions.inner.dir, id).join("counts");
+        let its_id = refused["turn_id"].as_str().unwrap();
+        let kept = std::fs::read_to_string(counts).unwrap();
+        assert_eq!(kept, format!("1 1 0\n{its_id}"));
+
+        f.store.lock().unwrap().fail(Op::ApplyFactory, 0);
+        held_codex(&mut f, None);
+        f.sessions.adopt().await;
+        served(&mut f).await;
+        mark(&f, id, Runs::Build);
+
+        let late = with(STOP, "last_assistant_message", json!("Too late."));
+        assert_eq!(post(&f, id, &late).await, SessionState::Idle);
+        assert_eq!(turns(&f, id), Some((1, 1)));
+        assert_eq!(turn(&f, id, 1).await, failed_turn("authentication_failed"));
+    }
+
+    #[tokio::test]
+    async fn a_stop_posted_while_its_turns_failure_is_still_being_written_waits_for_it() {
+        let (f, id, key) = on_a_key(Runs::Build, AccountStatus::Ready).await;
+        post(&f, id, &payload(PROMPT)).await;
+        let live = f.sessions.inner.live(id).unwrap();
+        let held_open = live.body.lock().await;
+        let refused = failed(BAD_KEY);
+        let late = with(STOP, "last_assistant_message", json!("Too late."));
+
+        let ((first, _), (second, _), ()) =
+            tokio::join!(answer(&f, id, &refused), answer(&f, id, &late), async {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                assert_eq!(turns(&f, id), Some((0, 1)));
+                drop(held_open);
+            });
+
+        let no_content = StatusCode::NO_CONTENT;
+        assert_eq!((first, second), (no_content, no_content));
+        assert_eq!(f.state(id), Some(SessionState::Idle));
+        assert_eq!(turns(&f, id), Some((1, 1)));
+        assert_eq!(turn(&f, id, 1).await, failed_turn("authentication_failed"));
+        assert_eq!(held(&f, &key).status, AccountStatus::Failed);
+        let trail = f.sessions.trail(id).unwrap();
+        let kinds: Vec<_> = trail.iter().map(|step| step.kind).collect();
+        assert_eq!(kinds, [StepKind::Prompt, StepKind::Done]);
+        assert!(!format!("{trail:?}").contains("Too late."), "{trail:?}");
+        assert_ne!(f.sessions.briefs()[&id].said.as_deref(), Some("Too late."));
     }
 
     #[tokio::test]
