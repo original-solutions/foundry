@@ -7,6 +7,7 @@ What a machine's sessions hold decides which part applies, and a session keeps t
 - Issued keys: [The drill](#the-drill-revoke-every-key). Sessions and review rounds take them on a machine whose `FOUNDRY_GATEWAY_KEYS` is `issued` or `issued-or-static`. Its daemon log names the mode at start on the line `gateway key mode`.
 - The static key: [A machine on the static key](#a-machine-on-the-static-key). Sessions take it on `static`, the default. A machine on another mode that shows **Sessions use the static gateway key** has such sessions too.
 - Both, on `issued-or-static`, and on a machine whose mode changed while sessions ran, in either direction. If you are not sure, do both.
+- A provider's API key, or an endpoint's key, that a person added in **Settings → AI accounts**: [A provider key or an endpoint](#a-provider-key-or-an-endpoint). These never go through the gateway, so neither part above stops them.
 
 `foundryd keys show` prints the `<machine id> <public key>` line the gateway's operator enrolls, and `foundryd secret clear` clears `gateway` and `gateway-management`, as does **Clear** on the machine's page.
 
@@ -53,9 +54,24 @@ Record: how long it took, and how many sessions had to be restarted across all t
 2. Revoke the machine on the gateway. Only the operator can: no fleet machine can revoke another. The item clears at the next pool reading, which no longer lists the machine as enrolled.
 3. If the machine also held the `vims` token, rotate that token in Vims and on every machine that holds it. Removal does not touch it (see "The Vims path" in the spec).
 4. If it held `github:<login>` tokens or a GitHub App key, rotate those on GitHub and on every machine that holds them.
-5. Run the drill above, so keys the machine may have copied from other machines' sessions stop too.
+5. If it held a provider key or an endpoint, do [A provider key or an endpoint](#a-provider-key-or-an-endpoint) for each. The account's row under **Settings → AI accounts** names the machines that have it. Removing the machine from the fleet does not delete the keys on it.
+6. Run the drill above, so keys the machine may have copied from other machines' sessions stop too.
    If the machine still had the `gateway` key stored, or ran any session that started on the static key, whatever its mode, it held the static key itself, and revoking the machine on the gateway does not stop that key: also run "A machine on the static key". If you are not sure, run it.
-6. To bring the machine back: on a Mac, first delete the old keychain copies, which Foundry copies back into a missing secrets file: `security delete-generic-password -s foundry -a <name>` for `machine`, `machine-keys`, `gateway` and `gateway-management` (a name that is not there is fine). Then wipe its Foundry data directory, join it again (it gets a new id and key), and enroll the new key on the gateway.
+7. To bring the machine back: on a Mac, first delete the old keychain copies, which Foundry copies back into a missing secrets file: `security delete-generic-password -s foundry -a <name>` for `machine`, `machine-keys`, `gateway` and `gateway-management` (a name that is not there is fine). Then wipe its Foundry data directory, join it again (it gets a new id and key), and enroll the new key on the gateway.
+
+## A provider key or an endpoint
+
+A person adds these in **Settings → AI accounts**, for Claude or Codex, and each machine they ticked keeps its own copy ([agent-providers.md](../specs/agent-providers.md), AP19 and AP22). Foundry cannot revoke one: only its vendor can, or whoever runs the endpoint. A key is never changed in place. For each one:
+
+1. **Revoke it with its vendor**, or with whoever runs the endpoint. This is the step that stops it. A session already running on the key keeps it until the session ends, and its next model call is refused.
+   Record: the time.
+2. **Remove the account.** On its row press **Remove**, then **Remove** in the dialog. Each machine that has the key deletes it. An offline machine deletes it when it next joins, and until then its copy is worthless only because of step 1.
+   Record: any machine that was offline.
+3. **Make a new key at the vendor** and set its spending limit there.
+4. **Add the new key as a new account** with **Add account**, on each machine that needs it. It starts at the end of the list, after every sign-in, so drag it to where the old one stood. A Claude key also needs one session started with **Try again** on each machine before the factory uses it ([AI accounts](../guide/settings.md#ai-accounts)).
+5. End each session that was running on the old key, and start a new one. It cannot be resumed: its account is gone.
+
+Record: how many keys, how many machines, and the time from step 1 to step 4.
 
 ## Retiring the old secrets
 

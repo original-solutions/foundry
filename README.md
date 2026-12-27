@@ -8,7 +8,7 @@ A harness runs the inference loop. It sends a prompt to a model, runs the tool c
 
 A control plane manages agents instead of models. It starts an agent CLI as a separate process, gives it a workspace and watches its lifecycle events. A person can then see what each agent is doing and what it is waiting for. The loop, the tools, context compaction and permission prompts all stay inside the agent.
 
-Foundry is a control plane. Each session is Claude Code, running in a terminal on one of your machines or on a Vims host. Foundry creates the git worktree, starts `claude` in it, types the task and learns the session's state from Claude Code's hooks. It never calls a model API, defines a tool or edits a model's messages. What it keeps track of is machines, workspaces, sessions and factory runs, never message histories or token counts. Uninstall the `claude` CLI and Foundry can do no work, even with an API key.
+Foundry is a control plane. A session is Claude Code or Codex, running in a terminal on one of your machines, or Claude Code on a Vims host. Foundry creates the git worktree, starts `claude` or `codex` in it with the task and learns the session's state from that agent's own hooks. It never calls a model API, defines a tool or edits a model's messages. What it keeps track of is machines, workspaces, sessions and factory runs, never message histories or token counts. Uninstall both CLIs and Foundry can do no work, even with an API key.
 
 When nobody is watching, Foundry bounds what that work may do, stops a scheduled session at its time limit, and lists everything that needs a person in a morning digest ([docs/specs/unattended-work.md](docs/specs/unattended-work.md)).
 
