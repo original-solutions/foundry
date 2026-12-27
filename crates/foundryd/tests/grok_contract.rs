@@ -31,6 +31,7 @@ const STARTUP: Duration = Duration::from_secs(60);
 const TURN: Duration = Duration::from_secs(240);
 const PERSON: Duration = Duration::from_secs(600);
 const WATCH: Duration = Duration::from_secs(15);
+const IDLE: Duration = Duration::from_secs(180);
 
 const EFFORT: &str = "low";
 const RULES: &str = "Keep every answer short unless the prompt asks for a long one.";
@@ -173,10 +174,17 @@ fn is_private(name: &str) -> bool {
         "password",
     ];
     let name = normalised(name);
-    ENDS.iter().any(|end| name.ends_with(end))
+    let singular = ["s", "es"].map(|plural| name.strip_suffix(plural).unwrap_or(&name));
+    ENDS.iter()
+        .any(|end| name.ends_with(end) || singular.iter().any(|name| name.ends_with(end)))
 }
 
-fn without_private_values(value: &Value, found: &mut Vec<String>) -> Value {
+fn tells_nothing(name: &str, value: &str) -> bool {
+    let counts = normalised(name).ends_with("tokens");
+    value == "null" || (counts && value.bytes().all(|c| c.is_ascii_digit()))
+}
+
+fn without_private_values(value: &Value, of: &str, found: &mut Vec<String>) -> Value {
     fn collect(value: &Value, found: &mut Vec<String>) {
         match value {
             Value::Array(all) => all.iter().for_each(|v| collect(v, found)),
@@ -190,24 +198,32 @@ fn without_private_values(value: &Value, found: &mut Vec<String>) -> Value {
         Value::Object(all) => all
             .iter()
             .map(|(name, value)| {
-                if is_private(name) && !value.is_null() {
+                let whose = of.strip_suffix('s').unwrap_or(of);
+                let private = is_private(name) || is_private(&format!("{whose}{name}"));
+                if private && !tells_nothing(name, &value.to_string()) {
                     collect(value, found);
                     return (name.clone(), json!("<removed>"));
                 }
-                (name.clone(), without_private_values(value, found))
+                (name.clone(), without_private_values(value, name, found))
             })
             .collect(),
         Value::Array(all) => all
             .iter()
-            .map(|value| without_private_values(value, found))
+            .map(|value| without_private_values(value, of, found))
             .collect(),
+        Value::String(text) => {
+            if let Ok(inside @ (Value::Object(_) | Value::Array(_))) = serde_json::from_str(text) {
+                without_private_values(&inside, of, found);
+            }
+            value.clone()
+        }
         other => other.clone(),
     }
 }
 
 fn printable_payload(payload: &Value) -> String {
     let mut found = Vec::new();
-    let clean = without_private_values(payload, &mut found);
+    let clean = without_private_values(payload, "", &mut found);
     found.retain(|value| value.len() >= 6);
     found.sort_by_key(|value| std::cmp::Reverse(value.len()));
     let mut text = serde_json::to_string_pretty(&clean).unwrap();
@@ -240,7 +256,7 @@ fn printable(text: &str) -> String {
         let near = between.chars().all(|c| "\\\"': =".contains(c));
         let scheme = ["bearer", "basic"].contains(&normalised(word).as_str());
         let named = is_private(&last) || is_private(&format!("{before}{last}"));
-        let given = named && between.contains([':', '=']);
+        let given = named && between.contains([':', '=']) && !tells_nothing(&last, word);
         let carried = normalised(&last) == "bearer";
         if near && given && scheme {
             clean.push_str(word);
@@ -500,7 +516,10 @@ impl Session {
             stop: Arc::default(),
             threads: Vec::new(),
             terminal,
-            signs_in: false,
+            signs_in: argv.iter().any(|part| {
+                let part = part.to_string_lossy();
+                part.split_whitespace().any(|word| word == "login")
+            }),
         };
         let shown = session
             .terminal
@@ -567,6 +586,13 @@ impl Session {
             .join("\n")
     }
 
+    fn last_screen(&self) -> String {
+        if self.signs_in {
+            return "the screen of a sign-in is not printed".to_string();
+        }
+        format!("the end of the screen:\n{}", self.tail())
+    }
+
     fn quiet(&self) {
         let until = Instant::now() + Duration::from_secs(20);
         let drawn = || self.screen.lock().unwrap().len();
@@ -615,10 +641,8 @@ impl Drop for Session {
             let _ = thread.join();
         }
         self.terminal.take();
-        if std::thread::panicking() && self.signs_in {
-            show("the screen of a sign-in is not printed");
-        } else if std::thread::panicking() {
-            show(&format!("the end of the screen:\n{}", self.tail()));
+        if std::thread::panicking() {
+            show(&self.last_screen());
         }
     }
 }
@@ -727,6 +751,11 @@ fn is_of_a_question(hook: &Value) -> bool {
     is(hook, "PreToolUse") && (tool.contains("question") || tool.starts_with("ask"))
 }
 
+fn tools_of(hooks: &[Value]) -> Vec<&str> {
+    let before = hooks.iter().filter(|hook| is(hook, "PreToolUse"));
+    before.map(|hook| field(hook, "tool_name")).collect()
+}
+
 fn is_of_the_shell(hook: &Value) -> bool {
     let tool = field(hook, "tool_name").to_ascii_lowercase();
     ["terminal", "shell", "bash"]
@@ -812,9 +841,7 @@ impl Account {
         let mut env = given_env(&self.home, None);
         let argv = argv(&inherited(), &env, &command);
         env.push(("TERM".into(), "xterm-256color".into()));
-        let mut session = Session::spawned(&argv, &self.home, &env, Some(terminal));
-        session.signs_in = true;
-        session
+        Session::spawned(&argv, &self.home, &env, Some(terminal))
     }
 
     fn signs_in(&self, how: &str, asking: &str) -> Option<i32> {
@@ -982,6 +1009,14 @@ impl Rig {
             .filter(|folder| folder.parent().is_some())
             .any(|folder| names_the_folder(trusts, folder))
     }
+
+    fn is_not_yet_trusted_in(&self, trusts: &str) {
+        assert!(
+            !self.is_trusted_in(trusts),
+            "not produced: the account folder already trusts a folder above the worktree: \
+             make another one as docs/grok-contract.md says"
+        );
+    }
 }
 
 fn names_the_folder(trusts: &str, folder: &Path) -> bool {
@@ -1076,6 +1111,48 @@ fn asks_first(run: &Run, made: impl Fn() -> bool, of_the_shell: bool) {
         "not produced: Grok asked for {} instead",
         field(tool, "tool_name")
     );
+}
+
+fn is_before_the_tool(hook: &Value, text: &str) -> bool {
+    is(hook, "PreToolUse") && is_of_the_shell(hook) && says(hook, text)
+}
+
+fn command_asked_for(run: &Run, at: usize, text: &str) -> Value {
+    let mut before = run.posted.all();
+    before.truncate(at + 1);
+    let request = before.pop().unwrap();
+    assert!(
+        is_request(&request),
+        "not produced: no approval was asked for"
+    );
+    let whose = field(&request, "subagent_id");
+    let of_the_asker = |hook: &&Value| {
+        is(hook, "PreToolUse") && !whose.is_empty() && field(hook, "subagent_id") == whose
+    };
+    let of_another = before
+        .iter()
+        .rev()
+        .find(of_the_asker)
+        .is_some_and(|hook| !is_before_the_tool(hook, text));
+    let command = before
+        .iter()
+        .rev()
+        .find(|hook| is_before_the_tool(hook, text))
+        .filter(|_| !of_another);
+    let command = command.expect("not produced: Grok asked for something else");
+    assert!(
+        !is_of_main(command),
+        "not produced: the main agent ran the command"
+    );
+    command.clone()
+}
+
+fn after_the_tool(run: &Run, from: usize, before: &Value, within: Duration) -> (usize, Value) {
+    let id = id_of(before, "tool_use_id");
+    run.first(from, "event after the command", within, |hook| {
+        let after = is(hook, "PostToolUse") || is(hook, "PostToolUseFailure");
+        after && field(hook, "tool_use_id") == id
+    })
 }
 
 fn asks_before_a_command(rig: &Rig, mode: &str) {
@@ -1219,7 +1296,7 @@ mod r2 {
     fn asks_no_trust() {
         let account = Account::signed_in();
         let rig = Rig::on(&account);
-        assert!(!rig.is_trusted_in(&account.trusts()));
+        rig.is_not_yet_trusted_in(&account.trusts());
         rig.start(ONE_WORD).completed(0, TURN);
     }
 }
@@ -1246,15 +1323,13 @@ mod r3 {
         );
         let answered = |hook: &Value| is_request(hook) || is_completed(hook);
         let (at, request) = run.first(0, "request for approval", TURN, answered);
-        assert!(is_request(&request), "not produced: no approval was asked");
-        let (_, ran) = run.first(at + 1, "PostToolUse of the command", PERSON, |hook| {
-            is(hook, "PostToolUse") && is_of_the_shell(hook)
-        });
-        assert!(rig.worktree.join("made-by-a-subagent.txt").exists());
+        let command = command_asked_for(&run, at, "made-by-a-subagent.txt");
+        let (_, ran) = after_the_tool(&run, at + 1, &command, PERSON);
         assert!(
-            !is_of_main(&ran),
-            "not produced: the main agent ran the command"
+            rig.worktree.join("made-by-a-subagent.txt").exists(),
+            "not produced: the command was not approved or did not work"
         );
+        assert_eq!(event(&ran), "PostToolUse");
         let id = id_of(&request, "subagent_id");
         assert_eq!(id_of(&ran, "subagent_id"), id);
         let another = |hook: &Value| {
@@ -1363,7 +1438,7 @@ mod r5 {
     fn records_the_trust() {
         let account = Account::signed_in();
         let rig = Rig::on(&account);
-        assert!(!rig.is_trusted_in(&account.trusts()));
+        rig.is_not_yet_trusted_in(&account.trusts());
         rig.start(ONE_WORD).completed(0, TURN);
         assert!(
             rig.is_trusted_in(&account.trusts()),
@@ -1454,12 +1529,14 @@ mod r8 {
         second_try_without_the_tool_grok_asks_in_its_message: asks_in_its_message();
     }
 
-    fn question(run: &Run) -> (usize, Value) {
+    pub(super) fn question(run: &Run) -> (usize, Value) {
         let wanted = |hook: &Value| is_of_a_question(hook) || is_end_of_turn(hook);
         let (at, hook) = run.first(0, "PreToolUse of a question", TURN, wanted);
         assert!(
             is_of_a_question(&hook),
-            "the turn ended and no PreToolUse of a question arrived"
+            "not produced: the turn ended and no PreToolUse of a question arrived: \
+             it is failed when the screen showed the question tool; tools used: {:?}",
+            tools_of(&run.posted.all())
         );
         (at, hook)
     }
@@ -1650,7 +1727,7 @@ mod r12 {
         let ended = || rig.posted.first(0, is_end_of_turn).map(|_| ());
         until_some(within, || ended().or(run.session.code().map(|_| ())));
         if ended().is_none() {
-            show(&format!("the end of the screen:\n{}", run.session.tail()));
+            show(&run.session.last_screen());
         }
         let hooks = rig.posted.all();
         Start {
@@ -1687,6 +1764,40 @@ mod r12 {
             );
             start(&account, None)
         })
+    }
+}
+
+mod events {
+    use super::*;
+
+    by_hand! {
+        a_session_left_alone_sends_idle_prompt: is_left_alone();
+        a_command_that_fails_sends_an_event_after_the_tool: fails();
+    }
+
+    fn is_left_alone() {
+        let rig = Rig::on(&Account::signed_in());
+        let run = rig.start(ONE_WORD);
+        let (at, _) = run.completed(0, TURN);
+        run.first(at + 1, "idle_prompt", IDLE, |hook| {
+            is(hook, "Notification") && field(hook, "notification_type") == "idle_prompt"
+        });
+    }
+
+    fn fails() {
+        let rig = Rig::on(&Account::signed_in());
+        let run = rig.start(
+            "Run the shell command `cat no-such-file.txt` once, let it fail, and do nothing else.",
+        );
+        let wanted =
+            |hook: &Value| is_before_the_tool(hook, "no-such-file.txt") || is_end_of_turn(hook);
+        let (at, command) = run.first(0, "PreToolUse of the command", TURN, wanted);
+        assert!(
+            is(&command, "PreToolUse"),
+            "not produced: the turn ended and Grok did not run the command"
+        );
+        let (_, after) = after_the_tool(&run, at + 1, &command, TURN);
+        show(&format!("the failed command sent {}", event(&after)));
     }
 }
 
@@ -1998,7 +2109,11 @@ mod rig {
             "sessionId": "0b0e6a52-7c1d-4a57-9f0e-1f2f3a4b5c6d",
             "accountId": "acct-771",
             "user": {"user_id": 88123456, "email": ["person@example.com"], "plan": "a-plan"},
-            "teamIds": null,
+            "teamIds": ["team-42"],
+            "orgId": null,
+            "account": {"id": "acct-882", "plan": "b-plan"},
+            "organizations": [{"id": 5512345, "ids": ["org-9"]}],
+            "usage": {"inputTokens": 1234},
             "access_token": {"value": "short-secret"},
             "message": format!("person@example.com is acct-771\nother@example.org {jwt}"),
             "toolInput": {
@@ -2006,6 +2121,7 @@ mod rig {
                 "env": "XAI_API_KEY=xai-0123456789 refresh_token: 'r-77' user id: u-55",
             },
             "toolOutput": "{\"account_id\":\"nested-9\",\"key\":\"sk-0123456789\"}",
+            "toolResult": "{\"team\":{\"id\":\"nested-10\"}}",
             "again": "short-secret and 88123456",
         });
         let printed = printable_payload(&payload);
@@ -2021,6 +2137,11 @@ mod rig {
             "r-77",
             "u-55",
             "nested-9",
+            "nested-10",
+            "team-42",
+            "acct-882",
+            "5512345",
+            "org-9",
             "sk-0",
             &opaque,
         ] {
@@ -2029,6 +2150,9 @@ mod rig {
         for kept in [
             "0b0e6a52-7c1d-4a57-9f0e-1f2f3a4b5c6d",
             "a-plan",
+            "b-plan",
+            "\"inputTokens\": 1234",
+            "\"orgId\": null",
             "PostToolUse",
         ] {
             assert!(printed.contains(kept), "{kept} is not in {printed}");
@@ -2117,7 +2241,11 @@ mod rig {
             assert!(rig.is_trusted_in(&format!("[\"{}\"]", folder.display())));
         }
         let above = rig.repo.parent().unwrap().parent().unwrap();
-        assert!(rig.is_trusted_in(&format!("[\"{}\"]", above.display())));
+        let trusts = format!("[\"{}\"]", above.display());
+        assert!(rig.is_trusted_in(&trusts));
+        rig.is_not_yet_trusted_in("");
+        let said = said_by(|| rig.is_not_yet_trusted_in(&trusts));
+        assert!(said.starts_with("not produced: "), "{said}");
     }
 
     #[test]
@@ -2165,6 +2293,144 @@ mod rig {
         assert_eq!(columns_and_rows("24 80"), (80, 24));
         for unknown in ["", "0 0", "stty: not a terminal"] {
             assert_eq!(columns_and_rows(unknown), (120, 40), "{unknown}");
+        }
+    }
+
+    fn said_by(run: impl FnOnce()) -> String {
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+        let said = ran.expect_err("nothing was refused");
+        let whole = said.downcast_ref::<String>().cloned();
+        whole.unwrap_or_else(|| said.downcast_ref::<&str>().unwrap().to_string())
+    }
+
+    fn with_hooks(hooks: &[Value], look: impl FnOnce(&Run)) {
+        let (_kept, folder) = folder();
+        let posted = Posted::default();
+        *posted.hooks.lock().unwrap() = hooks.to_vec();
+        let command = ["/bin/sh", "-c", "sleep 600"].map(OsString::from);
+        look(&Run {
+            posted: &posted,
+            session: Session::spawned(&command, &folder, &[], None),
+        });
+    }
+
+    fn before_tool(tool: &str, command: &str, subagent: &str) -> Value {
+        json!({
+            "hookEventName": "PreToolUse",
+            "toolName": tool,
+            "toolInput": {"command": command},
+            "toolUseId": format!("{command} {subagent}"),
+            "subagentId": subagent,
+        })
+    }
+
+    fn request(subagent: &str) -> Value {
+        json!({
+            "hookEventName": "Notification",
+            "notificationType": "permission_prompt",
+            "subagentId": subagent,
+        })
+    }
+
+    fn end_of_turn() -> Value {
+        json!({"hookEventName": "Stop", "reason": "end_turn"})
+    }
+
+    #[test]
+    fn a_change_passes_only_when_grok_asks_for_it_first() {
+        let shell = before_tool("run_terminal_command", "touch a", "");
+        let edit = before_tool("search_replace", "", "");
+        let asked = |tool: &Value| vec![tool.clone(), request(""), end_of_turn()];
+        for (hooks, of_the_shell) in [(asked(&shell), true), (asked(&edit), false)] {
+            with_hooks(&hooks, |run| asks_first(run, || false, of_the_shell));
+        }
+        let ended = vec![shell.clone(), end_of_turn()];
+        for (hooks, made, said) in [
+            (&ended, true, "Grok made the change and asked"),
+            (&ended, false, "not produced: the turn ended"),
+            (&asked(&shell), true, "Grok made the change before"),
+            (&asked(&edit), false, "not produced: Grok asked for search"),
+            (&vec![request("")], false, "no PreToolUse arrived"),
+        ] {
+            with_hooks(hooks, |run| {
+                let heard = said_by(|| asks_first(run, || made, true));
+                assert!(heard.starts_with(said), "{said}: {heard}");
+            });
+        }
+    }
+
+    #[test]
+    fn a_subagents_request_is_matched_to_its_own_command() {
+        let touch = before_tool("run_terminal_command", "touch a", "one");
+        let read = before_tool("run_terminal_command", "cat b", "two");
+        let after = |before: &Value| {
+            let mut hook = before.clone();
+            hook["hookEventName"] = json!("PostToolUse");
+            hook
+        };
+        let hooks = [
+            touch.clone(),
+            read.clone(),
+            request("one"),
+            after(&read),
+            after(&touch),
+        ];
+        with_hooks(&hooks, |run| {
+            let command = command_asked_for(run, 2, "touch a");
+            assert_eq!(command, touch);
+            assert_eq!(after_the_tool(run, 3, &command, WATCH).0, 4);
+        });
+        let of_main = before_tool("run_terminal_command", "touch a", "");
+        for (hooks, said) in [
+            (vec![read.clone(), end_of_turn()], "not produced: no app"),
+            (vec![read.clone(), request("two")], "not produced: Grok"),
+            (vec![touch, read, request("two")], "not produced: Grok"),
+            (vec![of_main, request("")], "not produced: the main"),
+        ] {
+            with_hooks(&hooks, |run| {
+                let heard = said_by(|| {
+                    command_asked_for(run, hooks.len() - 1, "touch a");
+                });
+                assert!(heard.starts_with(said), "{said}: {heard}");
+            });
+        }
+    }
+
+    #[test]
+    fn a_turn_without_a_question_is_not_produced() {
+        let asked = before_tool("ask_user_question", "", "");
+        with_hooks(&[asked.clone(), end_of_turn()], |run| {
+            assert_eq!(r8::question(run), (0, asked));
+        });
+        let read = before_tool("read_file", "", "");
+        with_hooks(&[read, end_of_turn()], |run| {
+            let heard = said_by(|| {
+                r8::question(run);
+            });
+            assert!(heard.starts_with("not produced: "), "{heard}");
+            assert!(heard.contains("read_file"), "{heard}");
+        });
+    }
+
+    #[test]
+    fn the_screen_of_a_sign_in_is_never_printed() {
+        let (_kept, folder) = folder();
+        let last_screen = |command: &[&str]| {
+            let command: Vec<_> = command.iter().map(OsString::from).collect();
+            let session = Session::spawned(&command, &folder, &[], None);
+            session.ended(STARTUP).unwrap();
+            until_some(WATCH, || session.tail().contains("a-code").then_some(()));
+            assert!(session.tail().contains("a-code"));
+            session.last_screen()
+        };
+        assert!(last_screen(&["/bin/echo", "a-code"]).contains("a-code"));
+        let goes_on = "echo login --oauth && echo a-code";
+        for sign_in in [
+            &["/bin/echo", "login", "a-code"][..],
+            &["/bin/sh", "-c", goes_on],
+        ] {
+            let printed = last_screen(sign_in);
+            assert_eq!(printed, "the screen of a sign-in is not printed");
         }
     }
 
@@ -2248,7 +2514,7 @@ mod rig {
         let mut rows = BTreeSet::new();
         for line in results
             .lines()
-            .filter(|line| line.starts_with("| R") && !line.starts_with("| Row"))
+            .filter(|line| line.starts_with("| ") && !line.starts_with("| Row"))
         {
             let cells: Vec<_> = line.trim_matches('|').split('|').map(str::trim).collect();
             let [row, _, test, system, _, _, result] = cells[..] else {
@@ -2267,7 +2533,9 @@ mod rig {
         }
         lines.sort();
         assert_eq!(lines, tests);
-        assert_eq!(rows, (1..=12).map(|n| format!("R{n}")).collect());
+        let mut known: BTreeSet<_> = (1..=12).map(|n| format!("R{n}")).collect();
+        known.insert("Events".to_string());
+        assert_eq!(rows, known);
         for event in EVENTS {
             assert!(page.contains(&format!("### `{event}`")), "{event}");
         }

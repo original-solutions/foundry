@@ -22,15 +22,16 @@ Run the tests once on a Mac and once on a Linux machine. Each machine needs:
 
 A test whose variable is missing fails and names the variable.
 
-Prepare the signed-in folder once on each machine. In the second command, answer whatever Grok asks, and then type `/quit`:
+Prepare the signed-in folder once on each machine. Start Grok in a new empty folder, as the third line does: Grok trusts the folder it starts in and the folders below it, and R2 and R5 need a worktree that nothing in the account folder trusts yet. Never start Grok with this account folder in your home folder or in the checkout. When Grok opens, answer whatever it asks, and then type `/quit`:
 
 ```sh
 mkdir -m 700 ~/grok-contract
 GROK_HOME=~/grok-contract GROK_SHARED_DAEMON=0 grok login --oauth
+cd "$(mktemp -d)"
 GROK_HOME=~/grok-contract GROK_SHARED_DAEMON=0 grok
 ```
 
-The tests write `hooks/foundry.json` and `hooks/foundry.sh` in that folder. Grok records there that it trusts each test's worktree. Delete the folder when both runs are done.
+The tests write `hooks/foundry.json` and `hooks/foundry.sh` in that folder. Grok records there that it trusts each test's worktree. When R2 or R5 says that the account folder already trusts a folder above the worktree, delete the signed-in folder and prepare it again. Delete the folder when both runs are done.
 
 | Tests | Signed-in folder | Model | What a person does |
 |-------|------------------|-------|--------------------|
@@ -42,6 +43,9 @@ The tests write `hooks/foundry.json` and `hooks/foundry.sh` in that folder. Grok
 | R8 | yes | yes | answers a question |
 | R10 | no | yes | signs in, and answers what the first start asks |
 | R12 | no | yes | signs in two times, and answers what the first start asks |
+| Events | yes | yes | nothing |
+
+The `Events` tests answer no question of the spec. They make Grok send two payloads that the R tests do not: `idle_prompt`, about a minute after a turn, and the event after a command that fails.
 
 ## Running it
 
@@ -54,7 +58,7 @@ FOUNDRY_GROK_CONTRACT_MODEL=<model> \
 cargo test -p foundryd --test grok_contract -- --ignored --nocapture --test-threads=1
 ```
 
-To run one row, put its name before `--ignored`, for example `-- r4:: --ignored --nocapture --test-threads=1`. Use `cargo test`, not `cargo nextest`: with `cargo test` the tests of one row share a sign-in, so you sign in fewer times.
+To run one row, put its name before `--ignored`, for example `-- r4:: --ignored --nocapture --test-threads=1`. The name of the `Events` row is `events::`. Use `cargo test`, not `cargo nextest`: with `cargo test` the tests of one row share a sign-in, so you sign in fewer times.
 
 When a test needs you, it prints its sentence and waits for Enter. Then it shows Grok's screen, and what you type goes to Grok. Do only what the sentence says. The test closes the screen when its event has arrived.
 
@@ -70,10 +74,18 @@ The command, the environment and the names that are removed from it are the ones
 
 - `passed`: the answer is what the spec expects.
 - `failed`: the answer is another one, or no event arrived in time.
-- `not produced`: the case did not happen, for example because Grok did not call the tool. The test fails with a message that begins `not produced:`. Run it again.
+- `not produced`: the case did not happen, for example because Grok did not call the tool. The test fails with a message that begins `not produced:`. Run it again. An R8 test says it when no event of a question arrived. If you saw Grok's question tool on the screen and the test still says so, the result is `failed`: the question was asked and sent no event.
 - `not run yet`: nobody has run it on this system.
 
-The person who runs the tests fills in the version, the date and the result, in a pull request that changes only this page. A later run replaces a line. A second try has its own line. It decides something only when the first try failed.
+The person who runs the tests fills in the version, the date and the result of every line, from a Mac and from a Linux machine. A later run replaces a line. A second try has its own line. It decides something only when the first try failed.
+
+One pull request carries the results and what follows from them:
+
+- this page, with a result on every line;
+- `docs/specs/grok.md`: every answer that is a no, with the fallback that the last column of its row names, and in GK9 the oldest version, which is the one that passed;
+- `docs/specs/agent-providers.md`: the Grok column, Out and S1, as "Changes to other documents" in `docs/specs/grok.md` says.
+
+When the answer is a no and the last column of its row says Blocked, stop. Do not write a fallback and do not close the issue: the spec goes back to Tom.
 
 | Row | Question | Test | System | Grok version | Date | Result |
 |-----|----------|------|--------|--------------|------|--------|
@@ -151,6 +163,10 @@ The person who runs the tests fills in the version, the date and the result, in 
 | R12 | Second try, the sign-in goes on to `grok`: is the prompt then sent? | `r12::second_try_after_a_sign_in_that_goes_on_to_grok_the_prompt_is_sent` | Linux |  |  | not run yet |
 | R12 | Second try, the sign-in goes on to `grok`: do the hooks then run from `SessionStart` on? | `r12::second_try_after_a_sign_in_that_goes_on_to_grok_the_hooks_run` | macOS |  |  | not run yet |
 | R12 | Second try, the sign-in goes on to `grok`: do the hooks then run from `SessionStart` on? | `r12::second_try_after_a_sign_in_that_goes_on_to_grok_the_hooks_run` | Linux |  |  | not run yet |
+| Events | Does a session that is left alone after a turn send `idle_prompt`? | `events::a_session_left_alone_sends_idle_prompt` | macOS |  |  | not run yet |
+| Events | Does a session that is left alone after a turn send `idle_prompt`? | `events::a_session_left_alone_sends_idle_prompt` | Linux |  |  | not run yet |
+| Events | Which event does a command that fails send after the tool? | `events::a_command_that_fails_sends_an_event_after_the_tool` | macOS |  |  | not run yet |
+| Events | Which event does a command that fails send after the tool? | `events::a_command_that_fails_sends_an_event_after_the_tool` | Linux |  |  | not run yet |
 
 ## What `grok --version` and `grok models` print
 
@@ -170,7 +186,9 @@ Linux: not run yet
 
 ## The events as they arrived
 
-Paste one payload of each event from what the tests print, in a `json` block under its system. For `Notification`, paste one `permission_prompt` and one `idle_prompt`. An event that never arrived says `did not arrive`.
+Paste one payload of each event from what the tests print, in a `json` block under its system. For `Notification`, paste one `permission_prompt` and one `idle_prompt`. An event that a test tried to produce and that never arrived says `did not arrive`.
+
+By Grok's guide a command that ends with another code than 0 sends `PostToolUse`. `PostToolUseFailure` comes only when Grok cannot start a tool or a tool of an MCP server returns an error, and no test provokes that. When `events::a_command_that_fails_sends_an_event_after_the_tool` printed `PostToolUse` and no test printed a `PostToolUseFailure`, write `not provoked` under `PostToolUseFailure`.
 
 ### `SessionStart`
 
