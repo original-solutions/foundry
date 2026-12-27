@@ -50,14 +50,20 @@ Record: how long it took, and how many sessions had to be restarted across all t
 
 ## One machine is suspected of a leak
 
-1. Open **Settings → AI accounts** while the machine is still listed, and write down every key and endpoint whose row names it. The rows stop naming the machine once it is removed, and removing it does not delete the keys on it.
+1. While the machine is still listed, write down everything it holds. Its page goes and the account rows stop naming it once it is removed, and removing it does not delete anything stored on it. When you cannot tell whether it holds something, write it down as held.
+   - **Settings → Machines**, the machine's page, under **Kept on this machine**: each of the **GitHub logins**, and whether **Gateway key**, **Gateway management key**, **Vims token** and **Notification webhook** are `Set`. An offline machine shows what it last reported. A machine on `issued` goes on showing both gateway keys as `Set` after a clear.
+   - A GitHub App key, which that page does not list. It is stored on the coordinator and on every machine that can be coordinator ([A GitHub App key](../install.md#a-github-app-key)). If this machine is one of them, write down each App the factory uses.
+   - **Settings → AI accounts**: every key and endpoint whose row names the machine.
+   - The rows under **Disabled** on the same page. They name no machine, and a disabled key is still stored on each machine it was added to. Write down every disabled key and endpoint, unless you know this machine never had it. Do not press **Enable** to find out: that lets new starts, the factory's included, use it.
 2. Remove the machine from the fleet (**Settings → Machines**). Foundry closes its peer links and, on every machine on `issued` or `issued or static`, raises "Removed machine not revoked at the gateway". A machine on the static key raises nothing, so on a fleet with none reading the pool, don't wait for the item.
 3. Revoke the machine on the gateway. Only the operator can: no fleet machine can revoke another. The item clears at the next pool reading, which no longer lists the machine as enrolled.
-4. If the machine also held the `vims` token, rotate that token in Vims and on every machine that holds it. Removal does not touch it (see "The Vims path" in the spec).
-5. If it held `github:<login>` tokens or a GitHub App key, rotate those on GitHub and on every machine that holds them.
-6. Do [A provider key or an endpoint](#a-provider-key-or-an-endpoint) for each key and endpoint you wrote down in step 1.
+4. If your list has the **Vims token**, rotate that token in Vims and on every machine that holds it. Removal does not touch it (see "The Vims path" in the spec).
+5. For each GitHub login and GitHub App key on your list, rotate it on GitHub and on every machine that holds it.
+   If your list has the **Gateway management key**, make a new one on the gateway, **Replace** it on the page of every machine that uses it, and remove the old one on the gateway. The drill does not touch it.
+   If your list has the **Notification webhook**, make a new address at the service that receives it, **Replace** it on every machine that holds it, and delete the old one there. Anyone who has the old address can post to it.
+6. Do [A provider key or an endpoint](#a-provider-key-or-an-endpoint) for each key and endpoint on your list, the disabled ones included.
 7. Run the drill above, so keys the machine may have copied from other machines' sessions stop too.
-   If the machine still had the `gateway` key stored, or ran any session that started on the static key, whatever its mode, it held the static key itself, and revoking the machine on the gateway does not stop that key: also run "A machine on the static key". If you are not sure, run it.
+   If your list has the **Gateway key**, or the machine ran any session that started on the static key, whatever its mode, it held the static key itself, and revoking the machine on the gateway does not stop that key: also run "A machine on the static key". If you are not sure, run it.
 8. To bring the machine back: on a Mac, first delete the old keychain copies, which Foundry copies back into a missing secrets file: `security delete-generic-password -s foundry -a <name>` for `machine`, `machine-keys`, `gateway` and `gateway-management` (a name that is not there is fine). Then wipe its Foundry data directory, join it again (it gets a new id and key), and enroll the new key on the gateway.
 
 ## A provider key or an endpoint

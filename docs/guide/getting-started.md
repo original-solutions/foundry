@@ -90,19 +90,19 @@ Each file shows as a chip under the task box with its name and size, and an imag
 
 ![The New task dialog with a screenshot attached: a chip under the task box with a small picture, the file's name and size, and a ×](images/getting-started-attach.png)
 
-When you press **Start**, Foundry makes the workspace, sends each file to the machine the workspace is on and keeps it there, outside the workspace's folder, so `git status` shows nothing new. Claude Code then starts on your task with the files' paths after it, and reads an image as an image. The workspace's name comes from the task alone. Archiving the workspace deletes its files.
+When you press **Start**, Foundry makes the workspace, sends each file to the machine the workspace is on and keeps it there, outside the workspace's folder, so `git status` shows nothing new. The agent you picked then starts on your task with the files' paths after it. Claude Code reads the path of an image as the image. The workspace's name comes from the task alone. Archiving the workspace deletes its files.
 
 - A file can be up to 25 MB, and you can attach up to 10. A larger file, or an eleventh, is not added, and the dialog says why.
-- The machine the workspace is on keeps at most 1 GB of files in all, counting the files sent to its terminals and workspaces and its shares, as [Hand a file to Claude](sessions.md#hand-a-file-to-claude) says. A file that would take it over is refused: the workspace is made, but Claude Code does not start, and the dialog says why.
+- The machine the workspace is on keeps at most 1 GB of files in all, counting the files sent to its terminals and workspaces and its shares, as [Hand a file to Claude](sessions.md#hand-a-file-to-claude) says. A file that would take it over is refused: the workspace is made, but the agent does not start, and the dialog says why.
 - A file sent to a workspace on another machine can be up to 4 MB, which is what the link between machines carries. With a larger one attached and another machine picked, **Start** stays off and the dialog names the file. Pick this machine, or remove the file.
-- Say what Claude should do with the files: **Start** stays off until the task has some words.
+- Say what the agent should do with the files: **Start** stays off until the task has some words.
 - Pick a machine. With **let Foundry choose**, **Start** stays off, because a task that waits for a machine carries only its words.
 - Files go with a single task: a list does not offer **Split into 3 tasks** while files are attached. Choosing a **Repeat** hides the paperclip and removes the files.
-- If a file cannot be sent, the workspace is still made, but Claude Code does not start. The dialog says which file failed and why.
+- If a file cannot be sent, the workspace is still made, but the agent does not start. The dialog says which file failed and why.
 
 Files are not kept in the box's draft. Closing the dialog drops them.
 
-The New session dialog, which adds a session to a workspace that already exists, takes files the same way by the paperclip and by paste. Drop is New task's only. Each file is sent to the workspace's machine before the session starts, and Claude Code starts on your first prompt with the files' paths after it. With no first prompt written, it starts on the paths alone. A file can be up to 25 MB and you can attach up to 10, as above. The 1 GB and 4 MB limits are checked only when the file is sent. If a file cannot be sent, or you cancel while files are being sent, no session starts. After a failed send, the dialog keeps your prompt and files and says which file failed and why, and the next **Start** sends every file again.
+The New session dialog, which adds a session to a workspace that already exists, takes files the same way by the paperclip and by paste. Drop is New task's only. Each file is sent to the workspace's machine before the session starts, and the agent you picked starts on your first prompt with the files' paths after it. With no first prompt written, it starts on the paths alone. A file can be up to 25 MB and you can attach up to 10, as above. The 1 GB and 4 MB limits are checked only when the file is sent. If a file cannot be sent, or you cancel while files are being sent, no session starts. After a failed send, the dialog keeps your prompt and files and says which file failed and why, and the next **Start** sends every file again.
 
 ## Repeat a task on a schedule
 
@@ -125,7 +125,7 @@ A schedule is a task of words only: **Schedule** stays off until the task has so
 
 ## Start a task from a phone's share sheet
 
-On a phone, share a screenshot, a photo, a file, a link or some text to Foundry, and the New task dialog opens with it already in it. Shared text becomes the task: the title, the text and the link, one per line, with the link left out when the text already holds it. Shared files are attached, as in [Attach images and files](#attach-images-and-files). Add what Claude should do and press **Start**.
+On a phone, share a screenshot, a photo, a file, a link or some text to Foundry, and the New task dialog opens with it already in it. Shared text becomes the task: the title, the text and the link, one per line, with the link left out when the text already holds it. Shared files are attached, as in [Attach images and files](#attach-images-and-files). Add what the agent should do and press **Start**.
 
 The share is kept on the machine the phone reached for a day. Open it later than that and New task opens empty, saying "That share is gone. Shares are kept for a day." If the machine cannot read a share it still keeps, New task says "That share could not be read. Reload to try again." and the share stays in the address, so reloading the page tries again. A share can hold up to 10 files of up to 25 MB each. A larger file, or an eleventh, is refused and nothing is kept. A share that would take the machine's kept files over 1 GB is refused too, and nothing is kept: see [Hand a file to Claude](sessions.md#hand-a-file-to-claude).
 
@@ -155,7 +155,7 @@ Write the tasks as a list of two or more items, one per line, each starting with
 
 ![The New task dialog with a list of three tasks, split: Split into 3 tasks pressed, Start 3, and the branch each item makes](images/getting-started-split.png)
 
-- Press it and the box lists the workspace and branch each item makes. **Start 3** makes them one after another, each with Claude at work on its item, in the project, base, model and machine you picked.
+- Press it and the box lists the workspace and branch each item makes. **Start 3** makes them one after another, each with the agent you picked at work on its item, in the project, base, model and machine you picked.
 - You stay where you are. The new workspaces show up on the Flow board and in the jump palette as they start.
 - An item's name is numbered as a single task's is, so a branch the repo already has does not stop it.
 - If one cannot be made, the others start all the same. The box keeps that item and says why.
