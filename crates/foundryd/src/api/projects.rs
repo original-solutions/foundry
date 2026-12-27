@@ -22,7 +22,7 @@
 //! checks the name, live workspaces and a removed project again as it numbers the edit
 //! ([`crate::coordinator`]), `409` too. Only this machine checks an id another project holds. A
 //! remove lands when no machine holds the record of a workspace being made, and a split fleet holds
-//! neither rule; the rest answer through [`edit_status`]. No project answer names a repo
+//! neither rule; the rest answer through [`ApiError`]. No project answer names a repo
 //! ([`redact`](crate::secrets::redact)); a factory config answer can, in the opened pull request's
 //! url and in GitHub's failure text, every stored secret hidden.
 

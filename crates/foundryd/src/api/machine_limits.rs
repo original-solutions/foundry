@@ -12,7 +12,7 @@
 //! - `POST /api/machines/{id}/limits/clear`: removes the machine's limits, `204`.
 //!
 //! An id the machine list does not hold is `404`. Nothing is sent when a request is refused,
-//! and an edit the coordinator could not make answers through [`edit_status`].
+//! and an edit the coordinator could not make answers through [`ApiError`].
 
 use std::sync::{Arc, Mutex};
 

@@ -10,7 +10,7 @@
 //!   keeps its address, `204`. A name that is blank, over [`NAME_AT_MOST`] characters or holds
 //!   a control character is `422`; a name another machine has, compared trimmed and in any
 //!   case, is `409`; an id the list does not hold is `404`. Nothing is sent when a rename is
-//!   refused, and an edit the coordinator could not make answers through [`edit_status`].
+//!   refused, and an edit the coordinator could not make answers through [`ApiError`].
 //!
 //! Both decide from this machine's copy of the settings and send the whole entry, as
 //! `SetMachine` carries it. So the listing gives peers' copies time to arrive before it

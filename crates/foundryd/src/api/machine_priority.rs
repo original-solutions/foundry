@@ -7,7 +7,7 @@
 //!   `422`.
 //!
 //! Nothing is sent when a request is refused, and an edit the coordinator could not make answers
-//! through [`edit_status`].
+//! through [`ApiError`].
 
 use std::sync::{Arc, Mutex};
 

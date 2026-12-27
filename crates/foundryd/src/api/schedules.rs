@@ -24,7 +24,7 @@
 //! - `POST /api/schedules/{id}/remove`: `204`.
 //!
 //! A change, pause or remove of an id not in this machine's copy is `404`. Any other edit the
-//! coordinator could not make answers as an attention dismissal does, through the shared [`edit_status`]; the
+//! coordinator could not make answers as an attention dismissal does, through [`ApiError`]; the
 //! coordinator checks the name again as it numbers the edit, so two machines racing still make
 //! one schedule.
 
