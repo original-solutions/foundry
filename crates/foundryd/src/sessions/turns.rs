@@ -22,7 +22,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use foundry_proto::factory::{FactoryBody, SessionTurn};
+use foundry_proto::factory::{FactoryBody, Provider, SessionTurn};
 use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
 use foundry_proto::record::Session;
 use foundry_proto::state::SessionState;
@@ -103,7 +103,7 @@ impl Counts {
 
     /// The counts a `counts` file holds, or `None` for anything else.
     pub fn parse(text: &str) -> Option<Counts> {
-        let mut words = text.split_whitespace();
+        let mut words = text.lines().next()?.split_whitespace();
         let (turn, prompts, question) = (words.next()?, words.next()?, words.next()?);
         if words.next().is_some() {
             return None;
@@ -344,6 +344,7 @@ impl Inner {
         hook: Hook,
         text: &str,
         api_error: Option<&str>,
+        turn_id: &str,
         prompted: Option<(&str, Option<&str>)>,
         ran_model: Option<&str>,
         prepared: &mut bool,
@@ -357,7 +358,7 @@ impl Inner {
                 .await;
         };
         if !*prepared {
-            self.prepare(&body, hook, text, api_error).await?;
+            self.prepare(&body, hook, text, api_error, turn_id).await?;
             *prepared = true;
         }
         let kept = body.clone();
@@ -396,6 +397,7 @@ impl Inner {
         hook: Hook,
         text: &str,
         api_error: Option<&str>,
+        turn_id: &str,
     ) -> Result<(), SessionError> {
         let id = body.id;
         let folder = factory::folder(&self.dir, id);
@@ -408,15 +410,17 @@ impl Inner {
                     Some(api_error) => self.write_file(error, api_error).await?,
                     None => remove(error, "the turn's error file").await?,
                 }
-                self.save_counts(&folder, next).await?;
                 remove(asked_file(&folder), "the asked file").await?;
+                let codex_failed = body.provider == Provider::Codex && hook == Hook::StopFailure;
+                self.save_counts(&folder, next, codex_failed.then_some(turn_id))
+                    .await?;
                 self.change(id, |want| *want = next);
             }
             Hook::UserPromptSubmit => {
                 let next = self.tally(id).await?.want.after_prompt();
                 remove(question_file(&folder), "the question file").await?;
                 remove(asked_file(&folder), "the asked file").await?;
-                self.save_counts(&folder, next).await?;
+                self.save_counts(&folder, next, None).await?;
                 self.change(id, |want| *want = next);
             }
             // What a dialog would ask about. The factory's hook refuses the request, so no
@@ -453,7 +457,7 @@ impl Inner {
                         None => text.to_owned(),
                     };
                     self.write_file(question_file(&folder), &question).await?;
-                    self.save_counts(&folder, next).await?;
+                    self.save_counts(&folder, next, None).await?;
                     remove(asked, "the asked file").await?;
                     self.change(id, |want| *want = next);
                 }
@@ -463,10 +467,36 @@ impl Inner {
         Ok(())
     }
 
+    pub(super) async fn turn_failed(
+        &self,
+        session: SessionId,
+        turn_id: &str,
+    ) -> Result<bool, SessionError> {
+        let file = counts_file(&factory::folder(&self.dir, session));
+        match blocking(move || std::fs::read_to_string(file)).await? {
+            Ok(kept) => Ok(kept.split_once('\n').is_some_and(|(_, id)| id == turn_id)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(source) => Err(SessionError::Io {
+                what: "the counts file: read it".to_owned(),
+                source,
+            }),
+        }
+    }
+
     /// Writes `counts` to the session's `counts` file, whole or not at all.
-    async fn save_counts(&self, folder: &Path, counts: Counts) -> Result<(), SessionError> {
+    async fn save_counts(
+        &self,
+        folder: &Path,
+        counts: Counts,
+        failed_turn_id: Option<&str>,
+    ) -> Result<(), SessionError> {
         let file = counts_file(folder);
-        blocking(move || write_text(&file, &counts.to_text())).await?
+        let mut text = counts.to_text();
+        if let Some(turn_id) = failed_turn_id {
+            text.push('\n');
+            text.push_str(turn_id);
+        }
+        blocking(move || write_text(&file, &text)).await?
     }
 
     /// Changes the counts the session wants. Its tally is in memory: `prepare` loaded it.
@@ -817,6 +847,21 @@ mod tests {
             Some(Counts::default())
         );
         for junk in ["", "1 2", "a b c", "1 2 3", "1 2 1 4"] {
+            assert_eq!(Counts::parse(junk), None, "{junk:?}");
+        }
+    }
+
+    #[test]
+    fn counts_are_read_from_the_first_line_and_the_failed_turn_after_it_is_no_part_of_them() {
+        let counts = Counts {
+            turn: 1,
+            prompts: 2,
+            question: true,
+        };
+        for text in ["1 2 1\n", "1 2 1\nan-id", "1 2 1\n4 5 0"] {
+            assert_eq!(Counts::parse(text), Some(counts), "{text:?}");
+        }
+        for junk in ["\n1 2 1", "1 2\n1", "junk\n1 2 1"] {
             assert_eq!(Counts::parse(junk), None, "{junk:?}");
         }
     }

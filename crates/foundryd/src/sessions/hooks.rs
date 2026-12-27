@@ -125,11 +125,20 @@ pub(super) async fn answered(
     started: std::time::Instant,
 ) -> Response {
     let session = live.id;
+    let on_codex_for_the_factory =
+        live.provider == Provider::Codex && lock(&inner.factory).marks.contains_key(&live.id);
+    let failed = on_codex_for_the_factory
+        .then(|| codex_failed_turn(&payload))
+        .flatten();
+    let turn_failed = failed.is_some();
+    let payload = failed.unwrap_or(payload);
     let (applied_now, applied_before) = tokio::sync::oneshot::channel::<()>();
     let before = lock(&live.hook_applied).replace(applied_before);
     let answer_by = started + SEAT_ANSWER_WITHIN;
     let decided = decided(&inner, &live, hook, &payload, answer_by).await;
-    note(&inner, &live, &payload);
+    if !on_codex_for_the_factory {
+        note(&inner, &live, &payload);
+    }
     let (applied_inner, applied_live) = (inner.clone(), live.clone());
     let applied = tokio::spawn(async move {
         let (inner, live) = (applied_inner, applied_live);
@@ -138,9 +147,28 @@ pub(super) async fn answered(
             let _ = before.await;
         }
         let hook = match live.provider {
+            Provider::Codex if turn_failed => Hook::StopFailure,
             Provider::Codex => Hook::from_codex_payload(&payload).unwrap_or(Hook::Other),
             Provider::Claude | Provider::Unknown => hook,
         };
+        let ends_the_turn = matches!(hook, Hook::Stop | Hook::StopFailure);
+        let late = if on_codex_for_the_factory && ends_the_turn {
+            match already_failed(&inner, live.id, turn_id_of(&payload), give_up_at).await {
+                Ok(late) => late,
+                Err(status) => return status,
+            }
+        } else {
+            false
+        };
+        let hook = if late {
+            tracing::warn!(session = %live.id, "turn already failed, its later end not recorded");
+            Hook::Interrupt
+        } else {
+            hook
+        };
+        if on_codex_for_the_factory && !late {
+            note(&inner, &live, &payload);
+        }
         let ending = Ending::of(hook, &payload);
         let ended = ending.as_ref().and_then(Ending::turn);
         let at_rest = at_rest_after(hook, &payload);
@@ -153,13 +181,22 @@ pub(super) async fn answered(
             prompted: prompted_of(hook, &payload),
             transcript: transcript_of(&payload).map(str::to_owned),
             ran_model: ran_model_of(&payload).map(str::to_owned),
+            turn_id: turn_id_of(&payload).to_owned(),
+        };
+        let (before_it, after_it) = if turn_failed {
+            (ended, None)
+        } else {
+            (None, ended)
+        };
+        let marked = match before_it {
+            Some(end) => mark_account(&inner, &live, end, give_up_at).await,
+            None => StatusCode::NO_CONTENT,
         };
         let status = apply(&inner, &live, hook, &said, at_rest, give_up_at).await;
-        let status = match ended {
-            Some(end) if status == StatusCode::NO_CONTENT => {
-                mark_account(&inner, &live, end, give_up_at).await
-            }
-            _ => status,
+        let status = match after_it {
+            _ if status != StatusCode::NO_CONTENT => status,
+            Some(end) => mark_account(&inner, &live, end, give_up_at).await,
+            None => marked,
         };
         drop(applied_now);
         status
@@ -1225,6 +1262,7 @@ struct Said {
     prompted: Option<Prompted>,
     transcript: Option<String>,
     ran_model: Option<String>,
+    turn_id: String,
 }
 
 fn transcript_of(payload: &serde_json::Value) -> Option<&str> {
@@ -1232,6 +1270,13 @@ fn transcript_of(payload: &serde_json::Value) -> Option<&str> {
         .get("transcript_path")
         .and_then(|path| path.as_str())
         .filter(|path| !path.is_empty())
+}
+
+fn turn_id_of(payload: &serde_json::Value) -> &str {
+    payload
+        .get("turn_id")
+        .and_then(|id| id.as_str())
+        .unwrap_or_default()
 }
 
 fn ran_model_of(payload: &serde_json::Value) -> Option<&str> {
@@ -1279,7 +1324,7 @@ impl Ending {
         match ended {
             Hook::Stop => Some(Self::Completed),
             Hook::StopFailure => Some(Self::Failed {
-                error: text("error").unwrap_or("unknown").to_owned(),
+                error: text("error").unwrap_or(UNKNOWN).to_owned(),
                 agent_at_work,
             }),
             _ => None,
@@ -1412,6 +1457,7 @@ async fn apply(
                     hook,
                     &said.text,
                     said.api_error.as_deref(),
+                    &said.turn_id,
                     captured,
                     ran_model,
                     &mut prepared,
@@ -1463,6 +1509,125 @@ async fn again(
 const RATE_LIMIT: &str = "rate_limit";
 
 const REFUSED: [&str; 2] = ["authentication_failed", "billing_error"];
+
+const SERVER_ERROR: &str = "server_error";
+
+const UNKNOWN: &str = "unknown";
+
+const CODEX_PASSING_TEXTS: [&str; 3] = [
+    "Connection failed: error sending request",
+    "stream disconnected before completion: idle timeout waiting for SSE",
+    "We’re currently experiencing high demand, which may cause temporary errors.",
+];
+
+const CODEX_SPENT_QUOTA: &str = "Quota exceeded. Check your plan and billing details.";
+
+const CODEX_SHORT_WINDOWS: [&str; 3] = [" per second ", " per minute ", " per hour "];
+
+const CODEX_TIME_FOLLOWS: [&str; 3] = [" retry in ", " retry after ", " try again in "];
+
+const CODEX_SHORT_TIMES: [&str; 8] = [
+    "moment", "moments", "second", "seconds", "minute", "minutes", "hour", "hours",
+];
+
+const CODEX_STATUS_FOLLOWS: [&str; 2] =
+    ["unexpected status ", "exceeded retry limit, last status: "];
+
+fn codex_failed_turn(payload: &serde_json::Value) -> Option<serde_json::Value> {
+    let text = |key: &str| payload.get(key).and_then(serde_json::Value::as_str);
+    let own_thread = text("thread_id").is_some_and(|thread| text("session_id") == Some(thread));
+    let failed = Hook::from_codex_payload(payload) == Some(Hook::PostModelRequest)
+        && text("status") == Some("failed")
+        && text("kind") == Some("sampling")
+        && own_thread;
+    failed.then(|| {
+        serde_json::json!({
+            "hook_event_name": Hook::StopFailure.name(),
+            "session_id": payload["session_id"],
+            "transcript_path": payload["transcript_path"],
+            "model": payload["model"],
+            "turn_id": payload["turn_id"],
+            "error": codex_api_error(text("error"), &CODEX_PASSING_TEXTS),
+        })
+    })
+}
+
+fn codex_api_error(message: Option<&str>, passing_texts: &[&str]) -> &'static str {
+    let [refused, unpaid] = REFUSED;
+    let message = message.unwrap_or_default();
+    match codex_status(message) {
+        Some(401 | 403) => refused,
+        Some(402) => unpaid,
+        Some(429) if says_the_quota_is_spent(message) => unpaid,
+        None if message == CODEX_SPENT_QUOTA => unpaid,
+        Some(429 | 500..=599) => SERVER_ERROR,
+        _ if passing_texts.contains(&message) => SERVER_ERROR,
+        _ => UNKNOWN,
+    }
+}
+
+fn codex_status(message: &str) -> Option<u16> {
+    let rest = CODEX_STATUS_FOLLOWS
+        .iter()
+        .find_map(|before| message.strip_prefix(before))?;
+    let digits = rest.split(|c: char| !c.is_ascii_digit()).next()?;
+    (digits.len() == 3).then(|| digits.parse().ok()).flatten()
+}
+
+fn says_the_quota_is_spent(message: &str) -> bool {
+    let has_any = |texts: &[&str]| texts.iter().any(|text| message.contains(text));
+    has_any(&[CODEX_SPENT_QUOTA, "exceeded your current quota"]) && !says_the_limit_passes(message)
+}
+
+fn says_the_limit_passes(message: &str) -> bool {
+    let words = spaced_words(message);
+    let starts_with_a_time = |rest: &str| {
+        rest.starts_with(|c: char| c.is_ascii_digit())
+            || rest
+                .split(' ')
+                .take(4)
+                .any(|word| CODEX_SHORT_TIMES.contains(&word))
+    };
+    let names_a_time = |before: &str| words.split(before).skip(1).any(starts_with_a_time);
+    CODEX_SHORT_WINDOWS.iter().any(|text| words.contains(text))
+        || CODEX_TIME_FOLLOWS.iter().any(|before| names_a_time(before))
+}
+
+fn spaced_words(message: &str) -> String {
+    let mut words = String::from(" ");
+    let mut before = ' ';
+    for c in message.chars() {
+        let starts_a_word = before.is_ascii_lowercase() && c.is_ascii_uppercase();
+        let ends_a_word = !c.is_ascii_alphanumeric();
+        if (starts_a_word || ends_a_word) && !words.ends_with(' ') {
+            words.push(' ');
+        }
+        if !ends_a_word {
+            words.push(c.to_ascii_lowercase());
+        }
+        before = c;
+    }
+    words.push(' ');
+    words
+}
+
+async fn already_failed(
+    inner: &Inner,
+    session: SessionId,
+    turn_id: &str,
+    give_up_at: Instant,
+) -> Result<bool, StatusCode> {
+    let mut backoff = Backoff::new();
+    loop {
+        let error = match inner.turn_failed(session, turn_id).await {
+            Ok(failed) => return Ok(failed),
+            Err(error) => error,
+        };
+        if !again(&mut backoff, give_up_at, session, &error).await {
+            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+    }
+}
 
 fn limit_by(session: SessionId, name: Option<&str>) -> AtLimit {
     let name = name.filter(|name| !name.is_empty()).map_or_else(
@@ -3679,5 +3844,190 @@ mod codex_payloads {
             "../fixtures/codex/hooks/recorded/pre_model_request.json"
         ));
         assert!(prompted_of(request, &payload).is_none());
+    }
+}
+
+#[cfg(test)]
+mod codex_failed_turn {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    const TOO_LONG: &str = "Codex ran out of room in the model's context window. Start a new \
+         thread or clear earlier history before retrying.";
+
+    fn read(message: &str) -> &'static str {
+        codex_api_error(Some(message), &CODEX_PASSING_TEXTS)
+    }
+
+    fn failed_request() -> Value {
+        let mut payload: Value = serde_json::from_str(include_str!(
+            "../fixtures/codex/hooks/recorded/post_model_request.json"
+        ))
+        .unwrap();
+        payload["status"] = json!("failed");
+        payload["error"] = json!("unexpected status 401 Unauthorized: key sk-secret");
+        payload
+    }
+
+    #[test]
+    fn a_401_or_a_403_is_a_failed_sign_in() {
+        for message in [
+            "unexpected status 401 Unauthorized: Incorrect API key provided., url: http://localhost/responses",
+            "unexpected status 403 Forbidden: No access to the model or its quota., url: http://localhost/responses",
+        ] {
+            assert_eq!(read(message), "authentication_failed", "{message}");
+        }
+    }
+
+    #[test]
+    fn a_402_or_a_spent_quota_is_a_billing_error() {
+        for message in [
+            "unexpected status 402 Payment Required: Payment is required., url: http://localhost/responses",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan.",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. For more information on this error, read the docs., url: http://localhost/responses",
+            "unexpected status 429 Too Many Requests: Quota exceeded. Check your plan and billing details., url: http://localhost/responses",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Add credits before retrying.",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Each retry increases your bill.",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Retry after adding credits.",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. You can retry in the next billing period.",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Please try again in the new month, or pay for 20 more.",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. You can retry in a new billing period.",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Retry after adding credits, which take a few minutes to arrive.",
+            "Quota exceeded. Check your plan and billing details.",
+        ] {
+            assert_eq!(read(message), "billing_error", "{message}");
+        }
+    }
+
+    #[test]
+    fn a_5xx_or_any_other_429_is_a_server_error() {
+        for message in [
+            "exceeded retry limit, last status: 429 Too Many Requests",
+            "unexpected status 429 Too Many Requests: Slow down., url: http://localhost/responses",
+            "unexpected status 429 Too Many Requests: Quota exceeded for requests per minute, retry in 20s., url: http://localhost/responses",
+            "unexpected status 429 Too Many Requests: Your per-minute quota resets in 20s.",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Quota exceeded for metric: requests, limit: 10 per minute, retry in 20s",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Limit: 10 requests per minute., url: http://localhost/responses",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. QuotaId: GenerateRequestsPerMinutePerProject",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Your per-second limit is 5.",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Limit: 100 requests per hour.",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Please retry in 20.5s.",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Retry after 20 seconds.",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Please try again in 20s.",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Please try again in a few seconds.",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Please try again in a moment.",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Please retry in less than a minute.",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Retry after one hour.",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Retry after a couple of minutes.",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Please try again in a few moments.",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Please retry in one second.",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Please try again in a few hours.",
+            "unexpected status 429 Too Many Requests: You exceeded your current quota, please check your plan and billing details. Retry after adding credits, or retry after 20 seconds.",
+            "unexpected status 429 Too Many Requests: Quota exceeded. Check your plan and billing details. Please retry in 20s.",
+            "unexpected status 429 Too Many Requests: Slow down., url: http://quota.localhost/quota/responses",
+            "unexpected status 500 Internal Server Error: Oops.",
+            "exceeded retry limit, last status: 503 Service Unavailable",
+            "unexpected status 599 <unknown status code>: Oops.",
+        ] {
+            assert_eq!(read(message), "server_error", "{message}");
+        }
+    }
+
+    #[test]
+    fn a_recorded_text_of_a_passing_failure_is_a_server_error() {
+        for message in [
+            "Connection failed: error sending request",
+            "stream disconnected before completion: idle timeout waiting for SSE",
+            "We\u{2019}re currently experiencing high demand, which may cause temporary errors.",
+        ] {
+            assert_eq!(read(message), "server_error", "{message}");
+        }
+    }
+
+    #[test]
+    fn only_the_exact_texts_of_the_list_passed_in_are_a_server_error() {
+        let lost = "the line went dead";
+        assert_eq!(
+            codex_api_error(Some(lost), &["other", lost]),
+            "server_error"
+        );
+        assert_eq!(codex_api_error(Some(lost), &[]), "unknown");
+        assert_eq!(
+            codex_api_error(Some("the line went dead."), &[lost]),
+            "unknown"
+        );
+        for recorded in CODEX_PASSING_TEXTS {
+            assert_eq!(
+                codex_api_error(Some(recorded), &[]),
+                "unknown",
+                "{recorded}"
+            );
+        }
+    }
+
+    #[test]
+    fn any_other_failure_is_unknown() {
+        for message in [
+            TOO_LONG,
+            "",
+            "unexpected status 400 Bad Request: Bad., url: http://localhost/responses",
+            "unexpected status 600 Odd: Oops.",
+            "unexpected status 4011 Odd: Oops.",
+            "unexpected status Unauthorized",
+            "The vendor's quota page moved",
+        ] {
+            assert_eq!(read(message), "unknown", "{message}");
+        }
+        assert_eq!(codex_api_error(None, &CODEX_PASSING_TEXTS), "unknown");
+    }
+
+    #[test]
+    fn a_status_is_read_only_where_codex_writes_it() {
+        for message in [
+            "unexpected status 400 Bad Request: status 401, url: http://localhost:401/responses",
+            "the vendor says: unexpected status 401 Unauthorized",
+            "401 Unauthorized",
+        ] {
+            assert_eq!(read(message), "unknown", "{message}");
+        }
+    }
+
+    #[test]
+    fn the_failed_turn_keeps_its_kind_and_not_the_message() {
+        let payload = failed_request();
+        assert_eq!(
+            codex_failed_turn(&payload),
+            Some(json!({
+                "hook_event_name": "StopFailure",
+                "session_id": payload["session_id"],
+                "transcript_path": payload["transcript_path"],
+                "model": payload["model"],
+                "turn_id": payload["turn_id"],
+                "error": "authentication_failed",
+            }))
+        );
+    }
+
+    #[test]
+    fn only_a_failed_sampling_call_of_the_sessions_own_thread_is_a_failed_turn() {
+        for (key, value) in [
+            ("hook_event_name", json!("PreModelRequest")),
+            ("status", json!("completed")),
+            ("kind", json!("compaction")),
+            ("thread_id", json!("another")),
+            ("status", Value::Null),
+            ("kind", Value::Null),
+            ("thread_id", Value::Null),
+        ] {
+            let mut payload = failed_request();
+            payload[key] = value.clone();
+            assert_eq!(codex_failed_turn(&payload), None, "{key}: {value}");
+        }
+        let mut payload = failed_request();
+        for key in ["thread_id", "session_id"] {
+            payload.as_object_mut().unwrap().remove(key);
+        }
+        assert_eq!(codex_failed_turn(&payload), None);
     }
 }
