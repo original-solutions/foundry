@@ -1,18 +1,33 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Stdio};
+use std::time::{Duration, Instant};
 
 use foundry_proto::state::SessionState;
-use serde_json::Value;
+use nix::errno::Errno;
+use nix::fcntl::{Flock, FlockArg};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use super::state::Hook;
+use crate::plain_file::{Access, identity, open_plain};
 
 pub const JOURNAL: &str = "events.jsonl";
 pub const LESSONS: &str = "lessons.json";
 const TRANSCRIPT: &str = "transcript_full.jsonl";
 const TEXT_AT_MOST: usize = 4 * 1024;
-const TRANSCRIPT_TAIL: u64 = 256 * 1024;
+const WRITTEN_AT_MOST: usize = 1024 * 1024;
 const LINE_AT_MOST: u64 = 4 * 1024 * 1024;
+const LESSONS_AT_MOST: u64 = 4 * 1024 * 1024;
+const TRANSCRIPT_TAIL: u64 = 256 * 1024;
+const LOCK_WAIT: Duration = Duration::from_secs(5);
+const LOCK_RETRY: Duration = Duration::from_millis(10);
+const QUESTION: &str = "ask_question";
+const PRE_INVOCATION: &str = "PreInvocation";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Source {
@@ -20,7 +35,14 @@ pub enum Source {
     Status,
 }
 
-pub fn command(_session_dir: &Path, _curl: &Path, _source: Source) -> ExitCode {
+pub fn command(session_dir: &Path, curl: &Path, source: Source) -> ExitCode {
+    Reporter {
+        session_dir,
+        curl,
+        source,
+        started: start_time(),
+    }
+    .run(io::stdin().lock(), io::stdout().lock());
     ExitCode::SUCCESS
 }
 
@@ -32,30 +54,249 @@ struct Reporter<'a> {
 }
 
 impl Reporter<'_> {
-    fn run(&self, _input: impl Read, _output: impl Write) {}
+    fn run(&self, input: impl Read, mut output: impl Write) {
+        let payload = payload_in(input);
+        let line = payload.as_ref().and_then(|payload| match self.source {
+            Source::Hook => hook_line(payload, self.started),
+            Source::Status => status_line(payload, self.started),
+        });
+        if line.is_some_and(|line| self.append(line).is_ok()) {
+            self.post();
+        }
+        if self.source == Source::Status {
+            return;
+        }
+        let lessons = payload
+            .filter(|payload| event_in(payload) == Some(Hook::SessionStart))
+            .and_then(|_| lessons_in(&self.session_dir.join(LESSONS)))
+            .unwrap_or_else(|| "{}".to_owned());
+        let _ = output
+            .write_all(lessons.as_bytes())
+            .and_then(|()| output.flush());
+    }
+
+    fn append(&self, mut line: Map<String, Value>) -> io::Result<()> {
+        let mut written = serde_json::to_vec(&line)?;
+        if written.len() > WRITTEN_AT_MOST {
+            line.remove("tool_input");
+            written = serde_json::to_vec(&line)?;
+        }
+        written.push(b'\n');
+        let mut journal = locked(journal_to_write(&self.session_dir.join(JOURNAL))?)?;
+        if !ends_a_line(&mut journal)? {
+            written.insert(0, b'\n');
+        }
+        journal.write_all(&written)
+    }
+
+    fn post(&self) {
+        let _ = Command::new("curl")
+            .args(["-q", "-sS", "-m", "2", "-K"])
+            .arg(self.curl)
+            .args(["-X", "POST", "--data-binary", "{}"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
 }
 
-fn start_time() -> Option<u64> {
-    None
+fn journal_to_write(path: &Path) -> io::Result<File> {
+    match open_plain(path, Access::Append) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            open_plain(path, Access::Append)
+        }
+        opened => opened,
+    }
+}
+
+fn locked(mut file: File) -> io::Result<Flock<File>> {
+    let gives_up = Instant::now() + LOCK_WAIT;
+    loop {
+        match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
+            Ok(locked) => return Ok(locked),
+            Err((held, Errno::EWOULDBLOCK | Errno::EINTR)) if Instant::now() < gives_up => {
+                file = held;
+                std::thread::sleep(LOCK_RETRY);
+            }
+            Err((_, errno)) => return Err(errno.into()),
+        }
+    }
+}
+
+fn ends_a_line(journal: &mut File) -> io::Result<bool> {
+    if journal.metadata()?.len() == 0 {
+        return Ok(true);
+    }
+    let mut last = [0];
+    journal.seek(SeekFrom::End(-1))?;
+    journal.read_exact(&mut last)?;
+    Ok(last == *b"\n")
+}
+
+fn payload_in(mut input: impl Read) -> Option<Map<String, Value>> {
+    let mut held = Vec::new();
+    input.read_to_end(&mut held).ok()?;
+    serde_json::from_slice(&held).ok()
+}
+
+fn hook_line(payload: &Map<String, Value>, started: Option<u64>) -> Option<Map<String, Value>> {
+    let event = text(payload.get("hookEventName"))?;
+    let tool = payload.get("toolCall").and_then(Value::as_object);
+    let of_tool = |name: &str| text(tool.and_then(|tool| tool.get(name)));
+    let prompt = (event == PRE_INVOCATION)
+        .then(|| text(payload.get("lastUserInput")))
+        .flatten();
+    let said = (Hook::from_name(event) == Hook::Stop)
+        .then(|| text(payload.get("transcriptPath")))
+        .flatten()
+        .and_then(|transcript| last_message(Path::new(transcript)));
+    let mut line = Map::new();
+    for (name, kept) in [
+        ("hook_event_name", Some(event)),
+        ("session_id", text(payload.get("conversationId"))),
+        ("prompt", prompt),
+        ("tool_name", of_tool("name")),
+        ("tool_use_id", of_tool("id")),
+        ("termination_reason", text(payload.get("terminationReason"))),
+        ("last_assistant_message", said.as_deref()),
+    ] {
+        if let Some(kept) = kept {
+            line.insert(name.to_owned(), cut(kept).into());
+        }
+    }
+    if let Some(arguments) = tool.and_then(|tool| tool.get("args")) {
+        line.insert("tool_input".to_owned(), cut_inside(arguments));
+    }
+    if let Some(started) = started {
+        line.insert("started".to_owned(), started.into());
+    }
+    Some(line)
+}
+
+fn status_line(payload: &Map<String, Value>, started: Option<u64>) -> Option<Map<String, Value>> {
+    let started = started?;
+    let mut line = Map::new();
+    if let Some(state) = text(payload.get("agent_state")) {
+        line.insert("agent_state".to_owned(), cut(state).into());
+    }
+    if let Some(pending) = payload
+        .get("tool_confirmation_pending")
+        .and_then(Value::as_bool)
+    {
+        line.insert("tool_confirmation_pending".to_owned(), pending.into());
+    }
+    line.insert("started".to_owned(), started.into());
+    Some(line)
+}
+
+fn event_in(payload: &Map<String, Value>) -> Option<Hook> {
+    text(payload.get("hookEventName")).map(Hook::from_name)
+}
+
+fn text(value: Option<&Value>) -> Option<&str> {
+    value.and_then(Value::as_str)
+}
+
+fn cut(text: &str) -> &str {
+    &text[..text.floor_char_boundary(TEXT_AT_MOST)]
+}
+
+fn cut_inside(value: &Value) -> Value {
+    match value {
+        Value::String(text) => cut(text).into(),
+        Value::Array(items) => items.iter().map(cut_inside).collect(),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(name, value)| (cut(name).to_owned(), cut_inside(value)))
+            .collect::<Map<_, _>>()
+            .into(),
+        other => other.clone(),
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Lessons {
+    #[serde(rename = "injectSteps")]
+    inject_steps: [Step; 1],
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Step {
+    #[serde(rename = "systemMessage")]
+    system_message: SystemMessage,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SystemMessage {
+    #[serde(rename = "systemMessage")]
+    system_message: String,
+}
+
+fn lessons_in(path: &Path) -> Option<String> {
+    let mut held = Vec::new();
+    open_plain(path, Access::Read)
+        .ok()?
+        .take(LESSONS_AT_MOST)
+        .read_to_end(&mut held)
+        .ok()?;
+    let lessons: Lessons = serde_json::from_slice(&held).ok()?;
+    serde_json::to_string(&lessons).ok()
+}
+
+fn last_message(transcript: &Path) -> Option<String> {
+    if transcript.file_name() != Some(OsStr::new(TRANSCRIPT)) {
+        return None;
+    }
+    let mut file = open_plain(transcript, Access::Read).ok()?;
+    let from = file.metadata().ok()?.len().saturating_sub(TRANSCRIPT_TAIL);
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut tail = Vec::new();
+    file.take(TRANSCRIPT_TAIL).read_to_end(&mut tail).ok()?;
+    let tail = tail.strip_suffix(b"\n").unwrap_or(&tail);
+    let last = match tail.iter().rposition(|byte| *byte == b'\n') {
+        Some(end) => &tail[end + 1..],
+        None if from == 0 => tail,
+        None => return None,
+    };
+    let last: Map<String, Value> = serde_json::from_slice(last).ok()?;
+    let is = |name: &str, wanted: &str| text(last.get(name)) == Some(wanted);
+    if !(is("type", "PLANNER_RESPONSE") && is("source", "MODEL") && is("status", "DONE")) {
+        return None;
+    }
+    text(last.get("content"))
+        .filter(|content| !content.is_empty())
+        .map(str::to_owned)
 }
 
 #[cfg(target_os = "linux")]
-fn start_in_stat(_stat: &str) -> Option<u64> {
-    None
+fn start_time() -> Option<u64> {
+    start_in_stat(&std::fs::read_to_string("/proc/self/stat").ok()?)
 }
 
-fn last_message(_transcript: &Path) -> Option<String> {
-    None
+#[cfg(target_os = "linux")]
+fn start_in_stat(stat: &str) -> Option<u64> {
+    let (_, after_name) = stat.rsplit_once(')')?;
+    after_name.split_whitespace().nth(19)?.parse().ok()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Access {
-    Read,
-    Append,
-}
-
-fn open_plain_after(_path: &Path, _access: Access, _between: impl FnOnce()) -> io::Result<File> {
-    Err(io::Error::other("not built"))
+#[cfg(target_os = "macos")]
+fn start_time() -> Option<u64> {
+    use nix::libc;
+    let pid = libc::c_int::try_from(std::process::id()).ok()?;
+    let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v0>::zeroed();
+    let filled = usage.as_mut_ptr().cast();
+    // SAFETY: `filled` is a live, writable `rusage_info_v0`, which is what `RUSAGE_INFO_V0` fills.
+    let read = unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V0, filled) };
+    if read != 0 {
+        return None;
+    }
+    // SAFETY: `usage` was zeroed, and every field of `rusage_info_v0` is an integer.
+    let usage = unsafe { usage.assume_init() };
+    Some(usage.ri_proc_start_abstime).filter(|started| *started > 0)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,12 +316,88 @@ pub struct Facts {
 
 impl Facts {
     pub fn state(&self) -> SessionState {
-        SessionState::Starting
+        if !self.questions.is_empty() {
+            return SessionState::WaitingForYou;
+        }
+        match self.activity {
+            Some(Activity::Asking) => SessionState::WaitingForYou,
+            Some(Activity::Idle) => SessionState::Idle,
+            Some(Activity::Working) => SessionState::Working,
+            None => SessionState::Starting,
+        }
+    }
+
+    fn take(&mut self, line: &Value) -> Option<Value> {
+        let started = line.get("started").and_then(Value::as_u64);
+        let Some(event) = text(line.get("hook_event_name")) else {
+            self.take_status(line, started?);
+            return None;
+        };
+        let mut given = line.clone();
+        match Hook::from_name(event) {
+            Hook::SessionStart => {
+                if self.activity.is_none() {
+                    self.set(Activity::Idle, started);
+                }
+            }
+            Hook::Other if event == PRE_INVOCATION => {
+                self.set(Activity::Working, started);
+                if std::mem::replace(&mut self.prompted, true) {
+                    return None;
+                }
+                given["hook_event_name"] = Hook::UserPromptSubmit.name().into();
+            }
+            Hook::PreToolUse => {
+                if let Some(question) = question_in(line) {
+                    self.questions.insert(question.to_owned());
+                }
+            }
+            Hook::PostToolUse => {
+                if let Some(question) = question_in(line) {
+                    self.questions.remove(question);
+                }
+            }
+            Hook::Stop => self.rest(started),
+            _ => return None,
+        }
+        Some(given)
+    }
+
+    fn take_status(&mut self, line: &Value, started: u64) {
+        if self.set_at.is_some_and(|set_at| started <= set_at) {
+            return;
+        }
+        if line.get("tool_confirmation_pending") == Some(&Value::Bool(true)) {
+            self.set(Activity::Asking, Some(started));
+            return;
+        }
+        match text(line.get("agent_state")) {
+            Some("working") => self.set(Activity::Working, Some(started)),
+            Some("idle") => self.rest(Some(started)),
+            _ => {}
+        }
+    }
+
+    fn rest(&mut self, started: Option<u64>) {
+        self.set(Activity::Idle, started);
+        self.questions.clear();
+        self.prompted = false;
+    }
+
+    fn set(&mut self, activity: Activity, started: Option<u64>) {
+        self.activity = Some(activity);
+        self.set_at = self.set_at.max(started);
     }
 }
 
-pub fn follow(facts: Facts, _lines: &[Value]) -> (Facts, Vec<Value>) {
-    (facts, Vec::new())
+fn question_in(line: &Value) -> Option<&str> {
+    (text(line.get("tool_name")) == Some(QUESTION))
+        .then(|| text(line.get("tool_use_id")).unwrap_or_default())
+}
+
+pub fn follow(mut facts: Facts, lines: &[Value]) -> (Facts, Vec<Value>) {
+    let events = lines.iter().filter_map(|line| facts.take(line)).collect();
+    (facts, events)
 }
 
 #[derive(Debug, PartialEq)]
@@ -90,20 +407,121 @@ pub struct Followed {
     pub new_lines: bool,
 }
 
+#[derive(Clone, Copy, Default)]
+struct Place {
+    file: (u64, u64),
+    offset: u64,
+    in_a_line_too_long: bool,
+}
+
 pub struct Reader {
     journal: PathBuf,
+    place: Option<Place>,
+    facts: Facts,
+    state: SessionState,
+    read: HashMap<u64, usize>,
+    read_before: HashMap<u64, usize>,
 }
 
 impl Reader {
     pub fn new(session_dir: &Path) -> Self {
         Self {
             journal: session_dir.join(JOURNAL),
+            place: None,
+            facts: Facts::default(),
+            state: SessionState::Starting,
+            read: HashMap::new(),
+            read_before: HashMap::new(),
         }
     }
 
     pub fn read(&mut self) -> io::Result<Followed> {
-        Err(io::Error::other(self.journal.display().to_string()))
+        let journal = match open_plain(&self.journal, Access::Read) {
+            Ok(journal) => journal,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                self.start_again();
+                return Ok(self.followed(Vec::new(), false));
+            }
+            Err(error) => return Err(error),
+        };
+        let metadata = journal.metadata()?;
+        let file = identity(&metadata);
+        if self
+            .place
+            .is_some_and(|place| place.file != file || place.offset > metadata.len())
+        {
+            self.start_again();
+        }
+        let mut place = self.place.unwrap_or(Place {
+            file,
+            ..Place::default()
+        });
+        let lines = lines_after(&mut place, journal)?;
+        self.place = Some(place);
+        let mut events = Vec::new();
+        let mut new_lines = false;
+        for (key, line) in lines {
+            let event = self.facts.take(&line);
+            *self.read.entry(key).or_default() += 1;
+            if let Some(times) = self.read_before.get_mut(&key).filter(|times| **times > 0) {
+                *times -= 1;
+                continue;
+            }
+            new_lines = true;
+            events.extend(event);
+        }
+        Ok(self.followed(events, new_lines))
     }
+
+    fn start_again(&mut self) {
+        if self.place.take().is_some() {
+            self.facts = Facts::default();
+            self.read_before = std::mem::take(&mut self.read);
+        }
+    }
+
+    fn followed(&mut self, events: Vec<Value>, new_lines: bool) -> Followed {
+        let state = self.facts.state();
+        if state != SessionState::Starting {
+            self.state = state;
+        }
+        Followed {
+            state: self.state,
+            events,
+            new_lines,
+        }
+    }
+}
+
+fn lines_after(place: &mut Place, mut journal: File) -> io::Result<Vec<(u64, Value)>> {
+    journal.seek(SeekFrom::Start(place.offset))?;
+    let mut journal = BufReader::new(journal);
+    let mut lines = Vec::new();
+    let mut held = Vec::new();
+    loop {
+        held.clear();
+        let read = journal
+            .by_ref()
+            .take(LINE_AT_MOST)
+            .read_until(b'\n', &mut held)? as u64;
+        let whole = held.ends_with(b"\n");
+        if !whole && read < LINE_AT_MOST {
+            return Ok(lines);
+        }
+        place.offset += read;
+        if std::mem::replace(&mut place.in_a_line_too_long, !whole) || !whole {
+            continue;
+        }
+        if let Ok(line) = serde_json::from_slice::<Map<String, Value>>(&held) {
+            lines.push((key_of(&held), line.into()));
+        }
+    }
+}
+
+fn key_of(line: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    line.hash(&mut hasher);
+    hasher.finish()
 }
 
 #[cfg(test)]
@@ -582,6 +1000,7 @@ mod tests {
 
     mod opening {
         use super::*;
+        use crate::plain_file::open_plain_after;
 
         const FILES: [(&str, Access); 4] = [
             (JOURNAL, Access::Append),

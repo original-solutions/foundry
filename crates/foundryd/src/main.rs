@@ -7,6 +7,7 @@ use std::process::ExitCode;
 use clap::builder::NonEmptyStringValueParser;
 use clap::{Parser, Subcommand};
 use foundryd::factory::config;
+use foundryd::sessions::antigravity_events;
 use foundryd::{daemon, dashboard, factory, join, secrets, service, session_keys, status};
 use serde_yaml_ng::{Mapping, Value};
 
@@ -68,6 +69,14 @@ enum Command {
     ReviewRound {
         #[arg(required = true, num_args = 1..=3, value_name = "MODE_AND_REQUEST")]
         args: Vec<String>,
+    },
+    #[command(hide = true)]
+    AgyEvent {
+        #[arg(long)]
+        session_dir: PathBuf,
+        #[arg(long)]
+        curl: PathBuf,
+        source: antigravity_events::Source,
     },
 }
 
@@ -289,5 +298,10 @@ fn main() -> ExitCode {
             command: KeysCommand::Show,
         } => session_keys::show_command(),
         Command::ReviewRound { args } => review::command(&args),
+        Command::AgyEvent {
+            session_dir,
+            curl,
+            source,
+        } => antigravity_events::command(&session_dir, &curl, source),
     }
 }
