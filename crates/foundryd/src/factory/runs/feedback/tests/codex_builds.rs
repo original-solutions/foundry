@@ -55,6 +55,19 @@ fn started_with(world: &World) -> Vec<(String, String)> {
         .collect()
 }
 
+fn last_launch(events: &[RunEvent]) -> (String, String) {
+    let launched = events
+        .iter()
+        .rfind(|event| event.event == "session_launched")
+        .unwrap();
+    let text = |value: &serde_json::Value| value.as_str().unwrap().to_owned();
+    assert_eq!(launched.data["model_options"][0]["id"], "effort");
+    (
+        text(&launched.data["model"]),
+        text(&launched.data["model_options"][0]["value"]),
+    )
+}
+
 #[test]
 fn a_round_of_a_codex_run_starts_on_codex_after_settings_leave_it() {
     let mut world = asked_of(&[ON_CODEX]);
@@ -71,6 +84,8 @@ fn a_round_of_a_codex_run_starts_on_codex_after_settings_leave_it() {
         [("gpt-5.5-codex".to_owned(), "medium".to_owned())]
     );
     assert_eq!(world.rig.worker.started_providers(), [Provider::Codex]);
+    let launched = last_launch(&world.events());
+    assert_eq!(launched, ("gpt-5.5-codex".to_owned(), "medium".to_owned()));
 }
 
 #[test]
