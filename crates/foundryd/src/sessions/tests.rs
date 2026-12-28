@@ -11408,13 +11408,13 @@ mod person_permissions {
         ] {
             let id = SessionId::random();
             let launch = factory::FactoryLaunch {
+                provider: Provider::Claude,
                 id,
                 mark: factory::Mark {
                     owner: factory::MarkOwner::Director,
                     kind: Some(factory::MarkKind::Conversation),
                 },
                 effort: "high".into(),
-                provider: Provider::Claude,
                 env: vec![],
                 generation: 0,
                 first_body: None,
@@ -17386,6 +17386,82 @@ mod antigravity_sessions {
 
         agy.f.until_state(id, SessionState::Finished).await;
         assert_the_conversation_is_recorded(&agy, id);
+    }
+}
+
+mod grok {
+    use foundry_proto::factory::Provider;
+
+    use super::unsettle::{ended, put};
+    use super::*;
+
+    const SHUT: &str = "This build cannot run Grok yet.";
+
+    fn refused<T: std::fmt::Debug>(result: Result<T, SessionError>) {
+        let Err(SessionError::Refused(said)) = result else {
+            panic!("{result:?}");
+        };
+        assert_eq!(said, SHUT);
+    }
+
+    fn terminals(f: &Fixture) -> usize {
+        std::fs::read_dir(f.data.path().join("terminals")).map_or(0, Iterator::count)
+    }
+
+    #[tokio::test]
+    async fn a_start_that_reaches_the_sessions_is_refused_and_leaves_nothing() {
+        let f = Fixture::new("- wait_input\n").await;
+
+        refused(
+            f.sessions
+                .start_chosen(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    MODEL,
+                    None,
+                    &StartChoice {
+                        provider: Provider::Grok,
+                        ..StartChoice::default()
+                    },
+                )
+                .await,
+        );
+
+        assert_eq!(session_records(&f.store, f.me), 0);
+        assert_eq!(terminals(&f), 0, "a terminal was started");
+        assert!(f.sessions.briefs().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_resume_that_reaches_the_sessions_is_refused_and_leaves_its_record() {
+        let f = Fixture::new("- wait_input\n").await;
+        let id = put(
+            &f,
+            f.me,
+            false,
+            Session {
+                provider: Provider::Grok,
+                ..ended(&f)
+            },
+        );
+        let before = f.record(id).unwrap();
+        let sessions = &f.sessions;
+        let worktree = f.worktree.path();
+
+        refused(
+            sessions
+                .unsettle(
+                    id,
+                    |_, _| async { panic!("nothing is restored") },
+                    |resume| async move { sessions.start_resumed(worktree, &resume).await },
+                )
+                .await,
+        );
+
+        assert_eq!(f.record(id).unwrap(), before);
+        assert_eq!(session_records(&f.store, f.me), 1);
+        assert_eq!(terminals(&f), 0, "a terminal was started");
+        assert!(f.sessions.briefs().is_empty());
     }
 }
 
