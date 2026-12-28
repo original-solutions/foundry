@@ -1638,6 +1638,10 @@ fn over_limit_item(
     let machine_name = fleet.name(owner);
     let outcome = match (action, ended) {
         (OnLimit::Stop, true) => match waiting_tool(events, over) {
+            Some("AskUserQuestion") => format!(
+                "stopped after {limit} minutes while waiting for an answer to a question; \
+                 Resume it to carry on"
+            ),
             Some(tool) => format!(
                 "stopped after {limit} minutes while waiting for permission to use {}; \
                  Resume it to carry on",
