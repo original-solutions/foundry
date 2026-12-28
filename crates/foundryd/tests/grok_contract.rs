@@ -186,55 +186,87 @@ fn tells_nothing(name: &str, value: &str) -> bool {
     value.is_empty() || value == "null" || (counts && value.bytes().all(|c| c.is_ascii_digit()))
 }
 
-fn without_private_values(value: &Value, of: &str, found: &mut Vec<String>) -> Value {
-    fn collect(value: &Value, found: &mut Vec<String>) {
-        match value {
-            Value::Array(all) => all.iter().for_each(|v| collect(v, found)),
-            Value::Object(all) => all.values().for_each(|v| collect(v, found)),
-            Value::String(text) => found.push(text.clone()),
-            Value::Number(number) => found.push(number.to_string()),
-            Value::Null | Value::Bool(_) => {}
+fn is_private_in(of: &str, name: &str, value: &Value) -> bool {
+    let whose = of.strip_suffix('s').unwrap_or(of);
+    let private = is_private(name) || is_private(&format!("{whose}{name}"));
+    private && !tells_nothing(name, &value.to_string())
+}
+
+fn json_inside(text: &str) -> Vec<(std::ops::Range<usize>, Value)> {
+    let (mut all, mut from) = (Vec::new(), 0);
+    while let Some(at) = text[from..].find(['{', '[']) {
+        let start = from + at;
+        let mut values = serde_json::Deserializer::from_str(&text[start..]).into_iter::<Value>();
+        from = start + 1;
+        if let Some(Ok(inside)) = values.next() {
+            from = start + values.byte_offset();
+            all.push((start..from, inside));
         }
     }
+    all
+}
+
+fn private_values(value: &Value, of: &str, private: bool, found: &mut Vec<String>) {
+    match value {
+        Value::Object(all) => all.iter().for_each(|(name, value)| {
+            let private = private || is_private_in(of, name, value);
+            private_values(value, name, private, found);
+        }),
+        Value::Array(all) => all
+            .iter()
+            .for_each(|value| private_values(value, of, private, found)),
+        Value::String(text) if private => found.push(text.clone()),
+        Value::Number(number) if private => found.push(number.to_string()),
+        Value::String(text) => json_inside(text)
+            .iter()
+            .for_each(|(_, inside)| private_values(inside, of, false, found)),
+        _ => {}
+    }
+}
+
+fn without_found(text: &str, found: &[String]) -> String {
+    found.iter().fold(text.to_string(), |text, value| {
+        text.replace(value, "<removed>")
+    })
+}
+
+fn without_private_values(value: &Value, of: &str, found: &[String]) -> Value {
+    let clean = |text: &str| printable(&without_found(text, found));
     match value {
         Value::Object(all) => all
             .iter()
             .map(|(name, value)| {
-                let whose = of.strip_suffix('s').unwrap_or(of);
-                let private = is_private(name) || is_private(&format!("{whose}{name}"));
-                if private && !tells_nothing(name, &value.to_string()) {
-                    collect(value, found);
-                    return (name.clone(), json!("<removed>"));
-                }
-                (printable(name), without_private_values(value, name, found))
+                let shown = if is_private_in(of, name, value) {
+                    json!("<removed>")
+                } else {
+                    without_private_values(value, name, found)
+                };
+                (clean(name), shown)
             })
             .collect(),
         Value::Array(all) => all
             .iter()
             .map(|value| without_private_values(value, of, found))
             .collect(),
-        Value::String(text) => json!(printable(&without_private_json(text, of, found))),
+        Value::String(text) => json!(clean(&without_private_json(text, of, found))),
+        Value::Number(number)
+            if without_found(&number.to_string(), found) != number.to_string() =>
+        {
+            json!("<removed>")
+        }
         other => other.clone(),
     }
 }
 
-fn without_private_json(text: &str, of: &str, found: &mut Vec<String>) -> String {
-    let mut clean = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find(['{', '[']) {
-        clean.push_str(&rest[..at]);
-        rest = &rest[at..];
-        let mut values = serde_json::Deserializer::from_str(rest).into_iter::<Value>();
-        let inside = values.next().and_then(Result::ok);
-        let end = inside.as_ref().map_or(1, |_| values.byte_offset());
-        let changed = inside.and_then(|inside| {
-            let clean = without_private_values(&inside, of, found);
-            (clean != inside).then(|| clean.to_string())
-        });
-        clean.push_str(changed.as_deref().unwrap_or(&rest[..end]));
-        rest = &rest[end..];
+fn without_private_json(text: &str, of: &str, found: &[String]) -> String {
+    let mut clean = text.to_string();
+    for (at, inside) in json_inside(text).into_iter().rev() {
+        let shown = without_private_values(&inside, of, found);
+        if shown != inside {
+            clean.replace_range(at, &shown.to_string());
+        }
     }
-    clean + rest
+    clean
 }
 
 fn note_the_owners(owners: &mut Vec<String>, between: &str, last: &str) {
@@ -312,7 +344,9 @@ fn given_after(name: &str, text: &str, private: bool) -> Option<Given> {
     let unquoted = text.trim_start_matches(['\\', '"', '\'']);
     let in_json = unquoted.len() < text.len();
     let value = unquoted.trim_start_matches(blank);
-    let bare = normalised(name) == "bearer" && text.starts_with(blank);
+    let name = normalised(name);
+    let after_an_escape = ["nbearer", "rbearer", "tbearer"].contains(&name.as_str());
+    let bare = (name == "bearer" || after_an_escape) && text.starts_with(blank);
     let value = if value.starts_with([':', '=']) {
         value.trim_start_matches([' ', '\t', ':', '=', '>'])
     } else {
@@ -333,7 +367,13 @@ fn given_after(name: &str, text: &str, private: bool) -> Option<Given> {
             begins.is_some_and(|begins| begins.eq_ignore_ascii_case(scheme))
         });
         start += scheme.map_or(0, str::len);
-        end_of_plain(&text[start..], in_json)
+        let first = end_of_plain(&text[start..], in_json);
+        let next = text[start + first..].trim_start_matches(blank);
+        if scheme.is_none() && name.ends_with("authorization") {
+            text.len() - next.len() - start + end_of_plain(next, in_json)
+        } else {
+            first
+        }
     };
     Some(Given {
         at: start..start + length,
@@ -343,14 +383,10 @@ fn given_after(name: &str, text: &str, private: bool) -> Option<Given> {
 
 fn printable_payload(payload: &Value) -> String {
     let mut found = Vec::new();
-    let clean = without_private_values(payload, "", &mut found);
+    private_values(payload, "", false, &mut found);
     found.retain(|value| value.len() >= 6);
     found.sort_by_key(|value| std::cmp::Reverse(value.len()));
-    let mut text = serde_json::to_string_pretty(&clean).unwrap();
-    for value in found {
-        text = text.replace(&value, "<removed>");
-    }
-    text
+    serde_json::to_string_pretty(&without_private_values(payload, "", &found)).unwrap()
 }
 
 fn printable(text: &str) -> String {
@@ -2231,7 +2267,16 @@ mod rig {
     fn a_printed_payload_has_no_address_account_id_or_token() {
         let jwt = format!("eyJ{}.eyJ{}.x", "a1B2".repeat(5), "c3D4".repeat(5));
         let opaque = "aB3".repeat(20);
+        let slashed = "eyJhbGciOi12/tail-1";
         let payload = json!({
+            "before": format!("got {slashed} and sk-0123456789/tail-2"),
+            "idToken": slashed,
+            slashed: "j-plan",
+            "result": "{\"api_key\":\"sk-0123456789/tail-2\"}",
+            "results": format!("{{\"note\":\"{slashed}\"}} sk-0123456789/tail-2"),
+            "total": 88123456,
+            "teams": "[{\"id\":\"team-771\"},{\"id\":\"team-771/tail-3\"}]",
+            "both": "team-771/tail-3 and team-771",
             "hook_event_name": "PostToolUse",
             "sessionId": "0b0e6a52-7c1d-4a57-9f0e-1f2f3a4b5c6d",
             "accountId": "acct-771",
@@ -2293,10 +2338,12 @@ mod rig {
             "words",
             "ecret",
             "team-42",
+            "team-771",
             "acct-882",
             "5512345",
             "org-9",
             "sk-0",
+            "tail-",
             &opaque,
         ] {
             assert!(!printed.contains(private), "{private} is in {printed}");
@@ -2312,6 +2359,7 @@ mod rig {
             "g-plan",
             "h-plan",
             "i-plan",
+            "j-plan",
             "HTTP 200\\n{",
             " ok-1",
             "\"inputTokens\": 1234",
@@ -2387,6 +2435,22 @@ mod rig {
             ),
             ("{user_id:7,account:{id: 8 next", "{user_id:<removed> next"),
             ("max_tokens: 9, token:\nnext", "max_tokens: 9, token:\nnext"),
+            (
+                r#"{"out":"x\nBearer a/b\rBearer c/d\tBearer e/f","x":"tru"#,
+                r#"{"out":"x\nBearer <removed>\rBearer <removed>\tBearer <removed>","x":"tru"#,
+            ),
+            (
+                "-H 'Authorization: ApiKey a/b' next",
+                "-H 'Authorization: <removed>' next",
+            ),
+            (
+                "Authorization: Bearer a/b next",
+                "Authorization: Bearer <removed> next",
+            ),
+            (
+                "Proxy-Authorization: a/b\nnext one",
+                "Proxy-Authorization: <removed>\nnext one",
+            ),
         ] {
             assert_eq!(printable(said), expected, "{said}");
         }
