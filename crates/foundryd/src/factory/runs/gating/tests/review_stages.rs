@@ -3234,6 +3234,39 @@ mod conflict_during_gating {
     }
 
     #[test]
+    fn a_conflict_that_freed_the_session_before_the_review_is_sent_back_even_when_it_is_gone() {
+        let mut flow = Flow::ci();
+        pending(&flow.hub);
+        placed(&mut flow.rig, &flow.run, 1);
+        idle(&mut flow.rig, &flow.run, 1);
+        flow.rig.worker.on_factory_file(Ok(receipt(PASSING)));
+        assert_eq!(flow.go(), GateStep::NotReady);
+        assert!(has_step(&flow.rig, &flow.run, "gate-receipt-passed 1"));
+        assert!(!has_step(&flow.rig, &flow.run, "review-session-requested"));
+
+        flow.hub.set_mergeable("CONFLICTING");
+        view_at(
+            &mut flow.rig,
+            &flow.run,
+            SessionState::Unreachable,
+            Some((1, SessionState::Idle)),
+            None,
+            1,
+        );
+        assert_eq!(flow.go(), GateStep::NotReady);
+        assert!(has_step(&flow.rig, &flow.run, "gate-failing 1 conflict"));
+        assert!(archived(&flow.rig).contains(&gate_ws(1)));
+        assert_eq!(sends(&flow.rig), vec![]);
+
+        flow.hub.set_mergeable("MERGEABLE");
+        green(&flow.hub);
+        builder_is(&mut flow, SessionState::Idle);
+        let step = flow.go();
+        sent_back_for_the_conflict(&flow.rig, &flow.run, &flow.hub, &step);
+        assert!(!has_step(&flow.rig, &flow.run, "review-could-not-run"));
+    }
+
+    #[test]
     fn a_conflict_that_stopped_work_with_no_gate_retries_left_is_stuck_even_when_it_is_gone() {
         let blip = |rig: &Rig| {
             rig.worker
