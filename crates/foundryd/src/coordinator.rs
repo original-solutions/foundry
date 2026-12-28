@@ -14903,6 +14903,13 @@ mod tests {
             ] {
                 let refusal = judged(&dismiss(&bad, true)).unwrap_err();
                 assert_eq!(refusal.field, Some("card"), "{bad:?} {refusal:?}");
+                assert_eq!(
+                    refusal.why,
+                    format!(
+                        "takes no card by that key: a key is a kind, a colon and what the card is \
+                         about, at most {DISMISSED_CARD_MAX} bytes"
+                    )
+                );
             }
         }
 

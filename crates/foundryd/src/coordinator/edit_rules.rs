@@ -121,8 +121,8 @@ fn dismissed_verdict(edit: &Edit) -> Option<Verdict> {
     }
     Some(Verdict::Breaks(Refusal::of(
         format!(
-            "is not the key of a card: a kind, a colon and what it is about, at most \
-             {DISMISSED_CARD_MAX} bytes"
+            "takes no card by that key: a key is a kind, a colon and what the card is about, at \
+             most {DISMISSED_CARD_MAX} bytes"
         ),
         Some("card"),
     )))
