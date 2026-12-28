@@ -333,7 +333,7 @@ mod reviewing;
 pub(super) use reviewing::{COUNCIL_LOST, CouncilOf, SEAT_SILENT, reviewed_by_review_gate};
 mod send_back;
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -475,6 +475,7 @@ pub fn advance(
         url: last.url,
         session: session_id(&thread)?,
         read: None,
+        issue_body: OnceCell::new(),
         slot_wait: Cell::new(None),
     };
     // A closed issue is a person's move, or the run's own merged pull request, which ends the
@@ -2598,6 +2599,7 @@ struct Gate<'a, 'c> {
     url: String,
     session: SessionId,
     read: Option<Issue>,
+    issue_body: OnceCell<String>,
     slot_wait: Cell<Option<(u32, placing::Need, u64)>>,
 }
 
@@ -2620,6 +2622,7 @@ impl<'a, 'c> Gate<'a, 'c> {
             url: last.url,
             session: session_id(thread)?,
             read: None,
+            issue_body: OnceCell::new(),
             slot_wait: Cell::new(None),
         }))
     }
@@ -3424,15 +3427,22 @@ impl Gate<'_, '_> {
     }
 
     pub(super) fn attempt_criteria(&self) -> Result<Vec<String>, RunError> {
+        Ok(receipt::criteria(&self.attempt_issue_body()?))
+    }
+
+    fn attempt_issue_body(&self) -> Result<String, RunError> {
+        if let Some(body) = self.issue_body.get() {
+            return Ok(body.clone());
+        }
         let issue = match &self.read {
             Some(issue) => issue.clone(),
             None => issue_detail(self.ctx, self.issue)?,
         };
-        let held = receipt::criteria(&issue.read().body);
-        if !held.is_empty() {
-            return Ok(held);
+        let mut body = issue.read().body.clone();
+        if receipt::criteria(&body).is_empty() {
+            body = issue.live(self.ctx)?.body;
         }
-        Ok(receipt::criteria(&issue.live(self.ctx)?.body))
+        Ok(self.issue_body.get_or_init(|| body).clone())
     }
 
     fn no_criteria(&self) -> Result<GateStep, RunError> {

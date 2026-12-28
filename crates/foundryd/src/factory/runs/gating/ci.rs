@@ -846,6 +846,7 @@ impl Gate<'_, '_> {
             if let Some(step) = self.waits_to_hear(fleet_machine(target)?)? {
                 return Ok(step);
             }
+            let issue_body = self.attempt_issue_body()?;
             let start = GateStart {
                 project: ctx.project.id,
                 model: ctx.settings.fleet.model.clone(),
@@ -854,7 +855,7 @@ impl Gate<'_, '_> {
             match ctx.worker()?.start_gate_session(
                 workspace,
                 start,
-                messages::gate_session_first(BODY_PATH, &req.criteria, runs),
+                messages::gate_session_first(BODY_PATH, &req.criteria, &issue_body, runs),
             ) {
                 Ok(session) => self.write(
                     &Step::GateSessionStarted {

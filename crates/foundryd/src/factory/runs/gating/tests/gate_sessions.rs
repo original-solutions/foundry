@@ -3789,7 +3789,10 @@ mod gate_session_issue_body {
         rig.worker.on_start_session(Ok(gsession(1)));
         assert_eq!(go(&rig, &run), GateStep::Running);
         let body = only_body(&rig);
-        assert!(body.contains("\ncriterion: The page says hello to:\n\n"), "{body}");
+        assert!(
+            body.contains("\ncriterion: The page says hello to:\n\n"),
+            "{body}"
+        );
         assert_eq!(body.matches("\ncriterion: ").count(), 1, "{body}");
         assert!(body.ends_with(DETAILED), "{body}");
         assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
@@ -3802,7 +3805,10 @@ mod gate_session_issue_body {
         assert_eq!(go(&rig, &run), GateStep::Running);
         let body = only_body(&rig);
         assert!(body.len() <= BODY_LIMIT, "{}", body.len());
-        assert!(body.starts_with("The factory runs the project gate"), "{body}");
+        assert!(
+            body.starts_with("The factory runs the project gate"),
+            "{body}"
+        );
         assert!(body.contains(DETAILED), "{body}");
     }
 
