@@ -7356,7 +7356,11 @@ mod codex_sessions {
 
     impl Codex {
         async fn new() -> Self {
-            let mut f = Fixture::new(SCRIPT).await;
+            Self::acting(SCRIPT).await
+        }
+
+        async fn acting(script: &str) -> Self {
+            let mut f = Fixture::new(script).await;
             held_login(&mut f, None);
             f.sessions
                 .login()
@@ -7608,6 +7612,461 @@ mod codex_sessions {
             .filter_map(|line| line.trim_end().strip_prefix("ARG="))
             .skip_while(|arg| *arg != "-p" && *arg != "resume")
             .collect()
+    }
+
+    mod seats {
+        use foundry_proto::ids::ProjectId;
+
+        use foundry_proto::settings::CouncilLens;
+
+        use super::*;
+        use crate::factory::council::{FOLLOW_UP_LINE, SEAT_LINE};
+        use crate::factory::messages::Message;
+        use crate::sessions::factory::CouncilStart;
+
+        const TOKENS_SCRIPT: &str = "
+- hook: {event: SessionStart}
+- print_env: GH_TOKEN
+- print_env: GITHUB_TOKEN
+- first_prompt
+- print_args
+- print_env: DONE_PRINTING
+- wait_input
+- exit: 0
+";
+
+        fn assert_blank_github_tokens(seen: &str) {
+            for line in ["GH_TOKEN=", "GITHUB_TOKEN="] {
+                assert!(seen.lines().any(|l| l.trim_end() == line), "{line} {seen}");
+            }
+        }
+
+        async fn start_seat(c: &Codex, first: Message) -> Result<SessionId, SessionError> {
+            let start = CouncilStart {
+                provider: Provider::Codex,
+                project: ProjectId::random(),
+                lens: CouncilLens::Correctness,
+                model: MODEL.into(),
+                effort: "high".into(),
+            };
+            c.f.sessions
+                .start_council_session(c.workspace, c.f.worktree.path(), start, first)
+                .await
+        }
+
+        fn brief() -> Message {
+            Message::new(SEAT_LINE.to_owned(), "the brief".to_owned())
+        }
+
+        fn line_only() -> Message {
+            Message {
+                line: "review it".to_owned(),
+                body: None,
+            }
+        }
+
+        fn messages(c: &Codex, id: SessionId) -> PathBuf {
+            let sessions = c.f.curl_file(id).parent().unwrap().canonicalize().unwrap();
+            sessions.join(id.to_string()).join("messages")
+        }
+
+        fn bodies(folder: &Path) -> Vec<String> {
+            std::fs::read_dir(folder)
+                .unwrap()
+                .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+                .collect()
+        }
+
+        #[tokio::test]
+        async fn a_seat_starts_codex_on_its_model_with_the_path_of_its_brief() {
+            let c = Codex::acting(TOKENS_SCRIPT).await;
+            c.hold(Some(&key(None)));
+
+            let id = start_seat(&c, brief()).await.unwrap();
+
+            let seen = seen(&c.f, id).await;
+            let args = args(&seen);
+            let profile = format!("foundry-{id}");
+            assert_eq!(
+                args[..7],
+                [
+                    "-p",
+                    &profile,
+                    "-m",
+                    MODEL,
+                    "--no-daemon",
+                    "--dangerously-bypass-hook-trust",
+                    "--",
+                ]
+            );
+            let folder = messages(&c, id);
+            assert!(args[7].contains(&*folder.to_string_lossy()), "{args:?}");
+            assert_eq!(bodies(&folder), ["the brief"]);
+            assert_eq!(c.f.record(id).unwrap().body.provider, Provider::Codex);
+            assert_blank_github_tokens(&seen);
+        }
+
+        #[tokio::test]
+        async fn a_seats_profile_is_the_checked_one_with_its_own_paths() {
+            let c = Codex::new().await;
+            c.hold(Some(&key(None)));
+            let skill = c.f.home.path().join(".claude/skills/release-check");
+            std::fs::create_dir_all(&skill).unwrap();
+            std::fs::write(
+                skill.join("SKILL.md"),
+                "---\nname: release-check\ndescription: d\n---\n",
+            )
+            .unwrap();
+            let _ =
+                c.f.sessions
+                    .inner
+                    .git_home
+                    .set(c.f.home.path().to_path_buf());
+
+            let id = start_seat(&c, brief()).await.unwrap();
+
+            let program = codex::program_folder(
+                &c.f.sessions.inner.config.codex,
+                std::env::var_os("PATH").as_deref(),
+            )
+            .unwrap();
+            assert_eq!(
+                std::fs::read_to_string(c.profile(id)).unwrap(),
+                codex::tests::seat_profile(
+                    &c.f.worktree.path().canonicalize().unwrap(),
+                    &messages(&c, id),
+                    &program,
+                    &c.f.curl_file(id),
+                )
+            );
+            assert!(!crate::skills::folder(c.f.data.path(), id).exists());
+        }
+
+        #[tokio::test]
+        async fn a_seat_runs_in_its_messages_folder_and_not_in_the_worktree() {
+            let c = Codex::acting(
+                "- hook: {event: SessionStart}\n- print_cwd\n- print_env: DONE_PRINTING\n- wait_input\n",
+            )
+            .await;
+            c.hold(Some(&key(None)));
+
+            let id = start_seat(&c, brief()).await.unwrap();
+
+            let seen = seen(&c.f, id).await;
+            let cwd = seen
+                .lines()
+                .find_map(|line| line.trim_end().strip_prefix("CWD="))
+                .unwrap_or_else(|| panic!("{seen}"));
+            assert_eq!(Path::new(cwd), messages(&c, id));
+        }
+
+        #[tokio::test]
+        async fn a_message_to_a_seat_names_its_file_by_the_folder_its_profile_names() {
+            let c = Codex::acting(
+                "- hook: {event: SessionStart}\n- first_prompt\n- stop: {last_assistant_message: done}\n- wait_prompt\n- print_env: DONE_PRINTING\n- wait_input\n",
+            )
+            .await;
+            c.hold(Some(&key(None)));
+            let link = c.f.curl_file(SessionId::random());
+            let link = link.parent().unwrap();
+            let real = c.f.data.path().join("real-sessions");
+            if link.exists() {
+                std::fs::rename(link, &real).unwrap();
+            } else {
+                std::fs::create_dir(&real).unwrap();
+            }
+            std::os::unix::fs::symlink(&real, link).unwrap();
+            let id = start_seat(&c, brief()).await.unwrap();
+            c.f.until_state(id, SessionState::Idle).await;
+
+            let next = Message::new(FOLLOW_UP_LINE.to_owned(), "the second turn".to_owned());
+            c.f.sessions.send_factory(id, next, None).await.unwrap();
+
+            let folder = messages(&c, id);
+            assert!(folder.starts_with(real.canonicalize().unwrap()));
+            let sent = std::fs::read_dir(&folder)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|file| std::fs::read_to_string(file).unwrap() == "the second turn")
+                .unwrap();
+            let seen = seen(&c.f, id).await;
+            let typed = seen
+                .lines()
+                .filter_map(|line| line.trim_end().split_once("PROMPT="))
+                .map(|(_, prompt)| serde_json::from_str::<String>(prompt).unwrap())
+                .next_back()
+                .unwrap();
+            assert_eq!(
+                typed,
+                FOLLOW_UP_LINE.replace("{body}", &sent.to_string_lossy())
+            );
+        }
+
+        #[tokio::test]
+        async fn a_seat_with_no_message_still_has_its_folder_to_start_in() {
+            let c = Codex::new().await;
+            c.hold(Some(&key(None)));
+
+            let id = start_seat(&c, line_only()).await.unwrap();
+
+            let folder = messages(&c, id);
+            assert!(folder.is_dir());
+            assert!(bodies(&folder).is_empty());
+            let trusted = c.table(id)["projects"].as_table().unwrap().clone();
+            assert_eq!(
+                trusted.keys().collect::<Vec<_>>(),
+                [&*folder.to_string_lossy()]
+            );
+        }
+
+        #[tokio::test]
+        async fn a_seat_is_never_paid_by_a_chatgpt_plan() {
+            let c = Codex::new().await;
+
+            let refused = start_seat(&c, brief()).await.unwrap_err();
+
+            assert!(
+                refused
+                    .to_string()
+                    .starts_with("Codex factory work needs an OpenAI API key or an endpoint on "),
+                "{refused}"
+            );
+            assert_eq!(c.profiles(), 0);
+            assert!(lock(&c.f.sessions.inner.live).is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_seats_tool_hooks_are_not_counted_as_refused_reads() {
+            let c = Codex::new().await;
+            c.hold(Some(&key(None)));
+            let id = start_seat(&c, brief()).await.unwrap();
+            seen(&c.f, id).await;
+
+            let body = r#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"cat /etc/passwd"}}"#;
+            assert!(loopback_hook(&c.f, id, body).await.is_success());
+
+            assert_eq!(c.f.sessions.seat_reads_refused(id), 0);
+        }
+
+        fn stand(c: &Codex) -> ProjectId {
+            let project = ProjectId::random();
+            let owner = c.f.me;
+            let write = |version| {
+                AnyRecord::Workspace(Record {
+                    owner,
+                    version,
+                    deleted: false,
+                    body: Workspace {
+                        id: c.workspace,
+                        project,
+                        name: "w".into(),
+                        branch: "feature".into(),
+                        base: "main".into(),
+                        setup: None,
+                    },
+                })
+            };
+            c.f.store.lock().unwrap().write_own(write).unwrap();
+            project
+        }
+
+        async fn ended_seat(c: &Codex) -> SessionId {
+            c.hold(Some(&key(None)));
+            let id = start_seat(c, brief()).await.unwrap();
+            seen(&c.f, id).await;
+            until("the conversation to be recorded", || {
+                c.f.record(id).unwrap().body.conversation.is_some()
+            })
+            .await;
+            c.f.enter(id).await;
+            c.f.until_state(id, SessionState::Finished).await;
+            until("the seat's files to go", || c.f.files_gone(id)).await;
+            c.rewrite(id, |body| body.transcript = None);
+            id
+        }
+
+        fn assert_is_a_seat(c: &Codex, id: SessionId, project: ProjectId) {
+            let folder = messages(c, id);
+            assert!(folder.is_dir());
+            assert!(bodies(&folder).is_empty());
+            let program = codex::program_folder(
+                &c.f.sessions.inner.config.codex,
+                std::env::var_os("PATH").as_deref(),
+            )
+            .unwrap();
+            assert_eq!(
+                std::fs::read_to_string(c.profile(id)).unwrap(),
+                codex::tests::seat_profile(
+                    &c.f.worktree.path().canonicalize().unwrap(),
+                    &folder,
+                    &program,
+                    &c.f.curl_file(id),
+                )
+            );
+            assert!(!crate::skills::folder(c.f.data.path(), id).exists());
+            assert!(c.f.sessions.is_gate_session(id));
+            assert_eq!(c.f.sessions.is_factory(id), Some(project));
+            assert!(lock(&c.f.sessions.inner.factory).seats.contains_key(&id));
+        }
+
+        #[tokio::test]
+        async fn a_resumed_seat_is_a_seat_again_in_its_new_sessions_own_folder() {
+            let c = Codex::acting(TOKENS_SCRIPT).await;
+            let project = stand(&c);
+            let old = ended_seat(&c).await;
+            let before = c.f.record(old).unwrap().body;
+            assert!(before.folder.is_some(), "{before:?}");
+
+            let outcome = c.resumed(old).await;
+
+            assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+            let new = c.replacement(old);
+            assert_eq!(new.provider, Provider::Codex);
+            assert_eq!(new.account, before.account);
+            let seen = seen(&c.f, new.id).await;
+            let profile = format!("foundry-{}", new.id);
+            assert_eq!(
+                args(&seen),
+                [
+                    "resume",
+                    "-p",
+                    &profile,
+                    "-m",
+                    MODEL,
+                    "--no-daemon",
+                    "--dangerously-bypass-hook-trust",
+                    &before.conversation.unwrap(),
+                ]
+            );
+            assert_ne!(messages(&c, new.id), messages(&c, old));
+            assert_is_a_seat(&c, new.id, project);
+            assert_blank_github_tokens(&seen);
+        }
+
+        #[tokio::test]
+        async fn a_seat_is_resumed_after_its_workspaces_factory_sessions_were_ended() {
+            let c = Codex::new().await;
+            let project = stand(&c);
+            let old = ended_seat(&c).await;
+            c.f.sessions.end_factory(c.workspace).await.unwrap();
+            assert_eq!(c.f.sessions.factory_ends(c.workspace), 1);
+
+            let outcome = c.resumed(old).await;
+
+            assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+            assert_is_a_seat(&c, c.replacement(old).id, project);
+        }
+
+        #[tokio::test]
+        async fn a_seat_whose_old_folder_is_swept_is_resumed_as_a_seat() {
+            let c = Codex::new().await;
+            let project = stand(&c);
+            let old = ended_seat(&c).await;
+            std::fs::remove_dir_all(messages(&c, old).parent().unwrap()).unwrap();
+
+            let outcome = c.resumed(old).await;
+
+            assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+            assert_is_a_seat(&c, c.replacement(old).id, project);
+        }
+
+        #[tokio::test]
+        async fn a_resumed_seat_runs_in_its_new_messages_folder() {
+            let c = Codex::acting(
+                "- hook: {event: SessionStart}\n- first_prompt\n- print_cwd\n- print_env: DONE_PRINTING\n- wait_input\n- exit: 0\n",
+            )
+            .await;
+            stand(&c);
+            let old = ended_seat(&c).await;
+
+            let outcome = c.resumed(old).await;
+
+            assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+            let new = c.replacement(old).id;
+            let seen = seen(&c.f, new).await;
+            let cwd = seen
+                .lines()
+                .find_map(|line| line.trim_end().strip_prefix("CWD="))
+                .unwrap_or_else(|| panic!("{seen}"));
+            assert_eq!(Path::new(cwd), messages(&c, new));
+        }
+
+        fn mark(c: &Codex, id: SessionId) {
+            let sessions = c.f.curl_file(id).parent().unwrap().to_path_buf();
+            let folder = sessions.join(id.to_string());
+            std::fs::create_dir_all(&folder).unwrap();
+            let project = ProjectId::random().to_string();
+            std::fs::write(folder.join(crate::sessions::factory::MARK), project).unwrap();
+        }
+
+        #[tokio::test]
+        async fn a_seat_whose_workspace_has_no_record_is_not_resumed_as_a_persons_session() {
+            let c = Codex::new().await;
+            let (old, resume) = c.ended_with_profile(|_| ());
+            mark(&c, old.id);
+
+            let refused =
+                c.f.sessions
+                    .start_resumed(c.f.worktree.path(), &resume)
+                    .await;
+
+            assert!(
+                matches!(refused, Err(SessionError::Refused(_))),
+                "{refused:?}"
+            );
+            c.assert_left_alone(&old);
+        }
+
+        #[tokio::test]
+        async fn a_seat_is_not_resumed_when_a_netrc_entry_holds_a_github_login() {
+            let c = Codex::new().await;
+            stand(&c);
+            let (old, resume) = c.ended_with_profile(|_| ());
+            mark(&c, old.id);
+            let home = c.f.home.path().to_path_buf();
+            std::fs::write(
+                home.join(".netrc"),
+                format!("machine github.com login x password {SECRET}\n"),
+            )
+            .unwrap();
+            c.f.sessions.inner.git_home.set(home).unwrap();
+
+            let refused =
+                c.f.sessions
+                    .start_resumed(c.f.worktree.path(), &resume)
+                    .await;
+
+            assert!(
+                matches!(refused, Err(SessionError::GitSetup(_))),
+                "{refused:?}"
+            );
+            let said = format!("{refused:?}");
+            assert!(said.contains(".netrc"), "{said}");
+            assert!(!said.contains(SECRET), "{said}");
+            c.assert_left_alone(&old);
+        }
+
+        #[tokio::test]
+        async fn a_seat_whose_profile_is_gone_is_not_resumed_as_a_persons_session() {
+            let c = Codex::new().await;
+            stand(&c);
+            let (old, resume) = c.ended_with_profile(|_| ());
+            mark(&c, old.id);
+            std::fs::remove_file(c.profile(old.id)).unwrap();
+
+            let refused =
+                c.f.sessions
+                    .start_resumed(c.f.worktree.path(), &resume)
+                    .await;
+
+            assert!(
+                matches!(refused, Err(SessionError::Refused(_))),
+                "{refused:?}"
+            );
+            assert_eq!(c.profiles(), 0);
+            assert_eq!(c.f.record(old.id).unwrap().body, old);
+            assert!(lock(&c.f.sessions.inner.live).is_empty());
+        }
     }
 
     #[tokio::test]
@@ -11089,6 +11548,7 @@ mod scheduled {
     fn launch() -> FactoryLaunch {
         let project = ProjectId::random();
         FactoryLaunch {
+            provider: Provider::Claude,
             id: SessionId::random(),
             mark: Mark {
                 owner: MarkOwner::Project(project),

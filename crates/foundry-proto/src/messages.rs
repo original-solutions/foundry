@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = DISMISSED_SINCE;
+pub const PROTOCOL: u16 = CODEX_SEATS_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -110,9 +110,9 @@ pub const RUN_ANSWER_SINCE: u16 = 61;
 pub const PIECES_SINCE: u16 = 62;
 pub const NEWER_KINDS_SINCE: u16 = 63;
 pub const MERGE_QUEUE_SINCE: u16 = 64;
-
 pub const ANTIGRAVITY_SINCE: u16 = 65;
 pub const DISMISSED_SINCE: u16 = 66;
+pub const CODEX_SEATS_SINCE: u16 = 67;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2226,7 +2226,7 @@ mod merge_queue_tests {
     use super::*;
 
     #[test]
-    fn turning_the_merge_queue_on_is_the_newest_thing_this_build_speaks() {
+    fn turning_the_merge_queue_on_needs_the_protocol_after_newer_kinds_and_this_build_speaks_it() {
         assert_eq!(MERGE_QUEUE_SINCE, NEWER_KINDS_SINCE + 1);
         const { assert!(PROTOCOL >= MERGE_QUEUE_SINCE) };
     }
@@ -2248,8 +2248,19 @@ mod dismissed_tests {
     use super::*;
 
     #[test]
-    fn a_dismissed_card_is_the_newest_thing_this_build_speaks() {
+    fn a_dismissed_card_follows_antigravity() {
         assert_eq!(DISMISSED_SINCE, ANTIGRAVITY_SINCE + 1);
-        assert_eq!(PROTOCOL, DISMISSED_SINCE);
+        const { assert!(PROTOCOL >= DISMISSED_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod codex_seats {
+    use super::*;
+
+    #[test]
+    fn a_codex_council_seat_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(CODEX_SEATS_SINCE, DISMISSED_SINCE + 1);
+        assert_eq!(PROTOCOL, CODEX_SEATS_SINCE);
     }
 }
