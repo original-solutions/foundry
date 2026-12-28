@@ -32,12 +32,14 @@ use crate::codex_models::{self, CODEX_READ_HOME, CodexRead};
 use crate::factory::cutoff::CUT_OFF_AFTER;
 use crate::factory::status::{Freshness, factory_on};
 use crate::file_stamp::FileStamp;
+use crate::grok_auth::grok_version;
 use crate::lock::lock;
 use crate::process::ran;
 use crate::sandbox::{CREDENTIALS_REASON, SANDBOX_REASON, SandboxCheck};
 use crate::secrets::SecretsError;
 use crate::secrets::{self, Secrets};
 use crate::sessions::claude::ClaudeVersion;
+use crate::sessions::grok;
 use crate::sessions::links::LinkCheck;
 use crate::store::{Applied, Store, StoreError};
 
@@ -437,6 +439,79 @@ impl AntigravityWatch {
     }
 }
 
+const GROK_READ_HOME: &str = "grok-version";
+
+struct GrokRead {
+    version: String,
+}
+
+struct GrokWatch {
+    command: Vec<String>,
+    home: Option<PathBuf>,
+    read: CliRead<GrokRead>,
+    running: Option<tokio::task::JoinHandle<Result<GrokRead, String>>>,
+}
+
+impl GrokWatch {
+    fn new(command: Vec<String>, data: Option<&Path>) -> Self {
+        Self {
+            command,
+            home: data.map(|data| data.join(GROK_READ_HOME)),
+            read: CliRead::default(),
+            running: None,
+        }
+    }
+
+    fn begin_when_due(&mut self, now: Duration, found: Option<Binary>) {
+        let (Some(home), Some(_)) = (&self.home, &found) else {
+            self.read = CliRead::default();
+            self.running = None;
+            return;
+        };
+        if self.running.is_none() && self.read.due(now, &found) {
+            self.read.begun(found);
+            self.running = Some(tokio::spawn(read_grok(self.command.clone(), home.clone())));
+        }
+    }
+
+    fn finished(&self) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(tokio::task::JoinHandle::is_finished)
+    }
+
+    async fn read_finished(&mut self, now: Duration) {
+        if let Some(done) = self.running.take_if(|running| running.is_finished()) {
+            self.read.read(joined("the read of grok", done.await), now);
+        }
+    }
+
+    fn held(&self) -> Option<AgentHeld> {
+        self.read.known.as_ref().map(|read| AgentHeld {
+            provider: Provider::Grok,
+            version: Some(read.version.clone()),
+            models: Vec::new(),
+            seat: AgentCan::default(),
+            build: AgentCan::default(),
+            signed_in: None,
+        })
+    }
+}
+
+async fn read_grok(command: Vec<String>, home: PathBuf) -> Result<GrokRead, String> {
+    let folder = home.clone();
+    tokio::task::spawn_blocking(move || {
+        crate::removal::gone(std::fs::remove_dir_all(&folder))?;
+        crate::accounts::private_folder(&folder)
+    })
+    .await
+    .map_err(|_| "the folder for grok --version was not made".to_owned())?
+    .map_err(|error| format!("cannot make {}: {error}", home.display()))?;
+    let set = grok::env(&home);
+    let version = grok_version(&grok::wrapped(command, &set), &set).await?;
+    Ok(GrokRead { version })
+}
+
 /// Keeps this machine's [`MachineHeld`] record current, for ever.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run(
@@ -451,6 +526,7 @@ pub(crate) async fn run(
     claude: Vec<String>,
     codex: Vec<String>,
     agy: AntigravityWatch,
+    grok: Vec<String>,
     data: PathBuf,
     freshness: Arc<Freshness>,
 ) {
@@ -474,6 +550,7 @@ pub(crate) async fn run(
         claude,
         codex,
         agy,
+        grok,
         Some(data),
         crate::clock::system(),
         Some(freshness),
@@ -501,12 +578,14 @@ pub(crate) async fn run_with(
     claude: Vec<String>,
     codex: Vec<String>,
     mut agy: AntigravityWatch,
+    grok: Vec<String>,
     data: Option<PathBuf>,
     clock: Arc<dyn Clock>,
     freshness: Option<Arc<Freshness>>,
 ) {
     let mut written: Option<MachineHeld> = None;
     let mut codex = CodexWatch::new(codex, data.as_deref());
+    let mut grok = GrokWatch::new(grok, data.as_deref());
     let watch = Arc::new(Mutex::new(HubWatch {
         path: hub,
         switch: data,
@@ -572,6 +651,7 @@ pub(crate) async fn run_with(
         }
         codex.read_finished(checked).await;
         agy.read_finished(checked).await;
+        grok.read_finished(checked).await;
         sandbox.read_finished().await;
         sandbox.begin_when_due(&clock);
         let able = sandbox.able.as_ref().copied().map_err(Unable::said);
@@ -592,8 +672,14 @@ pub(crate) async fn run_with(
                 .held()
                 .into_iter()
                 .chain(agy.held())
+                .chain(grok.held())
                 .collect::<Vec<_>>(),
-            [claude.clone(), codex.command.clone(), agy.command.clone()],
+            [
+                claude.clone(),
+                codex.command.clone(),
+                agy.command.clone(),
+                grok.command.clone(),
+            ],
             search.clone(),
         );
         let epoch = reader.pool_epoch();
@@ -611,7 +697,7 @@ pub(crate) async fn run_with(
                         })
                 })
             });
-            let [_, codex_command, _] = &commands;
+            let [_, codex_command, _, _] = &commands;
             let unread = unread_agents(&agents, codex_command, path.as_deref());
             let held = check(
                 &store,
@@ -634,16 +720,19 @@ pub(crate) async fn run_with(
             (review, held, found)
         })
         .await
-        .map(|(review, held, [found, codex_found, agy_found])| {
-            note_review(&mut unable, review);
-            if reading.is_none() && claude_read.due(checked, &found) {
-                claude_read.begun(found);
-                reading = Some(read_in_background(&claude, &clock));
-            }
-            codex.begin_when_due(checked, codex_found, &clock);
-            agy.begin_when_due(checked, agy_found);
-            held
-        }) {
+        .map(
+            |(review, held, [found, codex_found, agy_found, grok_found])| {
+                note_review(&mut unable, review);
+                if reading.is_none() && claude_read.due(checked, &found) {
+                    claude_read.begun(found);
+                    reading = Some(read_in_background(&claude, &clock));
+                }
+                codex.begin_when_due(checked, codex_found, &clock);
+                agy.begin_when_due(checked, agy_found);
+                grok.begin_when_due(checked, grok_found);
+                held
+            },
+        ) {
             Ok(Ok(held)) => {
                 if failing.take().is_some() {
                     tracing::info!("what this machine holds can be read and written again");
@@ -675,6 +764,7 @@ pub(crate) async fn run_with(
             && !codex.finished()
             && !agy.finished()
             && !agy.asked()
+            && !grok.finished()
         {
             let Some(read) = reading.as_mut() else {
                 tokio::time::sleep(POLL).await;
@@ -982,6 +1072,14 @@ impl Kept for AgyRead {
     }
 }
 
+impl Kept for GrokRead {
+    const WHAT: &'static str = "Grok's version";
+
+    fn version(&self) -> String {
+        self.version.clone()
+    }
+}
+
 impl Kept for CodexRead {
     const WHAT: &'static str = "Codex's version";
 
@@ -1238,6 +1336,7 @@ pub(crate) mod tests {
             claude,
             codex,
             AntigravityWatch::new(Vec::new(), Arc::default()),
+            Vec::new(),
             Some(dir.path().to_path_buf()),
             clock.clone(),
             Some(freshness.clone()),
@@ -1988,6 +2087,7 @@ pub(crate) mod tests {
             Vec::new(),
             Vec::new(),
             AntigravityWatch::new(Vec::new(), Arc::default()),
+            Vec::new(),
             None,
             clock.clone(),
             None,
@@ -2961,6 +3061,7 @@ pub(crate) mod tests {
                 Vec::new(),
                 Vec::new(),
                 AntigravityWatch::new(Vec::new(), Arc::default()),
+                Vec::new(),
                 None,
                 clock.clone(),
                 None,
@@ -3004,6 +3105,7 @@ pub(crate) mod tests {
                 Vec::new(),
                 Vec::new(),
                 AntigravityWatch::new(Vec::new(), Arc::default()),
+                Vec::new(),
                 None,
                 Arc::new(FakeClock::new()),
                 None,
@@ -3624,6 +3726,7 @@ pub(crate) mod tests {
                     Vec::new(),
                     Vec::new(),
                     AntigravityWatch::new(agy, changed),
+                    Vec::new(),
                     None,
                     clock.clone(),
                     None,
@@ -3848,6 +3951,167 @@ pub(crate) mod tests {
             until("its entry is gone", || {
                 rig.machine.clock.advance(CHECK_EVERY);
                 rig.machine.agents().as_deref() == Some(&[])
+            })
+            .await;
+        }
+    }
+
+    mod grok_agent {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        use super::*;
+        use crate::accounts::antigravity_sign_in::until;
+
+        const PRINTED: &str = "grok 1.0.116 (d45bc0d81417)";
+
+        struct Machine {
+            dir: tempfile::TempDir,
+            store: Arc<Mutex<Store>>,
+            me: MachineId,
+            clock: Arc<FakeClock>,
+            task: tokio::task::JoinHandle<()>,
+        }
+
+        impl Drop for Machine {
+            fn drop(&mut self) {
+                self.task.abort();
+            }
+        }
+
+        impl Machine {
+            fn new(prepare: impl FnOnce(&Path)) -> Self {
+                let dir = tempfile::tempdir().unwrap();
+                prepare(dir.path());
+                let store = Store::open(dir.path().join("foundry.db")).unwrap();
+                let store = Arc::new(Mutex::new(store));
+                let (me, clock) = (MachineId::random(), Arc::new(FakeClock::new()));
+                let task = tokio::spawn(run_with(
+                    store.clone(),
+                    me,
+                    Arc::new(crate::secrets::MemorySecrets::default()),
+                    None,
+                    keys_in(KeysMode::Static),
+                    unread(),
+                    None,
+                    None,
+                    None,
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                    AntigravityWatch::new(Vec::new(), Arc::default()),
+                    vec![dir.path().join("grok").display().to_string()],
+                    Some(dir.path().join("data")),
+                    clock.clone(),
+                    None,
+                ));
+                Self {
+                    dir,
+                    store,
+                    me,
+                    clock,
+                    task,
+                }
+            }
+
+            fn agents(&self) -> Option<Vec<AgentHeld>> {
+                let held = lock(&self.store).held(self.me).unwrap();
+                held.map(|held| held.agents)
+            }
+
+            async fn holds(&self, wanted: &[AgentHeld]) {
+                until(&format!("{wanted:?}"), || {
+                    self.agents().as_deref() == Some(wanted)
+                })
+                .await;
+            }
+
+            fn home(&self) -> PathBuf {
+                self.dir.path().join("data").join(GROK_READ_HOME)
+            }
+
+            fn asked(&self) -> Vec<String> {
+                std::fs::read_to_string(self.dir.path().join("asked"))
+                    .map(|text| text.lines().map(str::to_owned).collect())
+                    .unwrap_or_default()
+            }
+        }
+
+        fn stand_in(dir: &Path, prints: &str) {
+            let at = dir.join("grok");
+            let script = format!(
+                "#!/bin/sh\n\
+                 here=$(dirname \"$0\")\n\
+                 echo \"$*|$GROK_HOME|$GROK_DISABLE_AUTOUPDATER|$(ls -A \"$GROK_HOME\" | wc -l | tr -d ' ')\" >> \"$here/asked\"\n\
+                 : > \"$GROK_HOME/left-by-grok\"\n\
+                 echo '{prints}'\n"
+            );
+            std::fs::write(&at, script).unwrap();
+            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        fn entry(version: &str) -> AgentHeld {
+            AgentHeld {
+                provider: Provider::Grok,
+                version: Some(version.to_owned()),
+                models: Vec::new(),
+                seat: AgentCan::default(),
+                build: AgentCan::default(),
+                signed_in: None,
+            }
+        }
+
+        #[tokio::test]
+        async fn grok_is_one_entry_with_its_version_and_no_models() {
+            let machine = Machine::new(|dir| stand_in(dir, PRINTED));
+
+            machine.holds(&[entry("1.0.116")]).await;
+        }
+
+        #[tokio::test]
+        async fn a_machine_without_grok_has_no_entry() {
+            let machine = Machine::new(|_| ());
+
+            machine.holds(&[]).await;
+            tokio::time::sleep(POLL * 5).await;
+
+            assert_eq!(machine.agents().as_deref(), Some(&[][..]));
+            assert!(!machine.home().exists());
+        }
+
+        #[tokio::test]
+        async fn each_read_runs_with_a_private_folder_of_foundrys_own_that_is_empty() {
+            let machine = Machine::new(|dir| stand_in(dir, PRINTED));
+            machine.holds(&[entry("1.0.116")]).await;
+            let mode = std::fs::metadata(machine.home()).unwrap().permissions();
+            assert_eq!(mode.mode() & 0o777, 0o700);
+            stand_in(machine.dir.path(), "grok 1.0.117 (0123456789ab)");
+
+            machine.clock.advance(CLAUDE_READ_EVERY);
+            machine.holds(&[entry("1.0.117")]).await;
+
+            let once = format!("--version|{}|1|0", machine.home().display());
+            assert_eq!(machine.asked(), [once.clone(), once]);
+        }
+
+        #[tokio::test]
+        async fn a_version_that_is_not_printed_gives_no_entry() {
+            let machine = Machine::new(|dir| stand_in(dir, "no version here"));
+
+            until("grok is asked", || !machine.asked().is_empty()).await;
+            tokio::time::sleep(POLL * 5).await;
+
+            assert_eq!(machine.agents().as_deref(), Some(&[][..]));
+        }
+
+        #[tokio::test]
+        async fn a_grok_that_is_removed_takes_its_entry_with_it() {
+            let machine = Machine::new(|dir| stand_in(dir, PRINTED));
+            machine.holds(&[entry("1.0.116")]).await;
+            std::fs::remove_file(machine.dir.path().join("grok")).unwrap();
+
+            until("its entry is gone", || {
+                machine.clock.advance(CHECK_EVERY);
+                machine.agents().as_deref() == Some(&[])
             })
             .await;
         }
@@ -4426,6 +4690,7 @@ pub(crate) mod tests {
                     Vec::new(),
                     Vec::new(),
                     AntigravityWatch::new(Vec::new(), Arc::default()),
+                    Vec::new(),
                     None,
                     self.clock.clone(),
                     None,
