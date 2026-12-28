@@ -9,6 +9,8 @@ use crate::store::{Store, StoreError};
 
 pub(crate) const SETTLED_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
+const EXPIRED_A_PASS: usize = 50;
+
 pub(crate) fn past_window(since: Option<u64>, now: u64) -> bool {
     let window = u64::try_from(SETTLED_FOR.as_millis()).unwrap_or(u64::MAX);
     since.is_some_and(|since| now.saturating_sub(since) >= window)
@@ -39,6 +41,21 @@ fn terminal_kept(store: &Store, body: &Session) -> Result<bool, StoreError> {
     }
 }
 
+fn workspace_kept(store: &Store, body: &Session) -> Result<bool, StoreError> {
+    match store.workspace(body.workspace) {
+        Ok(workspace) => Ok(matches!(workspace, Some(w) if !w.deleted)),
+        Err(error) if is_busy(&error) => Err(error),
+        Err(error) => {
+            tracing::warn!(session = %body.id, %error, "the session's workspace cannot be read, so the session is not expired");
+            Ok(true)
+        }
+    }
+}
+
+fn kept(store: &Store, body: &Session) -> Result<bool, StoreError> {
+    Ok(terminal_kept(store, body)? || (!settled(body) && workspace_kept(store, body)?))
+}
+
 fn expire(
     store: &mut Store,
     me: MachineId,
@@ -51,11 +68,17 @@ fn expire(
         Err(error) => return (deleted, Some(error)),
     };
     for record in records {
+        if deleted.len() == EXPIRED_A_PASS {
+            break;
+        }
         let body = record.body;
-        if !settled(&body) || !past_window(body.since, now) || live.contains(&body.id) {
+        if !body.state.is_ended() || live.contains(&body.id) {
             continue;
         }
-        match terminal_kept(store, &body) {
+        if settled(&body) && !past_window(body.since, now) {
+            continue;
+        }
+        match kept(store, &body) {
             Ok(true) => continue,
             Ok(false) => {}
             Err(error) => return (deleted, Some(error)),
@@ -98,7 +121,7 @@ impl Inner {
             Err(error) => (Vec::new(), Some(error.to_string())),
         };
         for id in &deleted {
-            tracing::info!(session = %id, "a settled session expired and its record was deleted");
+            tracing::info!(session = %id, "an ended session expired and its record was deleted");
         }
         let (data, gone) = (self.data.clone(), deleted);
         let _ = super::blocking(move || {
@@ -107,7 +130,7 @@ impl Inner {
         })
         .await;
         if let Some(error) = failure {
-            tracing::warn!(%error, "the rest of the settled sessions could not be expired this pass");
+            tracing::warn!(%error, "the rest of the ended sessions could not be expired this pass");
         }
     }
 }
@@ -121,8 +144,8 @@ impl Sessions {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use foundry_proto::ids::{TerminalId, WorkspaceId};
-    use foundry_proto::record::Terminal;
+    use foundry_proto::ids::{ProjectId, TerminalId, WorkspaceId};
+    use foundry_proto::record::{Terminal, Workspace};
     use foundry_proto::state::{SessionState, TerminalState};
 
     const SINCE: u64 = 1_764_547_200_000;
@@ -154,6 +177,10 @@ mod tests {
         }
 
         fn closed_terminal(&mut self) -> TerminalId {
+            self.terminal(true)
+        }
+
+        fn terminal(&mut self, deleted: bool) -> TerminalId {
             let id = TerminalId::random();
             let (me, workspace) = (self.me, self.workspace);
             self.store
@@ -161,7 +188,7 @@ mod tests {
                     AnyRecord::Terminal(Record {
                         owner: me,
                         version,
-                        deleted: true,
+                        deleted,
                         body: Terminal {
                             id,
                             workspace,
@@ -176,15 +203,63 @@ mod tests {
 
         fn unreadable_terminal(&mut self) -> TerminalId {
             let id = self.closed_terminal();
-            rusqlite::Connection::open(&self.path)
-                .unwrap()
-                .execute(
-                    "UPDATE records SET record = '{}' WHERE kind = 'terminal' AND id = ?1",
-                    [id.to_string()],
-                )
-                .unwrap();
+            self.spoil("terminal", id.to_string());
             assert!(self.store.terminal(id).is_err());
             id
+        }
+
+        fn spoil(&self, kind: &str, id: String) {
+            let spoilt = rusqlite::Connection::open(&self.path)
+                .unwrap()
+                .execute(
+                    "UPDATE records SET record = '{}' WHERE kind = ?1 AND id = ?2",
+                    [kind.to_owned(), id],
+                )
+                .unwrap();
+            assert_eq!(spoilt, 1);
+        }
+
+        fn in_a_workspace(&mut self, deleted: bool) {
+            let id = WorkspaceId::random();
+            let me = self.me;
+            self.store
+                .write_own(|version| {
+                    AnyRecord::Workspace(Record {
+                        owner: me,
+                        version,
+                        deleted,
+                        body: Workspace {
+                            id,
+                            project: ProjectId::random(),
+                            name: "w".into(),
+                            branch: "feature".into(),
+                            base: "main".into(),
+                            setup: None,
+                        },
+                    })
+                })
+                .unwrap();
+            self.workspace = id;
+        }
+
+        fn in_an_unreadable_workspace(&mut self) {
+            self.in_a_workspace(true);
+            self.spoil("workspace", self.workspace.to_string());
+            assert!(self.store.workspace(self.workspace).is_err());
+        }
+
+        fn unsettled(&mut self, terminal: TerminalId, since: Option<u64>) -> SessionId {
+            let id = self.settled_since(terminal, since);
+            self.rewrite(id, |body| body.conversation = None);
+            id
+        }
+
+        fn rewrite(&mut self, id: SessionId, change: impl FnOnce(&mut Session)) {
+            let mut record = self.store.session(id).unwrap().unwrap();
+            change(&mut record.body);
+            self.store
+                .write_own(|version| AnyRecord::Session(Record { version, ..record }))
+                .unwrap();
         }
 
         fn settled(&mut self, terminal: TerminalId) -> SessionId {
@@ -283,6 +358,218 @@ mod tests {
             assert!(deleted.is_empty());
             assert!(failure.is_none());
             assert_eq!(held.kept(), vec![live]);
+        }
+    }
+
+    mod unsettled_expiry {
+        use super::*;
+        use crate::store::Op;
+
+        const A_PASS: usize = 50;
+
+        fn expire_at_since(held: &mut Held) -> (Vec<SessionId>, Option<StoreError>) {
+            expire(&mut held.store, held.me, SINCE, &HashSet::new())
+        }
+
+        fn assert_kept(held: &mut Held, ids: &[SessionId]) {
+            let (deleted, failure) = expire(&mut held.store, held.me, u64::MAX, &HashSet::new());
+
+            assert_eq!(deleted, Vec::new());
+            assert!(failure.is_none());
+            assert_eq!(sorted(held.kept()), sorted(ids.to_vec()));
+        }
+
+        fn sorted(mut ids: Vec<SessionId>) -> Vec<SessionId> {
+            ids.sort();
+            ids
+        }
+
+        #[test]
+        fn a_deleted_terminal_and_workspace_expire_it_at_once_with_or_without_a_since() {
+            let mut held = Held::new();
+            held.in_a_workspace(true);
+            let closed = held.closed_terminal();
+            let dated = held.unsettled(closed, Some(SINCE));
+            let undated = held.unsettled(closed, None);
+            held.rewrite(undated, |body| body.state = SessionState::Failed);
+
+            let (deleted, failure) = expire_at_since(&mut held);
+
+            assert_eq!(sorted(deleted), sorted(vec![dated, undated]));
+            assert!(failure.is_none());
+            for id in [dated, undated] {
+                let record = held.store.session(id).unwrap().unwrap();
+                assert!(record.deleted);
+                assert_eq!(record.body.folder, None);
+            }
+        }
+
+        #[test]
+        fn a_terminal_and_a_workspace_with_no_record_expire_it() {
+            let mut held = Held::new();
+            let id = held.unsettled(TerminalId::random(), None);
+
+            let (deleted, failure) = expire_at_since(&mut held);
+
+            assert_eq!(deleted, vec![id]);
+            assert!(failure.is_none());
+        }
+
+        #[test]
+        fn a_live_workspace_keeps_it() {
+            let mut held = Held::new();
+            held.in_a_workspace(false);
+            let closed = held.closed_terminal();
+            let ids = [Some(SINCE), None].map(|since| held.unsettled(closed, since));
+
+            assert_kept(&mut held, &ids);
+        }
+
+        #[test]
+        fn a_live_terminal_keeps_it() {
+            let mut held = Held::new();
+            held.in_a_workspace(true);
+            let open = held.terminal(false);
+            let ids = [Some(SINCE), None].map(|since| held.unsettled(open, since));
+
+            assert_kept(&mut held, &ids);
+        }
+
+        #[test]
+        fn a_session_that_has_not_ended_is_kept() {
+            let mut held = Held::new();
+            held.in_a_workspace(true);
+            let closed = held.closed_terminal();
+            let id = held.unsettled(closed, Some(SINCE));
+            held.rewrite(id, |body| body.state = SessionState::Idle);
+
+            assert_kept(&mut held, &[id]);
+        }
+
+        #[test]
+        fn a_session_still_live_in_sessions_is_kept() {
+            let mut held = Held::new();
+            held.in_a_workspace(true);
+            let closed = held.closed_terminal();
+            let live = held.unsettled(closed, None);
+
+            let (deleted, failure) = held.expire(&HashSet::from([live]));
+
+            assert!(deleted.is_empty());
+            assert!(failure.is_none());
+            assert_eq!(held.kept(), vec![live]);
+        }
+
+        #[test]
+        fn an_unreadable_workspace_keeps_its_session_and_the_next_one_still_expires() {
+            let mut held = Held::new();
+            let closed = held.closed_terminal();
+            held.in_an_unreadable_workspace();
+            let first = held.unsettled(closed, None);
+            held.in_a_workspace(true);
+            let second = held.unsettled(closed, None);
+
+            let (deleted, failure) = expire_at_since(&mut held);
+
+            assert_eq!(deleted, vec![second]);
+            assert!(failure.is_none());
+            assert_eq!(held.kept(), vec![first]);
+        }
+
+        #[test]
+        fn an_unreadable_terminal_keeps_its_session_and_the_next_one_still_expires() {
+            let mut held = Held::new();
+            held.in_a_workspace(true);
+            let unreadable = held.unreadable_terminal();
+            let first = held.unsettled(unreadable, None);
+            let closed = held.closed_terminal();
+            let second = held.unsettled(closed, None);
+
+            let (deleted, failure) = expire_at_since(&mut held);
+
+            assert_eq!(deleted, vec![second]);
+            assert!(failure.is_none());
+            assert_eq!(held.kept(), vec![first]);
+        }
+
+        #[test]
+        fn a_busy_read_of_the_workspace_ends_the_pass_and_the_next_pass_expires_it() {
+            let mut held = Held::new();
+            held.in_a_workspace(true);
+            let closed = held.closed_terminal();
+            let id = held.unsettled(closed, None);
+            held.store.fail(Op::Workspace, 1);
+
+            let (deleted, failure) = expire_at_since(&mut held);
+
+            assert!(deleted.is_empty());
+            assert!(failure.is_some_and(|error| is_busy(&error)));
+            assert_eq!(held.kept(), vec![id]);
+            assert_eq!(expire_at_since(&mut held).0, vec![id]);
+        }
+
+        #[test]
+        fn a_backlog_goes_fifty_a_pass_with_the_oldest_records_first() {
+            let mut held = Held::new();
+            held.in_a_workspace(true);
+            let closed = held.closed_terminal();
+            let ids: Vec<_> = (0..A_PASS + 1)
+                .map(|_| held.unsettled(closed, None))
+                .collect();
+
+            let (deleted, failure) = expire_at_since(&mut held);
+
+            assert_eq!(deleted, ids[..A_PASS]);
+            assert!(failure.is_none());
+            assert_eq!(held.kept(), ids[A_PASS..]);
+            assert_eq!(expire_at_since(&mut held).0, ids[A_PASS..]);
+        }
+
+        #[test]
+        fn sessions_that_are_kept_do_not_use_up_a_pass() {
+            let mut held = Held::new();
+            let closed = held.closed_terminal();
+            held.in_a_workspace(false);
+            for _ in 0..A_PASS {
+                held.unsettled(closed, None);
+            }
+            held.in_a_workspace(true);
+            let last = held.unsettled(closed, None);
+
+            let (deleted, failure) = expire_at_since(&mut held);
+
+            assert_eq!(deleted, vec![last]);
+            assert!(failure.is_none());
+        }
+
+        #[test]
+        fn a_settled_session_on_the_deleted_workspace_still_waits_seven_days() {
+            let mut held = Held::new();
+            held.in_a_workspace(true);
+            let closed = held.closed_terminal();
+            let settled = held.settled(closed);
+            let before = held.now() - 1;
+
+            let (deleted, _) = expire(&mut held.store, held.me, before, &HashSet::new());
+            assert!(deleted.is_empty());
+            assert_eq!(held.kept(), vec![settled]);
+
+            assert_eq!(held.expire(&HashSet::new()).0, vec![settled]);
+        }
+
+        #[test]
+        fn a_settled_session_past_seven_days_expires_whatever_its_workspace_is() {
+            let mut held = Held::new();
+            let closed = held.closed_terminal();
+            held.in_a_workspace(false);
+            let on_live = held.settled(closed);
+            held.in_an_unreadable_workspace();
+            let on_unreadable = held.settled(closed);
+
+            let (deleted, failure) = held.expire(&HashSet::new());
+
+            assert_eq!(sorted(deleted), sorted(vec![on_live, on_unreadable]));
+            assert!(failure.is_none());
         }
     }
 
