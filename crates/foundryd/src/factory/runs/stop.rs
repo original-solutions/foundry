@@ -3428,6 +3428,23 @@ mod tests {
             }
 
             #[test]
+            fn a_conflict_keeps_the_usual_interval_while_its_state_is_unknown() {
+                let (rig, run) = gated_run();
+                github_says(&rig, |fake| {
+                    fake.pull.mergeable = Mergeable::Conflicting;
+                    fake.pull.merge_state = MergeState::Unknown;
+                });
+                pass(&rig, &run);
+                assert!(conflicts(&rig, &run));
+                rig.clock.advance(EVERY - SECOND);
+                pass(&rig, &run);
+                assert_eq!(reads(&rig), 1);
+                rig.clock.advance(SECOND);
+                pass(&rig, &run);
+                assert_eq!(reads(&rig), 2);
+            }
+
+            #[test]
             fn a_draft_or_new_commits_keep_the_usual_interval_while_mergeability_is_unknown() {
                 type Change = fn(&mut PullRequest);
                 let draft: Change = |pull| pull.is_draft = true;
