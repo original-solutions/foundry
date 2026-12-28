@@ -1614,6 +1614,61 @@ mod agent_providers {
             }
         }
 
+        mod not_installed {
+            use super::*;
+            use crate::test_log::Logged;
+
+            async fn asked(rig: &Rig, body: &[u8]) -> (StatusCode, serde_json::Value) {
+                let response = started(&rig.sign_ins, body, true, false).await;
+                let status = response.status();
+                let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                (status, serde_json::from_slice(&body).unwrap())
+            }
+
+            #[tokio::test]
+            async fn both_kinds_of_sign_in_answer_503_and_say_to_install_codex() {
+                for body in [
+                    br#"{"provider":"codex","label":"Work"}"#.as_slice(),
+                    br#"{"provider":"codex","label":"Work","device_auth":true}"#,
+                ] {
+                    let rig = Rig::new();
+                    rig.uninstalls_codex();
+
+                    let (status, said) = asked(&rig, body).await;
+
+                    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+                    assert_eq!(
+                        said,
+                        serde_json::json!({ "error": "Codex is not installed on this machine. Install it there, then start the sign-in again." })
+                    );
+                    assert!(opened(&rig).is_empty());
+                    assert!(rig.records().is_empty());
+                }
+            }
+
+            #[tokio::test]
+            async fn any_other_failure_to_open_the_terminal_is_500_and_is_logged() {
+                let rig = Rig::new();
+                rig.opens_no_terminal();
+                let logged = Logged::default();
+                let guard = logged.capture();
+
+                let (status, said) = asked(&rig, WORK).await;
+
+                drop(guard);
+                assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+                assert_eq!(
+                    said,
+                    serde_json::json!({ "error": "the sign-in could not start; see the daemon log" })
+                );
+                let text = logged.text();
+                assert!(text.contains("a sign-in could not start"), "{text}");
+                assert!(text.contains("no room"), "{text}");
+            }
+        }
+
         #[tokio::test(start_paused = true)]
         async fn an_unanswered_append_says_the_fleet_was_not_reached() {
             let rig = Rig::new();

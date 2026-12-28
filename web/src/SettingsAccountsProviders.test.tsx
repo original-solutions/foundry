@@ -1,8 +1,9 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { emptyState, type MachineView } from "./fleet";
-import type { AccountRecord } from "./generated/wire";
+import { emptyState, type FleetState, type MachineView } from "./fleet";
+import { AGENT_PROVIDERS_SINCE } from "./generated/limits";
+import type { AccountRecord, AgentHeld, MachineHeld } from "./generated/wire";
 import type { MachineSample, SharedSettings } from "./api";
 import { fieldLook } from "./Modal";
 import { SettingsAccounts } from "./SettingsAccounts";
@@ -55,16 +56,16 @@ const KEY = "sk-secret-0123456789";
 const URL_ = "https://codex.example.com/v1";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-async function page(accounts: AccountRecord[] = [], accountSettings?: SharedSettings["accounts"]) {
-  const state = { ...emptyState, synced: true, accounts, records: [], settings: settings(accountSettings ? { accounts: accountSettings } : {}) };
+async function page(accounts: AccountRecord[] = [], accountSettings?: SharedSettings["accounts"], { shown = machines, ...report }: Partial<FleetState> & { shown?: MachineView[] } = {}) {
+  const state = { ...emptyState, synced: true, accounts, records: [], settings: settings(accountSettings ? { accounts: accountSettings } : {}), ...report };
   let show: (fleet: MachineView[]) => void = () => undefined;
   function Page() {
-    const [fleet, setFleet] = useState(machines);
+    const [fleet, setFleet] = useState(shown);
     show = setFleet;
     return withFleet(<SettingsAccounts {...pageProps({ state, machines: fleet, here: "w4" })} />);
   }
   const view = await renderApp(<Page />, "/settings/accounts");
-  return { ...view, goes: (id: string, status: MachineView["status"]) => act(() => show(machines.map((m) => (m.id === id ? machine(id, status) : m)))) };
+  return { ...view, goes: (id: string, status: MachineView["status"]) => act(() => show(shown.map((m) => (m.id === id ? machine(id, status) : m)))) };
 }
 
 const dialog = () => screen.getByRole("dialog");
@@ -252,6 +253,123 @@ describe("SettingsAccounts Codex sign-in", () => {
     press("Open sign-in terminal");
     await screen.findByTestId("sign-in-terminal-modal");
     expect(bodies(fake, "/sign-in")).toEqual([["/api/machines/mac/accounts/sign-in", { provider: "codex", label: "Work" }]]);
+  });
+});
+
+describe("SettingsAccounts Codex sign-in on a machine without Codex", () => {
+  const holding = (...agents: AgentHeld[]): MachineHeld => ({ logins: [], skill: false, default: null, gateway: null, vims: null, agents });
+  const cli: AgentHeld = { provider: "codex", version: "0.50.0", models: [] };
+  const report = {
+    held: { w4: holding(cli), w5: holding(), mac: holding(cli), vps: holding() },
+    protocol: AGENT_PROVIDERS_SINCE,
+    protocols: { w5: AGENT_PROVIDERS_SINCE, mac: AGENT_PROVIDERS_SINCE, vps: AGENT_PROVIDERS_SINCE },
+  };
+  const radio = (name: string) => within(dialog()).getByRole<HTMLButtonElement>("radio", { name });
+  const chosen = () => within(dialog()).getAllByRole("radio").filter((r) => r.getAttribute("aria-checked") === "true" && r.closest("[aria-label=Machine]")).map((r) => r.getAttribute("aria-label"));
+  const reads = (name: string) => [radio(name).textContent, radio(name).disabled];
+  const start = () => within(dialog()).getByRole<HTMLButtonElement>("button", { name: "Open sign-in terminal" });
+
+  it("shows it as Codex not installed in Add account, and a click does not choose it", async () => {
+    const fake = daemon();
+    await page([], undefined, report);
+    openForm("Codex", "Sign-in");
+    type("Label", "Work");
+    expect(["name-w4", "name-w5", "name-mac", "name-vps"].map(reads)).toEqual([
+      ["name-w4online", false],
+      ["name-w5Codex not installed", true],
+      ["name-maconline", false],
+      ["name-vpsOffline", true],
+    ]);
+    pick("name-w5");
+    expect(chosen()).toEqual([]);
+    expect(start().disabled).toBe(true);
+    pick("name-mac");
+    press("Open sign-in terminal");
+    await screen.findByTestId("sign-in-terminal-modal");
+    expect(bodies(fake, "/sign-in").map(([url]) => url)).toEqual(["/api/machines/mac/accounts/sign-in"]);
+  });
+
+  it("shows it as Codex not installed in Sign in on another machine, and signed in where the account is", async () => {
+    daemon();
+    await page([codex("w4", "Work"), codex("mac", "Work")], undefined, { ...report, held: { ...report.held, mac: holding() } });
+    fireEvent.click(within(row("Work")).getByRole("button", { name: "Sign in on another machine" }));
+    expect(["name-w4", "name-w5", "name-mac", "name-vps"].map(reads)).toEqual([
+      ["name-w4signed in", true],
+      ["name-w5Codex not installed", true],
+      ["name-macsigned in", true],
+      ["name-vpsOffline", true],
+    ]);
+    pick("name-w5");
+    expect(chosen()).toEqual([]);
+    expect(start().title).toBe("Pick a machine to sign in on");
+  });
+
+  it("is skipped by the arrow keys", async () => {
+    daemon();
+    await page([], undefined, report);
+    openForm("Codex", "Sign-in");
+    pick("name-w4");
+    fireEvent.keyDown(radio("name-w4"), { key: "ArrowDown" });
+    expect(chosen()).toEqual(["name-mac"]);
+    fireEvent.keyDown(radio("name-mac"), { key: "ArrowUp" });
+    expect(chosen()).toEqual(["name-w4"]);
+  });
+
+  it("is not the opening selection of Sign in again", async () => {
+    daemon();
+    await page([codex("w5", "Work", { status: "signed_out" })], undefined, report);
+    fireEvent.click(within(row("Work")).getByRole("button", { name: "Sign in again" }));
+    expect(within(dialog()).getByRole("heading", { name: "Sign in as Work" })).toBeDefined();
+    expect(chosen()).toEqual([]);
+    expect(start().disabled).toBe(true);
+    expect(radio("name-w4").tabIndex).toBe(0);
+  });
+
+  it("is not chosen as the only online machine, which one with Codex is", async () => {
+    daemon();
+    const { unmount } = await page([], undefined, { ...report, shown: [machine("w5"), machine("vps", "offline")] });
+    openForm("Codex", "Sign-in");
+    expect(chosen()).toEqual([]);
+    unmount();
+    await page([], undefined, { ...report, shown: [machine("mac"), machine("vps", "offline")] });
+    openForm("Codex", "Sign-in");
+    expect(chosen()).toEqual(["name-mac"]);
+  });
+
+  it.each([
+    ["the fleet is not synced", { synced: false }],
+    ["the machine runs an older Foundry", { protocols: { ...report.protocols, w5: AGENT_PROVIDERS_SINCE - 1 } }],
+    ["the machine has reported nothing", { held: { w4: holding(cli) } }],
+  ] as const)("can be picked and reads online while %s", async (_, unknown) => {
+    daemon();
+    await page([], undefined, { ...report, ...unknown });
+    openForm("Codex", "Sign-in");
+    expect(reads("name-w5")).toEqual(["name-w5online", false]);
+    pick("name-w5");
+    expect(chosen()).toEqual(["name-w5"]);
+  });
+
+  it("can still be picked for a Claude sign-in", async () => {
+    const fake = daemon();
+    await page([], undefined, report);
+    openForm("Claude", "Sign-in");
+    expect(reads("name-w5")).toEqual(["name-w5online", false]);
+    pick("name-w5");
+    press("Open sign-in terminal");
+    await screen.findByTestId("sign-in-terminal-modal");
+    expect(bodies(fake, "/sign-in")).toEqual([["/api/machines/w5/accounts/sign-in", { provider: "claude" }]]);
+  });
+
+  it.each(["Open sign-in terminal", "Sign in with a device code"])("shows the machine's own refusal after %s", async (button) => {
+    const words = "Codex is not installed on this machine. Install it there, then start the sign-in again.";
+    daemon({ "POST /api/machines/:id/accounts/sign-in": () => json(503, { error: words }) });
+    await page([], undefined, report);
+    openForm("Codex", "Sign-in");
+    type("Label", "Work");
+    pick("name-mac");
+    press(button);
+    expect((await within(dialog()).findByRole("alert")).textContent).toBe(words);
+    expect(screen.queryByTestId("sign-in-terminal-modal")).toBeNull();
   });
 });
 

@@ -4737,6 +4737,27 @@ pub(crate) mod codex_sign_in {
             std::fs::write(self.bin("go"), "").unwrap();
         }
 
+        pub(crate) fn uninstalls_codex(&self) {
+            std::fs::remove_file(self.bin("codex")).unwrap();
+        }
+
+        pub(crate) fn opens_no_terminal(&self) {
+            self.plain.refuses.store(true, Ordering::SeqCst);
+        }
+
+        fn running(&self, codex: &str) -> SignIns {
+            SignIns::build(
+                self.me,
+                &self.data.path().join("home"),
+                vec!["a-claude-nobody-runs-here".to_owned()],
+                self.store.clone(),
+                self.plain.clone(),
+                self.fleet.clone(),
+                quick(),
+            )
+            .with_codex(vec![codex.to_owned()])
+        }
+
         fn exits(&self, code: i32) {
             std::fs::write(self.bin("exit"), code.to_string()).unwrap();
         }
@@ -4854,6 +4875,101 @@ pub(crate) mod codex_sign_in {
             })
             .await
             .expect("the re-add is asked for within the wait");
+        }
+    }
+
+    mod not_installed {
+        use super::*;
+
+        const SAYS: &str = "Codex is not installed on this machine. Install it there, then start the sign-in again.";
+
+        #[tokio::test]
+        async fn a_first_sign_in_says_so_and_leaves_no_folder_no_record_and_no_place_in_the_order()
+        {
+            for device_auth in [false, true] {
+                let rig = Rig::new();
+                rig.uninstalls_codex();
+
+                let error = rig
+                    .sign_ins
+                    .start_codex("Work", device_auth)
+                    .await
+                    .unwrap_err();
+
+                assert_eq!(error.to_string(), SAYS);
+                assert!(rig.folders().is_empty());
+                assert!(rig.records().is_empty());
+                assert!(lock(&rig.fleet.asked).is_empty());
+                assert!(rig.codex_settings().order.is_empty());
+                assert!(lock(&rig.plain.opened).is_empty());
+            }
+        }
+
+        #[tokio::test]
+        async fn an_account_already_on_the_machine_is_untouched() {
+            let rig = Rig::new();
+            let record = rig.has(AccountStatus::SignedOut, true);
+            let folder = PathBuf::from(&record.directory);
+            let (before, version) = (contents(&folder), rig.version());
+            rig.uninstalls_codex();
+
+            let error = rig.sign_ins.start_codex("Work", false).await.unwrap_err();
+
+            assert_eq!(error.to_string(), SAYS);
+            assert_eq!(contents(&folder), before);
+            assert_eq!(rig.folders(), [folder]);
+            assert_eq!(rig.records(), [record]);
+            assert_eq!(rig.version(), version);
+            assert!(lock(&rig.fleet.asked).is_empty());
+        }
+
+        #[tokio::test]
+        async fn an_account_removed_from_the_machine_stays_removed() {
+            let rig = Rig::new();
+            let record = rig.had(AccountStatus::Ready);
+            let folders = rig.folders();
+            rig.uninstalls_codex();
+
+            let error = rig.sign_ins.start_codex("Work", false).await.unwrap_err();
+
+            assert_eq!(error.to_string(), SAYS);
+            assert_eq!(rig.folders(), folders);
+            assert_eq!(rig.records(), [record]);
+            assert!(rig.codex_settings().removed.contains(&work()));
+            assert!(rig.codex_settings().order.is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_bare_name_is_looked_up_on_the_daemons_path() {
+            let rig = Rig::new();
+
+            let error = rig
+                .running("a-codex-nobody-installed")
+                .start_codex("Work", false)
+                .await
+                .unwrap_err();
+
+            assert_eq!(error.to_string(), SAYS);
+            assert!(lock(&rig.plain.opened).is_empty());
+
+            rig.running("true")
+                .start_codex("Work", false)
+                .await
+                .unwrap();
+
+            assert_eq!(lock(&rig.plain.opened)[0].argv, ["true", "login"]);
+        }
+
+        #[tokio::test]
+        async fn a_program_that_is_there_but_does_not_start_is_not_called_missing() {
+            let rig = Rig::new();
+            rig.opens_no_terminal();
+            std::fs::set_permissions(rig.bin("codex"), std::fs::Permissions::from_mode(0o644))
+                .unwrap();
+
+            let error = rig.sign_ins.start_codex("Work", false).await.unwrap_err();
+
+            assert!(matches!(error, SignInError::Terminal(_)), "{error}");
         }
     }
 

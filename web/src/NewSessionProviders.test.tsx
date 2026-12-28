@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { NewSession } from "./NewSession";
 import { emptyState } from "./fleet";
 import { AGENT_PROVIDERS_SINCE, EFFORTS } from "./generated/limits";
-import type { AccountKind, AccountRecord, AccountSettings, AgentHeld, Provider } from "./generated/wire";
+import type { AccountKind, AccountRecord, AccountSettings, AgentHeld, MachineHeld, Provider } from "./generated/wire";
 import { fakeDaemon, json, mockFetch, renderApp, withFleet } from "./test-utils";
 
 const codexOpen = vi.hoisted(() => ({ sessions: true }));
@@ -59,20 +59,26 @@ interface Machine {
   here?: string;
   startChoices?: boolean;
   settings?: AccountSettings;
+  others?: string[];
 }
 
-function page({ accounts = [login, plan, openaiKey], agents = [codexCli], gateway = null, hub, protocol = AGENT_PROVIDERS_SINCE, here = "m1", startChoices = true, settings }: Machine = {}) {
+const without: MachineHeld = { logins: [], skill: false, default: null, gateway: null, vims: null, agents: [] };
+
+function page({ accounts = [login, plan, openaiKey], agents = [codexCli], gateway = null, hub, protocol = AGENT_PROVIDERS_SINCE, here = "m1", startChoices = true, settings, others = [] }: Machine = {}) {
   const speaks = here === "m1" ? { protocol } : { protocol: AGENT_PROVIDERS_SINCE, protocols: { m1: protocol } };
+  const spoken = Object.fromEntries(others.map((id) => [id, AGENT_PROVIDERS_SINCE]));
   return withFleet(<NewSession workspace="w1" project="acme-web" branch="main" machine={{ id: "m1", name: "foundry-w4" }} />, {
     here,
+    machines: others.map((id) => ({ id, name: `name-${id}`, listed: true, status: "online" as const, sample: null, workspaces: [] })),
     state: {
       ...emptyState,
       synced: true,
       ...speaks,
+      protocols: { ...spoken, ...speaks.protocols },
       capabilities: { m1: { machine_settings: true, hosts: true, start_choices: startChoices } },
       accounts,
       settings: { ...emptyState.settings, accounts: settings },
-      held: { m1: { logins: [], skill: false, default: null, gateway, vims: null, hub, agents } },
+      held: { m1: { logins: [], skill: false, default: null, gateway, vims: null, hub, agents }, ...Object.fromEntries(others.map((id) => [id, without])) },
     },
   });
 }
@@ -416,6 +422,16 @@ describe("a Codex start New Session was refused", () => {
     fireEvent.click(await within(dialog).findByRole("button", { name: "Sign in again" }));
     expect(await screen.findByRole("heading", { name: "Sign in as Work" })).toBeDefined();
     expect(screen.queryByRole("textbox", { name: "Label" })).toBeNull();
+  });
+
+  it("offers no machine without Codex when it signs a Codex account in again", async () => {
+    mockFetch(json(503, { error: "Work is signed out on foundry-w4.", reason: "account_signed_out" }));
+    const { dialog } = await onCodex({ others: ["m2"] });
+    fireEvent.click(startButton(dialog));
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Sign in again" }));
+    const other = await screen.findByRole<HTMLButtonElement>("radio", { name: "name-m2" });
+    expect(other.textContent).toBe("name-m2Codex not installed");
+    expect(other.disabled).toBe(true);
   });
 
   it("clears the refusal when the provider changes", async () => {
