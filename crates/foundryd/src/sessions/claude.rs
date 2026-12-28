@@ -4063,6 +4063,8 @@ mod tests {
                 sorted(list(&settings, "filesystem", "denyWrite")),
                 texts(&[
                     m.worktree.join(".claude"),
+                    m.worktree.join(".codex"),
+                    m.worktree.join(".agents"),
                     m.worktree.join(".git"),
                     m.clone.join("objects/info"),
                     m.clone.join("refs/replace"),
@@ -4149,6 +4151,34 @@ mod tests {
         }
 
         #[test]
+        fn bash_cannot_write_the_worktrees_codex_or_agents_folder() {
+            let m = machinery();
+            let settings = m.settings();
+            for entry in [
+                ".codex/config.toml",
+                ".codex/hooks.json",
+                ".agents/skills/x/SKILL.md",
+            ] {
+                assert!(!may_write(&settings, &m.worktree.join(entry)), "{entry}");
+            }
+            assert!(may_write(&settings, &m.worktree.join("AGENTS.md")));
+        }
+
+        #[test]
+        fn a_codex_folder_that_is_a_link_is_closed_where_it_stands_and_where_it_leads() {
+            for name in [".codex", ".agents"] {
+                let m = machinery();
+                let real = m.worktree.join("shared");
+                std::fs::create_dir(&real).unwrap();
+                symlink("shared", m.worktree.join(name)).unwrap();
+                let closed = list(&m.settings(), "filesystem", "denyWrite");
+                for path in [real, m.worktree.join(name)] {
+                    assert!(closed.contains(&path.display().to_string()), "{closed:?}");
+                }
+            }
+        }
+
+        #[test]
         fn a_claude_folder_that_is_a_link_is_closed_where_it_stands_and_where_it_leads() {
             let m = machinery();
             let real = m.worktree.join("shared");
@@ -4166,6 +4196,8 @@ mod tests {
             m.settings();
             for folder in [
                 m.worktree.join(".claude"),
+                m.worktree.join(".codex"),
+                m.worktree.join(".agents"),
                 m.clone.join("objects/info"),
                 m.clone.join("refs/replace"),
                 m.folder.join("skills/lessons"),
@@ -4550,6 +4582,7 @@ mod tests {
                 ".claude.json",
                 ".claude/.credentials.json",
                 ".claude/projects",
+                ".codex",
             ]
             .map(|path| home.join(path))
             .to_vec();

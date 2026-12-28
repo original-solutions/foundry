@@ -2765,7 +2765,6 @@ mod rig {
     fn the_build_profile_denies_every_credential_the_daemon_denies() {
         let mut denied = credentials_of_the_daemon("HOME_CREDENTIALS");
         denied.extend(credentials_of_the_daemon("MAC_CREDENTIALS"));
-        denied.insert(".codex");
         let found = denied_in_home(Kind::Build.fixture());
         let found: BTreeSet<_> = found.iter().map(String::as_str).collect();
         assert_eq!(found, denied);
