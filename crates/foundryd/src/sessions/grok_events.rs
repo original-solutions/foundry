@@ -989,23 +989,31 @@ mod tests {
         #[test]
         fn a_main_turn_that_ends_ends_every_wait() {
             for ended in reports("p1") {
-                let mut session = Session::working();
-                session.take(question());
-                session.take(of_subagent(A, question()));
-                assert_eq!(session.take(ended), Idle);
-                assert_eq!(session.hook(of_subagent(A, answered())), None);
-                assert_eq!(session.take(run_command()), Working);
+                for main_asks_too in [false, true] {
+                    let mut session = Session::working();
+                    if main_asks_too {
+                        session.take(question());
+                    }
+                    session.take(of_subagent(A, question()));
+                    assert_eq!(session.take(ended.clone()), Idle);
+                    assert_eq!(session.hook(of_subagent(A, answered())), None);
+                    assert_eq!(session.take(run_command()), Working);
+                }
             }
         }
 
         #[test]
         fn a_main_turn_that_starts_ends_every_wait() {
-            let mut session = Session::working();
-            session.take(question());
-            session.take(of_subagent(A, question()));
-            assert_eq!(session.take(prompt("p2")), Working);
-            assert_eq!(session.hook(of_subagent(A, answered())), None);
-            assert_eq!(session.take(run_command()), Working);
+            for main_asks_too in [false, true] {
+                let mut session = Session::working();
+                if main_asks_too {
+                    session.take(question());
+                }
+                session.take(of_subagent(A, question()));
+                assert_eq!(session.take(prompt("p2")), Working);
+                assert_eq!(session.hook(of_subagent(A, answered())), None);
+                assert_eq!(session.take(run_command()), Working);
+            }
         }
 
         #[test]
