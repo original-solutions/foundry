@@ -1433,6 +1433,7 @@ mod tests {
                     project: ProjectId::random(),
                     task: SessionTask::Manual,
                     state: SessionState::Starting,
+                    since: None,
                     offset: 0,
                     prompts: 0,
                     steps: SessionSteps::default(),

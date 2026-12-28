@@ -154,7 +154,7 @@ function settledRows(machines: MachineView[], run: string): FlowTerminal[] {
 
 function relayTerminal(session: HostSession, machines: MachineView[]): FlowTerminal {
   const machine = relayOwner(session, machines);
-  return { kind: "session", terminal: session.session, session: session.session, state: relayState(session, machines), machine, workspace: session.workspace, relay: true };
+  return { kind: "session", terminal: session.session, session: session.session, state: relayState(session, machines), machine, workspace: session.workspace, relay: true, ...(session.since !== undefined && { since: session.since }) };
 }
 
 const blank = () => ({ items: [] as AttentionItem[], feedbackWaiting: false, dead: false, waitsForGateSlot: false, blocked: false });

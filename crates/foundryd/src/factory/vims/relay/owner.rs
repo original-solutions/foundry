@@ -59,6 +59,7 @@ pub struct Ctx {
     pub store: Arc<Mutex<Store>>,
     pub dir: PathBuf,
     pub now: Duration,
+    pub wall: u64,
     pub hide: Hide,
 }
 
@@ -251,6 +252,7 @@ impl Owner {
             project: plan.project,
             task: plan.task.clone(),
             state: SessionState::Starting,
+            since: None,
             offset: 0,
             prompts: 0,
             steps: SessionSteps::default(),
@@ -1269,6 +1271,7 @@ impl Owner {
 
         if let Some(previous) = previous {
             self.session.state = previous.state;
+            self.session.since = previous.since;
             self.session.offset = previous.offset;
             self.session.prompts = previous.prompts;
             self.session.acted = previous.acted;
@@ -1669,6 +1672,9 @@ impl Owner {
                 session.offset = position.offset;
                 if session.failure.is_none() {
                     session.state = position.state;
+                    if read.moved {
+                        session.since = Some(ctx.wall);
+                    }
                 }
                 session.prompts = position.prompts;
                 session.open = position.open;
@@ -2005,6 +2011,9 @@ impl Owner {
     pub(super) fn write(&mut self, ctx: &Ctx, change: impl FnOnce(&mut HostSession)) -> bool {
         let mut next = self.session.clone();
         change(&mut next);
+        if next.state != self.session.state {
+            next.since = Some(ctx.wall);
+        }
         let own = [
             self.fence_step(ctx).to_string(),
             self.detach_step(ctx).to_string(),

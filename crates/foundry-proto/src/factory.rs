@@ -1100,6 +1100,9 @@ pub struct HostSession {
     pub project: ProjectId,
     pub task: SessionTask,
     pub state: SessionState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub since: Option<u64>,
     pub offset: u64,
     pub prompts: u64,
     #[serde(default)]
@@ -6532,6 +6535,7 @@ pub(crate) mod tests {
                     run: new_run("original-solutions/foundry", 784, 1),
                 },
                 state: SessionState::Working,
+                since: Some(1_796_000_000_123),
                 offset: 4096,
                 prompts: 6,
                 steps: SessionSteps {
@@ -6575,6 +6579,7 @@ pub(crate) mod tests {
         pub(crate) fn bare_session(owner: MachineId) -> HostSession {
             HostSession {
                 task: SessionTask::Manual,
+                since: None,
                 state: SessionState::Starting,
                 offset: 0,
                 prompts: 0,
@@ -6642,6 +6647,7 @@ pub(crate) mod tests {
                 serde_json::json!({"kind": "factory", "run": "original-solutions__foundry__784__1"})
             );
             assert_eq!(json["state"], "working");
+            assert_eq!(json["since"], 1_796_000_000_123u64);
             assert_eq!(json["offset"], 4096);
             assert_eq!(json["prompts"], 6);
             assert_eq!(
@@ -6679,6 +6685,7 @@ pub(crate) mod tests {
             let json = serde_json::to_value(&bare).unwrap();
             let written = json.as_object().unwrap();
             for key in [
+                "since",
                 "sent",
                 "acted",
                 "open",

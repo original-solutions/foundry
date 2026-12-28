@@ -1959,6 +1959,7 @@ mod tests {
                 project: ProjectId::random(),
                 task: SessionTask::Manual,
                 state: SessionState::WaitingForYou,
+                since: None,
                 offset: 0,
                 prompts: 1,
                 steps: SessionSteps::default(),

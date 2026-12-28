@@ -120,7 +120,7 @@ export type Hex = string;
 
 export type HostKind = "vims";
 
-export type HostSession = { session: SessionId, generation: number, owner: MachineId, workspace: WorkspaceId, project: ProjectId, task: SessionTask, state: SessionState, offset: number, prompts: number, steps: SessionSteps, sent?: number, acted?: number, keyboard: Keyboard, open?: OpenMessage, power: Power, pane?: number, stop_pending?: boolean, prompt_unconfirmed?: boolean, fresh_resume?: boolean, failure?: string, attempts?: { [key in string]: number }, };
+export type HostSession = { session: SessionId, generation: number, owner: MachineId, workspace: WorkspaceId, project: ProjectId, task: SessionTask, state: SessionState, since?: number, offset: number, prompts: number, steps: SessionSteps, sent?: number, acted?: number, keyboard: Keyboard, open?: OpenMessage, power: Power, pane?: number, stop_pending?: boolean, prompt_unconfirmed?: boolean, fresh_resume?: boolean, failure?: string, attempts?: { [key in string]: number }, };
 
 export type HostSettings = { "kind": "vims" } & VimsSettings;
 

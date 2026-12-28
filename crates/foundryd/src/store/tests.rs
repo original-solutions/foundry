@@ -4152,6 +4152,7 @@ mod host_session_reads {
             project: ProjectId(uuid::Uuid::from_u128(8)),
             task: SessionTask::Manual,
             state: SessionState::Working,
+            since: None,
             offset,
             prompts: 1,
             steps: SessionSteps::default(),

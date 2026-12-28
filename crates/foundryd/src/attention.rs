@@ -715,7 +715,9 @@ pub fn relay_items(
             ),
             _ => continue,
         };
-        items.push(fleet.item(kind, session.session, session.owner, what, todo.to_owned()));
+        let mut item = fleet.item(kind, session.session, session.owner, what, todo.to_owned());
+        item.raised_at = session.since.map(EpochMs);
+        items.push(item);
     }
     for workspace in workspaces {
         if !workspace.setup_failed || going(workspace) || !fleet.online.contains(&workspace.owner) {
@@ -1747,11 +1749,18 @@ impl Attention {
     }
 
     async fn set_dismissed(&self, id: &str, dismissed: bool) -> Result<(), Refusal> {
+        let names_an_occurrence = id.contains('@');
+        let card = if names_an_occurrence {
+            id.to_owned()
+        } else {
+            match self.standing(id).await {
+                Ok(item) => item.card().to_owned(),
+                Err(Refusal::Missing(_)) => id.to_owned(),
+                Err(refusal) => return Err(refusal),
+            }
+        };
         self.coordinator
-            .edit(Edit::SetDismissed {
-                card: id.to_owned(),
-                dismissed,
-            })
+            .edit(Edit::SetDismissed { card, dismissed })
             .await
             .map(|_| ())
             .map_err(Refusal::Edit)
@@ -7369,6 +7378,22 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn an_item_s_bare_id_dismisses_and_restores_the_card_that_stands_for_it() {
+            let (served, id) = served_holding(None, stopped_at(7), |_, _| {}).await;
+            let card = format!("{id}@7");
+            for (does, from, to) in [
+                ("dismiss", "items", "dismissed"),
+                ("restore", "dismissed", "items"),
+            ] {
+                assert!(cards_of(&served, from).await.contains(&card), "{does}");
+                let (status, body) = post(&served, &id, does).await;
+                assert_eq!(status, 204, "{body}");
+                assert!(!cards_of(&served, from).await.contains(&card), "{does}");
+                assert!(cards_of(&served, to).await.contains(&card), "{does}");
+            }
+        }
+
+        #[tokio::test]
         async fn a_restored_card_shows_again() {
             let served = Served::new(with_overwritten).await;
             let gateway = format!("gateway_unhealthy:{}", served.me);
@@ -8648,6 +8673,7 @@ mod tests {
                 project: ProjectId::random(),
                 task: SessionTask::Manual,
                 state,
+                since: None,
                 offset: 0,
                 prompts: 1,
                 steps: SessionSteps::default(),
@@ -8724,6 +8750,64 @@ mod tests {
                 items.iter().map(|i| i.kind).collect::<Vec<_>>(),
                 [Kind::SessionWaiting]
             );
+        }
+
+        #[test]
+        fn an_item_is_raised_when_its_session_entered_the_state_it_needs_you_for() {
+            let world = World::new();
+            for state in [
+                SessionState::WaitingForYou,
+                SessionState::Stuck,
+                SessionState::Failed,
+            ] {
+                for since in [Some(9), None] {
+                    let session = HostSession {
+                        since,
+                        ..relay_session(world.peer, state, Power::Asleep)
+                    };
+                    let items = relay_items(&fleet_of(&world), &[session], &[]);
+                    let raised: Vec<_> = items.iter().map(|i| i.raised_at).collect();
+                    assert_eq!(raised, [since.map(EpochMs)], "{state:?}");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_dismissed_wait_on_vims_stays_gone_and_the_session_s_next_wait_shows() {
+            let served = Served::new(|_, _| {}).await;
+            let asks = relay_session(served.me, SessionState::WaitingForYou, Power::Asleep);
+            let id = format!("session_waiting:{}", asks.session);
+            let waits = |version, since| {
+                let body = FactoryBody::HostSession(HostSession {
+                    since: Some(since),
+                    ..asks.clone()
+                });
+                let owner = served.me;
+                let record = FactoryRecord {
+                    owner,
+                    version,
+                    body,
+                };
+                lock(&served.store).apply_factory(&record, owner).unwrap();
+            };
+            let shown = async || {
+                let (_, body) = served.call("GET", "/api/attention").await;
+                let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+                let cards = json["items"].as_array().unwrap().iter();
+                cards
+                    .filter(|item| item["id"] == id)
+                    .map(|item| item["card"].as_str().unwrap().to_owned())
+                    .collect::<Vec<_>>()
+            };
+            waits(1, 5);
+            assert_eq!(shown().await, [format!("{id}@5")]);
+            let path = format!("/api/attention/{id}@5/dismiss");
+            let (status, body) = served.call("POST", &path).await;
+            assert_eq!(status, 204, "{body}");
+            waits(2, 5);
+            assert!(shown().await.is_empty());
+            waits(3, 6);
+            assert_eq!(shown().await, [format!("{id}@6")]);
         }
 
         #[test]

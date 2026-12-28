@@ -1383,6 +1383,25 @@ describe("dismissed for good", () => {
     expect(hidden(board)).toEqual([["m1", [`${kind}:s-m1`]]]);
   });
 
+  it.each([
+    ["waiting_for_you", "session_waiting"],
+    ["stuck", "session_stuck"],
+    ["failed", "session_failed"],
+  ] as const)("dismisses a session on Vims that is %s for that one time", (state, kind) => {
+    const board = (since: number, dismissed: string[] = []) => build({ hostSessions: [hostSession("vs1", "vw1", { state, since })], hostWorkspaces: [manual("vw1")], dismissed });
+    expect(reasons(board(5), "vw1")).toEqual([`${kind}:vs1@5`]);
+    const dismissed = [`${kind}:vs1@5`];
+    expect(all(board(5, dismissed))).toEqual([]);
+    expect(hidden(board(5, dismissed))).toEqual([["vw1", dismissed]]);
+    expect(keys(board(6, dismissed), "need")).toEqual(["vw1"]);
+  });
+
+  it("names a wait on Vims once when the daemon raised an item for it too", () => {
+    const attention = [item("session_waiting:vs1", { card: "session_waiting:vs1@5" })];
+    const board = build({ hostSessions: [hostSession("vs1", "vw1", { state: "waiting_for_you", since: 5 })], hostWorkspaces: [manual("vw1")], attention });
+    expect([...new Set(all(board).flatMap((c) => c.reasons ?? []))]).toEqual(["session_waiting:vs1@5"]);
+  });
+
   it("dismisses an idle workspace, which shows again when its session needs an answer", () => {
     expect(reasons(build({ records: manualWith("idle", { ws: "m1" }) }), "m1")).toEqual(["workspace_idle:m1"]);
     const dismissed = ["workspace_idle:m1"];
