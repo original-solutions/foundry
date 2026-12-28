@@ -495,6 +495,8 @@ pub(crate) async fn run_with(
                         })
                 })
             });
+            let [_, codex_command] = &commands;
+            let unread = unread_agents(&agents, codex_command, path.as_deref());
             let held = check(
                 &store,
                 me,
@@ -509,6 +511,7 @@ pub(crate) async fn run_with(
                 last,
                 Some(claude_code),
                 agents,
+                unread,
                 freshness.as_deref(),
             );
             let found = commands.map(|command| binary_of(&command, path.as_deref()));
@@ -599,6 +602,14 @@ fn note_failure(failing: &mut Option<String>, error: String) {
     }
 }
 
+fn unread_agents(agents: &[AgentHeld], codex: &[String], search: Option<&OsStr>) -> Vec<Provider> {
+    let read = agents.iter().any(|agent| agent.provider == Provider::Codex);
+    if read || codex.is_empty() || crate::accounts::lacks_program(codex, search) {
+        return Vec::new();
+    }
+    vec![Provider::Codex]
+}
+
 /// One check: what is held now, written when it is not what `last` says was written. Gives
 /// what the record holds.
 #[allow(clippy::too_many_arguments)]
@@ -616,6 +627,7 @@ fn check(
     last: Option<MachineHeld>,
     claude: Option<ClaudeCode>,
     agents: Vec<AgentHeld>,
+    unread_agents: Vec<Provider>,
     freshness: Option<&Freshness>,
 ) -> Result<MachineHeld, HeldError> {
     let logins = secrets::github_logins(secrets)?;
@@ -651,7 +663,7 @@ fn check(
     };
     let held = MachineHeld {
         agents,
-        unread_agents: Vec::new(),
+        unread_agents,
         logins,
         skill,
         writes_lessons,
@@ -1494,6 +1506,7 @@ mod tests {
             None,
             None,
             Vec::new(),
+            Vec::new(),
             None,
         )
         .unwrap();
@@ -1512,6 +1525,7 @@ mod tests {
             None,
             Some(first.clone()),
             None,
+            Vec::new(),
             Vec::new(),
             None,
         )
@@ -1570,6 +1584,7 @@ mod tests {
             None,
             None,
             Vec::new(),
+            Vec::new(),
             None,
         )
         .unwrap();
@@ -1625,6 +1640,7 @@ mod tests {
             None,
             None,
             Vec::new(),
+            Vec::new(),
             None,
         )
         .unwrap();
@@ -1652,6 +1668,7 @@ mod tests {
             None,
             None,
             Vec::new(),
+            Vec::new(),
             None,
         )
         .unwrap();
@@ -1675,6 +1692,7 @@ mod tests {
                 None,
                 Some(first.clone()),
                 None,
+                Vec::new(),
                 Vec::new(),
                 None,
             )
@@ -1707,6 +1725,7 @@ mod tests {
                 None,
                 None,
                 Vec::new(),
+                Vec::new(),
                 None,
             )
             .is_err()
@@ -1732,6 +1751,7 @@ mod tests {
             None,
             None,
             Vec::new(),
+            Vec::new(),
             None,
         )
         .unwrap();
@@ -1753,6 +1773,7 @@ mod tests {
             None,
             Some(first),
             None,
+            Vec::new(),
             Vec::new(),
             None,
         )
@@ -1944,6 +1965,7 @@ mod tests {
             None,
             None,
             None,
+            Vec::new(),
             Vec::new(),
             None,
         );
@@ -2420,6 +2442,7 @@ mod tests {
                     last,
                     None,
                     Vec::new(),
+                    Vec::new(),
                     Some(&self.freshness),
                 )
                 .unwrap();
@@ -2570,6 +2593,7 @@ mod tests {
                 None,
                 None,
                 Vec::new(),
+                Vec::new(),
                 None,
             )
             .unwrap()
@@ -2622,6 +2646,7 @@ mod tests {
                     None,
                     None,
                     None,
+                    Vec::new(),
                     Vec::new(),
                     None,
                 )
@@ -2680,6 +2705,7 @@ mod tests {
                 None,
                 None,
                 None,
+                Vec::new(),
                 Vec::new(),
                 None,
             )
@@ -3791,6 +3817,7 @@ mod tests {
                 None,
                 None,
                 Vec::new(),
+                Vec::new(),
                 None,
             )
             .unwrap()
@@ -4029,6 +4056,7 @@ mod tests {
                 None,
                 None,
                 Vec::new(),
+                Vec::new(),
                 None,
             )
             .unwrap()
@@ -4106,6 +4134,7 @@ mod tests {
                     None,
                     None,
                     None,
+                    Vec::new(),
                     Vec::new(),
                     None,
                 )
@@ -4711,6 +4740,7 @@ mod tests {
                 None,
                 None,
                 None,
+                Vec::new(),
                 Vec::new(),
                 None,
             )

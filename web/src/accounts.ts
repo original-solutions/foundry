@@ -91,7 +91,8 @@ export function codexOn(fleet: AgentFleet | undefined, here: string | undefined,
   const held = fleet.held[machine];
   const speaks = machine === here ? fleet.protocol : fleet.protocols?.[machine];
   if (held === undefined || speaks === undefined || speaks < AGENT_PROVIDERS_SINCE) return undefined;
-  return held.agents?.find((agent) => agent.provider === "codex") ?? "missing";
+  const codex = held.agents?.find((agent) => agent.provider === "codex");
+  return codex ?? (held.unread_agents?.includes("codex") ? undefined : "missing");
 }
 
 export function antigravityOn(fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): AgentHeld | "missing" | "older" | undefined {

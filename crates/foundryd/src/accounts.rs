@@ -198,7 +198,7 @@ pub enum SignInError {
     NoCodex,
 }
 
-fn lacks_program(command: &[String], search: Option<&OsStr>) -> bool {
+pub(crate) fn lacks_program(command: &[String], search: Option<&OsStr>) -> bool {
     let there = |path: &Path| match std::fs::metadata(path) {
         Ok(found) => found.is_file(),
         Err(error) => error.kind() == io::ErrorKind::PermissionDenied,

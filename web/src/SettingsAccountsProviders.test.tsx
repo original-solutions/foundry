@@ -259,6 +259,7 @@ describe("SettingsAccounts Codex sign-in", () => {
 describe("SettingsAccounts Codex sign-in on a machine without Codex", () => {
   const holding = (...agents: AgentHeld[]): MachineHeld => ({ logins: [], skill: false, default: null, gateway: null, vims: null, agents });
   const cli: AgentHeld = { provider: "codex", version: "0.50.0", models: [] };
+  const unreadable: MachineHeld = { ...holding(), unread_agents: ["codex"] };
   const report = {
     held: { w4: holding(cli), w5: holding(), mac: holding(cli), vps: holding() },
     protocol: AGENT_PROVIDERS_SINCE,
@@ -340,7 +341,7 @@ describe("SettingsAccounts Codex sign-in on a machine without Codex", () => {
     ["the fleet is not synced", { synced: false }],
     ["the machine runs an older Foundry", { protocols: { ...report.protocols, w5: AGENT_PROVIDERS_SINCE - 1 } }],
     ["the machine has reported nothing", { held: { w4: holding(cli) } }],
-    ["the machine has a Codex it could not read", { held: { ...report.held, w5: { ...holding(), unread_agents: ["codex"] } } }],
+    ["the machine has a Codex it could not read", { held: { ...report.held, w5: unreadable } }],
   ] as const)("can be picked and reads online while %s", async (_, unknown) => {
     daemon();
     await page([], undefined, { ...report, ...unknown });
