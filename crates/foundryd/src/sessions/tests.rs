@@ -10765,6 +10765,62 @@ mod person_permissions {
     }
 
     #[tokio::test]
+    async fn every_factory_kind_still_has_the_flag_once() {
+        let mut f = Fixture::new(SCRIPT).await;
+        with_no_hub(&mut f, Some(GATEWAY));
+        for args in [
+            factory::FactoryArgs::Local,
+            factory::FactoryArgs::Watching,
+            factory::FactoryArgs::Arbiter,
+            factory::FactoryArgs::Council,
+            factory::FactoryArgs::Thread,
+        ] {
+            let id = SessionId::random();
+            let launch = factory::FactoryLaunch {
+                id,
+                mark: factory::Mark {
+                    owner: factory::MarkOwner::Director,
+                    kind: Some(factory::MarkKind::Conversation),
+                },
+                effort: "high".into(),
+                env: vec![],
+                generation: 0,
+                first_body: None,
+                comment: None,
+                args,
+                hub: None,
+                run: None,
+                suite_elsewhere: false,
+            };
+            let prepared = f
+                .sessions
+                .inner
+                .prepare_claude(
+                    id,
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    None,
+                    Kind::Factory(&launch).parts(),
+                )
+                .await
+                .unwrap();
+            let Agent::Claude(prepared) = prepared.agent else {
+                panic!("a factory launch prepares Claude");
+            };
+
+            let (argv, _) = prepared.command(&[], MODEL, Some(&launch));
+
+            assert_eq!(argv.iter().filter(|a| *a == FLAG).count(), 1, "{argv:?}");
+            let refusing = claude::factory_settings_json(&f.curl_file(id), None);
+            assert_eq!(settings(&f, id)[KEY], true);
+            assert_eq!(
+                settings(&f, id)["hooks"]["PermissionRequest"],
+                refusing["hooks"]["PermissionRequest"]
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn what_claude_code_still_asks_shows_as_waiting_for_the_person() {
         let mut f = Fixture::new(SCRIPT).await;
         with_no_hub(&mut f, Some(GATEWAY));
