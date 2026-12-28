@@ -118,7 +118,7 @@ Nobody may be watching when a scheduled run works, so each run has a time limit:
 
 A session the limit ended keeps its conversation, and **Resume** carries it on, for 7 days. See [Resume an ended session](sessions.md#resume-an-ended-session). The limit does not touch a session that has finished its turn and sits idle, and once a person has sent a prompt to a scheduled session, the limit no longer applies to it.
 
-A scheduled task does not ask before it edits a file or runs a command, whatever the machine's own Claude Code settings say. The few things Claude Code would still ask about are refused: Claude does the step another way, or says in its last message what it could not do. If Claude asks you a question, the session shows **Needs you** and waits for your answer.
+A scheduled task does not ask before it edits a file or runs a command, whatever the machine's own Claude Code settings say. The few things Claude Code would still ask about are refused: Claude does the step another way, or says in its last message what it could not do. If Claude asks you a question, the session shows **Needs you** and waits for your answer. The dialog reminds you of this while a repeat is chosen.
 
 The session has no sandbox, and no person sees a call before it runs. An instruction hidden in a repo can reach every file, key and token that the user Foundry runs as can. The time limit is the only bound, so schedule a task only in a repo you trust, and pick **End it** unless you have a reason not to.
 
