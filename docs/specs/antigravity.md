@@ -143,9 +143,9 @@ H builds the fallbacks of G3 and G6, each with a test:
 - **G6.** `take_status` in `crates/foundryd/src/sessions/antigravity_events.rs` takes `reviewing` as `asking`. Two tests hold the old rule and change with it: `any_other_status_changes_nothing` in the same file, and `the_state_follows_the_table_of_the_spec` in `crates/foundryd/tests/antigravity_contract.rs`, with its helper `shown`. The new test takes a `Stop` and then a later `reviewing`, which is Waiting for you, and then a `PreInvocation`, which is Working.
 - **G3.** The session folder of a resume has no `lessons.json`, also on a machine with a skills hub.
 
-The fallback of G5 is an entry in the guide for each of the two cases under "State" that are not marked. I writes it, and it does not hold H. If G7 is a no, its fallback is an entry in the guide too, and the same holds for it. G7 must still have a result before H opens Antigravity.
+The fallback of G5 is an entry in the guide for each of the two cases under "State" that are not marked. Issue I writes it, and it does not hold H. If G7 is a no, its fallback is an entry in the guide too, and the same holds for it.
 
-G1, G2, G5, G7, G9 and G10 pass, or H builds their fallback, before H opens Antigravity.
+G1, G2, G9 and G10 pass, or H builds their fallback, before H opens Antigravity. G5 and G7 only need a result before then, since issue I writes their fallback.
 
 For G9, `not produced` is neither a pass nor a failure. The cases with a slow reporter that are `not produced` need no fallback and do not hold H, as long as AG8's start-time rule is built and its unit tests pass. Any other G9 case that is `not produced` on a system, also after another run, stops H as `needs-info`, and H names the case and the system. A pass on the other system does not stand in for it.
 
