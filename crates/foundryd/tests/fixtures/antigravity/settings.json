@@ -1,0 +1,9 @@
+{
+  "trustedWorkspaces": ["@WORKTREE@", "@SESSION@"],
+  "statusLine": {
+    "type": "command",
+    "command": "@STATUS@",
+    "enabled": true,
+    "stack_with_default": true
+  }
+}
