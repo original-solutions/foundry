@@ -31,7 +31,7 @@ impl Launch {
             argv.push(format!("{SSH}=1"));
         }
         argv.extend_from_slice(command);
-        argv.push("--no-server".into());
+        argv.extend(["--dangerously-skip-permissions", "--no-server"].map(String::from));
         let mut pair = |flag: &str, value: Option<String>| {
             argv.extend(value.into_iter().flat_map(|value| [flag.into(), value]));
         };
