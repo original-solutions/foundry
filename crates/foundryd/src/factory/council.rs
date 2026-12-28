@@ -1116,6 +1116,7 @@ pub fn record_text(posted: &Posted<'_>, hide: &dyn Fn(&str) -> String) -> String
 pub const SHADOW_HEADING: &str = "Shadow council: decides nothing";
 const WOULD_MERGE: &str = "Would merge with review: council and autonomy: merge:";
 const COUNTED_BY_THE_SHADOW: [usize; 6] = [1, 2, 4, 5, 6, 7];
+const DID_NOT_PASS: &str = "the council did not pass this commit.";
 const UNREAD: &str = "could not be read";
 pub(super) const RUNS_BRANCH_GONE: &str =
     "not known, because the pull request's branch was deleted";
@@ -1161,9 +1162,10 @@ pub fn shadow_text(
         Some(files) => format!("This change is {} lines.", line_total(files)),
         None => "This change's line count could not be read.".to_owned(),
     };
+    let passed = !seats.is_empty() && seats.iter().all(|seat| seat.ready) && open.is_empty();
     let mut text = format!(
         "{SHADOW_HEADING}\n{lines}\n{WOULD_MERGE} {}\nAs they stood:\n{}\n\nThe seats:\n",
-        would_merge(facts, hide),
+        would_merge(facts, passed, hide),
         as_they_stood(facts, hide)
     );
     seat_lines(&mut text, seats, hide);
@@ -1172,12 +1174,15 @@ pub fn shadow_text(
     text
 }
 
-fn would_merge(facts: &MergeFacts, hide: &dyn Fn(&str) -> String) -> String {
+fn would_merge(facts: &MergeFacts, passed: bool, hide: &dyn Fn(&str) -> String) -> String {
     let marked_ready = MergeFacts {
         draft: Some(false),
         ..facts.clone()
     };
-    let all = conditions(&marked_ready);
+    let mut all = conditions(&marked_ready);
+    if !passed {
+        all[0] = fail(DID_NOT_PASS);
+    }
     let failing: Vec<String> = COUNTED_BY_THE_SHADOW
         .iter()
         .filter_map(|n| match &all[n - 1] {
