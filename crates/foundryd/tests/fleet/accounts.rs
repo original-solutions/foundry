@@ -232,8 +232,12 @@ impl Served {
     }
 
     fn terminals_held(&self) -> usize {
-        std::fs::read_dir(self.data.path().join("terminals").join("held"))
-            .map_or(0, |entries| entries.flatten().count())
+        std::fs::read_dir(self.data.path().join("terminals").join("held")).map_or(0, |entries| {
+            entries
+                .flatten()
+                .filter(|entry| entry.path().extension().is_some_and(|end| end == "sock"))
+                .count()
+        })
     }
 
     fn accounts(&self) -> PathBuf {
