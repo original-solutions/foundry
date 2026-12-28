@@ -326,6 +326,19 @@ mod tests {
     }
 
     #[test]
+    fn a_command_grok_runs_reads_as_one_bash_runs() {
+        let input = json!({"command": "cargo test", "description": "Runs them"});
+        for name in ["Bash", "run_terminal_command"] {
+            let brief = noted(&[tool_use(name, input.clone())]);
+            assert_eq!(
+                now(&brief),
+                Some((StepKind::Tool, "$ cargo test")),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn a_slash_command_is_never_the_title() {
         let brief = noted(&[prompt("/model opus"), prompt("tidy the readme")]);
         assert_eq!(brief.title.as_deref(), Some("tidy the readme"));

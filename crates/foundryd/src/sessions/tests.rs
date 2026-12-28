@@ -17519,43 +17519,1017 @@ mod antigravity_sessions {
     }
 }
 
+mod grok_sessions {
+    use foundry_proto::factory::{
+        AccountKind, AccountRecord, AccountStatus, FactoryBody, IdentityKey, Plan, Provider,
+    };
+    use foundry_proto::ids::AccountId;
+    use foundry_proto::record::SessionAccount;
+    use serde_json::{Value, json};
+
+    use super::super::brief::StepKind;
+    use super::at_limit_from_its_hooks::{held, served};
+    use super::resume_on_its_account::{bound, replacement, resumed};
+    use super::unsettle::{ended, put};
+    use super::*;
+    use crate::sessions::grok;
+
+    const WAITS: &str = "- wait_line: never\n";
+    const PROMPTED: &str = "- wait_prompt\n- wait_line: never\n";
+    const NEVER_SET: [&str; 6] = [
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_API_KEY",
+        "XAI_API_KEY",
+        "GROK_BASE_URL",
+        "CLAUDE_CONFIG_DIR",
+    ];
+
+    struct Grok {
+        f: Fixture,
+    }
+
+    fn shown() -> String {
+        let set = grok::env(Path::new("home"));
+        let names = set
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .chain([grok::HOOK_CONFIG])
+            .chain(NEVER_SET);
+        let mut script = "- print_args\n".to_owned();
+        for name in names {
+            script.push_str(&format!("- print_env: {name}\n"));
+        }
+        script + "- print: script-done\n- wait_line: never\n"
+    }
+
+    fn with(mut base: Value, fields: Value) -> Value {
+        base.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        base
+    }
+
+    fn event(name: &str, conversation: &str, fields: Value) -> Value {
+        with(
+            json!({
+                "cwd": "/w/tidy",
+                "hook_event_name": name,
+                "session_id": conversation,
+                "permission_mode": "bypassPermissions",
+            }),
+            fields,
+        )
+    }
+
+    fn stop(conversation: &str, prompt: &str) -> Value {
+        event(
+            "Stop",
+            conversation,
+            json!({
+                "backgroundTasks": [],
+                "sessionCrons": [],
+                "lastAssistantMessage": "All done.",
+                "last_assistant_message": "All done.",
+                "promptId": prompt,
+                "reason": "end_turn",
+            }),
+        )
+    }
+
+    fn failure(conversation: &str, prompt: &str, class: &str) -> Value {
+        event(
+            "StopFailure",
+            conversation,
+            json!({"promptId": prompt, "error": class}),
+        )
+    }
+
+    fn prompted(conversation: &str, prompt: &str) -> Value {
+        event(
+            "UserPromptSubmit",
+            conversation,
+            json!({"prompt": "go on then", "promptId": prompt}),
+        )
+    }
+
+    fn account_refusal<T: std::fmt::Debug>(
+        result: Result<T, SessionError>,
+    ) -> (&'static str, String) {
+        match result {
+            Err(SessionError::Account { reason, said }) => (reason, said),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn files_in(folder: PathBuf) -> usize {
+        std::fs::read_dir(folder).map_or(0, Iterator::count)
+    }
+
+    impl Grok {
+        async fn new(script: &str) -> Self {
+            let f = Fixture::new(script).await;
+            Self::holds(&f);
+            Self { f }
+        }
+
+        fn holds(f: &Fixture) {
+            f.sessions.login().hold(
+                f.me,
+                f.store.clone(),
+                Some(f.data.path().join("default-login")),
+            );
+        }
+
+        fn account(&self, name: &str, status: AccountStatus) -> AccountRecord {
+            let folder = self.f.data.path().join("accounts").join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("auth.json"), r#"{"signed":"in"}"#).unwrap();
+            let record = AccountRecord {
+                kind: AccountKind::Subscription,
+                id: AccountId::random(),
+                owner: self.f.me,
+                provider: Provider::Grok,
+                identity: IdentityKey::new("grok", name),
+                email: format!("{name} label"),
+                plan: Plan::default(),
+                directory: folder.to_string_lossy().into_owned(),
+                default_login: false,
+                status,
+                at_limit: None,
+                removed: false,
+            };
+            self.write(&record);
+            record
+        }
+
+        fn write(&self, record: &AccountRecord) {
+            self.f
+                .store
+                .lock()
+                .unwrap()
+                .write_own_factory(self.f.me, FactoryBody::Account(record.clone()))
+                .unwrap();
+        }
+
+        fn bar(&self, record: &AccountRecord) {
+            let mut store = self.f.store.lock().unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            settings
+                .accounts
+                .providers
+                .entry(Provider::Grok)
+                .or_default()
+                .removed
+                .insert(record.identity.clone());
+            store.apply_settings(settings).unwrap();
+        }
+
+        fn choice(account: &AccountRecord) -> StartChoice {
+            StartChoice {
+                provider: Provider::Grok,
+                account: Some(account.identity.clone()),
+                ..StartChoice::default()
+            }
+        }
+
+        async fn try_start(
+            &self,
+            prompt: Option<&str>,
+            choice: StartChoice,
+        ) -> Result<SessionId, SessionError> {
+            self.f
+                .sessions
+                .start_chosen(
+                    WorkspaceId::random(),
+                    self.f.worktree.path(),
+                    MODEL,
+                    prompt,
+                    &choice,
+                )
+                .await
+        }
+
+        async fn start(&self, account: &AccountRecord, prompt: Option<&str>) -> SessionId {
+            self.try_start(prompt, Self::choice(account)).await.unwrap()
+        }
+
+        fn ended_on(&self, account: &AccountRecord) -> Session {
+            Session {
+                provider: Provider::Grok,
+                account: bound(&account.identity, &account.directory),
+                ..ended(&self.f)
+            }
+        }
+
+        async fn printed(&self, id: SessionId) -> Shown {
+            Shown::until(&self.f, id, |shown| shown.text.contains("script-done")).await
+        }
+
+        async fn send(&self, id: SessionId, payload: &Value) -> u16 {
+            let body: &'static str = payload.to_string().leak();
+            post(self.f.url(id), Some(self.f.token(id)), body).await
+        }
+
+        fn count(&self, id: SessionId, kind: StepKind) -> usize {
+            self.f
+                .sessions
+                .trail(id)
+                .unwrap_or_default()
+                .iter()
+                .filter(|mark| mark.kind == kind)
+                .count()
+        }
+
+        fn said(&self, id: SessionId) -> Option<String> {
+            self.f.sessions.briefs().get(&id)?.said.clone()
+        }
+
+        fn conversation(&self, id: SessionId) -> Option<String> {
+            self.f.record(id)?.body.conversation
+        }
+
+        async fn at_work(&self, status: AccountStatus) -> (AccountRecord, SessionId, String) {
+            let record = self.account("work", status);
+            let choice = StartChoice {
+                try_again: true,
+                ..Self::choice(&record)
+            };
+            let id = self.try_start(Some("fix it"), choice).await.unwrap();
+            self.f.until_state(id, SessionState::Working).await;
+            let conversation = self.conversation(id).expect("a conversation");
+            (record, id, conversation)
+        }
+
+        fn assert_nothing_left(&self) {
+            assert_eq!(session_records(&self.f.store, self.f.me), 0);
+            assert!(lock(&self.f.sessions.inner.live).is_empty());
+            assert_eq!(files_in(self.f.data.path().join("sessions")), 0);
+            assert!(self.f.sessions.briefs().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_start_that_names_no_account_of_this_machine_is_refused() {
+        let grok = Grok::new(WAITS).await;
+        let kept = grok.account("kept", AccountStatus::Ready);
+        let gone = grok.account("gone", AccountStatus::Ready);
+        grok.write(&AccountRecord {
+            removed: true,
+            ..gone.clone()
+        });
+        let barred = grok.account("barred", AccountStatus::Ready);
+        grok.bar(&barred);
+
+        for (which, account) in [
+            ("none named", None),
+            ("not held", Some(IdentityKey::new("grok", "elsewhere"))),
+            ("removed", Some(gone.identity)),
+            ("removed for every machine", Some(barred.identity)),
+        ] {
+            let choice = StartChoice {
+                account,
+                ..Grok::choice(&kept)
+            };
+            let refused = account_refusal(grok.try_start(Some("fix it"), choice).await);
+            assert_eq!(
+                refused,
+                ("no_account", "No Grok account on this machine.".to_owned()),
+                "{which}"
+            );
+        }
+        grok.assert_nothing_left();
+    }
+
+    #[tokio::test]
+    async fn a_refused_start_names_the_machine_by_its_listed_name() {
+        let grok = Grok::new(WAITS).await;
+        let out = grok.account("out", AccountStatus::SignedOut);
+        {
+            let mut store = grok.f.store.lock().unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            settings.machines.push(Machine {
+                id: grok.f.me,
+                name: "studio".into(),
+                address: String::new(),
+                key: foundry_proto::hex::Hex::default(),
+            });
+            store.apply_settings(settings).unwrap();
+        }
+
+        let none = StartChoice {
+            account: None,
+            ..Grok::choice(&out)
+        };
+        assert_eq!(
+            account_refusal(grok.try_start(None, none).await).1,
+            "No Grok account on studio."
+        );
+        assert_eq!(
+            account_refusal(grok.try_start(None, Grok::choice(&out)).await).1,
+            "out label is signed out on studio."
+        );
+    }
+
+    #[tokio::test]
+    async fn a_start_on_a_signed_out_account_is_refused_even_when_it_tries_again() {
+        let grok = Grok::new(WAITS).await;
+        let out = grok.account("out", AccountStatus::SignedOut);
+        for try_again in [false, true] {
+            let choice = StartChoice {
+                try_again,
+                ..Grok::choice(&out)
+            };
+            assert_eq!(
+                account_refusal(grok.try_start(Some("fix it"), choice).await),
+                (
+                    "account_signed_out",
+                    "out label is signed out on this machine.".to_owned()
+                )
+            );
+        }
+        grok.assert_nothing_left();
+    }
+
+    #[tokio::test]
+    async fn a_start_on_a_failed_account_is_refused_unless_it_tries_again() {
+        let grok = Grok::new(WAITS).await;
+        let failed = grok.account("failed", AccountStatus::Failed);
+
+        let refused = account_refusal(grok.try_start(None, Grok::choice(&failed)).await);
+        assert_eq!(refused.0, "account_turn_failed");
+        grok.assert_nothing_left();
+
+        let choice = StartChoice {
+            try_again: true,
+            ..Grok::choice(&failed)
+        };
+        let id = grok.try_start(None, choice).await.unwrap();
+        let body = grok.f.record(id).unwrap().body;
+        assert_eq!(body.account, bound(&failed.identity, &failed.directory));
+    }
+
+    #[tokio::test]
+    async fn a_start_runs_grok_on_its_account_with_its_own_curl_settings_and_no_gateway() {
+        let grok = Grok::new(&shown()).await;
+        grok.account("other", AccountStatus::Ready);
+        let record = grok.account("work", AccountStatus::Ready);
+
+        let choice = StartChoice {
+            effort: Some("high".into()),
+            ..Grok::choice(&record)
+        };
+        let id = grok.try_start(Some("fix it"), choice).await.unwrap();
+
+        let body = grok.f.record(id).unwrap().body;
+        assert_eq!(body.provider, Provider::Grok);
+        assert_eq!(body.account, bound(&record.identity, &record.directory));
+        let shown = grok.printed(id).await;
+        let args = shown.args();
+        let from = args.iter().position(|arg| arg == "--trust").unwrap();
+        assert_eq!(
+            args[from..],
+            [
+                "--trust",
+                "--permission-mode",
+                "bypassPermissions",
+                "-m",
+                MODEL,
+                "--effort",
+                "high",
+                "fix it",
+            ]
+        );
+        let mut set = grok::env(Path::new(&record.directory));
+        let curl = grok.f.curl_file(id);
+        set.push((
+            grok::HOOK_CONFIG.to_owned(),
+            curl.to_string_lossy().into_owned(),
+        ));
+        let lines: Vec<&str> = shown.text.lines().map(str::trim_end).collect();
+        for (name, value) in set {
+            assert!(
+                lines.contains(&&*format!("{name}={value}")),
+                "{name}: {}",
+                shown.text
+            );
+        }
+        for name in NEVER_SET {
+            assert!(
+                lines.contains(&&*format!("{name} unset")),
+                "{name}: {}",
+                shown.text
+            );
+        }
+        let given = std::fs::read_to_string(grok.f.given_file(id)).unwrap();
+        assert!(!given.contains(&grok.f.key));
+        let live = grok.f.sessions.inner.live(id).unwrap();
+        assert!(!live.first_pending.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn a_start_brings_the_accounts_hooks_files_up_to_date() {
+        let grok = Grok::new(WAITS).await;
+        let record = grok.account("work", AccountStatus::Ready);
+        let wanted = TempDir::new().unwrap();
+        grok::write_hooks(wanted.path()).unwrap();
+        let hooks = Path::new(&record.directory).join("hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        std::fs::write(hooks.join("foundry.json"), "{}").unwrap();
+
+        grok.start(&record, None).await;
+
+        for file in ["foundry.json", "foundry.sh"] {
+            let read = |folder: &Path| std::fs::read_to_string(folder.join(file)).unwrap();
+            let home = |text: String, home: &Path| text.replace(&*home.to_string_lossy(), "HOME");
+            assert_eq!(
+                home(read(&hooks), Path::new(&record.directory)),
+                home(read(&wanted.path().join("hooks")), wanted.path()),
+                "{file}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_prompt_grok_would_misread_goes_through_a_file_of_the_session() {
+        let grok = Grok::new("- wait_prompt\n- wait_line: never\n").await;
+        let record = grok.account("work", AccountStatus::Ready);
+
+        let id = grok.start(&record, Some("first line\nsecond line")).await;
+
+        let shown = Shown::until(&grok.f, id, |shown| shown.prompts().len() == 1).await;
+        let said = shown.prompts().remove(0);
+        let file = said
+            .strip_prefix("Read the file ")
+            .and_then(|rest| rest.strip_suffix(" and follow it."))
+            .unwrap_or_else(|| panic!("{said}"));
+        assert_eq!(
+            std::fs::read_to_string(file).unwrap(),
+            "first line\nsecond line"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_lessons_of_the_hub_are_given_as_for_a_manual_claude_session() {
+        let grok = Grok::new(&shown()).await;
+        let record = grok.account("work", AccountStatus::Ready);
+        let skill = grok.f.home.path().join(".claude/skills/triage");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "# Triage").unwrap();
+        let _ = grok
+            .f
+            .sessions
+            .inner
+            .git_home
+            .set(grok.f.home.path().to_path_buf());
+
+        let id = grok.start(&record, None).await;
+
+        let skills = crate::skills::folder(grok.f.data.path(), id);
+        let wanted = crate::lessons::lessons_prompt(&skills.canonicalize().unwrap());
+        let args = grok.printed(id).await.args();
+        let at = args.iter().position(|arg| arg == "--rules").unwrap();
+        assert_eq!(args[at + 1], wanted.lines().next().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_start_whose_hooks_files_cannot_be_written_leaves_nothing() {
+        let grok = Grok::new(WAITS).await;
+        let record = grok.account("work", AccountStatus::Ready);
+        std::fs::write(Path::new(&record.directory).join("hooks"), "in the way").unwrap();
+
+        let refused = grok
+            .try_start(Some("first line\nsecond line"), Grok::choice(&record))
+            .await;
+
+        assert!(
+            matches!(refused, Err(SessionError::Io { .. })),
+            "{refused:?}"
+        );
+        grok.assert_nothing_left();
+    }
+
+    #[tokio::test]
+    async fn a_start_whose_terminal_cannot_open_leaves_nothing() {
+        let grok = Arc::new(Grok::new(WAITS).await);
+        let record = grok.account("work", AccountStatus::Ready);
+        let sessions = grok.f.data.path().join("sessions");
+        let gate = grok.f.sessions.inner.launch_gate.lock().await;
+        let starting = grok.clone();
+        let choice = Grok::choice(&record);
+        let start = tokio::spawn(async move {
+            starting
+                .try_start(Some("first line\nsecond line"), choice)
+                .await
+        });
+        until("the session's files or a refusal", || {
+            start.is_finished() || files_in(sessions.clone()) >= 3
+        })
+        .await;
+        assert!(!start.is_finished(), "{:?}", start.await);
+        std::fs::remove_dir_all(grok.f.worktree.path()).unwrap();
+        drop(gate);
+
+        assert!(start.await.unwrap().is_err());
+
+        grok.assert_nothing_left();
+    }
+
+    #[tokio::test]
+    async fn a_resume_runs_on_its_own_account_with_its_conversation() {
+        for status in [AccountStatus::Ready, AccountStatus::Failed] {
+            let grok = Grok::new(&shown()).await;
+            grok.account("other", AccountStatus::Ready);
+            let record = grok.account("work", status);
+            let old = put(&grok.f, grok.f.me, false, grok.ended_on(&record));
+
+            let outcome = resumed(&grok.f, old).await;
+
+            assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+            let new = replacement(&grok.f, old).unwrap();
+            assert_eq!(new.owner, grok.f.me);
+            assert_eq!(new.body.provider, Provider::Grok);
+            assert_eq!(new.body.account, bound(&record.identity, &record.directory));
+            let shown = grok.printed(new.body.id).await;
+            let args = shown.args();
+            assert_eq!(args[args.len() - 2..], ["--resume", "conv-a"]);
+            let home = format!("GROK_HOME={}", record.directory);
+            assert!(shown.text.lines().any(|line| line.trim_end() == home));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_resume_is_refused_when_its_account_was_removed_or_is_signed_out() {
+        type Change = fn(&Grok, &AccountRecord);
+        let removed: Change = |grok, record| {
+            grok.write(&AccountRecord {
+                removed: true,
+                ..record.clone()
+            });
+        };
+        let barred: Change = |grok, record| grok.bar(record);
+        let signed_out: Change = |grok, record| {
+            grok.write(&AccountRecord {
+                status: AccountStatus::SignedOut,
+                ..record.clone()
+            });
+        };
+        for (which, change, reason) in [
+            ("removed", removed, "account_removed"),
+            ("removed for every machine", barred, "account_removed"),
+            ("signed out", signed_out, "account_signed_out"),
+        ] {
+            let grok = Grok::new(WAITS).await;
+            grok.account("other", AccountStatus::Ready);
+            let record = grok.account("work", AccountStatus::Ready);
+            let old = put(&grok.f, grok.f.me, false, grok.ended_on(&record));
+            change(&grok, &record);
+            let before = grok.f.record(old).unwrap();
+
+            let (refused, said) = account_refusal(resumed(&grok.f, old).await);
+
+            assert_eq!(refused, reason, "{which}");
+            assert!(said.contains("work label"), "{which}: {said}");
+            assert_eq!(grok.f.record(old).unwrap(), before, "{which}");
+            assert!(!before.deleted);
+            assert_eq!(session_records(&grok.f.store, grok.f.me), 1, "{which}");
+            assert!(lock(&grok.f.sessions.inner.live).is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_resume_never_moves_to_another_account_in_the_same_folder() {
+        let grok = Grok::new(WAITS).await;
+        let record = grok.account("work", AccountStatus::Ready);
+        let body = Session {
+            account: Some(SessionAccount {
+                identity: IdentityKey::new("grok", "before"),
+                directory: record.directory.clone(),
+            }),
+            ..grok.ended_on(&record)
+        };
+        let old = put(&grok.f, grok.f.me, false, body);
+
+        assert_eq!(
+            account_refusal(resumed(&grok.f, old).await).0,
+            "account_removed"
+        );
+    }
+
+    mod hooks {
+        use super::*;
+
+        fn dropped(conversation: &str) -> Vec<(&'static str, Value)> {
+            let old = "conv-replaced";
+            let child = json!({"subagentType": "explore", "promptId": "p2"});
+            vec![
+                (
+                    "another notification",
+                    event(
+                        "Notification",
+                        conversation,
+                        json!({"notification_type": "elicitation_dialog", "message": "Pick one"}),
+                    ),
+                ),
+                (
+                    "a stop at shutdown",
+                    with(stop(conversation, "p2"), json!({"reason": "shutdown"})),
+                ),
+                (
+                    "a session end",
+                    event("SessionEnd", conversation, json!({"reason": "shutdown"})),
+                ),
+                (
+                    "an event with no meaning here",
+                    event("PreCompact", conversation, json!({})),
+                ),
+                ("no event name", json!({"session_id": "conv-other"})),
+                (
+                    "a subagent's start",
+                    event("SubagentStart", conversation, child.clone()),
+                ),
+                (
+                    "a subagent's end",
+                    event("SubagentStop", conversation, child.clone()),
+                ),
+                (
+                    "a subagent's session",
+                    event("SessionStart", "conv-child", child.clone()),
+                ),
+                (
+                    "a subagent's prompt",
+                    event(
+                        "UserPromptSubmit",
+                        "conv-child",
+                        with(child.clone(), json!({"prompt": "look around"})),
+                    ),
+                ),
+                (
+                    "a subagent's stop",
+                    with(stop("conv-child", "p2"), child.clone()),
+                ),
+                (
+                    "a subagent's failure",
+                    with(failure("conv-child", "p2", "authentication_failed"), child),
+                ),
+                ("a late stop", stop(conversation, "p1")),
+                (
+                    "a late failure",
+                    failure(conversation, "p1", "authentication_failed"),
+                ),
+                (
+                    "a late cancel",
+                    event("StopCancelled", conversation, json!({"promptId": "p1"})),
+                ),
+                ("a stop of a replaced conversation", stop(old, "p0")),
+                (
+                    "a failure of a replaced conversation",
+                    failure(old, "p0", "authentication_failed"),
+                ),
+            ]
+        }
+
+        #[tokio::test]
+        async fn a_dropped_event_changes_nothing() {
+            for status in [AccountStatus::Ready, AccountStatus::Failed] {
+                let grok = Grok::new(PROMPTED).await;
+                let (record, id, conversation) = grok.at_work(status).await;
+                for prompt in ["p1", "p2"] {
+                    let sent = grok.send(id, &prompted(&conversation, prompt)).await;
+                    assert_eq!(sent, 204);
+                }
+                let all = || {
+                    (
+                        grok.f.record(id).unwrap(),
+                        grok.f.sessions.briefs().get(&id).cloned(),
+                        grok.f.sessions.trail(id),
+                        held(&grok.f, &record),
+                        grok.f.state(id),
+                    )
+                };
+                let before = all();
+                assert_eq!(before.3.status, status);
+
+                for (which, payload) in dropped(&conversation) {
+                    assert_eq!(grok.send(id, &payload).await, 204, "{which}");
+                    assert_eq!(all(), before, "{which}");
+                }
+
+                assert_eq!(grok.send(id, &stop(&conversation, "p2")).await, 204);
+                grok.f.until_state(id, SessionState::Idle).await;
+                assert_eq!(held(&grok.f, &record).status, AccountStatus::Ready);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_body_that_is_not_json_is_refused_and_changes_nothing() {
+            let grok = Grok::new(PROMPTED).await;
+            let (_, id, _) = grok.at_work(AccountStatus::Ready).await;
+            let before = grok.f.record(id).unwrap();
+
+            let sent = post(grok.f.url(id), Some(grok.f.token(id)), "{not json").await;
+
+            assert_eq!(sent, 400);
+            assert_eq!(grok.f.record(id).unwrap(), before);
+        }
+
+        #[tokio::test]
+        async fn a_tool_call_reads_as_a_command_and_gets_no_decision() {
+            let grok = Grok::new(PROMPTED).await;
+            let (_, id, conversation) = grok.at_work(AccountStatus::Ready).await;
+            let call = event(
+                "PreToolUse",
+                &conversation,
+                json!({
+                    "tool_name": "run_terminal_command",
+                    "tool_input": {"command": "cargo test", "description": "Runs them"},
+                }),
+            );
+
+            assert_eq!(grok.send(id, &call).await, 204);
+
+            let brief = grok.f.sessions.briefs().get(&id).cloned().unwrap();
+            assert_eq!(brief.now.unwrap().text, "$ cargo test");
+        }
+
+        #[tokio::test]
+        async fn a_later_event_gives_the_transcript_the_first_one_lacked() {
+            let grok = Grok::new(PROMPTED).await;
+            let (_, id, conversation) = grok.at_work(AccountStatus::Ready).await;
+            let start = event("SessionStart", "conv-next", json!({"source": "new"}));
+            assert_eq!(grok.send(id, &start).await, 204);
+            assert_eq!(grok.conversation(id).as_deref(), Some("conv-next"));
+            assert_ne!(conversation, "conv-next");
+            assert_eq!(grok.f.record(id).unwrap().body.transcript, None);
+
+            let path = "/home/x/sessions/conv-next/updates.jsonl";
+            let next = with(
+                prompted("conv-next", "p9"),
+                json!({"transcript_path": path}),
+            );
+            assert_eq!(grok.send(id, &next).await, 204);
+
+            let body = grok.f.record(id).unwrap().body;
+            assert_eq!(body.transcript.as_deref(), Some(path));
+            let bare = event(
+                "Notification",
+                "conv-next",
+                json!({"notification_type": "permission_prompt"}),
+            );
+            assert_eq!(grok.send(id, &bare).await, 204);
+            let body = grok.f.record(id).unwrap().body;
+            assert_eq!(body.transcript.as_deref(), Some(path));
+        }
+
+        #[tokio::test]
+        async fn only_a_refused_sign_in_marks_the_account_failed() {
+            let grok = Grok::new(PROMPTED).await;
+            let (record, id, conversation) = grok.at_work(AccountStatus::Ready).await;
+            let before = held(&grok.f, &record);
+            for class in ["billing_error", "rate_limit", "server_error", "model_error"] {
+                grok.send(id, &prompted(&conversation, class)).await;
+                let failed = failure(&conversation, class, class);
+                assert_eq!(grok.send(id, &failed).await, 204);
+                grok.f.until_state(id, SessionState::Idle).await;
+                assert_eq!(held(&grok.f, &record), before, "{class}");
+            }
+
+            grok.send(id, &prompted(&conversation, "p1")).await;
+            let failed = failure(&conversation, "p1", "authentication_failed");
+            assert_eq!(grok.send(id, &failed).await, 204);
+
+            let after = held(&grok.f, &record);
+            assert_eq!(after.status, AccountStatus::Failed);
+            assert_eq!(after.at_limit, None);
+        }
+
+        #[tokio::test]
+        async fn only_a_completed_turn_makes_a_failed_account_ready() {
+            let grok = Grok::new(PROMPTED).await;
+            let (record, id, conversation) = grok.at_work(AccountStatus::Failed).await;
+            let before = held(&grok.f, &record);
+            let others = [
+                event("StopCancelled", &conversation, json!({"promptId": "p1"})),
+                event(
+                    "Notification",
+                    &conversation,
+                    json!({"notification_type": "idle_prompt"}),
+                ),
+                failure(&conversation, "p1", "billing_error"),
+                failure(&conversation, "p1", "rate_limit"),
+            ];
+            for payload in others {
+                grok.send(id, &prompted(&conversation, "p1")).await;
+                assert_eq!(grok.send(id, &payload).await, 204);
+                grok.f.until_state(id, SessionState::Idle).await;
+                assert_eq!(held(&grok.f, &record), before, "{payload}");
+            }
+
+            grok.send(id, &prompted(&conversation, "p2")).await;
+            assert_eq!(grok.send(id, &stop(&conversation, "p2")).await, 204);
+
+            assert_eq!(held(&grok.f, &record).status, AccountStatus::Ready);
+        }
+    }
+
+    mod with_the_stand_in {
+        use super::*;
+
+        #[tokio::test]
+        async fn an_approval_waits_and_the_turn_ends_with_its_last_message() {
+            let grok = Grok::new(
+                "- wait_prompt
+- approval: touch it
+- stop: {last_assistant_message: All done.}
+- wait_line: never
+",
+            )
+            .await;
+            let record = grok.account("work", AccountStatus::Ready);
+            let id = grok.start(&record, Some("fix it")).await;
+            grok.f.until_state(id, SessionState::WaitingForYou).await;
+            assert_eq!(grok.said(id), None);
+
+            type_keys(&grok.f, id, b"y\n").await;
+
+            grok.f.until_state(id, SessionState::Idle).await;
+            until("the last message", || {
+                grok.said(id).as_deref() == Some("All done.")
+            })
+            .await;
+            assert_eq!(grok.count(id, StepKind::Prompt), 1);
+            assert_eq!(grok.count(id, StepKind::Done), 1);
+            let brief = grok.f.sessions.briefs().get(&id).cloned().unwrap();
+            assert_eq!(brief.title.as_deref(), Some("fix it"));
+            let body = grok.f.record(id).unwrap().body;
+            assert!(body.conversation.is_some());
+            let transcript = body.transcript.expect("a transcript");
+            assert!(transcript.starts_with(&record.directory), "{transcript}");
+        }
+
+        #[tokio::test]
+        async fn a_question_waits_for_its_answer() {
+            let grok = Grok::new(
+                "- wait_prompt
+- question: {question: Which one?, options: [this, that]}
+- wait_line: never
+",
+            )
+            .await;
+            let record = grok.account("work", AccountStatus::Ready);
+            let id = grok.start(&record, Some("fix it")).await;
+            grok.f.until_state(id, SessionState::WaitingForYou).await;
+
+            type_keys(&grok.f, id, b"1\n").await;
+
+            grok.f.until_state(id, SessionState::Working).await;
+        }
+
+        #[tokio::test]
+        async fn a_cancelled_turn_goes_idle_and_the_session_can_be_resumed() {
+            let grok = Grok::new(
+                "- wait_prompt
+- cancel
+- idle_prompt
+- print: cancelled-here
+- wait_prompt
+- stop: {last_assistant_message: Second try.}
+- exit: 0
+",
+            )
+            .await;
+            let record = grok.account("work", AccountStatus::Failed);
+            let choice = StartChoice {
+                try_again: true,
+                ..Grok::choice(&record)
+            };
+            let id = grok.try_start(Some("fix it"), choice).await.unwrap();
+            Shown::until(&grok.f, id, |shown| shown.text.contains("cancelled-here")).await;
+            assert_eq!(grok.f.state(id), Some(SessionState::Idle));
+            assert_eq!(held(&grok.f, &record), record);
+            assert_eq!(grok.said(id), None);
+
+            type_keys(&grok.f, id, b"go on\n").await;
+            grok.f.until_state(id, SessionState::Finished).await;
+
+            assert_eq!(held(&grok.f, &record).status, AccountStatus::Ready);
+            let conversation = grok.conversation(id).unwrap();
+            let outcome = resumed(&grok.f, id).await;
+            assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+            let new = replacement(&grok.f, id).unwrap().body;
+            assert_eq!(new.account, bound(&record.identity, &record.directory));
+            until("the resumed session to report", || {
+                grok.f.state(new.id) == Some(SessionState::Idle)
+            })
+            .await;
+            assert_eq!(grok.conversation(new.id), Some(conversation));
+        }
+
+        #[tokio::test]
+        async fn two_sessions_on_one_account_each_have_their_own_state() {
+            let grok = Grok::new(
+                "- wait_prompt
+- approval: touch it
+- stop: {last_assistant_message: All done.}
+- wait_line: never
+",
+            )
+            .await;
+            let record = grok.account("work", AccountStatus::Ready);
+            let one = grok.start(&record, Some("fix one")).await;
+            let two = grok.start(&record, Some("fix two")).await;
+            for id in [one, two] {
+                grok.f.until_state(id, SessionState::WaitingForYou).await;
+            }
+
+            type_keys(&grok.f, one, b"y\n").await;
+            grok.f.until_state(one, SessionState::Idle).await;
+
+            assert_eq!(grok.f.state(two), Some(SessionState::WaitingForYou));
+            assert_eq!(grok.said(two), None);
+            assert_ne!(grok.conversation(one), grok.conversation(two));
+
+            type_keys(&grok.f, two, b"y\n").await;
+            grok.f.until_state(two, SessionState::Idle).await;
+            assert_eq!(grok.f.record(one).unwrap().body.account, {
+                grok.f.record(two).unwrap().body.account
+            });
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_taken_up_after_a_restart_is_not_on_the_gateway_and_still_reports() {
+        let mut grok = Grok::new(PROMPTED).await;
+        let (record, id, conversation) = grok.at_work(AccountStatus::Ready).await;
+        let f = &mut grok.f;
+        f.server.abort();
+        let _ = (&mut f.server).await;
+        let next = Sessions::new(
+            f.me,
+            f.store.clone(),
+            f.terminals.clone(),
+            f.data.path(),
+            f.sessions.inner.config.clone(),
+        )
+        .with_secrets(f.secrets.clone())
+        .with_folders(crate::workspaces::folder_in);
+        drop(std::mem::replace(&mut f.sessions, next));
+        Grok::holds(f);
+        std::fs::remove_file(f.given_file(id)).unwrap();
+
+        f.sessions.adopt().await;
+        served(f).await;
+
+        let given = std::fs::read_to_string(f.given_file(id)).unwrap_or_default();
+        assert!(!given.contains(&f.key));
+        let live = f.sessions.inner.live(id).expect("taken up");
+        assert!(!live.first_pending.load(Ordering::SeqCst));
+        let before = grok.f.record(id).unwrap();
+        let end = event("SessionEnd", &conversation, json!({"reason": "shutdown"}));
+        assert_eq!(grok.send(id, &end).await, 204);
+        assert_eq!(grok.f.record(id).unwrap(), before);
+        let failed = failure(&conversation, "p1", "authentication_failed");
+        assert_eq!(grok.send(id, &failed).await, 204);
+        assert_eq!(grok.f.state(id), Some(SessionState::Idle));
+        assert_eq!(held(&grok.f, &record).status, AccountStatus::Failed);
+    }
+}
+
 mod grok {
     use foundry_proto::factory::Provider;
 
     use super::unsettle::{ended, put};
     use super::*;
 
-    const SHUT: &str = "This build cannot run Grok yet.";
-
-    fn refused<T: std::fmt::Debug>(result: Result<T, SessionError>) {
-        let Err(SessionError::Refused(said)) = result else {
-            panic!("{result:?}");
-        };
-        assert_eq!(said, SHUT);
-    }
-
     fn terminals(f: &Fixture) -> usize {
         std::fs::read_dir(f.data.path().join("terminals")).map_or(0, Iterator::count)
     }
 
     #[tokio::test]
-    async fn a_start_that_reaches_the_sessions_is_refused_and_leaves_nothing() {
+    async fn a_start_with_no_account_is_refused_and_leaves_nothing() {
         let f = Fixture::new("- wait_input\n").await;
 
-        refused(
-            f.sessions
-                .start_chosen(
-                    WorkspaceId::random(),
-                    f.worktree.path(),
-                    MODEL,
-                    None,
-                    &StartChoice {
-                        provider: Provider::Grok,
-                        ..StartChoice::default()
-                    },
-                )
-                .await,
-        );
+        let refused = f
+            .sessions
+            .start_chosen(
+                WorkspaceId::random(),
+                f.worktree.path(),
+                MODEL,
+                None,
+                &StartChoice {
+                    provider: Provider::Grok,
+                    ..StartChoice::default()
+                },
+            )
+            .await;
+
+        let Err(SessionError::Account { reason, said }) = refused else {
+            panic!("{refused:?}");
+        };
+        assert_eq!(reason, "no_account");
+        assert_eq!(said, "No Grok account on this machine.");
 
         assert_eq!(session_records(&f.store, f.me), 0);
         assert_eq!(terminals(&f), 0, "a terminal was started");
@@ -17563,7 +18537,7 @@ mod grok {
     }
 
     #[tokio::test]
-    async fn a_resume_that_reaches_the_sessions_is_refused_and_leaves_its_record() {
+    async fn a_resume_with_no_account_on_record_is_refused_and_leaves_its_record() {
         let f = Fixture::new("- wait_input\n").await;
         let id = put(
             &f,
@@ -17578,14 +18552,20 @@ mod grok {
         let sessions = &f.sessions;
         let worktree = f.worktree.path();
 
-        refused(
-            sessions
-                .unsettle(
-                    id,
-                    |_, _| async { panic!("nothing is restored") },
-                    |resume| async move { sessions.start_resumed(worktree, &resume).await },
-                )
-                .await,
+        let refused = sessions
+            .unsettle(
+                id,
+                |_, _| async { panic!("nothing is restored") },
+                |resume| async move { sessions.start_resumed(worktree, &resume).await },
+            )
+            .await;
+
+        let Err(SessionError::Refused(said)) = refused else {
+            panic!("{refused:?}");
+        };
+        assert_eq!(
+            said,
+            "this Grok session has no account on record, so it cannot be resumed."
         );
 
         assert_eq!(f.record(id).unwrap(), before);
