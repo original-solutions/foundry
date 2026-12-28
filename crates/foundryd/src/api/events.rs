@@ -2040,20 +2040,11 @@ mod factory_events {
             }
         }
 
-        fn named(record: &AnyRecord) -> (MachineId, u64) {
-            match record {
-                AnyRecord::Workspace(r) => (r.owner, r.version),
-                AnyRecord::Terminal(r) => (r.owner, r.version),
-                AnyRecord::Session(r) => (r.owner, r.version),
-                AnyRecord::MachineSample(r) => (r.owner, r.version),
-            }
-        }
-
         fn abouts(cases: &[Case], sent: &[AnyRecord]) -> Vec<String> {
-            let sent: BTreeSet<_> = sent.iter().map(named).collect();
+            let sent: BTreeSet<_> = sent.iter().map(|r| (r.owner(), r.version())).collect();
             cases
                 .iter()
-                .filter(|case| sent.contains(&named(&case.record)))
+                .filter(|case| sent.contains(&(case.record.owner(), case.record.version())))
                 .map(|case| case.about.clone())
                 .collect()
         }
@@ -2187,6 +2178,70 @@ mod factory_events {
                 status.get(&gone),
                 Some(&foundry_proto::messages::MachineStatus::Offline)
             );
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_machine_out_of_contact_keeps_its_ended_session_and_this_one_does_not() {
+            let served = serve().await;
+            let peer = MachineId::random();
+            let left_behind = |owner: MachineId| {
+                let workspace = foundry_proto::ids::WorkspaceId::random();
+                let terminal = foundry_proto::ids::TerminalId::random();
+                let session = foundry_proto::ids::SessionId::random();
+                let at = |version: u64, deleted: bool, kind: &str, body: serde_json::Value| {
+                    serde_json::from_value::<AnyRecord>(serde_json::json!({
+                        "kind": kind, "owner": owner, "version": version, "deleted": deleted, "body": body,
+                    }))
+                    .unwrap()
+                };
+                [
+                    at(
+                        1,
+                        true,
+                        "workspace",
+                        serde_json::json!({
+                            "id": workspace, "project": foundry_proto::ids::ProjectId::random(), "name": "fix login",
+                            "branch": "fix-login", "base": "main", "setup": null,
+                        }),
+                    ),
+                    at(
+                        2,
+                        true,
+                        "terminal",
+                        serde_json::json!({
+                            "id": terminal, "workspace": workspace, "state": "exited", "exit_code": 0,
+                        }),
+                    ),
+                    at(
+                        3,
+                        false,
+                        "session",
+                        serde_json::json!({
+                            "id": session, "workspace": workspace, "terminal": terminal, "model": "opus",
+                            "state": "finished", "name": null, "since": null,
+                        }),
+                    ),
+                ]
+            };
+            {
+                let mut store = served.store.lock().unwrap();
+                for owner in [peer, served.me] {
+                    for record in left_behind(owner) {
+                        store.apply(&record, owner).unwrap();
+                    }
+                }
+            }
+            let (sent, ..) = state(served.state_over_http().await);
+            let sent_as: Vec<_> = sent.iter().map(|r| (r.owner(), r.version())).collect();
+            assert_eq!(sent_as, [(peer, 1), (peer, 2), (peer, 3)]);
+            let states: Vec<_> = sent
+                .iter()
+                .filter_map(|record| match record {
+                    AnyRecord::Session(r) => Some(r.body.state),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(states, [foundry_proto::state::SessionState::Unreachable]);
         }
     }
 }
