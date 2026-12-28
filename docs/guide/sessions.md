@@ -84,7 +84,9 @@ What is different from a Claude session:
 - **What it can reach.** A command in the session can read, change and delete every file that the user Foundry runs as can, not only the workspace, and it can use the network. That includes every key and token Foundry keeps on that machine. The repo's own hooks in `.agents/hooks.json` run with no review. A wrong command, or an instruction hidden in a repo, runs without anyone checking it first. Start Antigravity only in a repo you trust.
 - **To turn asking on**, do both steps in the terminal. After only one of them, `agy` can still run a command without asking. Foundry starts and resumes every Antigravity session with asking off, so do both steps again in each one.
   1. Type `/config` and set **Tool Permission** to `request-review`.
-  2. Press Shift+Tab until the line at the bottom of the terminal does not say `auto`.
+  2. Press Shift+Tab until the line at the bottom of the terminal does not say `auto`, `plan` or `accept-edits`.
+
+  With both done, `agy` asked before it ran a command in Foundry's checks. Asking before an edit has not been shown, so `agy` may still edit files without asking.
 - **Resume.** [Resume an ended session](#resume-an-ended-session) works for Antigravity too. The session runs on the Google account signed in on that machine then, and it does not ask either.
 - **States.** The session shows **Needs you** when Antigravity asks for permission, asks you a question or has a plan for you to review. [Session states](#session-states) names two cases where it shows **Ready** while work goes on.
 - **A usage limit or a failed call.** Foundry has no state for either. Antigravity's own message is in the terminal.
