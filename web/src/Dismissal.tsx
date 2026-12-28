@@ -76,7 +76,7 @@ const LOOKS = {
     toggle: "text-(--set-muted) hover:text-(--set-text)",
     row: "border-(--set-border) text-(--set-muted)",
     name: "text-(--set-text)",
-    restore: "rounded-md border border-(--set-border) px-2 py-0.5 text-xs text-(--set-text) hover:bg-(--set-raised)",
+    restore: button,
     failed: "text-(--set-err)",
   },
 };

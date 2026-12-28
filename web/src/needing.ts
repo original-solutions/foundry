@@ -1,5 +1,5 @@
 import type { Step } from "./api";
-import { heldCard, waitCard } from "./cards";
+import { cardKey, heldCard, waitCard } from "./cards";
 import { needingRows, type MachineView, type Row, type WorkspaceView } from "./fleet";
 import type { Glyph } from "./labels";
 import { lanes } from "./lanes";
@@ -18,7 +18,8 @@ export function rowDismissed(workspace: WorkspaceView, row: Row, dismissed: stri
   const run = workspace.factory;
   if (run?.held) return dismissed.includes(heldCard({ run: run.run, kind: run.held, held_since: run.heldSince }));
   const session = workspace.sessions.find((s) => s.id === row.session);
-  return session !== undefined && dismissed.includes(waitCard(session));
+  if (session === undefined) return row.terminal === workspace.setup && dismissed.includes(cardKey("setup_failed", workspace.id));
+  return dismissed.includes(waitCard(session));
 }
 
 export function needing(machines: MachineView[], dismissed: string[] = []): Needing[] {

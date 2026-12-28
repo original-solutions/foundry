@@ -121,6 +121,22 @@ describe("needing and dismissed cards", () => {
     expect(upNext(waits(), undefined, ["session_waiting:s1@5"])).toMatchObject({ next: { terminal: "t2" }, others: 1 });
   });
 
+  it("leaves out a dismissed failed setup, and no other shell that failed", () => {
+    const records = [
+      sample(ME, 1),
+      workspace(ME, "w1", "set up", { setup: "t1" }),
+      terminal(ME, "t1", "w1", "exited", { exit_code: 1 }),
+      terminal(ME, "t2", "w1", "exited", { exit_code: 1 }),
+      workspace(ME, "w2", "also set up", { setup: "t3" }),
+      terminal(ME, "t3", "w2", "exited", { exit_code: 1 }),
+    ];
+    const machines = fleet(records, settings());
+    const all = terminals(machines, []);
+    expect(all).toEqual(expect.arrayContaining(["t1", "t3"]));
+    expect(terminals(machines, ["setup_failed:w1"])).toEqual(all.filter((t) => t !== "t1"));
+    expect(upNext(machines, undefined, ["setup_failed:w1", "setup_failed:w2"])?.next.terminal).toBe("t2");
+  });
+
   it("leaves out a held run's sessions while its card is dismissed, and only for that hold", () => {
     const RUN = "o__r__162__1";
     const records = [sample(ME, 1), workspace(ME, "w1", "fac 162"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "stuck", { since: 3 })];

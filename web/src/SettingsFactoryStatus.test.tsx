@@ -4,6 +4,7 @@ import type { AnyRecord, FactoryOverview, FactorySettings, FactoryStatus, PoolLi
 import { emptyState, fleet } from "./fleet";
 import type { ArchiveRefused } from "./generated/wire";
 import { FleetViewProvider, useFleetView } from "./FleetView";
+import { button } from "./Modal";
 import { claimsPaused, effectiveFactory, readFactory, todoCount } from "./factoryReadout";
 import { SettingsFactoryStatus } from "./SettingsFactoryStatus";
 import { GENERATION } from "./Term";
@@ -725,9 +726,12 @@ describe("dismissing a card that needs a look", () => {
     const region = await show(two, [], holding("credential_login:p2"));
     press(region, "Dismissed (1)");
     expect(within(region).getByRole("button", { name: "Dismissed (1)" }).className).toContain("--set-");
-    const list = within(region).getByRole("list", { name: "Dismissed" }).outerHTML;
-    expect(list).toContain("border-(--set-border)");
-    expect(list).not.toMatch(/neutral-|--flow-/);
+    const list = within(region).getByRole("list", { name: "Dismissed" });
+    expect(list.outerHTML).not.toContain("--flow-");
+    expect(within(list).getByRole("button", { name: /^Restore/ }).className).toContain(button);
+    list.querySelectorAll("button").forEach((restore) => restore.remove());
+    expect(list.outerHTML).toContain("border-(--set-border)");
+    expect(list.outerHTML).not.toContain("neutral-");
   });
 
   it("lists what is dismissed behind a toggle, and restores it", async () => {
