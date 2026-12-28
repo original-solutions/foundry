@@ -638,8 +638,10 @@ impl SignIns {
                     }
                     signing.not_installed(name)
                 }
-                Watch::Ended if made_here && installed == Installed::CutShort => {
-                    remove(dir).await;
+                Watch::Ended if installed == Installed::CutShort => {
+                    if made_here {
+                        remove(dir).await;
+                    }
                     signing.not_signed_in()
                 }
                 Watch::Ended => inner.finish(id, dir, signing).await,
@@ -2652,6 +2654,23 @@ mod tests {
             assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
 
             assert!(rig.terminals.tail(terminal, 1024).await.is_err());
+            let reason = NOT_SIGNED_IN.to_owned();
+            assert_eq!(rig.ended(id).await, Outcome::Failed { reason });
+            rig.assert_nothing_kept();
+        }
+
+        #[tokio::test]
+        async fn an_install_stopped_in_its_terminal_is_a_sign_in_that_ended() {
+            let rig = without_claude();
+            rig.installs("echo installing\nsleep 600");
+            let (id, terminal) = rig.sign_ins.start().await.unwrap();
+            rig.shown(terminal, "\ninstalling").await;
+
+            rig.terminals
+                .input(terminal, bytes::Bytes::from_static(b"\x03"))
+                .await
+                .unwrap();
+
             let reason = NOT_SIGNED_IN.to_owned();
             assert_eq!(rig.ended(id).await, Outcome::Failed { reason });
             rig.assert_nothing_kept();
@@ -6263,6 +6282,16 @@ pub(crate) mod codex_sign_in {
             .expect("the sign-in ends within the wait")
         }
 
+        async fn until(&self, what: &str, done: impl Fn(&Self) -> bool) {
+            tokio::time::timeout(WAIT, async {
+                while !done(self) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{what} within the wait"));
+        }
+
         async fn signed(&self) -> (AccountId, Outcome) {
             let (id, _) = self.sign_ins.start_codex("Work", false).await.unwrap();
             (id, self.outcome(id).await)
@@ -6402,6 +6431,7 @@ pub(crate) mod codex_sign_in {
                 assert!(rig.folders().is_empty());
                 assert!(rig.records().is_empty());
                 assert!(rig.ran().is_empty());
+                assert_eq!(rig.codex_settings().order, [work()]);
             }
         }
 
@@ -6420,6 +6450,29 @@ pub(crate) mod codex_sign_in {
             assert_eq!(rig.folders(), [folder]);
             assert_eq!(rig.records(), [record]);
             assert_eq!(rig.version(), version);
+        }
+
+        #[tokio::test]
+        async fn an_account_already_on_the_machine_is_untouched_by_a_cancel_during_the_install() {
+            for signed_in_before in [false, true] {
+                let rig = Rig::new();
+                let record = rig.has(AccountStatus::SignedOut, signed_in_before);
+                let folder = PathBuf::from(&record.directory);
+                let (before, version) = (contents(&folder), rig.version());
+                rig.uninstalls_codex();
+                rig.installs("touch \"$bin/installing\"\nexec sleep 600");
+                let (id, _) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+                rig.until("the installer runs", |rig| rig.bin("installing").exists())
+                    .await;
+
+                assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
+
+                assert_eq!(rig.outcome(id).await, failed(AGAIN_NOT_SIGNED_IN));
+                assert_eq!(contents(&folder), before);
+                assert_eq!(rig.folders(), [folder]);
+                assert_eq!(rig.records(), [record]);
+                assert_eq!(rig.version(), version);
+            }
         }
 
         #[tokio::test]
@@ -6567,16 +6620,6 @@ pub(crate) mod codex_sign_in {
 
             fn lets_the_check_go(&self) {
                 std::fs::remove_file(self.bin("checking")).unwrap();
-            }
-
-            async fn until(&self, what: &str, done: impl Fn(&Self) -> bool) {
-                tokio::time::timeout(WAIT, async {
-                    while !done(self) {
-                        tokio::time::sleep(Duration::from_millis(10)).await;
-                    }
-                })
-                .await
-                .unwrap_or_else(|_| panic!("{what} within the wait"));
             }
 
             async fn stands(&self, id: AccountId, was: AccountRecord) {
