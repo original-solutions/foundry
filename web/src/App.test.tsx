@@ -11,6 +11,7 @@ import { keep, KEEP_AFTER, recall } from "./memory";
 import { nextSteps } from "./next";
 import { liveRun, ME, onCommit, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { NOTIFY_KEY } from "./notify";
+import { ABSENT_AFTER } from "./panes";
 import type { AttentionItem } from "./attention/attention";
 import { STORAGE_SINCE } from "./generated/limits";
 import type { Digest, DirectorThreadList, FactoryOverview, MachineList, Placement, PlacementPreview } from "./generated/rest";
@@ -254,6 +255,41 @@ describe("App", () => {
 
       expect(document.querySelector("[data-stale]")).toBeNull();
       expect(screen.getByRole("status").textContent).toContain("Back after");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("leaves the page of a terminal closed while the daemon was lost, once the state it sends again has no record of it", async () => {
+    mockActions();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const router = await open("/terminals/t2", live);
+      const without = { ...live, records: live.records.filter((r) => r.kind !== "terminal" || r.body.id !== "t2") };
+      act(() => sockets("/api/events").at(-1)!.end(1006));
+      await act(() => vi.advanceTimersByTimeAsync(new Backoff().next()));
+      const again = sockets("/api/events").at(-1)!;
+      act(() => again.open());
+      act(() => again.deliver(JSON.stringify(without)));
+      await act(() => vi.advanceTimersByTimeAsync(ABSENT_AFTER));
+      await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t1"));
+      expect(screen.queryByTestId("pane-t2")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stays on the page of a terminal the last state did not hold while the daemon is lost", async () => {
+    mockActions();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const router = await open("/terminals/t2", live);
+      const without = { ...live, records: live.records.filter((r) => r.kind !== "terminal" || r.body.id !== "t2") };
+      const events = sockets("/api/events").at(-1)!;
+      act(() => events.deliver(JSON.stringify(without)));
+      act(() => events.end(1006));
+      await act(() => vi.advanceTimersByTimeAsync(ABSENT_AFTER * 2));
+      expect(router.state.location.pathname).toBe("/terminals/t2");
     } finally {
       vi.useRealTimers();
     }
