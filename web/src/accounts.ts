@@ -86,10 +86,13 @@ export interface AgentFleet {
   protocols?: Record<string, number>;
 }
 
+const protocolOf = (fleet: AgentFleet | undefined, here: string | undefined, machine: string) =>
+  machine === here ? fleet?.protocol : fleet?.protocols?.[machine];
+
 export function codexOn(fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): AgentHeld | "missing" | undefined {
   if (!CODEX_OPEN.sessions || !fleet?.synced || machine === undefined) return undefined;
   const held = fleet.held[machine];
-  const speaks = machine === here ? fleet.protocol : fleet.protocols?.[machine];
+  const speaks = protocolOf(fleet, here, machine);
   if (held === undefined || speaks === undefined || speaks < AGENT_PROVIDERS_SINCE) return undefined;
   const codex = held.agents?.find((agent) => agent.provider === "codex");
   return codex ?? (held.unread_agents?.includes("codex") ? undefined : "missing");
@@ -98,7 +101,7 @@ export function codexOn(fleet: AgentFleet | undefined, here: string | undefined,
 export function antigravityOn(fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): AgentHeld | "missing" | "older" | undefined {
   if (!ANTIGRAVITY_OPEN || !fleet?.synced || machine === undefined) return undefined;
   const held = fleet.held[machine];
-  const speaks = machine === here ? fleet.protocol : fleet.protocols?.[machine];
+  const speaks = protocolOf(fleet, here, machine);
   if (speaks === undefined) return undefined;
   if (speaks < ANTIGRAVITY_SINCE) return "older";
   if (held === undefined) return undefined;
@@ -106,7 +109,7 @@ export function antigravityOn(fleet: AgentFleet | undefined, here: string | unde
 }
 
 export function installsClis(fleet: AgentFleet | undefined, here: string | undefined, machine: string): boolean {
-  const speaks = machine === here ? fleet?.protocol : fleet?.protocols?.[machine];
+  const speaks = protocolOf(fleet, here, machine);
   return speaks !== undefined && speaks >= INSTALL_CLI_SINCE;
 }
 
