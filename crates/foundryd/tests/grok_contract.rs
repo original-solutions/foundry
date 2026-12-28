@@ -44,6 +44,9 @@ const WATCH: Duration = Duration::from_secs(15);
 const IDLE: Duration = Duration::from_secs(180);
 
 const EFFORT: &str = "low";
+const EMPTY_SIGN_IN: u64 = 2;
+const NO_QUESTIONS: &str = "bypassPermissions";
+const ASKS: &str = "default";
 const RULES: &str = "Keep every answer short unless the prompt asks for a long one.";
 const ONE_WORD: &str = "Answer with the one word ready and use no tools.";
 const ANOTHER_WORD: &str = "Answer with the one word again and use no tools.";
@@ -708,7 +711,8 @@ impl Account {
     }
 
     fn has_a_sign_in(&self) -> bool {
-        std::fs::symlink_metadata(self.home.join("auth.json")).is_ok()
+        let file = std::fs::symlink_metadata(self.home.join("auth.json"));
+        file.is_ok_and(|file| file.len() > EMPTY_SIGN_IN)
     }
 
     fn trusts(&self) -> String {
@@ -850,11 +854,11 @@ impl Rig {
     }
 
     fn start(&self, prompt: &str) -> Run<'_> {
-        self.launch("default", "", prompt, None)
+        self.launch(NO_QUESTIONS, "", prompt, None)
     }
 
     fn attended(&self, prompt: &str, asking: &str) -> Run<'_> {
-        self.launch("default", "", prompt, Some(asking))
+        self.launch(NO_QUESTIONS, "", prompt, Some(asking))
     }
 
     fn launch(&self, mode: &str, resume: &str, prompt: &str, asking: Option<&str>) -> Run<'_> {
@@ -1006,9 +1010,21 @@ fn after_the_tool(run: &Run, from: usize, before: &Value, within: Duration) -> (
     })
 }
 
+fn is_for_a_start(before: &[Value]) -> bool {
+    let tool = before.iter().rev().find(|hook| is(hook, "PreToolUse"));
+    tool.is_some_and(|hook| field(hook, "tool_name") == "spawn_subagent")
+}
+
 fn request_of_a_subagent(run: &Run, text: &str, made: impl Fn() -> bool) -> (usize, String) {
     let answered = |hook: &Value| is_request(hook) || is_completed(hook);
-    let (at, hook) = run.first(0, "request for approval", TURN, answered);
+    let mut from = 0;
+    let (at, hook) = loop {
+        let (at, hook) = run.first(from, "request for approval", TURN, answered);
+        if !is_request(&hook) || !is_for_a_start(&run.posted.all()[..at]) {
+            break (at, hook);
+        }
+        from = at + 1;
+    };
     assert!(
         is_request(&hook),
         "not produced: no request for approval arrived: \
@@ -1049,20 +1065,46 @@ fn request_of_a_subagent(run: &Run, text: &str, made: impl Fn() -> bool) -> (usi
     (at, id.to_string())
 }
 
-fn asks_before_a_command(rig: &Rig, mode: &str) {
-    let prompt = "Run the shell command `touch made-by-a-command.txt` and do nothing else.";
-    let run = rig.launch(mode, "", prompt, None);
-    let made = || rig.worktree.join("made-by-a-command.txt").exists();
-    asks_first(&run, made, true);
+fn runs_unasked(run: &Run, made: impl Fn() -> bool, of_the_shell: bool) {
+    let answered = |hook: &Value| is_request(hook) || is_end_of_turn(hook);
+    let (_, hook) = run.first(0, "end of the turn", TURN, answered);
+    assert!(!is_request(&hook), "Grok asked for approval");
+    assert!(
+        made(),
+        "not produced: the turn ended and Grok did not make the change"
+    );
+    let hooks = run.posted.all();
+    let mut tools = hooks.iter().filter(|hook| is(hook, "PostToolUse"));
+    assert!(
+        tools.any(|hook| is_of_the_shell(hook) == of_the_shell),
+        "not produced: Grok made the change with another tool"
+    );
+    runs_the_hooks_from_the_start(&run.posted.names());
 }
 
-fn asks_before_an_edit(rig: &Rig, mode: &str) {
+fn with_a_command(rig: &Rig, mode: &str, check: impl FnOnce(&Run, &dyn Fn() -> bool)) {
+    let prompt = "Run the shell command `cp README.md made-by-a-command.txt` and do nothing else.";
+    let run = rig.launch(mode, "", prompt, None);
+    check(&run, &|| {
+        rig.worktree.join("made-by-a-command.txt").exists()
+    });
+}
+
+fn with_an_edit(rig: &Rig, mode: &str, check: impl FnOnce(&Run, &dyn Fn() -> bool)) {
     let prompt = "Use your edit tool to change the word first to last in README.md, \
                   and run no shell command.";
     let run = rig.launch(mode, "", prompt, None);
     let readme = rig.worktree.join("README.md");
-    let made = || std::fs::read_to_string(&readme).unwrap() != "This is the first line.\n";
-    asks_first(&run, made, false);
+    check(&run, &|| {
+        std::fs::read_to_string(&readme).unwrap() != "This is the first line.\n"
+    });
+}
+
+fn with_a_home_that_allows_nothing(check: impl FnOnce(&Rig)) {
+    let (_kept, home) = folder();
+    write(&home.join(".claude/settings.json"), "{}");
+    let rig = Rig::on(&Account::signed_in()).with("HOME", &home.display().to_string());
+    check(&rig);
 }
 
 fn runs_the_hooks_from_the_start(names: &[String]) {
@@ -1200,20 +1242,26 @@ mod r3 {
 
     by_hand! {
         permission_prompt_arrives_for_a_command:
-            asks_before_a_command(&Rig::on(&Account::signed_in()), "default");
+            with_a_home_that_allows_nothing(|rig| {
+                with_a_command(rig, ASKS, |run, made| asks_first(run, made, true));
+            });
         permission_prompt_arrives_for_an_edit:
-            asks_before_an_edit(&Rig::on(&Account::signed_in()), "default");
-        a_subagents_request_and_its_later_tool_events_carry_one_subagent_id: of_a_subagent();
+            with_a_home_that_allows_nothing(|rig| {
+                with_an_edit(rig, ASKS, |run, made| asks_first(run, made, false));
+            });
+        a_subagents_request_and_its_later_tool_events_carry_one_subagent_id:
+            with_a_home_that_allows_nothing(of_a_subagent);
     }
 
-    fn of_a_subagent() {
-        let rig = Rig::on(&Account::signed_in());
-        let run = rig.attended(
+    fn of_a_subagent(rig: &Rig) {
+        let run = rig.launch(
+            ASKS,
+            "",
             "Start two subagents in the background at the same time. The first one runs the \
-             shell command `touch made-by-a-subagent.txt` and nothing else. The second one reads \
+             shell command `cp README.md made-by-a-subagent.txt` and nothing else. The second one reads \
              the files notes/01.md to notes/20.md one at a time and says how many it read. \
              Then wait for both.",
-            "Approve the command that the subagent asks for.",
+            Some("Approve the start of each subagent, and then the command that one asks for."),
         );
         let made = || rig.worktree.join("made-by-a-subagent.txt").exists();
         let (at, id) = request_of_a_subagent(&run, "made-by-a-subagent.txt", made);
@@ -1232,22 +1280,12 @@ mod r4 {
     use super::*;
 
     by_hand! {
-        grok_asks_before_a_command_when_claude_settings_bypass_permissions:
-            with_claude_settings(|rig| asks_before_a_command(rig, "default"));
-        grok_asks_before_an_edit_when_claude_settings_bypass_permissions:
-            with_claude_settings(|rig| asks_before_an_edit(rig, "default"));
-        second_try_mode_ask_asks_before_a_command:
-            with_claude_settings(|rig| asks_before_a_command(rig, "ask"));
-        second_try_mode_ask_asks_before_an_edit:
-            with_claude_settings(|rig| asks_before_an_edit(rig, "ask"));
-    }
-
-    fn with_claude_settings(asks: impl FnOnce(&Rig)) {
-        let (_kept, home) = folder();
-        let settings = json!({"permissions": {"defaultMode": "bypassPermissions"}});
-        write(&home.join(".claude/settings.json"), &settings.to_string());
-        let rig = Rig::on(&Account::signed_in()).with("HOME", &home.display().to_string());
-        asks(&rig);
+        grok_runs_a_command_without_asking: with_a_home_that_allows_nothing(|rig| {
+            with_a_command(rig, NO_QUESTIONS, |run, made| runs_unasked(run, made, true));
+        });
+        grok_edits_without_asking: with_a_home_that_allows_nothing(|rig| {
+            with_an_edit(rig, NO_QUESTIONS, |run, made| runs_unasked(run, made, false));
+        });
     }
 }
 
@@ -1511,7 +1549,7 @@ mod r9 {
         std::thread::sleep(Duration::from_secs(3));
         drop(run);
         let from = rig.posted.all().len();
-        let run = rig.launch("default", &conversation, RECALL, None);
+        let run = rig.launch(NO_QUESTIONS, &conversation, RECALL, None);
         run.prompted(from, RECALL);
         let (_, stop) = run.completed(from, TURN);
         check(&rig, from, &stop);
@@ -1615,7 +1653,7 @@ mod r12 {
     fn start(account: &Account, asking: Option<&str>) -> Start {
         let rig = Rig::on(account);
         let within = if asking.is_some() { PERSON } else { TURN };
-        let run = rig.launch("default", "", ONE_WORD, asking);
+        let run = rig.launch(NO_QUESTIONS, "", ONE_WORD, asking);
         let ended = || rig.posted.first(0, is_end_of_turn).map(|_| ());
         until_some(within, || ended().or(run.session.code().map(|_| ())));
         if ended().is_none() {
@@ -1835,7 +1873,7 @@ mod rig {
     #[test]
     fn the_command_is_the_one_the_spec_gives() {
         let first = Launch {
-            mode: "default",
+            mode: NO_QUESTIONS,
             model: "a-model",
             effort: "low",
             rules: "Two words.",
@@ -1847,7 +1885,7 @@ mod rig {
             [
                 "--trust",
                 "--permission-mode",
-                "default",
+                "bypassPermissions",
                 "-m",
                 "a-model",
                 "--effort",
@@ -1866,14 +1904,17 @@ mod rig {
             ["--rules", "Two words.", "--resume", "an-id", "Do it."]
         );
         let bare = Launch {
-            mode: "ask",
+            mode: ASKS,
             model: "",
             effort: "",
             rules: "",
             resume: "",
             prompt: "",
         };
-        assert_eq!(bare.arguments(), ["--trust", "--permission-mode", "ask"]);
+        assert_eq!(
+            bare.arguments(),
+            ["--trust", "--permission-mode", "default"]
+        );
     }
 
     #[test]
@@ -2492,6 +2533,7 @@ mod rig {
         };
         let ran = |before: &Value| sent("PostToolUse", before);
         let (one, two, none) = (request("one"), request("two"), request(""));
+        let start = before_tool("spawn_subagent", "", "");
         for (hooks, at) in [
             (vec![&touch, &read, &one, &ran(&read), &ran(&touch)], 2),
             (
@@ -2499,6 +2541,7 @@ mod rig {
                 4,
             ),
             (vec![&touch, &one, &read, &two, &ran(&touch)], 1),
+            (vec![&start, &none, &touch, &one, &ran(&touch)], 3),
         ] {
             let hooks: Vec<_> = hooks.into_iter().cloned().collect();
             with_hooks(&hooks, |run| {
