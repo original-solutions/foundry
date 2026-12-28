@@ -3215,4 +3215,224 @@ mod tests {
             assert_eq!(rig.conversation.quiet, None);
         }
     }
+
+    mod factory_status_file {
+        use foundry_proto::factory::{
+            FactoryStatus, FinishedRun, HeldUp, HeldUpKind, LiveRun, PrEnd, RunActivity,
+            RunOutcome, StuckCode,
+        };
+        use serde_json::{Value, json};
+
+        use super::*;
+        use crate::factory::pass::idle_not_holding;
+
+        const FILE: &str = "factory-status.jsonl";
+        const TOKEN: &str = "ghp_statussecret";
+        const PULL: &str = "https://github.com/tom/foundry/pull";
+
+        fn project(n: u128) -> ProjectId {
+            ProjectId(Uuid::from_u128(n))
+        }
+
+        fn run(issue: u64) -> RunId {
+            RunId::new("tom/foundry", issue, 1).unwrap()
+        }
+
+        fn status(project: ProjectId, holds: bool, generation: u64, pass: u64) -> FactoryStatus {
+            let idle = format!("{holds} {generation} {pass}");
+            FactoryStatus {
+                holds,
+                generation,
+                pass,
+                ..idle_not_holding(project, idle)
+            }
+        }
+
+        fn live() -> LiveRun {
+            let run = json!({
+                "run": run(1), "title": "Live", "step": "gate", "machine": machine(OTHER),
+                "gate_retries_used": 0, "minutes_used": 1, "workspaces": [], "sessions": [],
+            });
+            LiveRun {
+                pr_url: Some(format!("{PULL}/11")),
+                activity: Some(RunActivity::GateRunning),
+                ..serde_json::from_value(run).unwrap()
+            }
+        }
+
+        fn stuck(reason: &str) -> HeldUp {
+            let held = json!({ "run": run(2), "kind": HeldUpKind::Stuck, "reason": reason });
+            HeldUp {
+                pr_url: Some(format!("{PULL}/12")),
+                code: Some(StuckCode::GateRetriesUsedUp),
+                retryable: true,
+                ..serde_json::from_value(held).unwrap()
+            }
+        }
+
+        fn finished(title: &str) -> FinishedRun {
+            FinishedRun {
+                run: run(3),
+                title: title.into(),
+                outcome: RunOutcome::PrOpen,
+                pr_end: Some(PrEnd::Merged),
+                pr_url: Some(format!("{PULL}/13")),
+            }
+        }
+
+        fn writes(rig: &mut Rig, owner: u128, status: FactoryStatus) {
+            rig.version += 1;
+            let record = FactoryRecord {
+                owner: machine(owner),
+                version: rig.version,
+                body: FactoryBody::Status(status),
+            };
+            let mut store = rig.store.lock().unwrap();
+            let applied = store.apply_factory(&record, machine(owner)).unwrap();
+            assert_eq!(applied, Applied::Stored);
+        }
+
+        fn given(rig: &mut Rig) -> String {
+            rig.ask(1);
+            rig.tick();
+            text(&rig.starts().remove(0).1.files, FILE).to_owned()
+        }
+
+        fn parsed(file: &str) -> Vec<Value> {
+            file.lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect()
+        }
+
+        #[test]
+        fn each_turn_is_given_the_runs_of_its_projects_with_their_secrets_hidden() {
+            let mut rig = Rig::hides(hiding(TOKEN));
+            let one = FactoryStatus {
+                idle: None,
+                runs: vec![live()],
+                held_up: vec![stuck(&format!("push refused for {TOKEN}"))],
+                finished: vec![finished("Done")],
+                ..status(project(91), true, 3, 7)
+            };
+            writes(&mut rig, OTHER, one.clone());
+            let expected = json!({
+                "project": project(91),
+                "name": "foundry",
+                "repo": "https://github.com/tom/foundry",
+                "idle": null,
+                "runs": [{
+                    "run": run(1), "title": "Live", "step": "gate",
+                    "pr_url": format!("{PULL}/11"), "activity": "gate_running",
+                }],
+                "held_up": [{
+                    "run": run(2), "kind": "stuck", "code": "gate-retries-used-up",
+                    "reason": "push refused for ***", "pr_url": format!("{PULL}/12"),
+                    "retryable": true,
+                }],
+                "finished": [{
+                    "run": run(3), "title": "Done", "outcome": "pr-open", "pr_end": "merged",
+                    "pr_url": format!("{PULL}/13"),
+                }],
+            });
+
+            rig.answered(1, 10);
+            let (_, start) = rig.starts().remove(0);
+            let first = text(&start.files, FILE);
+            assert_eq!(parsed(first), [expected]);
+            assert!(!first.contains(TOKEN), "{first}");
+            assert!(start.line.contains(FILE), "{}", start.line);
+            assert!(start.line.len() <= LINE_LIMIT, "{}", start.line.len());
+
+            let next = FactoryStatus {
+                pass: 8,
+                runs: vec![],
+                held_up: vec![stuck(&format!("{TOKEN} again"))],
+                ..one
+            };
+            writes(&mut rig, OTHER, next);
+            rig.ask(2);
+            rig.tick();
+            let (_, files, line) = rig.sends().remove(0);
+            let second = text(&files, FILE);
+            let lines = parsed(second);
+            assert_eq!(lines.len(), 1);
+            assert_eq!(lines[0]["runs"], json!([]));
+            assert_eq!(lines[0]["held_up"][0]["reason"], "*** again");
+            assert!(!second.contains(TOKEN), "{second}");
+            assert!(line.contains(FILE), "{line}");
+        }
+
+        #[test]
+        fn the_newest_holders_status_is_given_or_the_newest_when_none_holds() {
+            for (mine, theirs, expected) in [
+                ((false, 1, 9), (true, 2, 10), "true 2 10"),
+                ((true, 2, 1), (false, 3, 50), "true 2 1"),
+                ((true, 2, 9), (true, 3, 1), "true 3 1"),
+                ((true, 3, 2), (true, 3, 1), "true 3 2"),
+                ((false, 4, 1), (false, 3, 9), "false 4 1"),
+            ] {
+                for (one, two) in [(ME, OTHER), (OTHER, ME)] {
+                    let mut rig = Rig::new();
+                    for (owner, (holds, generation, pass)) in [(one, mine), (two, theirs)] {
+                        let status = status(project(91), holds, generation, pass);
+                        writes(&mut rig, owner, status);
+                    }
+                    let lines = parsed(&given(&mut rig));
+                    assert_eq!(lines.len(), 1);
+                    assert_eq!(lines[0]["idle"], expected);
+                }
+            }
+        }
+
+        fn named(rig: &Rig, projects: impl IntoIterator<Item = u128>) {
+            rig.settings(|settings| {
+                settings
+                    .projects
+                    .extend(projects.into_iter().map(|n| Project {
+                        id: project(n),
+                        name: format!("p{n}"),
+                        repo: format!("https://github.com/tom/p{n}"),
+                    }));
+            });
+        }
+
+        #[test]
+        fn a_project_with_no_status_has_no_line() {
+            let mut rig = Rig::new();
+            assert_eq!(given(&mut rig), "");
+
+            let mut rig = Rig::new();
+            named(&rig, [92]);
+            writes(&mut rig, OTHER, status(project(92), true, 1, 1));
+            let lines = parsed(&given(&mut rig));
+            assert_eq!(lines.len(), 1);
+            assert_eq!(lines[0]["name"], "p92");
+        }
+
+        #[test]
+        fn a_large_status_set_is_cut_under_the_limit_and_says_what_was_left_out() {
+            let mut rig = Rig::new();
+            named(&rig, 92..=95);
+            for (n, bytes) in [
+                (92, RECORDS_BYTES),
+                (93, 100_000),
+                (94, 100_000),
+                (95, 100_000),
+            ] {
+                let large = FactoryStatus {
+                    finished: vec![finished(&"x".repeat(bytes))],
+                    ..status(project(n), true, 1, 1)
+                };
+                writes(&mut rig, OTHER, large);
+            }
+            writes(&mut rig, OTHER, status(project(91), true, 1, 1));
+
+            let file = given(&mut rig);
+            assert!(file.len() <= RECORDS_BYTES, "{}", file.len());
+            let lines = parsed(&file);
+            assert_eq!(lines[0]["left_out"], 2);
+            let names: Vec<_> = lines[1..].iter().map(|line| &line["name"]).collect();
+            assert_eq!(names, ["foundry", "p93", "p94"]);
+        }
+    }
 }
