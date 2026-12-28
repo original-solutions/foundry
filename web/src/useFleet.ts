@@ -153,6 +153,7 @@ export function useFleet() {
               clearTimeout(flushTimer);
               flushTimer = undefined;
             }
+            const waiting = pending;
             pending = [];
             pendingSamples = [];
             knownMeta.clear();
@@ -165,7 +166,7 @@ export function useFleet() {
               }
             }
             setSentAt(Date.now());
-            commit([message], sampleRecords, true);
+            commit([...waiting, message], sampleRecords, true);
             return;
           }
 

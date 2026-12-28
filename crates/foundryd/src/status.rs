@@ -573,6 +573,7 @@ mod tests {
             acting: None,
             capabilities: BTreeMap::new(),
             accounts: Vec::new(),
+            hosts_withheld: false,
         };
 
         let heard = state_text(state(Some(vec![me]))).unwrap();

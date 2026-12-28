@@ -23,13 +23,15 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use foundry_proto::factory::RunId;
+use foundry_proto::factory::{Provider, RunId};
 use foundry_proto::ids::{ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::settings::{CouncilLens, SharedSettings};
 use foundry_proto::state::SessionState;
 
 use super::message::Message;
-use super::{Inner, Live, SessionError, Sessions, blocking, claude, has_ended, lock, turns};
+use super::{
+    Inner, Live, Resume, SessionError, Sessions, blocking, claude, codex, has_ended, lock, turns,
+};
 use crate::git_auth::{self, GITHUB_WEB, GitAuth};
 use crate::github_http::{Http, Method, Request};
 use crate::sandbox::{SANDBOX_REASON, SandboxCheck};
@@ -116,6 +118,7 @@ pub struct ArbiterStart {
 
 #[derive(Clone, Debug)]
 pub struct CouncilStart {
+    pub provider: Provider,
     pub project: ProjectId,
     pub lens: CouncilLens,
     pub model: String,
@@ -124,9 +127,16 @@ pub struct CouncilStart {
 
 impl CouncilStart {
     pub fn for_seat(project: ProjectId, lens: CouncilLens, settings: &SharedSettings) -> Self {
-        let factory = settings.factory.clone().unwrap_or_default();
-        let (model, effort) = settings.council.model_and_effort(lens, &factory);
+        let (provider, model, effort) = match &settings.council.seat(lens).codex {
+            Some(codex) => (Provider::Codex, codex.model.clone(), codex.effort.clone()),
+            None => {
+                let factory = settings.factory.clone().unwrap_or_default();
+                let (model, effort) = settings.council.model_and_effort(lens, &factory);
+                (Provider::Claude, model, effort)
+            }
+        };
         Self {
+            provider,
             project,
             lens,
             model,
@@ -367,6 +377,7 @@ impl FactoryState {
 
 /// What [`Inner::start`] adds for a factory session. It holds the token, so it has no `Debug`.
 pub(super) struct FactoryLaunch {
+    pub provider: Provider,
     pub id: SessionId,
     pub mark: Mark,
     pub effort: String,
@@ -382,6 +393,90 @@ pub(super) struct FactoryLaunch {
     pub hub: Option<crate::skills::hub::Listed>,
     pub run: Option<RunId>,
     pub suite_elsewhere: bool,
+}
+
+struct GateKind {
+    mark: Mark,
+    args: FactoryArgs,
+    provider: Provider,
+}
+
+impl GateKind {
+    fn claude(mark: Mark, args: FactoryArgs) -> Self {
+        Self {
+            mark,
+            args,
+            provider: Provider::Claude,
+        }
+    }
+
+    fn council(provider: Provider, project: ProjectId) -> Self {
+        Self {
+            mark: Mark {
+                owner: MarkOwner::Project(project),
+                kind: None,
+            },
+            args: FactoryArgs::Council,
+            provider,
+        }
+    }
+
+    fn launch(self, effort: String, generation: u64, first_body: Option<String>) -> FactoryLaunch {
+        FactoryLaunch {
+            provider: self.provider,
+            id: SessionId::random(),
+            mark: self.mark,
+            effort,
+            env: git_auth::helpers_off_env(),
+            generation,
+            first_body,
+            comment: None,
+            args: self.args,
+            hub: None,
+            run: None,
+            suite_elsewhere: false,
+        }
+    }
+}
+
+pub(super) struct SeatFiles {
+    pub folder: PathBuf,
+    pub mark: Mark,
+    pub workspace: WorkspaceId,
+    pub body: Option<String>,
+    pub hider: turns::Hider,
+}
+
+pub(super) struct SeatPlace {
+    pub messages: PathBuf,
+    pub body: Option<PathBuf>,
+}
+
+impl SeatFiles {
+    pub(super) fn write(&self, worktree: &Path) -> Result<SeatPlace, SessionError> {
+        let messages = claude::private_dir(&self.folder.join(MESSAGES))?;
+        let folder = messages.parent().unwrap_or(&self.folder);
+        let body = write_files(
+            folder,
+            self.mark,
+            self.workspace,
+            self.body.as_deref(),
+            &self.hider,
+            true,
+        )?;
+        write_seat(folder, worktree)?;
+        Ok(SeatPlace { messages, body })
+    }
+}
+
+fn messages_home(folder: PathBuf, provider: Provider) -> Result<PathBuf, SessionError> {
+    if provider != Provider::Codex {
+        return Ok(folder);
+    }
+    std::fs::canonicalize(&folder).map_err(|source| SessionError::Io {
+        what: format!("{}: resolve the session's folder", folder.display()),
+        source,
+    })
 }
 
 /// Session `id`'s own folder, in the sessions folder `dir`.
@@ -1155,6 +1250,45 @@ fn netrc_findings(path: &Path) -> Vec<Finding> {
     found
 }
 
+pub(super) async fn resumed_seat(
+    inner: &Arc<Inner>,
+    worktree: &Path,
+    resume: &Resume,
+) -> Result<Option<FactoryLaunch>, SessionError> {
+    let (Provider::Codex, Some(account)) = (resume.provider, &resume.account) else {
+        return Ok(None);
+    };
+    let workspace = resume.workspace;
+    let generation = inner.ends_so_far(workspace);
+    let profile = codex::profile_path(Path::new(&account.directory), resume.from);
+    let mark = folder(&inner.dir, resume.from).join(MARK);
+    let (seat, effort) = blocking(move || {
+        let seat = codex::is_a_seats(&profile) || mark.try_exists().unwrap_or(true);
+        (seat, codex::effort_of(&profile))
+    })
+    .await?;
+    if !seat {
+        return Ok(None);
+    }
+    may_start(inner, worktree, false).await?;
+    let effort = effort.ok_or_else(|| {
+        SessionError::Refused(
+            "this council seat's Codex profile is gone, so it cannot be resumed.".into(),
+        )
+    })?;
+    let project = inner
+        .on_store(move |store| store.workspace(workspace))
+        .await?
+        .map(|record| record.body.project)
+        .ok_or_else(|| {
+            SessionError::Refused(
+                "this council seat's workspace has no record, so it cannot be resumed.".into(),
+            )
+        })?;
+    let seat = GateKind::council(resume.provider, project);
+    Ok(Some(seat.launch(effort, generation, None)))
+}
+
 async fn may_start(
     inner: &Arc<Inner>,
     worktree: &Path,
@@ -1212,6 +1346,7 @@ async fn local_launch(
     })
     .await??;
     Ok(FactoryLaunch {
+        provider: Provider::Claude,
         id,
         mark: Mark::of(start.project, MarkKind::Build),
         effort: start.effort,
@@ -1313,6 +1448,7 @@ impl Sessions {
         let first_body = first.body;
         tokio::spawn(async move {
             let launch = FactoryLaunch {
+                provider: Provider::Claude,
                 comment,
                 ..local_launch(&inner, &worktree, start, generation, first_body).await?
             };
@@ -1338,7 +1474,8 @@ impl Sessions {
         first: Message,
     ) -> Result<SessionId, SessionError> {
         let mark = Mark::of(start.project, MarkKind::Gate);
-        self.start_gate_kind(workspace, worktree, start, first, mark, FactoryArgs::Local)
+        let kind = GateKind::claude(mark, FactoryArgs::Local);
+        self.start_gate_kind(workspace, worktree, start, first, kind)
             .await
     }
 
@@ -1350,15 +1487,9 @@ impl Sessions {
         first: Message,
     ) -> Result<SessionId, SessionError> {
         let mark = Mark::of(start.project, MarkKind::Review);
-        self.start_gate_kind(
-            workspace,
-            worktree,
-            start,
-            first,
-            mark,
-            FactoryArgs::Watching,
-        )
-        .await
+        let kind = GateKind::claude(mark, FactoryArgs::Watching);
+        self.start_gate_kind(workspace, worktree, start, first, kind)
+            .await
     }
 
     pub async fn start_arbiter_session(
@@ -1408,15 +1539,9 @@ impl Sessions {
             model: reader_model(kind).into(),
             effort: start.effort,
         };
-        self.start_gate_kind(
-            workspace,
-            worktree,
-            start,
-            first,
-            mark,
-            FactoryArgs::Arbiter,
-        )
-        .await
+        let kind = GateKind::claude(mark, FactoryArgs::Arbiter);
+        self.start_gate_kind(workspace, worktree, start, first, kind)
+            .await
     }
 
     pub async fn start_council_session(
@@ -1427,29 +1552,28 @@ impl Sessions {
         first: Message,
     ) -> Result<SessionId, SessionError> {
         let name = start.lens.as_str().replace('_', " ");
+        let provider = start.provider;
         let start = GateStart {
             project: start.project,
             model: start.model,
             effort: start.effort,
         };
-        let mark = Mark {
-            owner: MarkOwner::Project(start.project),
-            kind: None,
-        };
+        let kind = GateKind::council(provider, start.project);
         let seat = self
-            .start_gate_kind(
-                workspace,
-                worktree,
-                start,
-                first,
-                mark,
-                FactoryArgs::Council,
-            )
+            .start_gate_kind(workspace, worktree, start, first, kind)
             .await?;
         if let Err(error) = self.rename(seat, &name).await {
             tracing::warn!(session = %seat, error = %redact(&error.to_string()), "a council seat could not be named");
         }
         Ok(seat)
+    }
+
+    pub async fn codex_seat_ready(&self) -> Result<(), SessionError> {
+        self.inner
+            .login
+            .choose_codex_for_factory_work(false)
+            .await
+            .map(drop)
     }
 
     pub fn seat_reads_refused(&self, session: SessionId) -> u32 {
@@ -1490,7 +1614,7 @@ impl Sessions {
         start: ThreadSessionStart,
         line: &str,
     ) -> Result<SessionId, SessionError> {
-        let generation = self.ends_so_far(workspace);
+        let generation = self.inner.ends_so_far(workspace);
         let inner = self.inner.clone();
         let own_folder = own_folder.to_path_buf();
         let prompt = super::first_prompt(line);
@@ -1498,6 +1622,7 @@ impl Sessions {
             let mut env = git_auth::helpers_off_env();
             env.push((claude::NO_AUTO_COMPACT_VAR.into(), "1".into()));
             let launch = FactoryLaunch {
+                provider: Provider::Claude,
                 id: SessionId::random(),
                 mark: Mark {
                     owner: MarkOwner::Director,
@@ -1665,49 +1790,28 @@ impl Sessions {
         move |text| hider.hide(text)
     }
 
-    fn ends_so_far(&self, workspace: WorkspaceId) -> u64 {
-        lock(&self.inner.factory)
-            .ended
-            .get(&workspace)
-            .copied()
-            .unwrap_or(0)
-    }
-
     async fn start_gate_kind(
         &self,
         workspace: WorkspaceId,
         worktree: &Path,
         start: GateStart,
         first: Message,
-        mark: Mark,
-        args: FactoryArgs,
+        kind: GateKind,
     ) -> Result<SessionId, SessionError> {
         check_body(&first)?;
-        let generation = self.ends_so_far(workspace);
+        let generation = self.inner.ends_so_far(workspace);
         let inner = self.inner.clone();
         let worktree = worktree.to_path_buf();
         let prompt = super::first_prompt(&first.line);
         let first_body = first.body;
         tokio::spawn(async move {
-            may_start(&inner, &worktree, args == FactoryArgs::Local).await?;
-            let id = SessionId::random();
-            let mut env = git_auth::helpers_off_env();
-            if args == FactoryArgs::Local {
-                env.extend(local_env(&inner.data, &folder(&inner.dir, id)));
+            let local = kind.args == FactoryArgs::Local;
+            may_start(&inner, &worktree, local).await?;
+            let mut launch = kind.launch(start.effort, generation, first_body);
+            if local {
+                let own = local_env(&inner.data, &folder(&inner.dir, launch.id));
+                launch.env.extend(own);
             }
-            let launch = FactoryLaunch {
-                id,
-                mark,
-                effort: start.effort,
-                env,
-                generation,
-                first_body,
-                comment: None,
-                args,
-                hub: None,
-                run: None,
-                suite_elsewhere: false,
-            };
             inner
                 .start_kind(
                     workspace,
@@ -1806,7 +1910,7 @@ impl Sessions {
 
     #[cfg(test)]
     pub(crate) fn factory_ends(&self, workspace: WorkspaceId) -> u64 {
-        self.ends_so_far(workspace)
+        self.inner.ends_so_far(workspace)
     }
 
     pub async fn cut_off_factory(&self, workspace: WorkspaceId) -> Result<(), SessionError> {
@@ -1975,6 +2079,14 @@ impl Inner {
         }
     }
 
+    fn ends_so_far(&self, workspace: WorkspaceId) -> u64 {
+        lock(&self.factory)
+            .ended
+            .get(&workspace)
+            .copied()
+            .unwrap_or(0)
+    }
+
     /// [`Sessions::send_factory`].
     async fn send(
         &self,
@@ -2013,10 +2125,14 @@ impl Inner {
         let written = match message.body {
             Some(text) => {
                 let hider = self.hider();
-                let path = blocking(move || write_body(&folder, &hider.hide_body(&text)?))
-                    .await
-                    .and_then(|r| r)
-                    .map_err(|error| SendRefused::after_count(error, prompts))?;
+                let provider = live.provider;
+                let path = blocking(move || {
+                    let folder = messages_home(folder, provider)?;
+                    write_body(&folder, &hider.hide_body(&text)?)
+                })
+                .await
+                .and_then(|r| r)
+                .map_err(|error| SendRefused::after_count(error, prompts))?;
                 Some(path)
             }
             None => None,
@@ -5716,12 +5832,16 @@ exec "$agent" "$@""#;
         assert!(args.contains(&"--model".to_string()), "{args:?}");
         let factory_flags: Vec<String> = claude::local_factory_args("high")
             .into_iter()
-            .filter(|a| a.starts_with("--"))
+            .filter(|a| a.starts_with("--") && a != "--dangerously-skip-permissions")
             .collect();
         assert!(!args.iter().any(|a| factory_flags.contains(a)), "{args:?}");
+        let unasked = args
+            .iter()
+            .filter(|a| *a == "--dangerously-skip-permissions");
+        assert_eq!(unasked.count(), 1, "{args:?}");
         let settings: serde_json::Value =
             serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap();
-        assert!(settings.get("skipDangerousModePermissionPrompt").is_none());
+        assert_eq!(settings["skipDangerousModePermissionPrompt"], true);
         assert_eq!(settings["enableAllProjectMcpServers"], true, "{settings}");
         assert_eq!(
             settings["attribution"],
@@ -7877,6 +7997,7 @@ exec "$agent" "$@""#;
                     WorkspaceId::random(),
                     f.worktree.path(),
                     CouncilStart {
+                        provider: Provider::Claude,
                         project,
                         lens: foundry_proto::settings::CouncilLens::Correctness,
                         model: "opus".into(),
@@ -8089,6 +8210,7 @@ exec "$agent" "$@""#;
                     WorkspaceId::random(),
                     at,
                     CouncilStart {
+                        provider: Provider::Claude,
                         project,
                         lens: foundry_proto::settings::CouncilLens::Correctness,
                         model: "opus".into(),
@@ -8611,6 +8733,7 @@ exec "$agent" "$@""#;
 
         fn council(project: ProjectId) -> CouncilStart {
             CouncilStart {
+                provider: Provider::Claude,
                 project,
                 lens: CouncilLens::Intent,
                 model: MODEL.into(),
@@ -10403,6 +10526,7 @@ exec "$agent" "$@""#;
                 }
                 Start::Council => {
                     let seat = CouncilStart {
+                        provider: Provider::Claude,
                         project,
                         lens: CouncilLens::Correctness,
                         model: MODEL.into(),
@@ -11187,8 +11311,107 @@ exec "$agent" "$@""#;
         const ALLOW: &str = r#""permissionDecision":"allow""#;
         const DENY: &str = r#""permissionDecision":"deny""#;
 
+        mod on_codex {
+            use foundry_proto::factory::{AgentModel, Provider};
+
+            use super::*;
+
+            fn settings(codex: Option<AgentModel>) -> SharedSettings {
+                let mut settings = SharedSettings::default();
+                settings.council.intent = CouncilSeat {
+                    model: Some("sonnet".into()),
+                    effort: Some("low".into()),
+                    codex,
+                };
+                settings
+            }
+
+            fn started(settings: &SharedSettings, lens: CouncilLens) -> (Provider, String, String) {
+                let start = CouncilStart::for_seat(ProjectId::random(), lens, settings);
+                (start.provider, start.model, start.effort)
+            }
+
+            #[test]
+            fn a_seat_with_codex_runs_its_codex_model_and_effort_and_no_other_seat_does() {
+                let settings = settings(Some(AgentModel {
+                    model: "gpt-5.5-codex".into(),
+                    effort: "xhigh".into(),
+                }));
+
+                assert_eq!(
+                    started(&settings, CouncilLens::Intent),
+                    (Provider::Codex, "gpt-5.5-codex".into(), "xhigh".into())
+                );
+                for lens in [CouncilLens::Correctness, CouncilLens::ShippingRisk] {
+                    assert_eq!(started(&settings, lens).0, Provider::Claude);
+                }
+            }
+
+            #[test]
+            fn a_seat_whose_codex_is_cleared_runs_the_claude_model_beside_it() {
+                assert_eq!(
+                    started(&settings(None), CouncilLens::Intent),
+                    (Provider::Claude, "sonnet".into(), "low".into())
+                );
+            }
+
+            #[test]
+            fn a_follow_ups_path_is_the_one_a_codex_seats_profile_grants() {
+                let data = tempfile::tempdir().unwrap();
+                let real = data.path().canonicalize().unwrap().join("real");
+                std::fs::create_dir(&real).unwrap();
+                let link = data.path().join("link");
+                std::os::unix::fs::symlink(&real, &link).unwrap();
+
+                assert_eq!(messages_home(link.clone(), Provider::Codex).unwrap(), real);
+                assert_eq!(messages_home(link.clone(), Provider::Claude).unwrap(), link);
+            }
+
+            #[test]
+            fn a_seats_messages_folder_is_made_for_this_user_only_also_with_no_message() {
+                use std::os::unix::fs::PermissionsExt as _;
+                let data = tempfile::tempdir().unwrap();
+                let worktree = tempfile::tempdir().unwrap();
+                for body in [None, Some("the brief")] {
+                    let id = SessionId::random();
+                    let seat = SeatFiles {
+                        folder: folder(data.path(), id),
+                        mark: Mark {
+                            owner: MarkOwner::Project(ProjectId::random()),
+                            kind: None,
+                        },
+                        workspace: WorkspaceId::random(),
+                        body: body.map(str::to_owned),
+                        hider: turns::Hider {
+                            memory: Vec::new(),
+                            secrets: Some(Arc::new(crate::secrets::MemorySecrets::default())),
+                        },
+                    };
+
+                    let place = seat.write(worktree.path()).unwrap();
+
+                    let messages = std::fs::canonicalize(data.path())
+                        .unwrap()
+                        .join(id.to_string())
+                        .join("messages");
+                    assert_eq!(place.messages, messages);
+                    let mode = std::fs::metadata(&messages).unwrap().permissions().mode();
+                    assert_eq!(mode & 0o777, 0o700);
+                    match body {
+                        None => assert_eq!(place.body, None),
+                        Some(body) => {
+                            let file = place.body.unwrap();
+                            assert_eq!(file.parent(), Some(&*messages));
+                            assert_eq!(std::fs::read_to_string(file).unwrap(), body);
+                        }
+                    }
+                }
+            }
+        }
+
         fn seat(project: ProjectId) -> CouncilStart {
             CouncilStart {
+                provider: Provider::Claude,
                 project,
                 lens: CouncilLens::Correctness,
                 model: SEAT_MODEL.into(),
