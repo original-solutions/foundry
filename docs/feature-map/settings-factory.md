@@ -34,11 +34,11 @@ Source: web/src/SettingsFactory.tsx, web/src/factoryFields.ts, web/src/ModelPick
 
 ## How to get to it (user POV)
 
-- Link `Settings` (sliders icon) in the top bar's banner, then link `Factory` in navigation `Settings`. `/settings` shows Factory by default (the URL stays `/settings`).
+- Link `Settings` in the top bar's banner (the bottom bar on a phone), then link `Factory` in navigation `Settings`. `/settings` shows Factory by default (the URL stays `/settings`).
 - URL `/settings/factory`. An unknown category such as `/settings/nope` also shows Factory.
 - In the jump palette (button `Jump to`), pick `Settings` (it lands on Factory at `/settings`) or `Settings: Factory`.
 - In the jump palette, type a field's words (`poll`): option `Poll interval` under section `Settings`, reading `Factory` and the saved value, opens `/settings/factory#poll_seconds` at that row. Each of the eight rows has one, named by its row label, opening `#<field>` (`paused`, `pool`, `model`, `effort`, `max_runs`, `max_gates`, `poll_seconds`, `feedback_seconds`).
-- Per-project factory switches (`Factory for <project>`, GitHub logins, a project's `Pause claims`) are not here; they are in Settings → Projects.
+- Per-project factory settings (`Factory for <project>`, GitHub logins, allowed machines, `Merge queue`) are not here; they are in Settings → Projects.
 
 ## Driving it
 

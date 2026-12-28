@@ -2,7 +2,7 @@ use super::decision::{CHOICE_LINE, QUESTION_LINE};
 use super::gate::GONE_MINUTES;
 use super::messages::output_reason;
 use super::runs::gating::UNSEEN_PASSES;
-use super::text::{digits, layout, sanitize, short_sha, unverified_block};
+use super::text::{digits, layout, reason_line, sanitize, short_sha, unverified_block};
 use foundry_proto::factory::RunId;
 use std::time::Duration;
 
@@ -168,13 +168,7 @@ pub fn disputed(message: &str, open: &[String]) -> Vec<String> {
 }
 
 fn one_line(text: &str) -> String {
-    sanitize(text, false)
-        .trim()
-        .chars()
-        .take(REASON_LIMIT)
-        .collect::<String>()
-        .trim_end()
-        .to_string()
+    reason_line(text, REASON_LIMIT)
 }
 
 type Read = Result<(Verdict, String), &'static str>;

@@ -320,7 +320,7 @@ use crate::factory::ledger::steps::{RoundKind, Step};
 use crate::factory::lifecycle::State;
 use crate::factory::messages::{
     self, CANNOT_CONFIRM, LAUNCH_FAILED, Message, ResumeFrom, SESSION_GONE, prepare_output_tail,
-    prepare_session_text,
+    prepared,
 };
 use crate::factory::text;
 use crate::factory::worker::{self, CreateWorkspace, FleetView, Target, WorkerError};
@@ -1023,12 +1023,6 @@ pub(super) fn moved_to(events: &[RunEvent]) -> (Option<MachineId>, Vec<MachineId
         }
     }
     (moved, gave_up)
-}
-
-/// `text` prepared as session text, or `None` when nothing is left of it.
-fn prepared(text: &str) -> Option<String> {
-    let text = prepare_session_text(text);
-    (!text.is_empty()).then_some(text)
 }
 
 fn skipped(run: &RunId, why: &str) -> Result<ResumeStep, RunError> {

@@ -48,7 +48,7 @@ A status is one of:
 | [Onboarding personas](onboarding-personas.md) | approved | none | `docs/install.md`, `docs/guide/`, `web/e2e/global-setup.ts`, `docs/feature-map/launch.sh`, `crates/foundry-fake-agent/`, `crates/foundryd/tests/fleet/factory/` |
 | [Grok sessions](grok.md) | draft | none | `crates/foundry-proto/src/factory.rs`, `crates/foundryd/src/sessions/`, `crates/foundryd/src/accounts.rs`, `web/src/SettingsAccounts.tsx`, `web/src/NewSession.tsx` |
 | [Agent providers](agent-providers.md) | building | none | `crates/foundry-proto/src/factory.rs`, `crates/foundry-proto/src/settings.rs`, `crates/foundryd/src/coordinator.rs`, `crates/foundryd/src/coordinator/`, `crates/foundryd/src/sessions/`, `crates/foundryd/src/accounts.rs`, `crates/foundryd/src/secrets.rs`, `crates/foundryd/src/factory/held.rs`, `web/src/SettingsAccounts.tsx`, `web/src/NewSession.tsx` |
-| [Antigravity sessions](antigravity.md) | draft | none | `crates/foundry-proto/src/factory.rs`, `crates/foundryd/src/sessions/`, `crates/foundryd/src/factory/held.rs`, `crates/foundryd/src/accounts.rs`, `web/src/SettingsAccounts.tsx`, `web/src/NewSession.tsx` |
+| [Antigravity sessions](antigravity.md) | building | none | `crates/foundry-proto/src/factory.rs`, `crates/foundryd/src/sessions/`, `crates/foundryd/src/factory/held.rs`, `crates/foundryd/src/accounts.rs`, `web/src/SettingsAccounts.tsx`, `web/src/NewSession.tsx` |
 
 Steps that are not code and are still open:
 

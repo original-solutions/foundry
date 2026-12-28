@@ -767,10 +767,7 @@ pub fn set_write_here(data: &Path, on: bool) -> io::Result<()> {
     if on {
         return fs::write(switch, "on\n");
     }
-    match fs::remove_file(switch) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        removed => removed,
-    }
+    crate::removal::gone(fs::remove_file(switch))
 }
 
 pub fn write_here_command(on: bool) -> std::process::ExitCode {

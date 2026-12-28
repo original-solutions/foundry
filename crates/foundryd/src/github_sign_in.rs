@@ -142,11 +142,8 @@ enum Credential {
 
 pub fn sweep(home: &Path) {
     let dir = home.join(GITHUB_SIGN_INS);
-    match std::fs::remove_dir_all(&dir) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => {
-            tracing::warn!(folder = %dir.display(), %error, "the GitHub sign-in folders left behind were not deleted");
-        }
-        _ => {}
+    if let Err(error) = crate::removal::gone(std::fs::remove_dir_all(&dir)) {
+        tracing::warn!(folder = %dir.display(), %error, "the GitHub sign-in folders left behind were not deleted");
     }
 }
 

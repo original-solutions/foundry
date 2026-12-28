@@ -40,6 +40,12 @@ impl From<JsonRejection> for ApiError {
     }
 }
 
+impl From<CoordinatorError> for ApiError {
+    fn from(e: CoordinatorError) -> Self {
+        Self::Rejected(edit_status(&e), e.to_string())
+    }
+}
+
 impl From<WebSocketUpgradeRejection> for ApiError {
     fn from(e: WebSocketUpgradeRejection) -> Self {
         Self::Rejected(e.status(), e.body_text())

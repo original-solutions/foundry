@@ -277,9 +277,7 @@ fn watched_and_left_out(settings: &SharedSettings) -> (Vec<Watched>, BTreeMap<Pr
     // Repos are compared as a run id folds them: GitHub names are case-insensitive.
     let name = |id: ProjectId| {
         settings
-            .projects
-            .iter()
-            .find(|p| p.id == id)
+            .project(id)
             .map_or_else(|| id.to_string(), |p| p.name.clone())
     };
     let mut alone = Vec::new();

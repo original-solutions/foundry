@@ -323,6 +323,7 @@ impl CodexWatch {
                 models: read.models.clone().unwrap_or_default(),
                 seat: AgentCan::default(),
                 build: AgentCan::default(),
+                signed_in: None,
             })
             .collect()
     }
@@ -3470,6 +3471,7 @@ mod tests {
                 models,
                 seat: AgentCan::default(),
                 build: AgentCan::default(),
+                signed_in: None,
             }
         }
 

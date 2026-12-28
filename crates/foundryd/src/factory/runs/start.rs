@@ -520,9 +520,7 @@ fn director_check(
     record: &DirectorRecord,
     bots: &[String],
 ) -> Result<Option<String>, RunError> {
-    let approves = bots
-        .iter()
-        .any(|bot| bot.eq_ignore_ascii_case(&record.approved_by))
+    let approves = crate::secrets::lists_login(bots, &record.approved_by)
         || is_instructor(Some(&record.approved_by), &ctx.config.instructors);
     if !approves {
         return Ok(Some(format!(

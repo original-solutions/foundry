@@ -432,7 +432,7 @@ async fn fire_due(
             );
             return;
         }
-        if s.paused || !settings.projects.iter().any(|p| p.id == s.project) {
+        if s.paused || settings.project(s.project).is_none() {
             continue;
         }
         let Some(tz) = zone(&s.zone) else {

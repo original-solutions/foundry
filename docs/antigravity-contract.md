@@ -124,5 +124,130 @@ From macOS. `email`, `plan_tier` and `quota` are removed here.
 {"cwd":"/private/tmp/agyprobe/ws","session_id":"8f3e3673-bc3a-4c82-8bae-05af8c3fe13c","conversation_id":"8f3e3673-bc3a-4c82-8bae-05af8c3fe13c","conversation_title":"Run shell command and ask question","transcript_path":"~/.gemini/antigravity-cli/brain/8f3e3673-bc3a-4c82-8bae-05af8c3fe13c/.system_generated/logs/transcript.jsonl","model":{"id":"gemini-4-neon-low","display_name":"Gemini Neon (Low)","effort":"low"},"workspace":{"current_dir":"/private/tmp/agyprobe/ws","project_dir":"/private/tmp/agyprobe/ws"},"version":"1.6.4","context_window":{"total_input_tokens":32122,"total_output_tokens":159,"context_window_size":1048576,"used_percentage":6.273828125,"remaining_percentage":93.726171875,"current_usage":{"input_tokens":23956,"output_tokens":159,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}},"exceeds_200k_tokens":false,"product":"antigravity","quota":"<removed>","agent_state":"tool_use","vcs":{"type":"git"},"cycle_mode":"accept-edits","sandbox":{"enabled":false},"plan_tier":"<removed>","email":"<removed>","tool_confirmation_pending":true,"terminal_width":140}
 ```
 
+## What a run of the tests needs
+
+`crates/foundryd/tests/antigravity_contract.rs` holds a test for rows 1 to 10 and 17 above, and for each of the questions G1 to G10 in [antigravity.md](specs/antigravity.md). They are `#[ignore]` and run only by hand, by a person: they need `agy` signed in to a Google account, they spend model calls, and some of them ask you to press a key.
+
+On each machine, one Mac and one Linux machine:
+
+- `agy` 1.6.4 or later on `PATH`, signed in. `agy login --status` exits 0. On Linux with no keyring it may do so only as `SSH_CONNECTION=1 agy login --status`; the tests try both, as the spec's AG3 says.
+- `git`.
+- A terminal of at least 20 columns and 10 rows, with you at it. Do not run the tests from a script or with `cargo nextest`, which both hide the terminal.
+
+| Variable | What it holds |
+|---|---|
+| `FOUNDRY_ANTIGRAVITY_CONTRACT` | `1` turns the tests on. Without it each one does nothing and reports `ok` |
+| `FOUNDRY_ANTIGRAVITY_CONTRACT_MODEL` | optional: the model. When it is unset, the tests use `gemini-4-neon-low` |
+
+| Tests | What they need |
+|---|---|
+| `row1`, `row2` | you, to answer Yes at an approval |
+| `row3` | you, to choose an answer to a question |
+| `row7`, all of `g9` | you, to press Escape, or to answer No |
+| `g5`, the two with a sub-agent | you, to answer approvals |
+| `row8`, `row9` | nothing more. The test runs a proxy on localhost and stops it. `row9` takes about 3 minutes |
+| `g7` | a Linux machine with no keyring, and you, to sign in once more. No model call |
+| `g8` | a Linux machine with a keyring, where `agy` is signed in. No model call |
+| the rest | nothing more |
+
+## Running the tests
+
+```text
+FOUNDRY_ANTIGRAVITY_CONTRACT=1 cargo test -p foundryd --test antigravity_contract -- --ignored --nocapture --test-threads=1
+```
+
+To run one question, put its name before `--ignored`, as `g5::`. For a row, use `row8::`. To run one test, put its whole name there and add `--exact`, as `-- g9::escape_during_an_answer --exact --ignored --nocapture --test-threads=1`. Without `--exact`, `cargo test` also runs every test whose name contains that name, such as `g9::escape_during_an_answer_with_a_slow_reporter`.
+
+**When a test needs you**, it shows the screen of `agy` in your terminal and asks for one thing in one plain sentence. Your keys go to `agy` until the test has what it waits for. It waits 3 minutes, and 15 minutes for the sign-in of `g7`. If nothing came by then, it says `not produced`, so run it again.
+
+**`g7` signs in again** in a temporary `HOME` under Cargo's `target/tmp`, so your own sign-in is not touched. The test deletes that folder when it ends. If you stop the test yourself, the folder stays, with a sign-in in it: delete it.
+
+**What a test prints.** The version and the system, then every payload that arrived, as JSON. A test that fails also prints what went wrong, which may come before the payloads, and the end of the screen if its session was still open. In these lines `email`, `plan_tier` and `quota` are taken out of each payload. Their text values of three or more characters are replaced wherever else they appear. Shorter texts and numbers are not, so a number of your quota can still show in the end of the screen. Email addresses, the path of your home folder, and keys that start as those of Google, GitHub, OpenAI or Anthropic do, or as a JSON web token does, are replaced too. A secret of any other shape is not, so read the lines yourself before you paste them anywhere.
+
+**Do not paste the live screen.** While a test waits for you, your terminal shows the screen of `agy` as it is, with nothing taken out: it can show your email address and your plan. Paste only the lines that the test itself printed.
+
+## How the tests start Antigravity
+
+Each test starts `agy` in a terminal with the exact arguments of the spec's AG5, in a new git worktree. The settings and hooks of AG6 are in `crates/foundryd/tests/fixtures/antigravity/`, and the test fills in the paths and commands. The hooks and the status line command run `reporter.sh` from that folder, not `foundryd`: it writes each payload to a file, with the order in which the reports started. For the second half of G9 it waits 2 seconds before it writes a status that is not `idle`, so that an older status is written after a newer one. The tests read the state from that file with the spec's state table.
+
+Three things differ from a real session:
+
+- Some tests add `permissions` to the settings, so that the case happens whatever your own rules are. `row1`, `row2`, the sub-agent tests of `g5`, and `g9` at an approval ask before every command. The one-minute tool of `g5`, and `g9` during a tool, allow every command. The other tests use the settings of AG6 as they are.
+- `agy` does not inherit model keys, GitHub tokens, `FOUNDRY_*` or the variables of an SSH connection from your terminal, so that it runs as it would under the daemon.
+- `row8` and `row9` set the proxy variables.
+
+## Results of the tests
+
+`passed` and `failed` are what the test reported. `not produced` means the case did not happen, so the test settles nothing: the output says `not produced`. When a test says `failed` because an event did not come, look at the end of the screen that it printed. If `agy` shows a network or account error there, the turn itself went wrong and the test settles nothing, so run it again. The same holds when a payload of the turn that failed has a `terminationReason` of `ERROR`, except in `row8` and `row9`, which cause that error. `not run yet` means nobody has run it. G7 and G8 are questions about Linux only, so they have no macOS line. If there is no Linux machine with a keyring, G8 is `not produced`.
+
+Whoever records a run fills in the version and the system from the test's first line, the date and the result, in a pull request that changes only this page and, for a `failed`, writes the spec's fallback into [antigravity.md](specs/antigravity.md). A line that says `failed` is a result: do not change a test to make it pass. The results of 2026-12-27 above stay as they are.
+
+| # | What it proves | Test | System | `agy` version | Date | Result |
+|---|---|---|---|---|---|---|
+| Row 1 | No hook marks an approval prompt | `row1::no_hook_marks_an_approval_prompt` | macOS | | | not run yet |
+| Row 1 | No hook marks an approval prompt | `row1::no_hook_marks_an_approval_prompt` | Linux | | | not run yet |
+| Row 2 | `tool_confirmation_pending` is `true` while an approval prompt shows, and at no other time | `row2::a_status_is_pending_only_while_an_approval_prompt_shows` | macOS | | | not run yet |
+| Row 2 | `tool_confirmation_pending` is `true` while an approval prompt shows, and at no other time | `row2::a_status_is_pending_only_while_an_approval_prompt_shows` | Linux | | | not run yet |
+| Row 3 | A question sends `PreToolUse` and `PostToolUse` of `ask_question`, and no pending status | `row3::a_question_sends_its_tool_hooks_and_no_pending_status` | macOS | | | not run yet |
+| Row 3 | A question sends `PreToolUse` and `PostToolUse` of `ask_question`, and no pending status | `row3::a_question_sends_its_tool_hooks_and_no_pending_status` | Linux | | | not run yet |
+| Row 4 | A turn that ends sends `Stop` with `NO_TOOL_CALL` | `row4::a_turn_that_ends_sends_stop_with_no_tool_call` | macOS | | | not run yet |
+| Row 4 | A turn that ends sends `Stop` with `NO_TOOL_CALL` | `row4::a_turn_that_ends_sends_stop_with_no_tool_call` | Linux | | | not run yet |
+| Row 5 | The last message is not in `Stop` | `row5::stop_does_not_carry_the_last_message` | macOS | | | not run yet |
+| Row 5 | The last message is not in `Stop` | `row5::stop_does_not_carry_the_last_message` | Linux | | | not run yet |
+| Row 6 | The last message is on the last line of the file at `transcriptPath` when `Stop` fires | `row6::the_last_message_is_on_the_transcripts_last_line_when_stop_fires` | macOS | | | not run yet |
+| Row 6 | The last message is on the last line of the file at `transcriptPath` when `Stop` fires | `row6::the_last_message_is_on_the_transcripts_last_line_when_stop_fires` | Linux | | | not run yet |
+| Row 7 | Escape during a long answer sends no `Stop`, and `agent_state` goes to `idle` | `row7::escape_during_a_long_answer_sends_no_stop_and_a_status_of_idle` | macOS | | | not run yet |
+| Row 7 | Escape during a long answer sends no `Stop`, and `agent_state` goes to `idle` | `row7::escape_during_a_long_answer_sends_no_stop_and_a_status_of_idle` | Linux | | | not run yet |
+| Row 8 | A turn from an idle session that fails at its start sends no `Stop`, and `agent_state` goes to `idle` | `row8::a_turn_from_an_idle_session_that_fails_at_its_start_sends_no_stop` | macOS | | | not run yet |
+| Row 8 | A turn from an idle session that fails at its start sends no `Stop`, and `agent_state` goes to `idle` | `row8::a_turn_from_an_idle_session_that_fails_at_its_start_sends_no_stop` | Linux | | | not run yet |
+| Row 9 | A turn that loses its connection sends `Stop` with `ERROR` and the cause | `row9::a_turn_that_loses_its_connection_sends_stop_with_error` | macOS | | | not run yet |
+| Row 9 | A turn that loses its connection sends `Stop` with `ERROR` and the cause | `row9::a_turn_that_loses_its_connection_sends_stop_with_error` | Linux | | | not run yet |
+| Row 10 | Of two sessions in one worktree, only the one with the folder has its hooks | `row10::two_sessions_in_one_worktree_have_hooks_only_where_the_folder_was_added` | macOS | | | not run yet |
+| Row 10 | Of two sessions in one worktree, only the one with the folder has its hooks | `row10::two_sessions_in_one_worktree_have_hooks_only_where_the_folder_was_added` | Linux | | | not run yet |
+| Row 17 | A resumed session runs the `Stop` hook of its new folder | `row17::a_resumed_session_runs_the_stop_hook_of_its_new_folder` | macOS | | | not run yet |
+| Row 17 | A resumed session runs the `Stop` hook of its new folder | `row17::a_resumed_session_runs_the_stop_hook_of_its_new_folder` | Linux | | | not run yet |
+| G1 | Each later prompt sends `PreInvocation` before any other hook | `g1::each_later_prompt_sends_a_pre_invocation_before_any_other_hook` | macOS | | | not run yet |
+| G1 | Each later prompt sends `PreInvocation` before any other hook | `g1::each_later_prompt_sends_a_pre_invocation_before_any_other_hook` | Linux | | | not run yet |
+| G2 | A resumed session runs its hooks and status line command, and keeps its `conversationId` | `g2::a_resumed_session_runs_its_hooks_and_status_line_and_keeps_its_id` | macOS | | | not run yet |
+| G2 | A resumed session runs its hooks and status line command, and keeps its `conversationId` | `g2::a_resumed_session_runs_its_hooks_and_status_line_and_keeps_its_id` | Linux | | | not run yet |
+| G3 | `SessionStart` fires on a resume | `g3::a_resume_sends_session_start` | macOS | | | not run yet |
+| G3 | `SessionStart` fires on a resume | `g3::a_resume_sends_session_start` | Linux | | | not run yet |
+| G3 | A resume does not give the lessons twice | `g3::a_resume_does_not_give_the_lessons_twice` | macOS | | | not run yet |
+| G3 | A resume does not give the lessons twice | `g3::a_resume_does_not_give_the_lessons_twice` | Linux | | | not run yet |
+| G4 | `/clear` keeps the hooks and the status line command, with a new `conversationId` | `g4::clear_keeps_the_hooks_and_the_status_line_with_a_new_id` | macOS | | | not run yet |
+| G4 | `/clear` keeps the hooks and the status line command, with a new `conversationId` | `g4::clear_keeps_the_hooks_and_the_status_line_with_a_new_id` | Linux | | | not run yet |
+| G5 | A tool that takes a minute is shown as `working` | `g5::a_tool_that_takes_a_minute_is_shown_as_working` | macOS | | | not run yet |
+| G5 | A tool that takes a minute is shown as `working` | `g5::a_tool_that_takes_a_minute_is_shown_as_working` | Linux | | | not run yet |
+| G5 | An approval inside a sub-agent is shown as pending | `g5::an_approval_inside_a_sub_agent_is_shown_as_pending` | macOS | | | not run yet |
+| G5 | An approval inside a sub-agent is shown as pending | `g5::an_approval_inside_a_sub_agent_is_shown_as_pending` | Linux | | | not run yet |
+| G5 | A sub-agent's `PreInvocation` does not hide an approval that is open | `g5::a_sub_agents_pre_invocation_does_not_hide_an_open_approval` | macOS | | | not run yet |
+| G5 | A sub-agent's `PreInvocation` does not hide an approval that is open | `g5::a_sub_agents_pre_invocation_does_not_hide_an_open_approval` | Linux | | | not run yet |
+| G6 | `reviewing` does not wait for the person | `g6::reviewing_does_not_wait_for_the_person` | macOS | | | not run yet |
+| G6 | `reviewing` does not wait for the person | `g6::reviewing_does_not_wait_for_the_person` | Linux | | | not run yet |
+| G7 | With no keyring, a sign-in made with `SSH_CONNECTION=1` and no real SSH connection is read by the second try | `g7::a_sign_in_with_no_real_ssh_connection_is_read_by_the_second_try` | Linux | | | not run yet |
+| G8 | With a keyring, the first try finds the sign-in | `g8::with_a_keyring_the_first_try_finds_the_sign_in` | Linux | | | not run yet |
+| G9 | The state is right after Escape during an answer | `g9::escape_during_an_answer` | macOS | | | not run yet |
+| G9 | The state is right after Escape during an answer | `g9::escape_during_an_answer` | Linux | | | not run yet |
+| G9 | The state is right after Escape during a tool | `g9::escape_during_a_tool` | macOS | | | not run yet |
+| G9 | The state is right after Escape during a tool | `g9::escape_during_a_tool` | Linux | | | not run yet |
+| G9 | The state is right after Escape at an approval | `g9::escape_at_an_approval` | macOS | | | not run yet |
+| G9 | The state is right after Escape at an approval | `g9::escape_at_an_approval` | Linux | | | not run yet |
+| G9 | The state is right after Escape at a question | `g9::escape_at_a_question` | macOS | | | not run yet |
+| G9 | The state is right after Escape at a question | `g9::escape_at_a_question` | Linux | | | not run yet |
+| G9 | The state is right after No at an approval | `g9::no_at_an_approval` | macOS | | | not run yet |
+| G9 | The state is right after No at an approval | `g9::no_at_an_approval` | Linux | | | not run yet |
+| G9 | The same after Escape during an answer, when the status before is written 2 seconds late | `g9::escape_during_an_answer_with_a_slow_reporter` | macOS | | | not run yet |
+| G9 | The same after Escape during an answer, when the status before is written 2 seconds late | `g9::escape_during_an_answer_with_a_slow_reporter` | Linux | | | not run yet |
+| G9 | The same after Escape during a tool, when the status before is written 2 seconds late | `g9::escape_during_a_tool_with_a_slow_reporter` | macOS | | | not run yet |
+| G9 | The same after Escape during a tool, when the status before is written 2 seconds late | `g9::escape_during_a_tool_with_a_slow_reporter` | Linux | | | not run yet |
+| G9 | The same after Escape at an approval, when the status before is written 2 seconds late | `g9::escape_at_an_approval_with_a_slow_reporter` | macOS | | | not run yet |
+| G9 | The same after Escape at an approval, when the status before is written 2 seconds late | `g9::escape_at_an_approval_with_a_slow_reporter` | Linux | | | not run yet |
+| G9 | The same after Escape at a question, when the status before is written 2 seconds late | `g9::escape_at_a_question_with_a_slow_reporter` | macOS | | | not run yet |
+| G9 | The same after Escape at a question, when the status before is written 2 seconds late | `g9::escape_at_a_question_with_a_slow_reporter` | Linux | | | not run yet |
+| G9 | The same after No at an approval, when the status before is written 2 seconds late | `g9::no_at_an_approval_with_a_slow_reporter` | macOS | | | not run yet |
+| G9 | The same after No at an approval, when the status before is written 2 seconds late | `g9::no_at_an_approval_with_a_slow_reporter` | Linux | | | not run yet |
+| G10 | `agy` takes the exact arguments and settings, `stack_with_default` included | `g10::agy_takes_the_exact_arguments_and_settings` | macOS | | | not run yet |
+| G10 | `agy` takes the exact arguments and settings, `stack_with_default` included | `g10::agy_takes_the_exact_arguments_and_settings` | Linux | | | not run yet |
+
 [ag-hooks]: https://antigravity.google/docs/hooks/
 [ag-status]: https://antigravity.google/docs/cli/status-line/

@@ -217,7 +217,7 @@ async fn search(
         .transpose()?;
     let settings = on_store(&search.store, |store| store.settings()).await?;
     if let Some(id) = only
-        && !settings.projects.iter().any(|p| p.id == id)
+        && settings.project(id).is_none()
     {
         return Err(ApiError::NotFound(format!("no project {id} here")));
     }

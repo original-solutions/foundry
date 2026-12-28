@@ -1,6 +1,6 @@
 import { fireEvent, renderHook } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { isShortcut, typing, useSettingsKey } from "./shortcut";
+import { isShortcut, sendsNow, typing, useSettingsKey } from "./shortcut";
 
 function press(key: string, mods: { metaKey?: boolean; ctrlKey?: boolean; altKey?: boolean; shiftKey?: boolean } = {}, target: Element = document.body) {
   const event = new KeyboardEvent("keydown", { key, ...mods });
@@ -15,6 +15,16 @@ const terminal = () => {
   xterm.append(inside);
   return inside;
 };
+
+describe("sendsNow", () => {
+  it("takes Enter with Cmd or Ctrl, and no other press", () => {
+    expect(sendsNow(press("Enter", { metaKey: true }))).toBe(true);
+    expect(sendsNow(press("Enter", { ctrlKey: true }))).toBe(true);
+    expect(sendsNow(press("Enter"))).toBe(false);
+    expect(sendsNow(press("Enter", { shiftKey: true }))).toBe(false);
+    expect(sendsNow(press("a", { metaKey: true }))).toBe(false);
+  });
+});
 
 describe("isShortcut", () => {
   it("takes Cmd with the key anywhere, the terminal too, in either case", () => {

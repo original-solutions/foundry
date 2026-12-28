@@ -6,7 +6,7 @@ Source: crates/foundryd/src/main.rs, crates/foundryd/src/daemon.rs, crates/found
 
 ## Sub-features
 
-- **Run**: `foundryd run` starts the daemon in the foreground on `FOUNDRY_PORT` (default 7433) with the data directory `FOUNDRY_HOME` (default `~/.local/share/foundry`). A second `run` on the same data directory is refused. Before its runtime starts it raises its soft open-file limit to 10240, or to the hard limit when that is lower, never lowers a higher one, and logs `raised the open-file limit from <soft> to <target>` at info.
+- **Run**: `foundryd run` starts the daemon in the foreground on `FOUNDRY_PORT` (default 7433) with the data directory `FOUNDRY_HOME` (default `~/.local/share/foundry`). A second `run` on the same data directory is refused, and so is a `FOUNDRY_GATEWAY_KEYS` other than `issued`, `issued-or-static` or `static` (unset or empty means `static`). Before its runtime starts it raises its soft open-file limit to 10240, or to the hard limit when that is lower, never lowers a higher one, and logs `raised the open-file limit from <soft> to <target>` at info.
 - **Status**: `foundryd status` prints each machine on one line (`<name>  <state>  load …/core  memory … GB free  disk … GB free  <n> session(s)`), then a line for each live session, then a line `<project>  factory: <credential>` for each project whose factory is on.
 - **Status without a daemon**: the command says no daemon answers on the port and exits 1.
 - **Dashboard**: `foundryd dashboard` checks the daemon answers, prints `http://127.0.0.1:<port>/` and opens it with `open` (macOS) or `xdg-open` (Linux).

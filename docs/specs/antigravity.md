@@ -2,7 +2,7 @@
 
 Product: Foundry, a dark software factory that also runs manual sessions.
 
-Status: draft. See [docs/specs/README.md](README.md) for build status. Phase 4 of [onboarding-personas.md](onboarding-personas.md). It fits Antigravity CLI (`agy`) to the shape in [agent-providers.md](agent-providers.md) and rests on the runs in [antigravity-contract.md](../antigravity-contract.md). Tom approves it by merging its pull request.
+Status: building. See [docs/specs/README.md](README.md) for build status. Phase 4 of [onboarding-personas.md](onboarding-personas.md). It fits Antigravity CLI (`agy`) to the shape in [agent-providers.md](agent-providers.md) and rests on the runs in [antigravity-contract.md](../antigravity-contract.md). Tom approves it by merging its pull request.
 
 ## Why
 

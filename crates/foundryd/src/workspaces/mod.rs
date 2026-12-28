@@ -1365,8 +1365,8 @@ impl Inner {
     /// Either way it no longer answers [`Workspaces::factory_project`].
     async fn drop_marker(&self, project: ProjectId, id: WorkspaceId, left: &str) {
         lock(&self.factory).remove(&id);
-        if let Err(e) = tokio::fs::remove_file(self.marker_path(project, id)).await
-            && e.kind() != io::ErrorKind::NotFound
+        if let Err(e) =
+            crate::removal::gone(tokio::fs::remove_file(self.marker_path(project, id)).await)
         {
             tracing::warn!(workspace = %id, error = %e, "{left}");
         }
@@ -1416,11 +1416,7 @@ impl Inner {
             .with_store(move |store| {
                 let settings = store.settings_shared()?;
                 let logins = carried_logins(&settings, project, None);
-                Ok(settings
-                    .projects
-                    .iter()
-                    .find(|p| p.id == project)
-                    .map(|p| (p.repo.clone(), logins)))
+                Ok(settings.project(project).map(|p| (p.repo.clone(), logins)))
             })
             .await?
             .ok_or(WorkspaceError::UnknownProject(project))?;
@@ -1853,15 +1849,11 @@ async fn same_folder(a: &Path, b: &Path) -> bool {
 
 /// Removes what is at `path`, a folder, a file or a link, as it is; nothing there is no error.
 async fn remove_any(path: &Path) -> io::Result<()> {
-    let removed = match tokio::fs::symlink_metadata(path).await {
+    crate::removal::gone(match tokio::fs::symlink_metadata(path).await {
         Ok(meta) if meta.is_dir() => tokio::fs::remove_dir_all(path).await,
         Ok(_) => tokio::fs::remove_file(path).await,
         Err(e) => Err(e),
-    };
-    match removed {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
-    }
+    })
 }
 
 /// Deletes `folder`, an archived workspace's folder of `files/`, in the
@@ -1932,11 +1924,7 @@ fn as_worktree(error: WorkspaceError) -> WorkspaceError {
 }
 
 fn holds_project(store: &mut Store, project: ProjectId) -> Result<bool, StoreError> {
-    Ok(store
-        .settings_shared()?
-        .projects
-        .iter()
-        .any(|p| p.id == project))
+    Ok(store.settings_shared()?.project(project).is_some())
 }
 
 pub(crate) fn review_checkout(link: &Path) -> Option<PathBuf> {

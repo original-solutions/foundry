@@ -6,14 +6,12 @@ Journey J3: persona PB (an Anthropic Console account), a Mac and a Linux VPS in 
 
 **Review is off for now.** The spec's Journeys table gives J3 the `council` review. J3 runs with review off, and the council review is added to it once [council.md](../../specs/council.md#proof-before-removal)'s CN11 exit criteria are met (OP-Q1).
 
-The spec's Linux checks gain the session permissions SP6's sandbox needs once it lands ([Order and dependencies](../../specs/onboarding-personas.md#order-and-dependencies)). Until then this runbook has none.
-
 ## Before you start
 
 1. **A clean Mac account.** Make a new macOS user account for this walk, on a Mac with Apple silicon, and log in to it. Clean means nothing of Foundry or Claude Code is in it: no `~/.local/share/foundry`, no `~/Library/LaunchAgents/io.github.original-solutions.foundryd.plist`, no `~/.claude` and no `~/rawphp-skills`.
 2. **A fresh VPS and its service user.** A new x86_64 Linux VPS with systemd, and on it a user that is not root, with `sudo`. Every Linux step below runs as that user: `whoami` prints it, never `root`. Its home holds no `~/.local/share/foundry`, `~/.claude` or `~/rawphp-skills`, and the VPS has no `/etc/systemd/system/foundryd.service`. Do not reuse a Mac account or a VPS an earlier walk used.
 3. **The one credential.** PB's credential is an Anthropic Console account. It is signed in on each machine during C2, through Claude Code's own `claude auth login`, and nowhere before. No other credential that reaches a model may be present on either machine: no Claude subscription login, no `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL` or `ANTHROPIC_AUTH_TOKEN` in the shell, no `FOUNDRY_GATEWAY_URL` and no gateway key. This walk uses no API key account, so do not make a key for it. On each machine, `env | grep -i -e anthropic -e foundry_gateway` prints nothing.
-4. **What installing needs besides it.** As [What you need](../../install.md#what-you-need) says, on each machine: Tailscale signed in to the same tailnet, `gh` logged in to a GitHub account, and Claude Code on the `PATH` of the user that runs the service.
+4. **What installing needs besides it.** As [What you need](../../install.md#what-you-need) says, on each machine: Tailscale signed in to the same tailnet, `gh` logged in to a GitHub account, and Claude Code on the `PATH` of the user that runs the service. For C5 the VPS also needs `bwrap`, `socat` and unprivileged user namespaces: without them it takes no factory run. Both check commands under [Factory runs on Linux](../../install.md#factory-runs-on-linux) exit 0.
 5. **One GitHub login.** `<login>`, the one `gh` is logged in to, is the factory's login and is not an AI credential. It needs write access to the test repo. The Director needs no second login: its answers post through the project's own GitHub connection (OP-Q3).
 6. **A test repo.** A repo at `https://github.com/<owner>/<repo>` that `<login>` can push to, with a test command that passes on its default branch. The factory gate runs that command in C5.
 7. **Names used below.** `<home>` is the data directory on each machine, `~/.local/share/foundry` unless `FOUNDRY_HOME` is set. `<tag>` is the release being walked. `<mac>` and `<linux>` are the two machines' Tailscale names.
@@ -142,8 +140,6 @@ Record: the issue and pull request numbers, the machine the run went to, the min
 3. **Wait for it.** At the time, a workspace named from the task with the date and time after it, such as `list-the-files-261221-0930`, appears and its session starts. The row then reads `Last fired …`.
 4. **Check the effort.** While the fired session runs, `ps ax -o args= | grep -e --effort` on the machine it started on shows its `claude` command with `--effort low`, the effort the schedule was saved with.
 5. **Remove it.** On the row, click **Remove**, then **Remove schedule**.
-
-The effort picker in New task is newer than the guide: [AI accounts](../../guide/settings.md#ai-accounts) still says a schedule has no effort. Record it as a dead end if the screen agrees with the guide and not with this step.
 
 Passes when: a schedule fires on time and carries its effort (#1877)
 
