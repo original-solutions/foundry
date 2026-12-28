@@ -10,8 +10,9 @@ A session can be closed while it is starting, at work, waiting for a person or s
 
 ## Decision
 
-- `POST /api/terminals/{id}/close` and an archive, by a person or by the tidy, end a live session outside the factory as `finished`, with exit code 0, whatever its state. The close is the reason it ended, so work it cut short is not a failure.
-- The tidy archives no workspace with a session that is starting, at work, waiting or stuck. So only a person's close or archive ends one in those states.
+- `POST /api/terminals/{id}/close` and an archive, by a person, by the tidy or by the factory, end a live session outside the factory as `finished`, with exit code 0, whatever its state. The close is the reason it ended, so work it cut short is not a failure.
+- The tidy passes over a workspace with a session that is starting, at work, waiting or stuck. A person's close or archive can end one in those states, and so can the factory: it archives a run's workspaces by force, without looking at who else is in them. A person's session still at work in a factory workspace therefore ends `finished` when the factory archives it.
+- `finished` alone does not say who ended the session.
 - A factory session closed or archived this way still ends `failed`. The factory marks the ends it chose itself, and any other end is one its run has to hear about.
 - An agent that ended on its own keeps the end its exit code gives it, and a later close or archive does not change it.
 
@@ -21,3 +22,4 @@ A session can be closed while it is starting, at work, waiting for a person or s
 - `crates/foundryd/src/sessions/factory.rs`: `close_on_purpose`
 - `crates/foundryd/src/workspaces/mod.rs`: `close_terminals_with`
 - `crates/foundryd/src/workspaces/archive.rs`: `archive`
+- `crates/foundryd/src/factory/fleet.rs`: `archive`, `archive_request`
