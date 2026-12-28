@@ -44,7 +44,7 @@ crates/foundryd/src/factory/fleet.rs 40
 crates/foundryd/src/factory/gate.rs 126
 crates/foundryd/src/factory/github/app.rs 111
 crates/foundryd/src/factory/github/fake.rs 28
-crates/foundryd/src/factory/github/gh.rs 281
+crates/foundryd/src/factory/github/gh.rs 280
 crates/foundryd/src/factory/github/mod.rs 118
 crates/foundryd/src/factory/github/read.rs 640
 crates/foundryd/src/factory/github/write.rs 142
@@ -63,12 +63,12 @@ crates/foundryd/src/factory/messages.rs 289
 crates/foundryd/src/factory/mod.rs 365
 crates/foundryd/src/factory/pass.rs 553
 crates/foundryd/src/factory/placing.rs 113
-crates/foundryd/src/factory/runs/building.rs 601
+crates/foundryd/src/factory/runs/building.rs 600
 crates/foundryd/src/factory/runs/feedback.rs 732
 crates/foundryd/src/factory/runs/gating.rs 594
 crates/foundryd/src/factory/runs/mod.rs 504
 crates/foundryd/src/factory/runs/progress.rs 430
-crates/foundryd/src/factory/runs/resume.rs 530
+crates/foundryd/src/factory/runs/resume.rs 529
 crates/foundryd/src/factory/runs/start.rs 227
 crates/foundryd/src/factory/runs/stop.rs 316
 crates/foundryd/src/factory/status.rs 79
@@ -79,7 +79,7 @@ crates/foundryd/src/factory/vims/fake.rs 42
 crates/foundryd/src/factory/vims/gate.rs 39
 crates/foundryd/src/factory/vims/ids.rs 18
 crates/foundryd/src/factory/vims/keys.rs 32
-crates/foundryd/src/factory/vims/mod.rs 113
+crates/foundryd/src/factory/vims/mod.rs 112
 crates/foundryd/src/factory/vims/room.rs 32
 crates/foundryd/src/factory/vims/rules.rs 92
 crates/foundryd/src/factory/vims/turns.rs 81

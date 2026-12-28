@@ -22,7 +22,7 @@ import { usePanes } from "./panes";
 import { TerminalHeader } from "./TerminalHeader";
 import { TerminalPane } from "./TerminalPane";
 import { TerminalActions } from "./TerminalMenu";
-import { locate, machineName, needsYouIn, terminalRunning, type MachineView } from "./fleet";
+import { locate, machineName, needsYouIn, terminalRunning, workspaceIn, type MachineView } from "./fleet";
 import { useSettingsKey, useShortcut } from "./shortcut";
 import { useSettingsToFind } from "./settingSpots";
 import { Announcer, useAlerts } from "./AlertsBell";
@@ -255,7 +255,7 @@ function Layout() {
                 )}
               </div>
               <ChangesPanel
-                workspace={changesOf ? machines.flatMap((m) => m.workspaces).find((w) => w.id === changesOf.workspace) : undefined}
+                workspace={changesOf ? workspaceIn(machines, changesOf.workspace)?.workspace : undefined}
                 file={changesOf?.file}
                 onClose={() => setChangesOf(undefined)}
               />
@@ -309,10 +309,9 @@ function Layout() {
 }
 
 function NewSessionIn({ id, name, machines, onClose, onStarted }: { id: string; name: string; machines: MachineView[]; onClose: () => void; onStarted: (session: string) => void }) {
-  const machine = machines.find((m) => m.workspaces.some((w) => w.id === id));
-  const workspace = machine?.workspaces.find((w) => w.id === id);
-  if (!machine || !workspace) return <NewSession key={id} workspace={id} name={name} project={name} onClose={onClose} onStarted={onStarted} />;
-  return <NewSession key={id} workspace={id} name={name} project={workspace.project} branch={workspace.branch} machine={{ id: machine.id, name: machine.name }} onClose={onClose} onStarted={onStarted} />;
+  const found = workspaceIn(machines, id);
+  if (!found) return <NewSession key={id} workspace={id} name={name} project={name} onClose={onClose} onStarted={onStarted} />;
+  return <NewSession key={id} workspace={id} name={name} project={found.workspace.project} branch={found.workspace.branch} machine={{ id: found.machine.id, name: found.machine.name }} onClose={onClose} onStarted={onStarted} />;
 }
 
 function UnmatchedFlow() {

@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = MERGE_QUEUE_SINCE;
+pub const PROTOCOL: u16 = ANTIGRAVITY_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -110,6 +110,8 @@ pub const RUN_ANSWER_SINCE: u16 = 61;
 pub const PIECES_SINCE: u16 = 62;
 pub const NEWER_KINDS_SINCE: u16 = 63;
 pub const MERGE_QUEUE_SINCE: u16 = 64;
+
+pub const ANTIGRAVITY_SINCE: u16 = 65;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2177,6 +2179,17 @@ mod merge_queue_tests {
     #[test]
     fn turning_the_merge_queue_on_is_the_newest_thing_this_build_speaks() {
         assert_eq!(MERGE_QUEUE_SINCE, NEWER_KINDS_SINCE + 1);
-        assert_eq!(PROTOCOL, MERGE_QUEUE_SINCE);
+        const { assert!(PROTOCOL >= MERGE_QUEUE_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod antigravity_tests {
+    use super::*;
+
+    #[test]
+    fn running_antigravity_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(ANTIGRAVITY_SINCE, MERGE_QUEUE_SINCE + 1);
+        assert_eq!(PROTOCOL, ANTIGRAVITY_SINCE);
     }
 }

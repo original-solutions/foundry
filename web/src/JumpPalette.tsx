@@ -4,7 +4,7 @@ import { Dialog } from "radix-ui";
 import { Fragment, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { searchIssues, startShell, type FoundState, type Project } from "./api";
 import { couldNot } from "./labels";
-import { locate, type MachineView } from "./fleet";
+import { locate, workspaceIn, type MachineView } from "./fleet";
 import { useReturnFocus } from "./Modal";
 import { type Column, COLUMNS, type FlowBoard } from "./flow/place";
 import { destinations, foundRows, leadOf, nest, numberQuery, search, settingRows, under, type Command, type Destination } from "./jump";
@@ -20,7 +20,7 @@ import { inScope, SCOPES, scopeCounts, type Scope } from "./jumpScope";
 import { ClockIcon, Peek, useWide } from "./Peek";
 import { ScopeRow, scopeAt, scopeKey } from "./ScopeRow";
 import { pickSetting, type Setting } from "./settingSpots";
-import { onMac } from "./shortcut";
+import { onMac, sendsNow } from "./shortcut";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { Icon, useTerminalActions, type Act } from "./TerminalMenu";
 
@@ -237,7 +237,7 @@ function Panel({
     if (landed) close();
   }, [resuming, close]);
   const starting = shell.isPending ? shell.variables : undefined;
-  const busy = underWay(resuming, starting === undefined ? undefined : machines.flatMap((m) => m.workspaces).find((w) => w.id === starting)?.name);
+  const busy = underWay(resuming, starting === undefined ? undefined : workspaceIn(machines, starting)?.workspace.name);
 
   useEffect(() => {
     list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" });
@@ -336,7 +336,7 @@ function Panel({
         const next = (at + move + count) % count;
         setActive({ index: next, key: rowKeys[next] });
       }
-    } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !besideOnly) {
+    } else if (sendsNow(event) && !besideOnly) {
       event.preventDefault();
       if (!acting && missing === undefined) go(task);
     } else if (event.key === "Enter") {

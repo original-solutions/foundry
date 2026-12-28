@@ -8,7 +8,7 @@ use axum::routing::post;
 use foundry_proto::ids::SkillId;
 use foundry_proto::settings::Edit;
 
-use super::{ApiError, edit_status, on_store, parse_id};
+use super::{ApiError, on_store, parse_id};
 use crate::coordinator::Coordinator;
 use crate::store::Store;
 
@@ -32,11 +32,7 @@ async fn remove(
     if !settings.skills.contains_key(&id) {
         return Err(ApiError::NotFound(format!("no skill {id} here")));
     }
-    skills
-        .coordinator
-        .edit(Edit::RemoveSkill { id })
-        .await
-        .map_err(|e| ApiError::Rejected(edit_status(&e), e.to_string()))?;
+    skills.coordinator.edit(Edit::RemoveSkill { id }).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

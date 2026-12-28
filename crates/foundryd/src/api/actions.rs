@@ -5,7 +5,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use foundry_proto::factory::{CODEX_OPEN, IdentityKey, Provider};
+use foundry_proto::factory::{ANTIGRAVITY_OPEN, CODEX_OPEN, IdentityKey, Provider};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::Origin;
 use foundry_proto::settings::{OnLimit, Schedule};
@@ -19,7 +19,7 @@ use crate::sessions::{Forgot, StartChoice, Unsettled};
 use crate::sync::call::CallError;
 use crate::workspaces::{PrHead, Restored, WorkspaceError};
 
-use super::accounts::can_run;
+use super::accounts::can_start;
 use super::{Api, ApiError, Blockers, Body, carry, created, on_store, parse_id, redacted};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -198,9 +198,7 @@ async fn create_on_pull_request(
 ) -> Result<(StatusCode, WorkspaceId, Made), ApiError> {
     let settings = on_store(&api.store, |store| store.settings()).await?;
     let repo = settings
-        .projects
-        .iter()
-        .find(|p| p.id == project)
+        .project(project)
         .map(|p| p.repo.clone())
         .ok_or(WorkspaceError::UnknownProject(project))?;
     let Some(github) = crate::factory::github_repo(&repo) else {
@@ -389,7 +387,7 @@ async fn choose(api: &Api, create: Create) -> Result<Response, ApiError> {
     check_prompt(create.prompt.as_deref())?;
     check_effort(create.effort.as_deref())?;
     let settings = on_store(&api.store, |store| store.settings()).await?;
-    if !settings.projects.iter().any(|p| p.id == create.project) {
+    if settings.project(create.project).is_none() {
         return Err(WorkspaceError::UnknownProject(create.project).into());
     }
     let placements = Arc::clone(&api.placements);
@@ -772,8 +770,35 @@ pub(super) fn read_on_limit(on_limit: Option<&str>) -> Result<Option<OnLimit>, A
 }
 
 impl Start {
-    fn choice(&self, codex_open: bool) -> Result<StartChoice, ApiError> {
-        can_run(self.provider, codex_open)?;
+    fn only_antigravity(&self) -> Result<(), ApiError> {
+        let refused = if self.account.is_some() {
+            Some((
+                "account",
+                "it uses the Google account signed in on the machine",
+            ))
+        } else if self.try_again {
+            Some(("try_again", "it has no other account to try"))
+        } else if self.effort.is_some() {
+            Some(("effort", "its model sets how much it thinks"))
+        } else if self.origin.is_some() {
+            Some(("origin", "a schedule cannot start it"))
+        } else {
+            None
+        };
+        match refused {
+            Some((field, why)) => Err(unprocessable_field(
+                format!("An Antigravity session takes no {field}: {why}."),
+                field,
+            )),
+            None => Ok(()),
+        }
+    }
+
+    fn choice(&self, codex_open: bool, antigravity_open: bool) -> Result<StartChoice, ApiError> {
+        can_start(self.provider, codex_open, antigravity_open)?;
+        if self.provider == Provider::Antigravity {
+            self.only_antigravity()?;
+        }
         check_effort(self.effort.as_deref())?;
         if self.origin == Some(Origin::Unknown) {
             return Err(unprocessable_field(
@@ -827,7 +852,7 @@ pub(super) async fn start_session(
 ) -> Result<Response, ApiError> {
     let id = parse_id(&id, "workspace", WorkspaceId)?;
     check_prompt(start.prompt.as_deref())?;
-    let choice = start.choice(CODEX_OPEN.sessions)?;
+    let choice = start.choice(CODEX_OPEN.sessions, ANTIGRAVITY_OPEN)?;
     let session = start_here(&api, id, start.model, start.prompt, choice).await?;
     Ok(created(session))
 }
@@ -1461,7 +1486,7 @@ mod agent_providers {
         let start = asked(json!({ "model": "opus" }));
         assert_eq!(start.provider, Provider::Claude);
         for open in [false, true] {
-            assert!(start.choice(open).is_ok());
+            assert!(start.choice(open, false).is_ok());
         }
     }
 
@@ -1469,10 +1494,10 @@ mod agent_providers {
     fn a_start_on_codex_is_refused_until_sessions_are_open() {
         let start = asked(json!({ "model": "gpt-5.5", "provider": "codex" }));
         assert_eq!(
-            said(start.choice(false)),
+            said(start.choice(false, false)),
             "This build cannot run Codex yet."
         );
-        let choice = start.choice(true).ok();
+        let choice = start.choice(true, false).ok();
         assert_eq!(choice.map(|choice| choice.provider), Some(Provider::Codex));
     }
 
@@ -1481,7 +1506,7 @@ mod agent_providers {
         let start = asked(json!({ "model": "opus", "provider": "gemini" }));
         for open in [false, true] {
             assert_eq!(
-                said(start.choice(open)),
+                said(start.choice(open, false)),
                 "no provider this build knows is named"
             );
         }
@@ -1591,7 +1616,7 @@ mod scheduled {
     }
 
     fn refusal(start: &Start) -> (StatusCode, String, Option<String>) {
-        match start.choice(false) {
+        match start.choice(false, false) {
             Err(ApiError::Refused {
                 status,
                 message,
@@ -1607,7 +1632,7 @@ mod scheduled {
     fn a_start_with_an_origin_a_limit_and_an_action_chooses_all_three() {
         let origin = origin();
         let choice = ask(json!({"origin": origin, "limit_minutes": 45, "on_limit": "notify"}))
-            .choice(false)
+            .choice(false, false)
             .ok()
             .expect("chosen");
         assert_eq!(choice.origin, Some(origin));
@@ -1617,7 +1642,7 @@ mod scheduled {
 
     #[test]
     fn a_start_with_none_of_them_chooses_none() {
-        let choice = ask(json!({})).choice(false).ok().expect("chosen");
+        let choice = ask(json!({})).choice(false, false).ok().expect("chosen");
         assert_eq!(choice.origin, None);
         assert_eq!(choice.limit_minutes, None);
         assert_eq!(choice.on_limit, None);
@@ -1668,7 +1693,11 @@ mod scheduled {
             let start =
                 ask(json!({"origin": origin(), "limit_minutes": limit, "on_limit": "stop"}));
             assert_eq!(
-                start.choice(false).ok().expect("chosen").limit_minutes,
+                start
+                    .choice(false, false)
+                    .ok()
+                    .expect("chosen")
+                    .limit_minutes,
                 Some(limit)
             );
         }
@@ -1697,7 +1726,7 @@ mod scheduled {
         }
         let start = ask(json!({"origin": origin(), "limit_minutes": 30, "on_limit": "stop"}));
         assert_eq!(
-            start.choice(false).ok().expect("chosen").on_limit,
+            start.choice(false, false).ok().expect("chosen").on_limit,
             Some(OnLimit::Stop)
         );
     }
@@ -1742,7 +1771,7 @@ mod scheduled {
         assert_eq!(body["limit_minutes"], 45);
         assert_eq!(body["on_limit"], "notify");
         let read: Start = serde_json::from_value(body).unwrap();
-        let choice = read.choice(false).ok().expect("chosen");
+        let choice = read.choice(false, false).ok().expect("chosen");
         assert_eq!(choice.origin, Some(origin));
         assert_eq!(choice.on_limit, Some(OnLimit::Notify));
 
@@ -1755,5 +1784,100 @@ mod scheduled {
             },
         );
         assert_eq!(stop["on_limit"], "stop");
+    }
+}
+
+#[cfg(test)]
+mod antigravity {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    const SHUT: &str = "This build cannot run Antigravity yet.";
+
+    fn asked(more: Value) -> Start {
+        let mut body = json!({ "model": "gemini", "provider": "antigravity" });
+        for (field, value) in more.as_object().unwrap() {
+            body[field] = value.clone();
+        }
+        serde_json::from_value(body).unwrap()
+    }
+
+    fn unread() -> [(&'static str, Value); 4] {
+        let identity = foundry_proto::factory::IdentityKey::new("acme", "dev@acme.dev");
+        [
+            ("account", json!({ "account": identity })),
+            ("try_again", json!({ "try_again": true })),
+            ("effort", json!({ "effort": "high" })),
+            (
+                "origin",
+                json!({
+                    "origin": {
+                        "kind": "scheduled",
+                        "schedule": foundry_proto::ids::ScheduleId::random(),
+                        "slot": 1_766_400_000_000_u64,
+                    },
+                    "limit_minutes": 30,
+                    "on_limit": "stop",
+                }),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_shut_start_is_refused_whatever_else_it_names() {
+        let mut starts = vec![json!({}), json!({ "try_again": false })];
+        starts.extend(unread().map(|(_, more)| more));
+        for more in starts {
+            for codex_open in [false, true] {
+                match asked(more.clone()).choice(codex_open, false) {
+                    Err(ApiError::Rejected(status, message)) => {
+                        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{more}");
+                        assert_eq!(message, SHUT, "{more}");
+                    }
+                    _ => panic!("not refused with the shut sentence: {more}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_open_start_is_refused_for_each_choice_antigravity_does_not_take() {
+        for (name, more) in unread() {
+            match asked(more).choice(false, true) {
+                Err(ApiError::Refused {
+                    status,
+                    message,
+                    field,
+                    ..
+                }) => {
+                    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{name}");
+                    assert_eq!(field.as_deref(), Some(name));
+                    assert!(message.contains(name), "{name}: {message}");
+                    assert!(message.contains("Antigravity"), "{name}: {message}");
+                }
+                _ => panic!("{name} was taken"),
+            }
+        }
+    }
+
+    #[test]
+    fn an_open_start_that_names_the_provider_alone_is_taken() {
+        for more in [json!({}), json!({ "try_again": false, "prompt": "go" })] {
+            let choice = asked(more).choice(false, true).ok().expect("taken");
+            assert_eq!(choice.provider, Provider::Antigravity);
+            assert!(choice.account.is_none() && choice.effort.is_none());
+        }
+    }
+
+    #[test]
+    fn the_same_choices_are_still_taken_for_claude_and_codex() {
+        for provider in ["claude", "codex"] {
+            for (name, more) in unread() {
+                let mut start = asked(more);
+                start.provider = serde_json::from_value(json!(provider)).unwrap();
+                assert!(start.choice(true, true).is_ok(), "{provider}: {name}");
+            }
+        }
     }
 }

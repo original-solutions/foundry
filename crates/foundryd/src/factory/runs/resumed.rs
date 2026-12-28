@@ -720,8 +720,7 @@ fn no_longer_allowed(
     login: &str,
     before: &Seen,
 ) -> Result<Option<String>, RunError> {
-    let instructs = |name: &String| name.eq_ignore_ascii_case(login);
-    if !ctx.config.instructors.iter().any(instructs) {
+    if !crate::secrets::lists_login(&ctx.config.instructors, login) {
         return Ok(Some(format!(
             "{login} is no longer an instructor of {}",
             run.repo()

@@ -302,6 +302,44 @@ tester.run("one-rule-owners: giving up on a request", rule, {
   ],
 });
 
+const workspaceIn = [{ messageId: "workspaceIn" }];
+const outside = "/repo/web/src/Peek.tsx";
+
+tester.run("one-rule-owners: a workspace by its id", rule, {
+  valid: [
+    { code: "const found = workspaceIn(machines, id);", filename: outside },
+    { code: "const all = machines.flatMap((m) => m.workspaces);", filename: outside },
+    { code: "machine.workspaces.find((w) => w.id === id);", filename: outside },
+    { code: "machines.flatMap((m) => m.workspaces).find((w) => w.sessions.some((s) => s.id === landing));", filename: outside },
+    { code: "machines.flatMap((m) => m.workspaces.flatMap((w) => w.sessions)).find((s) => s.id === started);", filename: outside },
+    { code: "cards.find((c) => c.workspaces.some((w) => w.workspace.id === settled.workspaceId));", filename: outside },
+    { code: "card.workspaces.find((w) => w.machine?.workspaces.some((x) => x.id === w.workspace.id) === true);", filename: outside },
+    { code: "machines.find((m) => m.workspaces.some((w) => w.id === id));", filename: "/repo/web/src/fleet.ts" },
+  ],
+  invalid: [
+    { code: "machines.flatMap((m) => m.workspaces).find((w) => w.id === changesOf.workspace);", filename: outside, errors: workspaceIn },
+    { code: "machines.flatMap((m) => m.workspaces).some(({ id: _, ...w }) => id === w.id);", filename: outside, errors: workspaceIn },
+    { code: "machines.find((m) => m.workspaces.some((w) => w.id === id));", filename: outside, errors: workspaceIn },
+    { code: "machines.find((m) => { return m.workspaces.some((w) => id === w.id); });", filename: "/repo/web/src/flow/fleet.ts", errors: workspaceIn },
+  ],
+});
+
+const sendsNow = [{ messageId: "sendsNow" }];
+
+tester.run("one-rule-owners: the keys that send", rule, {
+  valid: [
+    { code: "if (sendsNow(event)) submit();", filename: elsewhere },
+    { code: "if (event.key === 'Enter' && !event.shiftKey) submit();", filename: elsewhere },
+    { code: "if (event.metaKey || event.ctrlKey || event.altKey) leave();", filename: elsewhere },
+    { code: "const sends = e.key === 'Enter' && (e.metaKey || e.ctrlKey);", filename: "/repo/web/src/shortcut.ts" },
+  ],
+  invalid: [
+    { code: "if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) submit();", filename: elsewhere, errors: sendsNow },
+    { code: "if (event.defaultPrevented || event.key !== 'Enter' || !(event.metaKey || event.ctrlKey)) leave();", filename: elsewhere, errors: sendsNow },
+    { code: "const sends = (e.ctrlKey || e.metaKey) && 'Enter' === e.key;", filename: "/repo/web/src/flow/shortcut.ts", errors: sendsNow },
+  ],
+});
+
 const web = join(import.meta.dirname, "..");
 const sources = (dir: string): string[] =>
   readdirSync(join(web, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? sources(`${dir}${e.name}/`) : /\.tsx?$/.test(e.name) ? [`${dir}${e.name}`] : []));

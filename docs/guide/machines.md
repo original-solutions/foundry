@@ -4,19 +4,19 @@ The machines view shows every machine in your fleet as a card: whether it is onl
 
 Open the machines view from **Machines** in the top bar, on every page, or from the **Machines** tab of the bottom bar on a phone. It has its own URL, `/machines`. You can also pick **Machines** in the jump palette.
 
-![The machines view with one machine, studio, marked This machine and Coordinator: its version, its limits, Full with the limits it is at or over, its load graph, free memory and disk, terminals by state a line such as 4 workspaces · 3 sessions and Open the Flow board, with the Utilisation section starting below](images/machines-overview.png)
+![The machines view with a card for each machine: its marks, such as Coordinator and This machine, its version, limits and coordinator order, New task here, its terminals by state, a line such as 3 workspaces · 3 sessions and Open the Flow board](images/machines-overview.png)
 
 ## Read a machine's card
 
 Each card holds:
 
-- **Name and status.** A green dot and `online`, with how long ago the page last heard from the machine, such as `heard 4 s ago`. Or a red dot and `offline`. **This machine** marks the machine whose page you are on. **Coordinator** marks the machine that holds the coordinator role now: every change to the fleet's shared settings goes through it. **Paused** marks a machine whose session limit is 0: Foundry places no new runs there. See [Pause a machine](settings.md#pause-a-machine). **Settings**, at the right, opens the machine's page in Settings. Under the name is the machine's id.
+- **Name and status.** A green dot and `online`, with how long ago the page last heard from the machine, such as `heard 4 s ago`. Or a red dot and `offline`. **This machine** marks the machine whose page you are on. **Coordinator** marks the machine that holds the coordinator role now: every change to the fleet's shared settings goes through it. **Paused** marks a machine whose **Take new work** switch is off in Settings, or whose session limit is 0: Foundry places no new runs there. See [Pause a machine](settings.md#pause-a-machine). **Settings**, at the right, opens the machine's page in Settings. Under the name is the machine's id.
 - **Version, limits and order.** The version the machine runs, with any release waiting on it, such as `Version 0.9.0 · v0.9.1 waiting`. Its limits, such as `At most 3 sessions · load 1.5 per core · 10 GB disk free`, or **No limits**. With two or more machines, its place in the coordinator order, such as `Coordinator order 1 of 2`.
 - **Load per core.** The big number is the machine's load divided by its cores. It turns amber from 0.70 and red at 1.00 or more. The graph under it covers the last ten minutes, or the time since you opened the page if that is shorter, and the dashed line is 1.00. The page draws what it has seen since it opened, so a fresh page starts with a short line.
 - **Memory free**, **Disk free** and **Sessions.** Free memory has its own small graph. **Sessions** counts the sessions running on the machine.
 - **What fills the disk.** A bar in six parts: **Worktrees**, **Build files**, **Project clones**, **Foundry**, **Other** and **Free**, each named with its size under the bar. Under that is how old the numbers are, such as `Measured 24 min ago`, and **Storage**, which opens the machine's [Storage page](#storage). Foundry measures a disk five minutes after it starts and then about once an hour, and this page asks each online machine for its newest numbers when you open it and every ten minutes after. Before the first measurement the card reads `Not measured yet`. When the newest read fails, the card says why and keeps the numbers it had. When the parts do not add up to the disk, **Other** reads `not known`, and the card shows the sizes with no bar. An offline machine has no bar. A machine on an older Foundry reads `Update this machine to see its storage.`
 - **Terminals by state.** A bar and a count for each state: needs you, working, ready and so on, most urgent first.
-- **Room for the next task.** **Foundry's pick** if a task Foundry places would go to this machine now (shown with two or more machines), **Has room** if it is online and under its limits, or **Full** with the limits it is at or over, such as `load 1.8 over limit 1.5`. **New task here** opens the New task box set to this machine.
+- **Room for the next task.** **Foundry's pick** if a task Foundry places would go to this machine now (shown with two or more machines), **Has room** if it is online and under its limits, **Full** with the limits it is at or over, such as `load 1.8 over limit 1.5`, or **Paused** and `takes no new work` if its **Take new work** switch is off. **New task here** opens the New task box set to this machine.
 - **Workspaces.** A line such as `2 workspaces · 3 sessions`, and under it **Open the Flow board**, which opens the Flow board.
 
 The cards follow the coordinator order, then any machine not in it yet.
@@ -96,7 +96,7 @@ A machine's limits are the most it should take on: its sessions, its load per co
 
 A machine at or over a limit is skipped when you let Foundry choose a machine for a new task. If you pick the machine yourself, the task still starts, and the New task box tells you so.
 
-A session limit of 0 pauses the machine, and its card says **Paused**. [Pause a machine](settings.md#pause-a-machine) says how to pause one and resume it.
+A session limit of 0 pauses the machine, and so does turning off **Take new work** on its page in Settings. Its card then says **Paused**. [Pause a machine](settings.md#pause-a-machine) says how the two differ, and how to resume it.
 
 ![The New task box after Start, with a warning that studio is over its limits: sessions 4 over limit 3](images/machines-over-limits.png)
 

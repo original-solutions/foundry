@@ -94,7 +94,7 @@ pub(crate) fn readable<T>(
 }
 
 fn project_name(settings: &SharedSettings, id: ProjectId) -> Option<String> {
-    let project = settings.projects.iter().find(|p| p.id == id)?;
+    let project = settings.project(id)?;
     Some(project.name.clone())
 }
 

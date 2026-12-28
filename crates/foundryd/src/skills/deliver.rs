@@ -23,12 +23,8 @@ pub fn plugin(folder: &Path) -> PathBuf {
 
 pub fn end(data_dir: &Path, id: SessionId) {
     let folder = folder(data_dir, id);
-    match fs::remove_dir_all(&folder) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => {
-            tracing::warn!(session = %id, "skills: cannot remove {}: {e}", folder.display());
-        }
+    if let Err(e) = crate::removal::gone(fs::remove_dir_all(&folder)) {
+        tracing::warn!(session = %id, "skills: cannot remove {}: {e}", folder.display());
     }
     if let Some(parent) = folder.parent() {
         let _ = fs::remove_dir(parent);

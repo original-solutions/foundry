@@ -351,3 +351,22 @@ async fn an_added_key_and_its_url_are_in_no_log_line_record_or_answer() {
         assert!(!text.contains("proxy-marker"), "a URL was shown");
     }
 }
+
+mod antigravity {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_key_for_antigravity_is_refused_in_its_own_sentence_and_nothing_is_kept() {
+        let on = Serving::new(true).await;
+        for body in [claude(), codex()] {
+            let body = with(body, "provider", json!("antigravity"));
+            let (status, answer) = on.add(&body).await;
+            assert_eq!(status, 422, "{answer}");
+            assert_eq!(
+                serde_json::from_str::<Value>(&answer).unwrap(),
+                json!({ "error": "Antigravity uses the Google account signed in on each machine." })
+            );
+            on.holds_nothing();
+        }
+    }
+}
