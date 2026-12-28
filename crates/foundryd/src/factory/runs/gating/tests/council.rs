@@ -878,6 +878,11 @@ mod paused {
 }
 
 mod start {
+    use foundry_proto::factory::{
+        AccountKind, AccountRecord, AccountStatus, AgentCan, AgentHeld, IdentityKey, Plan, Provider,
+    };
+    use foundry_proto::ids::AccountId;
+
     use super::*;
 
     #[test]
@@ -992,6 +997,157 @@ mod start {
             (seat.model.as_str(), seat.effort.as_str()),
             ("sonnet", "low")
         );
+    }
+
+    fn with_a_codex_seat() -> MachineHeld {
+        MachineHeld {
+            agents: vec![AgentHeld {
+                provider: Provider::Codex,
+                version: Some("0.180.0".into()),
+                models: Vec::new(),
+                seat: AgentCan {
+                    can: true,
+                    why: None,
+                },
+                build: AgentCan::default(),
+                signed_in: None,
+            }],
+            ..gate_machine()
+        }
+    }
+
+    fn openai_key() -> AccountRecord {
+        let id = AccountId::random();
+        AccountRecord {
+            id,
+            owner: machine(),
+            provider: Provider::Codex,
+            kind: AccountKind::ApiKey,
+            identity: IdentityKey::new("key", "council"),
+            email: "council".into(),
+            plan: Plan::default(),
+            directory: format!("/accounts/{id}"),
+            default_login: false,
+            status: AccountStatus::Ready,
+            at_limit: None,
+            removed: false,
+        }
+    }
+
+    fn put_a_seat_on_codex(flow: &mut Flow) {
+        flow.settings.council.shipping_risk = CouncilSeat {
+            codex: Some(foundry_proto::factory::AgentModel {
+                model: "gpt-5.5-codex".into(),
+                effort: "xhigh".into(),
+            }),
+            model: Some("sonnet".into()),
+            effort: Some("low".into()),
+        };
+    }
+
+    fn its_machine_has(flow: &mut Flow, held: MachineHeld, keys: Vec<AccountRecord>) {
+        let gate = Some((flow.k, SessionState::Finished));
+        let view = built_at(&flow.run, SessionState::Idle, gate, None, flow.turn);
+        flow.rig.view = keys
+            .into_iter()
+            .fold(view.held(machine(), held), |view, key| view.account(key))
+            .build();
+    }
+
+    fn cannot_seat() -> MachineHeld {
+        let mut held = with_a_codex_seat();
+        held.agents[0].seat = AgentCan {
+            can: false,
+            why: Some("codex sandbox exited with code 1".into()),
+        };
+        held
+    }
+
+    fn waits_for(step: GateStep, because: &str) {
+        let GateStep::Waiting { reason } = step else {
+            panic!("{step:?}");
+        };
+        assert!(
+            reason.starts_with("waiting for its machine: ") && reason.contains(because),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn a_council_waits_while_its_machine_cannot_run_its_codex_seat() {
+        for (held, keys, because) in [
+            (gate_machine(), vec![openai_key()], "Codex"),
+            (
+                cannot_seat(),
+                vec![openai_key()],
+                "codex sandbox exited with code 1",
+            ),
+            (with_a_codex_seat(), Vec::new(), "OpenAI API key"),
+        ] {
+            let mut flow = begin(Review::Council);
+            flow.requested();
+            put_a_seat_on_codex(&mut flow);
+            its_machine_has(&mut flow, held, keys);
+            let before = flow.steps();
+            for _ in 0..12 {
+                waits_for(flow.go(), because);
+                flow.rig.clock.advance(Duration::from_secs(60 * 60));
+            }
+            assert!(flow.starts().is_empty());
+            assert_eq!(flow.steps(), before);
+
+            its_machine_has(&mut flow, with_a_codex_seat(), vec![openai_key()]);
+            assert_eq!(flow.go(), GateStep::Running);
+            assert!(flow.has("council-started "));
+            assert_eq!(flow.starts().len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_waiting_council_is_not_started_again_until_its_machine_can_run_its_codex_seat() {
+        let mut flow = begin(Review::Council);
+        flow.started();
+        put_a_seat_on_codex(&mut flow);
+        its_machine_has(&mut flow, with_a_codex_seat(), Vec::new());
+        let asked = |flow: &Flow| {
+            flow.rig.clock.advance(COUNCIL_START_EVERY);
+            flow.rig
+                .worker
+                .on_council_state(Ok(CouncilReviewRead::Waits {
+                    reason: "the seat's key was refused".into(),
+                }));
+            flow.go()
+        };
+        for _ in 0..3 {
+            waits_for(asked(&flow), "OpenAI API key");
+        }
+        assert_eq!(flow.starts().len(), 1);
+
+        its_machine_has(&mut flow, with_a_codex_seat(), vec![openai_key()]);
+        asked(&flow);
+        assert_eq!(flow.starts().len(), 2);
+    }
+
+    #[test]
+    fn a_codex_seat_is_sent_its_agent_its_model_and_its_effort_and_the_others_stay() {
+        let mut flow = begin(Review::Council);
+        flow.requested();
+        put_a_seat_on_codex(&mut flow);
+        its_machine_has(&mut flow, with_a_codex_seat(), vec![openai_key()]);
+        flow.go();
+
+        let starts = flow.starts();
+        for seat in &starts[0].seats {
+            if seat.lens == CouncilLens::ShippingRisk {
+                assert_eq!(seat.provider, Provider::Codex);
+                assert_eq!(
+                    (seat.model.as_str(), seat.effort.as_str()),
+                    ("gpt-5.5-codex", "xhigh")
+                );
+            } else {
+                assert_eq!(seat.provider, Provider::Claude);
+            }
+        }
     }
 
     #[test]

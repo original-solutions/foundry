@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use foundry_proto::factory::RunId;
+use foundry_proto::factory::{Provider, RunId};
 use foundry_proto::ids::{SessionId, WorkspaceId};
 use foundry_proto::settings::CouncilLens;
 use futures::future::BoxFuture;
@@ -115,6 +115,8 @@ pub(crate) trait CouncilHost: Send + Sync + 'static {
         first: Message,
     ) -> BoxFuture<'static, Result<SessionId, Refused>>;
 
+    fn codex_ready(&self) -> BoxFuture<'static, Result<(), Refused>>;
+
     fn look(&self, session: SessionId, turn: u64) -> BoxFuture<'static, Look>;
 
     fn send(&self, session: SessionId, message: Message) -> BoxFuture<'static, Result<(), Unsent>>;
@@ -124,8 +126,11 @@ pub(crate) trait CouncilHost: Send + Sync + 'static {
     fn end(&self, session: SessionId) -> BoxFuture<'static, ()>;
 }
 
-fn refused(failed: Failed) -> Refused {
+fn refused(failed: Failed, provider: Provider) -> Refused {
     match failed {
+        Failed::Session(SessionError::Account { said, .. }) if provider == Provider::Codex => {
+            Refused::Account(redact(&said))
+        }
         Failed::Session(SessionError::Account { reason, .. }) => {
             Refused::Account(reason.to_owned())
         }
@@ -218,6 +223,7 @@ impl CouncilHost for LiveCouncil {
     ) -> BoxFuture<'static, Result<SessionId, Refused>> {
         let workspaces = self.workspaces.clone();
         let sessions = self.sessions.clone();
+        let provider = start.provider;
         Box::pin(async move {
             workspaces
                 .start_in(workspace, move |worktree| async move {
@@ -227,7 +233,17 @@ impl CouncilHost for LiveCouncil {
                         .map_err(Failed::Session)
                 })
                 .await
-                .map_err(refused)
+                .map_err(|failed| refused(failed, provider))
+        })
+    }
+
+    fn codex_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
+        let sessions = self.sessions.clone();
+        Box::pin(async move {
+            sessions
+                .codex_seat_ready()
+                .await
+                .map_err(|error| refused(Failed::Session(error), Provider::Codex))
         })
     }
 
@@ -700,7 +716,7 @@ impl Job {
             Ok(seen) => seen,
             Err(why) => return could(CouncilNoRun::Unprepared, why, None),
         };
-        let mut opened: Vec<(CouncilSeatStart, SessionId)> = Vec::new();
+        let mut asked: Vec<&CouncilSeatStart> = Vec::new();
         for lens in CouncilLens::ALL {
             let Some(seat) = self.start.seats.iter().find(|seat| seat.lens == lens) else {
                 return could(
@@ -709,13 +725,46 @@ impl Job {
                     None,
                 );
             };
+            asked.push(seat);
+        }
+        let on_codex = |seat: &&CouncilSeatStart| seat.provider == Provider::Codex;
+        if asked.iter().any(on_codex) {
+            match self.host.codex_ready().await {
+                Ok(()) => {}
+                Err(Refused::Account(reason)) => return CouncilReviewRead::Waits { reason },
+                Err(Refused::Other(why)) => {
+                    return could(
+                        CouncilNoRun::StartFailed,
+                        format!("a Codex seat's account was not read: {why}"),
+                        None,
+                    );
+                }
+            }
+        }
+        asked.sort_by_key(on_codex);
+        let mut opened: Vec<(CouncilSeatStart, SessionId)> = Vec::new();
+        for seat in asked {
+            let lens = seat.lens;
+            let brief = match seat.provider {
+                Provider::Codex => match tokio::fs::canonicalize(worktree).await {
+                    Ok(whole) => council::codex_brief(lens, &whole),
+                    Err(error) => {
+                        let why = format!("the worktree is not resolved: {error}");
+                        return could(CouncilNoRun::Unprepared, why, None);
+                    }
+                },
+                Provider::Claude | Provider::Antigravity | Provider::Grok | Provider::Unknown => {
+                    council::brief(lens)
+                }
+            };
             let start = CouncilStart {
+                provider: seat.provider,
                 project: self.start.project,
                 lens,
                 model: seat.model.clone(),
                 effort: seat.effort.clone(),
             };
-            let first = Message::new(council::SEAT_LINE.to_owned(), council::brief(lens));
+            let first = Message::new(council::SEAT_LINE.to_owned(), brief);
             match seats.open(self.workspace, start, first, stopped).await {
                 Ok(session) => opened.push((seat.clone(), session)),
                 Err(Refused::Account(reason)) => return CouncilReviewRead::Waits { reason },
@@ -728,6 +777,7 @@ impl Job {
                 }
             }
         }
+        opened.sort_by_key(|(seat, _)| seat.lens as u8);
         let sessions: Vec<SessionId> = opened.iter().map(|(_, session)| *session).collect();
         let begun = Instant::now();
         let cap = begun + self.cap;
@@ -983,6 +1033,10 @@ pub(crate) mod test_hosts {
             Box::pin(async { Err(Refused::Other("no workspace".to_owned())) })
         }
 
+        fn codex_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
+            Box::pin(async { Ok(()) })
+        }
+
         fn look(&self, _session: SessionId, _turn: u64) -> BoxFuture<'static, Look> {
             Box::pin(async { Look::Gone })
         }
@@ -1022,6 +1076,10 @@ pub(crate) mod test_hosts {
             first: Message,
         ) -> BoxFuture<'static, Result<SessionId, Refused>> {
             Unfound.start(workspace, start, first)
+        }
+
+        fn codex_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
+            Unfound.codex_ready()
         }
 
         fn look(&self, session: SessionId, turn: u64) -> BoxFuture<'static, Look> {
@@ -1083,6 +1141,8 @@ pub(crate) mod review_base_fetch {
 
     pub(crate) struct Gate {
         pub(crate) dir: tempfile::TempDir,
+        pub(crate) me: MachineId,
+        pub(crate) store: Arc<Mutex<crate::store::Store>>,
         pub(crate) project: ProjectId,
         pub(crate) workspaces: Arc<Workspaces>,
         pub(crate) sessions: Arc<Sessions>,
@@ -1176,7 +1236,7 @@ pub(crate) mod review_base_fetch {
             let workspaces = Arc::new(workspaces);
             let sessions = Arc::new(Sessions::new(
                 me,
-                store,
+                store.clone(),
                 terminals,
                 &data,
                 crate::sessions::Config {
@@ -1209,6 +1269,8 @@ pub(crate) mod review_base_fetch {
             let worktree = workspaces.worktree(workspace).await.unwrap();
             Gate {
                 dir,
+                me,
+                store,
                 project,
                 workspaces,
                 sessions,
@@ -1314,6 +1376,128 @@ pub(crate) mod review_base_fetch {
         );
         assert!(!logged.text().contains("hunter2"), "{}", logged.text());
         assert!(!gate.holds(&base));
+    }
+}
+
+#[cfg(test)]
+#[cfg(not(macos_check))]
+mod live_codex_account {
+    use foundry_proto::factory::{
+        AccountKind, AccountRecord, AccountStatus, FactoryBody, IdentityKey, Plan,
+    };
+    use foundry_proto::ids::AccountId;
+
+    use super::review_base_fetch::Gate;
+    use super::*;
+    use crate::secrets::{MemorySecrets, Secrets as _};
+
+    struct Machine {
+        gate: Gate,
+        secrets: Arc<MemorySecrets>,
+    }
+
+    impl Machine {
+        async fn new() -> Self {
+            let gate = Gate::new().await;
+            let secrets = Arc::new(MemorySecrets::default());
+            let login = gate.sessions.login();
+            login.set_secrets(secrets.clone());
+            login.hold(gate.me, gate.store.clone(), None);
+            Self { gate, secrets }
+        }
+
+        fn account(&self, kind: AccountKind, label: &str, status: AccountStatus) -> IdentityKey {
+            let id = AccountId::random();
+            let directory = self.gate.root().join("accounts").join(id.to_string());
+            std::fs::create_dir_all(&directory).unwrap();
+            let identity = IdentityKey::new("key", label);
+            self.secrets
+                .set(&crate::accounts::key_name(id), &format!("sk-{label}"))
+                .unwrap();
+            self.gate
+                .store
+                .lock()
+                .unwrap()
+                .write_own_factory(
+                    self.gate.me,
+                    FactoryBody::Account(AccountRecord {
+                        id,
+                        owner: self.gate.me,
+                        provider: Provider::Codex,
+                        kind,
+                        identity: identity.clone(),
+                        email: label.into(),
+                        plan: Plan::default(),
+                        directory: directory.display().to_string(),
+                        default_login: false,
+                        status,
+                        at_limit: None,
+                        removed: false,
+                    }),
+                )
+                .unwrap();
+            identity
+        }
+
+        fn ordered(&self, order: Vec<IdentityKey>) {
+            let mut store = self.gate.store.lock().unwrap();
+            let mut held = store.settings().unwrap();
+            held.seq += 1;
+            held.accounts
+                .providers
+                .entry(Provider::Codex)
+                .or_default()
+                .order = order;
+            assert!(store.apply_settings(held).unwrap());
+        }
+
+        async fn ready(&self) -> Result<(), Refused> {
+            LiveCouncil::new(self.gate.workspaces.clone(), self.gate.sessions.clone())
+                .codex_ready()
+                .await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_ready_api_key_lets_the_council_start() {
+        let machine = Machine::new().await;
+        machine.account(AccountKind::ApiKey, "ours", AccountStatus::Ready);
+
+        assert_eq!(machine.ready().await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_machine_with_only_a_plan_refuses_with_the_sentence_that_asks_for_a_key() {
+        let machine = Machine::new().await;
+        machine.account(AccountKind::Subscription, "plan", AccountStatus::Ready);
+
+        assert_eq!(
+            machine.ready().await,
+            Err(Refused::Account(
+                "Codex factory work needs an OpenAI API key or an endpoint on this machine.".into()
+            ))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_first_key_that_is_at_limit_or_failed_refuses_though_the_next_is_ready() {
+        for (status, said) in [
+            (
+                AccountStatus::AtLimit,
+                "first hit its usage limit on this machine. Try again, or pick another account.",
+            ),
+            (
+                AccountStatus::Failed,
+                "first has completed no turn on this machine since it was added or since the vendor refused it. Try again, or check the account with its vendor.",
+            ),
+        ] {
+            let machine = Machine::new().await;
+            let first = machine.account(AccountKind::ApiKey, "first", status);
+            let next = machine.account(AccountKind::ApiKey, "next", AccountStatus::Ready);
+            machine.ordered(vec![first, next]);
+
+            assert_eq!(machine.ready().await, Err(Refused::Account(said.into())));
+        }
     }
 }
 
@@ -1465,6 +1649,7 @@ mod tests {
         copies: PathBuf,
         facts_limit: usize,
         scripts: Vec<Script>,
+        codex: Option<Refused>,
         seen: Mutex<Seen>,
     }
 
@@ -1477,11 +1662,25 @@ mod tests {
         }
 
         fn limited(repo: &Repo, scripts: Vec<Script>, facts_limit: usize) -> Scripted {
+            Scripted::of(repo, scripts, facts_limit, None)
+        }
+
+        fn without_codex(repo: &Repo, scripts: Vec<Script>, codex: Refused) -> Scripted {
+            Scripted::of(repo, scripts, FACTS_LIMIT, Some(codex))
+        }
+
+        fn of(
+            repo: &Repo,
+            scripts: Vec<Script>,
+            facts_limit: usize,
+            codex: Option<Refused>,
+        ) -> Scripted {
             Scripted(Arc::new(Inner {
                 worktree: repo.path.clone(),
                 copies: repo.copies(),
                 facts_limit,
                 scripts,
+                codex,
                 seen: Mutex::default(),
             }))
         }
@@ -1557,6 +1756,11 @@ mod tests {
                 seen.started.push((session, start, first));
                 Ok(session)
             })
+        }
+
+        fn codex_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
+            let refused = self.0.codex.clone();
+            Box::pin(async move { refused.map_or(Ok(()), Err) })
         }
 
         fn look(&self, session: SessionId, turn: u64) -> BoxFuture<'static, Look> {
@@ -1741,6 +1945,153 @@ mod tests {
                     *first,
                     Message::new(council::SEAT_LINE.to_owned(), council::brief(lens))
                 );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_codex_seat_starts_on_codex_with_the_brief_that_names_full_paths() {
+            let repo = repo();
+            let host = Scripted::new(&repo, vec![answers(yes(), None); 3]);
+            let mut start = start(&repo);
+            start.seats[1].provider = Provider::Codex;
+
+            let limit = Duration::from_secs(20);
+            let (_, done) = review_of(&host, &repo, start, limit, limit).await;
+
+            assert!(matches!(done, CouncilReviewRead::Done(_)), "{done:?}");
+            let worktree = std::fs::canonicalize(&repo.path).unwrap();
+            let mut started = host.started();
+            started.sort_by_key(|(_, start, _)| start.lens as u8);
+            for ((_, start, first), lens) in started.iter().zip(CouncilLens::ALL) {
+                let (provider, brief) = if lens == CouncilLens::ALL[1] {
+                    (Provider::Codex, council::codex_brief(lens, &worktree))
+                } else {
+                    (Provider::Claude, council::brief(lens))
+                };
+                assert_eq!(start.provider, provider);
+                assert_eq!(*first, Message::new(council::SEAT_LINE.to_owned(), brief));
+            }
+        }
+
+        mod mixed_accounts {
+            use super::*;
+
+            fn codex_on(repo: &Repo, lenses: &[CouncilLens]) -> CouncilReviewStart {
+                let mut start = start(repo);
+                for seat in &mut start.seats {
+                    if lenses.contains(&seat.lens) {
+                        seat.provider = Provider::Codex;
+                    }
+                }
+                start
+            }
+
+            async fn read_of(
+                host: &Scripted,
+                repo: &Repo,
+                start: CouncilReviewStart,
+            ) -> CouncilReviewRead {
+                let limit = Duration::from_secs(20);
+                review_of(host, repo, start, limit, limit).await.1
+            }
+
+            fn waits(reason: &str) -> CouncilReviewRead {
+                CouncilReviewRead::Waits {
+                    reason: reason.to_owned(),
+                }
+            }
+
+            #[tokio::test]
+            async fn no_seat_starts_while_the_account_of_a_codex_seat_is_refused() {
+                for at in 0..CouncilLens::ALL.len() {
+                    let repo = repo();
+                    let host = Scripted::without_codex(
+                        &repo,
+                        vec![answers(yes(), None); 3],
+                        Refused::Account("ours is at its limit".to_owned()),
+                    );
+                    let start = codex_on(&repo, &CouncilLens::ALL[at..=at]);
+
+                    let read = read_of(&host, &repo, start).await;
+
+                    assert_eq!(read, waits("ours is at its limit"));
+                    assert!(host.started().is_empty(), "the Codex seat is {at}");
+                }
+            }
+
+            #[tokio::test]
+            async fn an_account_that_cannot_be_read_starts_no_seat_and_is_start_failed() {
+                let repo = repo();
+                let host = Scripted::without_codex(
+                    &repo,
+                    vec![answers(yes(), None); 3],
+                    Refused::Other("the store is gone".to_owned()),
+                );
+                let start = codex_on(&repo, &CouncilLens::ALL[1..2]);
+
+                let read = read_of(&host, &repo, start).await;
+
+                assert_eq!(
+                    read,
+                    could(
+                        CouncilNoRun::StartFailed,
+                        "a Codex seat's account was not read: the store is gone".to_owned(),
+                        None,
+                    )
+                );
+                assert!(host.started().is_empty());
+            }
+
+            #[tokio::test]
+            async fn a_council_with_no_codex_seat_asks_nothing_of_codex() {
+                let repo = repo();
+                let host = Scripted::without_codex(
+                    &repo,
+                    vec![answers(yes(), None); 3],
+                    Refused::Account("no key".to_owned()),
+                );
+
+                let read = read_of(&host, &repo, start(&repo)).await;
+
+                assert!(matches!(read, CouncilReviewRead::Done(_)), "{read:?}");
+            }
+
+            #[tokio::test]
+            async fn a_refused_claude_account_starts_no_codex_seat_that_comes_before_it() {
+                let repo = repo();
+                let refused = Script {
+                    start: Some(Refused::Account("signed out".to_owned())),
+                    ..Script::default()
+                };
+                let host = Scripted::new(&repo, vec![refused]);
+                let start = codex_on(&repo, &CouncilLens::ALL[..2]);
+
+                let read = read_of(&host, &repo, start).await;
+
+                assert_eq!(read, waits("signed out"));
+                assert!(host.started().is_empty());
+            }
+
+            #[tokio::test]
+            async fn each_verdict_stays_with_its_lens_when_a_codex_seat_comes_first() {
+                let repo = repo();
+                let nth = |at: usize| format!("Started at {at}. {}", yes());
+                let scripts = (0..3).map(|at| answers(nth(at), None)).collect();
+                let host = Scripted::new(&repo, scripts);
+                let start = codex_on(&repo, &CouncilLens::ALL[..1]);
+
+                let read = read_of(&host, &repo, start).await;
+
+                let CouncilReviewRead::Done(done) = read else {
+                    panic!("{read:?}");
+                };
+                let said: Vec<(CouncilLens, String)> = done
+                    .seats
+                    .into_iter()
+                    .map(|seat| (seat.lens, seat.turn_one))
+                    .collect();
+                let [first, second, third] = CouncilLens::ALL;
+                assert_eq!(said, [(first, nth(2)), (second, nth(0)), (third, nth(1))]);
             }
         }
 
@@ -3030,23 +3381,36 @@ mod tests {
                 let failed = Failed::Session(refusal.refused("a@example.com", "box"));
 
                 assert_eq!(
-                    refused(failed),
+                    refused(failed, Provider::Claude),
                     Refused::Account(refusal.reason().to_owned())
                 );
             }
-            let other = refused(Failed::Session(SessionError::Refused(format!(
-                "no room at {SECRET}"
-            ))));
-            let unwritten = refused(Failed::Unwritten(
-                PathBuf::from("/tree"),
-                "not written".to_owned(),
-            ));
+            let other = refused(
+                Failed::Session(SessionError::Refused(format!("no room at {SECRET}"))),
+                Provider::Claude,
+            );
+            let unwritten = refused(
+                Failed::Unwritten(PathBuf::from("/tree"), "not written".to_owned()),
+                Provider::Claude,
+            );
 
             assert!(
                 matches!(&other, Refused::Other(why) if why.contains("no room") && !why.contains("pw0123")),
                 "{other:?}"
             );
             assert_eq!(unwritten, Refused::Other("not written".to_owned()));
+        }
+
+        #[test]
+        fn a_codex_seat_with_no_key_or_endpoint_waits_with_the_sentence_that_says_what_to_add() {
+            let failed = Failed::Session(Refusal::NoFactoryKey.refused("", "box"));
+
+            assert_eq!(
+                refused(failed, Provider::Codex),
+                Refused::Account(
+                    "Codex factory work needs an OpenAI API key or an endpoint on box.".to_owned()
+                )
+            );
         }
     }
 

@@ -52,14 +52,15 @@ use axum::routing::post;
 use bytes::Bytes;
 use foundry_holder::protocol::Request as HolderRequest;
 use foundry_holder::pty::Pty;
-use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::record::AnyRecord;
+use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, SessionId, TerminalId, WorkspaceId};
+use foundry_proto::record::{AnyRecord, Origin};
 use foundry_proto::state::SessionState;
+use foundry_proto::units::EpochMs;
 use foundryd::factory::messages::Message;
 use foundryd::secrets::{Edit, GITHUB_PREFIX, Secrets, SecretsError};
 use foundryd::sessions::factory::{BODY_PATH, FactoryStart};
 use foundryd::sessions::state::{Event, Hook, next_state};
-use foundryd::sessions::{Config, Sessions, claude};
+use foundryd::sessions::{Config, Sessions, StartChoice, claude};
 use foundryd::store::Store;
 use foundryd::terminals::Terminals;
 use serde_json::Value;
@@ -1699,6 +1700,35 @@ fn declare_an_unreachable_mcp_server(folder: &Path) {
     std::fs::write(folder.join(".mcp.json"), mcp.to_string()).unwrap();
 }
 
+async fn start_scheduled(h: &Harness, prompt: &str) -> SessionId {
+    let choice = StartChoice {
+        origin: Some(Origin::Scheduled {
+            schedule: ScheduleId::random(),
+            slot: EpochMs(1_766_400_000_000),
+        }),
+        ..StartChoice::default()
+    };
+    let id = h
+        .sessions
+        .start_chosen(
+            WorkspaceId::random(),
+            &h.worktree,
+            &model(),
+            Some(prompt),
+            &choice,
+        )
+        .await
+        .unwrap_or_else(|error| panic!("the start failed: {error}"));
+    let path = h.data.path().join("sessions").join(format!("{id}.json"));
+    let settings: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(
+        settings.get("skipDangerousModePermissionPrompt"),
+        None,
+        "the session was started as a person's, which skips permission prompts"
+    );
+    id
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
 async fn a_long_skill_prompt_loads_the_skill_and_its_body_is_read_unasked() {
@@ -1730,13 +1760,10 @@ async fn a_long_skill_prompt_loads_the_skill_and_its_body_is_read_unasked() {
         &[(".claude/skills/x/SKILL.md", &skill)],
     )
     .await;
-    let (sessions, terminals, posted) = (&h.sessions, &h.terminals, &h.posted);
+    let (terminals, posted) = (&h.terminals, &h.posted);
     eprintln!("permission mode: default");
 
-    let id = sessions
-        .start_with(WorkspaceId::random(), &h.worktree, &model(), Some(&prompt))
-        .await
-        .unwrap_or_else(|error| panic!("the start failed: {error}"));
+    let id = start_scheduled(&h, &prompt).await;
     let terminal = terminal_of(&h.store, h.me, id);
     let screen = || async {
         terminals
@@ -2571,11 +2598,7 @@ mod hub {
     async fn begin(h: &Harness, start: &Start) -> SessionId {
         let workspace = WorkspaceId::random();
         let result = match start {
-            Start::Plain(prompt) => {
-                h.sessions
-                    .start_with(workspace, &h.worktree, &model(), Some(prompt))
-                    .await
-            }
+            Start::Plain(prompt) => return start_scheduled(h, prompt).await,
             Start::Factory(body) => {
                 h.sessions
                     .start_factory(
@@ -6464,6 +6487,7 @@ mod council_seat {
                 WorkspaceId::random(),
                 &h.worktree,
                 CouncilStart {
+                    provider: foundry_proto::factory::Provider::Claude,
                     project: ProjectId::random(),
                     lens: CouncilLens::Correctness,
                     model: model(),
@@ -7058,6 +7082,7 @@ mod council_review_seats {
                     workspace,
                     &h.worktree,
                     CouncilStart {
+                        provider: foundry_proto::factory::Provider::Claude,
                         project,
                         lens,
                         model: model(),
