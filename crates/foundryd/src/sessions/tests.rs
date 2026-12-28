@@ -18268,29 +18268,25 @@ mod grok_sessions {
         async fn a_later_event_gives_the_transcript_the_first_one_lacked() {
             let grok = Grok::new(PROMPTED).await;
             let (_, id, conversation) = grok.at_work(AccountStatus::Ready).await;
-            let start = event("SessionStart", "conv-next", json!({"source": "new"}));
-            assert_eq!(grok.send(id, &start).await, 204);
-            assert_eq!(grok.conversation(id).as_deref(), Some("conv-next"));
+            let body = grok.f.record(id).unwrap().body;
+            assert!(body.transcript.is_some(), "{body:?}");
             assert_ne!(conversation, "conv-next");
-            assert_eq!(grok.f.record(id).unwrap().body.transcript, None);
 
             let path = "/home/x/sessions/conv-next/updates.jsonl";
-            let next = with(
+            let start = event("SessionStart", "conv-next", json!({"source": "new"}));
+            let first = prompted("conv-next", "p8");
+            let named = with(
                 prompted("conv-next", "p9"),
                 json!({"transcript_path": path}),
             );
-            assert_eq!(grok.send(id, &next).await, 204);
-
-            let body = grok.f.record(id).unwrap().body;
-            assert_eq!(body.transcript.as_deref(), Some(path));
-            let bare = event(
-                "Notification",
-                "conv-next",
-                json!({"notification_type": "permission_prompt"}),
-            );
-            assert_eq!(grok.send(id, &bare).await, 204);
-            let body = grok.f.record(id).unwrap().body;
-            assert_eq!(body.transcript.as_deref(), Some(path));
+            let bare = prompted("conv-next", "p10");
+            assert_eq!(grok.send(id, &start).await, 204);
+            for (payload, transcript) in [(first, None), (named, Some(path)), (bare, Some(path))] {
+                assert_eq!(grok.send(id, &payload).await, 204);
+                let body = grok.f.record(id).unwrap().body;
+                assert_eq!(body.conversation.as_deref(), Some("conv-next"));
+                assert_eq!(body.transcript.as_deref(), transcript, "{payload}");
+            }
         }
 
         #[tokio::test]
