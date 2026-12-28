@@ -206,7 +206,7 @@ macOS 27.2.1 (arm64) and Ubuntu 26.04.1 (x86_64), both with Grok Build 1.0.116 a
 
 Tom then decided that sessions on Foundry do not ask, so GK6 starts Grok with `--permission-mode bypassPermissions`, and R4 asks whether that works.
 
-**What R4's results prove.** Grok changed a file and ran a command without asking. The runs did not tell an edit made with Grok's own edit tool from one made through the shell. The test was made stricter after them: it now passes an edit only when no shell command ran, and a command only when the shell ran that command. Nobody has run the stricter test.
+**What R4's results prove.** Grok changed a file and ran a command without asking. The runs did not tell an edit made with Grok's own edit tool from one made through the shell. The test was made stricter after them: it now passes an edit only when Grok called no shell command, and a command only when the shell ran that command. Nobody has run the stricter test.
 
 ## What `grok --version` and `grok models` print
 

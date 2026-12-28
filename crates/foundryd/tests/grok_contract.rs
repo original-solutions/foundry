@@ -1074,11 +1074,13 @@ fn runs_unasked(run: &Run, made: impl Fn() -> bool, command: &str) {
         made(),
         "not produced: the turn ended and Grok did not make the change"
     );
-    let mut ran = run.posted.all();
-    ran.retain(|hook| is(hook, "PostToolUse") && is_of_the_shell(hook));
+    let mut shell = run.posted.all();
+    shell.retain(is_of_the_shell);
     let with_the_tool = match command {
-        "" => ran.is_empty(),
-        command => ran.iter().any(|hook| says(hook, command)),
+        "" => shell.is_empty(),
+        command => shell
+            .iter()
+            .any(|hook| is(hook, "PostToolUse") && says(hook, command)),
     };
     assert!(
         with_the_tool,
@@ -2536,6 +2538,9 @@ mod rig {
         let shell = after("run_terminal_command", "touch a");
         let edit = after("search_replace", "");
         let look = after("read_file", "");
+        let tried = before_tool("run_terminal_command", "touch a", "");
+        let mut broke = tried.clone();
+        broke["hookEventName"] = json!("PostToolUseFailure");
         let turn = |tools: &[&Value]| {
             let mut hooks = vec![start.clone(), prompt.clone()];
             hooks.extend(tools.iter().map(|tool| (*tool).clone()));
@@ -2554,6 +2559,9 @@ mod rig {
             (turn(&[&request("")]), true, "", "Grok asked for approval"),
             (turn(&[&edit]), false, "", "not produced: the turn ended"),
             (turn(&[&look, &shell]), true, "", another),
+            (turn(&[&look, &tried]), true, "", another),
+            (turn(&[&look, &broke]), true, "", another),
+            (turn(&[&tried, &broke]), true, "touch a", another),
             (turn(&[&edit]), true, "touch a", another),
             (turn(&[&shell, &edit]), true, "touch b", another),
         ] {
