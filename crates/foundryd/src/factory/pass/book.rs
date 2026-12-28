@@ -1136,6 +1136,7 @@ mod codex_seats {
                                 why: None,
                             },
                             build: AgentCan::default(),
+                            signed_in: None,
                         }],
                         ..Default::default()
                     },

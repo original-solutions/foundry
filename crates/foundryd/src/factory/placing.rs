@@ -3367,6 +3367,7 @@ mod tests {
                         models: Vec::new(),
                         seat,
                         build: AgentCan::default(),
+                        signed_in: None,
                     })
                     .into_iter()
                     .collect(),

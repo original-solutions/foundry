@@ -1010,6 +1010,7 @@ mod start {
                     why: None,
                 },
                 build: AgentCan::default(),
+                signed_in: None,
             }],
             ..gate_machine()
         }

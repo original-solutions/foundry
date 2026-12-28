@@ -721,7 +721,9 @@ impl Job {
                         return could(CouncilNoRun::Unprepared, why, None);
                     }
                 },
-                Provider::Claude | Provider::Unknown => council::brief(lens),
+                Provider::Claude | Provider::Antigravity | Provider::Unknown => {
+                    council::brief(lens)
+                }
             };
             let start = CouncilStart {
                 provider: seat.provider,
