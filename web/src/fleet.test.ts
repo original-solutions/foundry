@@ -4,6 +4,7 @@ import { apply, applyBatch, buildSessionHeld, buildSessionLetGo, offlineCount, w
 import type { AccountRecord } from "./generated/wire";
 import type { Glyph } from "./labels";
 import { factoryStatus, heldUp, liveRun, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
+import stateSnapshot from "./state_snapshot_cases.json?raw";
 import shared from "./supersede_cases.json?raw";
 
 const full = (records: AnyRecord[]): UiMessage => ({ type: "state", protocol: 1, records, settings: settings() });
@@ -1556,5 +1557,36 @@ describe("workspaceIn", () => {
 
   it("gives nothing for a workspace no machine holds", () => {
     expect(workspaceIn(machines, "w3")).toBeUndefined();
+  });
+});
+
+describe("the state snapshot without its unreferenced deleted records", () => {
+  const NOW = 1_800_000_000_000;
+  const { cases } = JSON.parse(stateSnapshot) as { cases: { about: string; kept: boolean; record: AnyRecord }[] };
+  const [first, second] = [cases[0].record.owner, cases[1].record.owner];
+  const everything = cases.map((c) => c.record);
+  const kept = cases.filter((c) => c.kept).map((c) => c.record);
+  const both = settings({ machines: [{ id: first, name: "studio", address: "", key: "" }, { id: second, name: "laptop", address: "", key: "" }] });
+  const view = (records: AnyRecord[], online?: string[]) => fleet(records, both, {}, online, undefined, { now: NOW });
+
+  it("leaves records out", () => {
+    expect(kept.length).toBeLessThan(everything.length);
+  });
+
+  it.each([undefined, [], [first], [first, second]])("shows the same fleet, with %j online", (online) => {
+    const shown = view(kept, online);
+    expect(shown).toEqual(view(everything, online));
+    expect(shown.map((m) => m.workspaces.length)).toEqual([2, 1]);
+  });
+
+  it("lists the same settled sessions, each with its archived workspace's name and project", () => {
+    const settled = settledSessions(kept, NOW);
+    expect(settled).toEqual(settledSessions(everything, NOW));
+    expect(settled.map((s) => [s.name, s.workspace, s.archived ?? false, s.project])).toEqual([
+      ["settled", "settled", true, undefined],
+      ["live", "live", false, undefined],
+      ["build", "build", true, "00000000-0000-4000-8000-0000000000a1"],
+      ["renamed", "other-settled", true, undefined],
+    ]);
   });
 });

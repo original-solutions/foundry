@@ -14,6 +14,7 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{Capabilities, PROTOCOL, UiMessage};
+use foundry_proto::record::AnyRecord;
 use foundry_proto::settings::SharedSettings;
 use serde::Serialize;
 
@@ -107,6 +108,10 @@ pub(super) fn read_helds(store: &mut Store) -> Result<HeldRead, StoreError> {
     Ok((versions, store.helds()?))
 }
 
+fn snapshot_records(records: Vec<AnyRecord>) -> Vec<AnyRecord> {
+    records
+}
+
 async fn full_state_for(
     api: &Api,
     online: &BTreeSet<MachineId>,
@@ -131,7 +136,7 @@ async fn full_state_for(
     let acting = Some(crate::coordinator::acting(&settings.priority, online));
     let state = UiMessage::State {
         protocol: PROTOCOL,
-        records,
+        records: snapshot_records(records),
         settings: shown(settings),
         online: Some(heard),
         held,
@@ -1802,7 +1807,7 @@ mod factory_events {
                 store.apply_factory(&record, owner).unwrap();
             }
 
-            async fn state_over_http(&self) -> UiMessage {
+            pub(super) async fn state_over_http(&self) -> UiMessage {
                 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
                 let mut stream = tokio::net::TcpStream::connect(self.addr).await.unwrap();
                 let request = format!(
@@ -1955,6 +1960,197 @@ mod factory_events {
             let third = load_events_meta(&served.api).await.unwrap();
             assert!(!Arc::ptr_eq(&second.accounts, &third.accounts));
             assert_eq!(*third.accounts, vec![newer]);
+        }
+    }
+
+    mod state_snapshot_filter {
+        use foundry_proto::record::{AnyRecord, Record};
+
+        use super::*;
+
+        #[derive(serde::Deserialize)]
+        struct Case {
+            about: String,
+            kept: bool,
+            record: AnyRecord,
+        }
+
+        fn cases() -> Vec<Case> {
+            #[derive(serde::Deserialize)]
+            struct Shared {
+                cases: Vec<Case>,
+            }
+            let shared: Shared = serde_json::from_str(include_str!(
+                "../../../../web/src/state_snapshot_cases.json"
+            ))
+            .unwrap();
+            shared.cases
+        }
+
+        fn records(cases: &[Case]) -> Vec<AnyRecord> {
+            cases.iter().map(|case| case.record.clone()).collect()
+        }
+
+        fn first_machine() -> MachineId {
+            cases()[0].record.owner()
+        }
+
+        fn owned_by(record: AnyRecord, owner: MachineId) -> AnyRecord {
+            match record {
+                AnyRecord::Workspace(r) => AnyRecord::Workspace(Record { owner, ..r }),
+                AnyRecord::Terminal(r) => AnyRecord::Terminal(Record { owner, ..r }),
+                AnyRecord::Session(r) => AnyRecord::Session(Record { owner, ..r }),
+                AnyRecord::MachineSample(r) => AnyRecord::MachineSample(Record { owner, ..r }),
+            }
+        }
+
+        fn named(record: &AnyRecord) -> (MachineId, u64) {
+            match record {
+                AnyRecord::Workspace(r) => (r.owner, r.version),
+                AnyRecord::Terminal(r) => (r.owner, r.version),
+                AnyRecord::Session(r) => (r.owner, r.version),
+                AnyRecord::MachineSample(r) => (r.owner, r.version),
+            }
+        }
+
+        fn abouts(cases: &[Case], sent: &[AnyRecord]) -> Vec<String> {
+            let sent: BTreeSet<_> = sent.iter().map(named).collect();
+            cases
+                .iter()
+                .filter(|case| sent.contains(&named(&case.record)))
+                .map(|case| case.about.clone())
+                .collect()
+        }
+
+        fn kept_abouts(cases: &[Case]) -> Vec<String> {
+            cases
+                .iter()
+                .filter(|case| case.kept)
+                .map(|case| case.about.clone())
+                .collect()
+        }
+
+        impl Served {
+            fn seed(&self) -> Vec<Case> {
+                let mut cases = cases();
+                let mut store = self.store.lock().unwrap();
+                for case in &mut cases {
+                    if case.record.owner() == first_machine() {
+                        case.record = owned_by(case.record.clone(), self.me);
+                    }
+                    store.apply(&case.record, case.record.owner()).unwrap();
+                }
+                cases
+            }
+
+            async fn first_frame(&self) -> UiMessage {
+                let url = format!("ws://{}/api/events", self.addr);
+                let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+                serde_json::from_str(&next_text(&mut socket).await).unwrap()
+            }
+        }
+
+        type Sent = (
+            Vec<AnyRecord>,
+            SharedSettings,
+            Option<Vec<MachineId>>,
+            BTreeMap<MachineId, foundry_proto::messages::MachineStatus>,
+        );
+
+        fn state(message: UiMessage) -> Sent {
+            match message {
+                UiMessage::State {
+                    records,
+                    settings,
+                    online,
+                    status,
+                    ..
+                } => (records, settings, online, status),
+                other => panic!("not a state: {other:?}"),
+            }
+        }
+
+        #[test]
+        fn keeps_exactly_the_records_the_cases_mark_kept_in_their_order() {
+            let cases = cases();
+            let kept = snapshot_records(records(&cases));
+            assert_eq!(abouts(&cases, &kept), kept_abouts(&cases));
+            let expected: Vec<AnyRecord> = cases
+                .iter()
+                .filter(|case| case.kept)
+                .map(|case| case.record.clone())
+                .collect();
+            assert_eq!(kept, expected);
+        }
+
+        #[test]
+        fn the_order_the_records_arrive_in_changes_nothing() {
+            let cases = cases();
+            let mut backwards = records(&cases);
+            backwards.reverse();
+            assert_eq!(
+                abouts(&cases, &snapshot_records(backwards)),
+                kept_abouts(&cases)
+            );
+        }
+
+        #[test]
+        fn the_machines_statuses_read_the_same_from_the_filtered_records() {
+            let all = records(&cases());
+            let kept = snapshot_records(all.clone());
+            assert!(kept.len() < all.len());
+            let settings = SharedSettings::default();
+            for online in [None, Some(vec![]), Some(vec![first_machine()])] {
+                assert_eq!(
+                    crate::status::statuses(&kept, &settings, online.as_deref()),
+                    crate::status::statuses(&all, &settings, online.as_deref()),
+                    "{online:?}"
+                );
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn the_state_and_the_first_frame_carry_only_the_kept_records() {
+            let served = serve().await;
+            let cases = served.seed();
+            for message in [served.state_over_http().await, served.first_frame().await] {
+                let (sent, settings, online, status) = state(message);
+                assert_eq!(abouts(&cases, &sent), kept_abouts(&cases));
+                assert_eq!(sent.len(), kept_abouts(&cases).len());
+
+                let held = served.peers.state().await.unwrap();
+                assert_eq!(held.len(), cases.len());
+                assert_eq!(
+                    status,
+                    crate::status::statuses(&held, &settings, online.as_deref())
+                );
+                assert_eq!(
+                    crate::status::render(&sent, &settings, online.as_deref()),
+                    crate::status::render(&held, &settings, online.as_deref())
+                );
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_machine_with_only_dropped_records_keeps_its_status() {
+            let served = serve().await;
+            let gone = MachineId::random();
+            let dropped = cases()
+                .into_iter()
+                .find(|case| !case.kept && matches!(case.record, AnyRecord::Workspace(_)))
+                .unwrap();
+            served
+                .store
+                .lock()
+                .unwrap()
+                .apply(&owned_by(dropped.record, gone), gone)
+                .unwrap();
+            let (sent, _, _, status) = state(served.state_over_http().await);
+            assert_eq!(sent, vec![]);
+            assert_eq!(
+                status.get(&gone),
+                Some(&foundry_proto::messages::MachineStatus::Offline)
+            );
         }
     }
 }
