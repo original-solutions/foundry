@@ -2528,6 +2528,26 @@ mod cancel_ci_on_send_back {
     }
 
     #[test]
+    fn of_a_run_still_going_only_a_cancelled_check_is_waited_for() {
+        for (conclusion, step) in [
+            ("failure", GateStep::SentBack { attempt: 2 }),
+            ("cancelled", GateStep::ChecksPending),
+        ] {
+            let (rig, run, hub) = gated_again_after_a_cancel(conclusion);
+            jobs(&hub, ("success", 72), (conclusion, 71));
+            at_head(
+                &hub,
+                &[
+                    (71, "in_progress", None, 1),
+                    (72, "completed", Some("success"), 1),
+                ],
+            );
+            assert_eq!(go(&rig, &run), step, "{conclusion}");
+            assert_eq!(reruns(&hub), 0, "{conclusion}");
+        }
+    }
+
+    #[test]
     fn a_check_that_fails_because_its_run_was_cancelled_is_run_again() {
         let (rig, run, hub) = gated_again_after_a_cancel("failure");
         jobs(&hub, ("success", 72), ("failure", 71));
@@ -2552,6 +2572,7 @@ mod cancel_ci_on_send_back {
             let before = reruns(&hub);
             assert_eq!(go(&rig, &run), GateStep::ChecksPending, "{needle}");
             assert_eq!(reruns(&hub), before + 1, "{needle}");
+            assert_eq!(step_count(&rig, &run, "ci-rerunning 2 71 1"), 1, "{needle}");
             checks(&hub, HEAD, "completed", Some("success"));
             ended_at(&hub, 2, "success");
             assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 }, "{needle}");
@@ -2625,8 +2646,16 @@ mod cancel_ci_on_send_back {
         assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
 
         let (rig, run, hub) = gated_again_after_a_cancel("success");
-        hub.refuse("/rerun", "Not accessible (HTTP 403)");
+        hub.drop_answer("actions/runs?head_sha", 1);
+        assert_eq!(go(&rig, &run), GateStep::ChecksPending);
         assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+        assert_eq!(reruns(&hub), 1);
+
+        for needle in ["/rerun", "actions/runs?head_sha"] {
+            let (rig, run, hub) = gated_again_after_a_cancel("success");
+            hub.refuse(needle, "Not accessible (HTTP 403)");
+            assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 }, "{needle}");
+        }
     }
 
     #[test]
