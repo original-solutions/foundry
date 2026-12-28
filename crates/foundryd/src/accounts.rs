@@ -17,7 +17,7 @@ use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use serde::Serialize;
 
-use crate::antigravity::agy_env;
+use crate::antigravity::{agy_env, in_folder};
 use crate::claude_auth::{self, LoggedOut};
 use crate::codex_auth::{self, LoginFile};
 use crate::lock::lock;
@@ -92,12 +92,6 @@ const ADDING: &str = ".adding";
 const REMOVING: &str = ".removing";
 
 pub(crate) const SAY_FIRST: &str = "printf '%s\\n' \"$0\"; exec \"$@\"";
-
-const IN_FOLDER: &str = if cfg!(target_os = "linux") {
-    "cd \"$0\" && exec \"$@\""
-} else {
-    "unset SSH_CONNECTION; cd \"$0\" && exec \"$@\""
-};
 
 const REATTACH_AFTER: Duration = Duration::from_millis(200);
 
@@ -394,8 +388,7 @@ impl SignIns {
             .await
             .map_err(|_| SignInError::Folder(io::ErrorKind::Other))?
             .map_err(|error| SignInError::Folder(error.kind()))?;
-        let mut argv = ["sh", "-c", IN_FOLDER].map(str::to_owned).to_vec();
-        argv.push(workspace);
+        let mut argv = in_folder(workspace);
         argv.extend(self.inner.agy().iter().cloned());
         argv.extend(["--no-server".to_owned(), "--settings".to_owned(), settings]);
         let env: &[(String, String)] = if cfg!(target_os = "linux") {
@@ -4653,6 +4646,14 @@ pub(crate) mod antigravity_sign_in {
             std::fs::remove_file(self.0.join("held")).unwrap();
         }
 
+        pub(crate) fn loses_its_models(&self) {
+            std::fs::rename(self.0.join("models"), self.0.join("lost")).unwrap();
+        }
+
+        pub(crate) fn finds_its_models(&self) {
+            std::fs::rename(self.0.join("lost"), self.0.join("models")).unwrap();
+        }
+
         pub(crate) fn prints_version(&self, version: &str) {
             self.write("version", version);
         }
@@ -4739,6 +4740,7 @@ pub(crate) mod antigravity_sign_in {
                 lock(&self.envs).push(env.to_vec());
                 let mut child = tokio::process::Command::new(&argv[0])
                     .args(&argv[1..])
+                    .env("SSH_CONNECTION", "the daemon's own")
                     .envs(env.iter().cloned())
                     .stdin(Stdio::piped())
                     .process_group(0)
@@ -4949,6 +4951,20 @@ pub(crate) mod antigravity_sign_in {
 
         assert_eq!(rig.outcome(id).await, failed(ANTIGRAVITY_NOT_SIGNED_IN));
         assert!(ANTIGRAVITY_NOT_SIGNED_IN.contains("nothing changed"));
+        rig.assert_nothing_kept();
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_that_is_undone_before_the_terminal_ends_is_signed_out() {
+        let rig = Rig::new();
+        let (id, terminal) = rig.started().await;
+        rig.agy.signs_in();
+        rig.agy.is_asked_again().await;
+        rig.agy.signs_out();
+
+        rig.desk.types_exit(terminal).await;
+
+        assert_eq!(rig.outcome(id).await, failed(ANTIGRAVITY_NOT_SIGNED_IN));
         rig.assert_nothing_kept();
     }
 
