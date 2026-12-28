@@ -1812,6 +1812,16 @@ mod tests {
         use super::*;
 
         #[test]
+        fn a_cancel_needs_accounts_since_as_its_sign_in_does() {
+            let path = format!(
+                "/api/machines/{}/accounts/sign-in/{}/cancel",
+                uuid::Uuid::new_v4(),
+                uuid::Uuid::new_v4()
+            );
+            assert_eq!(needs(&path, b""), ACCOUNTS_SINCE);
+        }
+
+        #[test]
         fn a_machines_sign_in_and_its_outcome_need_accounts_since() {
             let id = uuid::Uuid::new_v4();
             let sign_in = uuid::Uuid::new_v4();

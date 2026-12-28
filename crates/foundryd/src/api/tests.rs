@@ -6338,6 +6338,40 @@ mod account_key_route {
     }
 }
 
+mod account_sign_in_cancel {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_cancel_of_a_sign_in_this_machine_never_started_is_404_and_names_it() {
+        let daemon = Daemon::new(TURN).await;
+        let unknown = MachineId::random().to_string();
+        for (sign_in, said) in [
+            (
+                unknown.as_str(),
+                format!("no sign-in {unknown} was started on this machine"),
+            ),
+            ("not-an-id", "no sign-in \"not-an-id\" here".to_owned()),
+        ] {
+            let path = format!("{}/{sign_in}/cancel", daemon.store_path("accounts/sign-in"));
+            let reply = daemon.call("POST", &path, None).await;
+            assert_eq!(reply.status, 404, "{path}: {}", reply.body);
+            assert_eq!(reply.json()["error"], said, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_carried_cancel_naming_another_machine_is_421() {
+        let daemon = Daemon::new(TURN).await;
+        let path = format!(
+            "/api/machines/{}/accounts/sign-in/{}/cancel",
+            MachineId::random(),
+            MachineId::random()
+        );
+        let reply = daemon.settings(&path, "", true).await;
+        assert_eq!(reply.status, 421, "{path}: {}", reply.body);
+    }
+}
+
 mod account_sign_in_routes {
     use super::*;
 
