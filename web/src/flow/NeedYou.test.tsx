@@ -91,7 +91,12 @@ function heldCard(held: HeldUp, items: AttentionItem[], workspaces: FlowWorkspac
   return placed({ key: held.run, kind: "run", issue: 42, issueUrl: "https://github.com/o/r/issues/42", title: "Fix login", run: { item: held, held: held.kind }, workspaces, items });
 }
 
-const alertCard = (one: AttentionItem): Placed => placed({ key: one.id, kind: "alert", project: one.project ?? undefined, title: one.what, items: [one] });
+const alertCard = (one: AttentionItem): Placed => placed({ key: one.id, kind: "alert", project: one.project ?? undefined, title: one.what, items: [one], reasons: [one.id] });
+
+const confirmDismiss = (card: HTMLElement) => {
+  fireEvent.click(within(card).getByRole("button", { name: "Dismiss" }));
+  fireEvent.click(within(screen.getByRole("dialog", { name: "Dismiss this permanently?" })).getByRole("button", { name: "Dismiss" }));
+};
 
 async function showCard(card: Placed, shell: Partial<ShellValue> = {}) {
   await renderApp(
@@ -220,7 +225,7 @@ describe("need you table rows", () => {
     expect(actionsOf(card)).toEqual(["Open"]);
   });
 
-  it("director_token_missing: the machine with no token in warn, with Open Settings to Settings · Machines and no Dismiss", async () => {
+  it("director_token_missing: the machine with no token in warn, with Open Settings to Settings · Machines", async () => {
     fakeDaemon({});
     const one = item("director_token_missing", { project: "p0", title: "Director's token is missing", detail: "Waiting: the Director's token is not set on studio", what: "Director's token is missing: Waiting: the Director's token is not set on studio" });
     const card = await showCard(alertCard(one));
@@ -229,7 +234,6 @@ describe("need you table rows", () => {
     expect(actionsOf(card)).toEqual(["Open Settings"]);
     expect(primary(within(card).getByRole("link", { name: "Open Settings" }))).toBe(true);
     expect(hrefOf(card, "Open Settings")).toBe("/settings/machines");
-    expect(within(card).queryByRole("button", { name: "Dismiss" })).toBeNull();
   });
 
   it("director_token_missing on its run's card says the wait and offers Open Settings to Settings · Machines", async () => {
@@ -240,7 +244,7 @@ describe("need you table rows", () => {
     expect(hrefOf(card, "Open Settings")).toBe("/settings/machines");
   });
 
-  it.each(["factory_idle", "foreign_claim"])("%s: a project alert in err, with Open Settings to Settings · Factory and no Dismiss", async (kind) => {
+  it.each(["factory_idle", "foreign_claim"])("%s: a project alert in err, with Open Settings to Settings · Factory", async (kind) => {
     fakeDaemon({});
     const card = await showCard(alertCard(item(kind, { project: "p0", what: "foundry factory is idle: tc-review-gate issue #42 returns 404 on every pass" })));
     expect(within(card).getByRole("heading", { name: "foundry factory is idle" })).toBeDefined();
@@ -277,13 +281,12 @@ describe("need you table rows", () => {
     expect(hrefOf(card, "Open Machines")).toBe("/machines");
   });
 
-  it("setting_overwritten: a fleet alert in warn, with Open Settings and Dismiss", async () => {
+  it("setting_overwritten: a fleet alert in warn, with Open Settings", async () => {
     fakeDaemon({});
     const card = await showCard(alertCard(item("setting_overwritten", { what: "Setting overwritten: max runs went from 3 to 2" })));
     expectReason(card, "max runs went from 3 to 2", "warn");
-    expect(actionsOf(card)).toEqual(["Open Settings", "Dismiss"]);
+    expect(actionsOf(card)).toEqual(["Open Settings"]);
     expect(hrefOf(card, "Open Settings")).toBe("/settings");
-    expect(secondary(within(card).getByRole("button", { name: "Dismiss" }))).toBe(true);
   });
 });
 
@@ -638,15 +641,6 @@ describe("need you actions", () => {
       expect(sentLine(card)).toBeNull();
     });
 
-    it("shows no sent line after a Dismiss that went through", async () => {
-      const daemon = fakeDaemon({ "POST /api/attention/:id/dismiss": ok });
-      const card = await showCard(alertCard(item("setting_overwritten", { id: "d1" })));
-      fireEvent.click(within(card).getByRole("button", { name: "Dismiss" }));
-      await waitFor(() => expect(daemon.reads.some((c) => c.method === "POST" && c.url === "/api/attention/d1/dismiss")).toBe(true));
-      await waitFor(() => expect((within(card).getByRole("button", { name: "Dismiss" }) as HTMLButtonElement).disabled).toBe(false));
-      expect(sentLine(card)).toBeNull();
-    });
-
     it("shows no sent line after a Close terminal that went through", async () => {
       const daemon = fakeDaemon({ "POST /api/terminals/:id/close": ok });
       const card = await showCard(sessionCard("failed", [item("setup_failed", { terminal: "t1" })]));
@@ -654,15 +648,6 @@ describe("need you actions", () => {
       await waitFor(() => expect(daemon.reads.some((c) => c.method === "POST" && c.url === "/api/terminals/t1/close")).toBe(true));
       await waitFor(() => expect((within(card).getByRole("button", { name: "Close terminal" }) as HTMLButtonElement).disabled).toBe(false));
       expect(sentLine(card)).toBeNull();
-    });
-
-    it("drops the sent line once Dismiss is pressed on the card", async () => {
-      fakeDaemon({ "POST /api/attention/:id/retry": ok, "POST /api/attention/:id/dismiss": ok });
-      const card = await showSwappable(stuckWithFailedLead([item("run_stuck", { id: "r1", retryable: true }), item("setting_overwritten", { id: "d1" })]));
-      fireEvent.click(within(card()).getByRole("button", { name: "Retry" }));
-      await waitFor(() => expect(sentLine(card())).not.toBeNull());
-      fireEvent.click(within(card()).getByRole("button", { name: "Dismiss" }));
-      await waitFor(() => expect(sentLine(card())).toBeNull());
     });
 
     it("drops the sent line once Changes is pressed on the card", async () => {
@@ -719,13 +704,6 @@ describe("need you actions", () => {
       act(() => swap(stuck()));
       expect((within(card()).getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(false);
     });
-  });
-
-  it("Dismiss posts the item's dismiss", async () => {
-    const daemon = fakeDaemon({ "POST /api/attention/:id/dismiss": ok });
-    const card = await showCard(alertCard(item("setting_overwritten", { id: "d1" })));
-    fireEvent.click(within(card).getByRole("button", { name: "Dismiss" }));
-    await waitFor(() => expect(daemon.reads.some((c) => c.method === "POST" && c.url === "/api/attention/d1/dismiss")).toBe(true));
   });
 
   it("Close terminal closes the item's terminal", async () => {
@@ -1043,7 +1021,7 @@ describe("need you review fixes", () => {
       "/",
     );
     client.setQueryData(flowAttentionKey, []);
-    fireEvent.click(within(screen.getByRole("article")).getByRole("button", { name: "Dismiss" }));
+    confirmDismiss(screen.getByRole("article"));
     await waitFor(() => expect(client.getQueryState(flowAttentionKey)?.isInvalidated).toBe(true));
   });
 
@@ -1080,21 +1058,6 @@ describe("need you review fixes", () => {
     expect(document.activeElement).toBe(document.body);
     await within(card).findByRole("alert");
     await waitFor(() => expect(document.activeElement).toBe(within(card).getByRole("button", { name: "Retry" })));
-  });
-
-  it("shows why a refused Dismiss failed", async () => {
-    fakeDaemon({ "POST /api/attention/:id/dismiss": () => json(409, { error: "owner offline" }) });
-    const card = await showCard(alertCard(item("setting_overwritten", { id: "d1" })));
-    fireEvent.click(within(card).getByRole("button", { name: "Dismiss" }));
-    expect((await within(card).findByRole("alert")).textContent).toBe("owner offline");
-  });
-
-  it("shows no alert after a Dismiss that went through", async () => {
-    const daemon = fakeDaemon({ "POST /api/attention/:id/dismiss": ok });
-    const card = await showCard(alertCard(item("setting_overwritten", { id: "d1" })));
-    fireEvent.click(within(card).getByRole("button", { name: "Dismiss" }));
-    await waitFor(() => expect(daemon.reads.some((c) => c.method === "POST" && c.url === "/api/attention/d1/dismiss")).toBe(true));
-    expect(within(card).queryByRole("alert")).toBeNull();
   });
 
   it.each([
@@ -2031,5 +1994,60 @@ describe("resume a scheduled session its limit stopped", () => {
     await waitFor(() => expect(onOpen).toHaveBeenCalledWith("t8"));
     await waitFor(() => expect(within(card).getByRole("button", { name: "Resume" })).not.toBe(button));
     expect(document.activeElement).toBe(document.body);
+  });
+});
+
+describe("Dismiss on a Need you card", () => {
+  const SESSION = "session_waiting:s1";
+  const ok = () => new Response(null, { status: 204 });
+  const waiting = () => ({ ...sessionCard("waiting_for_you", [item("session_waiting", { id: SESSION, terminal: "t1" })]), reasons: [SESSION] });
+  const posts = (daemon: ReturnType<typeof fakeDaemon>) => daemon.reads.filter((c) => c.method === "POST").map((c) => decodeURIComponent(c.url));
+
+  it.each<[string, Placed]>([
+    ["a session waiting for you", waiting()],
+    ["a run with no workspace on the fleet", { ...heldCard(heldUp({ run: "o__r__42__1", kind: "needs_info" }), [], []), reasons: ["run_needs_info:o__r__42__1"] }],
+    ["an idle workspace", { ...sessionCard("idle", []), reasons: ["workspace_idle:w1"] }],
+    ["a project alert", alertCard(item("factory_idle", { id: "factory_idle:p0", project: "p0" }))],
+    ["a fleet alert", alertCard(item("machine_offline", { id: "machine_offline:m2" }))],
+  ])("%s has one, never primary", async (_, card) => {
+    fakeDaemon({});
+    expect(secondary(within(await showCard(card)).getByRole("button", { name: "Dismiss" }))).toBe(true);
+  });
+
+  it("asks first, and posts nothing until it is confirmed", async () => {
+    const daemon = fakeDaemon({ "POST /api/attention/:id/dismiss": ok });
+    const card = await showCard(waiting());
+    fireEvent.click(within(card).getByRole("button", { name: "Dismiss" }));
+    const dialog = screen.getByRole("dialog", { name: "Dismiss this permanently?" });
+    expect(within(dialog).getByText("It won't come back for this project.")).toBeDefined();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(posts(daemon)).toEqual([]);
+    expect(within(card).getByRole("button", { name: "Dismiss" })).toBeDefined();
+  });
+
+  it("posts a dismiss for each thing that keeps the card, once confirmed", async () => {
+    const daemon = fakeDaemon({ "POST /api/attention/:id/dismiss": ok });
+    confirmDismiss(await showCard({ ...waiting(), reasons: [SESSION, "session_failed:s2"] }));
+    await waitFor(() => expect(posts(daemon)).toEqual([`/api/attention/${SESSION}/dismiss`, "/api/attention/session_failed:s2/dismiss"]));
+  });
+
+  it("names no project for a card that has none", async () => {
+    fakeDaemon({});
+    const card = await showCard(alertCard(item("machine_offline", { id: "machine_offline:m2" })));
+    fireEvent.click(within(card).getByRole("button", { name: "Dismiss" }));
+    expect(within(screen.getByRole("dialog")).getByText("It won't come back.")).toBeDefined();
+  });
+
+  it("shows why a refused one failed", async () => {
+    fakeDaemon({ "POST /api/attention/:id/dismiss": () => json(503, { error: "the coordinator runs an older Foundry" }) });
+    confirmDismiss(await showCard(waiting()));
+    expect((await screen.findByRole("alert")).textContent).toContain("the coordinator runs an older Foundry");
+  });
+
+  it("is not on a card outside Need you", async () => {
+    fakeDaemon({});
+    const card = await showCard({ ...waiting(), column: "building", items: [], reasons: [] });
+    expect(within(card).queryByRole("button", { name: "Dismiss" })).toBeNull();
   });
 });

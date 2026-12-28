@@ -1335,3 +1335,95 @@ describe("Ready for merge with the merge queue on", () => {
     expect(keys(build({ statuses: runs(gating(8, 1), gating(7, 2)) }), "gate")).toEqual(["o__r__7__1", "o__r__8__1"]);
   });
 });
+
+describe("dismissed for good", () => {
+  const reasons = (board: FlowBoard, key: string) => card(board, key).reasons;
+  const hidden = (board: FlowBoard) => (board.dismissed ?? []).map((c) => [c.key, c.reasons]);
+  const alert = (id: string, extra: Partial<AttentionItem> = {}) => item(id, { kind: "factory_idle", ...extra });
+
+  it("takes a dismissed alert out of Need you and its count, lists it, and keeps every other alert", () => {
+    const attention = [alert("factory_idle:p1", { project: "p1" }), alert("factory_idle:p2", { project: "p2" }), item("foreign_claim:p1__7", { kind: "foreign_claim", project: "p1" })];
+    const board = build({ attention, dismissed: ["factory_idle:p1"] });
+    expect(keys(board, "need").sort()).toEqual(["factory_idle:p2", "foreign_claim:p1__7"]);
+    expect(headers(board, 0).need.count).toBe(2);
+    expect(hidden(board)).toEqual([["factory_idle:p1", ["factory_idle:p1"]]]);
+    expect(reasons(board, "factory_idle:p2")).toEqual(["factory_idle:p2"]);
+  });
+
+  it("brings a restored alert back", () => {
+    const board = build({ attention: [alert("factory_idle:p1", { project: "p1" })], dismissed: [] });
+    expect(keys(board, "need")).toEqual(["factory_idle:p1"]);
+    expect(board.dismissed).toEqual([]);
+  });
+
+  it("dismisses a held run's reason by its run, and a later run of the same issue still shows", () => {
+    const statusOf = (run: string) => statuses(status("p1", { held_up: [heldUp({ run, kind: "needs_info", workspaces: [] })] }));
+    expect(reasons(build({ statuses: statusOf(RUN) }), RUN)).toEqual([`run_needs_info:${RUN}`]);
+    const board = build({ statuses: statusOf(RUN), dismissed: [`run_needs_info:${RUN}`] });
+    expect(all(board)).toEqual([]);
+    expect(hidden(board)).toEqual([[RUN, [`run_needs_info:${RUN}`]]]);
+    expect(keys(build({ statuses: statusOf("o__r__12__2"), dismissed: [`run_needs_info:${RUN}`] }), "need")).toEqual(["o__r__12__2"]);
+  });
+
+  it("does not take a stuck run off the board for a dismissed question of the same run", () => {
+    const board = build({ statuses: statuses(status("p1", { held_up: [heldUp({ run: RUN, kind: "stuck", workspaces: [] })] })), dismissed: [`run_needs_info:${RUN}`] });
+    expect(reasons(board, RUN)).toEqual([`run_stuck:${RUN}`]);
+  });
+
+  it.each([
+    ["waiting_for_you", "session_waiting"],
+    ["stuck", "session_stuck"],
+    ["failed", "session_failed"],
+  ] as const)("dismisses a workspace whose session is %s, off the board and in the list", (state, kind) => {
+    const records = manualWith(state, { ws: "m1" });
+    expect(reasons(build({ records }), "m1")).toEqual([`${kind}:s-m1`]);
+    const board = build({ records, dismissed: [`${kind}:s-m1`] });
+    expect(all(board)).toEqual([]);
+    expect(board.offBoard).toEqual(["m1"]);
+    expect(hidden(board)).toEqual([["m1", [`${kind}:s-m1`]]]);
+  });
+
+  it("dismisses an idle workspace, which shows again when its session needs an answer", () => {
+    expect(reasons(build({ records: manualWith("idle", { ws: "m1" }) }), "m1")).toEqual(["workspace_idle:m1"]);
+    const dismissed = ["workspace_idle:m1"];
+    expect(all(build({ records: manualWith("idle", { ws: "m1" }), dismissed }))).toEqual([]);
+    expect(keys(build({ records: manualWith("waiting_for_you", { ws: "m1" }), dismissed }), "need")).toEqual(["m1"]);
+  });
+
+  it("moves a dismissed workspace to the column its own state gives", () => {
+    const records = manualWith("waiting_for_you", { ws: "m1" });
+    const board = build({ records, prs: { m1: shipping("open") }, dismissed: ["session_waiting:s-m1"] });
+    expect(keys(board, "need")).toEqual([]);
+    expect(keys(board, "merge")).toEqual(["m1"]);
+    expect(hidden(board)).toEqual([["m1", ["session_waiting:s-m1"]]]);
+  });
+
+  it("keeps a card while one of its reasons is not dismissed, with only that one on it", () => {
+    const attention = [item("session_waiting:s-m1", { session: "s-m1", workspace: "m1" }), item("setting_overwritten:x@1.a", { kind: "setting_overwritten", workspace: "m1" })];
+    const records = manualWith("waiting_for_you", { ws: "m1" });
+    const board = build({ records, attention, dismissed: ["session_waiting:s-m1"] });
+    const shown = card(board, "m1");
+    expect(shown.column).toBe("need");
+    expect(shown.items.map((i) => i.id)).toEqual(["setting_overwritten:x@1.a"]);
+    expect(shown.reasons).toEqual(["setting_overwritten:x@1.a"]);
+    expect(board.dismissed?.map((c) => [c.key, c.items.map((i) => i.id), c.reasons])).toEqual([["m1", ["session_waiting:s-m1"], ["session_waiting:s-m1"]]]);
+  });
+
+  it("names a session's wait once when the daemon raised an item for it too", () => {
+    const attention = [item("session_waiting:s-m1", { session: "s-m1", workspace: "m1" })];
+    expect(reasons(build({ records: manualWith("waiting_for_you", { ws: "m1" }), attention }), "m1")).toEqual(["session_waiting:s-m1"]);
+  });
+
+  it("does not count a dismissed run's wait as the oldest one", () => {
+    const now = 100 * MIN;
+    const held = [heldUp({ run: RUN, kind: "stuck", held_since: 0, workspaces: [] }), heldUp({ run: "o__r__13__1", kind: "stuck", held_since: 90 * MIN, workspaces: [] })];
+    const board = build({ statuses: statuses(status("p1", { held_up: held })), dismissed: [`run_stuck:${RUN}`] });
+    expect(headers(board, now).need).toEqual({ count: 1, qualifier: "oldest 10m" });
+  });
+
+  it("gives a card that needs nothing no reason", () => {
+    const board = build({ statuses: runs(liveRun({ run: RUN })) });
+    expect(reasons(board, RUN)).toEqual([]);
+    expect(board.dismissed).toEqual([]);
+  });
+});

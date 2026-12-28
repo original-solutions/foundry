@@ -123,3 +123,17 @@ describe("allAttention: a removed machine not revoked at the gateway", () => {
     expect(await allAttention()).toEqual([item]);
   });
 });
+
+describe("allAttention: dismissed items", () => {
+  const one = (id: string) => ({ id, kind: "factory_idle", project: "p1", machine: null, machine_name: null, what: "demo factory is idle: no login", todo: "Set a login", terminal: null, issue_url: null, pr_url: null, retryable: false });
+
+  it("come after the others, marked", async () => {
+    fakeDaemon({ "/api/attention": () => json(200, { items: [one("a")], dismissed: [one("b")] }) });
+    expect((await allAttention()).map((i) => [i.id, i.dismissed])).toEqual([["a", undefined], ["b", true]]);
+  });
+
+  it("are none from a Foundry that does not send them", async () => {
+    fakeDaemon({ "/api/attention": () => json(200, { items: [one("a")] }) });
+    expect((await allAttention()).map((i) => i.id)).toEqual(["a"]);
+  });
+});
