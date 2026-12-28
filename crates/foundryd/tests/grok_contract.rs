@@ -207,6 +207,9 @@ fn json_inside(text: &str) -> Vec<(std::ops::Range<usize>, Value)> {
 }
 
 fn private_values(value: &Value, of: &str, private: bool, found: &mut Vec<String>) {
+    if private && let Value::String(text) = value {
+        found.push(text.clone());
+    }
     match value {
         Value::Object(all) => all.iter().for_each(|(name, value)| {
             let private = private || is_private_in(of, name, value);
@@ -215,19 +218,33 @@ fn private_values(value: &Value, of: &str, private: bool, found: &mut Vec<String
         Value::Array(all) => all
             .iter()
             .for_each(|value| private_values(value, of, private, found)),
-        Value::String(text) if private => found.push(text.clone()),
         Value::Number(number) if private => found.push(number.to_string()),
         Value::String(text) => json_inside(text)
             .iter()
-            .for_each(|(_, inside)| private_values(inside, of, false, found)),
+            .for_each(|(_, inside)| private_values(inside, of, private, found)),
         _ => {}
     }
 }
 
 fn without_found(text: &str, found: &[String]) -> String {
-    found.iter().fold(text.to_string(), |text, value| {
-        text.replace(value, "<removed>")
-    })
+    let mut clean = text.to_string();
+    for value in found {
+        let mut from = 0;
+        while let Some(at) = clean[from..].find(value) {
+            let (start, end) = (from + at, from + at + value.len());
+            let left = clean[..start].trim_end_matches(of_a_word).len();
+            let right = clean.len() - clean[end..].trim_start_matches(of_a_word).len();
+            let word = &clean[left..right];
+            let at = if printable_word(word) == word {
+                start..end
+            } else {
+                left..right
+            };
+            from = at.start + "<removed>".len();
+            clean.replace_range(at, "<removed>");
+        }
+    }
+    clean
 }
 
 fn without_private_values(value: &Value, of: &str, found: &[String]) -> Value {
@@ -259,8 +276,10 @@ fn without_private_values(value: &Value, of: &str, found: &[String]) -> Value {
 }
 
 fn without_private_json(text: &str, of: &str, found: &[String]) -> String {
-    let mut clean = text.to_string();
-    for (at, inside) in json_inside(text).into_iter().rev() {
+    let holds_json = |value: &&String| !json_inside(value).is_empty();
+    let whole: Vec<String> = found.iter().filter(holds_json).cloned().collect();
+    let mut clean = without_found(text, &whole);
+    for (at, inside) in json_inside(&clean).into_iter().rev() {
         let shown = without_private_values(&inside, of, found);
         if shown != inside {
             clean.replace_range(at, &shown.to_string());
@@ -334,6 +353,26 @@ fn end_of_plain(text: &str, in_json: bool) -> usize {
         .map_or(text.len(), |(at, _)| at)
 }
 
+fn end_of_line(text: &str, in_json: bool) -> usize {
+    let mut end = 0;
+    loop {
+        end += end_of_plain(&text[end..], in_json);
+        let rest = &text[end..];
+        let quoted = rest.trim_start_matches('\\');
+        let closes_an_inner_one =
+            quoted.starts_with(['"', '\'']) && text[..end].matches(&quoted[..1]).count() % 2 == 1;
+        let next = if closes_an_inner_one {
+            &quoted[1..]
+        } else {
+            rest.trim_start_matches([' ', '\t'])
+        };
+        if next.len() == rest.len() {
+            return end;
+        }
+        end = text.len() - next.len();
+    }
+}
+
 struct Given {
     at: std::ops::Range<usize>,
     in_json_string: bool,
@@ -367,12 +406,10 @@ fn given_after(name: &str, text: &str, private: bool) -> Option<Given> {
             begins.is_some_and(|begins| begins.eq_ignore_ascii_case(scheme))
         });
         start += scheme.map_or(0, str::len);
-        let first = end_of_plain(&text[start..], in_json);
-        let next = text[start + first..].trim_start_matches(blank);
         if scheme.is_none() && name.ends_with("authorization") {
-            text.len() - next.len() - start + end_of_plain(next, in_json)
+            end_of_line(&text[start..], in_json)
         } else {
-            first
+            end_of_plain(&text[start..], in_json)
         }
     };
     Some(Given {
@@ -389,12 +426,15 @@ fn printable_payload(payload: &Value) -> String {
     serde_json::to_string_pretty(&without_private_values(payload, "", &found)).unwrap()
 }
 
+fn of_a_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "-_.+@%".contains(c)
+}
+
 fn printable(text: &str) -> String {
     let mut out = text.to_string();
     if let Some(home) = std::env::var("HOME").ok().filter(|home| home.len() > 1) {
         out = out.replace(&home, "~");
     }
-    let of_a_word = |c: char| c.is_ascii_alphanumeric() || "-_.+@%".contains(c);
     let mut clean = String::with_capacity(out.len());
     let mut last = "";
     let mut owners = Vec::new();
@@ -2433,6 +2473,10 @@ mod rig {
                 r#"{"run":"API_KEY=a/b\nuser_id: c/d","account":{"id": "e/f"},"x":"tru"#,
                 r#"{"run":"API_KEY=<removed>\nuser_id: <removed>","account":{"id": "<removed>"},"x":"tru"#,
             ),
+            (
+                r#"{"authorization":17,"plan":"p-1","x":"tru"#,
+                r#"{"authorization":<removed>,"plan":"p-1","x":"tru"#,
+            ),
             ("{user_id:7,account:{id: 8 next", "{user_id:<removed> next"),
             ("max_tokens: 9, token:\nnext", "max_tokens: 9, token:\nnext"),
             (
@@ -2450,6 +2494,22 @@ mod rig {
             (
                 "Proxy-Authorization: a/b\nnext one",
                 "Proxy-Authorization: <removed>\nnext one",
+            ),
+            (
+                "Authorization: AWS4-HMAC-SHA256 Credential=a/b, SignedHeaders=host, Signature=c\nnext",
+                "Authorization: <removed>\nnext",
+            ),
+            (
+                r#"-H 'Authorization: Digest username="a", realm="b c", response="d"' next"#,
+                "-H 'Authorization: <removed>' next",
+            ),
+            (
+                r#"-H "Authorization: Digest username=\"a\", response=\"d\"" next"#,
+                r#"-H "Authorization: <removed>" next"#,
+            ),
+            (
+                r#"{"run":"Authorization: Digest a=\"b\", c=\"d\"\nnext","x":"tru"#,
+                r#"{"run":"Authorization: <removed>\nnext","x":"tru"#,
             ),
         ] {
             assert_eq!(printable(said), expected, "{said}");
@@ -2486,6 +2546,60 @@ mod rig {
                 assert!(printed.contains("b-plan"), "{printed}");
                 text = json!({"out": text, "last": "c-plan"}).to_string();
             }
+        }
+    }
+
+    #[test]
+    fn a_repeated_private_value_is_removed_with_the_word_it_is_in() {
+        let token = r#"{"k":"zz-hidden","email":"a@b.co"}"#;
+        let around = r#"zz-first {"email":"a@b.co"} zz-last"#;
+        for (name, value, said, expected) in [
+            (
+                "access_token",
+                token,
+                format!("got {token}"),
+                "got <removed>",
+            ),
+            (
+                "access_token",
+                token,
+                r#"got {"email": "a@b.co", "k": "zz-hidden"}"#.into(),
+                r#"got {"email":"<removed>","k":"<removed>"}"#,
+            ),
+            (
+                "access_token",
+                around,
+                format!("got {around} next"),
+                "got <removed> next",
+            ),
+            (
+                "user_id",
+                "person",
+                "person@example.com signed in".into(),
+                "<removed> signed in",
+            ),
+            (
+                "user_id",
+                "example",
+                "(person@example.com) and example-1, example".into(),
+                "(<removed>) and <removed>-1, <removed>",
+            ),
+            (
+                "team_id",
+                "team-771",
+                "using xai-team-771-S3cretTail9 of team-771-b".into(),
+                "using <removed> of <removed>-b",
+            ),
+            (
+                "team_id",
+                "team/771",
+                "xai-S3cretHead9-team/771@example.com next".into(),
+                "<removed> next",
+            ),
+        ] {
+            let payload = json!({name: value, "message": said});
+            let printed: Value = serde_json::from_str(&printable_payload(&payload)).unwrap();
+            assert_eq!(printed["message"], expected, "{said}");
         }
     }
 
