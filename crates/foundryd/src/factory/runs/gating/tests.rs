@@ -121,6 +121,8 @@ struct HubRun {
     url: Option<String>,
 }
 
+type AtPost = (&'static str, Box<dyn Fn() + Send>);
+
 #[derive(Default)]
 struct HubState {
     pulls: BTreeMap<u64, HubPull>,
@@ -139,7 +141,7 @@ struct HubState {
     answers: BTreeMap<String, String>,
     workflow_runs: BTreeMap<String, Value>,
     refusals: Vec<(String, String)>,
-    at_cancel: Option<Box<dyn Fn() + Send>>,
+    at_post: Option<AtPost>,
 }
 
 struct Hub {
@@ -300,7 +302,11 @@ impl Hub {
     }
 
     fn at_cancel(&self, seen: impl Fn() + Send + 'static) {
-        self.lock().at_cancel = Some(Box::new(seen));
+        self.lock().at_post = Some(("/cancel", Box::new(seen)));
+    }
+
+    fn at_rerun(&self, seen: impl Fn() + Send + 'static) {
+        self.lock().at_post = Some(("/rerun", Box::new(seen)));
     }
 
     fn reads(&self) -> Vec<String> {
@@ -477,8 +483,8 @@ impl crate::factory::github::Gh for Hub {
                         && (path.ends_with("/cancel") || path.ends_with("/rerun"))
                 }) =>
             {
-                if word(3).is_some_and(|path| path.ends_with("/cancel"))
-                    && let Some(seen) = &state.at_cancel
+                if let Some((ending, seen)) = &state.at_post
+                    && word(3).is_some_and(|path| path.ends_with(ending))
                 {
                     seen();
                 }

@@ -650,6 +650,9 @@ pub enum Step {
     CiCancelUnsure {
         attempt: u32,
     },
+    CiCancelSettled {
+        attempt: u32,
+    },
     ChecksSpent {
         ms: u64,
     },
@@ -1633,6 +1636,9 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("ci-cancel-unsure", Some(attempt)) => Some(Step::CiCancelUnsure {
             attempt: canonical(attempt)?,
         }),
+        ("ci-cancel-settled", Some(attempt)) => Some(Step::CiCancelSettled {
+            attempt: canonical(attempt)?,
+        }),
         ("ci-cancelled", Some(rest)) => {
             let mut part = rest.split(' ');
             let (attempt, run, run_attempt) = (part.next()?, part.next()?, part.next()?);
@@ -2476,6 +2482,7 @@ impl fmt::Display for Step {
                 run_attempt,
             } => write!(f, "ci-cancelled {attempt} {run} {run_attempt}"),
             Step::CiCancelUnsure { attempt } => write!(f, "ci-cancel-unsure {attempt}"),
+            Step::CiCancelSettled { attempt } => write!(f, "ci-cancel-settled {attempt}"),
             Step::ChecksSpent { ms } => write!(f, "checks-spent {ms}"),
             Step::GateResultsCommenting { above: None } => f.write_str("gate-results-commenting"),
             Step::GateResultsCommenting { above: Some(above) } => {
@@ -3011,6 +3018,7 @@ mod tests {
                 Step::CiRerunning { .. } => "CiRerunning",
                 Step::CiCancelled { .. } => "CiCancelled",
                 Step::CiCancelUnsure { .. } => "CiCancelUnsure",
+                Step::CiCancelSettled { .. } => "CiCancelSettled",
                 Step::ChecksSpent { .. } => "ChecksSpent",
                 Step::GateResultsCommenting { .. } => "GateResultsCommenting",
                 Step::GateResultsPosted => "GateResultsPosted",
@@ -3163,7 +3171,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 139);
+            assert_eq!(distinct.len(), 140);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -3675,6 +3683,7 @@ mod tests {
                     run_attempt: 1,
                 },
                 Step::CiCancelUnsure { attempt: 1 },
+                Step::CiCancelSettled { attempt: 1 },
                 Step::ChecksSpent { ms: 600000 },
                 Step::GateResultsCommenting { above: None },
                 Step::GateResultsCommenting { above: Some(9) },
@@ -3872,7 +3881,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 139);
+            assert_eq!(named.len(), 140);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -5088,7 +5097,9 @@ pub(crate) mod gate_forms {
         ("CiCancelled", "ci-cancelled 1 71 1"),
         ("CiCancelled", "ci-cancelled 2 37123456789 3"),
         ("CiCancelUnsure", "ci-cancel-unsure 1"),
+        ("CiCancelSettled", "ci-cancel-settled 1"),
         ("CiCancelUnsure", "ci-cancel-unsure 12"),
+        ("CiCancelSettled", "ci-cancel-settled 12"),
         ("ChecksSpent", "checks-spent 0"),
         ("ChecksSpent", "checks-spent 600000"),
         ("GateResultsCommenting", "gate-results-commenting"),
@@ -5452,8 +5463,11 @@ pub(crate) mod gate_forms {
         ("CiCancelled", "ci-cancelled 01 71 1"),
         ("CiCancelled", "ci-cancelled 1 x 1"),
         ("CiCancelUnsure", "ci-cancel-unsure"),
+        ("CiCancelSettled", "ci-cancel-settled"),
         ("CiCancelUnsure", "ci-cancel-unsure 01"),
+        ("CiCancelSettled", "ci-cancel-settled 01"),
         ("CiCancelUnsure", "ci-cancel-unsure 1 71"),
+        ("CiCancelSettled", "ci-cancel-settled 1 71"),
         ("ChecksSpent", "checks-spent"),
         ("ChecksSpent", "checks-spent "),
         ("ChecksSpent", "checks-spent 01"),

@@ -1740,6 +1740,9 @@ impl Log {
             Step::CiCancelUnsure { attempt } => {
                 self.cancel_unsure.insert(attempt);
             }
+            Step::CiCancelSettled { attempt } => {
+                self.cancel_unsure.remove(&attempt);
+            }
             Step::ChecksSpent { ms } => {
                 self.checks_spent = Duration::from_millis(ms);
             }

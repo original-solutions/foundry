@@ -228,7 +228,9 @@ fn gave_no_answer(stderr: &str) -> bool {
         Some(error) => (true, error),
         None => (false, said),
     };
-    if let Some(status) = answered_status(error).or_else(|| api_status(said)) {
+    if let Some(status) =
+        answered_status(error).or_else(|| api_answer(said).map(|(status, _)| status))
+    {
         return status >= 500;
     }
     if error.starts_with("GraphQL: ") {
@@ -251,22 +253,31 @@ fn answered_status(error: &str) -> Option<u16> {
     digits.parse().ok()
 }
 
-fn api_status(said: &str) -> Option<u16> {
-    let mut from = said
-        .lines()
-        .skip_while(|line| !line.starts_with("gh: "))
-        .map(|line| line.strip_prefix("gh: ").unwrap_or(line).trim_end());
-    from.find_map(|line| {
-        let ended = line
-            .strip_suffix(')')
-            .and_then(|line| line.rsplit_once(" (HTTP "))
-            .map(|(_, status)| status);
-        ended
-            .or_else(|| line.strip_prefix("HTTP "))
-            .filter(|status| status.len() == 3)?
+pub(super) fn api_answer(stderr: &str) -> Option<(u16, String)> {
+    let read = |status: &str| {
+        status
             .parse()
             .ok()
-    })
+            .filter(|status| (100..1000).contains(status))
+    };
+    let mut lines = stderr.lines();
+    let first = lines.find_map(|line| line.strip_prefix("gh: "))?.trim();
+    if let Some(status) = first.strip_prefix("HTTP ") {
+        return Some((read(status)?, first.to_owned()));
+    }
+    let mut words = String::new();
+    for line in std::iter::once(first).chain(lines.map(str::trim_end)) {
+        let ended = line
+            .strip_suffix(')')
+            .and_then(|line| line.rsplit_once(" (HTTP "));
+        if let Some((last, status)) = ended {
+            words.push_str(last);
+            return Some((read(status)?, words));
+        }
+        words.push_str(line);
+        words.push('\n');
+    }
+    None
 }
 
 /// Whether `error` is Go's `*url.Error` (`%s %q: %s`): the method as `urlErrorOp` writes it

@@ -383,6 +383,7 @@ pub struct Seen {
     /// The checks of the read `checks_passed` names, as it recorded them: a read of an attempt
     /// gated in CI keeps each check's result and link. Empty when `checks_passed` is `None`.
     pub checks_passed_read: Vec<CheckStatus>,
+    pub attempt_reads: BTreeMap<u32, (Option<String>, Vec<CheckStatus>)>,
     /// A `gate_regate` line since the run last changed state or posted the results of a pass: a re-gate is under way.
     pub regating: bool,
     /// What started the re-gate the newest `gate_regate` line begins, judged against the pass on record when it was written.
@@ -783,7 +784,6 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
     let mut gate_sessions: BTreeSet<u32> = BTreeSet::new();
     let mut passes: BTreeMap<u32, PassRecord> = BTreeMap::new();
     let mut ci_attempts: BTreeSet<u32> = BTreeSet::new();
-    let mut reads: BTreeMap<u32, (Option<String>, Vec<CheckStatus>)> = BTreeMap::new();
     let mut opened_by: BTreeMap<u32, u32> = BTreeMap::new();
     let mut open_rulings: BTreeSet<u32> = BTreeSet::new();
     let mut failing: BTreeMap<u32, String> = BTreeMap::new();
@@ -1151,15 +1151,16 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                                     .collect(),
                             ),
                         };
-                        if let Some((green, read)) = ancestors.iter().find_map(|from| {
+                        let ruled = ancestors.iter().find_map(|from| {
                             ci_attempts
                                 .contains(from)
-                                .then(|| reads.get(from))
+                                .then(|| seen.attempt_reads.get(from))
                                 .flatten()
-                                .and_then(|(green, read)| green.as_ref().map(|green| (green, read)))
-                        }) {
-                            seen.checks_passed = Some(green.clone());
-                            seen.checks_passed_read = read.clone();
+                                .and_then(|(green, read)| Some((green.clone()?, read.clone())))
+                        });
+                        if let Some((green, read)) = ruled {
+                            seen.checks_passed = Some(green);
+                            seen.checks_passed_read = read;
                         }
                         let record = PassRecord {
                             attempt,
@@ -1518,7 +1519,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     .as_ref()
                     .and_then(|cause| cause_number(cause, "attempt"));
                 if let Some(attempt) = attempt {
-                    reads.insert(
+                    seen.attempt_reads.insert(
                         attempt,
                         (seen.checks_passed.clone(), seen.checks_passed_read.clone()),
                     );

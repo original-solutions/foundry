@@ -14,7 +14,7 @@ use foundry_proto::factory::{RunId, TurnMode};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use super::gh::{invalid_argument, parse_error};
+use super::gh::{api_answer, invalid_argument, parse_error};
 use super::read::{
     COMMIT_ROW, FactoryIdentity, PullRun, branch_tip, commit_row, commit_shape, encode_segment,
     full_id, gh_json, gh_pages, held_pull_label, is_branch_path, is_plain_file_path,
@@ -1012,24 +1012,7 @@ fn github_refusal(error: &TrackerError) -> Option<(u16, String)> {
     };
     let (_, ended) = message.rsplit_once("` exited with status ")?;
     let (_, stderr) = ended.split_once(": ")?;
-    let mut lines = stderr.lines();
-    let first = lines.find_map(|line| line.strip_prefix("gh: "))?.trim();
-    if let Some(status) = first.strip_prefix("HTTP ") {
-        return Some((status.parse().ok()?, first.to_owned()));
-    }
-    let mut words = String::new();
-    for line in std::iter::once(first).chain(lines.map(str::trim_end)) {
-        let ended = line
-            .strip_suffix(')')
-            .and_then(|line| line.rsplit_once(" (HTTP "));
-        if let Some((last, status)) = ended {
-            words.push_str(last);
-            return Some((status.parse().ok()?, words));
-        }
-        words.push_str(line);
-        words.push('\n');
-    }
-    None
+    api_answer(stderr)
 }
 
 fn merge_refusal(error: &TrackerError) -> Option<String> {

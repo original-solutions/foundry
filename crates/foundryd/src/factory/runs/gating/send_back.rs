@@ -33,6 +33,12 @@ pub(super) enum Cancelled {
     Refused,
 }
 
+fn sha_in_ci(log: &Log, attempt: u32) -> Option<&str> {
+    let mut waits = log.ci.iter().rev().map(|(wait, _)| wait);
+    let wait = waits.find(|wait| wait.attempt == attempt)?;
+    Some(&wait.sha)
+}
+
 impl Gate<'_, '_> {
     pub(super) fn fail_attempt(
         &self,
@@ -504,59 +510,81 @@ impl Gate<'_, '_> {
     }
 
     fn cancel_once_taken(&self, log: &Log, attempt: u32, back: Back, step: &GateStep) {
-        if matches!(back, Back::Failure(_)) && !matches!(step, GateStep::NotReady) {
-            self.cancel_attempt_runs(log, attempt);
+        if !matches!(back, Back::Failure(_)) {
+            return;
+        }
+        match step {
+            GateStep::NotReady => {}
+            GateStep::Resuming { .. } => self.cancel_attempt_runs(log, attempt),
+            _ => {
+                if let Some(sha) = sha_in_ci(log, attempt) {
+                    self.cancel_ci_runs(sha);
+                }
+            }
         }
     }
 
     fn cancel_attempt_runs(&self, log: &Log, attempt: u32) {
-        let mut waits = log.ci.iter().rev().map(|(wait, _)| wait);
-        let Some(wait) = waits.find(|wait| wait.attempt == attempt) else {
+        let Some(sha) = sha_in_ci(log, attempt) else {
             return;
         };
-        let unsure = Step::CiCancelUnsure { attempt };
-        match self.cancel_ci_runs(&wait.sha) {
-            Cancelled::Nothing => return,
-            Cancelled::Refused => {
-                return self.record_cancel(&wait.sha, attempt, &unsure, "ci-cancel-unsure");
-            }
-            Cancelled::Runs => {}
+        if !self.ctx.config.gate_in_ci {
+            return;
         }
         let Ok(tracker) = self.ctx.tracker() else {
             return;
         };
-        let listed = match tracker.newest_pull_runs(self.ctx.repo(), &wait.sha) {
+        let unsure = Step::CiCancelUnsure { attempt };
+        if !self.record_cancel(sha, attempt, &unsure, "ci-cancel-unsure") {
+            return;
+        }
+        let settled = Step::CiCancelSettled { attempt };
+        match self.cancel_ci_runs(sha) {
+            Cancelled::Nothing => {
+                self.record_cancel(sha, attempt, &settled, "ci-cancel-settled");
+                return;
+            }
+            Cancelled::Refused => return,
+            Cancelled::Runs => {}
+        }
+        let listed = match tracker.newest_pull_runs(self.ctx.repo(), sha) {
             Ok(listed) => listed,
             Err(error) => {
                 self.warn_of_runs(
-                    &wait.sha,
+                    sha,
                     "the cancelled workflow runs could not be listed",
                     &error,
                 );
-                return self.record_cancel(&wait.sha, attempt, &unsure, "ci-cancel-unsure");
+                return;
             }
         };
         let stopped = listed.into_iter().filter(|run| {
             run.status != "completed" || run.conclusion.as_deref() == Some("cancelled")
         });
+        let mut named = true;
         for run in stopped {
             let step = Step::CiCancelled {
                 attempt,
                 run: run.id,
                 run_attempt: run.run_attempt,
             };
-            self.record_cancel(&wait.sha, attempt, &step, "ci-cancelled");
+            named &= self.record_cancel(sha, attempt, &step, "ci-cancelled");
+        }
+        if named {
+            self.record_cancel(sha, attempt, &settled, "ci-cancel-settled");
         }
     }
 
-    fn record_cancel(&self, sha: &str, attempt: u32, step: &Step, reason: &str) {
-        if let Err(error) = self.write(step, reason, Some(attempt)) {
+    fn record_cancel(&self, sha: &str, attempt: u32, step: &Step, reason: &str) -> bool {
+        let written = self.write(step, reason, Some(attempt));
+        if let Err(error) = &written {
             self.warn_of_runs(
                 sha,
-                "a cancelled workflow run could not be recorded",
-                &error,
+                "the cancel of the workflow runs could not be recorded",
+                error,
             );
         }
+        written.is_ok()
     }
 
     pub(super) fn cancel_ci_runs(&self, sha: &str) -> Cancelled {

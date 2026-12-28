@@ -381,7 +381,8 @@ impl Gate<'_, '_> {
         let read = checks_read(&wait.sha, &checks, true);
         let step = match checks_say(&checks) {
             ChecksSay::Passed => {
-                if !self.pass_can_change(log, wait, &checks)?
+                let unread = !budget.reread && passed_read(seen, wait).is_none();
+                if !self.pass_can_change(log, wait, &checks, unread.then(|| read.clone()))?
                     || self.wait_ran_out(budget, attempt)?
                 {
                     return Ok(Ok((checks, read)));
@@ -393,6 +394,9 @@ impl Gate<'_, '_> {
                     return Ok(Err(step));
                 }
                 if self.failures_can_change(log, wait, &checks)? {
+                    if let Some(passed) = self.passed_before_rerun(seen, log, budget, wait)? {
+                        return Ok(Ok(passed));
+                    }
                     self.checks_pending(budget, attempt, &checks, read)?
                 } else {
                     let names = failed_names(&checks);
@@ -404,12 +408,33 @@ impl Gate<'_, '_> {
                     .iter()
                     .any(|check| check.state == CheckState::Missing)
                 {
-                    self.pass_can_change(log, wait, &checks)?;
+                    self.pass_can_change(log, wait, &checks, None)?;
+                }
+                if let Some(passed) = self.passed_before_rerun(seen, log, budget, wait)? {
+                    return Ok(Ok(passed));
                 }
                 self.checks_pending(budget, attempt, &checks, read)?
             }
         };
         Ok(Err(step))
+    }
+
+    fn passed_before_rerun(
+        &self,
+        seen: &Seen,
+        log: &Log,
+        budget: &Budget,
+        wait: &CiWaiting,
+    ) -> Result<Option<(Vec<CheckStatus>, Event)>, RunError> {
+        let rerun = log.reruns.keys().any(|(from, _)| *from == wait.attempt);
+        let Some(passed) = passed_read(seen, wait).filter(|_| rerun) else {
+            return Ok(None);
+        };
+        if !self.wait_ran_out(budget, wait.attempt)? {
+            return Ok(None);
+        }
+        let read = checks_read(&wait.sha, passed, true);
+        Ok(Some((passed.clone(), read)))
     }
 
     fn failures_can_change(
@@ -458,6 +483,7 @@ impl Gate<'_, '_> {
         log: &Log,
         wait: &CiWaiting,
         checks: &[CheckStatus],
+        unread: Option<Event>,
     ) -> Result<bool, RunError> {
         let mut cancelled = match self.cancelled_runs(log, wait.attempt, &wait.sha)? {
             Ok(Some(cancelled)) => cancelled,
@@ -467,6 +493,11 @@ impl Gate<'_, '_> {
                 return Ok(!is_refusal(&error));
             }
         };
+        if let Some(read) = unread
+            && !cancelled.restart.is_empty()
+        {
+            self.record(read, "required-checks-read", wait.attempt)?;
+        }
         let unanswered = self.start_again(wait.attempt, &wait.sha, &mut cancelled)?;
         Ok(unanswered.is_some() || cancelled.holds_a_pass(self.ctx.repo(), checks))
     }
@@ -1365,6 +1396,11 @@ pub fn read_required_checks(
     } else {
         tracker.checks(repo, sha, names)
     }
+}
+
+fn passed_read<'a>(seen: &'a Seen, wait: &CiWaiting) -> Option<&'a Vec<CheckStatus>> {
+    let (sha, checks) = seen.attempt_reads.get(&wait.attempt)?;
+    (sha.as_deref()? == wait.sha.to_lowercase()).then_some(checks)
 }
 
 fn checks_pending_after_move(checks: &[CheckStatus]) -> bool {
