@@ -1645,6 +1645,7 @@ impl Log {
                 if let Some(req) = self.req(Some(k)) {
                     req.needs_person.clear();
                     req.needs_person_unread = false;
+                    req.end_refused = 0;
                     if let Some(old) = req.session_id.take() {
                         req.retired.push(old);
                     }
