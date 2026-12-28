@@ -1567,7 +1567,7 @@ impl Inner {
             prompt: None,
             agent: Agent::Grok(
                 grok::Launch {
-                    model: Some(model.to_owned()),
+                    model: Some(model.to_owned()).filter(|model| !model.trim().is_empty()),
                     effort: choice.effort.clone(),
                     lessons,
                     conversation: parts.resume.map(|resume| resume.conversation.clone()),

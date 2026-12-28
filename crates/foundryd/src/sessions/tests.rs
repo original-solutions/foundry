@@ -17965,7 +17965,7 @@ mod grok_sessions {
     use super::resume_on_its_account::{bound, replacement, resumed};
     use super::unsettle::{ended, put};
     use super::*;
-    use crate::sessions::grok;
+    use crate::sessions::{codex, grok};
 
     const WAITS: &str = "- wait_line: never\n";
     const PROMPTED: &str = "- wait_prompt\n- wait_line: never\n";
@@ -18342,7 +18342,7 @@ mod grok_sessions {
             curl.to_string_lossy().into_owned(),
         ));
         let lines: Vec<&str> = shown.text.lines().map(str::trim_end).collect();
-        for (name, value) in set {
+        for (name, value) in &set {
             assert!(
                 lines.contains(&&*format!("{name}={value}")),
                 "{name}: {}",
@@ -18356,10 +18356,52 @@ mod grok_sessions {
                 shown.text
             );
         }
+        let command = super::key_accounts::command(&grok.f, id);
+        assert!(command.starts_with("/usr/bin/env -u "), "{command}");
+        for name in codex::REMOVED {
+            assert!(command.contains(&format!(" -u {name} ")), "{command}");
+        }
+        for (name, _) in &set {
+            assert!(!command.contains(&format!(" -u {name} ")), "{command}");
+        }
         let given = std::fs::read_to_string(grok.f.given_file(id)).unwrap();
         assert!(!given.contains(&grok.f.key));
         let live = grok.f.sessions.inner.live(id).unwrap();
         assert!(!live.first_pending.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn a_blank_model_is_left_to_grok_at_a_start_and_a_resume() {
+        for model in ["", " "] {
+            let grok = Grok::new(&shown()).await;
+            let record = grok.account("work", AccountStatus::Ready);
+            let old = Session {
+                model: model.into(),
+                ..grok.ended_on(&record)
+            };
+            let old = put(&grok.f, grok.f.me, false, old);
+
+            let started = grok
+                .f
+                .sessions
+                .start_chosen(
+                    WorkspaceId::random(),
+                    grok.f.worktree.path(),
+                    model,
+                    Some("fix it"),
+                    &Grok::choice(&record),
+                )
+                .await
+                .unwrap();
+            resumed(&grok.f, old).await.unwrap();
+
+            let resumed = replacement(&grok.f, old).unwrap().body.id;
+            for (id, last) in [(started, "fix it"), (resumed, "conv-a")] {
+                let args = grok.printed(id).await.args();
+                assert_eq!(args.last().unwrap(), last, "{args:?}");
+                assert!(!args.iter().any(|arg| arg == "-m"), "{args:?}");
+            }
+        }
     }
 
     #[tokio::test]
