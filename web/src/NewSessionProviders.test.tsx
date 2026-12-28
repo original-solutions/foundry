@@ -60,11 +60,12 @@ interface Machine {
   startChoices?: boolean;
   settings?: AccountSettings;
   others?: string[];
+  unread?: Provider[];
 }
 
 const without: MachineHeld = { logins: [], skill: false, default: null, gateway: null, vims: null, agents: [] };
 
-function page({ accounts = [login, plan, openaiKey], agents = [codexCli], gateway = null, hub, protocol = AGENT_PROVIDERS_SINCE, here = "m1", startChoices = true, settings, others = [] }: Machine = {}) {
+function page({ accounts = [login, plan, openaiKey], agents = [codexCli], gateway = null, hub, protocol = AGENT_PROVIDERS_SINCE, here = "m1", startChoices = true, settings, others = [], unread }: Machine = {}) {
   const speaks = here === "m1" ? { protocol } : { protocol: AGENT_PROVIDERS_SINCE, protocols: { m1: protocol } };
   const spoken = Object.fromEntries(others.map((id) => [id, AGENT_PROVIDERS_SINCE]));
   return withFleet(<NewSession workspace="w1" project="acme-web" branch="main" machine={{ id: "m1", name: "foundry-w4" }} />, {
@@ -78,7 +79,7 @@ function page({ accounts = [login, plan, openaiKey], agents = [codexCli], gatewa
       capabilities: { m1: { machine_settings: true, hosts: true, start_choices: startChoices } },
       accounts,
       settings: { ...emptyState.settings, accounts: settings },
-      held: { m1: { logins: [], skill: false, default: null, gateway, vims: null, hub, agents }, ...Object.fromEntries(others.map((id) => [id, without])) },
+      held: { m1: { logins: [], skill: false, default: null, gateway, vims: null, hub, agents, unread_agents: unread }, ...Object.fromEntries(others.map((id) => [id, without])) },
     },
   });
 }
@@ -185,6 +186,12 @@ describe("where New Session offers Codex", () => {
     const popover = await picker(await dialogOf({ agents: [] }));
     expect(popover.getByText("Codex is not installed on foundry-w4.")).toBeDefined();
     expect(popover.queryByRole("button", { name: "Codex" })).toBeNull();
+  });
+
+  it("neither offers Codex nor calls it missing on a machine that could not read its Codex", async () => {
+    const popover = await picker(await dialogOf({ agents: [], unread: ["codex"] }));
+    expect(popover.queryByRole("button", { name: "Codex" })).toBeNull();
+    expect(popover.queryByText(/is not installed on/)).toBeNull();
   });
 
   it.each(["m1", "m2"])("offers no Codex on a machine older than the wire's agents, though it reports one, seen from %s", async (here) => {

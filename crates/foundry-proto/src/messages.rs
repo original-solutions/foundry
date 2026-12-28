@@ -1470,6 +1470,7 @@ mod tests {
             machine,
             held: MachineHeld {
                 agents: Vec::new(),
+                unread_agents: Vec::new(),
                 writes_lessons: false,
                 sandbox: None,
                 sandbox_reason: None,

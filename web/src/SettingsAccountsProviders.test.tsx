@@ -340,6 +340,7 @@ describe("SettingsAccounts Codex sign-in on a machine without Codex", () => {
     ["the fleet is not synced", { synced: false }],
     ["the machine runs an older Foundry", { protocols: { ...report.protocols, w5: AGENT_PROVIDERS_SINCE - 1 } }],
     ["the machine has reported nothing", { held: { w4: holding(cli) } }],
+    ["the machine has a Codex it could not read", { held: { ...report.held, w5: { ...holding(), unread_agents: ["codex"] } } }],
   ] as const)("can be picked and reads online while %s", async (_, unknown) => {
     daemon();
     await page([], undefined, { ...report, ...unknown });
