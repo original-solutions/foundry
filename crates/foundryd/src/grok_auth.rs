@@ -1,49 +1,110 @@
 use std::io::{self, ErrorKind};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
+use std::process::Stdio;
 use std::time::Duration;
 
 use foundry_proto::factory::AccountStatus;
+use tokio::process::Command;
 
-pub const OLDEST_VERSION: &str = "";
+use crate::process::{PROBE_LIMIT, output_within};
+
+pub const OLDEST_VERSION: &str = "1.0.116";
+
+const SIGN_IN_FILE: &str = "auth.json";
+const EMPTY_SIGN_IN: u64 = 2;
+const VERSION_BYTES: usize = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SignInFile {
+    inode: u64,
+    changed: (i64, i64),
     bytes: u64,
 }
 
-pub fn sign_in_file(_folder: &Path) -> io::Result<Option<SignInFile>> {
-    Err(ErrorKind::Unsupported.into())
+impl SignInFile {
+    fn holds_a_sign_in(&self) -> bool {
+        self.bytes > EMPTY_SIGN_IN
+    }
 }
 
-pub fn signed_in(
-    _before: Option<SignInFile>,
-    _now: Option<SignInFile>,
-    _code: Option<i32>,
-) -> bool {
-    false
+pub fn sign_in_file(folder: &Path) -> io::Result<Option<SignInFile>> {
+    match std::fs::metadata(folder.join(SIGN_IN_FILE)) {
+        Ok(file) => Ok(Some(SignInFile {
+            inode: file.ino(),
+            changed: (file.mtime(), file.mtime_nsec()),
+            bytes: file.len(),
+        })),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
-pub fn after_check(
-    _status: AccountStatus,
-    _found: &io::Result<Option<SignInFile>>,
-) -> AccountStatus {
-    AccountStatus::AtLimit
+pub fn signed_in(before: Option<SignInFile>, now: Option<SignInFile>, code: Option<i32>) -> bool {
+    code == Some(0) && now != before && now.is_some_and(|file| file.holds_a_sign_in())
+}
+
+pub fn after_check(status: AccountStatus, found: &io::Result<Option<SignInFile>>) -> AccountStatus {
+    match found {
+        Ok(Some(file)) if file.holds_a_sign_in() => status,
+        Ok(_) => AccountStatus::SignedOut,
+        Err(_) => status,
+    }
 }
 
 pub async fn grok_version(grok: &[String], env: &[(String, String)]) -> Result<String, String> {
-    grok_version_within(grok, env, Duration::ZERO).await
+    grok_version_within(grok, env, PROBE_LIMIT).await
 }
 
 async fn grok_version_within(
-    _grok: &[String],
-    _env: &[(String, String)],
-    _within: Duration,
+    grok: &[String],
+    env: &[(String, String)],
+    within: Duration,
 ) -> Result<String, String> {
-    Err(String::new())
+    let (program, args) = grok.split_first().ok_or("no grok command is set")?;
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .arg("--version")
+        .envs(env.iter().map(|(name, value)| (name, value)))
+        .stdin(Stdio::null());
+    let output = match output_within(&mut command, within).await {
+        Some(Ok(output)) => output,
+        Some(Err(_)) => return Err("grok --version did not start".to_owned()),
+        None => return Err("grok --version did not finish in time".to_owned()),
+    };
+    match output.status.code() {
+        Some(0) => String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .find_map(printed_version)
+            .ok_or_else(|| "grok --version printed no version".to_owned()),
+        Some(code) => Err(format!("grok --version exited with code {code}")),
+        None => Err("grok --version was stopped by a signal".to_owned()),
+    }
 }
 
-pub fn new_enough(_version: &str) -> bool {
-    false
+fn printed_version(line: &str) -> Option<String> {
+    let build = line.strip_prefix("grok ")?.trim_end().strip_suffix(')')?;
+    let (version, _) = build.split_once(" (")?;
+    numbers(version).map(|_| version.to_owned())
+}
+
+pub fn new_enough(version: &str) -> bool {
+    numbers(version) >= numbers(OLDEST_VERSION)
+}
+
+fn numbers(version: &str) -> Option<([u32; 3], bool)> {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+');
+    if version.len() > VERSION_BYTES || !version.chars().all(allowed) {
+        return None;
+    }
+    let (release, _) = version.split_once('+').unwrap_or((version, ""));
+    let (dotted, early) = release.split_once('-').unwrap_or((release, ""));
+    let parts: Vec<u32> = dotted
+        .split('.')
+        .map(|part| part.parse().ok())
+        .collect::<Option<_>>()?;
+    Some((parts.try_into().ok()?, early.is_empty()))
 }
 
 #[cfg(test)]
