@@ -8,7 +8,7 @@
 //! never deleted, so a release that reads only the keychain still finds them. A secret's value
 //! never reaches an error message: errors name the secret or the file, never what it holds.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 #[cfg(any(target_os = "macos", test))]
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
@@ -441,8 +441,8 @@ pub fn if_read(text: &str, hidden: String) -> Option<String> {
 
 #[derive(Clone)]
 pub struct Hider {
-    whole: Vec<Pattern>,
-    split: Vec<Pattern>,
+    whole: Patterns,
+    split: Patterns,
     min_bytes: usize,
 }
 
@@ -452,21 +452,17 @@ impl Hider {
     }
 
     pub fn from_values(values: &[String]) -> Self {
-        let whole: Vec<Pattern> = values
-            .iter()
-            .filter(|value| !value.is_empty())
-            .map(|value| Pattern::new(value))
-            .collect();
-        let split: Vec<Pattern> = values
-            .iter()
-            .filter(|value| value.chars().count() >= SPLIT_MIN)
-            .map(|value| value.chars().filter(|c| !is_gap(*c)).collect::<String>())
-            .filter(|kept| !kept.is_empty())
-            .map(|kept| Pattern::new(&kept))
-            .collect();
+        let whole = Patterns::new(values.iter().cloned());
+        let split = Patterns::new(
+            values
+                .iter()
+                .filter(|value| value.chars().count() >= SPLIT_MIN)
+                .map(|value| value.chars().filter(|c| !is_gap(*c)).collect()),
+        );
         let min_bytes = whole
+            .all
             .iter()
-            .chain(split.iter())
+            .chain(&split.all)
             .map(|pattern| pattern.bytes)
             .min()
             .unwrap_or(usize::MAX);
@@ -485,6 +481,42 @@ impl Hider {
     }
 }
 
+#[derive(Clone)]
+struct Patterns {
+    all: Vec<Pattern>,
+    ascii: [Vec<usize>; 128],
+    other: HashMap<char, Vec<usize>>,
+}
+
+impl Patterns {
+    fn new(values: impl Iterator<Item = String>) -> Self {
+        let mut patterns = Self {
+            all: Vec::new(),
+            ascii: std::array::from_fn(|_| Vec::new()),
+            other: HashMap::new(),
+        };
+        for value in values.collect::<BTreeSet<String>>() {
+            let Some(first) = value.chars().next() else {
+                continue;
+            };
+            let starting = match patterns.ascii.get_mut(first as usize) {
+                Some(starting) => starting,
+                None => patterns.other.entry(first).or_default(),
+            };
+            starting.push(patterns.all.len());
+            patterns.all.push(Pattern::new(&value));
+        }
+        patterns
+    }
+
+    fn starting_with(&self, c: char) -> &[usize] {
+        match self.ascii.get(c as usize) {
+            Some(starting) => starting,
+            None => self.other.get(&c).map_or(&[], Vec::as_slice),
+        }
+    }
+}
+
 /// A held value this many characters long, or longer, is hidden also with gaps inside it. A
 /// shorter one could too easily be put together from pieces of text that merely sit near each
 /// other, so it is hidden only whole.
@@ -497,35 +529,55 @@ const GAP_MAX: usize = 32;
 /// looked for whole. One of at least [`SPLIT_MIN`] characters is looked for also as its
 /// characters that are no gap, with gaps between them ([`Split`]). Spans that overlap are hidden
 /// as one. `work` counts the characters read and the matchers' steps, so a test can bound them.
-fn hide_with_patterns(
-    text: &str,
-    whole_patterns: &[Pattern],
-    split_patterns: &[Pattern],
-    work: &mut usize,
-) -> String {
-    let mut whole: Vec<(&Pattern, usize)> = whole_patterns.iter().map(|p| (p, 0)).collect();
-    let mut split: Vec<Split<'_>> = split_patterns.iter().map(Split::from_pattern).collect();
+fn hide_with_patterns(text: &str, whole: &Patterns, split: &Patterns, work: &mut usize) -> String {
+    let mut matched = vec![0; whole.all.len()];
+    let mut matching: Vec<usize> = Vec::new();
+    let mut splits: Vec<Option<Split<'_>>> = split.all.iter().map(|_| None).collect();
+    let mut splitting: Vec<usize> = Vec::new();
+    let mut escape_end = 0;
     let mut spans: Vec<(usize, usize)> = Vec::new();
     for (at, c) in text.char_indices() {
         *work += 1;
         let end = at + c.len_utf8();
-        for (pattern, matched) in &mut whole {
-            *matched = pattern.next(*matched, c, work);
-            if *matched == pattern.value.len() {
-                spans.push((end - pattern.bytes, end));
+        for &i in whole.starting_with(c) {
+            *work += 1;
+            if matched[i] == 0 {
+                matching.push(i);
             }
         }
-        if split.is_empty() {
+        matching.retain(|&i| {
+            let pattern = &whole.all[i];
+            matched[i] = pattern.next(matched[i], c, work);
+            if matched[i] == pattern.value.len() {
+                spans.push((end - pattern.bytes, end));
+            }
+            matched[i] > 0
+        });
+        if split.all.is_empty() {
             continue;
+        }
+        for &i in split.starting_with(c) {
+            *work += 1;
+            let split = splits[i].get_or_insert_with(|| Split::from_pattern(&split.all[i]));
+            if split.is_idle() {
+                split.wake(at, escape_end);
+                splitting.push(i);
+            }
         }
         let escape = if is_gap(c) {
             escape(&text[at..], work)
         } else {
             None
         };
-        for split in &mut split {
-            split.read(at, c, escape, &mut spans, work);
+        if let Some((bytes, _)) = escape {
+            escape_end = at + bytes;
         }
+        splitting.retain(|&i| {
+            splits[i].as_mut().is_some_and(|split| {
+                split.read(at, c, escape, &mut spans, work);
+                !split.is_idle()
+            })
+        });
     }
     spans.sort_unstable();
     let mut hidden = String::with_capacity(text.len());
@@ -555,6 +607,7 @@ struct Split<'a> {
     pattern: &'a Pattern,
     /// The partial matches at the character being read.
     states: Vec<State>,
+    scratch: Vec<State>,
     /// For each length from none to the whole value, where in `states` the partial match of
     /// that length is, if there is one.
     at_length: Vec<Option<usize>>,
@@ -583,8 +636,23 @@ impl<'a> Split<'a> {
                 kept: VecDeque::new(),
                 gap: 0,
             }],
+            scratch: Vec::new(),
             at_length,
             waiting: Vec::new(),
+        }
+    }
+
+    fn is_idle(&self) -> bool {
+        self.waiting.is_empty() && matches!(&self.states[..], [state] if state.kept.is_empty())
+    }
+
+    fn wake(&mut self, at: usize, escape_end: usize) {
+        if escape_end > at {
+            let state = State {
+                kept: VecDeque::new(),
+                gap: 0,
+            };
+            self.waiting.push((escape_end, state));
         }
     }
 
@@ -608,11 +676,12 @@ impl<'a> Split<'a> {
                 i += 1;
             }
         }
-        let states = std::mem::take(&mut self.states);
+        let mut states = std::mem::take(&mut self.scratch);
+        std::mem::swap(&mut states, &mut self.states);
         for state in &states {
             self.at_length[state.kept.len()] = None;
         }
-        for mut state in states {
+        for mut state in states.drain(..) {
             *work += 1;
             if is_gap(c) {
                 if let Some((bytes, chars)) = escape {
@@ -625,7 +694,9 @@ impl<'a> Split<'a> {
                 let pattern = self.pattern;
                 let matched = pattern.next(state.kept.len(), c, work);
                 state.gap = 0;
-                state.kept.push_back(at);
+                if matched > 0 {
+                    state.kept.push_back(at);
+                }
                 while state.kept.len() > matched {
                     *work += 1;
                     state.kept.pop_front();
@@ -636,6 +707,7 @@ impl<'a> Split<'a> {
             }
             self.insert(state, work);
         }
+        self.scratch = states;
     }
 
     /// Adds `state` to the partial matches, as one with any of the same length, found in one
@@ -4773,3 +4845,7 @@ mod notify_webhook;
 #[cfg(test)]
 #[path = "secrets/provider_keys_tests.rs"]
 mod provider_keys;
+
+#[cfg(test)]
+#[path = "secrets/hider_index_equivalence_tests.rs"]
+mod hider_index_equivalence;
