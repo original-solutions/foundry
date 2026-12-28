@@ -132,6 +132,37 @@ describe("the Antigravity sign-in", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("ends the terminal when the page goes away under the dialog", async () => {
+    const { reads } = answering();
+    const view = await page();
+    await signIn();
+    await screen.findByTestId("sign-in-terminal-modal");
+    expect(closes(reads)).toBe(0);
+    view.unmount();
+    await waitFor(() => expect(closes(reads)).toBe(1));
+  });
+
+  it("ends a terminal that starts after the page went away", async () => {
+    let answer: (response: Response) => void = () => undefined;
+    const { reads } = answering({ [START]: () => new Promise<Response>((done) => (answer = done)) });
+    const view = await page();
+    await signIn();
+    await screen.findByRole("dialog");
+    view.unmount();
+    answer(started());
+    await waitFor(() => expect(closes(reads)).toBe(1));
+  });
+
+  it("leaves a finished sign-in alone when the page goes away", async () => {
+    const { reads } = answering({ [ASK]: () => json(200, { state: "machine_signed_in" }) });
+    const view = await page();
+    await signIn();
+    await screen.findByTestId("signed-in-modal");
+    view.unmount();
+    await new Promise((done) => setTimeout(done, 20));
+    expect(closes(reads)).toBe(0);
+  });
+
   it("shows why a sign-in did not start, and starts again", async () => {
     let refuse = true;
     const { reads } = answering({ [START]: () => (refuse ? json(409, { error: "Another sign-in is open." }) : started()) });

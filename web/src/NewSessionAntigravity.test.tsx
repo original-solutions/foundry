@@ -1,4 +1,5 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NewSession } from "./NewSession";
 import { emptyState } from "./fleet";
@@ -159,6 +160,7 @@ describe("New Session where Antigravity cannot start", () => {
     const refusal = within(dialog).getByRole("alert");
     expect(refusal.textContent).toBe("Antigravity CLI on foundry-w4 is 1.6.3. Foundry needs 1.6.4 or later. Run agy update there.");
     expect(refusal.querySelector("code")?.textContent).toBe("agy update");
+    expect(refusal.querySelector("code")?.className).toContain("bg-(--set-card)");
     expect(startButton(dialog).disabled).toBe(true);
     expect(within(dialog).queryByRole("button", { name: "Sign in" })).toBeNull();
   });
@@ -196,6 +198,45 @@ describe("New Session where Antigravity cannot start", () => {
     const done = await screen.findByTestId("signed-in-modal");
     expect(done.textContent).toContain("Antigravity is signed in on foundry-w4.");
     expect(daemon.reads.find((c) => c.url.endsWith("/sign-in"))?.body).toEqual({ provider: "antigravity" });
+  });
+});
+
+describe("New Session when a start on Antigravity fails", () => {
+  it.each(["account_turn_failed", "account_signed_out"])("shows %s as plain words, with no account to act on", async (reason) => {
+    const calls = mockFetch(json(503, { error: "agy did not answer.", reason }), json(201, { id: "s2" }));
+    const { dialog } = await onAntigravity();
+    fireEvent.click(startButton(dialog));
+    expect((await within(dialog).findByRole("alert")).textContent).toContain("agy did not answer.");
+    for (const name of ["Try again", "Sign in again", "Pick another account"]) expect(within(dialog).queryByRole("button", { name })).toBeNull();
+    fireEvent.click(startButton(dialog));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1]!.body).toEqual({ model: "gemini-4-neon-low", provider: "antigravity" });
+  });
+
+  it("clears the failure once the machine is signed in", async () => {
+    fakeDaemon({
+      "POST /api/workspaces/w1/sessions": () => json(503, { error: "agy did not answer." }),
+      "POST /api/machines/m1/accounts/sign-in": () => json(200, { sign_in: "s1", terminal: "t1" }),
+      "POST /api/machines/m1/accounts/sign-in/s1": () => json(200, { state: "machine_signed_in" }),
+    });
+    let report: (agents: AgentHeld[]) => void = () => undefined;
+    function Reported() {
+      const [agents, setAgents] = useState([agy]);
+      report = setAgents;
+      return page({ agents });
+    }
+    await renderApp(<Reported />);
+    fireEvent.click(await screen.findByRole("button", { name: "New session" }));
+    const dialog = await screen.findByTestId("new-session-dialog");
+    await provider(dialog, "Antigravity");
+    fireEvent.click(startButton(dialog));
+    expect((await within(dialog).findByRole("alert")).textContent).toContain("agy did not answer.");
+    act(() => report([{ ...agy, signed_in: false }]));
+    expect(within(dialog).getAllByRole("alert")).toHaveLength(2);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
+    fireEvent.click(within(await screen.findByTestId("signed-in-modal")).getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByTestId("signed-in-modal")).toBeNull());
+    expect(within(dialog).getAllByRole("alert").map((a) => a.textContent)).toEqual(["Antigravity is not signed in on foundry-w4."]);
   });
 });
 
