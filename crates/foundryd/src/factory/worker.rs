@@ -2767,7 +2767,10 @@ impl HostWorker for FakeWorker {
 #[cfg(test)]
 #[cfg(not(macos_check))]
 mod tests {
-    use foundry_proto::factory::{FactoryBody, FactoryRecord};
+    use foundry_proto::factory::{
+        AccountKind, AccountStatus, FactoryBody, FactoryRecord, IdentityKey, Plan, Provider,
+    };
+    use foundry_proto::ids::AccountId;
 
     use super::*;
     use crate::factory::runs::testing::{Revise, sample, session_record, workspace_record};
@@ -4811,6 +4814,36 @@ mod tests {
             host: None,
         };
         assert_eq!(alone.workspaces_named(project(1), "fac/7-1").len(), 1);
+    }
+
+    #[test]
+    fn a_hosted_view_gives_the_fleets_accounts_with_a_host_and_without_one() {
+        let key = AccountId::random();
+        let fleet = StoreView::builder()
+            .account(AccountRecord {
+                id: key,
+                owner: machine(1),
+                provider: Provider::Codex,
+                kind: AccountKind::ApiKey,
+                identity: IdentityKey::new("key", "council"),
+                email: "council".into(),
+                plan: Plan::default(),
+                directory: format!("/accounts/{key}"),
+                default_login: false,
+                status: AccountStatus::Ready,
+                at_limit: None,
+                removed: false,
+            })
+            .build();
+        let vims = the_source(true);
+        for host in [None, Some((VIMS, &vims as &dyn HostSource))] {
+            let hosted = HostedView {
+                fleet: &fleet,
+                host,
+            };
+            let held: Vec<AccountId> = hosted.accounts().iter().map(|held| held.id).collect();
+            assert_eq!(held, [key]);
+        }
     }
 
     #[test]

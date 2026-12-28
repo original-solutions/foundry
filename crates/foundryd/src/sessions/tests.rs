@@ -7175,7 +7175,11 @@ mod codex_sessions {
 
     impl Codex {
         async fn new() -> Self {
-            let mut f = Fixture::new(SCRIPT).await;
+            Self::acting(SCRIPT).await
+        }
+
+        async fn acting(script: &str) -> Self {
+            let mut f = Fixture::new(script).await;
             held_login(&mut f, None);
             f.sessions
                 .login()
@@ -7435,7 +7439,7 @@ mod codex_sessions {
         use foundry_proto::settings::CouncilLens;
 
         use super::*;
-        use crate::factory::council::SEAT_LINE;
+        use crate::factory::council::{FOLLOW_UP_LINE, SEAT_LINE};
         use crate::factory::messages::Message;
         use crate::sessions::factory::CouncilStart;
 
@@ -7540,6 +7544,66 @@ mod codex_sessions {
                 )
             );
             assert!(!crate::skills::folder(c.f.data.path(), id).exists());
+        }
+
+        #[tokio::test]
+        async fn a_seat_runs_in_its_messages_folder_and_not_in_the_worktree() {
+            let c = Codex::acting(
+                "- hook: {event: SessionStart}\n- print_cwd\n- print_env: DONE_PRINTING\n- wait_input\n",
+            )
+            .await;
+            c.hold(Some(&key(None)));
+
+            let id = start_seat(&c, brief()).await.unwrap();
+
+            let seen = seen(&c.f, id).await;
+            let cwd = seen
+                .lines()
+                .find_map(|line| line.trim_end().strip_prefix("CWD="))
+                .unwrap_or_else(|| panic!("{seen}"));
+            assert_eq!(Path::new(cwd), messages(&c, id));
+        }
+
+        #[tokio::test]
+        async fn a_message_to_a_seat_names_its_file_by_the_folder_its_profile_names() {
+            let c = Codex::acting(
+                "- hook: {event: SessionStart}\n- first_prompt\n- stop: {last_assistant_message: done}\n- wait_prompt\n- print_env: DONE_PRINTING\n- wait_input\n",
+            )
+            .await;
+            c.hold(Some(&key(None)));
+            let link = c.f.curl_file(SessionId::random());
+            let link = link.parent().unwrap();
+            let real = c.f.data.path().join("real-sessions");
+            if link.exists() {
+                std::fs::rename(link, &real).unwrap();
+            } else {
+                std::fs::create_dir(&real).unwrap();
+            }
+            std::os::unix::fs::symlink(&real, link).unwrap();
+            let id = start_seat(&c, brief()).await.unwrap();
+            c.f.until_state(id, SessionState::Idle).await;
+
+            let next = Message::new(FOLLOW_UP_LINE.to_owned(), "the second turn".to_owned());
+            c.f.sessions.send_factory(id, next, None).await.unwrap();
+
+            let folder = messages(&c, id);
+            assert!(folder.starts_with(real.canonicalize().unwrap()));
+            let sent = std::fs::read_dir(&folder)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|file| std::fs::read_to_string(file).unwrap() == "the second turn")
+                .unwrap();
+            let seen = seen(&c.f, id).await;
+            let typed = seen
+                .lines()
+                .filter_map(|line| line.trim_end().split_once("PROMPT="))
+                .map(|(_, prompt)| serde_json::from_str::<String>(prompt).unwrap())
+                .next_back()
+                .unwrap();
+            assert_eq!(
+                typed,
+                FOLLOW_UP_LINE.replace("{body}", &sent.to_string_lossy())
+            );
         }
 
         #[tokio::test]
