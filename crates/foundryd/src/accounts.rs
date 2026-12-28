@@ -1915,7 +1915,8 @@ mod tests {
                 store.clone(),
                 terminals.clone(),
                 coordinator.clone(),
-            );
+            )
+            .with_installers(Installers::stand_in(&data.path().join("install.sh")));
             Self {
                 data,
                 me,
@@ -1940,7 +1941,8 @@ mod tests {
                 self.terminals.clone(),
                 orders,
                 timing,
-            );
+            )
+            .with_installers(Installers::stand_in(&self.data.path().join("install.sh")));
         }
 
         fn accounts(&self) -> PathBuf {
@@ -2350,6 +2352,229 @@ mod tests {
         let log = logged.text();
         assert!(!log.contains(CODE), "the log holds the code");
         assert!(!log.contains(TOKEN), "the log holds the token");
+    }
+
+    mod a_machine_without_claude {
+        use std::io::{Read as _, Write as _};
+
+        use super::*;
+
+        const FAILED: &str = "Claude could not be installed on this machine, so no account was added. Its terminal says why.";
+
+        fn without_claude() -> Rig {
+            let rig = Rig::new();
+            std::fs::rename(rig.bin().join("claude"), rig.bin().join("away")).unwrap();
+            rig
+        }
+
+        impl Rig {
+            fn installs(&self, script: &str) {
+                let bin = self.bin();
+                std::fs::write(
+                    self.data.path().join("install.sh"),
+                    format!("bin='{}'\n{script}\n", bin.display()),
+                )
+                .unwrap();
+            }
+
+            fn folders(&self) -> Vec<PathBuf> {
+                std::fs::read_dir(self.accounts())
+                    .map(|found| found.map(|entry| entry.unwrap().path()).collect())
+                    .unwrap_or_default()
+            }
+
+            fn assert_nothing_kept(&self) {
+                assert_eq!(self.folders(), [] as [PathBuf; 0]);
+                assert!(self.records().is_empty());
+                assert!(self.order().is_empty());
+                assert!(!self.bin().join("login-seen").exists());
+            }
+
+            async fn explains(&self, said: &str) {
+                let (id, terminal) = self.sign_ins.start().await.unwrap();
+                let text = self.shown(terminal, "Press Enter to close.").await;
+                assert!(text.contains(said), "{text}");
+                assert!(
+                    text.contains("Claude could not be installed. Press Enter to close."),
+                    "{text}"
+                );
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                assert_eq!(self.sign_ins.outcome(id), Some(Outcome::Pending));
+
+                self.terminals
+                    .input(terminal, bytes::Bytes::from_static(b"\r"))
+                    .await
+                    .unwrap();
+
+                let reason = FAILED.to_owned();
+                assert_eq!(self.ended(id).await, Outcome::Failed { reason });
+                self.assert_nothing_kept();
+            }
+        }
+
+        #[tokio::test]
+        async fn installs_it_in_the_same_terminal_and_then_signs_in() {
+            let rig = without_claude();
+            rig.installs(
+                "[ -t 0 ] || echo 'nothing to answer with'\n\
+                 env > \"$bin/installer-env\"\n\
+                 echo 'the installer ran'\n\
+                 mv \"$bin/away\" \"$bin/claude\"",
+            );
+            rig.answer(&signed_in("a@example.com"));
+
+            let (id, terminal) = rig.sign_ins.start().await.unwrap();
+
+            let text = rig.shown(terminal, "login started").await;
+            let script = rig.data.path().join("install.sh");
+            let first = format!(
+                "Claude is not installed on this machine. Installing it from file://{}.",
+                script.display()
+            );
+            let at: Vec<_> = [
+                first.as_str(),
+                "nothing to answer with",
+                "the installer ran",
+                WHICH_ACCOUNT,
+                "login started",
+            ]
+            .map(|said| text.find(said).unwrap_or_else(|| panic!("{said}: {text}")))
+            .into();
+            assert!(at.is_sorted(), "{text}");
+            let dir = rig.accounts().join(id.to_string());
+            assert_eq!(
+                std::fs::read_to_string(rig.bin().join("login-seen")).unwrap(),
+                format!("auth login\n{}\n", dir.display())
+            );
+            let env = std::fs::read_to_string(rig.bin().join("installer-env")).unwrap();
+            assert!(!env.contains("CLAUDE_CONFIG_DIR"), "{env}");
+            rig.go();
+            assert!(matches!(rig.ended(id).await, Outcome::SignedIn { .. }));
+            assert_eq!(rig.folders(), [dir]);
+        }
+
+        #[tokio::test]
+        async fn downloads_nothing_once_claude_is_there() {
+            let rig = Rig::new();
+            rig.installs("touch \"$bin/downloaded\"");
+
+            let (id, terminal) = rig.sign_ins.start().await.unwrap();
+
+            let text = rig.shown(terminal, "login started").await;
+            assert!(text.starts_with(WHICH_ACCOUNT), "{text}");
+            assert!(!rig.bin().join("downloaded").exists());
+            rig.go();
+            rig.ended(id).await;
+        }
+
+        #[tokio::test]
+        async fn explains_an_installer_that_fails() {
+            let rig = without_claude();
+            rig.installs("echo 'no space left'\nmv \"$bin/away\" \"$bin/claude\"\nexit 7");
+            rig.explains("no space left").await;
+        }
+
+        #[tokio::test]
+        async fn explains_an_installer_that_installs_nothing() {
+            let rig = without_claude();
+            rig.installs("echo 'all done'");
+            rig.explains("all done").await;
+        }
+
+        #[tokio::test]
+        async fn explains_a_download_that_is_not_there() {
+            without_claude().explains("curl: ").await;
+        }
+
+        #[tokio::test]
+        async fn runs_nothing_of_a_download_that_is_cut_short() {
+            let mut rig = without_claude();
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/install.sh", listener.local_addr().unwrap());
+            let ran = rig.bin().join("ran");
+            let script = format!("touch '{}'\n", ran.display());
+            let served = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.read(&mut [0; 4096]).unwrap();
+                let length = script.len() + 100;
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n{script}"
+                )
+                .unwrap();
+            });
+            rig.sign_ins = SignIns::new(
+                rig.me,
+                &rig.data.path().join("home"),
+                vec![rig.bin().join("claude").display().to_string()],
+                rig.store.clone(),
+                rig.terminals.clone(),
+                rig.coordinator.clone(),
+            )
+            .with_installers(Installers::from(&url));
+
+            rig.explains("curl: ").await;
+
+            served.join().unwrap();
+            assert!(!ran.exists());
+        }
+
+        #[tokio::test]
+        async fn a_cancel_during_the_install_closes_the_terminal_and_leaves_nothing() {
+            let rig = without_claude();
+            rig.installs("echo installing\nsleep 600");
+            let (id, terminal) = rig.sign_ins.start().await.unwrap();
+            rig.shown(terminal, "\ninstalling").await;
+
+            assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
+
+            assert!(rig.terminals.tail(terminal, 1024).await.is_err());
+            let reason = NOT_SIGNED_IN.to_owned();
+            assert_eq!(rig.ended(id).await, Outcome::Failed { reason });
+            rig.assert_nothing_kept();
+        }
+
+        #[tokio::test]
+        async fn a_cancel_after_a_failed_install_leaves_nothing() {
+            let rig = without_claude();
+            let (id, terminal) = rig.sign_ins.start().await.unwrap();
+            rig.shown(terminal, "Press Enter to close.").await;
+
+            assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
+
+            let reason = NOT_SIGNED_IN.to_owned();
+            assert_eq!(rig.ended(id).await, Outcome::Failed { reason });
+            rig.assert_nothing_kept();
+        }
+
+        #[tokio::test]
+        async fn the_limit_covers_the_install_and_the_sign_in_together() {
+            for (script, reason) in [
+                ("echo installing; sleep 600", TOO_LATE),
+                ("sleep 1; mv \"$bin/away\" \"$bin/claude\"", TOO_LATE),
+                ("exit 1", FAILED),
+            ] {
+                let mut rig = without_claude();
+                rig.installs(script);
+                rig.rebuilt(
+                    rig.coordinator.clone(),
+                    Timing {
+                        deadline: Duration::from_secs(2),
+                        ..Timing::DAEMON
+                    },
+                );
+
+                let started = std::time::Instant::now();
+                let (id, terminal) = rig.sign_ins.start().await.unwrap();
+
+                let reason = reason.to_owned();
+                assert_eq!(rig.ended(id).await, Outcome::Failed { reason }, "{script}");
+                assert!(started.elapsed() < Duration::from_millis(2900), "{script}");
+                assert!(rig.terminals.tail(terminal, 1024).await.is_err());
+                assert_eq!(rig.folders(), [] as [PathBuf; 0], "{script}");
+                assert!(rig.records().is_empty());
+            }
+        }
     }
 
     mod cancelled_sign_in {
@@ -4944,7 +5169,7 @@ pub(crate) mod antigravity_sign_in {
         }
 
         pub(crate) fn is_removed(&self) {
-            std::fs::remove_file(self.0.join("agy")).unwrap();
+            std::fs::rename(self.0.join("agy"), self.0.join("away")).unwrap();
         }
 
         pub(crate) fn asked(&self) -> usize {
@@ -5114,6 +5339,7 @@ pub(crate) mod antigravity_sign_in {
                 Arc::new(NoOrders),
                 timing,
             )
+            .with_installers(Installers::stand_in(&data.path().join("install.sh")))
             .with_agy(agy.command());
             Self {
                 data,
@@ -5135,7 +5361,16 @@ pub(crate) mod antigravity_sign_in {
                 Arc::new(NoOrders),
                 Timing::DAEMON,
             )
+            .with_installers(Installers::stand_in(&self.data.path().join("install.sh")))
             .with_agy(vec![agy.to_owned()])
+        }
+
+        fn installs(&self, script: &str) {
+            std::fs::write(
+                self.data.path().join("install.sh"),
+                format!("here='{}'\n{script}\n", self.agy.0.display()),
+            )
+            .unwrap();
         }
 
         async fn started(&self) -> (AccountId, TerminalId) {
@@ -5222,20 +5457,71 @@ pub(crate) mod antigravity_sign_in {
         rig.desk.ends(terminal);
     }
 
-    #[tokio::test]
-    async fn a_machine_without_agy_says_to_install_it_and_opens_nothing() {
-        let rig = Rig::new();
-        rig.agy.is_removed();
+    mod a_machine_without_agy {
+        use super::*;
 
-        for sign_ins in [rig.sign_ins.clone(), rig.running("an-agy-nobody-installed")] {
-            let error = sign_ins.start_antigravity().await.unwrap_err();
+        const FAILED: &str = "Antigravity could not be installed on this machine, so nothing changed. Its terminal says why.";
 
-            assert_eq!(
-                error.to_string(),
-                "Antigravity is not installed on this machine. Install it there, then start the sign-in again."
-            );
-            assert!(rig.desk.opened_nothing());
+        #[tokio::test]
+        async fn installs_it_and_then_signs_in() {
+            let rig = Rig::new();
+            rig.agy.is_removed();
+            rig.installs("mv \"$here/away\" \"$here/agy\"");
+
+            let (id, terminal) = rig.started().await;
+
+            assert_eq!(rig.agy.wrote("args").lines().next(), Some("--no-server"));
+            assert_eq!(rig.sign_ins.outcome(id), Some(Outcome::Pending));
+            rig.agy.signs_in();
+            rig.desk.types_exit(terminal).await;
+            assert_eq!(rig.outcome(id).await, Outcome::MachineSignedIn);
             rig.assert_nothing_kept();
+        }
+
+        #[tokio::test]
+        async fn says_that_the_install_failed_once_enter_is_pressed() {
+            let rig = Rig::new();
+            rig.agy.is_removed();
+            for (script, sign_ins) in [
+                ("exit 3", rig.sign_ins.clone()),
+                ("exit 0", rig.running("an-agy-nobody-installed")),
+            ] {
+                rig.installs(script);
+
+                let (id, terminal) = sign_ins.start_antigravity().await.unwrap();
+
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                assert_eq!(sign_ins.outcome(id), Some(Outcome::Pending));
+                rig.desk.types_exit(terminal).await;
+                until("the sign-in has an outcome", || {
+                    sign_ins.outcome(id) != Some(Outcome::Pending)
+                })
+                .await;
+                assert_eq!(sign_ins.outcome(id), Some(failed(FAILED)));
+                assert_eq!(rig.agy.wrote("args"), "");
+                rig.assert_nothing_kept();
+            }
+        }
+
+        #[tokio::test]
+        async fn a_cancel_during_or_after_the_install_leaves_nothing() {
+            for script in ["sleep 600", "exit 3"] {
+                let rig = Rig::new();
+                rig.agy.is_removed();
+                rig.installs(&format!("touch \"$here/installing\"\n{script}"));
+                let (id, terminal) = rig.sign_ins.start_antigravity().await.unwrap();
+                until("the installer runs", || {
+                    rig.agy.0.join("installing").exists()
+                })
+                .await;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+
+                assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
+
+                assert!(!rig.desk.holds_open(terminal));
+                assert_eq!(rig.outcome(id).await, failed(ANTIGRAVITY_NOT_SIGNED_IN));
+                rig.assert_nothing_kept();
+            }
         }
     }
 
@@ -5541,6 +5827,7 @@ pub(crate) mod codex_sign_in {
                 let child = tokio::process::Command::new(&argv[0])
                     .args(&argv[1..])
                     .envs(env.iter().cloned())
+                    .stdin(std::process::Stdio::null())
                     .process_group(0)
                     .kill_on_drop(true)
                     .spawn()
@@ -5753,6 +6040,7 @@ pub(crate) mod codex_sign_in {
                 fleet.clone(),
                 timing,
             )
+            .with_installers(Installers::stand_in(&bin.join("install.sh")))
             .with_codex(vec![codex.display().to_string()]);
             Self {
                 data,
@@ -5792,7 +6080,16 @@ pub(crate) mod codex_sign_in {
         }
 
         pub(crate) fn uninstalls_codex(&self) {
-            std::fs::remove_file(self.bin("codex")).unwrap();
+            std::fs::rename(self.bin("codex"), self.bin("away")).unwrap();
+        }
+
+        pub(crate) fn installs(&self, script: &str) {
+            let bin = self.data.path().join("bin");
+            std::fs::write(
+                self.bin("install.sh"),
+                format!("bin='{}'\n{script}\n", bin.display()),
+            )
+            .unwrap();
         }
 
         pub(crate) fn opens_no_terminal(&self) {
@@ -5809,6 +6106,7 @@ pub(crate) mod codex_sign_in {
                 self.fleet.clone(),
                 quick(),
             )
+            .with_installers(Installers::stand_in(&self.bin("install.sh")))
             .with_codex(vec![codex.to_owned()])
         }
 
@@ -5935,27 +6233,52 @@ pub(crate) mod codex_sign_in {
     mod not_installed {
         use super::*;
 
-        const SAYS: &str = "Codex is not installed on this machine. Install it there, then start the sign-in again.";
+        const FAILED: &str = "Codex could not be installed on this machine, so no account was added. Its terminal says why.";
+
+        const FAILED_AGAIN: &str = "Codex could not be installed on this machine, so nothing changed. Its terminal says why.";
 
         #[tokio::test]
-        async fn a_first_sign_in_says_so_and_leaves_no_folder_no_record_and_no_place_in_the_order()
-        {
-            for device_auth in [false, true] {
+        async fn it_is_installed_without_the_accounts_folder_and_then_signed_in_to() {
+            for (device_auth, login) in [(false, "login"), (true, "login --device-auth")] {
                 let rig = Rig::new();
                 rig.uninstalls_codex();
+                rig.installs("env > \"$bin/installer-env\"\nmv \"$bin/away\" \"$bin/codex\"");
+                rig.finishes();
 
-                let error = rig
-                    .sign_ins
-                    .start_codex("Work", device_auth)
-                    .await
-                    .unwrap_err();
+                let (id, _) = rig.sign_ins.start_codex("Work", device_auth).await.unwrap();
 
-                assert_eq!(error.to_string(), SAYS);
+                assert_eq!(rig.outcome(id).await, signed_in());
+                let folder = rig.accounts().join(id.to_string());
+                assert_eq!(rig.ran()[0], (login.to_owned(), folder.clone()));
+                assert_eq!(rig.folders(), std::slice::from_ref(&folder));
+                assert_eq!(rig.records().len(), 1);
+                let opened = &lock(&rig.plain.opened)[0];
+                let home = ("CODEX_HOME".to_owned(), folder.display().to_string());
+                assert!(opened.env.contains(&home), "{:?}", opened.env);
+                let env = std::fs::read_to_string(rig.bin("installer-env")).unwrap();
+                let set = |name: &str| {
+                    env.lines()
+                        .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
+                };
+                assert_eq!(set("CODEX_HOME"), None);
+                assert_eq!(set("CLAUDE_CONFIG_DIR"), None);
+                assert_eq!(set("CODEX_NON_INTERACTIVE"), Some("1"));
+            }
+        }
+
+        #[tokio::test]
+        async fn a_first_sign_in_says_the_install_failed_and_leaves_no_folder_and_no_record() {
+            for script in ["exit 5", "true"] {
+                let rig = Rig::new();
+                rig.uninstalls_codex();
+                rig.installs(script);
+
+                let (_, outcome) = rig.signed().await;
+
+                assert_eq!(outcome, failed(FAILED));
                 assert!(rig.folders().is_empty());
                 assert!(rig.records().is_empty());
-                assert!(lock(&rig.fleet.asked).is_empty());
-                assert!(rig.codex_settings().order.is_empty());
-                assert!(lock(&rig.plain.opened).is_empty());
+                assert!(rig.ran().is_empty());
             }
         }
 
@@ -5967,14 +6290,13 @@ pub(crate) mod codex_sign_in {
             let (before, version) = (contents(&folder), rig.version());
             rig.uninstalls_codex();
 
-            let error = rig.sign_ins.start_codex("Work", false).await.unwrap_err();
+            let (_, outcome) = rig.signed().await;
 
-            assert_eq!(error.to_string(), SAYS);
+            assert_eq!(outcome, failed(FAILED_AGAIN));
             assert_eq!(contents(&folder), before);
             assert_eq!(rig.folders(), [folder]);
             assert_eq!(rig.records(), [record]);
             assert_eq!(rig.version(), version);
-            assert!(lock(&rig.fleet.asked).is_empty());
         }
 
         #[tokio::test]
@@ -5984,34 +6306,48 @@ pub(crate) mod codex_sign_in {
             let folders = rig.folders();
             rig.uninstalls_codex();
 
-            let error = rig.sign_ins.start_codex("Work", false).await.unwrap_err();
+            let (_, outcome) = rig.signed().await;
 
-            assert_eq!(error.to_string(), SAYS);
+            assert_eq!(outcome, failed(FAILED));
             assert_eq!(rig.folders(), folders);
             assert_eq!(rig.records(), [record]);
             assert!(rig.codex_settings().removed.contains(&work()));
-            assert!(rig.codex_settings().order.is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_terminal_that_does_not_open_leaves_no_folder() {
+            let rig = Rig::new();
+            rig.uninstalls_codex();
+            rig.opens_no_terminal();
+
+            let error = rig.sign_ins.start_codex("Work", false).await.unwrap_err();
+
+            assert!(matches!(error, SignInError::Terminal(_)), "{error}");
+            assert!(rig.folders().is_empty());
         }
 
         #[tokio::test]
         async fn a_bare_name_is_looked_up_on_the_daemons_path() {
             let rig = Rig::new();
 
-            let error = rig
-                .running("a-codex-nobody-installed")
+            rig.running("a-codex-nobody-installed")
                 .start_codex("Work", false)
                 .await
-                .unwrap_err();
+                .unwrap();
 
-            assert_eq!(error.to_string(), SAYS);
-            assert!(lock(&rig.plain.opened).is_empty());
+            let argv = lock(&rig.plain.opened)[0].argv.clone();
+            assert_eq!(argv[..2], ["sh", "-c"]);
+            assert_eq!(
+                argv[argv.len() - 2..],
+                ["a-codex-nobody-installed", "login"]
+            );
 
             rig.running("true")
                 .start_codex("Work", false)
                 .await
                 .unwrap();
 
-            assert_eq!(lock(&rig.plain.opened)[0].argv, ["true", "login"]);
+            assert_eq!(lock(&rig.plain.opened)[1].argv, ["true", "login"]);
         }
 
         #[tokio::test]

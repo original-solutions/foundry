@@ -471,6 +471,17 @@ fn the_web_reads_what_of_codex_is_open_and_the_protocol_it_needs() {
     }
 }
 
+mod install_cli {
+    use super::*;
+
+    #[test]
+    fn the_web_reads_the_protocol_a_machine_needs_to_install_a_cli() {
+        let written = build();
+        let line = format!("export const INSTALL_CLI_SINCE = {INSTALL_CLI_SINCE};\n");
+        assert!(written.contains(&line), "{line} in {written}");
+    }
+}
+
 mod antigravity {
     use super::*;
 

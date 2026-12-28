@@ -2201,8 +2201,18 @@ mod dismissed_tests {
     use super::*;
 
     #[test]
-    fn a_dismissed_card_is_the_newest_thing_this_build_speaks() {
+    fn a_dismissed_card_came_after_antigravity() {
         assert_eq!(DISMISSED_SINCE, ANTIGRAVITY_SINCE + 1);
-        assert_eq!(PROTOCOL, DISMISSED_SINCE);
+    }
+}
+
+#[cfg(test)]
+mod install_cli_tests {
+    use super::*;
+
+    #[test]
+    fn installing_a_missing_cli_is_the_newest_thing_this_build_does() {
+        assert_eq!(INSTALL_CLI_SINCE, DISMISSED_SINCE + 1);
+        assert_eq!(PROTOCOL, INSTALL_CLI_SINCE);
     }
 }
