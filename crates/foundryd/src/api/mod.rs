@@ -499,8 +499,6 @@ fn parse_id<T>(text: &str, what: &str, make: fn(uuid::Uuid) -> T) -> Result<T, A
         .map_err(|_| ApiError::NotFound(format!("no {what} {text:?} here")))
 }
 
-/// Runs `work` with the store on the blocking pool, so a busy store never stalls an async
-/// worker.
 async fn provider_of(api: &Api, id: SessionId) -> Result<Option<Provider>, StoreError> {
     on_store(&api.store, move |store| {
         Ok(store.session(id)?.map(|record| record.body.provider))
@@ -508,6 +506,8 @@ async fn provider_of(api: &Api, id: SessionId) -> Result<Option<Provider>, Store
     .await
 }
 
+/// Runs `work` with the store on the blocking pool, so a busy store never stalls an async
+/// worker.
 async fn on_store<T: Send + 'static>(
     store: &Arc<Mutex<Store>>,
     work: impl FnOnce(&mut Store) -> Result<T, StoreError> + Send + 'static,
