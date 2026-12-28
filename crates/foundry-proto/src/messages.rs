@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = DISMISSED_SINCE;
+pub const PROTOCOL: u16 = INSTALL_CLI_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -113,6 +113,7 @@ pub const MERGE_QUEUE_SINCE: u16 = 64;
 
 pub const ANTIGRAVITY_SINCE: u16 = 65;
 pub const DISMISSED_SINCE: u16 = 66;
+pub const INSTALL_CLI_SINCE: u16 = 67;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {

@@ -19,6 +19,7 @@ use serde::Serialize;
 
 use crate::antigravity::{agy_env, in_folder};
 use crate::claude_auth::{self, LoggedOut};
+use crate::cli_install::{INSTALLERS, Installer, Installers};
 use crate::codex_auth::{self, LoginFile};
 use crate::lock::lock;
 use crate::secrets::{PROVIDER_KEY_PREFIX, PROVIDER_URL_PREFIX, Secrets, SecretsError};
@@ -73,8 +74,6 @@ pub const NOT_CHECKED: &str = "The sign-in could not be checked, so no account w
 
 pub const NOT_KEPT: &str = "The login worked, but the account could not be kept on this machine, so it was not added. Start the sign-in again; if it fails again, this machine's daemon log says why.";
 
-pub const NO_CODEX: &str =
-    "Codex is not installed on this machine. Install it there, then start the sign-in again.";
 pub const CODEX_NOT_SIGNED_IN: &str = "The sign-in ended before Codex was signed in, so no account was added. Start it again and finish the sign-in in its terminal.";
 
 pub const AGAIN_NOT_SIGNED_IN: &str =
@@ -85,9 +84,6 @@ pub const AGAIN_UNCHANGED_NOT_CHECKED: &str = "The sign-in could not be checked,
 pub const AGAIN_NOT_ACCEPTED: &str = "Codex wrote a new login for this account, but reports that it is not signed in. Start the sign-in again and finish it in its terminal.";
 
 pub const AGAIN_NOT_CHECKED: &str = "Codex wrote a new login for this account, but the login could not be checked, so the account's status did not change. Start the sign-in again; if it fails again, this machine's daemon log says why.";
-
-pub const NO_ANTIGRAVITY: &str =
-    "Antigravity is not installed on this machine. Install it there, then start the sign-in again.";
 
 pub const ANTIGRAVITY_NOT_SIGNED_IN: &str =
     "The sign-in ended before Antigravity was signed in, so nothing changed.";
@@ -220,10 +216,6 @@ pub enum SignInError {
     Order(#[from] NotOrdered),
     #[error("Foundry could not reach the rest of the fleet. Try again.")]
     Unreached,
-    #[error("{NO_CODEX}")]
-    NoCodex,
-    #[error("{NO_ANTIGRAVITY}")]
-    NoAntigravity,
 }
 
 pub(crate) fn lacks_program(command: &[String], search: Option<&OsStr>) -> bool {
@@ -260,6 +252,7 @@ struct Inner {
     claude: Vec<String>,
     codex: OnceLock<Vec<String>>,
     agy: OnceLock<Vec<String>>,
+    installers: OnceLock<Installers>,
     agy_changed: Arc<AtomicBool>,
     store: Arc<Mutex<Store>>,
     terminals: Arc<dyn Holds>,
@@ -333,6 +326,49 @@ impl Signing {
         };
         failed(reason)
     }
+
+    fn not_installed(&self, name: &str) -> Outcome {
+        failed(&could_not_be_installed(
+            name,
+            match self {
+                Self::Claude | Self::Codex(_) => "no account was added",
+                Self::Again(..) => "nothing changed",
+            },
+        ))
+    }
+}
+
+fn could_not_be_installed(name: &str, so: &str) -> String {
+    format!("{name} could not be installed on this machine, so {so}. Its terminal says why.")
+}
+
+struct Install {
+    name: &'static str,
+    scratch: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Installed {
+    Yes,
+    Failed(&'static str),
+    CutShort,
+}
+
+impl Install {
+    async fn result(self, program: &[String]) -> Installed {
+        let scratch = self.scratch.clone();
+        let failed = tokio::task::spawn_blocking(move || matches!(scratch.try_exists(), Ok(false)))
+            .await
+            .unwrap_or(false);
+        remove(self.scratch).await;
+        if failed {
+            Installed::Failed(self.name)
+        } else if not_installed(program).await {
+            Installed::CutShort
+        } else {
+            Installed::Yes
+        }
+    }
 }
 
 fn failed(reason: &str) -> Outcome {
@@ -375,6 +411,7 @@ impl SignIns {
                 claude,
                 codex: OnceLock::new(),
                 agy: OnceLock::new(),
+                installers: OnceLock::new(),
                 agy_changed: Arc::default(),
                 store,
                 terminals,
@@ -411,6 +448,17 @@ impl SignIns {
         self.inner.agy.get().map(Vec::as_slice)
     }
 
+    #[must_use]
+    pub fn with_installers(self, installers: Installers) -> Self {
+        let _ = self.inner.installers.set(installers);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn installers(&self) -> Option<&Installers> {
+        self.inner.installers.get()
+    }
+
     pub(crate) fn agy_changed(&self) -> Arc<AtomicBool> {
         self.inner.agy_changed.clone()
     }
@@ -435,7 +483,7 @@ impl SignIns {
         ];
         argv.extend(self.inner.claude.iter().cloned());
         argv.extend(["auth".to_owned(), "login".to_owned()]);
-        self.open(id, dir, &argv, claude_auth::CONFIG_DIR_VAR, Signing::Claude)
+        self.open(id, dir, argv, claude_auth::CONFIG_DIR_VAR, Signing::Claude)
             .await
     }
 
@@ -445,9 +493,6 @@ impl SignIns {
         device_auth: bool,
     ) -> Result<(AccountId, TerminalId), SignInError> {
         let inner = &self.inner;
-        if not_installed(inner.codex()).await {
-            return Err(SignInError::NoCodex);
-        }
         let id = AccountId::random();
         let sign_in = SignIn {
             identity: IdentityKey::new("chatgpt", label),
@@ -480,14 +525,11 @@ impl SignIns {
             None => Signing::Codex(sign_in),
         };
         let argv = codex_auth::login_argv(inner.codex(), device_auth);
-        self.open(id, dir, &argv, codex_auth::HOME_VAR, signing)
+        self.open(id, dir, argv, codex_auth::HOME_VAR, signing)
             .await
     }
 
     pub async fn start_antigravity(&self) -> Result<(AccountId, TerminalId), SignInError> {
-        if not_installed(self.inner.agy()).await {
-            return Err(SignInError::NoAntigravity);
-        }
         let id = AccountId::random();
         let dir = self.inner.dir.join(id.to_string());
         let made = dir.clone();
@@ -503,28 +545,60 @@ impl SignIns {
         } else {
             &[]
         };
-        let terminal = match self.inner.terminals.hold(&argv, env).await {
-            Ok(terminal) => terminal,
+        let (installer, agy) = (&self.inner.installers().antigravity, self.inner.agy());
+        let (terminal, install) = match self.hold(installer, agy, argv, env).await {
+            Ok(held) => held,
             Err(error) => {
                 remove(dir).await;
-                return Err(error.into());
+                return Err(error);
             }
         };
         self.inner.opened(id, terminal, None);
         let inner = self.inner.clone();
         tokio::spawn(async move {
-            let outcome = inner.follow_antigravity(terminal).await;
+            let outcome = inner.follow_antigravity(id, terminal, install).await;
             remove(dir).await;
             inner.settled(id, outcome).await;
         });
         Ok((id, terminal))
     }
 
+    async fn hold(
+        &self,
+        installer: &Installer,
+        program: &[String],
+        argv: Vec<String>,
+        env: &[(String, String)],
+    ) -> Result<(TerminalId, Option<Install>), SignInError> {
+        let terminals = &self.inner.terminals;
+        let missing = match program.first() {
+            Some(name) if not_installed(program).await => name,
+            _ => return Ok((terminals.hold(&argv, env).await?, None)),
+        };
+        let scratch = self.inner.dir.join(AccountId::random().to_string());
+        let made = scratch.clone();
+        tokio::task::spawn_blocking(move || marked_folder(&made))
+            .await
+            .map_err(|_| SignInError::Folder(io::ErrorKind::Other))?
+            .map_err(|error| SignInError::Folder(error.kind()))?;
+        let argv = installer.then(missing, &scratch, &argv);
+        match terminals.hold(&argv, env).await {
+            Ok(terminal) => {
+                let name = installer.name;
+                Ok((terminal, Some(Install { name, scratch })))
+            }
+            Err(error) => {
+                remove(scratch).await;
+                Err(error.into())
+            }
+        }
+    }
+
     async fn open(
         &self,
         id: AccountId,
         dir: PathBuf,
-        argv: &[String],
+        argv: Vec<String>,
         home_var: &str,
         signing: Signing,
     ) -> Result<(AccountId, TerminalId), SignInError> {
@@ -534,13 +608,14 @@ impl SignIns {
             Signing::Claude | Signing::Codex(_) => None,
         };
         let made_here = standing_login.is_none();
-        let terminal = match self.inner.terminals.hold(argv, &env).await {
-            Ok(terminal) => terminal,
+        let (installer, program) = self.inner.cli(&signing);
+        let (terminal, install) = match self.hold(installer, program, argv, &env).await {
+            Ok(held) => held,
             Err(error) => {
                 if made_here {
                     remove(dir).await;
                 }
-                return Err(error.into());
+                return Err(error);
             }
         };
         self.inner.opened(id, terminal, standing_login);
@@ -548,8 +623,22 @@ impl SignIns {
         tokio::spawn(async move {
             let terminals: &dyn Holds = inner.terminals.as_ref();
             let watched = watch(terminals, terminal, inner.timing.deadline).await;
+            let installed = match install {
+                Some(install) => install.result(inner.cli(&signing).1).await,
+                None => Installed::Yes,
+            };
             let outcome = match watched {
                 Watch::Ended if made_here && inner.cancelled(id) => {
+                    remove(dir).await;
+                    signing.not_signed_in()
+                }
+                _ if let Installed::Failed(name) = installed => {
+                    if made_here {
+                        remove(dir).await;
+                    }
+                    signing.not_installed(name)
+                }
+                Watch::Ended if made_here && installed == Installed::CutShort => {
                     remove(dir).await;
                     signing.not_signed_in()
                 }
@@ -701,11 +790,36 @@ impl Inner {
         self.codex.get_or_init(|| vec!["codex".to_owned()])
     }
 
+    fn installers(&self) -> &Installers {
+        self.installers.get_or_init(|| INSTALLERS)
+    }
+
     fn agy(&self) -> &[String] {
         self.agy.get_or_init(|| vec!["agy".to_owned()])
     }
 
-    async fn follow_antigravity(&self, terminal: TerminalId) -> Outcome {
+    fn cli(&self, signing: &Signing) -> (&Installer, &[String]) {
+        let installers = self.installers();
+        match signing {
+            Signing::Claude => (&installers.claude, &self.claude),
+            Signing::Codex(_) | Signing::Again(..) => (&installers.codex, self.codex()),
+        }
+    }
+
+    async fn follow_antigravity(
+        &self,
+        id: AccountId,
+        terminal: TerminalId,
+        install: Option<Install>,
+    ) -> Outcome {
+        let installs = install.is_some();
+        let read = async || {
+            if installs && not_installed(self.agy()).await {
+                Some(false)
+            } else {
+                agy_env(self.agy()).await.signed_in
+            }
+        };
         let mut signed_in = None;
         let watched = {
             let terminals: &dyn Holds = self.terminals.as_ref();
@@ -714,7 +828,7 @@ impl Inner {
             loop {
                 let status = async {
                     tokio::time::sleep(self.timing.status).await;
-                    agy_env(self.agy()).await.signed_in
+                    read().await
                 };
                 tokio::select! {
                     biased;
@@ -728,11 +842,20 @@ impl Inner {
                 }
             }
         };
-        let ended = agy_env(self.agy()).await.signed_in;
+        let ended = read().await;
         let signed_in = ended.or(signed_in.filter(|signed_in| *signed_in));
         self.agy_changed.store(true, Ordering::SeqCst);
+        let installed = match install {
+            Some(install) => install.result(self.agy()).await,
+            None => Installed::Yes,
+        };
         let reason = match (signed_in, watched) {
             (Some(true), _) => return Outcome::MachineSignedIn,
+            _ if let Installed::Failed(name) = installed
+                && !self.cancelled(id) =>
+            {
+                return failed(&could_not_be_installed(name, "nothing changed"));
+            }
             (None, _) => ANTIGRAVITY_NOT_CHECKED,
             (Some(false), Watch::Late) => ANTIGRAVITY_TOO_LATE,
             (Some(false), Watch::Ended) => ANTIGRAVITY_NOT_SIGNED_IN,

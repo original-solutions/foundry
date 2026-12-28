@@ -25,6 +25,7 @@ use tracing_subscriber::util::SubscriberInitExt as _;
 use crate::api::{self, Api, BindError};
 use crate::attention::{Attention, Marks, Retrier};
 use crate::claude_auth;
+use crate::cli_install::{INSTALLERS, Installers, path_with_local_bin};
 use crate::clock::{self, Clock};
 use crate::coordinator::Coordinator;
 use crate::factory::director_thread::conversation;
@@ -137,7 +138,7 @@ fn io_error(what: impl Into<String>) -> impl FnOnce(io::Error) -> DaemonError {
 
 /// `foundryd run`.
 pub fn run() -> ExitCode {
-    match start() {
+    match start(INSTALLERS) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("foundryd run: {error}");
@@ -147,7 +148,8 @@ pub fn run() -> ExitCode {
 }
 
 /// Runs until a signal stops the daemon (`Ok`) or startup, or a service, fails.
-fn start() -> Result<(), DaemonError> {
+fn start(installers: Installers) -> Result<(), DaemonError> {
+    search_the_users_local_bin();
     let home = crate::home::home().ok_or(DaemonError::NoHome)?;
     let port = port().map_err(DaemonError::Port)?;
     make_home(&home)?;
@@ -175,10 +177,18 @@ fn start() -> Result<(), DaemonError> {
     }
     raise_open_files();
     let runtime = tokio::runtime::Runtime::new().map_err(io_error("cannot start the runtime"))?;
-    let result = runtime.block_on(serve(home.clone(), port));
+    let result = runtime.block_on(serve(home.clone(), port, installers));
     runtime.shutdown_timeout(EXIT_WITHIN);
     ready_for_the_next();
     result
+}
+
+fn search_the_users_local_bin() {
+    let var = |name| std::env::var_os(name);
+    if let Some(path) = path_with_local_bin(var("PATH").as_deref(), var("HOME").as_deref()) {
+        // SAFETY: `start` calls this first, before the runtime or any other thread exists.
+        unsafe { std::env::set_var("PATH", path) };
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -339,6 +349,7 @@ pub(crate) struct Seams {
     pub claude: Option<Vec<String>>,
     pub codex: Option<Vec<String>>,
     pub agy: Option<Vec<String>>,
+    pub installers: Option<Installers>,
     pub sign_in: Option<Vec<String>>,
     pub dialer: Option<Arc<dyn crate::sync::Dialer>>,
     pub host_names: Option<Vec<String>>,
@@ -397,7 +408,7 @@ fn node_config(
     })
 }
 
-async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
+async fn serve(home: PathBuf, port: u16, installers: Installers) -> Result<(), DaemonError> {
     // SIGTERM and SIGINT are not watched until startup is done, so until then they stop the
     // daemon as usual. On a Mac a keychain-era release ran on, opening the store with no update on
     // trial first copies its secrets out of the login keychain, which can wait on a prompt for
@@ -410,7 +421,8 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         shared_store(secrets)
     };
     let exe = std::env::current_exe().map_err(io_error("cannot find this program"))?;
-    let config = node_config(home, port, secrets, exe, |name| std::env::var_os(name))?;
+    let mut config = node_config(home, port, secrets, exe, |name| std::env::var_os(name))?;
+    config.seams.installers = Some(installers);
     let Node {
         me,
         store,
@@ -657,7 +669,8 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         coordinator.clone(),
     )
     .with_codex(codex.clone())
-    .with_agy(agy.clone());
+    .with_agy(agy.clone())
+    .with_installers(seams.installers.unwrap_or(INSTALLERS));
     let agy_watch = crate::factory::held::AntigravityWatch::new(agy, sign_ins.agy_changed());
     let sign_in_reconcile = sign_ins.clone().keep_order();
     #[cfg(test)]

@@ -1,5 +1,5 @@
 import { post, refused, type MachineHeld } from "./api";
-import { AGENT_PROVIDERS_SINCE, ANTIGRAVITY_OPEN, ANTIGRAVITY_SINCE, CODEX_OPEN, EFFORTS, KNOWN_MODELS } from "./generated/limits";
+import { AGENT_PROVIDERS_SINCE, ANTIGRAVITY_OPEN, ANTIGRAVITY_SINCE, CODEX_OPEN, EFFORTS, INSTALL_CLI_SINCE, KNOWN_MODELS } from "./generated/limits";
 import type { AccountKind, AccountRecord, AccountSettings, AccountStatus, AgentHeld, AgentHeldModel, IdentityKey, Plan, Provider, SessionDefaults } from "./generated/wire";
 import { plural } from "./labels";
 import { Unconfirmed } from "./machineSecrets";
@@ -103,6 +103,11 @@ export function antigravityOn(fleet: AgentFleet | undefined, here: string | unde
   if (speaks < ANTIGRAVITY_SINCE) return "older";
   if (held === undefined) return undefined;
   return held.agents?.find((agent) => agent.provider === "antigravity") ?? "missing";
+}
+
+export function installsClis(fleet: AgentFleet | undefined, here: string | undefined, machine: string): boolean {
+  const speaks = machine === here ? fleet?.protocol : fleet?.protocols?.[machine];
+  return speaks !== undefined && speaks >= INSTALL_CLI_SINCE;
 }
 
 export interface CodexPick {
