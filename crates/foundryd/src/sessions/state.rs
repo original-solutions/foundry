@@ -77,6 +77,7 @@ pub enum Hook {
     Interrupt,
     CodexPermissionRequest,
     CodexSessionEnd,
+    IdlePrompt,
     /// Any event the session state does not depend on.
     Other,
 }
@@ -246,6 +247,7 @@ pub fn next_state(state: SessionState, event: Event) -> SessionState {
             | Hook::PreSkillShellCommand
             | Hook::PostModelRequest
             | Hook::CodexSessionEnd
+            | Hook::IdlePrompt
             | Hook::Other => state,
         },
         Event::Journal {
@@ -1026,6 +1028,51 @@ mod antigravity_journal {
             for says in [Starting, Working, WaitingForYou, Idle] {
                 assert_eq!(read(state, says, true), state);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod grok_idle_prompt {
+    use SessionState::*;
+
+    use super::*;
+
+    fn after(state: SessionState) -> SessionState {
+        next_state(state, Event::Hook(Hook::IdlePrompt))
+    }
+
+    #[test]
+    fn a_working_or_stuck_session_is_idle() {
+        for state in [Working, Stuck] {
+            assert_eq!(after(state), Idle, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn a_session_in_any_other_state_stays_in_it() {
+        for state in [Starting, WaitingForYou, Idle, Finished, Failed, Unreachable] {
+            assert_eq!(after(state), state);
+        }
+    }
+
+    #[test]
+    fn it_says_nothing_of_whether_the_session_is_at_rest() {
+        let payload = serde_json::json!({"background_tasks": [], "session_crons": []});
+        assert_eq!(at_rest_after(Hook::IdlePrompt, &payload), None);
+    }
+
+    #[test]
+    fn claudes_idle_notice_still_changes_no_state() {
+        let claude = serde_json::json!({
+            "hook_event_name": "Notification",
+            "notification_type": "idle_prompt",
+            "message": IDLE_MESSAGE,
+        });
+        let hook = Hook::from_payload(&claude).unwrap();
+        assert_eq!(hook, Hook::IdleNotice);
+        for state in [Starting, Working, WaitingForYou, Idle, Stuck] {
+            assert_eq!(next_state(state, Event::Hook(hook)), state);
         }
     }
 }

@@ -64,6 +64,7 @@ pub mod claude;
 pub mod codex;
 pub(crate) mod expiry;
 pub mod factory;
+pub mod grok_events;
 mod hooks;
 mod limit;
 pub(crate) mod links;
