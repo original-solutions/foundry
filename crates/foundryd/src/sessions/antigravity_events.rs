@@ -421,6 +421,8 @@ pub struct Reader {
     state: SessionState,
     read: HashMap<u64, usize>,
     read_before: HashMap<u64, usize>,
+    newest_status: Option<u64>,
+    status_before: Option<u64>,
 }
 
 impl Reader {
@@ -432,11 +434,13 @@ impl Reader {
             state: SessionState::Starting,
             read: HashMap::new(),
             read_before: HashMap::new(),
+            newest_status: None,
+            status_before: None,
         }
     }
 
     pub fn read(&mut self) -> io::Result<Followed> {
-        let journal = match open_plain(&self.journal, Access::Read) {
+        let mut journal = match open_plain(&self.journal, Access::Read) {
             Ok(journal) => journal,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 self.start_again();
@@ -456,27 +460,74 @@ impl Reader {
             file,
             ..Place::default()
         });
-        let lines = lines_after(&mut place, journal)?;
+        journal.seek(SeekFrom::Start(place.offset))?;
+        let (events, new_lines) = self.take_lines(&mut place, BufReader::new(journal))?;
         self.place = Some(place);
+        Ok(self.followed(events, new_lines))
+    }
+
+    fn take_lines(
+        &mut self,
+        place: &mut Place,
+        mut journal: impl BufRead,
+    ) -> io::Result<(Vec<Value>, bool)> {
+        let from = place.offset;
         let mut events = Vec::new();
         let mut new_lines = false;
-        for (key, line) in lines {
-            let event = self.facts.take(&line);
-            *self.read.entry(key).or_default() += 1;
-            if let Some(times) = self.read_before.get_mut(&key).filter(|times| **times > 0) {
-                *times -= 1;
+        let mut held = Vec::new();
+        loop {
+            held.clear();
+            let read = match journal
+                .by_ref()
+                .take(LINE_AT_MOST)
+                .read_until(b'\n', &mut held)
+            {
+                Ok(read) => read as u64,
+                Err(_) if place.offset > from => return Ok((events, new_lines)),
+                Err(error) => return Err(error),
+            };
+            let whole = held.ends_with(b"\n");
+            if !whole && read < LINE_AT_MOST {
+                return Ok((events, new_lines));
+            }
+            place.offset += read;
+            if std::mem::replace(&mut place.in_a_line_too_long, !whole) || !whole {
                 continue;
             }
-            new_lines = true;
-            events.extend(event);
+            let Ok(line) = serde_json::from_slice::<Map<String, Value>>(&held) else {
+                continue;
+            };
+            let line = line.into();
+            let event = self.facts.take(&line);
+            if self.is_new(&held, &line) {
+                new_lines = true;
+                events.extend(event);
+            }
         }
-        Ok(self.followed(events, new_lines))
+    }
+
+    fn is_new(&mut self, held: &[u8], line: &Value) -> bool {
+        if text(line.get("hook_event_name")).is_none() {
+            let started = line.get("started").and_then(Value::as_u64);
+            self.newest_status = self.newest_status.max(started);
+            return self.status_before.is_none() || started > self.status_before;
+        }
+        let key = key_of(held);
+        *self.read.entry(key).or_default() += 1;
+        match self.read_before.get_mut(&key) {
+            Some(times) if *times > 0 => {
+                *times -= 1;
+                false
+            }
+            _ => true,
+        }
     }
 
     fn start_again(&mut self) {
         if self.place.take().is_some() {
             self.facts = Facts::default();
             self.read_before = std::mem::take(&mut self.read);
+            self.status_before = self.newest_status;
         }
     }
 
@@ -489,31 +540,6 @@ impl Reader {
             state: self.state,
             events,
             new_lines,
-        }
-    }
-}
-
-fn lines_after(place: &mut Place, mut journal: File) -> io::Result<Vec<(u64, Value)>> {
-    journal.seek(SeekFrom::Start(place.offset))?;
-    let mut journal = BufReader::new(journal);
-    let mut lines = Vec::new();
-    let mut held = Vec::new();
-    loop {
-        held.clear();
-        let read = journal
-            .by_ref()
-            .take(LINE_AT_MOST)
-            .read_until(b'\n', &mut held)? as u64;
-        let whole = held.ends_with(b"\n");
-        if !whole && read < LINE_AT_MOST {
-            return Ok(lines);
-        }
-        place.offset += read;
-        if std::mem::replace(&mut place.in_a_line_too_long, !whole) || !whole {
-            continue;
-        }
-        if let Ok(line) = serde_json::from_slice::<Map<String, Value>>(&held) {
-            lines.push((key_of(&held), line.into()));
         }
     }
 }
@@ -1872,6 +1898,58 @@ mod tests {
 
             folder.write(&[hook("Stop", 5)]);
             assert_eq!(reader.read().unwrap().events, [hook("Stop", 5)]);
+        }
+
+        #[test]
+        fn statuses_leave_nothing_behind_in_the_reader() {
+            let folder = Folder::new();
+            let mut reader = Reader::new(folder.path());
+            let statuses: Vec<Value> = (2..500).map(|at| status("working", at)).collect();
+            folder.write(&[prompt("a", 1)]);
+            folder.write(&statuses);
+            assert_eq!(reader.read().unwrap().events.len(), 1);
+            assert_eq!(reader.read.len(), 1);
+        }
+
+        #[test]
+        fn a_status_read_again_is_not_new_and_a_later_one_is() {
+            let folder = Folder::new();
+            let mut reader = Reader::new(folder.path());
+            folder.write(&[prompt("a", 1), status("working", 2), asking(3)]);
+            assert!(reader.read().unwrap().new_lines);
+            for _ in 0..2 {
+                let copy = folder.at("copy");
+                std::fs::copy(folder.at(JOURNAL), &copy).unwrap();
+                std::fs::rename(&copy, folder.at(JOURNAL)).unwrap();
+                assert_eq!(reader.read().unwrap(), quiet(SessionState::WaitingForYou));
+            }
+            std::fs::write(folder.at(JOURNAL), "").unwrap();
+            reader.read().unwrap();
+            folder.write(&[status("idle", 4)]);
+            let read = reader.read().unwrap();
+            assert_eq!((read.state, read.new_lines), (SessionState::Idle, true));
+        }
+
+        #[test]
+        fn a_read_that_fails_half_way_loses_no_event_and_fails_the_next_time() {
+            struct Broken;
+            impl Read for Broken {
+                fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                    Err(io::Error::other("broken"))
+                }
+            }
+            let folder = Folder::new();
+            let mut reader = Reader::new(folder.path());
+            let line = format!("{}\n", prompt("a", 1));
+            let mut place = Place::default();
+            let half = BufReader::new(line.as_bytes().chain(Broken));
+
+            let (events, new_lines) = reader.take_lines(&mut place, half).unwrap();
+
+            assert_eq!((events.len(), new_lines), (1, true));
+            assert_eq!(place.offset, line.len() as u64);
+            let rest = BufReader::new(Broken);
+            assert!(reader.take_lines(&mut place, rest).is_err());
         }
 
         #[test]
