@@ -161,6 +161,7 @@ impl Served {
             sessions::Config {
                 codex,
                 agy: vec!["agy".into()],
+                grok: vec!["grok".into()],
                 foundryd: "foundryd".into(),
                 claude: vec!["false".into()],
                 claude_json: data.path().join(".claude.json"),

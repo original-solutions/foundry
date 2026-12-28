@@ -969,6 +969,7 @@ impl Harness {
         let config = Config {
             codex: vec!["codex".into()],
             agy: vec!["agy".into()],
+            grok: vec!["grok".into()],
             foundryd: "foundryd".into(),
             claude: claude_command,
             claude_json,

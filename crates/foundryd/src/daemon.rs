@@ -339,6 +339,7 @@ pub(crate) struct Seams {
     pub claude: Option<Vec<String>>,
     pub codex: Option<Vec<String>>,
     pub agy: Option<Vec<String>>,
+    pub grok: Option<Vec<String>>,
     pub sign_in: Option<Vec<String>>,
     pub dialer: Option<Arc<dyn crate::sync::Dialer>>,
     pub host_names: Option<Vec<String>>,
@@ -571,6 +572,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     let claude = seams.claude.unwrap_or_else(|| vec!["claude".into()]);
     let codex = seams.codex.unwrap_or_else(|| vec!["codex".into()]);
     let agy = seams.agy.unwrap_or_else(|| vec!["agy".into()]);
+    let grok = seams.grok.unwrap_or_else(|| vec!["grok".into()]);
     let sessions = Sessions::new(
         me,
         store.clone(),
@@ -580,6 +582,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             claude: claude.clone(),
             codex: codex.clone(),
             agy: agy.clone(),
+            grok,
             foundryd: service_path(&home, &exe),
             claude_json,
             hook_port: port,
@@ -2485,6 +2488,25 @@ mod tests {
             let home = other.path();
             let node = built_with(home, home.join("foundry-holder"), None, seams).await;
             assert_eq!(node.sessions.agy(), named);
+        }
+
+        #[tokio::test]
+        async fn the_grok_command_is_grok_unless_a_seam_names_another() {
+            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            std::fs::create_dir(dir.path().join("data")).unwrap();
+            let node = built(dir.path()).await;
+            assert_eq!(node.sessions.grok(), ["grok".to_owned()]);
+
+            let other = tempfile::tempdir_in("/tmp").unwrap();
+            std::fs::create_dir(other.path().join("data")).unwrap();
+            let named = vec!["fake-grok".to_owned(), "--script".to_owned()];
+            let seams = Seams {
+                grok: Some(named.clone()),
+                ..Seams::default()
+            };
+            let home = other.path();
+            let node = built_with(home, home.join("foundry-holder"), None, seams).await;
+            assert_eq!(node.sessions.grok(), named);
         }
 
         #[tokio::test]

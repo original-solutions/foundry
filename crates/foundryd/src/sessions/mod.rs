@@ -248,6 +248,7 @@ pub struct Config {
     pub claude: Vec<String>,
     pub codex: Vec<String>,
     pub agy: Vec<String>,
+    pub grok: Vec<String>,
     pub foundryd: PathBuf,
     /// Claude Code's state file, where a worktree is marked trusted.
     pub claude_json: PathBuf,
@@ -354,6 +355,11 @@ impl Sessions {
     #[cfg(test)]
     pub(crate) fn agy(&self) -> &[String] {
         &self.inner.config.agy
+    }
+
+    #[cfg(test)]
+    pub(crate) fn grok(&self) -> &[String] {
+        &self.inner.config.grok
     }
 
     /// The sessions of machine `me`, whose settings files live under `data_dir`, started in
@@ -3537,6 +3543,7 @@ mod adopt_tests {
         let config = Config {
             codex: vec!["codex".into()],
             agy: vec!["agy".into()],
+            grok: vec!["grok".into()],
             foundryd: "foundryd".into(),
             claude: vec!["claude".into()],
             claude_json: data.path().join(".claude.json"),

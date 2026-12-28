@@ -3696,6 +3696,7 @@ mod tests {
                     Config {
                         codex: vec!["codex".into()],
                         agy: vec!["agy".into()],
+                        grok: vec!["grok".into()],
                         foundryd: "foundryd".into(),
                         claude: Vec::new(),
                         claude_json: data.join(".claude.json"),
