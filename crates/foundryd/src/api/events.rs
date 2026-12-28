@@ -698,10 +698,17 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
                 None => return Ok(()),
             },
         }
+        let already_withheld = sent.hosts.withheld;
         if let Some(text) = hosts_text(api, &mut sent.hosts, &meta.relay_at).await?
             && socket.send(ws::Message::Text(text.into())).await.is_err()
         {
             return Ok(());
+        }
+        if sent.hosts.withheld && !already_withheld {
+            match send_state(api, &mut socket).await? {
+                Some(again) => sent = again,
+                None => return Ok(()),
+            }
         }
     }
 }
@@ -1345,7 +1352,7 @@ mod factory_events {
                 FactoryBody::HostSession(relay_session(served.me, 1)),
             );
             let texts = texts_within(&mut socket, Duration::from_millis(2500)).await;
-            assert!(texts.is_empty(), "{texts:?}");
+            withheld::only_says_so(&texts);
             let reads = served.secrets.reads() - before;
             assert!((1..=3).contains(&reads), "the store was read {reads} times");
         }
@@ -1382,7 +1389,7 @@ mod factory_events {
                 FactoryBody::HostSession(relay_session(served.me, 1)),
             );
             let texts = texts_within(&mut socket, Duration::from_secs(2)).await;
-            assert!(texts.is_empty(), "nothing is sent unhidden: {texts:?}");
+            withheld::only_says_so(&texts);
             served.secrets.readable(true);
             let (text, sessions, _) = next_hosts(&mut socket).await;
             assert!(!text.contains(TOKEN), "{text}");
@@ -1407,6 +1414,12 @@ mod factory_events {
                     }
                     _ => None,
                 }
+            }
+
+            pub(super) fn only_says_so(texts: &[String]) {
+                let said: Vec<_> = texts.iter().map(|text| withheld(text)).collect();
+                assert_eq!(said, [Some(true)], "{texts:?}");
+                assert!(!texts[0].contains(TOKEN), "{texts:?}");
             }
 
             fn unread_relay_row(served: &Served) {
@@ -1518,6 +1531,61 @@ mod factory_events {
                 let texts = texts_within(&mut socket, Duration::from_secs(1)).await;
                 let said: Vec<bool> = texts.iter().filter_map(|text| withheld(text)).collect();
                 assert_eq!(said, [true], "{texts:?}");
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_relay_row_that_stops_reading_on_an_open_socket_is_told_of_once() {
+                let served = serve().await;
+                let (mut socket, first) = opened(&served).await;
+                assert_eq!(withheld(&first), Some(false), "{first}");
+                {
+                    let mut store = served.store.lock().unwrap();
+                    let record = FactoryRecord {
+                        owner: served.me,
+                        version: store.own_next_factory_version().unwrap(),
+                        body: FactoryBody::HostSession(relay_session(served.me, 1)),
+                    };
+                    store.apply_factory(&record, served.me).unwrap();
+                    unread_relay_row(&served);
+                }
+                only_says_so(&texts_within(&mut socket, Duration::from_secs(1)).await);
+                served.write_host(served.me, FactoryBody::ManualWorkspace(manual(served.me)));
+                let texts = texts_within(&mut socket, Duration::from_secs(1)).await;
+                assert!(texts.is_empty(), "{texts:?}");
+                served.write_host(
+                    served.me,
+                    FactoryBody::HostSession(relay_session(served.me, 2)),
+                );
+                let (text, sessions, workspaces) = next_hosts(&mut socket).await;
+                assert!(!text.contains(TOKEN), "{text}");
+                assert_eq!(sessions.len(), 1);
+                assert_eq!(sessions[0].generation, 2);
+                assert_eq!(workspaces, [manual(served.me)]);
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn relay_records_that_can_no_longer_be_hidden_are_told_of_once_each_time() {
+                let served = serve().await;
+                served.write_host(
+                    served.me,
+                    FactoryBody::HostSession(relay_session(served.me, 1)),
+                );
+                let (mut socket, first) = opened(&served).await;
+                assert_eq!(withheld(&first), Some(false), "{first}");
+                next_hosts(&mut socket).await;
+                for generation in [2, 3] {
+                    served.secrets.readable(false);
+                    served.write_host(
+                        served.me,
+                        FactoryBody::HostSession(relay_session(served.me, generation)),
+                    );
+                    only_says_so(&texts_within(&mut socket, Duration::from_millis(1500)).await);
+                    served.secrets.readable(true);
+                    let (text, sessions, _) = next_hosts(&mut socket).await;
+                    assert!(!text.contains(TOKEN), "{text}");
+                    assert_eq!(sessions.len(), 1);
+                    assert_eq!(sessions[0].generation, generation);
+                }
             }
         }
 
