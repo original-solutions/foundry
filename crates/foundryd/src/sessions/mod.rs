@@ -1375,6 +1375,37 @@ impl Inner {
         .await?
     }
 
+    async fn ready_antigravity(
+        &self,
+        machine: &str,
+    ) -> Result<crate::antigravity::AgyEnv, SessionError> {
+        let agy = self.config.agy.clone();
+        let missing = blocking(move || {
+            crate::accounts::lacks_program(&agy, std::env::var_os("PATH").as_deref())
+        })
+        .await?;
+        if missing {
+            return Err(SessionError::Refused(format!(
+                "Antigravity is not installed on {machine}."
+            )));
+        }
+        let version = agy_version(&self.config.agy).await;
+        if let Some(version) = version.filter(|v| !crate::antigravity::new_enough(v)) {
+            return Err(SessionError::Refused(format!(
+                "Antigravity CLI on {machine} is {version}. Foundry needs {} or later. \
+                 Run `agy update` there.",
+                crate::antigravity::OLDEST_VERSION
+            )));
+        }
+        let env = crate::antigravity::agy_env(&self.config.agy).await;
+        if env.signed_in == Some(false) {
+            return Err(SessionError::Refused(format!(
+                "Antigravity is not signed in on {machine}."
+            )));
+        }
+        Ok(env)
+    }
+
     async fn prepare_antigravity(
         &self,
         id: SessionId,
@@ -1383,8 +1414,11 @@ impl Inner {
         prompt: Option<&str>,
         parts: Parts<'_>,
     ) -> Result<Prepared, SessionError> {
-        let env = crate::antigravity::agy_env(&self.config.agy).await;
         let shared = self.on_store(|store| store.settings_shared()).await?;
+        let env = self
+            .ready_antigravity(&shared.machine_name(self.me))
+            .await?;
+        let resumed = parts.resume.is_some();
         let token = new_token();
         let (_, curl, given) = self.files(id);
         let written = {
@@ -1399,7 +1433,11 @@ impl Inner {
                 claude::write_curl_config(&curl, &url, &token)?;
                 let given_json = claude::given_json(None, None, &[]);
                 claude::write_new_private(&given, given_json.to_string().as_bytes())?;
-                let seen = claude::hub_seen(&data, crate::skills::hub::find(hub_home))?;
+                let seen = if resumed {
+                    None
+                } else {
+                    claude::hub_seen(&data, crate::skills::hub::find(hub_home))?
+                };
                 let lessons = match &seen {
                     Some(seen) => Some(prepare_lessons(&skills_folder, seen, &shared)?.1),
                     None => None,
@@ -3381,6 +3419,36 @@ fn is_busy(error: &StoreError) -> bool {
         StoreError::Sqlite(rusqlite::Error::SqliteFailure(e, _))
             if matches!(e.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
     )
+}
+
+const VERSION_WITHIN: Duration = Duration::from_secs(10);
+
+async fn agy_version(agy: &[String]) -> Option<String> {
+    let (program, args) = agy.split_first()?;
+    let mut command = tokio::process::Command::new(program);
+    command
+        .args(args)
+        .arg("--version")
+        .stdin(std::process::Stdio::null());
+    let output = crate::process::output_within(&mut command, VERSION_WITHIN)
+        .await?
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .find(|word| is_version(word))
+        .map(str::to_owned)
+}
+
+fn is_version(word: &str) -> bool {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+');
+    let dotted = word.split(['-', '+']).next().unwrap_or_default();
+    word.len() <= 100
+        && word.chars().all(allowed)
+        && dotted.split('.').count() == 3
+        && dotted.split('.').all(|part| part.parse::<u32>().is_ok())
 }
 
 /// Runs `work` on the blocking pool, so file and store work never stalls an async worker.

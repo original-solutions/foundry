@@ -41,6 +41,7 @@ const WATCH: Duration = Duration::from_secs(15);
 
 const SETTINGS: &str = include_str!("fixtures/antigravity/settings.json");
 const HOOKS: &str = include_str!("fixtures/antigravity/hooks.json");
+const ARGUMENTS: &str = include_str!("fixtures/antigravity/arguments.json");
 const REPORTER: &str = include_str!("fixtures/antigravity/reporter.sh");
 
 const PRIVATE: [&str; 3] = ["email", "plan_tier", "quota"];
@@ -508,6 +509,7 @@ fn shown(lines: &[Line]) -> Shown {
             _ if line.kind == "unreadable" => continue,
             ("", _) if line.start <= set_at => continue,
             ("", _) if line.pending() => Shown::Waiting,
+            ("", "reviewing") => Shown::Waiting,
             ("", "working") => Shown::Working,
             ("", "idle") | ("Stop", _) => {
                 questions.clear();
@@ -2793,6 +2795,19 @@ mod rig {
     }
 
     #[test]
+    fn the_arguments_of_a_run_are_the_ones_in_the_fixture() {
+        let fixture: Value = serde_json::from_str(ARGUMENTS).unwrap();
+        let (settings, folder) = (Path::new("@SETTINGS@"), Some(Path::new("@SESSION@")));
+        for (run, resumed) in [("start", None), ("resume", Some("@CONVERSATION@"))] {
+            let passed: Vec<_> = arguments("@MODEL@", settings, folder, resumed, "@PROMPT@")
+                .into_iter()
+                .map(|argument| argument.into_string().unwrap())
+                .collect();
+            assert_eq!(fixture[run], json!(passed), "{run}");
+        }
+    }
+
+    #[test]
     fn only_a_session_that_must_ask_starts_without_the_flag() {
         let root = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let rig = stand_in(&root, "");
@@ -2994,8 +3009,21 @@ mod rig {
             (vec![ask(1, "PreToolUse"), event(2, "Stop")], Idle),
             (
                 vec![event(1, "PreInvocation"), status(2, "reviewing", false)],
+                Waiting,
+            ),
+            (
+                vec![event(1, "Stop"), status(2, "reviewing", false)],
+                Waiting,
+            ),
+            (
+                vec![
+                    event(1, "Stop"),
+                    status(2, "reviewing", false),
+                    event(3, "PreInvocation"),
+                ],
                 Working,
             ),
+            (vec![event(5, "Stop"), status(4, "reviewing", false)], Idle),
             (
                 vec![status(5, "idle", false), status(4, "working", false)],
                 Idle,

@@ -496,7 +496,7 @@ mod antigravity {
         let written = build();
         for line in [
             format!("export const ANTIGRAVITY_SINCE = {ANTIGRAVITY_SINCE};\n"),
-            "export const ANTIGRAVITY_OPEN = false;\n".to_owned(),
+            "export const ANTIGRAVITY_OPEN = true;\n".to_owned(),
         ] {
             assert!(written.contains(&line), "{line} in {written}");
         }
