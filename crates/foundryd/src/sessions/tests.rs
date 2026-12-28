@@ -10566,10 +10566,14 @@ mod person_permissions {
 
     async fn args(f: &Fixture, id: SessionId) -> Vec<String> {
         let settings = f.settings_file(id).display().to_string();
+        let script = f.data.path().join("script.yaml").display().to_string();
         let text = seen(f, id).await;
-        Shown { text }
-            .args()
-            .into_iter()
+        let shown = Shown { text }.args();
+        let (fixture, given) = shown.split_at(2);
+        assert_eq!(fixture, ["--script".to_string(), script]);
+        given
+            .iter()
+            .cloned()
             .map(|arg| {
                 if arg == settings {
                     "SETTINGS".into()
