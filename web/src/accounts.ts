@@ -267,7 +267,14 @@ export async function addKey(machine: string, request: KeyRequest): Promise<void
   if (status < 200 || status >= 300) throw refused(status, json);
 }
 
-export const signInOutcome = (machine: string, signIn: string) => answer<SignInOutcome>(`${signInPath(machine)}/${encodeURIComponent(signIn)}`);
+const oneSignIn = (machine: string, signIn: string) => `${signInPath(machine)}/${encodeURIComponent(signIn)}`;
+
+export const signInOutcome = (machine: string, signIn: string) => answer<SignInOutcome>(oneSignIn(machine, signIn));
+
+export async function cancelSignIn(machine: string, signIn: string): Promise<void> {
+  const { status, json } = await post(`${oneSignIn(machine, signIn)}/cancel`);
+  if (status !== 200 && status !== 404) throw refused(status, json);
+}
 
 export const words: Record<AccountStatus, string> = {
   ready: "Ready",

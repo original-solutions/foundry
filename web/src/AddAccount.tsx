@@ -2,11 +2,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { AlertCircleIcon, CheckCircleIcon, XIcon } from "./accountIcons";
-import { ApiError, closeTerminal } from "./api";
+import { ApiError } from "./api";
 import { Unconfirmed } from "./machineSecrets";
 import { fieldLook, useReturnFocus } from "./Modal";
 import { rove } from "./roving";
-import { addKey, planName, providerLabel, signInOutcome, startSignIn, type SignInOutcome, type SignInRequest, type SignInStarted } from "./accounts";
+import { addKey, cancelSignIn, planName, providerLabel, signInOutcome, startSignIn, type SignInOutcome, type SignInRequest, type SignInStarted } from "./accounts";
 import type { MachineView } from "./fleet";
 import { newId } from "./projectApi";
 import { TerminalPane } from "./TerminalPane";
@@ -632,7 +632,7 @@ export function useAntigravitySignIn({ here, onSignedIn }: { here?: string; onSi
   const [machine, setMachine] = useState<{ id: string; name: string }>();
   const [running, setRunning] = useState<Running>();
   const attempt = useRef(0);
-  const { mutate: end } = useMutation({ mutationFn: ({ terminal }: Running) => closeTerminal(terminal), retry: 2 });
+  const { mutate: end } = useMutation({ mutationFn: ({ machine, sign_in }: Running) => cancelSignIn(machine, sign_in), retry: 2 });
   const start = useMutation({
     mutationFn: (asked: { machine: string; attempt: number }) => startSignIn(asked.machine, { provider: "antigravity" }),
     onSuccess: (started, asked) => {
