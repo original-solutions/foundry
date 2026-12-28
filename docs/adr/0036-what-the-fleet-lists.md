@@ -4,7 +4,7 @@ Status: accepted, 2026-12-01
 
 ## Context
 
-A removed machine's records stay in the state, but the UI served by that machine must still reach its own sessions. A closed terminal's session record stays behind it, failed. A running terminal's record is written when it opens and again only when it exits.
+A removed machine's records stay in the state, but the UI served by that machine must still reach its own sessions. A closed terminal's session record stays behind it, ended. A running terminal's record is written when it opens and again only when it exits.
 
 ## Decision
 

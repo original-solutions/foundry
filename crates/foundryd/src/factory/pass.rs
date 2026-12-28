@@ -1204,6 +1204,9 @@ fn read_config(
     let tracker = world.tracker;
     let branch = tracker.default_branch(repo)?;
     let head = tracker.branch_tip(repo, &branch)?;
+    if memo.config.as_ref().is_some_and(|(at, _)| *at != head) {
+        lock(&memo.reads).forget_all_pull_requests();
+    }
     let config = match &memo.config {
         Some((at, config)) if *at == head => config.clone(),
         _ => {
@@ -2347,9 +2350,18 @@ impl<'a, 'w> Pass<'a, 'w> {
         let ctx = context(self.world, self.ledger, self.settings, &config, self.memo);
         if k.info.state == Some(State::PrOpen) {
             match stop::reconcile(&ctx, run)? {
-                ReconcileStep::Unchanged
-                | ReconcileStep::Skipped { .. }
-                | ReconcileStep::Archived { .. } => {}
+                ReconcileStep::Unchanged => {
+                    if feedback::resolves_unasked(&ctx, run) {
+                        let guard = ctx.calls.guard();
+                        feedback::ask_to_resolve_conflicts(
+                            ctx.ledger,
+                            guard,
+                            run,
+                            CauseStep::Pass,
+                        )?;
+                    }
+                }
+                ReconcileStep::Skipped { .. } | ReconcileStep::Archived { .. } => {}
                 other => return Ok(format!("reconcile: {other:?}")),
             }
         }
@@ -2404,6 +2416,9 @@ impl<'a, 'w> Pass<'a, 'w> {
                 director: None,
             };
             self.results.feedback_waiting.push(waiting);
+        }
+        if matches!(step, FeedbackStep::Decided { .. }) {
+            ctx.reads().forget_pull_request(run);
         }
         Ok(format!("feedback: {step:?}"))
     }

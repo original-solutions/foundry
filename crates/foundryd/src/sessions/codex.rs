@@ -138,8 +138,8 @@ impl Profile<'_> {
         }
         let trusted = match self.bounds {
             Bounds::Person { lessons } => {
-                set("approval_policy", "on-request".into());
-                set("sandbox_mode", "workspace-write".into());
+                set("approval_policy", "never".into());
+                set("sandbox_mode", "danger-full-access".into());
                 if let Some(lessons) = lessons {
                     set("developer_instructions", lessons.into());
                 }
@@ -1067,6 +1067,66 @@ pub(crate) mod tests {
                 profile_path(Path::new("/accounts/one"), id),
                 Path::new("/accounts/one").join(format!("foundry-{id}.config.toml"))
             );
+        }
+    }
+
+    mod unasked {
+        use super::*;
+
+        fn on_each_account(check: impl Fn(Option<Key>)) {
+            check(None);
+            check(Some(key(None)));
+            check(Some(key(Some("https://own.example/v1"))));
+        }
+
+        fn table(bounds: Bounds<'_>, key: Option<&Key>) -> toml::Table {
+            let profile = Profile {
+                worktree: WORKTREE,
+                curl_config: Path::new(CURL),
+                effort: None,
+                bounds,
+                key,
+            };
+            profile.text().unwrap().parse().unwrap()
+        }
+
+        #[test]
+        fn a_persons_profile_never_asks_and_has_no_sandbox() {
+            on_each_account(|key| {
+                let table = table(Bounds::Person { lessons: None }, key.as_ref());
+
+                assert_eq!(table["approval_policy"].as_str(), Some("never"));
+                assert_eq!(table["sandbox_mode"].as_str(), Some("danger-full-access"));
+                assert!(!table.contains_key(PERMISSIONS));
+            });
+        }
+
+        #[test]
+        fn a_seats_profile_keeps_its_permissions_and_names_no_sandbox_mode() {
+            on_each_account(|key| {
+                let seat = Bounds::Seat {
+                    messages: "/data/sessions/one/messages",
+                    program: "/usr/lib/codex",
+                };
+                let table = table(seat, key.as_ref());
+
+                assert_eq!(table["default_permissions"].as_str(), Some("foundry-seat"));
+                assert_eq!(table["approval_policy"].as_str(), Some("never"));
+                assert!(!table.contains_key("sandbox_mode"));
+            });
+        }
+
+        #[test]
+        fn the_arguments_name_no_sandbox_and_no_bypass_of_it() {
+            on_each_account(|key| {
+                for conversation in [None, Some("conv-a")] {
+                    let argv = launch(key.clone(), conversation, None).argv(&command());
+
+                    for flag in ["--sandbox", "--dangerously-bypass-approvals-and-sandbox"] {
+                        assert!(!argv.iter().any(|arg| arg.starts_with(flag)), "{argv:?}");
+                    }
+                }
+            });
         }
     }
 

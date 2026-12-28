@@ -1,8 +1,8 @@
 model_reasoning_effort = "@EFFORT@"
 check_for_update_on_startup = false
 model_provider = "foundry"
-approval_policy = "on-request"
-sandbox_mode = "workspace-write"
+approval_policy = "never"
+sandbox_mode = "danger-full-access"
 
 [projects."@WORKTREE@"]
 trust_level = "trusted"

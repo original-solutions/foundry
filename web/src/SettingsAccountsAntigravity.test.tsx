@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyState, type MachineView } from "./fleet";
-import { ANTIGRAVITY_SINCE } from "./generated/limits";
+import { ANTIGRAVITY_SINCE, INSTALL_CLI_SINCE } from "./generated/limits";
 import type { AgentHeld } from "./generated/wire";
 import { SettingsAccounts } from "./SettingsAccounts";
 import { settings } from "./test-fixtures";
@@ -31,7 +31,7 @@ const machine = (id: string): MachineView => ({ id, name: `name-${id}`, listed: 
 const holds = (...agents: AgentHeld[]) => ({ logins: [], skill: false, default: null, gateway: null, vims: null, agents });
 const agy = (signed_in?: boolean): AgentHeld => ({ provider: "antigravity", version: "1.6.4", models: [{ model: "gemini-4-neon-low" }], signed_in });
 
-function page(protocols: Record<string, number> = { w5: ANTIGRAVITY_SINCE, mac: ANTIGRAVITY_SINCE, bare: ANTIGRAVITY_SINCE }, w4SignedIn = true) {
+function page(protocols: Record<string, number> = { w5: ANTIGRAVITY_SINCE, mac: ANTIGRAVITY_SINCE, bare: ANTIGRAVITY_SINCE }, w4SignedIn = true, offline: string[] = []) {
   const state = {
     ...emptyState,
     synced: true,
@@ -42,7 +42,7 @@ function page(protocols: Record<string, number> = { w5: ANTIGRAVITY_SINCE, mac: 
     protocol: ANTIGRAVITY_SINCE,
     protocols,
   };
-  return renderApp(withFleet(<SettingsAccounts {...pageProps({ state, machines: ["w4", "w5", "mac", "bare"].map(machine), here: "w4" })} />), "/settings/accounts");
+  return renderApp(withFleet(<SettingsAccounts {...pageProps({ state, machines: ["w4", "w5", "mac", "bare"].map((id) => ({ ...machine(id), status: offline.includes(id) ? ("offline" as const) : ("online" as const) })), here: "w4" })} />), "/settings/accounts");
 }
 const section = () => screen.findByRole("region", { name: "Antigravity" });
 const rowOf = async (id: string) => within(await section()).getAllByRole("listitem").find((row) => row.textContent?.startsWith(`name-${id}`))!;
@@ -87,6 +87,42 @@ describe("Settings, AI accounts, Antigravity", () => {
     const row = await rowOf("w5");
     expect(row.textContent).toContain("name-w5 runs an older Foundry, which cannot run Antigravity. Update it first.");
     expect(within(row).queryByRole("button")).toBeNull();
+  });
+});
+
+describe("Settings, AI accounts, Antigravity on a machine without agy", () => {
+  const since = (bare: number) => ({ w5: ANTIGRAVITY_SINCE, mac: ANTIGRAVITY_SINCE, bare });
+  const names = async () => within(await section()).getAllByRole("listitem").map((row) => row.textContent);
+
+  it("has a row that signs in there", async () => {
+    const { reads } = answering({
+      "POST /api/machines/bare/accounts/sign-in": started,
+      "POST /api/machines/bare/accounts/sign-in/s1": () => json(200, { state: "pending" }),
+      "POST /api/machines/bare/accounts/sign-in/s1/cancel": () => json(200, {}),
+    });
+    await page(since(INSTALL_CLI_SINCE));
+    expect(await names()).toEqual(["name-w4Signed in", "name-w5Signed outSign in", "name-macNot known yet", "name-bareNot installedSign in"]);
+    fireEvent.click(within(await rowOf("bare")).getByRole("button", { name: "Sign in" }));
+    const terminal = within(await screen.findByTestId("sign-in-terminal-modal"));
+    expect(terminal.getByText("terminal t1 on bare")).toBeDefined();
+    expect(reads.filter((c) => c.url.endsWith("/sign-in")).map((c) => [c.url, c.body])).toEqual([["/api/machines/bare/accounts/sign-in", { provider: "antigravity" }]]);
+    fireEvent.click(terminal.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(ends(reads).map((c) => c.url)).toEqual(["/api/machines/bare/accounts/sign-in/s1/cancel"]));
+  });
+
+  it.each([
+    ["it runs an older Foundry", since(INSTALL_CLI_SINCE - 1), []],
+    ["it is offline", since(INSTALL_CLI_SINCE), ["bare"]],
+  ] as const)("has no row while %s", async (_, protocols, offline) => {
+    await page(protocols, true, [...offline]);
+    expect(await names()).toEqual(["name-w4Signed in", "name-w5Signed outSign in", "name-macNot known yet"]);
+  });
+
+  it("shows nothing before Antigravity opens", async () => {
+    opened.antigravity = false;
+    await page(since(INSTALL_CLI_SINCE));
+    await screen.findByRole("heading", { level: 3, name: "Codex" });
+    expect(document.body.textContent).not.toMatch(/antigravity|not installed/i);
   });
 });
 

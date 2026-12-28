@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { EFFORTS, type SessionProvider } from "./accounts";
 import { ApiError, createWorkspace, sendWorkspaceFile, startSession, startShell, type Capabilities, type MachineHeld, type SessionPick, type Placing, type SharedSettings, type Where } from "./api";
+import type { IdentityKey } from "./generated/wire";
 import { onGithub } from "./integrations";
 import { takesStartChoices } from "./machineAccess";
 import { placementsKey } from "./placement/placementsRead";
@@ -21,6 +22,8 @@ export interface CreateInput {
   pr?: number;
   effort?: string;
   provider?: SessionProvider;
+  account?: IdentityKey;
+  tryAgain?: boolean;
   capabilities?: Record<string, Capabilities>;
   here?: string;
 }
@@ -34,11 +37,11 @@ function knownEffort(effort: string | undefined): string | undefined {
   return effort !== undefined && EFFORTS.includes(effort) ? effort : undefined;
 }
 
-const startsOn = (input: CreateInput): "codex" | "antigravity" | undefined => (input.provider !== "claude" && (input.where.on === "here" || input.where.on === "machine") ? input.provider : undefined);
+const startsOn = (input: CreateInput): Exclude<SessionProvider, "claude"> | undefined => (input.provider !== "claude" && (input.where.on === "here" || input.where.on === "machine") ? input.provider : undefined);
 
 function effortOn(input: CreateInput, chosen: string | undefined): string | undefined {
   const provider = startsOn(input);
-  if (provider !== undefined) return provider === "codex" ? input.effort : undefined;
+  if (provider !== undefined) return provider === "antigravity" ? undefined : input.effort;
   const effort = knownEffort(input.effort);
   if (input.where.on === "choose") return chosen !== undefined && effortTaken(chosen, input) ? effort : undefined;
   const machine = input.where.on === "here" ? undefined : input.where.on === "vims" ? "vims" : input.where.machine;
@@ -162,7 +165,13 @@ export async function makeWorkspace(
   try {
     const effort = effortOn(input, "machine" in workspace ? workspace.machine : undefined);
     const provider = startsOn(input);
-    started = await sendThenStart(workspace.id, { model: input.model, ...(provider === undefined ? {} : { provider }), ...(effort === undefined ? {} : { effort }) }, input.prompt, input.files ?? []);
+    const pick: SessionPick = {
+      model: input.model,
+      ...(provider === undefined ? {} : { provider }),
+      ...(effort === undefined ? {} : { effort }),
+      ...(provider === "grok" ? { account: input.account, try_again: input.tryAgain } : {}),
+    };
+    started = await sendThenStart(workspace.id, pick, input.prompt, input.files ?? []);
   } catch (error) {
     if (error instanceof FileNotSent) throw new SessionNotStarted(`The workspace was made, but ${error.message}. Its session did not start.${after}`);
     throw new SessionNotStarted(`The workspace was made, but its session did not start: ${reasonOf(error)}.${after}`);

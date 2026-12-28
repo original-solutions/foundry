@@ -801,7 +801,8 @@ impl Arbiter<'_, '_> {
             since,
             now: self.ctx.ledger.now_ms(),
         });
-        if since.is_none() {
+        let events = self.ctx.ledger.read(self.run)?;
+        if since.is_none() || read_progress(&events).clock_runs() {
             self.ctx.write_step(
                 self.run,
                 &Step::GateQueued {
