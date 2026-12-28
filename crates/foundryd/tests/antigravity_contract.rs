@@ -393,6 +393,19 @@ impl Session {
         }
     }
 
+    fn drained(&self) {
+        let drawn = || self.screen.lock().unwrap().len();
+        let mut seen = None;
+        for _ in 0..10 {
+            let now = Some(drawn());
+            if seen == now {
+                return;
+            }
+            seen = now;
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     fn send(&self, bytes: &[u8]) {
         send_all(&self.master, bytes).unwrap();
     }
@@ -408,6 +421,7 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         if std::thread::panicking() {
+            self.drained();
             show(&format!("the end of the screen:\n{}", self.tail()));
         }
         let group = nix::unistd::Pid::from_raw(self.child.id() as i32);
@@ -1132,10 +1146,10 @@ struct Asked {
     lines: Vec<Line>,
     before: usize,
     after: usize,
+    _run: Run,
 }
 
-fn asked_and_answered(rules: Rules, prompt: &str, tool: &str, sentence: &str) -> Asked {
-    let rig = Rig::new();
+fn asked_and_answered(rig: &Rig, rules: Rules, prompt: &str, tool: &str, sentence: &str) -> Asked {
     let run = rig.idle(rules);
     let ended = by_a_person(&run.session, sentence, |_| {
         let from = run.sent(prompt);
@@ -1157,14 +1171,18 @@ fn asked_and_answered(rules: Rules, prompt: &str, tool: &str, sentence: &str) ->
         lines,
         before,
         after,
+        _run: run,
     }
+}
+
+fn approved(rig: &Rig) -> Asked {
+    asked_and_answered(rig, Rules::Ask, TOUCH, "run_command", SAY_YES)
 }
 
 mod row1 {
     use super::*;
 
-    fn no_hook_between() {
-        let asked = asked_and_answered(Rules::Ask, TOUCH, "run_command", SAY_YES);
+    pub fn no_hook_between(asked: &Asked) {
         let between = &asked.lines[asked.before + 1..asked.after];
         if !between.iter().any(Line::pending) {
             not_produced("no approval prompt was seen between the tool's two hooks");
@@ -1174,16 +1192,15 @@ mod row1 {
     }
 
     by_hand! {
-        no_hook_marks_an_approval_prompt: no_hook_between();
+        no_hook_marks_an_approval_prompt: no_hook_between(&approved(&Rig::new()));
     }
 }
 
 mod row2 {
     use super::*;
 
-    fn only_between() {
-        let asked = asked_and_answered(Rules::Ask, TOUCH, "run_command", SAY_YES);
-        let (lines, before, after) = (asked.lines, asked.before, asked.after);
+    pub fn only_between(asked: &Asked) {
+        let (lines, before, after) = (&asked.lines, asked.before, asked.after);
         assert!(lines[before..after].iter().any(Line::pending));
         assert!(!lines[..before].iter().any(Line::pending));
         assert!(!lines[after..].iter().any(Line::pending));
@@ -1195,7 +1212,7 @@ mod row2 {
     }
 
     by_hand! {
-        a_status_is_pending_only_while_an_approval_prompt_shows: only_between();
+        a_status_is_pending_only_while_an_approval_prompt_shows: only_between(&approved(&Rig::new()));
     }
 }
 
@@ -1204,18 +1221,21 @@ mod row3 {
 
     const CHOOSE: &str = "When agy asks its question, wait 5 seconds, then choose an answer.";
 
-    fn hooks_and_no_pending() {
-        let asked = asked_and_answered(Rules::Fixture, QUESTION, "ask_question", CHOOSE);
+    fn chosen(rig: &Rig) -> Asked {
+        asked_and_answered(rig, Rules::Fixture, QUESTION, "ask_question", CHOOSE)
+    }
+
+    pub fn hooks_and_no_pending(asked: &Asked) {
         let open = &asked.lines[asked.before..asked.after];
         assert!(!open.iter().any(Line::pending), "a question is pending");
     }
 
     by_hand! {
-        a_question_sends_its_tool_hooks_and_no_pending_status: hooks_and_no_pending();
+        a_question_sends_its_tool_hooks_and_no_pending_status: hooks_and_no_pending(&chosen(&Rig::new()));
     }
 }
 
-fn one_turn(rig: &Rig) -> (Line, Value) {
+fn one_turn(rig: &Rig) -> (Run, Line, Value) {
     let run = rig.idle(Rules::Fixture);
     let from = run.sent(HEDGEHOG);
     let stop = run.ended_turn(from);
@@ -1223,7 +1243,7 @@ fn one_turn(rig: &Rig) -> (Line, Value) {
         not_produced("the turn did not end with a message");
     }
     let last = run.folder.last_line_at(&stop);
-    (stop, last)
+    (run, stop, last)
 }
 
 fn went_wrong(stop: &Line) {
@@ -1262,8 +1282,8 @@ mod row5 {
         (ended && written).then(|| hedgehog(&stop.seen.to_string()))
     }
 
-    fn not_in_stop(rig: &Rig) {
-        let (stop, last) = one_turn(rig);
+    pub fn not_in_stop(rig: &Rig) {
+        let (_run, stop, last) = one_turn(rig);
         let path = stop.seen["transcriptPath"].as_str().unwrap_or_default();
         let transcript = std::fs::read(path).unwrap_or_default();
         match carried(&stop, &last, &String::from_utf8_lossy(&transcript)) {
@@ -1280,8 +1300,8 @@ mod row5 {
 mod row6 {
     use super::*;
 
-    fn on_the_last_line() {
-        let (stop, last) = one_turn(&Rig::new());
+    pub fn on_the_last_line(rig: &Rig) {
+        let (_run, stop, last) = one_turn(rig);
         let transcript = Path::new(stop.seen["transcriptPath"].as_str().unwrap());
         assert_eq!(transcript.file_name().unwrap(), "transcript_full.jsonl");
         assert_eq!(last["type"], "PLANNER_RESPONSE");
@@ -1291,7 +1311,7 @@ mod row6 {
     }
 
     by_hand! {
-        the_last_message_is_on_the_transcripts_last_line_when_stop_fires: on_the_last_line();
+        the_last_message_is_on_the_transcripts_last_line_when_stop_fires: on_the_last_line(&Rig::new());
     }
 }
 
@@ -1363,10 +1383,10 @@ struct Cancelled {
     turn: Vec<Line>,
     settled: bool,
     rests: bool,
+    _run: Run,
 }
 
-fn cancelled(ends: Ends, slow: bool) -> Cancelled {
-    let rig = Rig::new();
+fn cancelled(rig: &Rig, ends: Ends, slow: bool) -> Cancelled {
     let run = rig.idle(ends.rules());
     if slow {
         run.folder.slow_the_reporter();
@@ -1397,6 +1417,7 @@ fn cancelled(ends: Ends, slow: bool) -> Cancelled {
         turn,
         settled,
         rests: shown(&run.folder.lines()) == Shown::Idle,
+        _run: run,
     }
 }
 
@@ -1417,15 +1438,14 @@ fn cancels(line: &Line) -> bool {
 mod row7 {
     use super::*;
 
-    fn no_stop() {
-        let seen = cancelled(Ends::Answer, false);
+    pub fn no_stop(seen: &Cancelled) {
         still_open(Ends::Answer, &seen.before);
         assert!(!seen.turn.iter().any(|line| line.event() == "Stop"));
         assert!(seen.turn.iter().any(|line| line.state() == "idle"));
     }
 
     by_hand! {
-        escape_during_a_long_answer_sends_no_stop_and_a_status_of_idle: no_stop();
+        escape_during_a_long_answer_sends_no_stop_and_a_status_of_idle: no_stop(&cancelled(&Rig::new(), Ends::Answer, false));
     }
 }
 
@@ -1624,7 +1644,7 @@ mod g2 {
         assert!(status, "the resumed session ran no status line command");
         let of_the_hooks = lines.iter().filter(|line| line.kind == "hook");
         for line in of_the_hooks {
-            assert_eq!(line.conversation(), resumed.ended);
+            assert_eq!(line.conversation(), resumed.ended, "the id is new");
         }
     }
 
@@ -1691,8 +1711,9 @@ mod g4 {
         run.sent(HEDGEHOG);
         let stop = run.stop_after(from);
         let stop = stop.expect("no `Stop` came after `/clear`");
-        assert_ne!(stop.conversation(), old.conversation());
-        assert!(!stop.conversation().is_empty());
+        let (id, old) = (stop.conversation(), old.conversation());
+        assert_ne!(id, old, "`/clear` kept the id");
+        assert!(!id.is_empty(), "`/clear` left no id");
         let new = run.folder.since(from);
         for (kind, event) in [("hook", "PreInvocation"), ("status", "")] {
             let kept = |line: &Line| {
@@ -1956,7 +1977,10 @@ mod g9 {
     use super::*;
 
     fn right(ends: Ends, slow: bool) {
-        let seen = cancelled(ends, slow);
+        judged(&cancelled(&Rig::new(), ends, slow), ends, slow);
+    }
+
+    pub fn judged(seen: &Cancelled, ends: Ends, slow: bool) {
         still_open(ends, &seen.before);
         if slow && !came_late(&seen.turn) {
             not_produced("no status was written after a newer one, so act sooner after the prompt");
@@ -2177,6 +2201,67 @@ mod rig {
     }
 
     #[test]
+    fn a_test_that_fails_after_its_turn_shows_the_end_of_the_screen() {
+        let answers = r#"echo connection lost
+            read -r prompt
+            transcript="$folder/transcript_full.jsonl"
+            echo '{"content":"hedgehog"}' >"$transcript"
+            tell hook '{"hookEventName":"Stop","terminationReason":"NO_TOOL_CALL","error":"hedgehog","transcriptPath":"'"$transcript"'"}'
+            read -r wait"#;
+        let does = format!("{TURNS}\n{answers}");
+        let run = |rig: &Rig| rig.idle(Rules::Fixture);
+        let asked = |rig: &Rig| {
+            let _run = run(rig);
+            let lines = vec![status(1, "working", true), status(2, "working", true)];
+            Asked {
+                lines,
+                before: 0,
+                after: 1,
+                _run,
+            }
+        };
+        let cancelled = |rig: &Rig| Cancelled {
+            before: Vec::new(),
+            turn: Vec::new(),
+            settled: false,
+            rests: false,
+            _run: run(rig),
+        };
+        let tests: [&dyn Fn(&Rig); 6] = [
+            &|rig| row2::only_between(&asked(rig)),
+            &|rig| row3::hooks_and_no_pending(&asked(rig)),
+            &|rig| row7::no_stop(&cancelled(rig)),
+            &|rig| g9::judged(&cancelled(rig), Ends::Answer, false),
+            &row5::not_in_stop,
+            &row6::on_the_last_line,
+        ];
+        for test in tests {
+            SHOWN.take();
+            let said = said(&does, test);
+            let shown = SHOWN.take();
+            assert!(failed(&said), "{said}");
+            assert!(shown.contains("connection lost"), "{said}: {shown}");
+        }
+    }
+
+    #[test]
+    fn the_last_words_of_a_session_that_exits_are_shown() {
+        let last_words = |rig: &Rig| {
+            let session = rig.spawned(&[], &[]);
+            while !session.over() {
+                std::hint::spin_loop();
+            }
+            panic!("it is over");
+        };
+        for _ in 0..5 {
+            SHOWN.take();
+            said("echo connection lost", last_words);
+            let shown = SHOWN.take();
+            assert!(shown.contains("connection lost"), "{shown}");
+        }
+    }
+
+    #[test]
     fn a_turn_that_ends_with_an_error_proves_nothing() {
         let ends = |why: &str| [STOP.replace("NO_TOOL_CALL", why), STATUS.into()].join("\n");
         for test in [row4::sends_stop, row17::stop_ran, g10::takes_them] {
@@ -2212,6 +2297,54 @@ mod rig {
         assert_eq!(said_of(r#"id=d; read -r prompt; turn "$prompt""#), "passed");
         let silent = said_of("read -r prompt");
         assert!(failed(&silent), "{silent}");
+    }
+
+    fn each_fails(test: fn(&Rig), cases: &[(&str, &str)]) {
+        std::thread::scope(|all| {
+            for (then, why) in cases {
+                all.spawn(move || {
+                    let said = said(&format!("{TURNS}\n{then}"), test);
+                    assert!(failed(&said) && said.contains(why), "{then}: {said}");
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn a_later_prompt_with_another_first_hook_is_a_failure() {
+        let tool_first = r#"read -r prompt
+            tell hook '{"hookEventName":"PreToolUse","conversationId":"c"}'
+            turn "$prompt""#;
+        let another_prompt = "read -r prompt; turn another";
+        let cases = [
+            (tool_first, "PreInvocation"),
+            (another_prompt, "the prompt is \"another\""),
+        ];
+        each_fails(g1::first_of_all, &cases);
+    }
+
+    #[test]
+    fn a_clear_that_does_not_give_a_new_id_to_all_is_a_failure() {
+        let old = r#"read -r clear; read -r prompt; turn "$prompt""#;
+        let none = r#"read -r clear; id=; read -r prompt; turn "$prompt""#;
+        let old_status = r#"read -r clear; read -r prompt
+            tell hook '{"hookEventName":"PreInvocation","conversationId":"d"}'
+            tell hook '{"hookEventName":"Stop","conversationId":"d"}'
+            tell status '{"agent_state":"idle","conversation_id":"c"}'"#;
+        let cases = [
+            (old, "`/clear` kept the id"),
+            (none, "`/clear` left no id"),
+            (old_status, "no status"),
+        ];
+        each_fails(g4::cleared, &cases);
+    }
+
+    #[test]
+    fn a_resumed_session_with_another_id_is_a_failure() {
+        assert_eq!(said(TURNS, g2::keeps_all), "passed");
+        let other = TURNS.replace("id=c", "id=c; [ -n \"$resumed\" ] && id=d");
+        let said = said(&other, g2::keeps_all);
+        assert!(failed(&said) && said.contains("the id is new"), "{said}");
     }
 
     #[test]
