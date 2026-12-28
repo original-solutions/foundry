@@ -148,7 +148,7 @@ H builds the fallbacks of G3 and G6, each with a test:
 
 The fallback of G5 is an entry in the guide for each of the two cases under "State" that are not marked. Issue I writes it, and it does not hold H. If G7 is a no, its fallback is an entry in the guide too, and the same holds for it.
 
-G1, G2, G9 and G10 pass, or H builds their fallback, before H opens Antigravity. G5, G7 and G12 only need a result before then, since their fallback is text.
+G1, G2, G3, G9, G10 and row 17 pass, or H builds their fallback, before H opens Antigravity. For these, only a result from a run with `--dangerously-skip-permissions` in the command counts, on macOS and on Linux. The one exception is G9 at an approval, which needs a prompt and so runs without the flag. The results of 2026-12-28 for G1, G2, G3, G10, row 17 and the other cases of G9 were made without the flag, so they do not count: H waits until a person has run G10, row 17, G2 and G3 again, and then G1 and those cases of G9. G5, G7 and G12 only need a result before then, since their fallback is text.
 
 For G9, `not produced` is neither a pass nor a failure. The cases with a slow reporter that are `not produced` need no fallback and do not hold H, as long as AG8's start-time rule is built and its unit tests pass. Any other G9 case that is `not produced` on a system, also after another run, stops H as `needs-info`, and H names the case and the system. A pass on the other system does not stand in for it.
 

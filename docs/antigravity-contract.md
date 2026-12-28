@@ -186,6 +186,8 @@ Whoever records a run fills in the version and the system from the test's first 
 
 **Every result of 2026-12-28 below except G11 was made without `--dangerously-skip-permissions`.** The flag was not in AG5's command yet, so "exact arguments" in G10 means the arguments of that day. G11 had the flag, at a start only: no run has shown a resume with it. The tests now pass the flag, except those that need an approval prompt, and nobody has run them again since. A person still has to, on macOS and Linux, first `g10`, `row17`, `g2` and `g3`, and `g12` for the first time. A new result replaces the line's version, date and result.
 
+**#2360 does not open Antigravity on the results made without the flag.** By [the spec's gate](specs/antigravity.md#tests), only a result from a run with `--dangerously-skip-permissions` in the command counts, except `g9` at an approval, which needs a prompt. So #2360 waits for new results of `g10`, `row17`, `g2` and `g3`, and then of `g1` and the other cases of `g9`, on macOS and Linux.
+
 | # | What it proves | Test | System | `agy` version | Date | Result |
 |---|---|---|---|---|---|---|
 | Row 1 | No hook marks an approval prompt | `row1::no_hook_marks_an_approval_prompt` | macOS | 1.6.4 | 2026-12-28 | passed |
