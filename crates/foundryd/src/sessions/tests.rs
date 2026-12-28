@@ -15330,7 +15330,8 @@ mod antigravity_sessions {
 - print: script-done
 - wait_line: never
 ";
-    const APPROVAL: &str = "- wait_line: go
+    const APPROVAL: &str = "- wait_prompt
+- wait_line: go
 - approval: touch it
 - stop: {last_assistant_message: All done.}
 - wait_line: never
@@ -15675,7 +15676,8 @@ mod antigravity_sessions {
 
     #[tokio::test]
     async fn an_ended_session_keeps_its_folder_until_it_is_forgotten() {
-        let agy = Agy::new("- stop: {last_assistant_message: Done.}\n- exit: 0\n").await;
+        let agy =
+            Agy::new("- wait_prompt\n- stop: {last_assistant_message: Done.}\n- exit: 0\n").await;
         let id = agy.start(Some("fix it")).await;
         agy.f.until_state(id, SessionState::Finished).await;
         until("the session's files to go", || agy.f.files_gone(id)).await;
@@ -15737,7 +15739,8 @@ mod antigravity_sessions {
     #[tokio::test]
     async fn an_approval_waits_for_the_person_and_its_answer_works_then_goes_idle() {
         let agy = Agy::new(
-            "- approval: touch it
+            "- wait_prompt
+- approval: touch it
 - wait_line: go
 - stop: {last_assistant_message: All done.}
 - wait_line: never
@@ -15788,7 +15791,8 @@ mod antigravity_sessions {
 
     #[tokio::test]
     async fn an_idle_whose_post_is_lost_shows_within_a_minute() {
-        let mut agy = Agy::new("- wait_line: go\n- cancel\n- wait_line: never\n").await;
+        let mut agy =
+            Agy::new("- wait_prompt\n- wait_line: go\n- cancel\n- wait_line: never\n").await;
         let id = agy.start(Some("fix it")).await;
         agy.f.until_state(id, SessionState::Working).await;
         agy.loses_posts().await;
@@ -15853,7 +15857,7 @@ mod antigravity_sessions {
     #[tokio::test]
     async fn a_daemon_restarted_before_it_reads_an_idle_is_idle() {
         let (agy, id) = restarted_before(
-            "- wait_line: go\n- cancel\n- wait_line: never\n",
+            "- wait_prompt\n- wait_line: go\n- cancel\n- wait_line: never\n",
             r#""agent_state":"idle""#,
             SessionState::Idle,
         )
@@ -15864,7 +15868,7 @@ mod antigravity_sessions {
     #[tokio::test]
     async fn a_daemon_restarted_before_it_reads_a_stop_is_idle_with_one_last_message() {
         let (mut agy, id) = restarted_before(
-            "- wait_line: go\n- stop: {last_assistant_message: All done.}\n- wait_line: never\n",
+            "- wait_prompt\n- wait_line: go\n- stop: {last_assistant_message: All done.}\n- wait_line: never\n",
             r#""hook_event_name":"Stop""#,
             SessionState::Idle,
         )
@@ -15882,7 +15886,8 @@ mod antigravity_sessions {
 
     #[tokio::test]
     async fn lines_no_post_announced_are_read_when_the_process_ends() {
-        let mut agy = Agy::new("- stop: {last_assistant_message: Done.}\n- exit: 0\n").await;
+        let mut agy =
+            Agy::new("- wait_prompt\n- stop: {last_assistant_message: Done.}\n- exit: 0\n").await;
         agy.loses_posts().await;
 
         let id = agy.start(Some("fix it")).await;
@@ -15917,7 +15922,7 @@ mod antigravity_sessions {
 
     #[tokio::test]
     async fn a_post_is_let_in_by_its_token_and_its_body_is_never_read() {
-        let agy = Agy::new("- wait_line: never\n").await;
+        let agy = Agy::new("- wait_prompt\n- wait_line: never\n").await;
         let id = agy.start(Some("fix it")).await;
         agy.f.until_state(id, SessionState::Working).await;
         let claim = r#"{"hook_event_name":"Stop","last_assistant_message":"forged"}"#;
