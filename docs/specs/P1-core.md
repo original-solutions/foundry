@@ -129,8 +129,8 @@ Units, each with one job:
 | working | The agent is running a turn, or its turn ended while a background agent it began is still at work | A prompt was submitted or a tool is running, or a stop hook whose `background_tasks` lists a `subagent` or `workflow` that is `running` or `pending`, unless the turn's last line is a factory result line (`FACTORY-DONE` or `FACTORY-STOP`) |
 | waiting for you | The agent needs a permission answer or other input | The notification hook, while the session is starting, working or stuck. Claude Code's idle notice (`notification_type` `idle_prompt`, or the message "Claude is waiting for your input") asks nothing and changes no state |
 | idle | The turn ended, no background agent is at work, and the agent waits for the next prompt | The stop hook, when its `background_tasks` lists no background agent at work or the turn's last line is a factory result line. A shell or monitor left running does not hold the session working |
-| finished | The session ended normally | The session-end hook, unless its reason is `clear` or `resume` (`/clear` and `/resume` keep the session running), or exit code 0 |
-| failed | The process died or exited non-zero | The holder |
+| finished | The session ended normally, or its end was chosen | The session-end hook, unless its reason is `clear` or `resume` (`/clear` and `/resume` keep the session running), or exit code 0. Also a terminal close or an archive that ends a live session outside the factory, whatever its state, and a close Foundry makes itself to end a factory session or a scheduled session past its time limit ([ADR 0169](../adr/0169-a-close-or-an-archive-ends-a-persons-session-as-finished.md)) |
+| failed | The process died or exited non-zero, and not by a close or an archive the `finished` row names. A factory session that any other close or an archive ends reads failed | The holder |
 | stuck | Working, with no terminal output and no hook event for 10 minutes | A timer in `sessions` |
 | unreachable | The owning machine is offline | `sync` |
 
@@ -305,7 +305,7 @@ P2 adds a lease per project on GitHub, so that claiming issues can never happen 
 | Machine offline | No word from it for 15 seconds | It is heard from |
 | Session stuck | Working with no output or hook event for 10 minutes | Output or an event arrives, or the session ends |
 | Session waiting for you | The agent needs input | It gets it |
-| Session failed | The process died or exited non-zero | The terminal is closed |
+| Session failed | The session's state is failed | The terminal is closed |
 | Setup failed | A setup command exited non-zero | The workspace is archived or its setup terminal is closed |
 | Gateway unhealthy | The gateway does not answer, or every account is cooling down | It answers with an account free |
 | Claude Code logged out | On a machine with no gateway, the last login check (at daemon start, every 5 minutes, and at each start) answered not logged in or could not be checked. The item is that machine's own and names the machine's default login, not the start refusal's words ([optional-gateway.md](optional-gateway.md)) | A check answers logged in |
