@@ -1,7 +1,7 @@
 use std::io::{Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::thread::JoinHandle;
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
@@ -10,6 +10,7 @@ const AGENT: &str = env!("CARGO_BIN_EXE_foundry-fake-agent");
 const PAGE: &str = include_str!("../../../docs/grok-contract.md");
 const FOUNDRY_HOOKS: &str = include_str!("../../foundryd/tests/fixtures/grok/hooks/foundry.json");
 const WAIT: Duration = Duration::from_secs(20);
+const HELD: &str = "a process that grok left still holds its output";
 const ID: &str = "11111111-2222-3333-4444-555555555555";
 const BYPASS: [&str; 3] = ["--trust", "--permission-mode", "bypassPermissions"];
 const ASKS: [&str; 3] = ["--trust", "--permission-mode", "default"];
@@ -142,17 +143,19 @@ fn run(command: &mut Command, input: &str) -> Output {
     drop(stdin);
     Output {
         status: child.wait().unwrap(),
-        stdout: stdout.join().unwrap(),
-        stderr: stderr.join().unwrap(),
+        stdout: stdout.recv_timeout(WAIT).expect(HELD),
+        stderr: stderr.recv_timeout(WAIT).expect(HELD),
     }
 }
 
-fn read_all(mut pipe: impl Read + Send + 'static) -> JoinHandle<Vec<u8>> {
+fn read_all(mut pipe: impl Read + Send + 'static) -> Receiver<Vec<u8>> {
+    let (send, receive) = channel();
     std::thread::spawn(move || {
         let mut read = Vec::new();
         pipe.read_to_end(&mut read).unwrap();
-        read
-    })
+        let _ = send.send(read);
+    });
+    receive
 }
 
 fn wait(child: &mut Child) {
@@ -708,6 +711,22 @@ mod steps {
     }
 
     #[test]
+    fn a_payload_has_the_time_that_it_was_sent() {
+        let now = || {
+            let mut date = Command::new("date");
+            let output = date.args(["-u", "+%Y-%m-%dT%H:%M:%S"]).output().unwrap();
+            stdout(&output).trim_end().to_string()
+        };
+        let before = now();
+        let grok = with_steps("time", "[]", &BYPASS, "");
+        let after = now();
+        let sent = grok.only("SessionStart")["timestamp"].clone();
+        let sent = sent.as_str().unwrap();
+        assert!((&*before..=&*after).contains(&&sent[..19]), "{sent}");
+        assert!(sent.ends_with("+00:00"), "{sent}");
+    }
+
+    #[test]
     fn the_transcript_is_at_the_path_that_every_event_sends() {
         let grok = Grok::new("transcript").sign_in();
         let seen = grok.text("seen");
@@ -1090,6 +1109,7 @@ mod hooks {
             "foundry-fake-agent: hook SessionStart: the command ran past its timeout of 1 s\n"
         );
         assert!(took >= Duration::from_secs(1), "{took:?}");
+        assert!(took < Duration::from_secs(10), "{took:?}");
         assert_eq!(grok.names(), ["SessionStart"]);
 
         let pid: i32 = std::fs::read_to_string(pid)

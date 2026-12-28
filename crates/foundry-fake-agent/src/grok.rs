@@ -848,3 +848,24 @@ fn date(mut days: u64) -> (u64, usize, u64) {
     }
     (year, month, days + 1)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::date;
+
+    #[test]
+    fn a_day_since_1970_has_its_date() {
+        for (days, expected) in [
+            (0, (1970, 1, 1)),
+            (10956, (1999, 12, 31)),
+            (11016, (2000, 2, 29)),
+            (11017, (2000, 3, 1)),
+            (20815, (2026, 12, 28)),
+            (20819, (2027, 1, 1)),
+            (47540, (2100, 2, 28)),
+            (47541, (2100, 3, 1)),
+        ] {
+            assert_eq!(date(days), expected);
+        }
+    }
+}
