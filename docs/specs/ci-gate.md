@@ -115,9 +115,9 @@ An attempt that is sent back to its build session for review findings, or for a 
 - when the run goes stuck, whatever the reason: its runs finish;
 - when the build session has ended, so no message was sent.
 
-The same commit can be gated in CI again: an arbiter rules every finding wrong, or a person settles the findings and clicks **Retry**. So before each wait begins, the run reruns what was cancelled on that commit. For each workflow it looks only at the newest `pull_request` run of this repo on the commit, and reruns it when it completed as `cancelled`. An older cancelled run of a workflow that has a newer one is left alone, because rerunning it would cancel the newer one through the workflow's concurrency group. A rerun GitHub refuses is a warning in the log and the wait begins anyway, with the check still `cancelled`, which is a check failure as above. When GitHub does not answer, the wait does not begin and the next pass asks again. While a rerun has not completed, its earlier cancelled checks read as pending, by the later-attempt rule above. A cancel and a rerun record nothing on the run.
+The same commit can be gated in CI again: an arbiter rules every finding wrong, or a person settles the findings and clicks **Retry**. So before each wait begins, the run reruns what was cancelled on that commit. A ruled gate cut off before its wait was recorded reads the pull request again first, and reruns nothing when the pull request is closed or its head is another commit by then: rerunning the old commit's runs could cancel the new head's through the workflow's concurrency group. The wait still begins, and ends as a merged, closed or moved pull request does above. For each workflow it looks only at the newest `pull_request` run of this repo on the commit, and reruns it when it completed as `cancelled`. An older cancelled run of a workflow that has a newer one is left alone, because rerunning it would cancel the newer one through the workflow's concurrency group. A rerun GitHub refuses is a warning in the log and the wait begins anyway, with the check still `cancelled`, which is a check failure as above. An HTTP 5xx that `gh` reports as a refusal is taken as one. When GitHub does not answer, the wait does not begin and the next pass asks again. A run whose cancel has not finished yet is not `completed`, so it is not rerun, and its checks can still end `cancelled`, a check failure too. While a rerun has not completed, its earlier cancelled checks read as pending, by the later-attempt rule above. A cancel and a rerun record nothing on the run.
 
-Both calls need the factory login's token to have Actions write (`docs/install.md`). Without it each is a warning in the log, and the runs finish as they would have.
+Both calls need the credential the factory uses for the project to have Actions write: the GitHub App where it is installed on the repo, otherwise the factory login's token (`docs/install.md`). Without it each is a warning in the log, and the runs finish as they would have.
 
 `retro` counts the attempt as a gate pass or failure like any other.
 
@@ -140,7 +140,7 @@ The first factory runs after the change are the canary. One of them should have 
 ## Changes to other documents
 
 - `docs/specs/P2-factory.md`, "Repo config": add `gate_in_ci`. "A run", step 5: an attempt can be gated in CI, as above.
-- `docs/install.md`: the factory login's token needs Actions write.
+- `docs/install.md`: the factory login's token needs Actions write, and so does the GitHub App where the factory uses one.
 
 ## Testing
 
