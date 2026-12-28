@@ -134,3 +134,76 @@ fn a_refused_round_on_codex_ends_with_the_workers_sentence_and_no_second_start()
     assert_eq!(decision.code, StuckCode::FeedbackLaunchFailed);
     assert!(!world.comments().last().unwrap().contains(refusal));
 }
+
+fn resumed_once_then_asked() -> World {
+    let rig = Rig::on_fake();
+    let run = run_id(1);
+    started(&rig, &run, "main");
+    rig.step(&run, ON_CODEX);
+    let again = WorkspaceId(uuid::Uuid::from_u128(0xa12));
+    rig.write(
+        &run,
+        Event::SessionInterrupted {
+            resumes: 1,
+            relaunch: false,
+            run_ordinal: None,
+            branch: Some(BRANCH.into()),
+            t3_error: None,
+            ended_in_pass: 1,
+        },
+    );
+    rig.step(&run, &format!("resume-machine 1 {}", m1()));
+    rig.step(&run, "resume-requested 1 fac/8-1-r1");
+    rig.step(&run, &format!("resume-workspace 1 {again}"));
+    rig.step(&run, "resume-sending 1");
+    rig.write(
+        &run,
+        Event::SessionLaunched {
+            thread_id: SessionId(uuid::Uuid::from_u128(0x5e6)).to_string(),
+            worktree: Some(again.to_string()),
+            branch: Some(BRANCH.into()),
+            model_instance: None,
+            model: Some("gpt-5.5-codex".into()),
+            model_options: None,
+            resumed_from: Some(ResumedFrom {
+                run: run.to_string(),
+                branch: BRANCH.into(),
+            }),
+            base: Some("main".into()),
+            title: Some("Make it faster".into()),
+        },
+    );
+    rig.write(
+        &run,
+        Event::PrOpened {
+            pr: 12,
+            url: URL12.into(),
+        },
+    );
+    passed_gate(&rig, &run);
+    rig.moved(&run, State::Building, State::PrOpen);
+    rig.fake.set_labels(REPO, ISSUE, &["factory:pr-open"]);
+    rig.fake.set_assignees(REPO, ISSUE, &[LOGIN]);
+    rig.fake.set_pull(REPO, pull("OPEN", false, BRANCH, "main"));
+    let world = World::of(rig, run);
+    world.set_feedback(vec![review(11, "2026-10-04T11:00:00Z")]);
+    world
+}
+
+#[test]
+fn a_round_after_a_resume_of_a_codex_run_starts_on_the_model_and_effort_the_run_started_with() {
+    let mut world = resumed_once_then_asked();
+    assert_eq!(world.rig.settings.fleet.codex, None);
+    world.rig.view = machine(true).build();
+    assert!(matches!(go(&world), FeedbackStep::Decided { .. }));
+    world.rig.worker.on_create(Ok(fresh()));
+    assert_eq!(go(&world), FeedbackStep::Preparing(Wait::Workspace));
+    workspace_ready(&mut world, machine(true));
+    world.rig.worker.on_start_session(Ok(round_session()));
+    assert!(matches!(go(&world), FeedbackStep::Started { .. }));
+    assert_eq!(
+        started_with(&world),
+        [("gpt-5.5-codex".to_owned(), "medium".to_owned())]
+    );
+    assert_eq!(world.rig.worker.started_providers(), [Provider::Codex]);
+}

@@ -11325,6 +11325,7 @@ mod director {
             }
         }
 
+        mod codex_builds;
         mod director_thread;
     }
 

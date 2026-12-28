@@ -996,6 +996,7 @@ fn second_round(rig: &mut Rig, run: &RunId, hub: &Hub) {
 }
 
 mod ci_checks;
+mod codex_builds;
 pub(in crate::factory::runs) mod council;
 mod gate_local;
 mod gate_sessions;

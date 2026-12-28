@@ -121,6 +121,11 @@ fn a_chatgpt_plan_is_no_candidate_for_a_build() {
         placed(&with_endpoint, &settings, Provider::Codex, Need::Run),
         Ok(mac)
     );
+    let with_key = view(&machines, [plan(), key(mac, "ours", AccountStatus::Ready)]);
+    assert_eq!(
+        placed(&with_key, &settings, Provider::Codex, Need::Run),
+        Ok(mac)
+    );
 }
 
 #[test]

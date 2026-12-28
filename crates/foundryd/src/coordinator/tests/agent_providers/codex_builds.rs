@@ -71,6 +71,17 @@ async fn builds_are_not_set_to_codex_while_a_machine_cannot_run_a_codex_build() 
 }
 
 #[tokio::test]
+async fn builds_are_set_to_codex_while_a_machine_last_seen_at_the_constant_is_offline() {
+    for edit in setting() {
+        let (_dir, coordinator) = acting_here(stored(None), Some(CODEX_BUILDS_SINCE));
+        assert!(!coordinator.peers.online().contains(&id(B)));
+        made(&coordinator, None, edit.clone()).await.unwrap();
+        let now = coordinator.held().await.unwrap();
+        assert_eq!(now.factory.map(set), Some(edit));
+    }
+}
+
+#[tokio::test]
 async fn a_refused_build_leaves_the_settings_the_accounts_and_a_running_claude_session() {
     for (other, sentence) in [(Some(BELOW_BUILDS), OLDER), (None, NOT_KNOWN)] {
         let settings = SharedSettings {

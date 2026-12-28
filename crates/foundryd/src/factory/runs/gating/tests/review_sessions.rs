@@ -4317,6 +4317,8 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     assert_eq!(arbiter_calls(&flow), 0);
                 }
 
+                mod codex_builds;
+
                 mod the_arbiter_login_from_settings {
                     use super::*;
 

@@ -193,3 +193,40 @@ fn a_refused_codex_start_ends_the_run_with_the_workers_sentence_and_no_second_st
     assert_eq!(decision.code, StuckCode::LaunchFailed);
     assert!(!stuck_comment(&rig).contains(refusal));
 }
+
+#[test]
+fn the_next_build_after_codex_is_cleared_starts_on_the_claude_model_stored_beside_it() {
+    let (mut rig, run) = claimed_on_codex();
+    rig.settings.fleet.model = "sonnet".into();
+    rig.settings.fleet.effort = "low".into();
+    rig.settings.fleet.codex = None;
+    assert_eq!(on_pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
+    assert!(!rig.steps(&run).contains(&ON_CODEX.to_owned()));
+    show_workspace(&mut rig);
+    assert!(matches!(on_pass(&rig, &run), StartStep::Started { .. }));
+    assert_eq!(started_with(&rig), ("sonnet".into(), "low".into()));
+    assert_eq!(rig.worker.started_providers(), [Provider::Claude]);
+}
+
+#[test]
+fn a_vims_run_starts_on_the_fleets_model_and_effort_while_builds_are_on_codex() {
+    let host = Target::Host(foundry_proto::factory::HostKind::Vims);
+    let mut rig = Rig::new();
+    rig.settings.fleet.codex = Some(codex_choice());
+    rig.worker.takes_hosts().on_create(Ok(ws_id()));
+    rig.worker.on_start_session(Ok(session()));
+    let run = match claim(&rig.ctx(), ISSUE, host).unwrap() {
+        ClaimOutcome::Claimed { run } => run,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(on_pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
+    assert!(!rig.steps(&run).contains(&ON_CODEX.to_owned()));
+    show_workspace(&mut rig);
+    assert!(matches!(on_pass(&rig, &run), StartStep::Started { .. }));
+    let fleets = (
+        rig.settings.fleet.model.clone(),
+        rig.settings.fleet.effort.clone(),
+    );
+    assert_eq!(started_with(&rig), fleets);
+    assert_eq!(rig.worker.started_providers(), [Provider::Claude]);
+}

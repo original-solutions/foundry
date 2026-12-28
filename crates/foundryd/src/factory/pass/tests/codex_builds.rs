@@ -6,7 +6,7 @@ use super::*;
 use crate::factory::runs::testing::{
     ON_CODEX, codex_choice, codex_key, first_codex_key, holds_codex,
 };
-use foundry_proto::factory::{AccountStatus, AgentCan};
+use foundry_proto::factory::{AccountStatus, AgentCan, Provider};
 
 fn second() -> MachineId {
     MachineId(uuid::Uuid::from_u128(0x3))
@@ -151,6 +151,25 @@ fn a_codex_claim_waits_with_placements_reason_when_every_machine_is_full() {
     assert!(rig.claimed_issues().is_empty());
 }
 
+fn made() -> WorkspaceId {
+    WorkspaceId(uuid::Uuid::from_u128(0x77))
+}
+
+fn all_three() -> crate::factory::worker::FleetViewBuilder {
+    both(false)
+        .online(third())
+        .sample(sample(third(), 2))
+        .held(
+            third(),
+            holds_codex(AgentCan {
+                can: true,
+                why: None,
+            }),
+        )
+        .account(codex_key(third(), AccountStatus::Ready))
+        .workspace(workspace_record(builder_machine(), archived(), "fac/5-1").gone())
+}
+
 fn moved(codex: bool) -> (Rig, RunId, String) {
     let mut rig = Rig::new();
     with_second(&mut rig);
@@ -171,19 +190,8 @@ fn moved(codex: bool) -> (Rig, RunId, String) {
     } else {
         rig.fleet_settings(|f| f.codex = Some(codex_choice()));
     }
-    rig.view = both(false)
-        .online(third())
-        .sample(sample(third(), 2))
-        .held(
-            third(),
-            holds_codex(AgentCan {
-                can: true,
-                why: None,
-            }),
-        )
-        .account(codex_key(third(), AccountStatus::Ready))
-        .workspace(workspace_record(builder_machine(), archived(), "fac/5-1").gone())
-        .build();
+    rig.view = all_three().build();
+    rig.worker.inner.on_create(Ok(made()));
     let report = rig.pass();
     assert_eq!(report.failed, None, "{report:?}");
     (rig, run, format!("{report:?}"))
@@ -207,4 +215,59 @@ fn a_moved_claim_of_a_claude_run_is_placed_for_claude_after_settings_turn_to_cod
     let step = format!("claim-moved {}", second());
     assert!(steps_of(&rig, &run).contains(&step), "{said}");
     assert_eq!(targets(&rig), [Target::Machine(second())], "{said}");
+}
+
+fn started_there(rig: &mut Rig, there: MachineId) -> (WorkspaceId, String, String) {
+    let name = rig
+        .worker
+        .inner
+        .calls()
+        .into_iter()
+        .find_map(|call| match call {
+            Call::Create { request, .. } => Some(request.name),
+            _ => None,
+        })
+        .unwrap();
+    rig.view = all_three()
+        .workspace(workspace_record(there, made(), &name))
+        .build();
+    let report = rig.pass();
+    assert_eq!(report.failed, None, "{report:?}");
+    let starts: Vec<_> = rig
+        .worker
+        .inner
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            Call::StartSession {
+                workspace,
+                model,
+                effort,
+                ..
+            } => Some((workspace, model, effort)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(starts.len(), 1, "{report:?}");
+    starts.into_iter().next().unwrap()
+}
+
+#[test]
+fn a_moved_claim_of_a_codex_run_starts_on_codex_with_the_model_and_effort_it_started_with() {
+    let (mut rig, _, _) = moved(true);
+    assert_eq!(rig.shared.factory.clone().unwrap_or_default().codex, None);
+    assert_eq!(
+        started_there(&mut rig, third()),
+        (made(), "gpt-5.5-codex".into(), "medium".into())
+    );
+    assert_eq!(rig.worker.inner.started_providers(), [Provider::Codex]);
+}
+
+#[test]
+fn a_moved_claim_of_a_claude_run_starts_on_claude_after_settings_turn_to_codex() {
+    let (mut rig, _, _) = moved(false);
+    let (workspace, model, effort) = started_there(&mut rig, second());
+    assert_eq!((workspace, model.as_str()), (made(), "opus"));
+    assert_ne!(effort, codex_choice().effort);
+    assert_eq!(rig.worker.inner.started_providers(), [Provider::Claude]);
 }

@@ -72,3 +72,42 @@ fn a_claude_build_is_resumed_on_claude_after_settings_turn_to_codex() {
         ("opus".to_owned(), rig.settings.fleet.effort.clone())
     );
 }
+
+#[test]
+fn a_codex_build_that_exits_before_its_prompt_is_stuck_and_nothing_is_started_again() {
+    let mut rig = Rig::on_fake();
+    let run = run_id(1);
+    building(&rig, &run);
+    rig.step(&run, ON_CODEX);
+    let mut ended = session_record(m1(), session(), old(), SessionState::Failed);
+    ended.body.provider = Provider::Codex;
+    rig.view = fleet(None).session(ended).build();
+    rig.worker.on_turn(Err(WorkerError::NotWritten(
+        "turn 1 will not be written".into(),
+    )));
+    rig.worker.on_end_sessions(Err(WorkerError::Failed(
+        "the owner runs an older Foundry".into(),
+    )));
+    let reason = messages::session_failed_at_launch(&session());
+    assert_eq!(pass(&rig, &run), ResumeStep::Stuck { reason });
+    assert!(rig.finished(&run));
+    assert_eq!(rig.fake.labels(REPO, ISSUE), ["factory:stuck"]);
+    let stuck = rig
+        .events(&run)
+        .into_iter()
+        .find(|event| event.event == "stuck")
+        .unwrap();
+    assert_eq!(
+        stuck.cause.unwrap()["reason"],
+        StuckCode::SessionFailedAtLaunch.as_str()
+    );
+    assert!(interruptions(&rig, &run).is_empty());
+    assert!(start_calls(&rig).is_empty());
+    assert!(rig.worker.started_providers().is_empty());
+    assert!(
+        !rig.worker
+            .calls()
+            .iter()
+            .any(|call| matches!(call, Call::Create { .. }))
+    );
+}
