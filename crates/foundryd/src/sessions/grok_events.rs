@@ -426,7 +426,7 @@ mod tests {
         )
     }
 
-    fn unseen_stop_failure(prompt: &str, error: Value) -> Value {
+    fn made_up_stop_failure(prompt: &str, error: Value) -> Value {
         event(
             "StopFailure",
             "stop_failure",
@@ -451,10 +451,10 @@ mod tests {
         event("SessionEnd", "session_end", json!({"reason": "shutdown"}))
     }
 
-    fn reports(prompt: &str) -> [Value; 3] {
+    fn reports_with_a_made_up_failure(prompt: &str) -> [Value; 3] {
         [
             stop(prompt),
-            unseen_stop_failure(prompt, json!("server_error")),
+            made_up_stop_failure(prompt, json!("server_error")),
             stop_cancelled(prompt),
         ]
     }
@@ -690,8 +690,6 @@ mod tests {
                 with(stop("p1"), json!({"reason": "shutdown"})),
                 without(stop("p1"), &["reason"]),
                 session_end(),
-                event("SubagentStop", "subagent_stop", json!({})),
-                event("MadeUp", "made_up", json!({})),
             ] {
                 let mut session = Session::working();
                 assert_eq!(session.translate(payload.clone()), None, "{payload}");
@@ -700,11 +698,25 @@ mod tests {
         }
 
         #[test]
+        fn a_made_up_event_is_dropped_and_leaves_a_wait_open() {
+            for name in ["SubagentStop", "MadeUp"] {
+                let mut session = Session::working();
+                let made_up = event(name, "made_up", json!({}));
+                assert_eq!(session.translate(made_up.clone()), None, "{name}");
+                assert_eq!(session.state, Working);
+                session.take(of_subagent(A, question()));
+                session.take(question());
+                assert_eq!(session.take(made_up), WaitingForYou, "{name}");
+                assert_eq!(session.take(of_subagent(A, answered())), WaitingForYou);
+                assert_eq!(session.take(answered()), Working, "{name}");
+            }
+        }
+
+        #[test]
         fn a_dropped_report_or_notification_leaves_a_wait_open() {
             for payload in [
                 notification("elicitation_dialog", "Which one?"),
                 with(stop("p1"), json!({"reason": "shutdown"})),
-                event("MadeUp", "made_up", json!({})),
             ] {
                 let mut session = Session::working();
                 session.take(of_subagent(A, question()));
@@ -736,7 +748,7 @@ mod tests {
             ] {
                 let mut session = Session::working();
                 let (hook, given) = session
-                    .translate(unseen_stop_failure("p1", json!(class)))
+                    .translate(made_up_stop_failure("p1", json!(class)))
                     .unwrap();
                 assert_eq!(hook, Hook::StopFailure);
                 assert_eq!(given["hook_event_name"], "StopFailure");
@@ -756,10 +768,10 @@ mod tests {
                 json!(401),
                 json!({"type": "server_error"}),
             ] {
-                let (_, given) = alone(unseen_stop_failure("p1", error)).unwrap();
+                let (_, given) = alone(made_up_stop_failure("p1", error)).unwrap();
                 assert_eq!(given["error"], "unknown");
             }
-            let unnamed = without(unseen_stop_failure("p1", json!("")), &["error"]);
+            let unnamed = without(made_up_stop_failure("p1", json!("")), &["error"]);
             assert_eq!(alone(unnamed).unwrap().1["error"], "unknown");
         }
 
@@ -767,7 +779,7 @@ mod tests {
         fn a_made_up_failure_drops_the_text_of_the_error() {
             for class in ["authentication_failed", MARKER] {
                 let failed = with(
-                    unseen_stop_failure("p1", json!(class)),
+                    made_up_stop_failure("p1", json!(class)),
                     json!({
                         "errorDetails": MARKER,
                         "error_details": MARKER,
@@ -787,7 +799,7 @@ mod tests {
     mod subagents {
         use super::*;
 
-        fn subagent_events() -> [Value; 9] {
+        fn subagent_events_with_made_up_failures() -> [Value; 9] {
             [
                 session_start(),
                 prompt("sub-1"),
@@ -795,15 +807,15 @@ mod tests {
                 command_ran(),
                 event("PostToolUseFailure", "post_tool_use_failure", json!({})),
                 stop("sub-1"),
-                unseen_stop_failure("sub-1", json!("server_error")),
+                made_up_stop_failure("sub-1", json!("server_error")),
                 stop_cancelled("sub-1"),
                 session_end(),
             ]
         }
 
         #[test]
-        fn a_subagents_events_are_dropped() {
-            for payload in subagent_events()
+        fn a_subagents_events_are_dropped_made_up_failures_included() {
+            for payload in subagent_events_with_made_up_failures()
                 .into_iter()
                 .chain([approval(), idle_prompt()])
             {
@@ -841,8 +853,9 @@ mod tests {
         }
 
         #[test]
-        fn a_subagents_next_event_ends_its_wait_and_makes_the_session_working() {
-            for payload in subagent_events() {
+        fn a_subagents_next_event_ends_its_wait_and_makes_the_session_working_made_up_failures_included()
+         {
+            for payload in subagent_events_with_made_up_failures() {
                 let mut session = Session::working();
                 session.take(of_subagent(A, question()));
                 assert_eq!(
@@ -870,8 +883,12 @@ mod tests {
         }
 
         #[test]
-        fn a_subagents_question_does_not_show_once_the_main_turn_is_idle() {
-            for ended in reports("p1").into_iter().chain([idle_prompt()]) {
+        fn a_subagents_question_does_not_show_once_the_main_turn_is_idle_made_up_failures_included()
+        {
+            for ended in reports_with_a_made_up_failure("p1")
+                .into_iter()
+                .chain([idle_prompt()])
+            {
                 let mut session = Session::working();
                 assert_eq!(session.take(ended), Idle);
                 assert_eq!(session.take(of_subagent(A, question())), Idle);
@@ -987,8 +1004,8 @@ mod tests {
         }
 
         #[test]
-        fn a_main_turn_that_ends_ends_every_wait() {
-            for ended in reports("p1") {
+        fn a_main_turn_that_ends_ends_every_wait_made_up_failures_included() {
+            for ended in reports_with_a_made_up_failure("p1") {
                 for main_asks_too in [false, true] {
                     let mut session = Session::working();
                     if main_asks_too {
@@ -1088,8 +1105,8 @@ mod tests {
         use super::*;
 
         #[test]
-        fn a_report_with_an_older_known_prompt_is_dropped() {
-            for late in reports("p1") {
+        fn a_report_with_an_older_known_prompt_is_dropped_made_up_failures_included() {
+            for late in reports_with_a_made_up_failure("p1") {
                 let mut session = Session::working();
                 session.take(prompt("p2"));
                 session.take(prompt("p3"));
@@ -1102,8 +1119,8 @@ mod tests {
         }
 
         #[test]
-        fn a_report_with_the_newest_prompt_counts() {
-            for report in reports("p2") {
+        fn a_report_with_the_newest_prompt_counts_made_up_failures_included() {
+            for report in reports_with_a_made_up_failure("p2") {
                 let mut session = Session::working();
                 session.take(prompt("p2"));
                 assert_eq!(session.take(report), Idle);
@@ -1111,15 +1128,15 @@ mod tests {
         }
 
         #[test]
-        fn a_report_with_a_prompt_never_seen_counts() {
-            for report in reports("made-up") {
+        fn a_report_with_a_prompt_never_seen_counts_made_up_failures_included() {
+            for report in reports_with_a_made_up_failure("made-up") {
                 assert_eq!(Session::working().take(report), Idle);
             }
         }
 
         #[test]
-        fn a_report_with_no_prompt_counts() {
-            for report in reports("p1") {
+        fn a_report_with_no_prompt_counts_made_up_failures_included() {
+            for report in reports_with_a_made_up_failure("p1") {
                 let mut session = Session::working();
                 session.take(prompt("p2"));
                 assert_eq!(session.take(without(report, &["promptId"])), Idle);
@@ -1127,8 +1144,8 @@ mod tests {
         }
 
         #[test]
-        fn a_changed_conversation_forgets_the_prompts_before_it() {
-            for report in reports("p1") {
+        fn a_changed_conversation_forgets_the_prompts_before_it_made_up_failures_included() {
+            for report in reports_with_a_made_up_failure("p1") {
                 for again in [session_start(), prompt("p2")] {
                     let mut session = Session::working();
                     session.take(of_conversation(OTHER, again));
@@ -1148,10 +1165,10 @@ mod tests {
         }
 
         #[test]
-        fn a_report_of_a_replaced_conversation_is_dropped_first() {
+        fn a_report_of_a_replaced_conversation_is_dropped_first_made_up_failures_included() {
             for again in [session_start(), prompt("p2")] {
                 for id in ["p1", "p2", "made-up"] {
-                    for report in reports(id) {
+                    for report in reports_with_a_made_up_failure(id) {
                         let mut session = Session::working();
                         session.take(of_conversation(OTHER, again.clone()));
                         assert_eq!(session.translate(report.clone()), None);
@@ -1163,8 +1180,8 @@ mod tests {
         }
 
         #[test]
-        fn a_report_that_names_no_conversation_or_comes_first_counts() {
-            for report in reports("p1") {
+        fn a_report_that_names_no_conversation_or_comes_first_counts_made_up_failures_included() {
+            for report in reports_with_a_made_up_failure("p1") {
                 let unnamed = without(report.clone(), &["session_id"]);
                 assert_eq!(Session::working().take(unnamed), Idle);
                 assert!(alone(report).is_some());
@@ -1173,7 +1190,7 @@ mod tests {
     }
 
     #[test]
-    fn no_payload_with_a_missing_or_wrongly_typed_field_makes_it_panic() {
+    fn no_payload_with_a_missing_or_wrongly_typed_field_makes_it_panic_made_up_failures_included() {
         let payloads = [
             session_start(),
             prompt("p1"),
@@ -1183,7 +1200,7 @@ mod tests {
             approval(),
             idle_prompt(),
             stop("p1"),
-            unseen_stop_failure("p1", json!("server_error")),
+            made_up_stop_failure("p1", json!("server_error")),
             stop_cancelled("p1"),
             session_end(),
         ];
