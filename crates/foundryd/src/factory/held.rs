@@ -3731,6 +3731,23 @@ mod tests {
                 checks(&rig, 2).await;
                 assert_eq!(unread(&rig), Some(Vec::new()));
             }
+
+            #[tokio::test(start_paused = true)]
+            async fn a_bare_name_is_looked_up_on_the_daemons_path() {
+                for (name, wanted) in [
+                    ("a-codex-nobody-installed", Vec::new()),
+                    ("false", vec![Provider::Codex]),
+                ] {
+                    let dir = tempfile::tempdir().unwrap();
+                    let claude = fake_claude(dir.path()).display().to_string();
+                    let (rig, _) =
+                        rig_checking(dir, None, None, vec![claude], vec![name.to_owned()]);
+                    version_after(&rig, None).await.expect("a record at once");
+                    assert_eq!(unread(&rig), Some(wanted.clone()), "{name} at first");
+                    checks(&rig, 2).await;
+                    assert_eq!(unread(&rig), Some(wanted), "{name} once tried");
+                }
+            }
         }
     }
 
