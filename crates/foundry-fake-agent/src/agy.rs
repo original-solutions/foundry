@@ -29,6 +29,7 @@ struct Cli {
     conversation: Option<String>,
     message: Option<String>,
     no_server: bool,
+    skip_permissions: bool,
     status: bool,
     version: bool,
     words: Vec<String>,
@@ -52,6 +53,7 @@ impl Cli {
                     None => return Err(format!("{flag} needs a value")),
                 },
                 "--no-server" => set_flag(&mut cli.no_server, flag)?,
+                "--dangerously-skip-permissions" => set_flag(&mut cli.skip_permissions, flag)?,
                 "--status" => set_flag(&mut cli.status, flag)?,
                 "--version" => set_flag(&mut cli.version, flag)?,
                 _ if flag.starts_with('-') => return Err(format!("unknown flag: {flag}")),
@@ -63,6 +65,7 @@ impl Cli {
 
     fn launches(&self) -> bool {
         self.no_server
+            || self.skip_permissions
             || self.model.is_some()
             || self.settings.is_some()
             || self.add_dir.is_some()

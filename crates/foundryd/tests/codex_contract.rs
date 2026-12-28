@@ -567,6 +567,10 @@ enum Answer {
     Status(u16, &'static str),
     TooLong,
     Silent,
+    Events(&'static str),
+    CutOff,
+    HandsOut,
+    Each(fn(usize) -> Answer),
 }
 
 const REPLY: &str = concat!(
@@ -611,6 +615,77 @@ const TOO_LONG_STATUS: Answer = Answer::Status(
     r#"{"error":{"message":"Your input exceeds the context window of this model.","type":"invalid_request_error","param":"input","code":"context_length_exceeded"}}"#,
 );
 
+const SERVER_ERROR_EVENT: &str = concat!(
+    "event: response.created\n",
+    "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_contract\"}}\n\n",
+    "event: response.failed\n",
+    "data: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_contract\",\"status\":\"failed\",",
+    "\"error\":{\"code\":\"server_error\",\"message\":\"The model stopped before it was done.\"}}}\n\n",
+);
+
+const SERVER_ERROR_EVENT_WITH_AN_ID: &str = concat!(
+    "event: response.created\n",
+    "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_contract\"}}\n\n",
+    "event: response.failed\n",
+    "data: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_contract\",\"status\":\"failed\",",
+    "\"error\":{\"code\":\"server_error\",\"message\":\"An error occurred while processing your ",
+    "request. Please include the request ID req_contract in your message.\"}}}\n\n",
+);
+
+const REFUSED_PROMPT_EVENT: &str = concat!(
+    "event: response.created\n",
+    "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_contract\"}}\n\n",
+    "event: response.failed\n",
+    "data: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_contract\",\"status\":\"failed\",",
+    "\"error\":{\"code\":\"invalid_prompt\",\"message\":\"This prompt was refused.\"}}}\n\n",
+);
+
+const HANDED_OUT: &str = "call_handed_out";
+
+fn tool_named<'a>(tools: &'a Value, name: &str) -> Option<(Option<&'a str>, &'a Value)> {
+    tools.as_array()?.iter().find_map(|tool| {
+        if tool["name"] == name {
+            return Some((None, tool));
+        }
+        let (_, inner) = tool_named(&tool["tools"], name)?;
+        Some((tool["name"].as_str(), inner))
+    })
+}
+
+fn hands_out(request: &Value) -> Option<String> {
+    let (namespace, tool) = tool_named(&request["tools"], "spawn_agent")?;
+    let takes = &tool["parameters"];
+    let mut given = serde_json::Map::new();
+    let required = takes["required"].as_array().into_iter().flatten();
+    for name in required.filter_map(Value::as_str).chain(["message"]) {
+        if takes["properties"][name].is_object() {
+            given.insert(name.to_string(), "answer_done".into());
+        }
+    }
+    if takes["properties"]["fork_turns"].is_object() {
+        given.insert("fork_turns".to_string(), "none".into());
+    }
+    let mut item = json!({
+        "type": "function_call", "id": "fc_contract", "call_id": HANDED_OUT,
+        "name": "spawn_agent", "arguments": Value::from(given).to_string(),
+    });
+    if let Some(namespace) = namespace {
+        item["namespace"] = namespace.into();
+    }
+    let done = json!({"type": "response.output_item.done", "output_index": 0, "item": item});
+    let mut events: Vec<_> = REPLY.split_inclusive("\n\n").map(String::from).collect();
+    events[1] = format!("event: response.output_item.done\ndata: {done}\n\n");
+    Some(events.concat())
+}
+
+fn took_the_result(request: &Value) -> bool {
+    let input = request["input"].as_array();
+    input
+        .into_iter()
+        .flatten()
+        .any(|item| item["type"] == "function_call_output" && item["call_id"] == HANDED_OUT)
+}
+
 #[derive(Clone, Default)]
 struct Asked(Arc<Mutex<Vec<String>>>);
 
@@ -625,9 +700,41 @@ impl Asked {
                 return StatusCode::NOT_FOUND.into_response();
             }
             let text = String::from_utf8_lossy(&body).to_string();
-            asked.0.lock().unwrap().push(text);
+            let request: Value = serde_json::from_str(&text).unwrap_or_default();
+            let before = {
+                let mut asked = asked.0.lock().unwrap();
+                asked.push(text);
+                asked.len() - 1
+            };
             let events = [(CONTENT_TYPE, "text/event-stream")];
+            let answer = match answer {
+                Answer::Each(answer) => answer(before),
+                Answer::HandsOut if before == 0 => match hands_out(&request) {
+                    Some(call) => return (events, call).into_response(),
+                    None => Answer::Reply,
+                },
+                Answer::HandsOut if took_the_result(&request) => {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    Answer::Reply
+                }
+                Answer::HandsOut => BROKEN,
+                answer => answer,
+            };
             match answer {
+                Answer::Each(_) | Answer::HandsOut => unreachable!("an answer that picks another"),
+                Answer::Events(told) => (events, told).into_response(),
+                Answer::CutOff => {
+                    let started = REPLY.split_inclusive("\n\n").next().unwrap();
+                    let parts = futures::stream::unfold(Some(started), |part| async move {
+                        let next = part?;
+                        if !next.is_empty() {
+                            return Some((Ok(Bytes::from_static(next.as_bytes())), Some("")));
+                        }
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        Some((Err(io::Error::other("the connection drops")), None))
+                    });
+                    (events, Body::from_stream(parts)).into_response()
+                }
                 Answer::Reply => (events, REPLY).into_response(),
                 Answer::TooLong => (events, TOO_LONG).into_response(),
                 Answer::Status(status, body) => (
@@ -1227,9 +1334,15 @@ fn removed(inherited: impl Iterator<Item = OsString>, given: &[(String, String)]
 
 fn giving_up_soon(profile: &str) -> String {
     let key = "env_key = \"FOUNDRY_PROVIDER_KEY\"\n";
-    let retries =
-        "request_max_retries = 1\nstream_max_retries = 1\nstream_idle_timeout_ms = 5000\n";
-    profile.replace(key, &format!("{key}{retries}"))
+    let retries = if profile.contains("_max_retries = ") {
+        ""
+    } else {
+        "request_max_retries = 1\nstream_max_retries = 1\n"
+    };
+    profile.replace(
+        key,
+        &format!("{key}{retries}stream_idle_timeout_ms = 5000\n"),
+    )
 }
 
 fn answering(decision: &Value) -> String {
@@ -1612,6 +1725,277 @@ mod c4 {
         manual_spent_quota_is_a_failed_call: call_fails(Kind::Manual, Pays::Key, "spent quota");
         build_spent_quota_is_a_failed_call: call_fails(Kind::Build, Pays::Key, "spent quota");
         manual_plan_limit_is_a_failed_call: call_fails(Kind::Manual, Pays::SignIn, "plan's limit");
+    }
+}
+
+mod c4_one_attempt {
+    use super::*;
+
+    fn one_attempt(profile: String) -> String {
+        profile.replace("_max_retries = 1\n", "_max_retries = 0\n")
+    }
+
+    fn compacting_at_once(profile: String) -> String {
+        format!(
+            "model_auto_compact_token_limit = 1\n{}",
+            one_attempt(profile)
+        )
+    }
+
+    fn of_the_turn(call: &Value) -> bool {
+        call["kind"] == "sampling" && call["thread_id"] == call["session_id"]
+    }
+
+    fn attempt_fails(kind: Kind, pays: Pays, cause: &str) {
+        let with_a_key = matches!(pays, Pays::Key);
+        let requests = usize::from(matches!(pays, Pays::StandIn(_)));
+        let rig = Rig::edited(kind, pays, None, &one_attempt);
+        let _session = rig.start("Answer with the word done.");
+        let ended = rig.posted.arrived("PostModelRequest", TURN);
+        show(&format!(
+            "C4, one attempt, {kind:?}, {cause}: the exact error is {}",
+            ended["error"]
+        ));
+        assert!(
+            !with_a_key || ended["status"] != "completed",
+            "not produced: the vendor answered, so there was no {cause}"
+        );
+        assert_eq!(ended["status"], "failed", "{ended}");
+        let error = ended["error"].as_str().unwrap_or_default();
+        assert!(!error.is_empty(), "no error text: {ended}");
+        assert!(
+            !with_a_key || says_a_spent_quota(error),
+            "not produced: the call failed, but its error does not name a {cause}"
+        );
+        assert!(of_the_turn(&ended), "not told as the turn's own: {ended}");
+        std::thread::sleep(WATCH);
+        for name in ["PreModelRequest", "PostModelRequest"] {
+            let calls = rig.posted.named(name);
+            assert_eq!(calls.len(), 1, "{name} after {cause}: {calls:?}");
+        }
+        assert_eq!(rig.asked.all().len(), requests, "requests after {cause}");
+    }
+
+    fn answered(kind: Kind, answer: Answer, cause: &str) {
+        attempt_fails(kind, Pays::StandIn(answer), cause);
+    }
+
+    fn connection_refused(kind: Kind) {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let url = format!("http://127.0.0.1:{port}/v1");
+        attempt_fails(kind, Pays::At(url), "a refused connection");
+    }
+
+    fn name_lookup_fails(kind: Kind) {
+        let url = "http://codex-contract.invalid/v1".to_string();
+        attempt_fails(kind, Pays::At(url), "a failed name lookup");
+    }
+
+    fn a_sub_agents_call_fails(kind: Kind) {
+        let pays = Pays::StandIn(Answer::HandsOut);
+        let rig = Rig::edited(kind, pays, None, &one_attempt);
+        let _session = rig.start("Hand a task to a sub-agent.");
+        rig.posted.arrived("Stop", TURN);
+        assert!(
+            rig.asked.all().len() > 1,
+            "not produced: Codex offers no spawn_agent tool"
+        );
+        let failed = |hook: &Value| is(hook, "PostModelRequest") && hook["status"] == "failed";
+        let call = rig.posted.first(failed, WATCH);
+        let call = call.expect("no failed PostModelRequest of the sub-agent's call");
+        show(&format!(
+            "C4, one attempt, {kind:?}, a sub-agent's failed call: thread_id {}, session_id {}, kind {}",
+            call["thread_id"], call["session_id"], call["kind"]
+        ));
+        assert!(!of_the_turn(&call), "not told from the turn's own: {call}");
+        let hooks = rig.posted.all();
+        let failed_at = hooks.iter().position(failed);
+        let stopped_at = hooks.iter().rposition(|hook| is(hook, "Stop"));
+        assert!(
+            stopped_at > failed_at,
+            "not produced: the main turn ended before the sub-agent's call failed"
+        );
+    }
+
+    fn a_call_of_another_kind_fails(kind: Kind) {
+        let second_fails = |before| match before {
+            1 => BROKEN,
+            _ => Answer::Reply,
+        };
+        let pays = Pays::StandIn(Answer::Each(second_fails));
+        let rig = Rig::edited(kind, pays, None, &compacting_at_once);
+        let session = rig.turn("Answer with the word done.");
+        let turn = rig.posted.arrived("Stop", WATCH)["turn_id"].clone();
+        session.enter(b"Answer with the word done once more.");
+        let another = |hook: &Value| is(hook, "PostModelRequest") && hook["turn_id"] != turn;
+        let call = rig.posted.first(another, TURN);
+        let call = call.expect("not produced: no call after the second prompt");
+        show(&format!(
+            "C4, one attempt, {kind:?}, the second turn's first call: {call}"
+        ));
+        assert_ne!(
+            call["kind"], "sampling",
+            "not produced: Codex did not compact"
+        );
+        assert_eq!(call["status"], "failed", "{call}");
+        let went_on = |hook: &Value| is(hook, "Stop") && hook["turn_id"] != turn;
+        assert!(
+            rig.posted.first(went_on, TURN).is_some(),
+            "the turn sent no Stop: the rule for a failed turn must take in kind {}",
+            call["kind"]
+        );
+    }
+
+    by_hand! {
+        seat_refused_key_is_one_failed_call: answered(Kind::Seat, REFUSED_KEY, "a 401");
+        seat_unpaid_key_is_one_failed_call: answered(Kind::Seat, UNPAID, "a 402");
+        seat_rate_limit_is_one_failed_call: answered(Kind::Seat, RATE_LIMITED, "a 429");
+        seat_server_error_is_one_failed_call: answered(Kind::Seat, BROKEN, "a 5xx");
+        seat_too_long_a_conversation_is_one_failed_call: answered(Kind::Seat, Answer::TooLong, "a too-long conversation");
+        seat_too_long_a_conversation_as_a_400_is_one_failed_call: answered(Kind::Seat, TOO_LONG_STATUS, "a too-long conversation, as a 400");
+        seat_timeout_is_one_failed_call: answered(Kind::Seat, Answer::Silent, "a timeout");
+        seat_refused_connection_is_one_failed_call: connection_refused(Kind::Seat);
+        seat_failed_name_lookup_is_one_failed_call: name_lookup_fails(Kind::Seat);
+        seat_spent_quota_is_one_failed_call: attempt_fails(Kind::Seat, Pays::Key, "spent quota");
+        seat_answer_cut_off_is_one_failed_call: answered(Kind::Seat, Answer::CutOff, "an answer cut off partway");
+        seat_server_error_as_an_event_is_one_failed_call: answered(Kind::Seat, Answer::Events(SERVER_ERROR_EVENT), "a server error, as an event");
+        seat_server_error_as_an_event_with_an_id_is_one_failed_call: answered(Kind::Seat, Answer::Events(SERVER_ERROR_EVENT_WITH_AN_ID), "a server error, as an event with a request id");
+        seat_refused_prompt_is_one_failed_call: answered(Kind::Seat, Answer::Events(REFUSED_PROMPT_EVENT), "a refused prompt");
+        seat_failed_call_of_a_sub_agent_is_told_apart: a_sub_agents_call_fails(Kind::Seat);
+        seat_failed_call_of_another_kind_is_told_apart: a_call_of_another_kind_fails(Kind::Seat);
+    }
+
+    #[test]
+    fn a_seat_against_the_stand_in_differs_from_the_shipped_profile_in_the_idle_timeout_only() {
+        let shipped = Kind::Seat.fixture();
+        let tested = giving_up_soon(shipped);
+        assert_eq!(one_attempt(tested.clone()), tested);
+        assert!(tested.contains("stream_idle_timeout_ms = 5000\n"));
+        assert_eq!(
+            tested.replace("stream_idle_timeout_ms = 5000\n", ""),
+            shipped
+        );
+        assert_eq!(one_attempt(shipped.to_string()), shipped);
+    }
+
+    #[test]
+    fn compaction_is_set_above_every_table() {
+        let profile = compacting_at_once(giving_up_soon(Kind::Seat.fixture()));
+        let set = profile
+            .find("model_auto_compact_token_limit = 1\n")
+            .unwrap();
+        assert!(set < profile.find('[').unwrap());
+    }
+
+    fn asks(url: &str, body: &str) -> Result<String, ureq::Error> {
+        let agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .new_agent();
+        let mut said = agent.post(format!("{url}/responses")).send(body)?;
+        said.body_mut().read_to_string()
+    }
+
+    #[test]
+    fn each_error_in_the_answer_is_sent_as_an_event() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        for (events, code, id) in [
+            (SERVER_ERROR_EVENT, "server_error", false),
+            (SERVER_ERROR_EVENT_WITH_AN_ID, "server_error", true),
+            (REFUSED_PROMPT_EVENT, "invalid_prompt", false),
+        ] {
+            let asked = Asked::default();
+            let url = runtime.block_on(asked.serve("127.0.0.1", Answer::Events(events)));
+            let said = asks(&url, "hello").unwrap();
+            let last = said
+                .lines()
+                .rfind(|line| line.starts_with("data: "))
+                .unwrap();
+            let last: Value = serde_json::from_str(&last["data: ".len()..]).unwrap();
+            assert_eq!(last["type"], "response.failed");
+            let error = &last["response"]["error"];
+            assert_eq!(error["code"], code);
+            assert_eq!(error["message"].as_str().unwrap().contains("req_"), id);
+        }
+    }
+
+    #[test]
+    fn an_answer_cut_off_starts_and_then_breaks() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let asked = Asked::default();
+        let url = runtime.block_on(asked.serve("127.0.0.1", Answer::CutOff));
+        let mut said = ureq::post(format!("{url}/responses"))
+            .send("hello")
+            .unwrap();
+        let mut read = Vec::new();
+        let ended = said.body_mut().as_reader().read_to_end(&mut read);
+        assert!(ended.is_err());
+        let read = String::from_utf8(read).unwrap();
+        assert!(read.contains("response.created") && !read.contains("response.completed"));
+    }
+
+    #[test]
+    fn each_request_can_have_its_own_answer() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let asked = Asked::default();
+        let second = |before| match before {
+            1 => BROKEN,
+            _ => Answer::Reply,
+        };
+        let url = runtime.block_on(asked.serve("127.0.0.1", Answer::Each(second)));
+        let failed = [0, 1, 2].map(|_| asks(&url, "hello").unwrap().contains("server_error"));
+        assert_eq!(failed, [false, true, false]);
+    }
+
+    #[test]
+    fn a_task_is_handed_out_once_and_only_the_sub_agent_fails() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let tool = json!({"type": "function", "name": "spawn_agent", "parameters": {
+            "type": "object",
+            "properties": {
+                "message": {"type": "string"},
+                "task_name": {"type": "string"},
+                "fork_turns": {"type": "string"},
+                "model": {"type": "string"},
+            },
+            "required": ["task_name"],
+        }});
+        let nested = json!({"type": "namespace", "name": "agents", "tools": [tool]});
+        for (tools, namespace) in [
+            (json!([tool]), Value::Null),
+            (json!([nested]), "agents".into()),
+        ] {
+            let asked = Asked::default();
+            let url = runtime.block_on(asked.serve("127.0.0.1", Answer::HandsOut));
+            let said = asks(&url, &json!({"tools": tools, "input": []}).to_string()).unwrap();
+            let call = said
+                .lines()
+                .find(|line| line.contains("function_call"))
+                .unwrap();
+            let call: Value = serde_json::from_str(&call["data: ".len()..]).unwrap();
+            let call = &call["item"];
+            assert_eq!(call["name"], "spawn_agent");
+            assert_eq!(call["namespace"], namespace);
+            let given: Value = serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap();
+            assert_eq!(
+                given,
+                json!({"message": "answer_done", "task_name": "answer_done", "fork_turns": "none"})
+            );
+            let agent = asks(&url, r#"{"input": []}"#).unwrap();
+            assert!(agent.contains("server_error"));
+            let output = json!({"type": "function_call_output", "call_id": call["call_id"]});
+            let main = asks(&url, &json!({"input": [output]}).to_string()).unwrap();
+            assert!(main.contains("response.completed"));
+        }
+        let asked = Asked::default();
+        let url = runtime.block_on(asked.serve("127.0.0.1", Answer::HandsOut));
+        assert!(
+            asks(&url, r#"{"tools": []}"#)
+                .unwrap()
+                .contains("\"Done.\"")
+        );
     }
 }
 
@@ -2090,9 +2474,18 @@ mod rig {
                 assert_eq!(text.matches(&hook).count(), 1, "{event} in {kind:?}");
             }
             assert_eq!(text.contains("sandbox_mode"), kind == Kind::Manual);
-            assert!(giving_up_soon(text).contains("stream_max_retries = 1\n"));
+            let soon = giving_up_soon(text);
+            let retries = if kind == Kind::Seat { 0 } else { 1 };
+            for name in ["request_max_retries", "stream_max_retries"] {
+                let line = format!("{name} = {retries}\n");
+                assert_eq!(soon.matches(name).count(), 1, "{name} in {kind:?}");
+                assert!(soon.contains(&line), "{name} in {kind:?}");
+            }
         }
         assert!(Kind::Seat.fixture().contains("project_doc_max_bytes = 0\n"));
+        for name in ["request_max_retries", "stream_max_retries"] {
+            assert!(Kind::Seat.fixture().contains(&format!("{name} = 0\n")));
+        }
     }
 
     #[test]
