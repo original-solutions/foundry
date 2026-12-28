@@ -763,6 +763,10 @@ pub(crate) fn commit_version(
     record: impl FnOnce() -> io::Result<()>,
 ) -> Result<(), UpdateError> {
     let _lock = lock(home).map_err(io_error("cannot lock the update state"))?;
+    let dir = home.join("versions").join(version);
+    if let Some(missing) = BINARIES.into_iter().find(|name| !dir.join(name).is_file()) {
+        return Err(UpdateError::Missing(missing));
+    }
     record_and_point(home, version, record)
 }
 
@@ -4357,6 +4361,7 @@ mod prune_versions_tests {
     fn an_install_in_place_of_a_version_pruned_while_it_waited_changes_nothing() {
         let on_trial = trial("0.6.0", "0.5.0");
         let home = unpacked(&SIX, "0.6.0", &on_trial);
+        fs::write(home.path().join("versions/0.1.0/foundry-holder"), "").unwrap();
         let path = home.path().to_path_buf();
         let held = lock(home.path()).unwrap();
         let install = std::thread::spawn(move || {

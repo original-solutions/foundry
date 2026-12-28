@@ -76,7 +76,7 @@ A hand install clears the ready tag, whatever version it installs. It copies its
 
 Whoever holds the updater's lock only reads and writes `update.json`, removes or renames directories under `<home>/versions/` and points `current`. Nothing downloads, copies, unpacks or runs a program while holding it, so a check, a click or a hand install waits for it only briefly.
 
-Once a daemon marks itself healthy, it prunes older unpacked releases under `<home>/versions/`, still under the updater's lock. It keeps the 3 highest versions, plus `current`, the running version, any ready tag's version, and the `version` and `previous` of any active trial. It removes only directories named as a version. One it cannot remove is logged and left, and the daemon still counts as healthy.
+Once a daemon marks itself healthy, it prunes older unpacked releases under `<home>/versions/`, still under the updater's lock. It keeps the 3 highest versions, plus `current`, the running version, any ready tag's version, and the `version` and `previous` of any active trial. It removes only directories named as a version. One it cannot remove is logged and left, and the daemon still counts as healthy. A hand install run from a version's own folder checks under the lock that both binaries are still there, so one that waited while its version was pruned fails and leaves the state and `current` as they were.
 
 A trial is on only while `current` names the trial's version. A trial whose version `current` does not name, as a crash between the install's two writes leaves, is cleared under the lock by the next check or install, which then goes on with the state that remains. Its tag is then no longer ready, so the next check fetches and stages it again.
 
