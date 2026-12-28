@@ -8169,8 +8169,8 @@ mod codex_sessions {
         assert_eq!(mode & 0o777, 0o600);
         let table = c.table(id);
         assert_eq!(table["model_reasoning_effort"].as_str(), Some("high"));
-        assert_eq!(table["approval_policy"].as_str(), Some("on-request"));
-        assert_eq!(table["sandbox_mode"].as_str(), Some("workspace-write"));
+        assert_eq!(table["approval_policy"].as_str(), Some("never"));
+        assert_eq!(table["sandbox_mode"].as_str(), Some("danger-full-access"));
         let stop = table["hooks"]["Stop"][0]["hooks"][0]["command"].as_str();
         assert!(
             stop.unwrap()
@@ -8527,6 +8527,85 @@ mod codex_sessions {
             Some("high")
         );
         assert!(!c.profile(old).exists());
+    }
+
+    mod unasked {
+        use foundry_proto::ids::ScheduleId;
+        use foundry_proto::units::EpochMs;
+
+        use super::*;
+
+        async fn assert_never_asks(c: &Codex, id: SessionId) {
+            let table = c.table(id);
+            assert_eq!(table["approval_policy"].as_str(), Some("never"));
+            assert_eq!(table["sandbox_mode"].as_str(), Some("danger-full-access"));
+            assert!(!table.contains_key("default_permissions"));
+            let seen = seen(&c.f, id).await;
+            assert!(
+                seen.contains("ARG=--dangerously-bypass-hook-trust"),
+                "{seen}"
+            );
+            assert!(!seen.contains("ARG=--sandbox"), "{seen}");
+            assert!(
+                !seen.contains("ARG=--dangerously-bypass-approvals-and-sandbox"),
+                "{seen}"
+            );
+        }
+
+        async fn assert_start_and_resume_never_ask(key: Option<codex::Key>) {
+            let c = Codex::new().await;
+            let old = c.settled(key).await;
+            assert_never_asks(&c, old).await;
+            c.rewrite(old, |body| body.transcript = None);
+
+            let outcome = c.resumed(old).await;
+
+            assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+            assert_never_asks(&c, c.replacement(old).id).await;
+        }
+
+        #[tokio::test]
+        async fn a_start_and_a_resume_on_a_subscription_never_ask() {
+            assert_start_and_resume_never_ask(None).await;
+        }
+
+        #[tokio::test]
+        async fn a_start_and_a_resume_on_a_key_never_ask() {
+            assert_start_and_resume_never_ask(Some(key(None))).await;
+        }
+
+        #[tokio::test]
+        async fn a_start_and_a_resume_on_an_endpoint_never_ask() {
+            assert_start_and_resume_never_ask(Some(key(Some("https://own.example/v1")))).await;
+        }
+
+        #[tokio::test]
+        async fn a_start_from_a_schedule_is_refused_before_it_writes_a_profile() {
+            let c = Codex::new().await;
+            let choice = StartChoice {
+                provider: Provider::Codex,
+                account: Some(c.account(None).identity),
+                origin: Some(Origin::Scheduled {
+                    schedule: ScheduleId(uuid::Uuid::from_u128(0xc0de_c5e6)),
+                    slot: EpochMs(1_766_400_000_000),
+                }),
+                ..StartChoice::default()
+            };
+
+            let refused =
+                c.f.sessions
+                    .start_chosen(c.workspace, c.f.worktree.path(), MODEL, None, &choice)
+                    .await;
+
+            match refused {
+                Err(SessionError::Refused(why)) => {
+                    assert_eq!(why, "A Codex session cannot start from a schedule.");
+                }
+                other => panic!("not refused: {other:?}"),
+            }
+            assert_eq!(c.profiles(), 0);
+            assert_eq!(session_records(&c.f.store, c.f.me), 0);
+        }
     }
 
     #[tokio::test]
@@ -14280,6 +14359,95 @@ pub(super) mod issued_keys {
                 [old.to_string(), issued[1].clone()]
             );
         }
+    }
+}
+
+mod clean_close_on_archive {
+    use std::sync::atomic::Ordering;
+
+    use super::*;
+
+    async fn ended(f: &Fixture, id: SessionId) -> Option<SessionState> {
+        until("the session to end", || {
+            f.state(id).is_some_and(|state| state.is_ended())
+        })
+        .await;
+        f.state(id)
+    }
+
+    #[tokio::test]
+    async fn a_close_of_a_stuck_sessions_terminal_ends_it_as_finished() {
+        let f = Fixture::new(
+            "
+- hook: {event: SessionStart}
+- hook: {event: UserPromptSubmit}
+- wait_input
+",
+        )
+        .await;
+        let id = f.start().await;
+        f.until_state(id, SessionState::Working).await;
+        let terminal = f.record(id).unwrap().body.terminal;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        tokio::time::pause();
+        settle().await;
+        tokio::time::advance(STUCK_AFTER + Duration::from_secs(1)).await;
+        until_paused("the session to be stuck", || {
+            f.state(id) == Some(SessionState::Stuck)
+        })
+        .await;
+        tokio::time::resume();
+
+        f.sessions.close_terminal(terminal).await.unwrap();
+
+        assert_eq!(ended(&f, id).await, Some(SessionState::Finished));
+    }
+
+    #[tokio::test]
+    async fn a_close_dropped_midway_still_lowers_the_count_and_ends_the_session_as_finished() {
+        let f = Fixture::new("- wait_input\n").await;
+        let id = f.start().await;
+        let terminal = f.record(id).unwrap().body.terminal;
+        let live = f.sessions.inner.live(id).unwrap();
+        let (entered, keeping) = tokio::sync::oneshot::channel::<()>();
+        let (release, held) = tokio::sync::oneshot::channel::<()>();
+        let kept = tokio::spawn({
+            let terminals = f.terminals.clone();
+            async move {
+                terminals
+                    .keep_file(terminal, move |folder| async move {
+                        entered.send(()).unwrap();
+                        held.await.unwrap();
+                        Ok(folder)
+                    })
+                    .await
+            }
+        });
+        keeping.await.unwrap();
+
+        let mut close = Box::pin(f.sessions.close_terminal(terminal));
+        let mut raised = false;
+        for _ in 0..2000 {
+            let polled =
+                std::future::poll_fn(|cx| std::task::Poll::Ready(close.as_mut().poll(cx))).await;
+            assert!(polled.is_pending(), "the close ended while it was held");
+            if live.ending_on_purpose.load(Ordering::SeqCst) > 0 {
+                raised = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert!(raised, "the close never raised the count");
+        drop(close);
+        assert_eq!(live.ending_on_purpose.load(Ordering::SeqCst), 1);
+        release.send(()).unwrap();
+        kept.await.unwrap().unwrap().unwrap();
+
+        assert_eq!(ended(&f, id).await, Some(SessionState::Finished));
+        until("the count to fall back", || {
+            live.ending_on_purpose.load(Ordering::SeqCst) == 0
+        })
+        .await;
     }
 }
 

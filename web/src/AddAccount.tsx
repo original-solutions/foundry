@@ -6,16 +6,18 @@ import { ApiError } from "./api";
 import { Unconfirmed } from "./machineSecrets";
 import { fieldLook, useReturnFocus } from "./Modal";
 import { rove } from "./roving";
-import { addKey, cancelSignIn, codexOn, planName, providerLabel, signInOutcome, startSignIn, type AgentFleet, type SignInOutcome, type SignInRequest, type SignInStarted } from "./accounts";
+import { addKey, cancelSignIn, codexOn, GROK_HELP, grokOn, olderForGrok, planName, providerLabel, signInOutcome, startSignIn, type AgentFleet, type SignInOutcome, type SignInRequest, type SignInStarted } from "./accounts";
 import type { MachineView } from "./fleet";
+import { GROK_OPEN } from "./generated/limits";
 import { newId } from "./projectApi";
 import { TerminalPane } from "./TerminalPane";
 
 export type AddProvider = "claude" | "codex";
+export type SignInProvider = AddProvider | "grok";
 export type AddMethod = "sign_in" | "api_key" | "endpoint";
 
 export interface AddAccountOpen {
-  provider?: AddProvider;
+  provider?: SignInProvider;
   method?: AddMethod;
   id?: string;
   selected?: string;
@@ -56,8 +58,8 @@ function Done() {
   );
 }
 
-function Status({ online, held, lacking }: { online: boolean; held: boolean; lacking: boolean }) {
-  const words = !online ? "Offline" : held ? "signed in" : lacking ? "Codex not installed" : "online";
+function Status({ online, held, lacking }: { online: boolean; held: boolean; lacking?: string }) {
+  const words = !online ? "Offline" : held ? "signed in" : (lacking ?? "online");
   return (
     <span className="flex shrink-0 items-center gap-1.5">
       <span aria-hidden="true" className={`size-1.5 rounded-[3px] ${online && (held || !lacking) ? "bg-(--set-ok)" : "bg-(--set-dim)"}`} />
@@ -66,7 +68,7 @@ function Status({ online, held, lacking }: { online: boolean; held: boolean; lac
   );
 }
 
-function MachineRow({ machine, checked, stop, held, lacking, last, onPick }: { machine: MachineView; checked: boolean; stop: boolean; held: boolean; lacking: boolean; last: boolean; onPick: () => void }) {
+function MachineRow({ machine, checked, stop, held, lacking, last, onPick }: { machine: MachineView; checked: boolean; stop: boolean; held: boolean; lacking?: string; last: boolean; onPick: () => void }) {
   const online = machine.status === "online";
   const shape = last ? "w-full" : "w-full border-b border-(--set-border)";
   return (
@@ -76,7 +78,7 @@ function MachineRow({ machine, checked, stop, held, lacking, last, onPick }: { m
       aria-checked={checked}
       aria-label={machine.name}
       tabIndex={stop ? 0 : -1}
-      disabled={!online || held || lacking}
+      disabled={!online || held || lacking !== undefined}
       onClick={onPick}
       className={`flex shrink-0 items-center gap-2.5 px-3 py-[11px] text-left disabled:cursor-not-allowed disabled:opacity-50 ${shape} ${checked ? "bg-(--set-raised)" : ""}`}
     >
@@ -114,9 +116,10 @@ function Field({ label, value, onChange, type = "text", readOnly, placeholder }:
   );
 }
 
-const signInWords: Record<AddProvider, string> = {
+const signInWords: Record<SignInProvider, string> = {
   claude: "Pick the machine to sign in on. A terminal opens there running claude auth login. Finish the sign-in in your browser, in Anthropic's own flow. Foundry never sees your token.",
   codex: "Pick the machine to sign in on. A terminal opens there running codex login. Finish the sign-in in your browser, in OpenAI's own flow. Foundry never sees your token.",
+  grok: GROK_HELP,
 };
 
 const codeLook = "whitespace-nowrap rounded px-1 py-px font-mono";
@@ -133,11 +136,18 @@ export function Words({ surface = "bg-(--set-raised)", children }: { surface?: s
   );
 }
 
+function lackingOn(provider: SignInProvider, fleet: AgentFleet | undefined, here: string | undefined, machine: string) {
+  const on = provider === "codex" ? codexOn(fleet, here, machine) : provider === "grok" ? grokOn(fleet, here, machine) : undefined;
+  return on === "missing" ? `${providerLabel(provider)} not installed` : on === "older" ? "older Foundry" : undefined;
+}
+
 type OnStarted = (machine: string, started: SignInStarted) => void;
 
-function SignInForm({ provider, open, machines, fleet, here, pinned, onStarted }: { provider: AddProvider; open: AddAccountOpen; machines: MachineView[]; fleet?: AgentFleet; here?: string; pinned?: boolean; onStarted: OnStarted }) {
+function SignInForm({ provider, open, machines: all, fleet, here, pinned, onStarted }: { provider: SignInProvider; open: AddAccountOpen; machines: MachineView[]; fleet?: AgentFleet; here?: string; pinned?: boolean; onStarted: OnStarted }) {
+  const machines = provider === "grok" && open.email !== undefined && open.selected !== undefined ? all.filter((m) => m.id === open.selected) : all;
   const held = new Set(open.held ?? []);
-  const lacking = (id: string) => provider === "codex" && codexOn(fleet, here, id) === "missing";
+  const lacking = (id: string) => lackingOn(provider, fleet, here, id);
+  const older = provider === "grok" ? machines.filter((m) => m.status === "online" && grokOn(fleet, here, m.id) === "older") : [];
   const choosable = (id: string | undefined) => id !== undefined && !held.has(id) && !lacking(id) && machines.some((m) => m.id === id && m.status === "online");
   const online = machines.filter((m) => m.status === "online");
   const only = held.size === 0 && online.length === 1 && choosable(online[0].id) ? online[0].id : undefined;
@@ -149,7 +159,7 @@ function SignInForm({ provider, open, machines, fleet, here, pinned, onStarted }
     mutationFn: ({ machine, request }: { machine: string; request: SignInRequest }) => startSignIn(machine, request),
     onSuccess: (started, { machine }) => onStarted(machine, started),
   });
-  const missing = provider === "codex" && !labelled(label) ? labelRule : choosable(selected) ? undefined : "Pick a machine to sign in on";
+  const missing = provider !== "claude" && !labelled(label) ? labelRule : choosable(selected) ? undefined : "Pick a machine to sign in on";
   const go = (device: boolean) => {
     if (selected === undefined || missing !== undefined) return;
     start.mutate({ machine: selected, request: provider === "claude" ? { provider } : { provider, label, ...(device ? { device_auth: true } : {}) } });
@@ -157,9 +167,9 @@ function SignInForm({ provider, open, machines, fleet, here, pinned, onStarted }
   return (
     <>
       <div className="flex w-full shrink-0 flex-col items-start gap-4 px-5 pt-2.5 pb-5">
+        {provider !== "claude" && open.email === undefined && <Field label="Label" value={typed} onChange={setTyped} placeholder="Work" />}
         {provider === "codex" && (
           <>
-            {open.email === undefined && <Field label="Label" value={typed} onChange={setTyped} placeholder="Work" />}
             <p className={muted}>Use the same name on each machine for the same ChatGPT account.</p>
             <p className={muted}>A ChatGPT plan runs the sessions you start. Factory work needs an OpenAI API key.</p>
           </>
@@ -170,6 +180,11 @@ function SignInForm({ provider, open, machines, fleet, here, pinned, onStarted }
             <MachineRow key={m.id} machine={m} checked={m.id === selected} stop={m.id === stop} held={held.has(m.id)} lacking={lacking(m.id)} last={at === machines.length - 1} onPick={() => setSelected(m.id)} />
           ))}
         </div>
+        {older.map((m) => (
+          <p key={m.id} className={muted}>
+            {olderForGrok(m.name)}
+          </p>
+        ))}
         {start.error && (
           <p role="alert" className="text-[12px] text-(--set-err)">
             {start.error.message}
@@ -178,7 +193,7 @@ function SignInForm({ provider, open, machines, fleet, here, pinned, onStarted }
       </div>
       <Footer pinned={pinned}>
         <Dialog.Close className={plainButton}>Cancel</Dialog.Close>
-        {provider === "codex" && (
+        {provider !== "claude" && (
           <button type="button" disabled={missing !== undefined || start.isPending} title={missing} onClick={() => go(true)} className={`${plainButton} disabled:opacity-50`}>
             Sign in with a device code
           </button>
@@ -377,7 +392,7 @@ function Choice<T extends string>({ label, options, value, onChoose, disabled }:
   );
 }
 
-const providers = (["claude", "codex"] as const).map((value) => ({ value, label: providerLabel(value) }));
+const providers = (): { value: SignInProvider; label: string }[] => (["claude", "codex", ...(GROK_OPEN ? (["grok"] as const) : [])] as const).map((value) => ({ value, label: providerLabel(value) }));
 
 const methods: { value: AddMethod; label: string }[] = [
   { value: "sign_in", label: "Sign-in" },
@@ -388,11 +403,11 @@ const methods: { value: AddMethod; label: string }[] = [
 const tall: CSSProperties = { top: "max(16px, calc(50vh - 360px))", maxHeight: "calc(100dvh - max(16px, calc(50vh - 360px)) - 16px)" };
 
 function Choose({ open, title, machines, fleet, here, onStarted }: { open: AddAccountOpen; title: string; machines: MachineView[]; fleet?: AgentFleet; here?: string; onStarted: OnStarted }) {
-  const [provider, setProvider] = useState<AddProvider>(open.provider ?? "claude");
+  const [provider, setProvider] = useState<SignInProvider>(open.provider ?? "claude");
   const [method, setMethod] = useState<AddMethod>(open.method ?? "sign_in");
   const [sending, setSending] = useState(false);
   const focus = useReturnFocus();
-  const pickProvider = (next: AddProvider) => {
+  const pickProvider = (next: SignInProvider) => {
     setProvider(next);
     if (next === "claude" && method === "endpoint") setMethod("sign_in");
   };
@@ -405,11 +420,11 @@ function Choose({ open, title, machines, fleet, here, onStarted }: { open: AddAc
       <div className="flex min-h-0 w-full flex-col overflow-y-auto">
         {open.email === undefined && (
           <div className="flex w-full shrink-0 flex-wrap items-center gap-3 px-5 pt-3 pb-1.5">
-            <Choice label="Provider" options={providers} value={provider} onChoose={pickProvider} disabled={sending} />
-            <Choice label="Account type" options={provider === "codex" ? methods : methods.filter((m) => m.value !== "endpoint")} value={method} onChoose={setMethod} disabled={sending} />
+            <Choice label="Provider" options={providers()} value={provider} onChoose={pickProvider} disabled={sending} />
+            {provider !== "grok" && <Choice label="Account type" options={provider === "codex" ? methods : methods.filter((m) => m.value !== "endpoint")} value={method} onChoose={setMethod} disabled={sending} />}
           </div>
         )}
-        {method === "sign_in" ? (
+        {method === "sign_in" || provider === "grok" ? (
           <SignInForm key={provider} provider={provider} open={open} machines={machines} fleet={fleet} here={here} pinned onStarted={onStarted} />
         ) : (
           <KeyForm key={`${provider}-${method}`} provider={provider} endpoint={method === "endpoint"} open={open} machines={machines} sending={sending} onSending={setSending} />

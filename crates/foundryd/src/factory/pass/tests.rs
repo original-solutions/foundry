@@ -5896,7 +5896,9 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
             ("UNKNOWN", false),
         ] {
             let mut rig = Rig::new();
+            rig.fleet_settings(|f| f.max_runs = 0);
             let run = reviewed_pr_open(&mut rig, 8);
+            rig.hub.lock().undrafted.insert(12);
             rig.hub.lock().mergeable.insert(12, mergeable.into());
             rig.pass();
             let views = rig
@@ -5978,6 +5980,468 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
     }
 
     mod merge_blocked;
+
+    mod auto_resolve_conflicts {
+        use super::*;
+        use crate::factory::ledger::steps::Step as LedgerStep;
+        use foundry_proto::factory::MergeQueue;
+
+        const MOVED: &str = "89abcdef0123456789abcdef0123456789abcdef";
+        const SECOND: Duration = Duration::from_secs(1);
+
+        fn mergeable_run() -> (Rig, RunId) {
+            let mut rig = Rig::new();
+            let run = reviewed_pr_open(&mut rig, 8);
+            rig.hub.lock().undrafted.insert(12);
+            (rig, run)
+        }
+
+        fn github_says(rig: &Rig, mergeable: &str, merge_state: &str) {
+            let mut hub = rig.hub.lock();
+            hub.mergeable.insert(12, mergeable.into());
+            hub.merge_state.insert(12, merge_state.into());
+        }
+
+        fn conflicting(rig: &Rig) {
+            github_says(rig, "CONFLICTING", "DIRTY");
+        }
+
+        fn quiet_pass(rig: &mut Rig) -> PassReport {
+            let report = pass_with(rig, false);
+            assert_eq!(report.failed, None, "{report:?}");
+            report
+        }
+
+        fn asked_by(rig: &Rig, run: &RunId) -> Vec<CauseStep> {
+            rig.ledger
+                .read(run)
+                .unwrap()
+                .into_iter()
+                .filter(|event| event.data["step"] == LedgerStep::ConflictsAsked.to_string())
+                .map(|event| {
+                    let cause = event.cause.unwrap();
+                    serde_json::from_value(cause["step"].clone()).unwrap()
+                })
+                .collect()
+        }
+
+        fn rounds(rig: &Rig, run: &RunId) -> Vec<serde_json::Value> {
+            rig.ledger
+                .read(run)
+                .unwrap()
+                .into_iter()
+                .filter(|event| event.event == "feedback_relaunching")
+                .map(|event| event.data["items"].clone())
+                .collect()
+        }
+
+        fn live(rig: &Rig, run: &RunId) -> foundry_proto::factory::LiveRun {
+            let status = rig.status();
+            let found = status.runs.iter().find(|r| r.run == *run).cloned();
+            found.unwrap_or_else(|| panic!("the run is live: {status:?}"))
+        }
+
+        fn started(rig: &Rig, run: &RunId, report: &PassReport) {
+            assert!(
+                said(report, run)
+                    .iter()
+                    .any(|l| l.starts_with("feedback: Decided")),
+                "the round starts: {report:?}"
+            );
+            assert_eq!(asked_by(rig, run), vec![CauseStep::Pass]);
+            let rounds = rounds(rig, run);
+            assert!(!rounds.is_empty());
+            for items in rounds {
+                assert_eq!(items, serde_json::json!(["resolve-conflicts"]));
+            }
+            assert_eq!(live(rig, run).step, "building");
+            assert_eq!(rig.hub.labels(8), vec!["factory:building"]);
+        }
+
+        fn left_for_a_person(rig: &Rig, run: &RunId, why: &str) {
+            assert_eq!(asked_by(rig, run), vec![], "{why}");
+            assert_eq!(rounds(rig, run), Vec::<serde_json::Value>::new(), "{why}");
+            assert_eq!(live(rig, run).step, "pr-open", "{why}");
+            assert!(live(rig, run).conflict, "{why}");
+        }
+
+        #[test]
+        fn a_round_started_after_a_failed_label_write_drops_the_conflict_read_again_before_it() {
+            let (mut rig, run) = mergeable_run();
+            conflicting(&rig);
+            rig.hub.fail("--add-label factory:building", 1);
+            let report = pass_with(&mut rig, false);
+            assert!(!rounds(&rig, &run).is_empty(), "decided: {report:?}");
+            assert_eq!(rig.hub.labels(8), vec!["factory:pr-open"], "{report:?}");
+            let before = pr_views(&rig);
+
+            let report = quiet_pass(&mut rig);
+            started(&rig, &run, &report);
+            assert!(pr_views(&rig) > before, "read again before the round");
+            assert!(!lock(&rig.memo.reads).conflicting(&run));
+        }
+
+        #[test]
+        fn a_moved_base_that_conflicts_starts_a_round_on_the_very_next_pass() {
+            let (mut rig, run) = mergeable_run();
+            quiet_pass(&mut rig);
+            assert_eq!(pr_views(&rig), 1);
+            conflicting(&rig);
+            quiet_pass(&mut rig);
+            assert_eq!(pr_views(&rig), 1, "an unmoved tip costs no read");
+            assert!(!live(&rig, &run).conflict);
+            assert_eq!(asked_by(&rig, &run), vec![]);
+
+            rig.hub.lock().head = MOVED.into();
+            let report = quiet_pass(&mut rig);
+            started(&rig, &run, &report);
+        }
+
+        #[test]
+        fn a_moved_base_github_is_still_working_out_is_read_again_after_ten_seconds() {
+            let (mut rig, run) = mergeable_run();
+            quiet_pass(&mut rig);
+            rig.hub.lock().head = MOVED.into();
+            github_says(&rig, "UNKNOWN", "UNKNOWN");
+            quiet_pass(&mut rig);
+            assert_eq!(pr_views(&rig), 2);
+            conflicting(&rig);
+            rig.clock.advance(SECOND * 9);
+            quiet_pass(&mut rig);
+            assert_eq!(pr_views(&rig), 2, "ten seconds have not passed");
+            assert_eq!(asked_by(&rig, &run), vec![]);
+
+            rig.clock.advance(SECOND);
+            let report = quiet_pass(&mut rig);
+            started(&rig, &run, &report);
+        }
+
+        #[test]
+        fn a_project_with_a_merge_queue_leaves_the_conflict_to_it() {
+            for mode in [MergeQueue::Press, MergeQueue::Auto] {
+                let (mut rig, run) = mergeable_run();
+                rig.project_settings(|p| p.merge_queue = mode);
+                conflicting(&rig);
+                quiet_pass(&mut rig);
+                left_for_a_person(&rig, &run, &format!("{mode:?}"));
+            }
+        }
+
+        #[test]
+        fn a_paused_project_or_fleet_asks_for_no_round_until_it_is_unpaused() {
+            type Pause = fn(&mut Rig, bool);
+            let project: Pause = |rig, on| rig.project_settings(|p| p.paused = on);
+            let fleet: Pause = |rig, on| rig.fleet_settings(|f| f.paused = on);
+            for (what, pause) in [("project", project), ("fleet", fleet)] {
+                let (mut rig, run) = mergeable_run();
+                pause(&mut rig, true);
+                conflicting(&rig);
+                quiet_pass(&mut rig);
+                left_for_a_person(&rig, &run, what);
+                pause(&mut rig, false);
+                let report = quiet_pass(&mut rig);
+                started(&rig, &run, &report);
+            }
+        }
+
+        #[test]
+        fn a_draft_is_left_for_a_person_whose_own_ask_still_starts_the_round() {
+            use crate::factory::runs::feedback::{ConflictsAsk, ask_to_resolve_conflicts};
+            let (mut rig, run) = mergeable_run();
+            rig.hub.lock().undrafted.remove(&12);
+            conflicting(&rig);
+            quiet_pass(&mut rig);
+            left_for_a_person(&rig, &run, "a draft");
+            let by = CauseStep::Operator;
+            assert_eq!(
+                ask_to_resolve_conflicts(&rig.ledger, rig.guard.as_ref(), &run, by).unwrap(),
+                ConflictsAsk::Recorded
+            );
+            quiet_pass(&mut rig);
+            assert_eq!(live(&rig, &run).step, "building");
+        }
+
+        #[test]
+        fn a_pull_request_holding_commits_the_gate_did_not_see_is_left_for_a_person() {
+            let (mut rig, run) = mergeable_run();
+            step(&rig, &run, &format!("gate-passed {MOVED} 1"));
+            conflicting(&rig);
+            quiet_pass(&mut rig);
+            left_for_a_person(&rig, &run, "new commits");
+        }
+
+        #[test]
+        fn a_round_with_no_free_slot_waits_and_takes_the_first_one_before_a_ready_issue() {
+            let (mut rig, run) = mergeable_run();
+            rig.fleet_settings(|f| f.max_runs = 0);
+            rig.hub.ready(5);
+            conflicting(&rig);
+            for _ in 0..2 {
+                let report = quiet_pass(&mut rig);
+                assert_eq!(asked_by(&rig, &run), vec![CauseStep::Pass], "{report:?}");
+                assert_eq!(rounds(&rig, &run), Vec::<serde_json::Value>::new());
+                let live = live(&rig, &run);
+                assert_eq!(live.step, "pr-open");
+                assert!(live.conflict, "{live:?}");
+                let waiting: Vec<_> = report
+                    .status
+                    .iter()
+                    .flat_map(|status| &status.feedback_waiting)
+                    .map(|waiting| (waiting.run.as_ref(), waiting.reason.as_str()))
+                    .collect();
+                assert_eq!(waiting, vec![(Some(&run), NO_SLOT)], "{report:?}");
+            }
+
+            rig.fleet_settings(|f| f.max_runs = 1);
+            let report = quiet_pass(&mut rig);
+            started(&rig, &run, &report);
+            assert!(rig.claimed_issues().is_empty(), "{report:?}");
+        }
+
+        mod a_waiting_round {
+            use super::*;
+            use crate::factory::runs::feedback::{
+                ConflictsAsk, ask_to_resolve_conflicts, waiting as round_waiting,
+            };
+
+            fn waiting_run() -> (Rig, RunId) {
+                let (mut rig, run) = mergeable_run();
+                rig.fleet_settings(|f| f.max_runs = 0);
+                conflicting(&rig);
+                quiet_pass(&mut rig);
+                assert_eq!(asked_by(&rig, &run), vec![CauseStep::Pass]);
+                (rig, run)
+            }
+
+            fn slot_frees(rig: &mut Rig) -> PassReport {
+                rig.fleet_settings(|f| f.max_runs = 1);
+                quiet_pass(rig)
+            }
+
+            fn held(rig: &Rig, run: &RunId, report: &PassReport, why: &str) {
+                assert_eq!(rounds(rig, run), Vec::<serde_json::Value>::new(), "{why}");
+                assert_eq!(live(rig, run).step, "pr-open", "{why}");
+                assert_eq!(rig.hub.labels(8), vec!["factory:pr-open"], "{why}");
+                assert_eq!(asked_by(rig, run), vec![CauseStep::Pass], "{why}");
+                let waits = report.status.iter().flat_map(|s| &s.feedback_waiting);
+                assert_eq!(waits.count(), 0, "{why}: {report:?}");
+                assert!(!round_waiting(&rig.ledger.read(run).unwrap()), "{why}");
+            }
+
+            fn operator_asks(rig: &Rig, run: &RunId) -> ConflictsAsk {
+                let by = CauseStep::Operator;
+                ask_to_resolve_conflicts(&rig.ledger, rig.guard.as_ref(), run, by).unwrap()
+            }
+
+            #[test]
+            fn is_not_started_once_the_moved_base_no_longer_conflicts() {
+                let (mut rig, run) = waiting_run();
+                github_says(&rig, "MERGEABLE", "CLEAN");
+                rig.hub.lock().head = MOVED.into();
+                let report = slot_frees(&mut rig);
+                held(&rig, &run, &report, "resolved");
+                assert!(!live(&rig, &run).conflict);
+            }
+
+            #[test]
+            fn is_held_while_its_reason_is_gone_and_starts_when_it_is_back() {
+                type Turn = fn(&mut Rig, bool);
+                let project: Turn = |rig, on| rig.project_settings(|p| p.paused = on);
+                let fleet: Turn = |rig, on| rig.fleet_settings(|f| f.paused = on);
+                let press: Turn = |rig, on| {
+                    let mode = if on {
+                        MergeQueue::Press
+                    } else {
+                        MergeQueue::Off
+                    };
+                    rig.project_settings(|p| p.merge_queue = mode);
+                };
+                let auto: Turn = |rig, on| {
+                    let mode = if on {
+                        MergeQueue::Auto
+                    } else {
+                        MergeQueue::Off
+                    };
+                    rig.project_settings(|p| p.merge_queue = mode);
+                };
+                for (why, turn) in [
+                    ("the project is paused", project),
+                    ("the fleet is paused", fleet),
+                    ("the queue is at press", press),
+                    ("the queue is at auto", auto),
+                ] {
+                    let (mut rig, run) = waiting_run();
+                    turn(&mut rig, true);
+                    let report = slot_frees(&mut rig);
+                    held(&rig, &run, &report, why);
+                    assert!(live(&rig, &run).conflict, "{why}");
+                    turn(&mut rig, false);
+                    let report = quiet_pass(&mut rig);
+                    started(&rig, &run, &report);
+                }
+            }
+
+            #[test]
+            fn is_not_started_when_the_read_before_it_finds_its_reason_gone() {
+                type Change = fn(&mut Rig, &RunId);
+                let resolved: Change = |rig, _| github_says(rig, "MERGEABLE", "CLEAN");
+                let unknown: Change = |rig, _| github_says(rig, "UNKNOWN", "UNKNOWN");
+                let draft: Change = |rig, _| {
+                    rig.hub.lock().undrafted.remove(&12);
+                };
+                let pushed: Change = |rig, run| step(rig, run, &format!("gate-passed {MOVED} 1"));
+                for (why, change, conflict) in [
+                    ("resolved", resolved, false),
+                    ("unknown", unknown, true),
+                    ("a draft", draft, true),
+                    ("new commits", pushed, true),
+                ] {
+                    let (mut rig, run) = waiting_run();
+                    change(&mut rig, &run);
+                    let views = pr_views(&rig);
+                    let report = slot_frees(&mut rig);
+                    held(&rig, &run, &report, why);
+                    assert_eq!(pr_views(&rig), views + 1, "{why}");
+                    assert!(live(&rig, &run).conflict, "{why}: the last answer");
+                    let report = quiet_pass(&mut rig);
+                    held(&rig, &run, &report, why);
+                    assert_eq!(live(&rig, &run).conflict, conflict, "{why}: read again");
+                    let views = pr_views(&rig);
+                    let report = quiet_pass(&mut rig);
+                    held(&rig, &run, &report, why);
+                    assert_eq!(pr_views(&rig), views, "{why}: no read each pass");
+                }
+            }
+
+            #[test]
+            fn starts_once_github_has_worked_out_that_it_still_conflicts() {
+                let (mut rig, run) = waiting_run();
+                rig.hub.lock().head = MOVED.into();
+                github_says(&rig, "UNKNOWN", "UNKNOWN");
+                let report = slot_frees(&mut rig);
+                held(&rig, &run, &report, "unknown");
+                assert!(live(&rig, &run).conflict, "the last answer is kept");
+                conflicting(&rig);
+                rig.clock.advance(SECOND * 10);
+                let report = quiet_pass(&mut rig);
+                started(&rig, &run, &report);
+            }
+
+            #[test]
+            fn keeps_its_last_answer_when_the_read_after_a_moved_base_fails() {
+                let (mut rig, run) = waiting_run();
+                rig.hub.lock().head = MOVED.into();
+                rig.hub.fail("pr view", 1);
+                rig.fleet_settings(|f| f.max_runs = 1);
+                let report = pass_with(&mut rig, false);
+                assert!(report.failed.is_some(), "{report:?}");
+                assert_eq!(rounds(&rig, &run), Vec::<serde_json::Value>::new());
+                {
+                    let reads = rig.memo.reads.lock().unwrap();
+                    assert!(reads.conflicting(&run), "the last answer is kept");
+                    assert!(!reads.should_auto_resolve(&run), "it is not acted on");
+                }
+                github_says(&rig, "UNKNOWN", "UNKNOWN");
+                let report = quiet_pass(&mut rig);
+                held(&rig, &run, &report, "unknown after a failed read");
+                assert!(live(&rig, &run).conflict, "the last answer is kept");
+                conflicting(&rig);
+                rig.clock.advance(SECOND * 10);
+                let report = quiet_pass(&mut rig);
+                started(&rig, &run, &report);
+            }
+
+            #[test]
+            fn is_taken_over_by_a_person_whose_ask_starts_it_while_paused() {
+                let (mut rig, run) = waiting_run();
+                rig.project_settings(|p| p.paused = true);
+                assert_eq!(operator_asks(&rig, &run), ConflictsAsk::Recorded);
+                assert_eq!(operator_asks(&rig, &run), ConflictsAsk::Already);
+                assert!(round_waiting(&rig.ledger.read(&run).unwrap()));
+                slot_frees(&mut rig);
+                assert_eq!(live(&rig, &run).step, "building");
+            }
+
+            fn finishes_its_round(rig: &Rig, run: &RunId) {
+                let write = |event: Event| {
+                    let cause = Cause::new(CauseStep::Start, "test");
+                    rig.ledger.write(run, &event, &cause).unwrap();
+                };
+                write(Event::SessionLaunched {
+                    thread_id: uuid::Uuid::from_u128(0x5e6).to_string(),
+                    worktree: Some(uuid::Uuid::from_u128(0xa1).to_string()),
+                    branch: Some("fac/8-1".into()),
+                    model_instance: None,
+                    model: Some("opus".into()),
+                    model_options: None,
+                    resumed_from: None,
+                    base: Some("main".into()),
+                    title: Some("Make it faster".into()),
+                });
+                for text in [
+                    &format!("gate-passed {SHA} 2"),
+                    "build-session-ended",
+                    "build-archiving",
+                    "build-archived",
+                    "gate-results-posted",
+                ] {
+                    step(rig, run, text);
+                }
+                write(Event::StateChanged {
+                    from: State::Building,
+                    to: State::PrOpen,
+                });
+                rig.hub.issue(8, &["factory:pr-open"]);
+                rig.hub.edit(8, |i| i.assignees = vec![LOGIN.into()]);
+                rig.hub.lock().undrafted.insert(12);
+            }
+
+            #[test]
+            fn is_held_after_an_earlier_round_a_person_asked_for() {
+                let (mut rig, run) = mergeable_run();
+                assert_eq!(operator_asks(&rig, &run), ConflictsAsk::Recorded);
+                quiet_pass(&mut rig);
+                assert_eq!(live(&rig, &run).step, "building");
+                finishes_its_round(&rig, &run);
+                let decided = rounds(&rig, &run);
+                assert!(!decided.is_empty());
+
+                let asks = vec![CauseStep::Operator, CauseStep::Pass];
+                rig.fleet_settings(|f| f.max_runs = 0);
+                conflicting(&rig);
+                rig.hub.lock().head = MOVED.into();
+                quiet_pass(&mut rig);
+                assert_eq!(asked_by(&rig, &run), asks);
+                assert_eq!(rounds(&rig, &run), decided);
+
+                rig.project_settings(|p| p.paused = true);
+                assert!(!round_waiting(&rig.ledger.read(&run).unwrap()));
+                let report = slot_frees(&mut rig);
+                assert_eq!(rounds(&rig, &run), decided, "{report:?}");
+                assert_eq!(live(&rig, &run).step, "pr-open", "{report:?}");
+                assert_eq!(asked_by(&rig, &run), asks);
+
+                rig.project_settings(|p| p.paused = false);
+                let report = quiet_pass(&mut rig);
+                assert!(rounds(&rig, &run).len() > decided.len(), "{report:?}");
+                assert_eq!(live(&rig, &run).step, "building", "{report:?}");
+            }
+
+            #[test]
+            fn the_queue_sent_back_starts_with_the_queue_on() {
+                let (mut rig, run) = waiting_run();
+                rig.project_settings(|p| p.merge_queue = MergeQueue::Press);
+                let sent_back = LedgerStep::QueueSentBack {
+                    head: MOVED.into(),
+                    why: crate::factory::ledger::steps::QueueSentBack::Conflict,
+                };
+                step(&rig, &run, &sent_back.to_string());
+                assert!(round_waiting(&rig.ledger.read(&run).unwrap()));
+                slot_frees(&mut rig);
+                assert_eq!(live(&rig, &run).step, "building");
+            }
+        }
+    }
 
     #[test]
     fn a_request_to_resolve_conflicts_starts_a_round_through_the_pass_with_only_the_merge_item() {
@@ -24174,6 +24638,144 @@ mod a_ruling_waiting_30_minutes_for_the_directors_token {
         );
         assert_eq!(said(&w.rig).len(), 1);
         assert_eq!(w.rig.hub.labels(5), ["factory:building"], "{report:?}");
+    }
+}
+
+mod gate_requested_after_the_queue {
+    use super::following_a_building_run::building_with_report;
+    use super::*;
+    use crate::factory::messages::TIME_LIMIT;
+    use crate::wall::system_ms;
+
+    const TWO_HOURS_MS: u64 = 2 * 60 * 60 * 1000;
+
+    fn write(rig: &Rig, run: &RunId, event: Event) {
+        rig.ledger
+            .write(run, &event, &Cause::new(CauseStep::Start, "test"))
+            .unwrap();
+    }
+
+    fn requested_two_hours_ago(rig: &mut Rig, target: &str) -> RunId {
+        two_hours_ago(rig, target, false)
+    }
+
+    fn two_hours_ago(rig: &mut Rig, target: &str, queued_again: bool) -> RunId {
+        let ms = system_ms() - TWO_HOURS_MS;
+        rig.ledger = rig.ledger.at(1).with_wall(Arc::new(move || ms));
+        let run = building_with_report(rig);
+        write(
+            rig,
+            &run,
+            Event::PrOpened {
+                pr: 12,
+                url: format!("https://github.com/{REPO}/pull/12"),
+            },
+        );
+        for step in [
+            format!("gate-queued 1 gate {ms}"),
+            format!("gate-requested 1 1 {SHA} {SHA} {target}"),
+        ] {
+            write(rig, &run, Event::StepChanged { step });
+        }
+        if queued_again {
+            let step = format!("gate-queued 1 gate {ms}");
+            write(rig, &run, Event::StepChanged { step });
+        }
+        rig.ledger = rig.ledger.at(1).with_wall(Arc::new(system_ms));
+        run
+    }
+
+    fn goes_stuck_for_the_time_limit(rig: &mut Rig, run: &RunId) {
+        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = report.runs.iter().find(|(id, _)| id == run);
+        assert_eq!(
+            said.map(|(_, said)| said.clone()),
+            Some(format!("stuck: {TIME_LIMIT}")),
+            "{report:?}"
+        );
+        let events = rig.ledger.read(run).unwrap();
+        assert_eq!(events.last().unwrap().event, "finished");
+    }
+
+    #[test]
+    fn a_fleet_gate_that_never_reaches_its_checkout_goes_stuck_for_the_time_limit() {
+        let mut rig = Rig::new();
+        let run = requested_two_hours_ago(&mut rig, &builder_machine().to_string());
+        goes_stuck_for_the_time_limit(&mut rig, &run);
+    }
+
+    #[test]
+    fn a_host_gate_that_is_never_made_goes_stuck_for_the_time_limit() {
+        let mut rig = Rig::new();
+        rig.project.host = Some(HostKind::Vims);
+        rig.host_online = Some(true);
+        let run = requested_two_hours_ago(&mut rig, "vims");
+        rig.worker.inner.on_rest(Err(WorkerError::Unreachable(
+            "the build workspace's pause is under way".into(),
+        )));
+        goes_stuck_for_the_time_limit(&mut rig, &run);
+    }
+
+    fn host_rig() -> Rig {
+        let mut rig = Rig::new();
+        rig.project.host = Some(HostKind::Vims);
+        rig.host_online = Some(true);
+        rig
+    }
+
+    fn within_the_limit(rig: &mut Rig, run: &RunId) {
+        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = report.runs.iter().find(|(id, _)| id == run);
+        assert!(
+            said.is_some_and(|(_, said)| said.contains("Waiting")),
+            "{report:?}"
+        );
+        let events = rig.ledger.read(run).unwrap();
+        assert!(events.iter().all(|event| event.event != "finished"));
+    }
+
+    fn within_the_limit_two_hours_ago(rig: &mut Rig, run: &RunId) {
+        rig.ledger = rig
+            .ledger
+            .at(1)
+            .with_wall(Arc::new(|| system_ms() - TWO_HOURS_MS));
+        within_the_limit(rig, run);
+        rig.ledger = rig.ledger.at(1).with_wall(Arc::new(system_ms));
+    }
+
+    #[test]
+    fn a_host_gate_whose_slot_came_free_goes_stuck_while_its_host_keeps_it_waiting() {
+        let pausing = |rig: &Rig| {
+            rig.worker.inner.on_rest(Err(WorkerError::Unreachable(
+                "the build workspace's pause is under way".into(),
+            )));
+        };
+        let no_room = |rig: &Rig| {
+            for _ in 0..4 {
+                rig.worker.inner.on_room(Err("no room".into()));
+            }
+        };
+        let waits: [&dyn Fn(&Rig); 2] = [&pausing, &no_room];
+        for wait in waits {
+            let mut rig = host_rig();
+            let run = two_hours_ago(&mut rig, "vims", true);
+            wait(&rig);
+            within_the_limit_two_hours_ago(&mut rig, &run);
+            goes_stuck_for_the_time_limit(&mut rig, &run);
+        }
+    }
+
+    #[test]
+    fn a_host_gate_that_no_gate_slot_is_free_for_is_not_stuck() {
+        let mut rig = host_rig();
+        rig.fleet_settings(|f| f.max_gates = 0);
+        let run = two_hours_ago(&mut rig, "vims", true);
+        within_the_limit_two_hours_ago(&mut rig, &run);
+        within_the_limit(&mut rig, &run);
     }
 }
 

@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
-import { agentsOn, ANTIGRAVITY_SKILLS, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexPick, providerLabel, providerOn, sessionDefaults, startEffort } from "./accounts";
-import { useAntigravitySignIn, Words } from "./AddAccount";
+import { agentsOn, ANTIGRAVITY_SKILLS, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexPick, GROK_BUTTONS, GROK_DEFAULT_MODEL, GROK_SKILLS, grokAccounts, grokRefusal, providerLabel, providerOn, sessionDefaults, startEffort } from "./accounts";
+import { AddAccount, useAntigravitySignIn, Words, type AddAccountOpen } from "./AddAccount";
 import { ChevronIcon, ChevronUpIcon } from "./accountIcons";
 import { AttachButton, addFiles, FileChips, removeFile } from "./Attachments";
 import { cannotFetch, listMachines, MAX_CARRIED_FILE, type FactoryStatus, type MachineHeld, type ManualWorkspace, type Project, type SharedSettings, type When } from "./api";
@@ -129,8 +129,14 @@ export function Composer({
   const on = agentsOn(view?.state, view?.here, runsOn, runsOnName);
   const provider = providerOn(on, draft.provider ?? "claude");
   const antigravity = provider === "antigravity" ? on.agents.antigravity : undefined;
-  const agent = antigravity ? antigravityPick(antigravity.models, draft.antigravityModel) : provider === "codex" ? codexPick(on.agents.codex?.models, draft.codexModel, draft.codexEffort) : undefined;
-  const refusal = antigravity && antigravityRefusal(antigravity, runsOnName);
+  const grok = provider === "grok" ? on.agents.grok : undefined;
+  const agent = antigravity ? antigravityPick(antigravity.models, draft.antigravityModel) : grok ? codexPick(undefined, draft.grokModel, draft.grokEffort) : provider === "codex" ? codexPick(on.agents.codex?.models, draft.codexModel, draft.codexEffort) : undefined;
+  const grokHeld = grok && runsOn !== undefined ? grokAccounts(view?.state.accounts, runsOn) : [];
+  const grokAccount = grokHeld.find((record) => record.identity === draft.grokAccount) ?? grokHeld[0];
+  const antigravityBlocked = antigravity && antigravityRefusal(antigravity, runsOnName);
+  const grokBlocked = grok && grokRefusal(grok, runsOnName, grokAccount);
+  const refusal = antigravityBlocked ?? grokBlocked;
+  const [signingIn, setSigningIn] = useState<AddAccountOpen>();
   const antigravitySignIn = useAntigravitySignIn({ here: view?.here });
   const { matches, at, active, optionId, complete, dismiss, suggesting } = useSkillSuggest({ id, task, setTask, hub: agent ? [] : (machineSkills ?? allSkills), box });
   useEffect(() => {
@@ -146,6 +152,8 @@ export function Composer({
   const sentEffort = agent ? agent.effort : takesEffort ? effort : undefined;
   const shownModel = agent ? agent.model : model;
   const startModel = shownModel.trim();
+  const namedModel = shownModel || (grok ? GROK_DEFAULT_MODEL : "");
+  const startName = startModel || providerLabel(provider);
   const sent = each.run.isPending ? each.run.variables : undefined;
   const busy = create.isPending || each.run.isPending || sched.pending;
   const tooBig = attaching && machine !== undefined && machine !== "choose" && machine !== "vims" ? files.find((f) => f.size > MAX_CARRIED_FILE) : undefined;
@@ -158,7 +166,7 @@ export function Composer({
     if (next.files.length > 0) setSplit(false);
   };
   const { prompt, suggestions, suggested, chosen, taken, shown, branch, items, plan, ready, startOff, noSkill } = composerPlan({
-    draft: agent ? { ...draft, model: agent.model } : draft,
+    draft: agent ? { ...draft, model: grok ? startName : agent.model } : draft,
     machine,
     repeating,
     split: split && !onPr,
@@ -223,8 +231,9 @@ export function Composer({
   }, [attachable, files, takesFiles]);
   const others = listed.data ? listed.data.machines.filter((m) => m.id !== listed.data.me) : [];
 
-  const submit = () => {
-    if (!ready || !project || refusal) return;
+  const submit = (tryAgain?: true) => {
+    if (!ready || !project || antigravityBlocked) return;
+    if (grokBlocked && !(tryAgain && grokBlocked.button === "try_again")) return;
     if (repeating) {
       scheduler.current?.send();
       return;
@@ -232,7 +241,7 @@ export function Composer({
     sentDraft.current = draft;
     each.run.reset();
     if (plan) {
-      const inputs = plan.map((p) => ({ project: project.id, base: base.trim(), name: p.name, then: p.then, where: whereOf(machine), model: startModel, effort: sentEffort, provider, capabilities, here, prompt: p.prompt }));
+      const inputs = plan.map((p) => ({ project: project.id, base: base.trim(), name: p.name, then: p.then, where: whereOf(machine), model: startModel, effort: sentEffort, provider, account: grokAccount?.identity, tryAgain, capabilities, here, prompt: p.prompt }));
       each.run.mutate(inputs, {
         onSuccess: ({ missed, warned }) => (missed.length > 0 || warned.length > 0 ? change({ task: leftOver(missed) }) : done()),
       });
@@ -247,6 +256,8 @@ export function Composer({
         model: startModel,
         effort: sentEffort,
         provider,
+        account: grokAccount?.identity,
+        tryAgain,
         capabilities,
         here,
         prompt,
@@ -392,10 +403,10 @@ export function Composer({
                   missing: on.missing,
                   onPick: (picked) => change({ provider: picked }),
                 }}
-                onModel={(picked) => change({ claude: { model: picked }, codex: { codexModel: picked }, antigravity: { antigravityModel: picked } }[provider])}
+                onModel={(picked) => change({ claude: { model: picked }, codex: { codexModel: picked }, antigravity: { antigravityModel: picked }, grok: { grokModel: picked } }[provider])}
                 trigger={(open) => (
-                  <button type="button" aria-label={`Model ${shownModel}`} className={`${inlineField} flex items-center gap-1`}>
-                    {agent ? shownModel || "Model name" : shownModel}
+                  <button type="button" aria-label={`Model ${namedModel}`} className={`${inlineField} flex items-center gap-1`}>
+                    {namedModel || (agent ? "Model name" : "")}
                     {open ? <ChevronUpIcon className="text-(--set-muted)" /> : <ChevronIcon className="text-(--set-muted)" />}
                   </button>
                 )}
@@ -410,9 +421,21 @@ export function Composer({
                 unset={agent ? "auto" : undefined}
                 efforts={agent?.efforts}
                 disabled={agent ? agent.efforts.length === 0 : !takesEffort}
-                onChange={(picked) => change(agent ? { codexEffort: picked } : { effort: picked })}
+                onChange={(picked) => change(grok ? { grokEffort: picked } : agent ? { codexEffort: picked } : { effort: picked })}
                 className={`${inlineField} font-sans`}
               />
+            )}
+            {grokHeld.length > 0 && (
+              <label className="flex items-center gap-1.5">
+                on
+                <select aria-label="Account" value={grokAccount?.identity} onChange={(e) => change({ grokAccount: e.target.value })} className={`${inlineField} max-w-48 truncate font-sans`}>
+                  {grokHeld.map((record) => (
+                    <option key={record.identity} value={record.identity}>
+                      {record.email}
+                    </option>
+                  ))}
+                </select>
+              </label>
             )}
             {schedules && (
               <ScheduleFields
@@ -481,15 +504,25 @@ export function Composer({
         ))}
         {attaching && filesHint && <p className="px-1 text-xs text-amber-300">{filesHint}</p>}
         {noSkill && <p className="px-1 text-xs text-amber-300">{noSkill}</p>}
-        {agent && machineSkills && machineSkills.length > 0 && <p className="px-1 text-xs text-neutral-400">{antigravity ? ANTIGRAVITY_SKILLS : CODEX_SKILLS}</p>}
+        {agent && machineSkills && machineSkills.length > 0 && <p className="px-1 text-xs text-neutral-400">{antigravity ? ANTIGRAVITY_SKILLS : grok ? GROK_SKILLS : CODEX_SKILLS}</p>}
         {refusal && (
           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-1 text-xs">
             <p role="alert" className="text-red-400">
               <Words>{refusal.words}</Words>
             </p>
-            {refusal.signIn && runsOn !== undefined && (
+            {antigravityBlocked?.signIn && runsOn !== undefined && (
               <button type="button" onClick={() => antigravitySignIn.signIn({ id: runsOn, name: runsOnName })} className="font-medium text-neutral-200 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
                 Sign in
+              </button>
+            )}
+            {grokBlocked?.button && (
+              <button
+                type="button"
+                disabled={grokBlocked.button === "try_again" && !ready}
+                onClick={() => (grokBlocked.button === "try_again" ? submit(true) : setSigningIn({ provider: "grok", selected: runsOn, ...(grokBlocked.button === "sign_in" ? { email: grokAccount?.email } : {}) }))}
+                className="font-medium text-neutral-200 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {GROK_BUTTONS[grokBlocked.button]}
               </button>
             )}
           </div>
@@ -544,7 +577,7 @@ export function Composer({
           </p>
         )}
         <p aria-live="polite" className="px-1 text-xs text-neutral-400 min-h-4">
-          {create.isPending && (step === "branch" ? (onPr ? `Making ${shown} on PR #${pr}'s branch…` : `Making ${branch} from ${base.trim() || "the default branch"}…`) : prompt ? `Starting ${startModel} on your task…` : `Starting ${startModel}…`)}
+          {create.isPending && (step === "branch" ? (onPr ? `Making ${shown} on PR #${pr}'s branch…` : `Making ${branch} from ${base.trim() || "the default branch"}…`) : prompt ? `Starting ${startName} on your task…` : `Starting ${startName}…`)}
           {sent && `Starting ${each.at + 1} of ${sent.length}: ${sent[each.at]?.name}…`}
         </p>
         {trouble && (
@@ -601,6 +634,15 @@ export function Composer({
       </form>
       <Projects open={managing} onOpenChange={setManaging} projects={projects} onAdded={(added) => change({ projectId: added })} hosts={settings?.project_host} vimsLogin={settings?.host?.vims?.login} />
       {antigravitySignIn.dialog}
+      {signingIn && (
+        <AddAccount
+          open={signingIn}
+          onClose={() => setSigningIn(undefined)}
+          machines={view?.machines ?? []}
+          here={view?.here}
+          fleet={view?.state}
+        />
+      )}
     </>
   );
 }

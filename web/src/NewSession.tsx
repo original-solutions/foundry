@@ -2,14 +2,14 @@ import { useMutation } from "@tanstack/react-query";
 import { useContext, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { Dialog, DropdownMenu } from "radix-ui";
 import { CheckIcon, ChevronDownSmallIcon, ChevronIcon, ChevronUpIcon, FolderGitIcon, LogOutIcon, TriangleAlertIcon } from "./accountIcons";
-import { agentsOn, ANTIGRAVITY_SKILLS, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexPick, dots, groupAccounts, isKey, payLabel, providerLabel, providerOn, sessionDefaults, startEffort, tones, words, type AntigravityRefusal, type SessionProvider } from "./accounts";
+import { agentsOn, ANTIGRAVITY_SKILLS, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexPick, dots, GROK_BUTTONS, GROK_SKILLS, grokAccounts, grokRefusal, groupAccounts, isKey, payLabel, providerLabel, providerOn, sessionDefaults, startEffort, tones, words, type AntigravityRefusal, type GrokRefusal, type SessionProvider } from "./accounts";
 import { accentButton, AddAccount, AddClaudeAccount, DialogHead, outlined, plainButton, scrim, shadow, useAntigravitySignIn, Words, type AddAccountOpen } from "./AddAccount";
 import { ApiError, type SessionPick } from "./api";
 import { EffortPicker } from "./EffortPicker";
 import { AttachButton, addFiles, FileChips, removeFile } from "./Attachments";
 import { FleetViewContext } from "./FleetView";
 import { FirstPrompt, promptLabel, promptOf } from "./FirstPrompt";
-import { ANTIGRAVITY_OPEN, CODEX_OPEN } from "./generated/limits";
+import { ANTIGRAVITY_OPEN, CODEX_OPEN, GROK_OPEN } from "./generated/limits";
 import type { AccountKind, AccountStatus, IdentityKey } from "./generated/wire";
 import { couldNot } from "./labels";
 import { FileNotSent, sendThenStart } from "./launch";
@@ -52,6 +52,7 @@ function EffortSection({ value, takes, efforts, unset, onPick }: { value?: strin
 
 function triggerWords(provider: SessionProvider, model: string, effort = "auto") {
   if (provider === "claude") return `${providerLabel(provider)} · ${model} · ${effort}`;
+  if (provider === "grok") return `${providerLabel(provider)} · ${model.trim() || "default"} · ${effort}`;
   return [providerLabel(provider), model.trim(), ...(provider === "codex" ? [effort] : [])].filter((part) => part !== "").join(" · ");
 }
 
@@ -91,7 +92,7 @@ function ModelAndEffort({
         </button>
       )}
     >
-      {providers.current !== "antigravity" && <EffortSection value={effort} takes={takesEffort} efforts={efforts} unset={providers.current === "codex" ? "auto" : undefined} onPick={onEffort} />}
+      {providers.current !== "antigravity" && <EffortSection value={effort} takes={takesEffort} efforts={efforts} unset={providers.current === "claude" ? undefined : "auto"} onPick={onEffort} />}
     </ModelPicker>
   );
 }
@@ -161,7 +162,7 @@ const REFUSALS: readonly Refusal[] = ["account_at_limit", "account_signed_out", 
 function refusalOf(error: unknown): { reason: Refusal; message: string } | undefined {
   if (!(error instanceof ApiError)) return undefined;
   const reason = REFUSALS.find((r) => r === error.reason);
-  if (reason === undefined || (reason === "account_turn_failed" && !CODEX_OPEN.sessions)) return undefined;
+  if (reason === undefined || (reason === "account_turn_failed" && !CODEX_OPEN.sessions && !GROK_OPEN)) return undefined;
   return { reason, message: error.message };
 }
 
@@ -219,6 +220,19 @@ function AntigravityNotice({ refusal, onSignIn }: { refusal: AntigravityRefusal;
   );
 }
 
+function GrokNotice({ refusal, disabled, onPress }: { refusal: GrokRefusal; disabled: boolean; onPress: (button: NonNullable<GrokRefusal["button"]>) => void }) {
+  const { words: said, button: offers } = refusal;
+  return (
+    <Notice icon={offers === "sign_in" ? LogOutIcon : TriangleAlertIcon} layout="flex-wrap items-baseline justify-between gap-x-3.5 gap-y-2" message={<Words surface="bg-(--set-card)">{said}</Words>}>
+      {offers && (
+        <button type="button" disabled={disabled} onClick={() => onPress(offers)} className={`${action} text-(--set-err)`}>
+          {GROK_BUTTONS[offers]}
+        </button>
+      )}
+    </Notice>
+  );
+}
+
 function StaticAccount({ pays, children }: { pays?: string; children: ReactNode }) {
   return (
     <div className="flex w-fit shrink-0 items-center gap-1.5 pt-0.5">
@@ -261,6 +275,8 @@ export function NewSession({
   const [codexModel, setCodexModel] = useState<string>();
   const [codexEffort, setCodexEffort] = useState<string>();
   const [antigravityModel, setAntigravityModel] = useState<string>();
+  const [grokModel, setGrokModel] = useState<string>();
+  const [grokEffort, setGrokEffort] = useState<string>();
   const [account, setAccount] = useState<{ provider: SessionProvider; identity: IdentityKey }>();
   const [menuOpen, setMenuOpen] = useState(false);
   const [signingIn, setSigningIn] = useState<AddAccountOpen>();
@@ -271,22 +287,25 @@ export function NewSession({
     mutationFn: (input: { pick: SessionPick; prompt?: string; files: File[]; signal: AbortSignal }) => sendThenStart(workspace, input.pick, input.prompt, input.files, input.signal),
   });
   const antigravitySignIn = useAntigravitySignIn({ here: view?.here, onSignedIn: start.reset });
-  const locked = (CODEX_OPEN.sessions || ANTIGRAVITY_OPEN) && start.isPending;
+  const locked = (CODEX_OPEN.sessions || ANTIGRAVITY_OPEN || GROK_OPEN) && start.isPending;
   const on = agentsOn(fleet, view?.here, machine?.id, machine?.name ?? "");
   const provider = providerOn(on, wanted);
   const codex = provider === "codex" ? codexPick(on.agents.codex?.models, codexModel, codexEffort) : undefined;
   const antigravity = provider === "antigravity" ? on.agents.antigravity : undefined;
-  const agent = antigravity ? antigravityPick(antigravity.models, antigravityModel) : codex;
-  const blocked = antigravity && machine && antigravityRefusal(antigravity, machine.name);
+  const grok = provider === "grok" ? on.agents.grok : undefined;
+  const agent = antigravity ? antigravityPick(antigravity.models, antigravityModel) : grok ? codexPick(undefined, grokModel, grokEffort) : codex;
   const chosenModel = agent?.model ?? model ?? defaults.model;
   const choosing = agent !== undefined || (machine !== undefined && takesStartChoices(machine, fleet?.capabilities ?? {}, view?.here));
   const chosenEffort = agent ? agent.effort : choosing ? (effort ?? startEffort(defaults.effort)) : undefined;
-  const nameless = agent !== undefined && agent.model.trim() === "";
+  const nameless = agent !== undefined && !grok && agent.model.trim() === "";
 
+  const grokHeld = grok && machine ? grokAccounts(fleet?.accounts, machine.id) : [];
   const signed: Signed[] =
     machine === undefined
       ? []
-      : groupAccounts(fleet?.accounts, fleet?.settings.accounts, undefined, provider).enabled.flatMap((identity) => {
+      : grok
+        ? grokHeld.map(({ identity, kind = "subscription", email, status }) => ({ identity, kind, email, status }))
+        : groupAccounts(fleet?.accounts, fleet?.settings.accounts, undefined, provider).enabled.flatMap((identity) => {
           const record = identity.signins.find((s) => s.machine === machine.id)?.record;
           return record ? [{ identity: identity.identity, kind: identity.kind, email: identity.email, status: record.status }] : [];
         });
@@ -294,13 +313,16 @@ export function NewSession({
   const gatewayed = provider === "claude" && (gateway === "stored" || gateway === "install");
   const picked = signed.find((s) => s.identity === account?.identity);
   const current = picked ?? signed[0];
+  const antigravityBlocked = antigravity && machine && antigravityRefusal(antigravity, machine.name);
+  const grokBlocked = grok && machine && grokRefusal(grok, machine.name, grokHeld.find((record) => record.identity === current?.identity));
+  const blocked = antigravityBlocked ?? grokBlocked;
   const claudeOrder = fleet?.settings.accounts?.providers?.claude?.order ?? [];
   const unsure = provider === "claude" && picked === undefined && current !== undefined && isKey(current.kind) && !claudeOrder.includes(current.identity) ? current : undefined;
   const pays = CODEX_OPEN.sessions && current !== undefined && !unsure ? payLabel(current.kind) : undefined;
   const hub = agent !== undefined && machine !== undefined && (fleet?.held[machine.id]?.hub ?? []).length > 0;
   const menu = !gatewayed && current !== undefined && machine !== undefined && choosing;
   const refusal = antigravity ? undefined : refusalOf(start.error);
-  const SignInAgain = codex ? AddAccount : AddClaudeAccount;
+  const SignInAgain = codex || grok ? AddAccount : AddClaudeAccount;
 
   const change = (next: boolean) => {
     sending.current?.abort();
@@ -315,6 +337,8 @@ export function NewSession({
       setCodexModel(undefined);
       setCodexEffort(undefined);
       setAntigravityModel(undefined);
+      setGrokModel(undefined);
+      setGrokEffort(undefined);
       setAccount(undefined);
     } else onClose?.();
     setMenuOpen(false);
@@ -322,12 +346,14 @@ export function NewSession({
     start.reset();
   };
   const send = (tryAgain: boolean) => {
-    if (start.isPending || nameless || blocked) return;
+    if (start.isPending || nameless || antigravityBlocked) return;
+    if (grokBlocked && !(tryAgain && grokBlocked.button === "try_again")) return;
+    const named = grok ? current : picked;
     const pick: SessionPick = {
       model: agent ? agent.model.trim() : chosenModel,
       ...(agent ? { provider } : {}),
       ...(chosenEffort === undefined ? {} : { effort: chosenEffort }),
-      ...(picked === undefined || gatewayed || !choosing ? {} : { account: picked.identity }),
+      ...(named === undefined || gatewayed || !choosing ? {} : { account: named.identity }),
       ...(tryAgain && choosing && !gatewayed ? { try_again: true } : {}),
     };
     sending.current = new AbortController();
@@ -420,8 +446,8 @@ export function NewSession({
                   efforts={agent?.efforts}
                   takesEffort={agent ? agent.efforts.length > 0 : choosing}
                   providers={{ current: provider, offered: on.offered, missing: on.missing, disabled: locked, onPick: pickProvider }}
-                  onModel={{ claude: setModel, codex: setCodexModel, antigravity: setAntigravityModel }[provider]}
-                  onEffort={codex ? setCodexEffort : setEffort}
+                  onModel={{ claude: setModel, codex: setCodexModel, antigravity: setAntigravityModel, grok: setGrokModel }[provider]}
+                  onEffort={codex ? setCodexEffort : grok ? setGrokEffort : setEffort}
                 />
                 {antigravity && machine ? (
                   <StaticAccount>{antigravityPays(machine.name)}</StaticAccount>
@@ -430,22 +456,29 @@ export function NewSession({
                 ) : current && machine && !choosing ? (
                   !unsure && <StaticAccount pays={pays}>{`${current.email} (automatic)`}</StaticAccount>
                 ) : current && machine ? (
-                  <AccountMenu machine={machine.name} signed={signed} current={unsure ? undefined : current} pays={pays} automatic={picked === undefined} open={menuOpen} disabled={locked} onOpenChange={setMenuOpen} onPick={pickAccount} />
-                ) : machine ? (
+                  <AccountMenu machine={machine.name} signed={signed} current={unsure ? undefined : current} pays={pays} automatic={!grok && picked === undefined} open={menuOpen} disabled={locked} onOpenChange={setMenuOpen} onPick={pickAccount} />
+                ) : machine && !grok ? (
                   <StaticAccount>{`None signed in on ${machine.name}`}</StaticAccount>
                 ) : null}
                 {unsure && !gatewayed && (
                   <p className="w-full text-[12px] leading-[17px] text-(--set-muted)">{`This machine's own Claude login if it has one that is not disabled or removed in Foundry, otherwise ${unsure.email} (API key).${choosing ? " Pick an account to be sure." : ""}`}</p>
                 )}
-                {hub && <p className="w-full text-[12px] leading-[17px] text-(--set-muted)">{antigravity ? ANTIGRAVITY_SKILLS : CODEX_SKILLS}</p>}
+                {hub && <p className="w-full text-[12px] leading-[17px] text-(--set-muted)">{antigravity ? ANTIGRAVITY_SKILLS : grok ? GROK_SKILLS : CODEX_SKILLS}</p>}
               </Field>
-              {blocked && machine && <AntigravityNotice refusal={blocked} onSignIn={() => antigravitySignIn.signIn(machine)} />}
+              {antigravityBlocked && machine && <AntigravityNotice refusal={antigravityBlocked} onSignIn={() => antigravitySignIn.signIn(machine)} />}
+              {grokBlocked && machine && !refusal && (
+                <GrokNotice
+                  refusal={grokBlocked}
+                  disabled={start.isPending}
+                  onPress={(pressed) => (pressed === "try_again" ? send(true) : setSigningIn({ provider: "grok", selected: machine.id, ...(pressed === "sign_in" ? { email: current?.email } : {}) }))}
+                />
+              )}
               {refusal ? (
                 <RefusedNotice
                   reason={refusal.reason}
                   message={refusal.message}
                   onTryAgain={() => send(true)}
-                  onSignIn={machine ? () => setSigningIn({ provider: codex ? "codex" : undefined, selected: machine.id, email: codex ? current?.email : picked?.email }) : undefined}
+                  onSignIn={machine ? () => setSigningIn({ provider: codex ? "codex" : grok ? "grok" : undefined, selected: machine.id, email: codex || grok ? current?.email : picked?.email }) : undefined}
                   onPick={menu ? () => setMenuOpen(true) : undefined}
                 />
               ) : start.isError && (

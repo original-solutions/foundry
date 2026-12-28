@@ -7330,6 +7330,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     use crate::factory::github::NoPoster;
                     use crate::factory::placing::Slots;
                     use crate::factory::runs::gating::tests::a_failure_owed_to_a_session_that_has_ended as ended;
+                    use crate::factory::runs::gating::tests::review_session::review_session_gaps::steps_like;
                     use crate::factory::runs::resume::{self, ResumeStep};
 
                     const STANDS: &str = "ruling F1 stands: the case is not covered";
@@ -7739,6 +7740,32 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             (queued.0, queued.1),
                             (1, crate::factory::ledger::steps::QueuedKind::Review)
                         );
+                    }
+
+                    #[test]
+                    fn a_ruling_still_queued_whose_clock_runs_again_is_queued_again() {
+                        let mut flow = arbitrated();
+                        let ruled = stopped(&mut flow);
+                        assert_eq!(rule_with(&flow, &ruled, 0), GateStep::Queued);
+                        let first = steps_like(&flow, "gate-queued ");
+                        flow.rig
+                            .ledger
+                            .write(
+                                &flow.run,
+                                &Event::StepChanged {
+                                    step: "machine-wait-over".into(),
+                                },
+                                &Cause::new(CauseStep::Advance, "session-ended"),
+                            )
+                            .unwrap();
+                        let seen = || read_progress(&flow.rig.events(&flow.run));
+                        assert!(seen().clock_runs());
+                        for _ in 0..2 {
+                            assert_eq!(rule_with(&flow, &ruled, 0), GateStep::Queued);
+                            let queued = steps_like(&flow, "gate-queued ");
+                            assert_eq!(queued, [first.clone(), first.clone()].concat());
+                            assert!(seen().gate_queue_holds);
+                        }
                     }
 
                     #[test]

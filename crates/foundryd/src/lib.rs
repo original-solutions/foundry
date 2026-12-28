@@ -21,6 +21,7 @@ pub mod gateway;
 pub mod git_auth;
 pub mod github_http;
 pub mod github_sign_in;
+pub mod grok_auth;
 pub mod home;
 pub mod join;
 pub mod lessons;
