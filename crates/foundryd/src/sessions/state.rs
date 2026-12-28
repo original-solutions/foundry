@@ -189,6 +189,10 @@ pub enum Event {
     Stalled,
     /// The child exited with this code, or none known.
     Exited(Option<i32>),
+    Journal {
+        state: SessionState,
+        new_lines: bool,
+    },
 }
 
 /// The state after `event`. The owner never produces `Unreachable`: only a receiver shows it,
@@ -244,6 +248,13 @@ pub fn next_state(state: SessionState, event: Event) -> SessionState {
             | Hook::CodexSessionEnd
             | Hook::Other => state,
         },
+        Event::Journal {
+            state: Starting, ..
+        } => state,
+        Event::Journal {
+            new_lines: false, ..
+        } if state == Stuck => state,
+        Event::Journal { state: read, .. } => read,
         Event::Output if state == Stuck => Working,
         Event::Stalled if state == Working => Stuck,
         Event::Output | Event::Stalled => state,
@@ -963,6 +974,58 @@ mod codex_events {
             recorded::INTERRUPT,
         ] {
             assert_eq!(claude(fixture), Some(Hook::Other));
+        }
+    }
+}
+
+#[cfg(test)]
+mod antigravity_journal {
+    use SessionState::*;
+
+    use super::*;
+
+    fn read(state: SessionState, says: SessionState, new_lines: bool) -> SessionState {
+        next_state(
+            state,
+            Event::Journal {
+                state: says,
+                new_lines,
+            },
+        )
+    }
+
+    #[test]
+    fn a_live_session_takes_the_state_the_reader_says() {
+        for state in [Starting, Working, WaitingForYou, Idle] {
+            for says in [Working, WaitingForYou, Idle] {
+                for new_lines in [true, false] {
+                    assert_eq!(read(state, says, new_lines), says, "{state:?} {says:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_journal_with_no_activity_yet_changes_no_state() {
+        for state in [Starting, Working, WaitingForYou, Idle, Stuck] {
+            assert_eq!(read(state, Starting, true), state);
+        }
+    }
+
+    #[test]
+    fn a_stuck_session_takes_the_state_only_of_a_new_line() {
+        for says in [Working, WaitingForYou, Idle] {
+            assert_eq!(read(Stuck, says, true), says);
+            assert_eq!(read(Stuck, says, false), Stuck);
+        }
+    }
+
+    #[test]
+    fn an_ended_or_unreachable_session_is_left_as_it_is() {
+        for state in [Finished, Failed, Unreachable] {
+            for says in [Starting, Working, WaitingForYou, Idle] {
+                assert_eq!(read(state, says, true), state);
+            }
         }
     }
 }

@@ -4,7 +4,7 @@ use std::time::Duration;
 use foundry_proto::ids::{MachineId, SessionId};
 use foundry_proto::record::{AnyRecord, Record, Session};
 
-use super::{Inner, Sessions, codex, is_busy, lock};
+use super::{Inner, Sessions, antigravity, codex, is_busy, lock};
 use crate::store::{Store, StoreError};
 
 pub(crate) const SETTLED_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -100,6 +100,12 @@ impl Inner {
         for id in &deleted {
             tracing::info!(session = %id, "a settled session expired and its record was deleted");
         }
+        let (data, gone) = (self.data.clone(), deleted);
+        let _ = super::blocking(move || {
+            gone.iter()
+                .for_each(|id| antigravity::remove_folder(&data, *id));
+        })
+        .await;
         if let Some(error) = failure {
             tracing::warn!(%error, "the rest of the settled sessions could not be expired this pass");
         }
