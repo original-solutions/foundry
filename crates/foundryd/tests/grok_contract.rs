@@ -2738,6 +2738,41 @@ mod shared_helpers {
     }
 
     #[test]
+    fn a_key_of_every_known_kind_is_removed() {
+        for start in [
+            "sk-",
+            "xai-",
+            "eyJ",
+            "AIza",
+            "ya29.",
+            "ghp_",
+            "gho_",
+            "ghu_",
+            "ghs_",
+            "ghr_",
+            "github_pat_",
+        ] {
+            assert_eq!(printable_word(&format!("{start}abcdefghijkl")), "<removed>");
+        }
+    }
+
+    #[test]
+    fn a_long_word_is_removed_only_with_a_digit_a_capital_and_a_small_letter() {
+        let shortest = format!("{}_", "aB3".repeat(13));
+        assert_eq!(shortest.len(), 40);
+        assert_eq!(printable_word(&shortest), "<removed>");
+        for kept in [
+            "aB3".repeat(13),
+            "aBc".repeat(20),
+            "ab3".repeat(20),
+            "AB3".repeat(20),
+            format!("{0}-{0}", "aB3".repeat(13)),
+        ] {
+            assert_eq!(printable_word(&kept), kept);
+        }
+    }
+
+    #[test]
     fn a_key_with_a_percent_code_or_stars_is_removed_whole() {
         for key in ["xai-0123456789ab%2Ftail", "sk-proj-********tail"] {
             assert_eq!(
