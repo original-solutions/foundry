@@ -7780,7 +7780,8 @@ mod codex_sessions {
             c.f.until_state(id, SessionState::Idle).await;
 
             let next = Message::new(FOLLOW_UP_LINE.to_owned(), "the second turn".to_owned());
-            c.f.sessions.send_factory(id, next, None).await.unwrap();
+            let sent_after = c.f.sessions.send_factory(id, next, None).await.unwrap();
+            assert_eq!(sent_after, 1, "sent before the first prompt was taken");
 
             let folder = messages(&c, id);
             assert!(folder.starts_with(real.canonicalize().unwrap()));
