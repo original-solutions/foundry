@@ -271,12 +271,22 @@ impl Drop for Session {
 }
 
 fn stty(tty: &File, args: &[&str]) -> Option<String> {
-    let done = Command::new("stty")
+    let mut command = Command::new("stty");
+    command
         .args(args)
         .stdin(tty.try_clone().ok()?)
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+        .stderr(Stdio::null());
+    // SAFETY: the hook runs in the forked child before exec, and makes only the
+    // async-signal-safe `signal` call.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::signal(libc::SIGTTOU, libc::SIG_IGN) == libc::SIG_ERR {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let done = command.output().ok()?;
     let said = String::from_utf8_lossy(&done.stdout).trim().to_string();
     done.status.success().then_some(said)
 }
