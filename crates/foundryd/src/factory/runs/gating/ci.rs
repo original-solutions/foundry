@@ -1,12 +1,13 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use foundry_proto::ids::SessionId;
 use foundry_proto::state::SessionState;
 
 use super::{
-    Archive, CHECKS_TIMED_OUT, CI_UNREAD_CHECKS, CI_UNREAD_PULL, ChecksSay, Gate, GateStep, Kind,
-    Log, Mode, Move, Req, ReqKind, check_command, checks_read, checks_say, checks_timed_out,
-    end_live_in, end_session_in, exhausted, failed_names, gone,
+    ARCHIVE_TRIES, Archive, CHECKS_TIMED_OUT, CI_UNREAD_CHECKS, CI_UNREAD_PULL, ChecksSay, Gate,
+    GateStep, Kind, Log, Mode, Move, Req, ReqKind, check_command, checks_read, checks_say,
+    checks_timed_out, end_call, end_live_in, end_session_in, exhausted, failed_names, gone,
 };
 use crate::factory::gate;
 use crate::factory::github::{
@@ -34,6 +35,7 @@ pub(super) struct Gated {
 
 const REREAD_FLOOR: Duration = Duration::from_secs(5 * 60);
 const GATE_VERDICT: &str = "the gate's verdict";
+const GATE_SESSION_START_LIMIT: Duration = Duration::from_secs(5 * 60);
 const SESSION_START: &str = "the gate session's start";
 const CRITERIA_CHANGED: &str = "the issue's acceptance criteria changed since the gate was placed";
 
@@ -925,7 +927,31 @@ impl Gate<'_, '_> {
         let Some(started) = req.session_id.as_deref() else {
             return self.open_session(req, &gated.runs).map(Some);
         };
-        match ctx.view.session_state(session_id(started)?) {
+        let session = session_id(started)?;
+        let state = ctx.view.session_state(session);
+        if self.never_began(session) {
+            let now = ctx.clock.now();
+            let waited = ctx.reads().gate_session_stalled_for(self.run, session, now);
+            if waited < GATE_SESSION_START_LIMIT {
+                return Ok(Some(GateStep::Running));
+            }
+            if let Some(step) = self.end_never_began(req)? {
+                return Ok(Some(step));
+            }
+            let req = &Req {
+                session_id: None,
+                ..req.clone()
+            };
+            let step = self.retry_turn(
+                req,
+                gated,
+                "the gate session did not start within 5 minutes",
+            )?;
+            ctx.reads().clear_gate_session_stalled(self.run);
+            return Ok(Some(step));
+        }
+        ctx.reads().clear_gate_session_stalled(self.run);
+        match state {
             None => self.unseen(req, Target::Machine(machine), None).map(Some),
             Some(SessionState::WaitingForYou) => {
                 self.session_stuck(req, SessionStuck::Waited).map(Some)
@@ -933,13 +959,7 @@ impl Gate<'_, '_> {
             Some(SessionState::Failed) => self
                 .retry_turn(req, gated, "the gate session failed")
                 .map(Some),
-            Some(SessionState::Finished) => self.check_receipt(req, gated, pull, turn),
-            Some(SessionState::Idle)
-                if ctx
-                    .view
-                    .session_turn(session_id(started)?)
-                    .is_some_and(|ended| ended.turn >= 1) =>
-            {
+            Some(SessionState::Finished | SessionState::Idle) => {
                 self.check_receipt(req, gated, pull, turn)
             }
             Some(_) => Ok(Some(GateStep::Running)),
@@ -1078,6 +1098,42 @@ impl Gate<'_, '_> {
         self.fail_attempt(req.attempt, Kind::Receipt, Some(pull.clone()), turn)
     }
 
+    fn never_began(&self, session: SessionId) -> bool {
+        let view = self.ctx.view;
+        match view.session_state(session) {
+            Some(SessionState::Starting) => true,
+            Some(SessionState::Idle) => view
+                .session_turn(session)
+                .is_none_or(|ended| ended.turn == 0),
+            _ => false,
+        }
+    }
+
+    fn end_never_began(&self, req: &Req) -> Result<Option<GateStep>, RunError> {
+        let Some(created) = req.created.as_deref() else {
+            return Ok(None);
+        };
+        let error = match end_call(self.ctx, workspace_id(created)?) {
+            Ok(()) => return Ok(None),
+            Err(RunError::Worker(WorkerError::Unreachable(_) | WorkerError::NotRouted(_))) => {
+                return Ok(Some(GateStep::Running));
+            }
+            Err(error @ RunError::Worker(_)) => error,
+            Err(error) => return Err(error),
+        };
+        self.write(&Step::GateEndRefused { k: req.k }, "gate-end-refused", None)?;
+        if req.end_refused + 1 >= ARCHIVE_TRIES {
+            return self
+                .archive_stuck(
+                    StuckCode::GateEndRefused,
+                    "a gate session could not be ended",
+                    &error.to_string(),
+                )
+                .map(Some);
+        }
+        Err(error)
+    }
+
     fn retry_turn(&self, req: &Req, gated: &Gated, reason: &str) -> Result<GateStep, RunError> {
         let (_, log) = self.fresh()?;
         let failures = log
@@ -1086,7 +1142,9 @@ impl Gate<'_, '_> {
         if exhausted(failures) {
             return self.could_not_run(&log, req.attempt, req.k, reason);
         }
-        if let Some(machine) = parse_machine(&req.machine)
+        let has_session = req.session_id.is_some();
+        if has_session
+            && let Some(machine) = parse_machine(&req.machine)
             && let Some(step) = self.waits_to_hear(machine)?
         {
             return Ok(step);
@@ -1101,7 +1159,9 @@ impl Gate<'_, '_> {
             "gate-session-retried",
             Some(req.attempt),
         )?;
-        end_session_in(self.ctx, req)?;
+        if has_session {
+            end_session_in(self.ctx, req)?;
+        }
         let (_, log) = self.fresh()?;
         let fresh = log
             .gates

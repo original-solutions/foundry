@@ -90,6 +90,25 @@ describe("Settings, AI accounts, Antigravity", () => {
   });
 });
 
+describe("Settings, AI accounts, an agy that has not been read yet", () => {
+  it("has a row that says it is not known yet, with no button", async () => {
+    const state = {
+      ...emptyState,
+      synced: true,
+      accounts: [],
+      records: [],
+      settings: settings({}),
+      held: { w4: { ...holds({ provider: "codex" }), unread_agents: ["antigravity" as const] } },
+      protocol: INSTALL_CLI_SINCE,
+      protocols: {},
+    };
+    await renderApp(withFleet(<SettingsAccounts {...pageProps({ state, machines: [machine("w4")], here: "w4" })} />), "/settings/accounts");
+    const row = await rowOf("w4");
+    expect(row.textContent).toBe("name-w4Not known yet");
+    expect(within(row).queryByRole("button")).toBeNull();
+  });
+});
+
 describe("Settings, AI accounts, Antigravity on a machine without agy", () => {
   const since = (bare: number) => ({ w5: ANTIGRAVITY_SINCE, mac: ANTIGRAVITY_SINCE, bare });
   const names = async () => within(await section()).getAllByRole("listitem").map((row) => row.textContent);

@@ -16677,6 +16677,180 @@ mod antigravity_sessions {
         agy.until_state(id, want).await;
     }
 
+    mod refusals {
+        use super::*;
+
+        const MISSING: &str = "Antigravity is not installed on vps.";
+        const OLD: &str = "Antigravity CLI on vps is 1.6.3. Foundry needs 1.6.4 or later. \
+                           Run `agy update` there.";
+        const SIGNED_OUT: &str = "Antigravity is not signed in on vps.";
+
+        const PRINTS_OLD: &str = "[ \"$1\" = --version ] && echo 'agy 1.6.3' && exit 0";
+        const IS_SIGNED_OUT: &str = "[ \"$1\" = login ] && exit 1";
+
+        async fn named(script: &str) -> Agy {
+            let agy = Agy::new(script).await;
+            {
+                let mut store = agy.f.store.lock().unwrap();
+                let mut settings = store.settings().unwrap();
+                settings.seq += 1;
+                settings.machines = vec![Machine {
+                    id: agy.f.me,
+                    name: "vps".into(),
+                    address: "127.0.0.1:1".into(),
+                    key: Default::default(),
+                }];
+                store.apply_settings(settings).unwrap();
+            }
+            agy
+        }
+
+        fn with_no_agy(agy: &mut Agy) {
+            let config = Config {
+                agy: vec!["agy-that-is-nowhere".into()],
+                grok: vec!["grok".into()],
+                foundryd: built("foundryd"),
+                codex: Vec::new(),
+                claude: Vec::new(),
+                claude_json: agy.f.claude_json(),
+                hook_port: agy.f.port,
+                gateway_url: None,
+                sandbox: None,
+            };
+            agy.f.sessions = Sessions::new(
+                agy.f.me,
+                agy.f.store.clone(),
+                agy.f.terminals.clone(),
+                agy.f.data.path(),
+                config,
+            );
+        }
+
+        async fn start_refused(agy: &Agy, words: &str) {
+            let refused = agy.start_as(Some("fix it"), StartChoice::default()).await;
+
+            match refused {
+                Err(SessionError::Refused(said)) => assert_eq!(said, words),
+                other => panic!("not refused: {other:?}"),
+            }
+            assert_eq!(agy.folders(), 0);
+            assert_eq!(session_records(&agy.f.store, agy.f.me), 0);
+            assert!(lock(&agy.f.sessions.inner.live).is_empty());
+            let left = std::fs::read_dir(agy.f.data.path().join("sessions"));
+            assert_eq!(left.map_or(0, Iterator::count), 0);
+        }
+
+        async fn resume_refused(agy: &Agy, words: &str) {
+            let old = agy.ended();
+            let folder = agy.with_folder(old.id);
+            let old = put(&agy.f, agy.f.me, false, old);
+
+            let refused = super::super::resume_on_its_account::resumed(&agy.f, old).await;
+
+            match refused {
+                Err(SessionError::Refused(said)) => assert_eq!(said, words),
+                other => panic!("not refused: {other:?}"),
+            }
+            assert!(super::super::resume_on_its_account::replacement(&agy.f, old).is_none());
+            assert!(folder.join("settings.json").is_file());
+            assert_eq!(agy.folders(), 1);
+        }
+
+        #[tokio::test]
+        async fn a_machine_with_no_agy_refuses_a_start_and_a_resume() {
+            let mut agy = named(SHOWN).await;
+            with_no_agy(&mut agy);
+            start_refused(&agy, MISSING).await;
+            resume_refused(&agy, MISSING).await;
+        }
+
+        #[tokio::test]
+        async fn an_older_agy_refuses_a_start_and_a_resume_before_its_sign_in_is_looked_at() {
+            let agy = named(SHOWN).await;
+            agy.runs(&format!("{PRINTS_OLD}\n{IS_SIGNED_OUT}"));
+            start_refused(&agy, OLD).await;
+            resume_refused(&agy, OLD).await;
+        }
+
+        #[tokio::test]
+        async fn a_signed_out_agy_refuses_a_start_and_a_resume() {
+            let agy = named(SHOWN).await;
+            agy.runs(IS_SIGNED_OUT);
+            start_refused(&agy, SIGNED_OUT).await;
+            resume_refused(&agy, SIGNED_OUT).await;
+        }
+
+        #[tokio::test]
+        async fn each_start_asks_again() {
+            let agy = named(SHOWN).await;
+            agy.runs(IS_SIGNED_OUT);
+            start_refused(&agy, SIGNED_OUT).await;
+
+            agy.runs("");
+            let id = agy.start(Some("fix it")).await;
+
+            agy.printed(id, DONE).await;
+        }
+
+        #[tokio::test]
+        async fn a_version_or_a_sign_in_that_is_not_known_refuses_nothing() {
+            let unknown = [
+                "[ \"$1\" = --version ] && exit 3",
+                "[ \"$1\" = --version ] && echo 'agy, built today' && exit 0",
+                "[ \"$1\" = login ] && exit 3",
+            ];
+            for before in unknown {
+                let agy = named(SHOWN).await;
+                agy.runs(before);
+
+                let id = agy.start(Some("fix it")).await;
+
+                agy.printed(id, DONE).await;
+            }
+        }
+
+        #[tokio::test]
+        async fn a_start_goes_ahead_once_the_version_has_taken_its_ten_seconds() {
+            let agy = Agy::on_a_held_clock(SHOWN).await;
+            let asked = agy.f.data.path().join("asked");
+            agy.runs(&format!(
+                "[ \"$1\" = --version ] && touch '{}' && exec sleep 61.358",
+                asked.display()
+            ));
+            tokio::time::pause();
+            let ask = async {
+                until_paused("the version to be asked", || asked.exists()).await;
+                tokio::time::advance(crate::antigravity::VERSION_WITHIN).await;
+                tokio::time::resume();
+            };
+
+            let start = tokio::time::timeout(WAIT * 2, agy.start(Some("fix it")));
+            let (id, ()) = tokio::join!(start, ask);
+
+            agy.printed(id.expect("a start"), DONE).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_resume_gets_no_lessons_also_with_a_hub() {
+        let agy = Agy::new(SHOWN).await;
+        let skill = agy.f.home.path().join(".claude/skills/triage");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "# Triage").unwrap();
+        let home = agy.f.home.path().to_path_buf();
+        assert!(agy.f.sessions.inner.git_home.set(home).is_ok());
+        let old = put(&agy.f, agy.f.me, false, agy.ended());
+
+        let outcome = super::resume_on_its_account::resumed(&agy.f, old).await;
+
+        assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+        let new = super::resume_on_its_account::replacement(&agy.f, old).unwrap();
+        let folder = agy.folder(new.body.id);
+        assert!(folder.join("settings.json").is_file());
+        assert!(!folder.join("lessons.json").exists());
+        assert!(!crate::skills::folder(agy.f.data.path(), new.body.id).exists());
+    }
+
     #[tokio::test]
     async fn a_start_runs_agy_on_its_own_folder_and_names_no_account() {
         let agy = Agy::new(SHOWN).await;
