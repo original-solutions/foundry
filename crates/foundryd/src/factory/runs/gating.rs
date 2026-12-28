@@ -338,7 +338,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use foundry_proto::factory::{RunEvent, RunId, SessionTurn};
+use foundry_proto::factory::{Provider, RunEvent, RunId, SessionTurn};
 use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 use foundry_proto::messages::CREATE_LOGIN_SINCE;
 use foundry_proto::settings::{CouncilLens, SharedSettings};
@@ -351,7 +351,7 @@ use super::progress::{
     read_is_green, read_progress, resume_interrupted, step_text,
 };
 use super::resume::ResumeStep;
-use super::round::stuck_step;
+use super::round::{agent_of, stuck_step};
 use super::stuck::StuckCode;
 use super::{
     ActionPayload, Closing, Ending, Issue, Progress, RunContext, RunError, Stop, abandon,
@@ -475,6 +475,7 @@ pub fn advance(
         url: last.url,
         session: session_id(&thread)?,
         read: None,
+        provider: agent_of(&seen),
         slot_wait: Cell::new(None),
     };
     // A closed issue is a person's move, or the run's own merged pull request, which ends the
@@ -2598,6 +2599,7 @@ struct Gate<'a, 'c> {
     url: String,
     session: SessionId,
     read: Option<Issue>,
+    provider: Provider,
     slot_wait: Cell<Option<(u32, placing::Need, u64)>>,
 }
 
@@ -2620,6 +2622,7 @@ impl<'a, 'c> Gate<'a, 'c> {
             url: last.url,
             session: session_id(thread)?,
             read: None,
+            provider: agent_of(seen),
             slot_wait: Cell::new(None),
         }))
     }
@@ -2680,6 +2683,7 @@ impl Gate<'_, '_> {
             login: &self.ctx.project.fleet_login,
             since,
             now: self.ctx.ledger.now_ms(),
+            provider: self.provider,
         });
         if since.is_none() {
             self.write(
@@ -2729,7 +2733,8 @@ impl Gate<'_, '_> {
                     &self.ctx.project.fleet_login,
                     self.shared,
                     self.ctx.project.id,
-                ),
+                )
+                .run_on(self.shared, self.provider),
                 need,
                 self.run,
                 name,

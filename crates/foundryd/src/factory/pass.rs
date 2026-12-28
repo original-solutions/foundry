@@ -203,8 +203,8 @@ use std::time::Duration;
 use foundry_proto::factory::{
     ActingAs, DirectorState, DirectorStop, FactoryBody, FactoryStatus, FinishedRun, ForeignClaim,
     GateInfraDetail, HeldResume, HeldResumeState, HeldUp, HeldUpKind, HostKind, IssueRef, LiveRun,
-    NotHolding, ResumeState, RunEvent, RunId, RunOnHost, RunOutcome, StuckCode, TurnMode, Waiting,
-    WaitingDirector,
+    NotHolding, Provider, ResumeState, RunEvent, RunId, RunOnHost, RunOutcome, StuckCode, TurnMode,
+    Waiting, WaitingDirector,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::{NeedsInfoMode, SharedSettings, StuckRetryMode};
@@ -1443,6 +1443,7 @@ pub fn seed(
                 kind,
                 ms,
                 login: login.to_owned(),
+                provider: start::agent_of(&k.seen),
             })
         })
         .collect();
@@ -1725,7 +1726,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         let carried = !carry.is_empty();
         for run in carry {
             let ctx = self.ctx(self.config);
-            let said = match start::advance(&ctx, &run) {
+            let said = match start::advance(&ctx, &run, world.shared) {
                 Ok(StartStep::NeedsMachine { reason }) => format!("{START_WAITS}{reason}"),
                 Ok(step) => format!("carried on from its claim: {step:?}"),
                 Err(error) => ending(error)?,
@@ -2159,7 +2160,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             let resumed = resume::advance(&ctx, run)?;
             let start_waits = matches!(state, None | Some(State::Triage))
                 && matches!(resumed, ResumeStep::Skipped { .. })
-                && start::waits_to_hear(&ctx, &k.seen);
+                && start::waits_to_hear(&ctx, &k.seen, world.shared);
             let goes_on = !start_waits && !matches!(resumed, ResumeStep::NeedsMachine(_));
             if goes_on && waiting && building::waits_for_a_machine(&ctx.ledger.read(run)?) {
                 if waited && !self.take_run() {
@@ -2184,7 +2185,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                         world.shared,
                         world.project.id,
                     )
-                    .heard_in(world.project.id);
+                    .heard_in(world.project.id)
+                    .run_on(world.shared, start::agent_of(&k.seen));
                     let avoid: &[MachineId] = match &placing {
                         resume::Placing::MovedClaim { avoid } => avoid,
                         resume::Placing::Resume { .. } => &[],
@@ -2235,7 +2237,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 if feedback::round_owns(&k.events) {
                     return Ok("the feedback round carries it".into());
                 }
-                Ok(match start::advance(&ctx, run)? {
+                Ok(match start::advance(&ctx, run, world.shared)? {
                     StartStep::NeedsMachine { reason } => format!("{START_WAITS}{reason}"),
                     step => format!("start: {step:?}"),
                 })
@@ -2455,11 +2457,13 @@ impl<'a, 'w> Pass<'a, 'w> {
         // which may have left a step waiting.
         let host_kind = world.project.claims_on();
         let mut host_state = host_kind.and(world.worker.host().and_then(|host| host.host_state()));
+        let on = match self.settings.fleet.codex {
+            Some(_) => Provider::Codex,
+            None => Provider::Claude,
+        };
+        let overflow_kind = world.project.overflow.filter(|_| on.is_claude());
         let overflow_to = |state: Option<&HostState>| {
-            world
-                .project
-                .overflow
-                .map(|kind| vims_out(world, kind, state).map_or(Ok(kind), Err))
+            overflow_kind.map(|kind| vims_out(world, kind, state).map_or(Ok(kind), Err))
         };
         let mut overflow = overflow_to(host_state.as_ref());
         let hidden = |out: &Option<Result<HostKind, String>>| match out {
@@ -2637,7 +2641,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 Vec::new()
             };
             for keep in &mut kept {
-                keep.only_where_heard = world.project.overflow.is_some();
+                keep.only_where_heard = overflow_kind.is_some();
             }
             if taken && !book.take_run(ticket, max) {
                 leave(self, NO_SLOT.into());
@@ -2659,7 +2663,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                         world.shared,
                         world.project.id,
                     )
-                    .heard_in(world.project.id),
+                    .heard_in(world.project.id)
+                    .run_on(world.shared, on),
                     reserved,
                     kept,
                     &[],
@@ -2733,7 +2738,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         self.claimed_on = Some(kind);
                     }
                     let ctx = self.ctx(self.config);
-                    let started = start::advance(&ctx, &run);
+                    let started = start::advance(&ctx, &run, world.shared);
                     let said = match started {
                         Ok(step) => match step {
                             StartStep::Started { .. } => "claimed, session started".to_owned(),

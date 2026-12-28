@@ -293,8 +293,8 @@ use super::progress::{
 };
 use super::resume::BRANCH_REFUSED;
 use super::round::{
-    self, NoApproval, Records, RoundLaunch, RoundStep, archive_old, decision_detail, note_step,
-    stuck_step,
+    self, NoApproval, Records, RoundLaunch, RoundStep, agent_of, archive_old, decision_detail,
+    note_step, stuck_step,
 };
 use super::start::FIRST_PROMPT_COUNT;
 use super::stuck::StuckCode;
@@ -1462,7 +1462,8 @@ fn place_round(
 ) -> Result<Target, placing::Refused> {
     let Some(kind) = Target::claimed_host(seen.machine.as_deref()) else {
         let who = placing::For::project(&ctx.project.fleet_login, shared, ctx.project.id)
-            .heard_in(ctx.project.id);
+            .heard_in(ctx.project.id)
+            .run_on(shared, agent_of(seen));
         return placing::place_claim(ctx.view, shared, who, reserved, &[], &[]);
     };
     let refused = |why: String| placing::Refused {
@@ -4156,7 +4157,6 @@ mod tests {
         }
     }
 
-    mod whole_suite_elsewhere {
     mod codex_builds {
         use super::*;
         use crate::factory::runs::recorded_decision;
@@ -4296,6 +4296,7 @@ mod tests {
         }
     }
 
+    mod whole_suite_elsewhere {
         use super::*;
         use foundry_proto::messages::SUITE_ELSEWHERE_SINCE;
 

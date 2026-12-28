@@ -401,6 +401,9 @@ fn start_request(workspace: WorkspaceId, start: &FactoryStart, first: &Message) 
     if start.suite_elsewhere {
         body["suite_elsewhere"] = true.into();
     }
+    if !start.provider.is_claude() {
+        body["provider"] = start.provider.as_str().into();
+    }
     Request {
         path: format!("/api/workspaces/{workspace}/factory/session"),
         body: Some(body),
@@ -1710,10 +1713,10 @@ mod tests {
                         effort: "high".into(),
                         run: None,
                         suite_elsewhere: false,
+                        provider: foundry_proto::factory::Provider::Claude,
                     };
                     let first = crate::factory::messages::resume_first(None);
                     worker
-                        provider: foundry_proto::factory::Provider::Claude,
                         .resume_session(SessionId(uuid::Uuid::from_u128(9)), start, first, comment)
                         .unwrap_err()
                 };
@@ -1890,10 +1893,10 @@ mod tests {
                 effort: "high".into(),
                 run: None,
                 suite_elsewhere: false,
+                provider: foundry_proto::factory::Provider::Claude,
             },
             &message,
         );
-                provider: foundry_proto::factory::Provider::Claude,
         assert_eq!(start.path, format!("/api/workspaces/{id}/factory/session"));
         assert_eq!(
             keys(&start),
@@ -1952,10 +1955,10 @@ mod tests {
                     effort: "high".into(),
                     run,
                     suite_elsewhere: false,
+                    provider: foundry_proto::factory::Provider::Claude,
                 },
                 &message,
             )
-                    provider: foundry_proto::factory::Provider::Claude,
             .body
             .unwrap()
         }
@@ -1986,10 +1989,10 @@ mod tests {
                 effort: "high".into(),
                 run: None,
                 suite_elsewhere,
+                provider: foundry_proto::factory::Provider::Claude,
             };
             let first = Message {
                 line: "/factory-build o/r#5".into(),
-                provider: foundry_proto::factory::Provider::Claude,
                 body: None,
             };
             [
@@ -2014,9 +2017,6 @@ mod tests {
         }
     }
 
-    mod gate_session {
-        use super::*;
-        use crate::sessions::factory::GateStart;
     mod codex_builds {
         use super::*;
         use foundry_proto::factory::Provider;
@@ -2060,6 +2060,9 @@ mod tests {
         }
     }
 
+    mod gate_session {
+        use super::*;
+        use crate::sessions::factory::GateStart;
 
         #[test]
         fn a_gate_start_is_the_session_route_with_no_login() {
@@ -3568,10 +3571,10 @@ mod tests {
                 effort: "high".into(),
                 run: Some(foundry_proto::factory::RunId::new("a/b", 7, 2).unwrap()),
                 suite_elsewhere: false,
+                provider: foundry_proto::factory::Provider::Claude,
             }
         }
 
-                provider: foundry_proto::factory::Provider::Claude,
         #[test]
         fn the_request_names_the_session_and_carries_the_start_and_the_first_message() {
             let first = Message {

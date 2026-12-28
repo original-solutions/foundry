@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use foundry_proto::director_thread::{DirectorEventKind, DirectorWork, RulingEnd};
-use foundry_proto::factory::{RunEvent, RunId};
+use foundry_proto::factory::{Provider, RunEvent, RunId};
 use foundry_proto::ids::SessionId;
 use foundry_proto::messages::{
     CREATE_LOGIN_SINCE, RULING_RESEND_SINCE, RULING_STOP_SINCE, RULING_UNSEEN_SINCE,
@@ -800,6 +800,7 @@ impl Arbiter<'_, '_> {
             login: &self.ctx.project.fleet_login,
             since,
             now: self.ctx.ledger.now_ms(),
+            provider: Provider::Claude,
         });
         if since.is_none() {
             self.ctx.write_step(

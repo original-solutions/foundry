@@ -241,7 +241,7 @@ async fn serve(State(api): State<Api>, uri: Uri, body: Bytes) -> Response {
 async fn here(api: &Api, worker: Worker, body: Bytes) -> Response {
     let answered = match worker {
         Worker::Create => create(api, &body).await,
-        Worker::Start(id) => start(api, id, &body).await,
+        Worker::Start(id) => start(api, id, &body, CODEX_OPEN.builds).await,
         Worker::End(id) => end(api, id).await,
         Worker::File(id) => file(api, id, &body).await,
         Worker::Review(id) => review(api, id, &body).await,
@@ -259,7 +259,7 @@ async fn here(api: &Api, worker: Worker, body: Bytes) -> Response {
         Worker::CouncilStop(id) => council_stop(api, id).await,
         Worker::Message(id) => message(api, id, &body).await,
         Worker::Turn(id) => turn(api, id, &body).await,
-        Worker::Resume(id) => resume(api, id, &body).await,
+        Worker::Resume(id) => resume(api, id, &body, CODEX_OPEN.builds).await,
         Worker::Resumed(id) => resumed(api, id, &body).await,
         Worker::Tail(id) => tail(api, id).await,
         Worker::ThreadStart(machine) => director_job::start(api, machine, &body).await,
@@ -599,6 +599,7 @@ impl Start {
                 effort: self.effort,
                 run: self.run,
                 suite_elsewhere: self.suite_elsewhere,
+                provider: self.provider,
             }),
             None => Begin::Gate(GateStart {
                 project: self.project,
@@ -624,6 +625,7 @@ impl Start {
             effort: self.effort,
             run: Some(run.clone()),
             suite_elsewhere: self.suite_elsewhere,
+            provider: self.provider,
         };
         Ok((first, run, factory))
     }
@@ -637,8 +639,13 @@ fn read_start(body: &Bytes, codex_open: bool) -> Result<Start, ApiError> {
     Ok(start)
 }
 
-async fn resume(api: &Api, id: SessionId, body: &Bytes) -> Result<Response, ApiError> {
-    let start = read_start(body, CODEX_OPEN.builds)?;
+async fn resume(
+    api: &Api,
+    id: SessionId,
+    body: &Bytes,
+    codex_open: bool,
+) -> Result<Response, ApiError> {
+    let start = read_start(body, codex_open)?;
     let comment = start.comment;
     let (first, run, factory) = start.taken_up()?;
     let (sessions, workspaces) = (api.sessions.clone(), api.workspaces.clone());
@@ -658,6 +665,7 @@ async fn resume(api: &Api, id: SessionId, body: &Bytes) -> Result<Response, ApiE
                 move |resume| async move {
                     workspaces
                         .start_in(resume.workspace, move |worktree| async move {
+                            agent_ready(&starting, factory.provider).await?;
                             starting
                                 .start_factory_resumed(&worktree, &resume, factory, first, comment)
                                 .await
@@ -723,8 +731,23 @@ fn resume_answer(id: SessionId, resumed: FactoryResumed) -> Result<Response, Api
     }
 }
 
-async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
-    let start = read_start(body, CODEX_OPEN.builds)?;
+async fn agent_ready(
+    sessions: &crate::sessions::Sessions,
+    provider: Provider,
+) -> Result<(), ApiError> {
+    if provider != Provider::Codex {
+        return Ok(());
+    }
+    sessions.codex_factory_ready().await.map_err(start_refused)
+}
+
+async fn start(
+    api: &Api,
+    id: WorkspaceId,
+    body: &Bytes,
+    codex_open: bool,
+) -> Result<Response, ApiError> {
+    let start = read_start(body, codex_open)?;
     let project = start.project;
     let (first, factory) = start.begun()?;
     let (sessions, store, me) = (api.sessions.clone(), api.store.clone(), api.peers.me());
@@ -767,6 +790,7 @@ async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Api
             }
             match factory {
                 Begin::Login(factory) => {
+                    agent_ready(&sessions, factory.provider).await?;
                     sessions.start_factory(id, &worktree, factory, first).await
                 }
                 Begin::Gate(gate) => {
@@ -5622,30 +5646,6 @@ mod arbiter {
         answer(api, Worker::ArbiterState(id), state(head)).await
     }
 
-    mod ruling_stop {
-        use super::*;
-
-        fn stop_said(said: &str) -> String {
-            let read: Value = serde_json::from_str(said).unwrap();
-            read["stop"].as_str().unwrap_or_default().to_owned()
-        }
-
-        #[tokio::test]
-        async fn stopping_a_running_ruling_answers_before_post_and_ends_it() {
-            let dir = tempfile::tempdir().unwrap();
-            let (api, _held, id) = held(dir.path());
-            answer(&api, Worker::Arbiter(id), start(|_| {})).await;
-            assert!(api.arbiters.running(id, HEAD));
-            let ended = api.sessions.factory_ends(id);
-
-            let (status, said) = answer(&api, Worker::ArbiterStop(id), Bytes::new()).await;
-
-            assert_eq!(status, StatusCode::OK, "{said}");
-            assert_eq!(stop_said(&said), "before_post", "{said}");
-            assert!(!api.arbiters.running(id, HEAD));
-            assert_eq!(api.sessions.factory_ends(id), ended + 1);
-            assert!(!said.contains(TOKEN), "{said}");
-        }
     mod codex_builds {
         use super::*;
         use crate::accounts::key_name;
@@ -5892,6 +5892,30 @@ mod arbiter {
         }
     }
 
+    mod ruling_stop {
+        use super::*;
+
+        fn stop_said(said: &str) -> String {
+            let read: Value = serde_json::from_str(said).unwrap();
+            read["stop"].as_str().unwrap_or_default().to_owned()
+        }
+
+        #[tokio::test]
+        async fn stopping_a_running_ruling_answers_before_post_and_ends_it() {
+            let dir = tempfile::tempdir().unwrap();
+            let (api, _held, id) = held(dir.path());
+            answer(&api, Worker::Arbiter(id), start(|_| {})).await;
+            assert!(api.arbiters.running(id, HEAD));
+            let ended = api.sessions.factory_ends(id);
+
+            let (status, said) = answer(&api, Worker::ArbiterStop(id), Bytes::new()).await;
+
+            assert_eq!(status, StatusCode::OK, "{said}");
+            assert_eq!(stop_said(&said), "before_post", "{said}");
+            assert!(!api.arbiters.running(id, HEAD));
+            assert_eq!(api.sessions.factory_ends(id), ended + 1);
+            assert!(!said.contains(TOKEN), "{said}");
+        }
 
         #[tokio::test]
         async fn stopping_a_workspace_with_no_ruling_answers_before_post() {

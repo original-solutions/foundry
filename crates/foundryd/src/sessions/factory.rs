@@ -80,6 +80,7 @@ pub struct FactoryStart {
     pub effort: String,
     pub run: Option<RunId>,
     pub suite_elsewhere: bool,
+    pub provider: Provider,
 }
 
 #[derive(Clone, Debug)]
@@ -1346,7 +1347,7 @@ async fn local_launch(
     })
     .await??;
     Ok(FactoryLaunch {
-        provider: Provider::Claude,
+        provider: start.provider,
         id,
         mark: Mark::of(start.project, MarkKind::Build),
         effort: start.effort,
@@ -1448,7 +1449,6 @@ impl Sessions {
         let first_body = first.body;
         tokio::spawn(async move {
             let launch = FactoryLaunch {
-                provider: Provider::Claude,
                 comment,
                 ..local_launch(&inner, &worktree, start, generation, first_body).await?
             };
@@ -1568,7 +1568,7 @@ impl Sessions {
         Ok(seat)
     }
 
-    pub async fn codex_seat_ready(&self) -> Result<(), SessionError> {
+    pub async fn codex_factory_ready(&self) -> Result<(), SessionError> {
         self.inner
             .login
             .choose_codex_for_factory_work(false)

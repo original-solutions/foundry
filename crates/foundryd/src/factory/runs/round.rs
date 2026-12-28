@@ -1,4 +1,4 @@
-use foundry_proto::factory::{RunEvent, RunId};
+use foundry_proto::factory::{Provider, RunEvent, RunId};
 use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 use foundry_proto::messages::FACTORY_RUN_SINCE;
 use foundry_proto::record::{Record, Workspace};
@@ -52,10 +52,25 @@ pub(super) fn run_base(ctx: &RunContext<'_>, seen: &Seen) -> String {
         .unwrap_or_else(|| ctx.config.base.clone())
 }
 
+pub(crate) fn agent_of(seen: &Seen) -> Provider {
+    seen.launch_provider
+        .as_ref()
+        .map_or(Provider::Claude, |on| on.provider)
+}
+
 pub(super) fn model_of(ctx: &RunContext<'_>, seen: &Seen) -> String {
+    if let Some(on) = &seen.launch_provider {
+        return on.model.clone();
+    }
     seen.launch_model
         .clone()
         .unwrap_or_else(|| ctx.settings.fleet.model.clone())
+}
+
+pub(super) fn effort_of(ctx: &RunContext<'_>, seen: &Seen) -> String {
+    seen.launch_provider
+        .as_ref()
+        .map_or_else(|| ctx.settings.fleet.effort.clone(), |on| on.effort.clone())
 }
 
 pub(super) fn note_step(
@@ -426,7 +441,7 @@ impl Launched<'_> {
                 model: Some(model),
                 model_options: Some(vec![ModelOption {
                     id: "effort".into(),
-                    value: OptionValue::Text(ctx.settings.fleet.effort.clone()),
+                    value: OptionValue::Text(effort_of(ctx, self.seen)),
                 }]),
                 resumed_from: self.branch.map(|branch| ResumedFrom {
                     run: self.run.to_string(),
@@ -582,7 +597,8 @@ pub(super) fn start_first(
         project: ctx.project.id,
         login: ctx.acting_login(seen).to_owned(),
         model: model_of(ctx, seen),
-        effort: ctx.settings.fleet.effort.clone(),
+        effort: effort_of(ctx, seen),
+        provider: agent_of(seen),
         run: ctx
             .view
             .protocol(target)
