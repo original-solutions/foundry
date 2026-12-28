@@ -447,6 +447,16 @@ pub fn person_settings_json(curl_config: &Path) -> Value {
     settings
 }
 
+pub fn scheduled_settings_json(curl_config: &Path) -> Value {
+    let mut settings = person_settings_json(curl_config);
+    settings["hooks"][event_name(Hook::PermissionRequest)] = refusing_hook(
+        &post_command(curl_config),
+        ALL_BUT_QUESTIONS,
+        SCHEDULED_PERMISSION_REFUSED,
+    );
+    settings
+}
+
 fn event_name(hook: Hook) -> &'static str {
     hook.name().unwrap_or_default()
 }
@@ -491,6 +501,14 @@ pub const PERMISSION_REFUSED: &str = "Foundry runs this session with nobody to a
      and no command substitution. If there is no other way, end with FACTORY-STOP: stuck and \
      say what the call was.";
 
+pub const SCHEDULED_PERMISSION_REFUSED: &str = "Foundry runs this scheduled task with nobody to \
+     answer a permission prompt, so this call was refused and did not run. Do the step another \
+     way that needs no approval: a removal names its literal paths, with no glob after a cd, no \
+     variable and no command substitution. If there is no other way, go on with the rest of the \
+     task and say in your last message what could not be done.";
+
+const ALL_BUT_QUESTIONS: &str = "^(?!AskUserQuestion$)";
+
 /// What a factory session's settings file holds: [`settings_json`], the key that lets a machine
 /// that never accepted the mode start without Claude Code stopping at the confirmation, and a
 /// `PermissionRequest` hook for every tool.
@@ -518,22 +536,26 @@ fn blocking_hook(command: &str) -> Value {
     }])
 }
 
+fn refusing_hook(command: &str, matcher: &str, message: &str) -> Value {
+    let refusal = json!({"hookSpecificOutput": {
+        "hookEventName": event_name(Hook::PermissionRequest),
+        "decision": {"behavior": "deny", "message": message},
+    }});
+    let command = format!(
+        "{command}; printf '%s' {}",
+        shell_quote(&refusal.to_string())
+    );
+    json!([{"matcher": matcher, "hooks": [{"type": "command", "command": command}]}])
+}
+
 pub const FACTORY_AUTOCOMPACT: &str = "150000";
 
 pub fn factory_settings_around(command: &str, sandbox: Option<&Sandbox>) -> Value {
     let mut settings = settings_around(command);
     settings["enableAllProjectMcpServers"] = json!(false);
     settings["skipDangerousModePermissionPrompt"] = json!(true);
-    let refusal = json!({"hookSpecificOutput": {
-        "hookEventName": event_name(Hook::PermissionRequest),
-        "decision": {"behavior": "deny", "message": PERMISSION_REFUSED},
-    }});
-    let command = format!(
-        "{command}; printf '%s' {}",
-        shell_quote(&refusal.to_string())
-    );
     settings["hooks"][event_name(Hook::PermissionRequest)] =
-        json!([{"matcher": "*", "hooks": [{"type": "command", "command": command}]}]);
+        refusing_hook(command, "*", PERMISSION_REFUSED);
     if let Some(sandbox) = sandbox {
         settings["sandbox"] = sandbox.block();
     }

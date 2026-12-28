@@ -175,6 +175,8 @@ The week is also a way to add one. Point at a day's line and a hollow dot shows 
 
 A schedule made before Foundry had limits reads as 120 minutes and **End it**. If you have a nightly job that takes longer than two hours, change its limit after updating, or Foundry ends it at two hours.
 
+A schedule made before scheduled tasks ran without asking used to follow the Claude Code settings of its machine. After updating, its next run asks nothing and has no sandbox, whatever those settings say. Pause or remove a schedule that you do not want to run like that. The page says so above the schedules: "A run does not ask before it edits a file or runs a command, and it has no sandbox." [Repeat a task on a schedule](getting-started.md#repeat-a-task-on-a-schedule) says what a run can reach.
+
 **History**, under the row, lists that schedule's runs: the time each was due, the machine it ran on, how it ended and how long it took, then each thing that happened to it with its time. A time that fired but started nothing reads `fired at` with its time and `not started`. A run whose transcript file is no longer on its machine reads `transcript gone`. With no runs it says "No runs yet."
 
 **Remove** asks first. Click **Remove schedule** to confirm, or **Cancel**. A removed schedule is gone from every machine.
