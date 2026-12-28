@@ -144,6 +144,8 @@ export function codexPick(reported: AgentHeldModel[] | undefined, model: string 
 export const CODEX_SKILLS = "Codex reads its own skills folder, not this machine's skills hub.";
 export const ANTIGRAVITY_SKILLS = "Antigravity reads its own skills folder, not this machine's skills hub.";
 
+export const GROK_DEFAULT_MODEL = "Grok's own default";
+
 export const GROK_SKILLS = "Grok reads its own skills folders, not this machine's skills hub.";
 
 export const notInstalled = (provider: SessionProvider, machine: string) => `${providerLabel(provider)} is not installed on ${machine}.`;

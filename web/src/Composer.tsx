@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
-import { agentsOn, ANTIGRAVITY_SKILLS, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexPick, GROK_BUTTONS, GROK_SKILLS, grokAccounts, grokRefusal, providerLabel, providerOn, sessionDefaults, startEffort } from "./accounts";
+import { agentsOn, ANTIGRAVITY_SKILLS, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexPick, GROK_BUTTONS, GROK_DEFAULT_MODEL, GROK_SKILLS, grokAccounts, grokRefusal, providerLabel, providerOn, sessionDefaults, startEffort } from "./accounts";
 import { AddAccount, useAntigravitySignIn, Words, type AddAccountOpen } from "./AddAccount";
 import { ChevronIcon, ChevronUpIcon } from "./accountIcons";
 import { AttachButton, addFiles, FileChips, removeFile } from "./Attachments";
@@ -152,6 +152,7 @@ export function Composer({
   const sentEffort = agent ? agent.effort : takesEffort ? effort : undefined;
   const shownModel = agent ? agent.model : model;
   const startModel = shownModel.trim();
+  const namedModel = shownModel || (grok ? GROK_DEFAULT_MODEL : "");
   const startName = startModel || providerLabel(provider);
   const sent = each.run.isPending ? each.run.variables : undefined;
   const busy = create.isPending || each.run.isPending || sched.pending;
@@ -404,8 +405,8 @@ export function Composer({
                 }}
                 onModel={(picked) => change({ claude: { model: picked }, codex: { codexModel: picked }, antigravity: { antigravityModel: picked }, grok: { grokModel: picked } }[provider])}
                 trigger={(open) => (
-                  <button type="button" aria-label={`Model ${grok ? shownModel || "Grok's own default" : shownModel}`} className={`${inlineField} flex items-center gap-1`}>
-                    {agent ? shownModel || (grok ? "Grok's own default" : "Model name") : shownModel}
+                  <button type="button" aria-label={`Model ${namedModel}`} className={`${inlineField} flex items-center gap-1`}>
+                    {namedModel || (agent ? "Model name" : "")}
                     {open ? <ChevronUpIcon className="text-(--set-muted)" /> : <ChevronIcon className="text-(--set-muted)" />}
                   </button>
                 )}
@@ -427,7 +428,7 @@ export function Composer({
             {grokHeld.length > 0 && (
               <label className="flex items-center gap-1.5">
                 on
-                <select aria-label="Account" value={grokAccount?.identity} onChange={(e) => change({ grokAccount: e.target.value })} className={`${inlineField} max-w-48 truncate`}>
+                <select aria-label="Account" value={grokAccount?.identity} onChange={(e) => change({ grokAccount: e.target.value })} className={`${inlineField} max-w-48 truncate font-sans`}>
                   {grokHeld.map((record) => (
                     <option key={record.identity} value={record.identity}>
                       {record.email}
@@ -637,7 +638,7 @@ export function Composer({
         <AddAccount
           open={signingIn}
           onClose={() => setSigningIn(undefined)}
-          machines={(listed.data?.machines ?? []).map((m) => ({ id: m.id, name: m.name, listed: true, status: m.online ? "online" : "offline", sample: null, workspaces: [] }))}
+          machines={view?.machines ?? []}
           here={view?.here}
           fleet={view?.state}
         />

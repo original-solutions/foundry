@@ -143,7 +143,8 @@ function lackingOn(provider: SignInProvider, fleet: AgentFleet | undefined, here
 
 type OnStarted = (machine: string, started: SignInStarted) => void;
 
-function SignInForm({ provider, open, machines, fleet, here, pinned, onStarted }: { provider: SignInProvider; open: AddAccountOpen; machines: MachineView[]; fleet?: AgentFleet; here?: string; pinned?: boolean; onStarted: OnStarted }) {
+function SignInForm({ provider, open, machines: all, fleet, here, pinned, onStarted }: { provider: SignInProvider; open: AddAccountOpen; machines: MachineView[]; fleet?: AgentFleet; here?: string; pinned?: boolean; onStarted: OnStarted }) {
+  const machines = provider === "grok" && open.email !== undefined && open.selected !== undefined ? all.filter((m) => m.id === open.selected) : all;
   const held = new Set(open.held ?? []);
   const lacking = (id: string) => lackingOn(provider, fleet, here, id);
   const older = provider === "grok" ? machines.filter((m) => m.status === "online" && grokOn(fleet, here, m.id) === "older") : [];

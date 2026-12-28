@@ -576,15 +576,20 @@ function AntigravitySection({ state, machines, here }: Pick<PageProps, "state" |
   );
 }
 
-function GrokRow({ account, machine, older, pending, onSignIn, onRemove }: { account: AccountRecord; machine: string; older: boolean; pending: boolean; onSignIn: () => void; onRemove: () => void }) {
+function GrokRow({ account, machine, older, onSignIn, onLeaving }: { account: AccountRecord; machine: string; older: boolean; onSignIn: () => void; onLeaving: (leaving: boolean) => void }) {
+  const remove = useMutation({
+    mutationFn: () => removeAccount(account.owner, account.id),
+    onMutate: () => onLeaving(true),
+    onError: () => onLeaving(false),
+  });
   return (
-    <li className="flex w-full items-center gap-3 border-b border-(--set-border) p-3.5 last:border-b-0 max-md:flex-wrap">
+    <li className={`flex w-full items-center gap-3 border-b border-(--set-border) p-3.5 last:border-b-0 ${remove.error ? "flex-wrap" : "max-md:flex-wrap"}`}>
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
         <span className="min-w-0 text-[13px] font-semibold break-words text-(--set-text)">{account.email}</span>
         <span className="font-flow-mono text-[11px] whitespace-nowrap text-(--set-muted)">{machine}</span>
         <span className="flex items-center gap-1.5">
           <span aria-hidden="true" className={`size-1.5 rounded-[3px] ${dots[account.status]}`} />
-          <span className="text-[11px] whitespace-nowrap text-(--set-muted)">{words[account.status]}</span>
+          <span className={`text-[11px] whitespace-nowrap ${tones[account.status]}`}>{words[account.status]}</span>
         </span>
       </div>
       {older ? (
@@ -592,25 +597,30 @@ function GrokRow({ account, machine, older, pending, onSignIn, onRemove }: { acc
       ) : (
         <div className="flex items-center gap-2">
           <RowButton onClick={onSignIn}>Sign in again</RowButton>
-          <RemoveButton email={account.email} consequence={`Its folder on ${machine} stays, with its sign-in and conversations. Running sessions are not touched.`} pending={pending} onConfirm={onRemove} />
+          <RemoveButton email={account.email} consequence={`Its folder on ${machine} stays, with its sign-in and conversations. Running sessions are not touched.`} pending={remove.isPending} onConfirm={() => remove.mutate()} />
         </div>
       )}
+      {remove.error && <Refusal message={remove.error.message} className="w-full" />}
     </li>
   );
 }
 
-function GrokSection({ state, machines, here, onAdd }: Pick<PageProps, "state" | "machines" | "here"> & { onAdd: (open: AddAccountOpen) => void }) {
+function GrokSection({ state, machines, here, onAdd, onGone }: Pick<PageProps, "state" | "machines" | "here"> & { onAdd: (open: AddAccountOpen) => void; onGone: () => void }) {
   const heading = useId();
-  const remove = useMutation({ mutationFn: ({ machine, id }: { machine: string; id: string }) => removeAccount(machine, id) });
+  const leaving = useRef(new Set<string>());
   const rows = machines
     .flatMap(({ id, name }) => grokAccounts(state.accounts, id).map((account) => ({ account, name })))
     .sort((a, b) => a.account.email.localeCompare(b.account.email) || a.name.localeCompare(b.name));
   const label = providerLabel("grok");
+  useEffect(() => {
+    const gone = [...leaving.current].filter((id) => !rows.some(({ account }) => account.id === id));
+    for (const id of gone) leaving.current.delete(id);
+    if (gone.length > 0 && lostFocus()) onGone();
+  });
   return (
     <section aria-labelledby={heading} className="flex w-full flex-col items-start">
       <SectionHead id={heading} title={label} />
       <div className="flex w-full flex-col items-start pt-3">
-        {remove.error && <Refusal message={remove.error.message} className="pb-3" />}
         {rows.length === 0 ? (
           <p className="text-[12px] leading-[17px] text-(--set-dim)">{`No ${label} accounts`}</p>
         ) : (
@@ -621,9 +631,8 @@ function GrokSection({ state, machines, here, onAdd }: Pick<PageProps, "state" |
                 account={account}
                 machine={name}
                 older={grokOn(state, here, account.owner) === "older"}
-                pending={remove.isPending && remove.variables.id === account.id}
                 onSignIn={() => onAdd({ provider: "grok", selected: account.owner, email: account.email })}
-                onRemove={() => remove.mutate({ machine: account.owner, id: account.id })}
+                onLeaving={(on) => (on ? leaving.current.add(account.id) : leaving.current.delete(account.id))}
               />
             ))}
           </ul>
@@ -724,7 +733,7 @@ export function SettingsAccounts(props: PageProps) {
         </ProviderSection>
         {CODEX_OPEN.sessions && <ProviderSection provider="codex" {...shared} onAct={land} />}
         {ANTIGRAVITY_OPEN && <AntigravitySection state={state} machines={machines} here={props.here} />}
-        {GROK_OPEN && <GrokSection state={state} machines={machines} here={props.here} onAdd={setAdding} />}
+        {GROK_OPEN && <GrokSection state={state} machines={machines} here={props.here} onAdd={setAdding} onGone={() => add.current?.focus()} />}
       </div>
       <Add open={adding} onClose={() => setAdding(undefined)} machines={machines} here={props.here} fleet={state} />
     </div>

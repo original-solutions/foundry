@@ -1,7 +1,7 @@
 import { useState, type ReactElement, type ReactNode } from "react";
 import { Popover } from "radix-ui";
 import { CheckIcon, PencilIcon, SearchIcon } from "./accountIcons";
-import { KNOWN_MODELS, providerLabel, type SessionProvider } from "./accounts";
+import { GROK_DEFAULT_MODEL, KNOWN_MODELS, providerLabel, type SessionProvider } from "./accounts";
 import { outlined, shadow } from "./AddAccount";
 
 export const popover = `z-50 flex items-start overflow-hidden rounded-[10px] bg-(--set-card) font-flow leading-[normal] ${shadow} ${outlined}`;
@@ -165,7 +165,7 @@ export function ModelPicker({
             <ProviderRail {...(providers ?? { current: "claude", offered: false, onPick: () => {} })} />
           </div>
           <div className="flex min-h-0 min-w-0 flex-1 flex-col items-start self-stretch max-md:w-full">
-            {models?.length === 0 ? <TypedModel model={model} empty={provider === "grok" ? "Grok's own default" : "Model name"} onModel={onModel} onDone={done} /> : <ModelRows key={provider} model={model} models={models} onPick={pick} />}
+            {models?.length === 0 ? <TypedModel model={model} empty={provider === "grok" ? GROK_DEFAULT_MODEL : "Model name"} onModel={onModel} onDone={done} /> : <ModelRows key={provider} model={model} models={models} onPick={pick} />}
             {children}
           </div>
         </Popover.Content>
