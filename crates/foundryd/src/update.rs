@@ -94,6 +94,8 @@ const VERSION_LIMIT: Duration = Duration::from_secs(10);
 
 const OUTPUT_LIMIT: usize = 1024 * 1024;
 
+const KEEP_VERSIONS: usize = 3;
+
 /// Set once this daemon has run long enough to be healthy; the watchdog reads it.
 static HEALTHY: AtomicBool = AtomicBool::new(false);
 
@@ -560,6 +562,7 @@ fn mark_healthy(home: &Path, running: &str) -> bool {
             state.trial = None;
             save(home, &state)?;
         }
+        prune_versions(home, running, &state);
         Ok(())
     });
     if let Err(error) = result {
@@ -567,6 +570,36 @@ fn mark_healthy(home: &Path, running: &str) -> bool {
         return false;
     }
     true
+}
+
+fn prune_versions(home: &Path, running: &str, state: &State) {
+    let Ok(entries) = fs::read_dir(home.join("versions")) else {
+        return;
+    };
+    let current = current_version(home);
+    let mut pinned = vec![running];
+    pinned.extend(current.as_deref());
+    pinned.extend(state.ready.as_deref().and_then(tag_version));
+    if let Some(trial) = &state.trial {
+        pinned.extend([trial.version.as_str(), trial.previous.as_str()]);
+    }
+    let mut unpacked: Vec<_> = entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            Some((parse(&name)?, name, entry.path()))
+        })
+        .collect();
+    unpacked.sort_unstable_by(|a, b| b.cmp(a));
+    for (_, name, path) in unpacked.into_iter().skip(KEEP_VERSIONS) {
+        if pinned.contains(&name.as_str()) {
+            continue;
+        }
+        if let Err(error) = fs::remove_dir_all(&path) {
+            tracing::warn!("cannot remove the old version {name}, leaving it: {error}");
+        }
+    }
 }
 
 /// True when `version` is lower than `before`, the version `current` named.
