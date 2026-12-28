@@ -664,7 +664,7 @@ export function SettingsAccounts(props: PageProps) {
         {CODEX_OPEN.sessions && <ProviderSection provider="codex" {...shared} onAct={land} />}
         {ANTIGRAVITY_OPEN && <AntigravitySection state={state} machines={machines} here={props.here} />}
       </div>
-      <Add open={adding} onClose={() => setAdding(undefined)} machines={machines} here={props.here} />
+      <Add open={adding} onClose={() => setAdding(undefined)} machines={machines} here={props.here} fleet={state} />
     </div>
   );
 }

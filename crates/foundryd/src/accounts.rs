@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -71,6 +71,8 @@ pub const NOT_CHECKED: &str = "The sign-in could not be checked, so no account w
 
 pub const NOT_KEPT: &str = "The login worked, but the account could not be kept on this machine, so it was not added. Start the sign-in again; if it fails again, this machine's daemon log says why.";
 
+pub const NO_CODEX: &str =
+    "Codex is not installed on this machine. Install it there, then start the sign-in again.";
 pub const CODEX_NOT_SIGNED_IN: &str = "The sign-in ended before Codex was signed in, so no account was added. Start it again and finish the sign-in in its terminal.";
 
 pub const AGAIN_NOT_SIGNED_IN: &str =
@@ -192,6 +194,22 @@ pub enum SignInError {
     Order(#[from] NotOrdered),
     #[error("Foundry could not reach the rest of the fleet. Try again.")]
     Unreached,
+    #[error("{NO_CODEX}")]
+    NoCodex,
+}
+
+fn lacks_program(command: &[String], search: Option<&OsStr>) -> bool {
+    let there = |path: &Path| match std::fs::metadata(path) {
+        Ok(found) => found.is_file(),
+        Err(error) => error.kind() == io::ErrorKind::PermissionDenied,
+    };
+    match (command.first(), search) {
+        (Some(program), _) if program.contains('/') => !there(Path::new(program)),
+        (Some(program), Some(search)) => !std::env::split_paths(search)
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .any(|dir| there(&dir.join(program))),
+        (None, _) | (_, None) => false,
+    }
 }
 
 #[derive(Clone)]
@@ -319,6 +337,15 @@ impl SignIns {
         device_auth: bool,
     ) -> Result<(AccountId, TerminalId), SignInError> {
         let inner = &self.inner;
+        let command = inner.codex().to_vec();
+        let lacking = tokio::task::spawn_blocking(move || {
+            lacks_program(&command, std::env::var_os("PATH").as_deref())
+        })
+        .await
+        .unwrap_or(false);
+        if lacking {
+            return Err(SignInError::NoCodex);
+        }
         let id = AccountId::random();
         let sign_in = SignIn {
             identity: IdentityKey::new("chatgpt", label),
@@ -4970,6 +4997,28 @@ pub(crate) mod codex_sign_in {
             let error = rig.sign_ins.start_codex("Work", false).await.unwrap_err();
 
             assert!(matches!(error, SignInError::Terminal(_)), "{error}");
+        }
+
+        #[test]
+        fn a_program_is_looked_for_in_every_folder_of_the_search_path() {
+            let root = tempfile::tempdir().unwrap();
+            let [empty, folder, dangling, holds] =
+                ["empty", "folder", "dangling", "holds"].map(|name| root.path().join(name));
+            for dir in [&empty, &folder, &dangling, &holds] {
+                std::fs::create_dir(dir).unwrap();
+            }
+            std::fs::create_dir(folder.join("codex")).unwrap();
+            std::os::unix::fs::symlink(root.path().join("gone"), dangling.join("codex")).unwrap();
+            std::fs::write(holds.join("codex"), "").unwrap();
+            let lacks = |dirs: &[&Path]| {
+                let search = std::env::join_paths(dirs).unwrap();
+                lacks_program(&["codex".to_owned()], Some(&search))
+            };
+
+            assert!(lacks(&[&empty, &folder, &dangling]));
+            assert!(!lacks(&[&empty, &folder, &dangling, &holds]));
+            assert!(!lacks_program(&["codex".to_owned()], None));
+            assert!(!lacks_program(&[], Some(holds.as_os_str())));
         }
     }
 

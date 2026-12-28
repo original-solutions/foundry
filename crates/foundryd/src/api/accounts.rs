@@ -304,6 +304,9 @@ async fn started(
             "terminal": terminal,
         }))
         .into_response(),
+        Err(cause @ SignInError::NoCodex) => {
+            error(StatusCode::SERVICE_UNAVAILABLE, cause.to_string())
+        }
         Err(cause @ SignInError::Order(NotOrdered::Refused(_))) => {
             error(StatusCode::BAD_GATEWAY, cause.to_string())
         }

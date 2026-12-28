@@ -6,7 +6,7 @@ import { ApiError } from "./api";
 import { Unconfirmed } from "./machineSecrets";
 import { fieldLook, useReturnFocus } from "./Modal";
 import { rove } from "./roving";
-import { addKey, cancelSignIn, planName, providerLabel, signInOutcome, startSignIn, type SignInOutcome, type SignInRequest, type SignInStarted } from "./accounts";
+import { addKey, cancelSignIn, codexOn, planName, providerLabel, signInOutcome, startSignIn, type AgentFleet, type SignInOutcome, type SignInRequest, type SignInStarted } from "./accounts";
 import type { MachineView } from "./fleet";
 import { newId } from "./projectApi";
 import { TerminalPane } from "./TerminalPane";
@@ -56,16 +56,17 @@ function Done() {
   );
 }
 
-function Status({ online, held }: { online: boolean; held: boolean }) {
+function Status({ online, held, lacking }: { online: boolean; held: boolean; lacking: boolean }) {
+  const words = !online ? "Offline" : held ? "signed in" : lacking ? "Codex not installed" : "online";
   return (
     <span className="flex shrink-0 items-center gap-1.5">
-      <span aria-hidden="true" className={`size-1.5 rounded-[3px] ${online ? "bg-(--set-ok)" : "bg-(--set-dim)"}`} />
-      <span className="text-[12px] whitespace-nowrap text-(--set-muted)">{!online ? "Offline" : held ? "signed in" : "online"}</span>
+      <span aria-hidden="true" className={`size-1.5 rounded-[3px] ${online && (held || !lacking) ? "bg-(--set-ok)" : "bg-(--set-dim)"}`} />
+      <span className="text-[12px] whitespace-nowrap text-(--set-muted)">{words}</span>
     </span>
   );
 }
 
-function MachineRow({ machine, checked, stop, held, last, onPick }: { machine: MachineView; checked: boolean; stop: boolean; held: boolean; last: boolean; onPick: () => void }) {
+function MachineRow({ machine, checked, stop, held, lacking, last, onPick }: { machine: MachineView; checked: boolean; stop: boolean; held: boolean; lacking: boolean; last: boolean; onPick: () => void }) {
   const online = machine.status === "online";
   const shape = last ? "w-full" : "w-full border-b border-(--set-border)";
   return (
@@ -75,7 +76,7 @@ function MachineRow({ machine, checked, stop, held, last, onPick }: { machine: M
       aria-checked={checked}
       aria-label={machine.name}
       tabIndex={stop ? 0 : -1}
-      disabled={!online || held}
+      disabled={!online || held || lacking}
       onClick={onPick}
       className={`flex shrink-0 items-center gap-2.5 px-3 py-[11px] text-left disabled:cursor-not-allowed disabled:opacity-50 ${shape} ${checked ? "bg-(--set-raised)" : ""}`}
     >
@@ -84,7 +85,7 @@ function MachineRow({ machine, checked, stop, held, last, onPick }: { machine: M
         className={`size-3.5 shrink-0 rounded-[7px] outline-solid ${checked ? "outline-4 outline-offset-[-2px] outline-(--set-accent)" : "outline-1 outline-offset-[-0.5px] outline-(--set-dim)"}`}
       />
       <span className="flex-1 font-flow-mono text-[13px] text-(--set-text)">{machine.name}</span>
-      <Status online={online} held={held} />
+      <Status online={online} held={held} lacking={lacking} />
     </button>
   );
 }
@@ -134,11 +135,12 @@ export function Words({ surface = "bg-(--set-raised)", children }: { surface?: s
 
 type OnStarted = (machine: string, started: SignInStarted) => void;
 
-function SignInForm({ provider, open, machines, pinned, onStarted }: { provider: AddProvider; open: AddAccountOpen; machines: MachineView[]; pinned?: boolean; onStarted: OnStarted }) {
+function SignInForm({ provider, open, machines, fleet, here, pinned, onStarted }: { provider: AddProvider; open: AddAccountOpen; machines: MachineView[]; fleet?: AgentFleet; here?: string; pinned?: boolean; onStarted: OnStarted }) {
   const held = new Set(open.held ?? []);
-  const choosable = (id: string | undefined) => id !== undefined && !held.has(id) && machines.some((m) => m.id === id && m.status === "online");
+  const lacking = (id: string) => provider === "codex" && codexOn(fleet, here, id) === "missing";
+  const choosable = (id: string | undefined) => id !== undefined && !held.has(id) && !lacking(id) && machines.some((m) => m.id === id && m.status === "online");
   const online = machines.filter((m) => m.status === "online");
-  const only = held.size === 0 && online.length === 1 ? online[0].id : undefined;
+  const only = held.size === 0 && online.length === 1 && choosable(online[0].id) ? online[0].id : undefined;
   const [selected, setSelected] = useState(() => (choosable(open.selected) ? open.selected : only));
   const [typed, setTyped] = useState("");
   const stop = choosable(selected) ? selected : machines.find((m) => choosable(m.id))?.id;
@@ -165,7 +167,7 @@ function SignInForm({ provider, open, machines, pinned, onStarted }: { provider:
         <p className="w-full text-[13px] leading-[19px] text-(--set-muted)">{signInWords[provider]}</p>
         <div role="radiogroup" aria-label="Machine" onKeyDown={(event) => rove(event, "[role=radio]:not(:disabled)")?.click()} className={`flex w-full shrink-0 flex-col items-start overflow-hidden rounded-lg ${outlined}`}>
           {machines.map((m, at) => (
-            <MachineRow key={m.id} machine={m} checked={m.id === selected} stop={m.id === stop} held={held.has(m.id)} last={at === machines.length - 1} onPick={() => setSelected(m.id)} />
+            <MachineRow key={m.id} machine={m} checked={m.id === selected} stop={m.id === stop} held={held.has(m.id)} lacking={lacking(m.id)} last={at === machines.length - 1} onPick={() => setSelected(m.id)} />
           ))}
         </div>
         {start.error && (
@@ -385,7 +387,7 @@ const methods: { value: AddMethod; label: string }[] = [
 
 const tall: CSSProperties = { top: "max(16px, calc(50vh - 360px))", maxHeight: "calc(100dvh - max(16px, calc(50vh - 360px)) - 16px)" };
 
-function Choose({ open, title, machines, onStarted }: { open: AddAccountOpen; title: string; machines: MachineView[]; onStarted: OnStarted }) {
+function Choose({ open, title, machines, fleet, here, onStarted }: { open: AddAccountOpen; title: string; machines: MachineView[]; fleet?: AgentFleet; here?: string; onStarted: OnStarted }) {
   const [provider, setProvider] = useState<AddProvider>(open.provider ?? "claude");
   const [method, setMethod] = useState<AddMethod>(open.method ?? "sign_in");
   const [sending, setSending] = useState(false);
@@ -408,7 +410,7 @@ function Choose({ open, title, machines, onStarted }: { open: AddAccountOpen; ti
           </div>
         )}
         {method === "sign_in" ? (
-          <SignInForm key={provider} provider={provider} open={open} machines={machines} pinned onStarted={onStarted} />
+          <SignInForm key={provider} provider={provider} open={open} machines={machines} fleet={fleet} here={here} pinned onStarted={onStarted} />
         ) : (
           <KeyForm key={`${provider}-${method}`} provider={provider} endpoint={method === "endpoint"} open={open} machines={machines} sending={sending} onSending={setSending} />
         )}
@@ -546,6 +548,7 @@ interface AddProps {
   onSignedIn?: () => void;
   machines: MachineView[];
   here?: string;
+  fleet?: AgentFleet;
 }
 
 function SignInDialog({ open, onClose, onSignedIn, machines, here, title, children }: AddProps & { title: string; children: (open: AddAccountOpen, onStarted: OnStarted) => ReactNode }) {
@@ -598,7 +601,7 @@ export function AddAccount(props: AddProps) {
   const title = addTitle(props.open);
   return (
     <SignInDialog {...props} title={title}>
-      {(open, onStarted) => <Choose open={open} title={title} machines={props.machines} onStarted={onStarted} />}
+      {(open, onStarted) => <Choose open={open} title={title} machines={props.machines} fleet={props.fleet} here={props.here} onStarted={onStarted} />}
     </SignInDialog>
   );
 }
