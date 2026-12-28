@@ -601,12 +601,17 @@ impl Conversation {
 
     fn statuses(&self, settings: &SharedSettings) -> Result<String, StoreError> {
         let online = (self.online)();
+        let on: HashSet<_> = status::factory_on(settings).map(|one| one.id).collect();
         let (mut names, mut lines) = (Vec::new(), Vec::new());
         for project in &settings.projects {
             let statuses = self.lock().statuses(project.id)?;
             if let Some((_, status)) = status::believed(&statuses, &online, self.me) {
                 names.push(project.name.as_str());
-                lines.push(vec![status_line(project, status)]);
+                lines.push(vec![if on.contains(&project.id) {
+                    status_line(project, status)
+                } else {
+                    status_line(project, &switched_off(status))
+                }]);
             }
         }
         Ok(cut_statuses(&names, &lines))
@@ -872,6 +877,16 @@ fn ruling_in_flight(events: &[RunEvent]) -> bool {
             Step::RulingSaved { .. } | Step::RulingEnded { .. } | Step::TurnRead { .. } => false,
             _ => asked,
         })
+}
+
+fn switched_off(last: &FactoryStatus) -> FactoryStatus {
+    FactoryStatus {
+        holds: false,
+        not_holding: None,
+        idle: Some("its factory is off".into()),
+        runs: Vec::new(),
+        ..last.clone()
+    }
 }
 
 fn status_line(project: &settings::Project, status: &FactoryStatus) -> String {
@@ -3324,8 +3339,8 @@ mod tests {
 
     mod factory_status_file {
         use foundry_proto::factory::{
-            FactoryStatus, FinishedRun, HeldUp, HeldUpKind, LiveRun, NotHolding, PrEnd,
-            RunActivity, RunOutcome, StuckCode,
+            FactoryStatus, FinishedRun, HeldUp, HeldUpKind, HostOptions, LiveRun, NotHolding,
+            PrEnd, ProjectFactory, ProjectHost, RunActivity, RunOutcome, StuckCode, VimsOptions,
         };
         use serde_json::{Value, json};
 
@@ -3339,6 +3354,21 @@ mod tests {
 
         fn project(n: u128) -> ProjectId {
             ProjectId(Uuid::from_u128(n))
+        }
+
+        fn switch(rig: &Rig, n: u128, on: bool) {
+            rig.settings(|settings| {
+                let factory = ProjectFactory {
+                    on,
+                    ..ProjectFactory::default()
+                };
+                settings.project_factory.insert(project(n), factory);
+            });
+        }
+
+        fn switched_on(rig: Rig) -> Rig {
+            switch(&rig, 91, true);
+            rig
         }
 
         fn run(issue: u64) -> RunId {
@@ -3413,7 +3443,7 @@ mod tests {
 
         #[test]
         fn each_turn_is_given_the_runs_of_its_projects_with_their_secrets_hidden() {
-            let mut rig = Rig::hides(hiding(TOKEN));
+            let mut rig = switched_on(Rig::hides(hiding(TOKEN)));
             let one = FactoryStatus {
                 idle: None,
                 runs: vec![live()],
@@ -3483,7 +3513,7 @@ mod tests {
                 ((false, 4, 1), (false, 3, 9), "false 4 1"),
                 ((false, 3, 9), (false, 4, 1), "false 3 9"),
             ];
-            let mut rig = Rig::new();
+            let mut rig = switched_on(Rig::new());
             named(&rig, 92..=98);
             for (n, (mine, theirs, _)) in (91..).zip(cases) {
                 for (owner, (holds, generation, pass)) in [(ME, mine), (OTHER, theirs)] {
@@ -3498,7 +3528,7 @@ mod tests {
 
         #[test]
         fn an_offline_holders_status_never_hides_the_acting_coordinators() {
-            let mut rig = Rig::new();
+            let mut rig = switched_on(Rig::new());
             let old = FactoryStatus {
                 runs: vec![live()],
                 ..status(project(91), true, 3, 7)
@@ -3511,6 +3541,8 @@ mod tests {
             let (_, start) = rig.starts().remove(0);
             let lines = parsed(text(&start.files, FILE));
             assert_eq!(lines.len(), 1);
+            assert_eq!(lines[0]["holds"], false);
+            assert_eq!(lines[0]["not_holding"], Value::Null);
             assert_eq!(lines[0]["idle"], "false 0 1");
             assert_eq!(lines[0]["runs"], json!([]));
 
@@ -3538,7 +3570,7 @@ mod tests {
                     json!({ "kind": "held_by", "machine": machine(OTHER), "generation": 4 }),
                 ),
             ] {
-                let mut rig = Rig::new();
+                let mut rig = switched_on(Rig::new());
                 writes(&mut rig, ME, not_holding(project(91), why));
                 let lines = parsed(&given(&mut rig));
                 assert_eq!(lines.len(), 1);
@@ -3549,21 +3581,72 @@ mod tests {
         }
 
         fn named(rig: &Rig, projects: impl IntoIterator<Item = u128>) {
-            rig.settings(|settings| {
-                settings
-                    .projects
-                    .extend(projects.into_iter().map(|n| Project {
+            for n in projects {
+                rig.settings(|settings| {
+                    settings.projects.push(Project {
                         id: project(n),
                         name: format!("p{n}"),
                         repo: format!("https://github.com/tom/p{n}"),
-                    }));
-            });
+                    });
+                });
+                switch(rig, n, true);
+            }
+        }
+
+        #[test]
+        fn a_project_whose_switches_are_off_holds_no_lease_and_runs_nothing() {
+            for (factory, host, runs) in [
+                (true, false, true),
+                (false, true, true),
+                (true, true, true),
+                (false, false, false),
+            ] {
+                let mut rig = Rig::new();
+                switch(&rig, 91, factory);
+                rig.settings(|settings| {
+                    let host = ProjectHost {
+                        on: host,
+                        paused: false,
+                        login: "tom".into(),
+                        options: HostOptions::Vims(VimsOptions::default()),
+                    };
+                    settings.project_host.insert(project(91), host);
+                });
+                let last = FactoryStatus {
+                    idle: None,
+                    not_holding: Some(NotHolding::NoToken {
+                        login: "tom".into(),
+                    }),
+                    runs: vec![live()],
+                    held_up: vec![stuck("gate red")],
+                    finished: vec![finished("Done")],
+                    ..status(project(91), true, 3, 7)
+                };
+                writes(&mut rig, ME, last);
+
+                let lines = parsed(&given(&mut rig));
+                let case = format!("factory {factory}, host {host}");
+                assert_eq!(lines.len(), 1, "{case}");
+                let line = &lines[0];
+                assert_eq!(line["holds"], runs, "{case}");
+                assert_eq!(line["not_holding"].is_null(), !runs, "{case}");
+                let idle = if runs {
+                    Value::Null
+                } else {
+                    json!("its factory is off")
+                };
+                assert_eq!(line["idle"], idle, "{case}");
+                let live = line["runs"].as_array().unwrap().len();
+                assert_eq!(live, usize::from(runs), "{case}");
+                assert_eq!(line["held_up"][0]["reason"], "gate red", "{case}");
+                assert_eq!(line["finished"][0]["title"], "Done", "{case}");
+            }
         }
 
         #[test]
         fn two_equal_statuses_give_the_lowest_machines_as_the_factory_page_does() {
             for owners in [[ME, OTHER], [OTHER, ME]] {
-                let mut rig = Rig::new();
+                let mut rig = switched_on(Rig::new());
                 for owner in owners {
                     let status = FactoryStatus {
                         idle: Some(owner.to_string()),
@@ -3578,10 +3661,10 @@ mod tests {
 
         #[test]
         fn a_project_with_no_status_has_no_line() {
-            let mut rig = Rig::new();
+            let mut rig = switched_on(Rig::new());
             assert_eq!(given(&mut rig), "");
 
-            let mut rig = Rig::new();
+            let mut rig = switched_on(Rig::new());
             named(&rig, [92]);
             writes(&mut rig, OTHER, status(project(92), true, 1, 1));
             let lines = parsed(&given(&mut rig));
@@ -3591,7 +3674,7 @@ mod tests {
 
         #[test]
         fn a_large_status_set_is_cut_under_the_limit_and_says_what_was_left_out() {
-            let mut rig = Rig::new();
+            let mut rig = switched_on(Rig::new());
             named(&rig, 92..=95);
             for (n, bytes) in [
                 (92, RECORDS_BYTES),
