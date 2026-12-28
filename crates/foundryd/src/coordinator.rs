@@ -12962,43 +12962,51 @@ mod tests {
             }
         }
 
+        async fn refused_with_nothing_changed(
+            coordinator: &Arc<Coordinator>,
+            edits: Vec<Edit>,
+            sentence: &str,
+        ) {
+            for (n, provider, kind, identity) in [
+                (1, Provider::Claude, AccountKind::Subscription, claude()),
+                (2, Provider::Claude, AccountKind::ApiKey, key()),
+                (3, Provider::Codex, AccountKind::Subscription, chatgpt()),
+                (4, Provider::Codex, AccountKind::ApiKey, key()),
+            ] {
+                let account = account_of(id(A), n, provider, kind, identity);
+                hold(coordinator, account);
+            }
+            let claude = RunningClaude::start(coordinator).await;
+            let now = || {
+                let store = lock(&coordinator.store);
+                (
+                    store.settings().unwrap(),
+                    store.accounts().unwrap(),
+                    store.session(claude.id).unwrap().unwrap(),
+                    store.terminal(claude.terminal).unwrap().unwrap(),
+                )
+            };
+            let before = now();
+            assert_eq!(before.1.len(), 4);
+            assert_eq!(before.2.body.provider, Provider::Claude);
+
+            for edit in edits {
+                for from in [None, Some(id(B))] {
+                    let answer = said(made(coordinator, from, edit.clone()).await);
+                    assert_eq!(answer, sentence, "{edit:?}");
+                    assert_eq!(now(), before, "{edit:?}");
+                }
+            }
+
+            claude.enter().await;
+            claude.until(SessionState::Idle).await;
+        }
+
         #[tokio::test]
         async fn a_refused_edit_that_adds_codex_leaves_the_accounts_and_a_running_claude_session() {
             for (other, sentence) in [(Some(BELOW), OLDER), (None, NOT_KNOWN)] {
                 let (_dir, coordinator) = acting_here(fleet(), other);
-                for (n, provider, kind, identity) in [
-                    (1, Provider::Claude, AccountKind::Subscription, claude()),
-                    (2, Provider::Claude, AccountKind::ApiKey, key()),
-                    (3, Provider::Codex, AccountKind::Subscription, chatgpt()),
-                    (4, Provider::Codex, AccountKind::ApiKey, key()),
-                ] {
-                    let account = account_of(id(A), n, provider, kind, identity);
-                    hold(&coordinator, account);
-                }
-                let claude = RunningClaude::start(&coordinator).await;
-                let now = || {
-                    let store = lock(&coordinator.store);
-                    (
-                        store.settings().unwrap(),
-                        store.accounts().unwrap(),
-                        store.session(claude.id).unwrap().unwrap(),
-                        store.terminal(claude.terminal).unwrap().unwrap(),
-                    )
-                };
-                let before = now();
-                assert_eq!(before.1.len(), 4);
-                assert_eq!(before.2.body.provider, Provider::Claude);
-
-                for edit in adding() {
-                    for from in [None, Some(id(B))] {
-                        let answer = said(made(&coordinator, from, edit.clone()).await);
-                        assert_eq!(answer, sentence, "{edit:?}");
-                        assert_eq!(now(), before, "{edit:?}");
-                    }
-                }
-
-                claude.enter().await;
-                claude.until(SessionState::Idle).await;
+                refused_with_nothing_changed(&coordinator, adding(), sentence).await;
             }
         }
 
@@ -13490,6 +13498,17 @@ mod tests {
                     made(&coordinator, None, edit.clone()).await.unwrap();
                     let now = coordinator.held().await.unwrap();
                     assert_eq!(set(now.council), edit);
+                }
+            }
+
+            #[tokio::test]
+            async fn a_refused_seat_leaves_the_settings_the_accounts_and_a_running_claude_session()
+            {
+                for (other, sentence) in [(Some(BELOW_SEATS), OLDER), (None, NOT_KNOWN)] {
+                    let mut settings = fleet();
+                    settings.council = one(on("gpt-5.5", "high"));
+                    let (_dir, coordinator) = acting_here(settings, other);
+                    refused_with_nothing_changed(&coordinator, setting(), sentence).await;
                 }
             }
 
