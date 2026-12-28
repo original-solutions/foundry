@@ -7598,8 +7598,8 @@ pub(crate) mod tests {
         }
 
         #[test]
-        fn nobody_can_use_antigravity_yet() {
-            const { assert!(!ANTIGRAVITY_OPEN) };
+        fn a_person_can_use_antigravity() {
+            const { assert!(ANTIGRAVITY_OPEN) };
         }
     }
 
