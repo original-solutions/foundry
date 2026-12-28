@@ -245,6 +245,8 @@ pub struct Config {
     /// added to it.
     pub claude: Vec<String>,
     pub codex: Vec<String>,
+    pub agy: Vec<String>,
+    pub foundryd: PathBuf,
     /// Claude Code's state file, where a worktree is marked trusted.
     pub claude_json: PathBuf,
     /// The loopback port [`Sessions::router`] is served on.
@@ -337,12 +339,18 @@ struct Live {
     also_hide: Vec<String>,
     hook_applied: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     begun: Option<Duration>,
+    journal: Option<hooks::Following>,
 }
 
 impl Sessions {
     #[cfg(test)]
     pub(crate) fn codex(&self) -> &[String] {
         &self.inner.config.codex
+    }
+
+    #[cfg(test)]
+    pub(crate) fn agy(&self) -> &[String] {
+        &self.inner.config.agy
     }
 
     /// The sessions of machine `me`, whose settings files live under `data_dir`, started in
@@ -568,7 +576,7 @@ impl Sessions {
     /// refused, as the extractor fails.
     pub fn router(&self) -> Router {
         Router::new()
-            .route("/hooks/{session}", post(hooks::hook))
+            .route("/hooks/{session}", post(hooks::received))
             .route("/hooks/{session}/key", get(hooks::key))
             .with_state(self.inner.clone())
     }
@@ -721,6 +729,10 @@ impl Inner {
                 self.prepare_codex(id, worktree, model, prompt, parts)
                     .await?
             }
+            Provider::Antigravity if factory.is_none() => {
+                self.prepare_antigravity(id, worktree, model, prompt, parts)
+                    .await?
+            }
             Provider::Codex | Provider::Antigravity | Provider::Unknown => {
                 return Err(SessionError::Refused(
                     "this build cannot start or resume a session on this agent here.".into(),
@@ -772,6 +784,7 @@ impl Inner {
             also_hide: Vec::new(),
             hook_applied: Mutex::default(),
             begun: Some(self.clock_now()),
+            journal: agent.journal(),
         });
         // Locked before the session can be found, and kept until its record is written: a hook
         // the child posts before `Terminals::start` returns waits here, and is applied on top
@@ -1285,6 +1298,68 @@ impl Inner {
         .await?
     }
 
+    async fn prepare_antigravity(
+        &self,
+        id: SessionId,
+        worktree: &Path,
+        model: &str,
+        prompt: Option<&str>,
+        parts: Parts<'_>,
+    ) -> Result<Prepared, SessionError> {
+        let env = crate::antigravity::agy_env(&self.config.agy).await;
+        let shared = self.on_store(|store| store.settings_shared()).await?;
+        let token = new_token();
+        let (_, curl, given) = self.files(id);
+        let written = {
+            let (url, token) = (self.hook_url(id), token.clone());
+            let (dir, data) = (self.dir.clone(), self.data.clone());
+            let skills_folder = crate::skills::folder(&self.data, id);
+            let hub_home = self.hub_home();
+            let foundryd = self.config.foundryd.clone();
+            let (worktree, prompt) = (worktree.to_path_buf(), prompt.map(str::to_owned));
+            blocking(move || {
+                claude::private_dir(&dir)?;
+                claude::write_curl_config(&curl, &url, &token)?;
+                let given_json = claude::given_json(None, None, &[]);
+                claude::write_new_private(&given, given_json.to_string().as_bytes())?;
+                let seen = claude::hub_seen(&data, crate::skills::hub::find(hub_home))?;
+                let lessons = match &seen {
+                    Some(seen) => Some(prepare_lessons(&skills_folder, seen, &shared)?.1),
+                    None => None,
+                };
+                antigravity::Parts {
+                    worktree: &worktree,
+                    foundryd: &foundryd,
+                    curl_config: &curl,
+                    prompt: prompt.as_deref(),
+                    lessons: lessons.as_deref(),
+                }
+                .write(&data, id)
+            })
+            .await
+        };
+        let antigravity::Written { folder, first } = match written.and_then(|r| r) {
+            Ok(written) => written,
+            Err(error) => {
+                self.discard(id).await;
+                return Err(error);
+            }
+        };
+        Ok(Prepared {
+            token,
+            given: Vec::new(),
+            bound: None,
+            prompt: None,
+            agent: Agent::Antigravity(antigravity::Launch {
+                folder,
+                model: Some(model.to_owned()),
+                conversation: parts.resume.map(|resume| resume.conversation.clone()),
+                first,
+                ssh: env.ssh,
+            }),
+        })
+    }
+
     /// Starts following the live session's `terminal` from above `cursor`, and its stuck
     /// timer.
     fn run(
@@ -1299,7 +1374,10 @@ impl Inner {
                 .abort_handle(),
             tokio::spawn(watch_for_stuck(self.clone(), live.clone())).abort_handle(),
         ];
-        lock(&live.tasks).extend(tasks);
+        let reading = live.journal.is_some().then(|| {
+            tokio::spawn(hooks::read_each_minute(self.clone(), live.clone())).abort_handle()
+        });
+        lock(&live.tasks).extend(tasks.into_iter().chain(reading));
     }
 
     /// [`Sessions::adopt`]. A busy store is read again, each wait longer, until it answers: a
@@ -1497,6 +1575,7 @@ impl Inner {
                 let mut recorded = known.clone();
                 recorded.extend(unreadable);
                 codex::sweep(&data.join("accounts"), &recorded);
+                antigravity::sweep(&data, &recorded);
             }
             for record in sessions {
                 let done = match record.body.state {
@@ -1508,6 +1587,8 @@ impl Inner {
                             .iter()
                             .all(|path| !path.exists())
                             && !crate::skills::folder(&data, record.body.id).exists()
+                            && !(never_prompted(&record.body)
+                                && antigravity::folder(&data, record.body.id).exists())
                     }
                     _ => false,
                 };
@@ -1531,6 +1612,16 @@ impl Inner {
             let _ = blocking(move || remove_orphan_skills(&held, &swept, &known)).await;
         }
         Ok(open)
+    }
+
+    async fn exited(
+        &self,
+        live: &Arc<Live>,
+        code: Option<i32>,
+        at: EpochMs,
+    ) -> Result<SessionState, SessionError> {
+        self.read_journal(live).await?;
+        self.event_at(live, Event::Exited(code), at).await
     }
 
     /// Ends `session`, whose terminal is gone or exited with `code`, as its follower would:
@@ -1561,7 +1652,7 @@ impl Inner {
             false,
             real.into_iter().collect(),
         );
-        if self.event_at(&live, Event::Exited(code), at).await.is_err() {
+        if self.exited(&live, code, at).await.is_err() {
             let task = tokio::spawn({
                 let (inner, live) = (self.clone(), live.clone());
                 async move { record_exit(&inner, &live, code, at).await }
@@ -1627,6 +1718,7 @@ impl Inner {
         } else {
             FirstPrompt::new(None)
         };
+        self.read_journal_or_warn(&live).await;
         self.run(&live, terminal, cursor, first);
         tracing::info!(session = %id, "session taken up from the daemon before");
     }
@@ -1642,6 +1734,8 @@ impl Inner {
     ) -> Arc<Live> {
         let id = session.id;
         let started = (session.state != SessionState::Starting).then(Instant::now);
+        let journal = (session.provider == Provider::Antigravity)
+            .then(|| hooks::Following::adopted(&antigravity::folder(&self.data, id)));
         let live = Arc::new(Live {
             id,
             provider: session.provider,
@@ -1661,6 +1755,7 @@ impl Inner {
             also_hide,
             hook_applied: Mutex::default(),
             begun: None,
+            journal,
         });
         lock(&self.live).insert(id, live.clone());
         live
@@ -1811,6 +1906,7 @@ impl Inner {
                     })?;
                 (launch.argv(&self.config.codex), launch.env())
             }
+            Agent::Antigravity(launch) => (launch.argv(&self.config.agy), Vec::new()),
         };
         let terminal = self
             .terminals
@@ -1949,13 +2045,21 @@ impl Inner {
         origin: Option<Origin>,
         found: fn(&TrailEvent) -> bool,
     ) -> Result<bool, SessionError> {
+        Ok(self.slot_count(origin, found).await? > 0)
+    }
+
+    async fn slot_count(
+        &self,
+        origin: Option<Origin>,
+        found: fn(&TrailEvent) -> bool,
+    ) -> Result<usize, SessionError> {
         let Some(Origin::Scheduled { schedule, slot }) = origin else {
-            return Ok(false);
+            return Ok(0);
         };
         let held = self
             .on_store(move |store| store.readable_slot_events(schedule, slot))
             .await?;
-        Ok(held.iter().any(|held| found(&held.body.event)))
+        Ok(held.iter().filter(|held| found(&held.body.event)).count())
     }
 
     fn schedule_event(
@@ -2070,7 +2174,15 @@ impl Inner {
             live.started
                 .send_if_modified(|at| at.replace(at.unwrap_or_else(Instant::now)).is_none());
         }
-        if matches!(event, Event::Hook(_) | Event::Output) {
+        if matches!(
+            event,
+            Event::Hook(_)
+                | Event::Output
+                | Event::Journal {
+                    new_lines: true,
+                    ..
+                }
+        ) {
             live.activity.send_replace(Instant::now());
         }
         let event = match event {
@@ -2140,6 +2252,11 @@ impl Inner {
                     self.secrets.get().cloned(),
                     self.session_keys().map(|(_, keys)| keys),
                 );
+                let journal_read = live
+                    .journal
+                    .as_ref()
+                    .is_some_and(|journal| !journal.is_unreadable());
+                let never_prompted = journal_read && never_prompted(body);
                 tokio::spawn(async move {
                     end_keys(keys, id).await;
                     harvesting.ended(wait, id).await;
@@ -2151,6 +2268,9 @@ impl Inner {
                         tracing::warn!(session = %id, "lessons: the session-end harvest outlasted {wait:?}, so it is abandoned");
                     }
                     end_skills(&data, id).await;
+                    if never_prompted {
+                        let _ = blocking(move || antigravity::remove_folder(&data, id)).await;
+                    }
                     remove_files(&dir, secrets.as_deref(), id).await;
                 });
             }
@@ -2211,7 +2331,7 @@ impl Inner {
             self.remove_resume_marker(from).await;
         }
         self.discard(id).await;
-        let _ = blocking(move || codex::remove_profile(&left)).await;
+        self.remove_agent_files(left).await;
     }
 
     async fn fleet_names(&self, machines: &[foundry_proto::settings::Machine]) -> Vec<String> {
@@ -2233,7 +2353,21 @@ impl Inner {
         self.end_skills(id).await;
         self.remove_files(id).await;
         let folder = factory::folder(&self.dir, id);
-        let _ = blocking(move || factory::remove_folder(&folder)).await;
+        let data = self.data.clone();
+        let _ = blocking(move || {
+            let _ = factory::remove_folder(&folder);
+            antigravity::remove_folder(&data, id);
+        })
+        .await;
+    }
+
+    async fn remove_agent_files(&self, session: Session) {
+        let data = self.data.clone();
+        let _ = blocking(move || {
+            codex::remove_profile(&session);
+            antigravity::remove_folder(&data, session.id);
+        })
+        .await;
     }
 
     fn harvest(
@@ -2299,6 +2433,10 @@ impl Inner {
         *cursor = newest;
         Ok(exit)
     }
+}
+
+fn never_prompted(session: &Session) -> bool {
+    session.provider == Provider::Antigravity && session.conversation.is_none()
 }
 
 async fn end_skills(data: &Path, id: SessionId) {
@@ -2626,6 +2764,7 @@ struct Prepared {
 enum Agent {
     Claude(claude::Launch),
     Codex(codex::Launch),
+    Antigravity(antigravity::Launch),
 }
 
 impl Agent {
@@ -2633,6 +2772,14 @@ impl Agent {
         match self {
             Agent::Claude(_) => Provider::Claude,
             Agent::Codex(_) => Provider::Codex,
+            Agent::Antigravity(_) => Provider::Antigravity,
+        }
+    }
+
+    fn journal(&self) -> Option<hooks::Following> {
+        match self {
+            Agent::Antigravity(launch) => Some(hooks::Following::new(&launch.folder)),
+            Agent::Claude(_) | Agent::Codex(_) => None,
         }
     }
 }
@@ -2809,7 +2956,7 @@ async fn exited(inner: &Inner, live: &Arc<Live>, terminal: TerminalId, cursor: &
 /// after its child is gone is wrong for good. It stops once the session is no longer live.
 async fn record_exit(inner: &Inner, live: &Arc<Live>, code: Option<i32>, at: EpochMs) {
     let mut backoff = Backoff::new();
-    while let Err(error) = inner.event_at(live, Event::Exited(code), at).await {
+    while let Err(error) = inner.exited(live, code, at).await {
         if !inner.is_live(live) {
             return;
         }
@@ -3286,6 +3433,8 @@ mod adopt_tests {
         ));
         let config = Config {
             codex: vec!["codex".into()],
+            agy: vec!["agy".into()],
+            foundryd: "foundryd".into(),
             claude: vec!["claude".into()],
             claude_json: data.path().join(".claude.json"),
             hook_port: 9,

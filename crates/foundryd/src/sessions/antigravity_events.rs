@@ -405,6 +405,7 @@ pub struct Followed {
     pub state: SessionState,
     pub events: Vec<Value>,
     pub new_lines: bool,
+    pub stopped: Option<io::ErrorKind>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -444,7 +445,7 @@ impl Reader {
             Ok(journal) => journal,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 self.start_again();
-                return Ok(self.followed(Vec::new(), false));
+                return Ok(self.followed(Vec::new(), false, None));
             }
             Err(error) => return Err(error),
         };
@@ -461,16 +462,12 @@ impl Reader {
             ..Place::default()
         });
         journal.seek(SeekFrom::Start(place.offset))?;
-        let (events, new_lines) = self.take_lines(&mut place, BufReader::new(journal))?;
+        let followed = self.take_lines(&mut place, BufReader::new(journal))?;
         self.place = Some(place);
-        Ok(self.followed(events, new_lines))
+        Ok(followed)
     }
 
-    fn take_lines(
-        &mut self,
-        place: &mut Place,
-        mut journal: impl BufRead,
-    ) -> io::Result<(Vec<Value>, bool)> {
+    fn take_lines(&mut self, place: &mut Place, mut journal: impl BufRead) -> io::Result<Followed> {
         let from = place.offset;
         let mut events = Vec::new();
         let mut new_lines = false;
@@ -483,12 +480,14 @@ impl Reader {
                 .read_until(b'\n', &mut held)
             {
                 Ok(read) => read as u64,
-                Err(_) if place.offset > from => return Ok((events, new_lines)),
+                Err(error) if place.offset > from => {
+                    return Ok(self.followed(events, new_lines, Some(error.kind())));
+                }
                 Err(error) => return Err(error),
             };
             let whole = held.ends_with(b"\n");
             if !whole && read < LINE_AT_MOST {
-                return Ok((events, new_lines));
+                return Ok(self.followed(events, new_lines, None));
             }
             place.offset += read;
             if std::mem::replace(&mut place.in_a_line_too_long, !whole) || !whole {
@@ -531,7 +530,12 @@ impl Reader {
         }
     }
 
-    fn followed(&mut self, events: Vec<Value>, new_lines: bool) -> Followed {
+    fn followed(
+        &mut self,
+        events: Vec<Value>,
+        new_lines: bool,
+        stopped: Option<io::ErrorKind>,
+    ) -> Followed {
         let state = self.facts.state();
         if state != SessionState::Starting {
             self.state = state;
@@ -540,6 +544,7 @@ impl Reader {
             state: self.state,
             events,
             new_lines,
+            stopped,
         }
     }
 }
@@ -1748,6 +1753,7 @@ mod tests {
                 state,
                 events: Vec::new(),
                 new_lines: false,
+                stopped: None,
             }
         }
 
@@ -1944,9 +1950,10 @@ mod tests {
             let mut place = Place::default();
             let half = BufReader::new(line.as_bytes().chain(Broken));
 
-            let (events, new_lines) = reader.take_lines(&mut place, half).unwrap();
+            let read = reader.take_lines(&mut place, half).unwrap();
 
-            assert_eq!((events.len(), new_lines), (1, true));
+            assert_eq!((read.events.len(), read.new_lines), (1, true));
+            assert_eq!(read.stopped, Some(io::ErrorKind::Other));
             assert_eq!(place.offset, line.len() as u64);
             let rest = BufReader::new(Broken);
             assert!(reader.take_lines(&mut place, rest).is_err());

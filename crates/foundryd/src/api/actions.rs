@@ -1087,6 +1087,8 @@ mod session_ending {
                 dir.path(),
                 sessions::Config {
                     codex: vec!["codex".into()],
+                    agy: vec!["agy".into()],
+                    foundryd: "foundryd".into(),
                     claude: vec!["claude".into()],
                     claude_json: dir.path().join(".claude.json"),
                     hook_port: 9,

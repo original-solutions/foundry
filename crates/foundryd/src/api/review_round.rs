@@ -2637,6 +2637,8 @@ pub(super) mod tests {
                 scratch,
                 crate::sessions::Config {
                     codex: vec!["codex".into()],
+                    agy: vec!["agy".into()],
+                    foundryd: "foundryd".into(),
                     claude: vec!["claude".into()],
                     claude_json: scratch.join(".claude.json"),
                     hook_port: 9,
@@ -3652,6 +3654,8 @@ pub(super) mod tests {
                         scratch,
                         crate::sessions::Config {
                             codex: vec!["codex".into()],
+                            agy: vec!["agy".into()],
+                            foundryd: "foundryd".into(),
                             claude: vec!["claude".into()],
                             claude_json: scratch.join(".claude.json"),
                             hook_port: 9,

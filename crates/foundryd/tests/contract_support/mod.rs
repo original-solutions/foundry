@@ -4,10 +4,11 @@ use std::io::{self, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-const KEYS: [&str; 10] = [
+const KEYS: [&str; 11] = [
     "sk-",
+    "xai-",
     "eyJ",
     "AIza",
     "ya29.",
@@ -29,7 +30,7 @@ pub fn printable<'a>(text: &str, secrets: impl IntoIterator<Item = &'a String>) 
     if let Some(home) = std::env::var("HOME").ok().filter(|home| home.len() > 1) {
         out = out.replace(&home, "~");
     }
-    let of_a_word = |c: char| c.is_ascii_alphanumeric() || "-_.*+@".contains(c);
+    let of_a_word = |c: char| c.is_ascii_alphanumeric() || "-_.*+@%".contains(c);
     let mut clean = String::with_capacity(out.len());
     let mut rest = out.as_str();
     while !rest.is_empty() {
@@ -43,7 +44,7 @@ pub fn printable<'a>(text: &str, secrets: impl IntoIterator<Item = &'a String>) 
     clean
 }
 
-fn printable_word(word: &str) -> String {
+pub fn printable_word(word: &str) -> String {
     if let Some((name, host)) = word.split_once('@')
         && !name.is_empty()
         && host.contains('.')
@@ -59,10 +60,21 @@ fn printable_word(word: &str) -> String {
         .flat_map(|start| word.match_indices(start).map(|(at, _)| at))
         .filter(begins)
         .min();
-    match key {
-        Some(at) if word.len() - at >= 12 => format!("{}<removed>", &word[..at]),
-        _ => word.to_string(),
+    if let Some(at) = key.filter(|at| word.len() - at >= 12) {
+        return format!("{}<removed>", &word[..at]);
     }
+    let opaque = word
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .any(|run| {
+            run.len() >= 40
+                && run.contains(|c: char| c.is_ascii_digit())
+                && run.contains(|c: char| c.is_ascii_uppercase())
+                && run.contains(|c: char| c.is_ascii_lowercase())
+        });
+    if opaque {
+        return "<removed>".to_string();
+    }
+    word.to_string()
 }
 
 pub fn write(path: &Path, text: &str) {
@@ -162,11 +174,15 @@ pub fn terminal_replies(kept: &mut Vec<u8>, chunk: &[u8]) -> Vec<u8> {
 }
 
 pub fn send_all(mut master: &File, bytes: &[u8]) -> io::Result<()> {
+    let until = Instant::now() + Duration::from_secs(10);
     let mut sent = 0;
     while sent < bytes.len() {
         match master.write(&bytes[sent..]) {
             Ok(n) => sent += n,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                if Instant::now() >= until {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
                 std::thread::sleep(Duration::from_millis(20));
             }
             Err(e) => return Err(e),
