@@ -18,6 +18,7 @@ import { forgetColumn } from "./columnInView";
 import { setFlowFilter, toggleMachine } from "./filter";
 import { FlowRoute } from "./FlowPage";
 import { FlowTopBar, useFlowNeeds } from "./FlowTopBar";
+import { look } from "./look";
 import { useFlowBoard } from "./useFlowBoard";
 
 function Bar() {
@@ -3651,6 +3652,22 @@ describe("dismissed Need you cards", () => {
     expect(within(list).getByText("no login to act as")).toBeDefined();
     fireEvent.click(within(list).getByRole("button", { name: "Restore demo factory is idle" }));
     await waitFor(() => expect(daemon.reads.filter((c) => c.method === "POST").map((c) => decodeURIComponent(c.url))).toEqual([`/api/attention/${DEMO.id}/restore`]));
+  });
+
+  it("draws Restore as the board draws its other buttons", async () => {
+    await showDismissed([DEMO.id], { items: [], dismissed: [DEMO] });
+    fireEvent.click(await within(need()).findByRole("button", { name: "Dismissed (1)" }));
+    const classes = within(need()).getByRole("button", { name: "Restore demo factory is idle" }).className.split(" ");
+    expect(classes).toEqual(expect.arrayContaining(look(false).split(" ")));
+    expect(within(need()).getByRole("list", { name: "Dismissed" }).outerHTML).not.toMatch(/neutral-|--set-/);
+  });
+
+  it("keeps Need you on a phone while its only card is dismissed, so it can be restored", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    await showDismissed([DEMO.id], { items: [], dismissed: [DEMO] });
+    expect(await within(await screen.findByRole("region", { name: "Need you" })).findByRole("button", { name: "Dismissed (1)" })).toBeDefined();
+    const stage = within(screen.getByRole("navigation", { name: "Stages" })).getByRole<HTMLButtonElement>("button", { name: /^Need you/ });
+    expect(stage.disabled).toBe(false);
   });
 
   it("shows no toggle when nothing is dismissed", async () => {

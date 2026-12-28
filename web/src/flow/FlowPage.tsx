@@ -473,7 +473,7 @@ export function FlowPage({
           ) : (
             <>
               <Notice text={(id === "next" && overview.isError && "Could not read the factory") || (id === "need" && attentionError !== null && "Could not read what needs you") || undefined} />
-              {id === "need" && <Dismissed rows={dismissed} className="px-0.5 pt-3" />}
+              {id === "need" && <Dismissed rows={dismissed} look="flow" className="px-0.5 pt-3" />}
             </>
           )
         }

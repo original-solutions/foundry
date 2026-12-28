@@ -720,6 +720,16 @@ describe("dismissing a card that needs a look", () => {
     expect(within(card).queryByText(/tomkaczocha/)).toBeNull();
   });
 
+  it("draws the dismissed list in the Settings colours", async () => {
+    answers();
+    const region = await show(two, [], holding("credential_login:p2"));
+    press(region, "Dismissed (1)");
+    expect(within(region).getByRole("button", { name: "Dismissed (1)" }).className).toContain("--set-");
+    const list = within(region).getByRole("list", { name: "Dismissed" }).outerHTML;
+    expect(list).toContain("border-(--set-border)");
+    expect(list).not.toMatch(/neutral-|--flow-/);
+  });
+
   it("lists what is dismissed behind a toggle, and restores it", async () => {
     const daemon = answers();
     const region = await show(two, [], holding("factory_idle:p1", "credential_login:p2"));

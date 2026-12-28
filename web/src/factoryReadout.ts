@@ -1,4 +1,5 @@
 import type { ActingAs, FactoryOverview, FactoryStatus, PoolLine, PoolMode, PoolState, SharedSettings } from "./api";
+import { type CardKind, cardKey, claimCard } from "./cards";
 import { projectLine } from "./factory";
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -136,7 +137,7 @@ function credentialTodo(status: FactoryStatus | undefined): Todo | undefined {
   return act("Install the GitHub App on the repo, or store a token for one of the project's logins.");
 }
 
-function leaseKind(status: FactoryStatus | undefined): string {
+function leaseKind(status: FactoryStatus | undefined): CardKind {
   if (!status) return "no_status";
   return !status.holds && status.not_holding?.kind === "held_by" ? "lease_elsewhere" : "factory_idle";
 }
@@ -144,17 +145,17 @@ function leaseKind(status: FactoryStatus | undefined): string {
 function readout({ entry, status, factory }: Pick<Shown, "entry" | "status" | "factory">, mode: PoolMode, poolShared: boolean, gone: ReadonlySet<string>, name: (id: string) => string): Readout {
   const found: Problem[] = [];
   const routine: string[] = [];
-  const cardOf = (kind: string) => `${kind}:${entry.id}`;
-  const note = (kind: string, line: string, todo: Todo | undefined) => (todo ? found.push({ key: line, cards: [cardOf(kind)], line, todo }) : routine.push(line));
+  const cardOf = (kind: CardKind) => cardKey(kind, entry.id);
+  const note = (kind: CardKind, line: string, todo: Todo | undefined) => (todo ? found.push({ key: line, cards: [cardOf(kind)], line, todo }) : routine.push(line));
   projectLine({ ...entry, factory }, status, name).forEach((line, i) => note(leaseKind(status), line, factory.on ? leaseTodo(entry, status, i === 0) : undefined));
   if (status?.owner_ignored) note("owner_ignored", OWNER_IGNORED, act("Delete factory.owner from the repo's .dw/config.yml."));
   if (factory.on) note(status?.credential?.kind === "login" ? "credential_login" : "credential_missing", `GitHub credential: ${credentialWords(status?.credential)}`, credentialTodo(status));
   if (!poolShared && status?.pool) note(`pool_${poolState(status.pool)}`, poolLine(status.pool, mode), factory.on ? poolTodo(poolState(status.pool), mode) : undefined);
   if ((status?.to_remove ?? []).length > 0) found.push({ key: "to_remove", cards: [cardOf("workspaces_to_remove")], list: "to_remove", todo: wait("Nothing to do: the factory tries to remove them again on each pass.") });
-  const claimCard = (claim: { issue: number }) => `${cardOf("foreign_claim")}__${claim.issue}`;
+  const claimed = (claim: { issue: number }) => claimCard(entry.id, claim.issue);
   for (const hidden of [false, true]) {
-    const claims = (status?.foreign ?? []).filter((claim) => gone.has(claimCard(claim)) === hidden);
-    if (claims.length > 0) found.push({ key: "foreign", cards: claims.map(claimCard), list: "foreign", claims, todo: act("Foundry leaves these alone: let whatever claimed each one finish, or move it out of its factory label.") });
+    const claims = (status?.foreign ?? []).filter((claim) => gone.has(claimed(claim)) === hidden);
+    if (claims.length > 0) found.push({ key: "foreign", cards: claims.map(claimed), list: "foreign", claims, todo: act("Foundry leaves these alone: let whatever claimed each one finish, or move it out of its factory label.") });
   }
   const isGone = (problem: Problem) => problem.cards.every((card) => gone.has(card));
   const problems = found.filter((problem) => !isGone(problem));

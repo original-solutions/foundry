@@ -210,7 +210,7 @@ export function SettingsFactoryStatus({ state, machines, overview }: { state: Fl
             <OffNames off={off} />
           </Group>
         )}
-        <Dismissed rows={shown.filter((s) => s.facts.dismissed.length > 0).map(dismissedRow)} className="mt-5" />
+        <Dismissed rows={shown.filter((s) => s.facts.dismissed.length > 0).map(dismissedRow)} look="settings" className="mt-5" />
         {refused.length > 0 && (
           <div className="mt-5">
             <List label="Workspaces the tidy will not archive" level={4}>

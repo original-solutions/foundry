@@ -1417,7 +1417,7 @@ describe("dismissed for good", () => {
   it("does not count a dismissed run's wait as the oldest one", () => {
     const now = 100 * MIN;
     const held = [heldUp({ run: RUN, kind: "stuck", held_since: 0, workspaces: [] }), heldUp({ run: "o__r__13__1", kind: "stuck", held_since: 90 * MIN, workspaces: [] })];
-    const board = build({ statuses: statuses(status("p1", { held_up: held })), dismissed: [`run_stuck:${RUN}`] });
+    const board = build({ statuses: statuses(status("p1", { held_up: held })), dismissed: [`run_stuck:${RUN}@0`] });
     expect(headers(board, now).need).toEqual({ count: 1, qualifier: "oldest 10m" });
   });
 
@@ -1433,7 +1433,32 @@ describe("dismissed for good", () => {
     const now = 100 * MIN;
     const records = [workspace(ME, "w1", "task"), session(ME, "s1", "w1", "t1", "stuck", { version: 1, since: 0 }), session(ME, "s2", "w1", "t2", "stuck", { version: 2, since: 90 * MIN })];
     expect(headers(build({ records }), now).need).toEqual({ count: 1, qualifier: "oldest 1 h" });
-    expect(headers(build({ records, dismissed: ["session_stuck:s1"] }), now).need).toEqual({ count: 1, qualifier: "oldest 10m" });
+    expect(headers(build({ records, dismissed: ["session_stuck:s1@0"] }), now).need).toEqual({ count: 1, qualifier: "oldest 10m" });
+  });
+
+  it("shows a run held again after its dismissed question was answered", () => {
+    const at = (held_since: number) => statuses(status("p1", { held_up: [heldUp({ run: RUN, kind: "stuck", held_since, workspaces: [] })] }));
+    const dismissed = [`run_stuck:${RUN}@5`];
+    expect(all(build({ statuses: at(5), dismissed }))).toEqual([]);
+    const again = build({ statuses: at(6), dismissed });
+    expect(keys(again, "need")).toEqual([RUN]);
+    expect(reasons(again, RUN)).toEqual([`run_stuck:${RUN}@6`]);
+  });
+
+  it("shows a session that waits again after its dismissed wait", () => {
+    const at = (since: number) => manualWith("waiting_for_you", { ws: "m1", since });
+    const dismissed = ["session_waiting:s-m1@5"];
+    expect(all(build({ records: at(5), dismissed }))).toEqual([]);
+    expect(reasons(build({ records: at(6), dismissed }), "m1")).toEqual(["session_waiting:s-m1@6"]);
+  });
+
+  it("names a timed wait once with the daemon's item for it, and hides both", () => {
+    const attention = [item("session_waiting:s-m1", { terminal: "t-m1", card: "session_waiting:s-m1@5" })];
+    const records = manualWith("waiting_for_you", { ws: "m1", since: 5 });
+    expect(reasons(build({ records, attention }), "m1")).toEqual(["session_waiting:s-m1@5"]);
+    const board = build({ records, attention, dismissed: ["session_waiting:s-m1@5"] });
+    expect(all(board)).toEqual([]);
+    expect(board.dismissed?.map((c) => c.items.map((i) => i.id))).toEqual([["session_waiting:s-m1"]]);
   });
 
   it("gives a card that needs nothing no reason", () => {

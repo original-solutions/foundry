@@ -1,7 +1,9 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { dismissItem, restoreItem } from "./attention/attention";
+import { comesBack } from "./cards";
 import { flowAttentionKey } from "./flow/attention";
+import { look as flowButton } from "./flow/look";
 import { button, dangerButton, Modal } from "./Modal";
 
 export interface DismissedRow {
@@ -42,6 +44,9 @@ export function DismissButton({ cards, project = true, quiet = false, className 
       }
       title="Dismiss this permanently?"
       description={project ? "It won't come back for this project." : "It won't come back."}>
+      <p className="mt-2 text-sm text-neutral-400">
+        {(asked ?? cards).every(comesBack) ? "If it needs you again later, it shows again." : "It stays hidden until you restore it, even if it clears and comes back or gives another reason."}
+      </p>
       {dismissing.error && (
         <p role="alert" className="mt-3 text-red-400">
           {dismissing.error.message}
@@ -59,15 +64,34 @@ export function DismissButton({ cards, project = true, quiet = false, className 
   );
 }
 
-function Restore({ row }: { row: DismissedRow }) {
+const LOOKS = {
+  flow: {
+    toggle: "text-(--flow-muted) hover:text-(--flow-text)",
+    row: "border-(--flow-border) text-(--flow-muted)",
+    name: "text-(--flow-text)",
+    restore: flowButton(false),
+    failed: "text-(--flow-err)",
+  },
+  settings: {
+    toggle: "text-(--set-muted) hover:text-(--set-text)",
+    row: "border-(--set-border) text-(--set-muted)",
+    name: "text-(--set-text)",
+    restore: "rounded-md border border-(--set-border) px-2 py-0.5 text-xs text-(--set-text) hover:bg-(--set-raised)",
+    failed: "text-(--set-err)",
+  },
+};
+
+type Look = keyof typeof LOOKS;
+
+function Restore({ row, look }: { row: DismissedRow; look: Look }) {
   const restoring = useEach(restoreItem);
   return (
     <>
-      <button type="button" data-dismissal aria-label={`Restore ${row.name}`} className={`${button} ml-auto shrink-0`} disabled={restoring.isPending} onClick={() => restoring.mutate(row.cards)}>
+      <button type="button" data-dismissal aria-label={`Restore ${row.name}`} className={`${LOOKS[look].restore} ml-auto shrink-0 disabled:opacity-50`} disabled={restoring.isPending} onClick={() => restoring.mutate(row.cards)}>
         Restore
       </button>
       {restoring.error && (
-        <p role="alert" className="w-full text-xs text-red-400">
+        <p role="alert" className={`w-full text-xs ${LOOKS[look].failed}`}>
           {restoring.error.message}
         </p>
       )}
@@ -75,28 +99,28 @@ function Restore({ row }: { row: DismissedRow }) {
   );
 }
 
-export function Dismissed({ rows, className = "" }: { rows: DismissedRow[]; className?: string }) {
+export function Dismissed({ rows, look, className = "" }: { rows: DismissedRow[]; look: Look; className?: string }) {
   const [open, setOpen] = useState(false);
   const id = useId();
   if (rows.length === 0) return null;
   return (
     <div className={className}>
-      <button type="button" data-dismissal aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen(!open)} className="text-xs text-neutral-500 hover:text-neutral-300">
+      <button type="button" data-dismissal aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen(!open)} className={`text-xs ${LOOKS[look].toggle}`}>
         {`Dismissed (${rows.length})`}
       </button>
       {open && (
         <ul id={id} aria-label="Dismissed" className="mt-1.5 space-y-1.5">
           {rows.map((row) => (
-            <li key={row.key} className="flex flex-wrap items-baseline gap-x-2 gap-y-1 rounded-md border border-neutral-800 px-2.5 py-2 text-sm text-neutral-400">
+            <li key={row.key} className={`flex flex-wrap items-baseline gap-x-2 gap-y-1 rounded-md border px-2.5 py-2 text-sm ${LOOKS[look].row}`}>
               <span className="min-w-0 flex-1">
-                <span className="block text-neutral-300 wrap-anywhere">{row.name}</span>
+                <span className={`block wrap-anywhere ${LOOKS[look].name}`}>{row.name}</span>
                 {row.lines.map((line) => (
                   <span key={line} className="block text-xs wrap-anywhere">
                     {line}
                   </span>
                 ))}
               </span>
-              <Restore row={row} />
+              <Restore row={row} look={look} />
             </li>
           ))}
         </ul>

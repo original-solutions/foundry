@@ -475,6 +475,14 @@ describe("App", () => {
     expect(screen.queryByRole("link", { name: /^Next that needs you/ })).toBeNull();
   });
 
+  it("leaves a dismissed session out of the tab's title and of Cmd+J", async () => {
+    mockActions();
+    const router = await open("/", { ...asking, settings: settings({ dismissed: ["session_waiting:s1"] }) });
+    await waitFor(() => expect(document.title).toBe("(1) Foundry · 1 needs you"));
+    fireEvent.keyDown(window, { key: "j", metaKey: true });
+    await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t3"));
+  });
+
   describe("nothing next", () => {
     it("says so on Cmd+J when nothing needs you, and keeps the key from the browser (Chrome's would open Downloads)", async () => {
       mockActions();

@@ -1,5 +1,6 @@
 import type { AnyRecord, FactoryStatus, FactoryWaiting, HeldUp, HostSession, LiveRun, ManualWorkspace, Priority, Project, ProjectFactory, SessionState, Shipping, TerminalState } from "../api";
 import { type AttentionItem, runOfItem } from "../attention/attention";
+import { cardKey, heldCard, itemCard, waitCard } from "../cards";
 import { atBuildingStep, branchIssue, gateWorkspace, issueUrl, readyBlocked, runParts, stepStage, type StepStage, upNext } from "../factory";
 import { buildRecorded, type EndedSession, gateUnsaid, type MachineView, newestHostSessions, relayOwner, relayState, settledIn, type WorkspaceView } from "../fleet";
 import { githubRepo } from "../integrations";
@@ -338,7 +339,7 @@ function joinItems(cards: Draft[], attention: AttentionItem[], hosts: HostSessio
   return alerts;
 }
 
-const waitKey = (t: { state: SessionState; session: string }) => `session_${t.state === "waiting_for_you" ? "waiting" : t.state}:${t.session}`;
+const waitKey = ({ session, state, since }: { session: string; state: SessionState; since?: number }) => waitCard({ id: session, state, since });
 
 const waitsOf = (terminals: FlowTerminal[]) => sessionsOf({ terminals }).filter((t) => NEEDING.includes(t.state));
 
@@ -350,13 +351,13 @@ function prOf(card: Draft, prs: FlowInput["prs"]): { open: boolean; shipped: boo
 }
 
 function reasonsOf(card: Draft, prs: FlowInput["prs"]): string[] {
-  const keys = card.items.map((item) => item.id);
-  if (card.run?.held !== undefined) keys.push(`run_${card.run.held}:${card.run.item.run}`);
+  const keys = card.items.map(itemCard);
+  if (card.run?.held !== undefined) keys.push(heldCard(card.run.item));
   if (card.kind === "manual") {
     const sessions = sessionsOf(card);
     const { open, shipped } = prOf(card, prs);
     keys.push(...waitsOf(card.terminals).map(waitKey));
-    if (sessions.length > 0 && sessions.every((t) => QUIET.includes(t.state)) && !open && !shipped) keys.push(`workspace_idle:${card.key}`);
+    if (sessions.length > 0 && sessions.every((t) => QUIET.includes(t.state)) && !open && !shipped) keys.push(cardKey("workspace_idle", card.key));
   }
   return [...new Set(keys)];
 }
@@ -446,12 +447,12 @@ export function flowBoard(input: FlowInput): FlowBoard {
     const reasons = all.filter((key) => !gone.has(key));
     const hidden = all.filter((key) => gone.has(key));
     const column = placeOf(draft, input.prs, reasons.length > 0);
-    const rest = { ...draft, items: draft.items.filter((item) => !gone.has(item.id)), reasons, ...(hidden.length > 0 && { hidden }) };
+    const rest = { ...draft, items: draft.items.filter((item) => !gone.has(itemCard(item))), reasons, ...(hidden.length > 0 && { hidden }) };
     delete rest.gating;
     const dismissedWaits = waitsOf(draft.terminals).filter((t) => hidden.includes(waitKey(t)));
     if (hidden.length > 0) {
       const lead = leadOf(dismissedWaits.length > 0 ? dismissedWaits : draft.terminals, input.versions);
-      dismissed.push({ ...rest, column: "need", items: draft.items.filter((item) => gone.has(item.id)), reasons: hidden, ...(lead && { lead }) });
+      dismissed.push({ ...rest, column: "need", items: draft.items.filter((item) => gone.has(itemCard(item))), reasons: hidden, ...(lead && { lead }) });
     }
     if (column === undefined) {
       offBoard.push(...(draft.workspaces.length > 0 ? draft.workspaces.map((w) => w.workspace.id) : [draft.key]));
@@ -489,7 +490,7 @@ function oldest(now: number, times: number[], text: (ms: number) => string): { q
 export function waitedSince(card: FlowCard): number | undefined {
   const hidden = (key: string) => card.hidden?.includes(key) === true;
   const times = [
-    ...(card.run?.held !== undefined && card.run.item.held_since !== undefined && !hidden(`run_${card.run.held}:${card.run.item.run}`) ? [card.run.item.held_since] : []),
+    ...(card.run?.held !== undefined && card.run.item.held_since !== undefined && !hidden(heldCard(card.run.item)) ? [card.run.item.held_since] : []),
     ...sessionsOf(card).flatMap((t) => (NEEDING.includes(t.state) && t.since !== undefined && !hidden(waitKey(t)) ? [t.since] : [])),
   ];
   return times.length === 0 ? undefined : Math.min(...times);

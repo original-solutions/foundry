@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useEffect, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -2043,6 +2044,33 @@ describe("Dismiss on a Need you card", () => {
     fakeDaemon({ "POST /api/attention/:id/dismiss": () => json(503, { error: "the coordinator runs an older Foundry" }) });
     confirmDismiss(await showCard(waiting()));
     expect((await screen.findByRole("alert")).textContent).toContain("the coordinator runs an older Foundry");
+  });
+
+  it("reads the feed again and stays open when only some were sent, and sends them all on the next press", async () => {
+    let refused = 0;
+    const read = vi.spyOn(QueryClient.prototype, "invalidateQueries");
+    const daemon = fakeDaemon({ "POST /api/attention/:id/dismiss": (_: RequestInit, url: string) => (decodeURIComponent(url).includes("session_failed") && refused++ === 0 ? json(503, { error: "the coordinator is away" }) : ok()) });
+    confirmDismiss(await showCard({ ...waiting(), reasons: [SESSION, "session_failed:s2"] }));
+    const dialog = screen.getByRole("dialog", { name: "Dismiss this permanently?" });
+    expect((await within(dialog).findByRole("alert")).textContent).toBe("the coordinator is away");
+    expect(posts(daemon)).toEqual([`/api/attention/${SESSION}/dismiss`, "/api/attention/session_failed:s2/dismiss"]);
+    expect(read).toHaveBeenCalledWith({ queryKey: flowAttentionKey });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(posts(daemon).at(-1)).toBe("/api/attention/session_failed:s2/dismiss");
+    read.mockRestore();
+  });
+
+  it.each<[string, string[], string]>([
+    ["a condition with no time", ["factory_idle:p0"], "It stays hidden until you restore it, even if it clears and comes back or gives another reason."],
+    ["one wait of a session", ["session_waiting:s1@5"], "If it needs you again later, it shows again."],
+    ["both", ["session_waiting:s1@5", "factory_idle:p0"], "It stays hidden until you restore it, even if it clears and comes back or gives another reason."],
+  ])("says what is covered for %s", async (_, reasons, says) => {
+    fakeDaemon({});
+    const card = await showCard({ ...waiting(), reasons });
+    fireEvent.click(within(card).getByRole("button", { name: "Dismiss" }));
+    const dialog = screen.getByRole("dialog");
+    expect([...dialog.querySelectorAll("p")].map((p) => p.textContent)).toContain(says);
   });
 
   it("is not on a card outside Need you", async () => {

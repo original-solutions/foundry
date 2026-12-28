@@ -93,3 +93,41 @@ describe("upNext", () => {
     expect(upNext(none)).toBeUndefined();
   });
 });
+
+describe("needing and dismissed cards", () => {
+  const waits = (state: "waiting_for_you" | "working" = "waiting_for_you", since = 5) =>
+    fleet(
+      [
+        sample(ME, 1),
+        workspace(ME, "w1", "asks"),
+        terminal(ME, "t1", "w1"),
+        session(ME, "s1", "w1", "t1", state, { since }),
+        workspace(ME, "w2", "also asks"),
+        terminal(ME, "t2", "w2"),
+        session(ME, "s2", "w2", "t2", "waiting_for_you", { since: 5 }),
+      ],
+      settings(),
+    );
+  const terminals = (machines: ReturnType<typeof fleet>, dismissed: string[]) => needing(machines, dismissed).map((n) => n.terminal);
+
+  it("leaves out a dismissed session until it waits again", () => {
+    expect(terminals(waits(), []).sort()).toEqual(["t1", "t2"]);
+    expect(terminals(waits(), ["session_waiting:s1@5"])).toEqual(["t2"]);
+    expect(terminals(waits("waiting_for_you", 6), ["session_waiting:s1@5"]).sort()).toEqual(["t1", "t2"]);
+  });
+
+  it("never jumps to a dismissed session, and counts only the others", () => {
+    expect(upNext(waits(), "t2", ["session_waiting:s1@5"])).toBeUndefined();
+    expect(upNext(waits(), undefined, ["session_waiting:s1@5"])).toMatchObject({ next: { terminal: "t2" }, others: 1 });
+  });
+
+  it("leaves out a held run's sessions while its card is dismissed, and only for that hold", () => {
+    const RUN = "o__r__162__1";
+    const records = [sample(ME, 1), workspace(ME, "w1", "fac 162"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "stuck", { since: 3 })];
+    const held = (held_since: number) => withFactory(fleet(records, settings()), factoryStatus("p1", {}, { [RUN]: { kind: "stuck", workspaces: ["w1"], held_since } }));
+    expect(terminals(held(5), [])).toEqual(["t1"]);
+    expect(terminals(held(5), ["session_stuck:s1@3"])).toEqual(["t1"]);
+    expect(terminals(held(5), [`run_stuck:${RUN}@5`])).toEqual([]);
+    expect(terminals(held(6), [`run_stuck:${RUN}@5`])).toEqual(["t1"]);
+  });
+});

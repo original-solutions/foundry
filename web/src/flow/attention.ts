@@ -14,6 +14,8 @@ const attentionQuery = {
   retry: false,
 };
 
+export const useAllAttention = (): AttentionItem[] | undefined => useQuery(attentionQuery).data;
+
 const undismissed = (items: AttentionItem[]) => items.filter((item) => item.dismissed !== true);
 
 export function useFlowAttention(): { items: AttentionItem[] | undefined; error: Error | null } {
@@ -22,7 +24,7 @@ export function useFlowAttention(): { items: AttentionItem[] | undefined; error:
 }
 
 export function useSteadyAttention(steady: boolean): AttentionItem[] | undefined {
-  const { data: items } = useQuery(attentionQuery);
+  const items = useAllAttention();
   const client = useQueryClient();
   const [held, setHeld] = useState<{ items: AttentionItem[] | undefined }>();
   if (!steady && held === undefined) setHeld({ items });
