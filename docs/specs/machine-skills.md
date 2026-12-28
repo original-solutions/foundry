@@ -241,9 +241,9 @@ Every file that loses comments rewrites `crates/foundryd/tests/comment_baseline.
 - **Fleet (A, C).** `crates/foundryd/tests/fleet/skills.rs` becomes: a session on machine B harvests a lesson for a hub skill no setting holds, and it is held on every copy (A); with the switch on machine A, it is appended to A's source folder and then gone from every copy (C).
 - **Contract (A), `#[ignore]`, `FOUNDRY_CONTRACT=1`.** On a real Claude Code, with a hub of about 160 skills whose entries are symlinks to folders elsewhere:
   - for each row of MS1's table, started with that row's real flags: in the first three rows each skill is listed once, `/x` loads, a prompt describing one skill's job picks it, and no trust prompt shows; in the last row no hub skill is listed;
-  - in default mode, `x`'s `references/` file is read with no permission prompt;
-  - an Edit of `x`'s `references/field-lessons.md` and a Write of a new file in `x`, each through the hub stage path and the resolved path, are refused in default mode and in a factory session with `--dangerously-skip-permissions` (the bypass gate, MS2);
-  - a default-mode session told to record a lesson for `x` appends `<session folder>/lessons/x.md` with no permission prompt and leaves the source unchanged;
+  - a scheduled session reads `x`'s `references/` file with no permission prompt;
+  - an Edit of `x`'s `references/field-lessons.md` and a Write of a new file in `x`, each through the hub stage path and the resolved path, are refused in a factory session, which runs with `--dangerously-skip-permissions` (the bypass gate, MS2);
+  - a scheduled session told to record a lesson for `x` appends `<session folder>/lessons/x.md` with no permission prompt and leaves the source unchanged;
   - the two Vims shapes, headless `claude -p` and the relay's interactive start, each with `--add-dir` of a fresh unpack root and a fresh home, load `/factory-build` with no trust prompt.
 
   The run records the Claude Code version and which `Read` paths (as found or resolved) MS2 needed in `docs/claude-code-contract.md`. Issue A pastes the result. The bypass-gate rows cannot be owed; the other rows may be, with `Refs`. Issue B runs the Vims rows.
