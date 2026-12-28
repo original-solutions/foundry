@@ -26,7 +26,12 @@ async function start(machine: string): Promise<Running> {
   return { machine, sign_in: String(json.sign_in), terminal: String(json.terminal) };
 }
 
-const cancel = (running: Running) => void post(`${one(running)}/cancel`).catch(() => {});
+const nothingToCancel = [404, 409];
+
+async function cancel(running: Running): Promise<void> {
+  const { status, json } = await post(`${one(running)}/cancel`);
+  if (status !== 200 && !nothingToCancel.includes(status)) throw refused(status, json);
+}
 
 const ask = async (running: Running) => (await get(one(running))) as unknown as Outcome;
 
@@ -72,13 +77,14 @@ export function SignInWithGithub({ machine, editable, here }: { machine: Machine
       shows.current = false;
     };
   }, []);
-  const opening = useMutation({ mutationFn: start, onSuccess: (running) => (shows.current ? setRunning(running) : cancel(running)) });
+  const { mutate: end } = useMutation({ mutationFn: cancel, retry: 2 });
+  const opening = useMutation({ mutationFn: start, onSuccess: (running) => (shows.current ? setRunning(running) : end(running)) });
   useEffect(() => {
     if (!running) return;
     return () => {
-      if (!settled(client.getQueryData<Outcome>(keyOf(running)))) cancel(running);
+      if (!settled(client.getQueryData<Outcome>(keyOf(running)))) end(running);
     };
-  }, [client, running]);
+  }, [client, end, running]);
   return (
     <>
       {editable && (
