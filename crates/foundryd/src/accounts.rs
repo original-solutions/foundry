@@ -5294,6 +5294,43 @@ pub(crate) mod codex_sign_in {
         }
 
         #[tokio::test]
+        async fn a_terminal_that_stays_open_after_the_new_login_is_told_before_the_login_is() {
+            let rig = Rig::new();
+            let record = rig.has(AccountStatus::SignedOut, false);
+            let folder = PathBuf::from(&record.directory);
+            std::fs::write(rig.bin("lingers"), "").unwrap();
+            rig.finishes();
+            let (id, _) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+            rig.until("the new login is written", |_| {
+                codex_auth::login_file(&folder).is_some()
+            })
+            .await;
+            rig.plain.sticks(true);
+
+            assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::StillOpen);
+            rig.plain.sticks(false);
+
+            assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::TooLate);
+            rig.stands(id, record).await;
+        }
+
+        #[tokio::test]
+        async fn a_sign_in_again_cancelled_with_no_login_in_its_folder_is_ended() {
+            let rig = Rig::new();
+            let record = rig.has(AccountStatus::Ready, true);
+            let folder = PathBuf::from(&record.directory);
+            let (id, _) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+            std::fs::remove_file(folder.join("auth.json")).unwrap();
+            assert_eq!(codex_auth::login_file(&folder), None);
+
+            assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
+
+            assert_eq!(rig.outcome(id).await, failed(AGAIN_NOT_SIGNED_IN));
+            assert!(folder.is_dir());
+            assert_eq!(rig.records(), [record]);
+        }
+
+        #[tokio::test]
         async fn a_terminal_another_close_ended_first_counts_as_closed() {
             struct Gone;
 
