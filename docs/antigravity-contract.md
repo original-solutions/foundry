@@ -168,11 +168,12 @@ To run one question, put its name before `--ignored`, as `g5::`. For a row, use 
 
 ## How the tests start Antigravity
 
-Each test starts `agy` in a terminal with the exact arguments of the spec's AG5, in a new git worktree. The settings and hooks of AG6 are in `crates/foundryd/tests/fixtures/antigravity/`, and the test fills in the paths and commands. The hooks and the status line command run `reporter.sh` from that folder, not `foundryd`: it writes each payload to a file, with the order in which the reports started. For the second half of G9 it waits 2 seconds before it writes a status that is not `idle`, so that an older status is written after a newer one. The tests read the state from that file with the spec's state table, except that `reviewing` still changes nothing there. #2360 brings that row in, with the fallback of G6.
+Each test starts `agy` in a terminal with the exact arguments of the spec's AG5, `--dangerously-skip-permissions` included, in a new git worktree. The tests that need an approval prompt leave that flag out. The settings and hooks of AG6 are in `crates/foundryd/tests/fixtures/antigravity/`, and the test fills in the paths and commands. The hooks and the status line command run `reporter.sh` from that folder, not `foundryd`: it writes each payload to a file, with the order in which the reports started. For the second half of G9 it waits 2 seconds before it writes a status that is not `idle`, so that an older status is written after a newer one. The tests read the state from that file with the spec's state table, except that `reviewing` still changes nothing there. #2360 brings that row in, with the fallback of G6.
 
-Three things differ from a real session:
+Four things differ from a real session:
 
-- Some tests add `permissions` to the settings, so that the case happens whatever your own rules are. `row1`, `row2`, the sub-agent tests of `g5`, and `g9` at an approval ask before every command. The one-minute tool of `g5`, and `g9` during a tool, allow every command. `g11` has the ask rules `command(*)` and `write_file(*)`, and adds the flag to AG5's command. The other tests use the settings of AG6 as they are.
+- `row1`, `row2`, the sub-agent tests of `g5`, and `g9` at an approval start `agy` without `--dangerously-skip-permissions`, since with it `agy` does not ask.
+- Some tests add `permissions` to the settings, so that the case happens whatever your own rules are. `row1`, `row2`, the sub-agent tests of `g5`, and `g9` at an approval ask before every command. The one-minute tool of `g5`, and `g9` during a tool, allow every command. `g11` has the ask rules `command(*)` and `write_file(*)`, and keeps the flag. The other tests use the settings of AG6 as they are.
 - `agy` does not inherit model keys, GitHub tokens, `FOUNDRY_*` or the variables of an SSH connection from your terminal, so that it runs as it would under the daemon.
 - `row8` and `row9` set the proxy variables.
 
@@ -181,6 +182,8 @@ Three things differ from a real session:
 `passed` and `failed` are what the test reported. `not produced` means the case did not happen, so the test settles nothing: the output says `not produced`. When a test says `failed` because an event did not come, look at the end of the screen that it printed. If `agy` shows a network or account error there, the turn itself went wrong and the test settles nothing, so run it again. The same holds when a payload of the turn that failed has a `terminationReason` of `ERROR`, except in `row8` and `row9`, which cause that error. `not run yet` means nobody has run it. G7 and G8 are questions about Linux only, so they have no macOS line. If there is no Linux machine with a keyring, G8 is `not produced`.
 
 Whoever records a run fills in the version and the system from the test's first line, the date and the result, in a pull request that changes only this page and, for a `failed`, writes the spec's fallback into [antigravity.md](specs/antigravity.md). A line that says `failed` is a result: do not change a test to make it pass. The results of 2026-12-27 above stay as they are.
+
+**Every result of 2026-12-28 below except G11 was made without `--dangerously-skip-permissions`.** The flag was not in AG5's command yet, so "exact arguments" in G10 means the arguments of that day. G11 had the flag, at a start only: no run has shown a resume with it. The tests now pass the flag, except those that need an approval prompt, and nobody has run them again since. A person still has to, on macOS and Linux, first `g10`, `row17`, `g2` and `g3`. A new result replaces the line's version, date and result.
 
 | # | What it proves | Test | System | `agy` version | Date | Result |
 |---|---|---|---|---|---|---|

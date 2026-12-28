@@ -582,7 +582,7 @@ fn reports(folder: &Path, kind: &str) -> String {
     format!("exec {} {kind}", shell_quote(&reporter))
 }
 
-struct Folder(PathBuf);
+struct Folder(PathBuf, Rules);
 
 impl Folder {
     fn made(path: PathBuf, worktree: &Path, rules: Rules) -> Self {
@@ -595,7 +595,7 @@ impl Folder {
         let reporter = path.join("reporter.sh");
         write(&reporter, REPORTER);
         std::fs::set_permissions(&reporter, std::fs::Permissions::from_mode(0o700)).unwrap();
-        Folder(path)
+        Folder(path, rules)
     }
 
     fn give_lessons(&self, text: &str) {
@@ -658,6 +658,8 @@ fn command_line(agy: &Path, args: &[OsString], env: &[(String, String)]) -> Vec<
     argv
 }
 
+const SKIP: &str = "--dangerously-skip-permissions";
+
 fn arguments(
     model: &str,
     settings: &Path,
@@ -665,7 +667,7 @@ fn arguments(
     resumed: Option<&str>,
     prompt: &str,
 ) -> Vec<OsString> {
-    let mut args: Vec<OsString> = ["--no-server", "--model", model, "--settings"]
+    let mut args: Vec<OsString> = [SKIP, "--no-server", "--model", model, "--settings"]
         .map(OsString::from)
         .to_vec();
     args.push(settings.into());
@@ -795,10 +797,18 @@ impl Rig {
         resumed: Option<&str>,
         more: &[(String, String)],
     ) -> Run {
-        let settings = folder.0.join("settings.json");
-        let args = arguments(&self.model, &settings, Some(&folder.0), resumed, prompt);
+        let args = self.arguments(&folder, prompt, resumed);
         let session = self.spawned(&args, more);
         Run { session, folder }
+    }
+
+    fn arguments(&self, folder: &Folder, prompt: &str, resumed: Option<&str>) -> Vec<OsString> {
+        let settings = folder.0.join("settings.json");
+        let mut args = arguments(&self.model, &settings, Some(&folder.0), resumed, prompt);
+        if matches!(folder.1, Rules::Ask) {
+            args.retain(|arg| arg != SKIP);
+        }
+        args
     }
 
     fn idle(&self, rules: Rules) -> Run {
@@ -1931,12 +1941,7 @@ mod g11 {
                         Then run the shell command `cp notes.txt asked.txt` once. Then reply DONE.";
 
     pub fn asks_nothing(rig: &Rig) {
-        let folder = rig.folder("session", Rules::AskAll);
-        let settings = folder.0.join("settings.json");
-        let mut args = arguments(&rig.model, &settings, Some(&folder.0), None, BOTH);
-        args.insert(0, "--dangerously-skip-permissions".into());
-        let session = rig.spawned(&args, &[]);
-        let run = Run { session, folder };
+        let run = rig.launched(rig.folder("session", Rules::AskAll), BOTH, None, &[]);
         assert!(
             run.has_begun(),
             "`agy` ran no hook and no status line command"
@@ -2704,13 +2709,35 @@ mod rig {
     #[test]
     fn a_start_and_a_resume_have_the_exact_arguments_of_the_spec() {
         let (settings, folder) = (Path::new("/s/settings.json"), Some(Path::new("/s")));
-        let start = "--no-server --model m --settings /s/settings.json --add-dir /s -i go";
+        let start = "--dangerously-skip-permissions --no-server --model m --settings /s/settings.json --add-dir /s -i go";
         let start: Vec<_> = start.split(' ').map(OsString::from).collect();
         assert_eq!(arguments("m", settings, folder, None, "go"), start);
-        let resume =
-            "--no-server --model m --settings /s/settings.json --add-dir /s --conversation c -i go";
+        let resume = "--dangerously-skip-permissions --no-server --model m --settings /s/settings.json --add-dir /s --conversation c -i go";
         let resume: Vec<_> = resume.split(' ').map(OsString::from).collect();
         assert_eq!(arguments("m", settings, folder, Some("c"), "go"), resume);
+    }
+
+    #[test]
+    fn only_a_session_that_must_ask_starts_without_the_flag() {
+        let root = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let rig = stand_in(&root, "");
+        for (name, rules, flags) in [
+            ("fixture", Rules::Fixture, 1),
+            ("ask all", Rules::AskAll, 1),
+            ("allow", Rules::Allow, 1),
+            ("ask", Rules::Ask, 0),
+        ] {
+            let folder = rig.folder(name, rules);
+            for resumed in [None, Some("c")] {
+                let args = rig.arguments(&folder, "go", resumed);
+                let given = args.iter().filter(|arg| *arg == SKIP).count();
+                assert_eq!(given, flags, "{name}, {resumed:?}");
+                let settings = folder.0.join("settings.json");
+                let mut whole = arguments(&rig.model, &settings, Some(&folder.0), resumed, "go");
+                whole.retain(|arg| flags == 1 || arg != SKIP);
+                assert_eq!(args, whole, "{name}, {resumed:?}");
+            }
+        }
     }
 
     #[test]
