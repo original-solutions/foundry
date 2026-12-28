@@ -1445,14 +1445,7 @@ mod tests {
         #[test]
         fn any_other_status_changes_nothing() {
             for before in EACH {
-                for state in [
-                    "authenticating",
-                    "initializing",
-                    "tool_use",
-                    "reviewing",
-                    "error",
-                    "new",
-                ] {
+                for state in ["authenticating", "initializing", "tool_use", "error", "new"] {
                     let facts = with_question(before);
                     assert_eq!(
                         follow(facts.clone(), &[status(state, 1)]),
@@ -1461,6 +1454,34 @@ mod tests {
                     );
                 }
             }
+        }
+
+        #[test]
+        fn a_status_reviewing_is_asking_and_keeps_the_questions() {
+            for before in EACH {
+                assert_eq!(
+                    after(with_question(before), status("reviewing", 1)),
+                    (Some(Activity::Asking), 1)
+                );
+            }
+        }
+
+        #[test]
+        fn a_plan_shown_after_the_turn_ended_waits_until_the_next_turn() {
+            let ended = [prompt("plan it", 1), hook("Stop", 2)];
+            assert_eq!(state_of(&ended), SessionState::Idle);
+
+            let shown = [&ended[..], &[status("reviewing", 3)]].concat();
+            assert_eq!(state_of(&shown), SessionState::WaitingForYou);
+
+            let answered = [&shown[..], &[prompt("go on", 4)]].concat();
+            assert_eq!(state_of(&answered), SessionState::Working);
+        }
+
+        #[test]
+        fn a_reviewing_that_began_before_the_stop_does_not_wait() {
+            let late = [prompt("a", 1), hook("Stop", 3), status("reviewing", 2)];
+            assert_eq!(state_of(&late), SessionState::Idle);
         }
 
         #[test]
