@@ -733,6 +733,11 @@ impl Inner {
                 self.prepare_antigravity(id, worktree, model, prompt, parts)
                     .await?
             }
+            Provider::Grok => {
+                return Err(SessionError::Refused(
+                    "This build cannot run Grok yet.".into(),
+                ));
+            }
             Provider::Codex | Provider::Antigravity | Provider::Unknown => {
                 return Err(SessionError::Refused(
                     "this build cannot start or resume a session on this agent here.".into(),

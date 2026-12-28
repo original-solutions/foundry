@@ -62,7 +62,9 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use foundry_proto::factory::Provider;
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::messages::{ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, ANTIGRAVITY_SINCE};
+use foundry_proto::messages::{
+    ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, ANTIGRAVITY_SINCE, GROK_SINCE,
+};
 use serde::Deserialize;
 
 use super::{Api, ApiError, error, on_store, redact};
@@ -427,6 +429,10 @@ pub(super) async fn carry(State(api): State<Api>, request: Request, next: Next) 
             too_large(limit)
         };
     };
+    let resumed = match &target {
+        Target::Session(id) if parts.uri.path().ends_with("/unsettle") => Some(*id),
+        _ => None,
+    };
     let owner = match owner(&api, target, &body).await {
         Ok(Some(owner)) => owner,
         Ok(None) => return next.run(Request::from_parts(parts, Body::from(body))).await,
@@ -446,6 +452,22 @@ pub(super) async fn carry(State(api): State<Api>, request: Request, next: Next) 
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok());
     let speaks = api.peers.protocols().get(&owner).copied();
+    if speaks.is_some_and(|speaks| speaks < GROK_SINCE) {
+        let provider = match resumed {
+            Some(id) => super::provider_of(&api, id).await,
+            None => Ok(None),
+        };
+        match provider {
+            Ok(Some(Provider::Grok)) => {
+                return older_for_agent(&machine_name(&api, owner).await, "Grok");
+            }
+            Ok(_) if names(parts.uri.path(), &body, Provider::Grok) => {
+                return older_for_agent(&machine_name(&api, owner).await, "Grok");
+            }
+            Ok(_) => {}
+            Err(e) => return ApiError::from(e).into_response(),
+        }
+    }
     if speaks.is_some_and(|speaks| speaks < ANTIGRAVITY_SINCE)
         && names(parts.uri.path(), &body, Provider::Antigravity)
     {

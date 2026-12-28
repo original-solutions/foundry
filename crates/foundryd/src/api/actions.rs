@@ -5,7 +5,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use foundry_proto::factory::{ANTIGRAVITY_OPEN, CODEX_OPEN, IdentityKey, Provider};
+use foundry_proto::factory::{ANTIGRAVITY_OPEN, CODEX_OPEN, GROK_OPEN, IdentityKey, Provider};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::Origin;
 use foundry_proto::settings::{OnLimit, Schedule};
@@ -19,7 +19,7 @@ use crate::sessions::{Forgot, StartChoice, Unsettled};
 use crate::sync::call::CallError;
 use crate::workspaces::{PrHead, Restored, WorkspaceError};
 
-use super::accounts::can_start;
+use super::accounts::{can_start, grok_shut};
 use super::{Api, ApiError, Blockers, Body, carry, created, on_store, parse_id, redacted};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -794,10 +794,33 @@ impl Start {
         }
     }
 
-    fn choice(&self, codex_open: bool, antigravity_open: bool) -> Result<StartChoice, ApiError> {
-        can_start(self.provider, codex_open, antigravity_open)?;
-        if self.provider == Provider::Antigravity {
-            self.only_antigravity()?;
+    fn only_grok(&self) -> Result<(), ApiError> {
+        if self.account.is_none() {
+            return Err(unprocessable_field(
+                "A Grok session must name its account.".to_owned(),
+                "account",
+            ));
+        }
+        if self.origin.is_some() {
+            return Err(unprocessable_field(
+                "A Grok session cannot start from a schedule.".to_owned(),
+                "origin",
+            ));
+        }
+        Ok(())
+    }
+
+    fn choice(
+        &self,
+        codex_open: bool,
+        antigravity_open: bool,
+        grok_open: bool,
+    ) -> Result<StartChoice, ApiError> {
+        can_start(self.provider, codex_open, antigravity_open, grok_open)?;
+        match self.provider {
+            Provider::Antigravity => self.only_antigravity()?,
+            Provider::Grok => self.only_grok()?,
+            Provider::Claude | Provider::Codex | Provider::Unknown => {}
         }
         check_effort(self.effort.as_deref())?;
         if self.origin == Some(Origin::Unknown) {
@@ -852,7 +875,7 @@ pub(super) async fn start_session(
 ) -> Result<Response, ApiError> {
     let id = parse_id(&id, "workspace", WorkspaceId)?;
     check_prompt(start.prompt.as_deref())?;
-    let choice = start.choice(CODEX_OPEN.sessions, ANTIGRAVITY_OPEN)?;
+    let choice = start.choice(CODEX_OPEN.sessions, ANTIGRAVITY_OPEN, GROK_OPEN)?;
     let session = start_here(&api, id, start.model, start.prompt, choice).await?;
     Ok(created(session))
 }
@@ -925,11 +948,19 @@ pub(crate) struct Resumed {
     terminal: TerminalId,
 }
 
+async fn can_resume(api: &Api, id: SessionId, grok_open: bool) -> Result<(), ApiError> {
+    if !grok_open && super::provider_of(api, id).await? == Some(Provider::Grok) {
+        return Err(grok_shut());
+    }
+    Ok(())
+}
+
 pub(super) async fn unsettle_session(
     State(api): State<Api>,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
     let id = parse_id(&id, "session", SessionId)?;
+    can_resume(&api, id, GROK_OPEN).await?;
     let (sessions, workspaces) = (Arc::clone(&api.sessions), api.workspaces.clone());
     let unsettled = tokio::spawn(async move {
         let starting = Arc::clone(&sessions);
