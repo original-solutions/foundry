@@ -510,6 +510,10 @@ impl RunReads {
             .is_some_and(|merge| merge.conflicting)
     }
 
+    pub(in crate::factory) fn should_auto_resolve(&self, _run: &RunId) -> bool {
+        false
+    }
+
     pub(crate) fn merge_blocked(&self, run: &RunId) -> Option<String> {
         self.merge_answer(run)
             .map_or(Some(PULL_REQUEST_UNREAD), |merge| merge.blocked)

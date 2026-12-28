@@ -212,6 +212,7 @@ use crate::workspaces::{Checks, Review};
 pub const PR_EVERY: Duration = Duration::from_secs(5 * 60);
 
 pub const PR_WAITING_EVERY: Duration = Duration::from_secs(60);
+pub const PR_UNKNOWN_EVERY: Duration = PR_WAITING_EVERY;
 
 const NEW_COMMITS: &str = "New commits since the gate passed";
 const IS_DRAFT: &str = "The pull request is a draft";
@@ -3315,14 +3316,17 @@ mod tests {
 
             #[test]
             fn pending_checks_and_an_unknown_state_are_read_again_after_a_minute() {
-                for state in [MergeState::Blocked, MergeState::Unknown] {
+                for (state, wait) in [
+                    (MergeState::Blocked, SOON),
+                    (MergeState::Unknown, PR_UNKNOWN_EVERY),
+                ] {
                     let (rig, run) = gated_run();
                     github_says(&rig, |fake| {
                         fake.pull.merge_state = state;
                         fake.checks = Checks::Pending;
                     });
                     pass(&rig, &run);
-                    rig.clock.advance(SOON - SECOND);
+                    rig.clock.advance(wait - SECOND);
                     pass(&rig, &run);
                     assert_eq!(reads(&rig), 1, "{state:?}");
                     github_says(&rig, |_| {});
@@ -3348,9 +3352,125 @@ mod tests {
                 rig.clock.advance(EVERY);
                 pass(&rig, &run);
                 assert_eq!(blocked(&rig, &run), None);
-                rig.clock.advance(SOON);
+                rig.clock.advance(PR_UNKNOWN_EVERY - SECOND);
+                pass(&rig, &run);
+                assert_eq!(reads(&rig), 2);
+                rig.clock.advance(SECOND);
                 pass(&rig, &run);
                 assert_eq!(reads(&rig), 3);
+            }
+
+            #[test]
+            fn an_unknown_mergeability_is_read_again_after_ten_seconds_in_every_state() {
+                assert_eq!(PR_UNKNOWN_EVERY, Duration::from_secs(10));
+                for (state, checks, wait) in [
+                    (MergeState::Behind, Checks::Passing, PR_UNKNOWN_EVERY),
+                    (MergeState::Blocked, Checks::Passing, PR_UNKNOWN_EVERY),
+                    (MergeState::Clean, Checks::Passing, PR_UNKNOWN_EVERY),
+                    (MergeState::Unknown, Checks::Passing, PR_UNKNOWN_EVERY),
+                    (MergeState::Blocked, Checks::Pending, SOON),
+                ] {
+                    let (rig, run) = gated_run();
+                    github_says(&rig, |fake| {
+                        fake.pull.mergeable = Mergeable::Unknown;
+                        fake.pull.merge_state = state;
+                        fake.checks = checks;
+                    });
+                    pass(&rig, &run);
+                    rig.clock.advance(wait - SECOND);
+                    pass(&rig, &run);
+                    assert_eq!(reads(&rig), 1, "{state:?} {checks:?}");
+                    rig.clock.advance(SECOND);
+                    pass(&rig, &run);
+                    assert_eq!(reads(&rig), 2, "{state:?} {checks:?}");
+                }
+            }
+
+            #[test]
+            fn a_draft_or_new_commits_keep_the_usual_interval_while_mergeability_is_unknown() {
+                type Change = fn(&mut PullRequest);
+                let draft: Change = |pull| pull.is_draft = true;
+                let pushed: Change = |pull| pull.head_sha = "f".repeat(40);
+                for change in [draft, pushed] {
+                    let (rig, run) = gated_run();
+                    github_says(&rig, |fake| {
+                        fake.pull.mergeable = Mergeable::Unknown;
+                        change(&mut fake.pull);
+                    });
+                    pass(&rig, &run);
+                    rig.clock.advance(EVERY - SECOND);
+                    pass(&rig, &run);
+                    assert_eq!(reads(&rig), 1);
+                }
+            }
+
+            #[test]
+            fn only_a_conflict_on_the_gated_head_of_a_ready_pull_request_is_resolved_unasked() {
+                type Change = fn(&mut PullRequest);
+                let gated: Change = |_| {};
+                let shouted: Change = |pull| pull.head_sha = pull.head_sha.to_uppercase();
+                let draft: Change = |pull| pull.is_draft = true;
+                let pushed: Change = |pull| pull.head_sha = "f".repeat(40);
+                let clean: Change = |pull| pull.mergeable = Mergeable::Mergeable;
+                for (what, change, conflict, unasked) in [
+                    ("gated", gated, true, true),
+                    ("another case", shouted, true, true),
+                    ("draft", draft, true, false),
+                    ("new commits", pushed, true, false),
+                    ("mergeable", clean, false, false),
+                ] {
+                    let (rig, run) = gated_run();
+                    assert!(!rig.ctx().reads().should_auto_resolve(&run), "{what}");
+                    github_says(&rig, |fake| {
+                        fake.pull.mergeable = Mergeable::Conflicting;
+                        change(&mut fake.pull);
+                    });
+                    pass(&rig, &run);
+                    assert_eq!(conflicts(&rig, &run), conflict, "{what}");
+                    assert_eq!(
+                        rig.ctx().reads().should_auto_resolve(&run),
+                        unasked,
+                        "{what}"
+                    );
+                }
+            }
+
+            #[test]
+            fn a_kept_conflict_keeps_whether_it_is_resolved_unasked() {
+                for draft in [false, true] {
+                    let (rig, run) = gated_run();
+                    github_says(&rig, |fake| {
+                        fake.pull.mergeable = Mergeable::Conflicting;
+                        fake.pull.is_draft = draft;
+                    });
+                    pass(&rig, &run);
+                    github_says(&rig, |fake| {
+                        fake.pull.mergeable = Mergeable::Unknown;
+                        fake.pull.merge_state = MergeState::Unknown;
+                    });
+                    rig.clock.advance(EVERY);
+                    pass(&rig, &run);
+                    assert_eq!(reads(&rig), 2);
+                    assert!(conflicts(&rig, &run));
+                    assert_eq!(rig.ctx().reads().should_auto_resolve(&run), !draft);
+                }
+            }
+
+            #[test]
+            fn a_run_whose_pull_request_ended_has_every_other_one_read_again() {
+                let (rig, run) = gated_run();
+                pass(&rig, &run);
+                let other = RunId::new(REPO, ISSUE + 1, 1).unwrap();
+                let kept = rig.ctx().reads().merge_answer(&run).unwrap();
+                let now = rig.ctx().clock.now();
+                rig.ctx().reads().keep_pull_request(&other, now, kept);
+                assert!(rig.ctx().reads().pull_request_holds(&other, now));
+                github_says(&rig, |fake| fake.pull.open = false);
+                rig.clock.advance(EVERY);
+                let now = rig.ctx().clock.now();
+                rig.ctx().reads().keep_pull_request(&other, now, kept);
+                assert_eq!(reconcile(&rig.ctx(), &run).unwrap(), ReconcileStep::Ended);
+                assert!(!rig.ctx().reads().pull_request_holds(&other, now));
             }
 
             #[test]
