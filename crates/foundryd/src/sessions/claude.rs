@@ -987,10 +987,7 @@ const SANDBOX_SOCKET: &str = "/claude-socks-0123456789abcdef.sock";
 
 pub(super) fn short_tmp(folder: &Path) -> Option<PathBuf> {
     if cfg!(target_os = "linux") {
-        short_tmp_in(
-            folder,
-            Path::new("/tmp"),
-        )
+        short_tmp_in(folder, Path::new("/tmp"))
     } else {
         None
     }
@@ -998,9 +995,7 @@ pub(super) fn short_tmp(folder: &Path) -> Option<PathBuf> {
 
 fn short_tmp_in(folder: &Path, root: &Path) -> Option<PathBuf> {
     let socket = folder.join(TMP).as_os_str().len() + SANDBOX_SOCKET.len();
-    let id = folder
-        .file_name()
-        .filter(|_| socket > SOCKET_PATH_MAX)?;
+    let id = folder.file_name().filter(|_| socket > SOCKET_PATH_MAX)?;
     Some(root.join(format!("foundry-{}", id.to_string_lossy())))
 }
 
@@ -3924,8 +3919,7 @@ mod tests {
         }
 
         fn machinery() -> Machinery {
-            let dir =
-                tempfile::tempdir_in("/tmp").unwrap();
+            let dir = tempfile::tempdir_in("/tmp").unwrap();
             let root = std::fs::canonicalize(dir.path()).unwrap();
             let data = root.join("data");
             let clone = data.join("clones/p.git");
