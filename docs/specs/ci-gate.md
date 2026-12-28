@@ -111,7 +111,9 @@ The results comment lists each required check with its result and a link to its 
 
 Feedback rounds after `pr-open` gate their new head the same way.
 
-When a CI-gated attempt fails and goes back to the session, or its run goes stuck before the checks have all passed, Foundry cancels the `pull_request` workflow runs still going on that attempt's recorded commit, so they do not hold runners for a result nobody will use. It cancels once per failed attempt and only on the recorded commit, never on a newer push. It leaves alone runs of another event, runs from a fork and runs that have completed. The cancel is best effort. It needs a token with `actions: write`. When the token does not have it, or GitHub does not answer, Foundry logs a warning and the send-back or the stuck stop goes on as it would have. A project without `gate_in_ci` cancels nothing.
+Foundry cancels the `pull_request` workflow runs still going on a CI-gated attempt's recorded commit, so they do not hold runners for a result nobody will use. It does so once per attempt, at one of two points: when the attempt's failure is first sent to the build session, or taken by a resume of a session that has ended or whose machine is gone; or when the run goes stuck in the gate while its latest attempt has neither failed nor passed its checks. The send, the resume or the stuck stop comes first, and the cancel follows it. A run that goes stuck after its attempt was marked failed, but before the failure reached a session, cancels nothing. Foundry cancels only on the recorded commit, never on a newer push. It leaves alone runs of another event, runs from a fork and runs that have completed. The cancel is best effort. It needs a token with `actions: write`. When the token does not have it, or GitHub does not answer, Foundry logs a warning and the send-back or the stuck stop goes on as it would have. A project without `gate_in_ci` cancels nothing.
+
+A cancelled check is a failed check, so a commit whose runs were cancelled cannot pass until they run again. When a later attempt of the same run gates the same commit, as after an arbiter's ruling, Foundry reruns the newest cancelled run of each workflow and waits for it inside `checks_minutes`. It reruns a commit no more often than earlier attempts failed on it. If GitHub refuses the rerun, Foundry logs a warning and the checks count as they stand. A new run does not do this: before a **Retry** with no new commit, rerun the cancelled workflow on GitHub.
 
 ### Renaming a required check
 
@@ -157,7 +159,8 @@ Gating tests, through the fake tracker:
 - A `cancelled` or `timed_out` Actions run on the recorded head is a failed check.
 - An unknown `mergeable` state with every check passed still passes.
 - Reads that keep failing through the wait end the run stuck at `checks_minutes`.
-- A send-back for a failed check, a rejected receipt or open review findings cancels the workflow runs on the failed attempt's commit once, and never those on a newer head. A run stuck before its checks have passed cancels them too. A refused cancel changes neither. Without `gate_in_ci` nothing is cancelled.
+- A send-back for a failed check, a rejected receipt or open review findings cancels the workflow runs on the failed attempt's commit once, after the send or the resume that takes the failure, and never those on a newer head. A run stuck while its latest attempt has neither failed nor passed its checks cancels them too. A refused cancel changes neither. Without `gate_in_ci` nothing is cancelled.
+- A later attempt of the same run on the same commit reruns the workflow runs an earlier attempt's cancel stopped, and waits for them. A first attempt reruns nothing. A refused rerun leaves the checks failed.
 - The results comment lists each required check, its result and its link, and is the same when posted after a restart.
 
 On foundry, after the key is turned on, the canary runs (see "Foundry's own config") are read from their run records: the timestamps of `FACTORY-DONE`, the checks read and the label change, one run with a red check sent back and retried, and one run whose pull request changes `.github/` gated locally.
