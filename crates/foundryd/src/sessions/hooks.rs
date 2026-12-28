@@ -1679,7 +1679,7 @@ fn note_for(
 }
 
 /// Applies `hook` until the store takes it, for [`KEEP_TRYING_FOR`]. A factory session's hook is
-/// prepared once; a person's prompt also records its conversation, transcript and missing folder.
+/// prepared once. A person's, a build's or a Codex seat's prompt also records its conversation.
 async fn apply(
     inner: &Inner,
     live: &Arc<Live>,
