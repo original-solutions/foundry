@@ -7660,6 +7660,185 @@ mod codex_sessions {
 
             assert_eq!(c.f.sessions.seat_reads_refused(id), 0);
         }
+
+        fn stand(c: &Codex) -> ProjectId {
+            let project = ProjectId::random();
+            let owner = c.f.me;
+            let write = |version| {
+                AnyRecord::Workspace(Record {
+                    owner,
+                    version,
+                    deleted: false,
+                    body: Workspace {
+                        id: c.workspace,
+                        project,
+                        name: "w".into(),
+                        branch: "feature".into(),
+                        base: "main".into(),
+                        setup: None,
+                    },
+                })
+            };
+            c.f.store.lock().unwrap().write_own(write).unwrap();
+            project
+        }
+
+        async fn ended_seat(c: &Codex) -> SessionId {
+            c.hold(Some(&key(None)));
+            let id = start_seat(c, brief()).await.unwrap();
+            seen(&c.f, id).await;
+            until("the conversation to be recorded", || {
+                c.f.record(id).unwrap().body.conversation.is_some()
+            })
+            .await;
+            c.f.enter(id).await;
+            c.f.until_state(id, SessionState::Finished).await;
+            until("the seat's files to go", || c.f.files_gone(id)).await;
+            c.rewrite(id, |body| body.transcript = None);
+            id
+        }
+
+        fn assert_is_a_seat(c: &Codex, id: SessionId, project: ProjectId) {
+            let folder = messages(c, id);
+            assert!(folder.is_dir());
+            assert!(bodies(&folder).is_empty());
+            let program = codex::program_folder(
+                &c.f.sessions.inner.config.codex,
+                std::env::var_os("PATH").as_deref(),
+            )
+            .unwrap();
+            assert_eq!(
+                std::fs::read_to_string(c.profile(id)).unwrap(),
+                codex::tests::seat_profile(
+                    &c.f.worktree.path().canonicalize().unwrap(),
+                    &folder,
+                    &program,
+                    &c.f.curl_file(id),
+                )
+            );
+            assert!(!crate::skills::folder(c.f.data.path(), id).exists());
+            assert!(c.f.sessions.is_gate_session(id));
+            assert_eq!(c.f.sessions.is_factory(id), Some(project));
+            assert!(lock(&c.f.sessions.inner.factory).seats.contains_key(&id));
+        }
+
+        #[tokio::test]
+        async fn a_resumed_seat_is_a_seat_again_in_its_new_sessions_own_folder() {
+            let c = Codex::new().await;
+            let project = stand(&c);
+            let old = ended_seat(&c).await;
+            let before = c.f.record(old).unwrap().body;
+            assert!(before.folder.is_some(), "{before:?}");
+
+            let outcome = c.resumed(old).await;
+
+            assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+            let new = c.replacement(old);
+            assert_eq!(new.provider, Provider::Codex);
+            assert_eq!(new.account, before.account);
+            let seen = seen(&c.f, new.id).await;
+            let profile = format!("foundry-{}", new.id);
+            assert_eq!(
+                args(&seen),
+                [
+                    "resume",
+                    "-p",
+                    &profile,
+                    "-m",
+                    MODEL,
+                    "--no-daemon",
+                    "--dangerously-bypass-hook-trust",
+                    &before.conversation.unwrap(),
+                ]
+            );
+            assert_ne!(messages(&c, new.id), messages(&c, old));
+            assert_is_a_seat(&c, new.id, project);
+            for name in ["GH_TOKEN", "GITHUB_TOKEN"] {
+                assert!(!c.command(new.id).contains(&format!("{name}=g")));
+            }
+        }
+
+        #[tokio::test]
+        async fn a_seat_whose_old_folder_is_swept_is_resumed_as_a_seat() {
+            let c = Codex::new().await;
+            let project = stand(&c);
+            let old = ended_seat(&c).await;
+            std::fs::remove_dir_all(messages(&c, old).parent().unwrap()).unwrap();
+
+            let outcome = c.resumed(old).await;
+
+            assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+            assert_is_a_seat(&c, c.replacement(old).id, project);
+        }
+
+        #[tokio::test]
+        async fn a_resumed_seat_runs_in_its_new_messages_folder() {
+            let c = Codex::acting(
+                "- hook: {event: SessionStart}\n- first_prompt\n- print_cwd\n- print_env: DONE_PRINTING\n- wait_input\n- exit: 0\n",
+            )
+            .await;
+            stand(&c);
+            let old = ended_seat(&c).await;
+
+            let outcome = c.resumed(old).await;
+
+            assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+            let new = c.replacement(old).id;
+            let seen = seen(&c.f, new).await;
+            let cwd = seen
+                .lines()
+                .find_map(|line| line.trim_end().strip_prefix("CWD="))
+                .unwrap_or_else(|| panic!("{seen}"));
+            assert_eq!(Path::new(cwd), messages(&c, new));
+        }
+
+        fn mark(c: &Codex, id: SessionId) {
+            let sessions = c.f.curl_file(id).parent().unwrap().to_path_buf();
+            let folder = sessions.join(id.to_string());
+            std::fs::create_dir_all(&folder).unwrap();
+            let project = ProjectId::random().to_string();
+            std::fs::write(folder.join(crate::sessions::factory::MARK), project).unwrap();
+        }
+
+        #[tokio::test]
+        async fn a_seat_whose_workspace_has_no_record_is_not_resumed_as_a_persons_session() {
+            let c = Codex::new().await;
+            let (old, resume) = c.ended_with_profile(|_| ());
+            mark(&c, old.id);
+
+            let refused =
+                c.f.sessions
+                    .start_resumed(c.f.worktree.path(), &resume)
+                    .await;
+
+            assert!(
+                matches!(refused, Err(SessionError::Refused(_))),
+                "{refused:?}"
+            );
+            c.assert_left_alone(&old);
+        }
+
+        #[tokio::test]
+        async fn a_seat_whose_profile_is_gone_is_not_resumed_as_a_persons_session() {
+            let c = Codex::new().await;
+            stand(&c);
+            let (old, resume) = c.ended_with_profile(|_| ());
+            mark(&c, old.id);
+            std::fs::remove_file(c.profile(old.id)).unwrap();
+
+            let refused =
+                c.f.sessions
+                    .start_resumed(c.f.worktree.path(), &resume)
+                    .await;
+
+            assert!(
+                matches!(refused, Err(SessionError::Refused(_))),
+                "{refused:?}"
+            );
+            assert_eq!(c.profiles(), 0);
+            assert_eq!(c.f.record(old.id).unwrap().body, old);
+            assert!(lock(&c.f.sessions.inner.live).is_empty());
+        }
     }
 
     #[tokio::test]
