@@ -3951,6 +3951,10 @@ mod gate_session_start_timeout {
         rig.worker.on_start_session(Ok(gsession(2)));
         rig.clock.advance(SECOND);
         assert_eq!(go(&rig, &run), GateStep::Running);
+        assert_eq!(
+            lock(&rig.reads).gate_session_stalled_for(&run, gsession(1), LIMIT * 3),
+            Duration::ZERO
+        );
         assert_eq!(step_count(&rig, &run, RETRIED), 1);
         assert_eq!(step_count(&rig, &run, "gate-session-started 1 "), 2);
         assert!(!has_step(&rig, &run, "gate-could-not-run"));
