@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -108,7 +108,43 @@ pub(super) fn read_helds(store: &mut Store) -> Result<HeldRead, StoreError> {
     Ok((versions, store.helds()?))
 }
 
-fn snapshot_records(records: Vec<AnyRecord>) -> Vec<AnyRecord> {
+fn snapshot_records(mut records: Vec<AnyRecord>) -> Vec<AnyRecord> {
+    let mut live_workspaces = HashSet::new();
+    let mut live_terminals = HashSet::new();
+    for record in &records {
+        match record {
+            AnyRecord::Workspace(r) if !r.deleted => {
+                live_workspaces.insert(r.body.id);
+            }
+            AnyRecord::Terminal(r) if !r.deleted => {
+                live_terminals.insert(r.body.id);
+            }
+            _ => {}
+        }
+    }
+    records.retain(|record| match record {
+        AnyRecord::Session(r) => {
+            let left_behind = r.body.state.is_ended()
+                && r.body.conversation.is_none()
+                && !live_workspaces.contains(&r.body.workspace)
+                && !live_terminals.contains(&r.body.terminal);
+            !r.deleted && !left_behind
+        }
+        _ => true,
+    });
+    let mut named_workspaces = HashSet::new();
+    let mut named_terminals = HashSet::new();
+    for record in &records {
+        if let AnyRecord::Session(r) = record {
+            named_workspaces.insert(r.body.workspace);
+            named_terminals.insert(r.body.terminal);
+        }
+    }
+    records.retain(|record| match record {
+        AnyRecord::Workspace(r) => !r.deleted || named_workspaces.contains(&r.body.id),
+        AnyRecord::Terminal(r) => !r.deleted || named_terminals.contains(&r.body.id),
+        AnyRecord::Session(_) | AnyRecord::MachineSample(_) => true,
+    });
     records
 }
 
