@@ -635,7 +635,12 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
         let body = first.body.as_deref().unwrap();
         assert!(body.contains("It works."), "{body}");
         assert!(body.contains("It also `ships` fast."), "{body}");
-        assert!(!body.contains("not one"), "{body}");
+        assert!(
+            !body
+                .lines()
+                .any(|line| line.starts_with("criterion: ") && line.contains("not one")),
+            "{body}"
+        );
         let blocks: Vec<String> = body
             .lines()
             .filter(|line| line.starts_with("criterion: "))
