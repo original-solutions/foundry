@@ -1141,6 +1141,8 @@ pub(crate) mod review_base_fetch {
 
     pub(crate) struct Gate {
         pub(crate) dir: tempfile::TempDir,
+        pub(crate) me: MachineId,
+        pub(crate) store: Arc<Mutex<crate::store::Store>>,
         pub(crate) project: ProjectId,
         pub(crate) workspaces: Arc<Workspaces>,
         pub(crate) sessions: Arc<Sessions>,
@@ -1234,7 +1236,7 @@ pub(crate) mod review_base_fetch {
             let workspaces = Arc::new(workspaces);
             let sessions = Arc::new(Sessions::new(
                 me,
-                store,
+                store.clone(),
                 terminals,
                 &data,
                 crate::sessions::Config {
@@ -1267,6 +1269,8 @@ pub(crate) mod review_base_fetch {
             let worktree = workspaces.worktree(workspace).await.unwrap();
             Gate {
                 dir,
+                me,
+                store,
                 project,
                 workspaces,
                 sessions,
@@ -1372,6 +1376,128 @@ pub(crate) mod review_base_fetch {
         );
         assert!(!logged.text().contains("hunter2"), "{}", logged.text());
         assert!(!gate.holds(&base));
+    }
+}
+
+#[cfg(test)]
+#[cfg(not(macos_check))]
+mod live_codex_account {
+    use foundry_proto::factory::{
+        AccountKind, AccountRecord, AccountStatus, FactoryBody, IdentityKey, Plan,
+    };
+    use foundry_proto::ids::AccountId;
+
+    use super::review_base_fetch::Gate;
+    use super::*;
+    use crate::secrets::{MemorySecrets, Secrets as _};
+
+    struct Machine {
+        gate: Gate,
+        secrets: Arc<MemorySecrets>,
+    }
+
+    impl Machine {
+        async fn new() -> Self {
+            let gate = Gate::new().await;
+            let secrets = Arc::new(MemorySecrets::default());
+            let login = gate.sessions.login();
+            login.set_secrets(secrets.clone());
+            login.hold(gate.me, gate.store.clone(), None);
+            Self { gate, secrets }
+        }
+
+        fn account(&self, kind: AccountKind, label: &str, status: AccountStatus) -> IdentityKey {
+            let id = AccountId::random();
+            let directory = self.gate.root().join("accounts").join(id.to_string());
+            std::fs::create_dir_all(&directory).unwrap();
+            let identity = IdentityKey::new("key", label);
+            self.secrets
+                .set(&crate::accounts::key_name(id), &format!("sk-{label}"))
+                .unwrap();
+            self.gate
+                .store
+                .lock()
+                .unwrap()
+                .write_own_factory(
+                    self.gate.me,
+                    FactoryBody::Account(AccountRecord {
+                        id,
+                        owner: self.gate.me,
+                        provider: Provider::Codex,
+                        kind,
+                        identity: identity.clone(),
+                        email: label.into(),
+                        plan: Plan::default(),
+                        directory: directory.display().to_string(),
+                        default_login: false,
+                        status,
+                        at_limit: None,
+                        removed: false,
+                    }),
+                )
+                .unwrap();
+            identity
+        }
+
+        fn ordered(&self, order: Vec<IdentityKey>) {
+            let mut store = self.gate.store.lock().unwrap();
+            let mut held = store.settings().unwrap();
+            held.seq += 1;
+            held.accounts
+                .providers
+                .entry(Provider::Codex)
+                .or_default()
+                .order = order;
+            assert!(store.apply_settings(held).unwrap());
+        }
+
+        async fn ready(&self) -> Result<(), Refused> {
+            LiveCouncil::new(self.gate.workspaces.clone(), self.gate.sessions.clone())
+                .codex_ready()
+                .await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_ready_api_key_lets_the_council_start() {
+        let machine = Machine::new().await;
+        machine.account(AccountKind::ApiKey, "ours", AccountStatus::Ready);
+
+        assert_eq!(machine.ready().await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_machine_with_only_a_plan_refuses_with_the_sentence_that_asks_for_a_key() {
+        let machine = Machine::new().await;
+        machine.account(AccountKind::Subscription, "plan", AccountStatus::Ready);
+
+        assert_eq!(
+            machine.ready().await,
+            Err(Refused::Account(
+                "Codex factory work needs an OpenAI API key or an endpoint on this machine.".into()
+            ))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_first_key_that_is_at_limit_or_failed_refuses_though_the_next_is_ready() {
+        for (status, said) in [
+            (
+                AccountStatus::AtLimit,
+                "first hit its usage limit on this machine. Try again, or pick another account.",
+            ),
+            (
+                AccountStatus::Failed,
+                "first has completed no turn on this machine since it was added or since the vendor refused it. Try again, or check the account with its vendor.",
+            ),
+        ] {
+            let machine = Machine::new().await;
+            let first = machine.account(AccountKind::ApiKey, "first", status);
+            let next = machine.account(AccountKind::ApiKey, "next", AccountStatus::Ready);
+            machine.ordered(vec![first, next]);
+
+            assert_eq!(machine.ready().await, Err(Refused::Account(said.into())));
+        }
     }
 }
 
