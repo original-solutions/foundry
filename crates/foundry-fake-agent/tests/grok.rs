@@ -1,6 +1,7 @@
-use std::io::Write as _;
+use std::io::{Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
@@ -134,10 +135,24 @@ impl Grok {
 fn run(command: &mut Command, input: &str) -> Output {
     let mut child = command.spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
+    let stdout = read_all(child.stdout.take().unwrap());
+    let stderr = read_all(child.stderr.take().unwrap());
     let _ = stdin.write_all(input.as_bytes());
     wait(&mut child);
     drop(stdin);
-    child.wait_with_output().unwrap()
+    Output {
+        status: child.wait().unwrap(),
+        stdout: stdout.join().unwrap(),
+        stderr: stderr.join().unwrap(),
+    }
+}
+
+fn read_all(mut pipe: impl Read + Send + 'static) -> JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut read = Vec::new();
+        pipe.read_to_end(&mut read).unwrap();
+        read
+    })
 }
 
 fn wait(child: &mut Child) {
@@ -549,7 +564,6 @@ mod recorded_session {
                 "UserPromptSubmit",
                 "Stop",
                 "Stop",
-                "SessionStart",
                 "UserPromptSubmit",
                 "Stop",
                 "Stop",
@@ -927,10 +941,7 @@ mod steps {
         assert_eq!(prompts[0]["session_id"], ID);
         assert_ne!(prompts[1]["session_id"], ID);
         assert_ne!(prompts[0]["transcript_path"], prompts[1]["transcript_path"]);
-        assert_eq!(
-            grok.all("SessionStart")[1]["session_id"],
-            prompts[1]["session_id"]
-        );
+        assert_eq!(grok.only("SessionStart")["session_id"], ID);
         let stops = grok.all("Stop");
         assert_eq!(stops[0]["session_id"], ID);
         assert_eq!(stops[1]["session_id"], prompts[1]["session_id"]);
@@ -947,13 +958,15 @@ mod steps {
             grok.names(),
             [
                 "SessionStart",
-                "SessionStart",
-                "SessionStart",
                 "UserPromptSubmit",
                 "StopCancelled",
                 "Stop",
                 "SessionEnd",
             ]
+        );
+        assert_ne!(
+            grok.only("UserPromptSubmit")["session_id"],
+            grok.only("SessionStart")["session_id"]
         );
     }
 
@@ -1130,5 +1143,133 @@ mod hooks {
         std::fs::remove_file(path).unwrap();
         assert_ok(&grok.session("[]", &BYPASS, ""));
         assert!(grok.payloads().is_empty());
+    }
+}
+
+mod terminal {
+    use super::*;
+    use nix::sys::termios::{self, LocalFlags};
+    use std::fs::File;
+    use std::sync::mpsc;
+
+    struct Screen {
+        master: File,
+        terminal: std::os::fd::OwnedFd,
+        chunks: mpsc::Receiver<Vec<u8>>,
+        seen: Vec<u8>,
+    }
+
+    impl Screen {
+        fn start(command: &mut Command) -> (Self, Child) {
+            let pty = nix::pty::openpty(None, None).unwrap();
+            let terminal = pty.slave.try_clone().unwrap();
+            let child = command
+                .stdin(Stdio::from(pty.slave.try_clone().unwrap()))
+                .stdout(Stdio::from(pty.slave.try_clone().unwrap()))
+                .stderr(Stdio::from(pty.slave))
+                .spawn()
+                .unwrap();
+            let master = File::from(pty.master);
+            let mut reader = master.try_clone().unwrap();
+            let (tx, chunks) = mpsc::channel();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                while let Ok(n @ 1..) = reader.read(&mut buf) {
+                    if tx.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            });
+            let screen = Screen {
+                master,
+                terminal,
+                chunks,
+                seen: Vec::new(),
+            };
+            (screen, child)
+        }
+
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.seen).into_owned()
+        }
+
+        #[track_caller]
+        fn until(&mut self, wanted: &str) {
+            let deadline = Instant::now() + WAIT;
+            while !self.text().contains(wanted) {
+                let left = deadline.saturating_duration_since(Instant::now());
+                match self.chunks.recv_timeout(left) {
+                    Ok(bytes) => self.seen.extend(bytes),
+                    Err(e) => panic!("{wanted:?} never came ({e}): {:?}", self.text()),
+                }
+            }
+        }
+
+        #[track_caller]
+        fn type_when_raw(&mut self, keys: &str) {
+            let cooked = LocalFlags::ECHO | LocalFlags::ICANON;
+            let deadline = Instant::now() + WAIT;
+            while termios::tcgetattr(&self.terminal)
+                .unwrap()
+                .local_flags
+                .intersects(cooked)
+            {
+                assert!(Instant::now() < deadline, "not raw: {:?}", self.text());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let mut master = self.master.try_clone().unwrap();
+            let keys = keys.to_string();
+            std::thread::spawn(move || master.write_all(keys.as_bytes()));
+        }
+    }
+
+    #[test]
+    fn a_paste_and_the_answers_are_read_whole_and_not_echoed() {
+        let grok = Grok::new("terminal").sign_in();
+        let script = grok.script(
+            "
+- wait_prompt
+- approval: ls
+- question: {question: Which?, options: [Red, Blue]}
+- stop: {last_assistant_message: done}
+- print: NEXT-LINE
+- wait_line: ''
+- print: THE-END
+",
+        );
+        let mut command = grok.command(&[&["--script", &script], &ASKS[..]].concat());
+        let (mut screen, mut child) = Screen::start(&mut command);
+        let pasted = format!("{}\n\nsecond paragraph", "pasted words ".repeat(400));
+
+        screen.until("\x1b[?2004h");
+        screen.type_when_raw(&format!("\x1b[200~{pasted}\x1b[201~\r"));
+        screen.until("Allow this command? ls");
+        screen.type_when_raw("yes\r");
+        screen.until("Which? [Red / Blue]");
+        screen.type_when_raw("typed-answer\r");
+        screen.until("NEXT-LINE");
+        screen.type_when_raw("typed-line\r");
+        screen.until("THE-END");
+        wait(&mut child);
+
+        let text = screen.text();
+        let shown: Vec<&str> = text.lines().map(str::trim_end).collect();
+        assert_eq!(
+            shown,
+            [
+                "\x1b[?2004h",
+                &format!("PROMPT={}", Value::from(pasted.as_str())),
+                "Allow this command? ls",
+                "Which? [Red / Blue]",
+                "done",
+                "NEXT-LINE",
+                "LINE=\"typed-line\"",
+                "THE-END",
+            ]
+        );
+        assert_eq!(grok.only("UserPromptSubmit")["prompt"], pasted);
+        let answered = grok.only("PostToolUse ask_user_question");
+        assert_eq!(answered["tool_response"], json!({"answer": "typed-answer"}));
+        assert_eq!(child.wait().unwrap().code(), Some(0));
     }
 }
