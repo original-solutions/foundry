@@ -1,0 +1,210 @@
+use super::a_claim_placed_away_from_its_archived_workspace::{
+    archived, claimed_with_its_workspace_archived_on_the_builder, steps_of,
+};
+use super::overflow::{no_machine, overflowing, targets};
+use super::*;
+use crate::factory::runs::testing::{
+    ON_CODEX, codex_choice, codex_key, first_codex_key, holds_codex,
+};
+use foundry_proto::factory::{AccountStatus, AgentCan};
+
+fn second() -> MachineId {
+    MachineId(uuid::Uuid::from_u128(0x3))
+}
+
+fn with_second(rig: &mut Rig) {
+    rig.shared.machines.push(Machine {
+        id: second(),
+        name: "second".into(),
+        address: String::new(),
+        key: Hex::default(),
+    });
+    rig.shared.limits.insert(second(), limits(8));
+    first_codex_key(&mut rig.shared);
+}
+
+fn both(second_can: bool) -> crate::factory::worker::FleetViewBuilder {
+    both_with(second_can, AccountStatus::Ready)
+}
+
+fn both_with(
+    second_can: bool,
+    second_key: AccountStatus,
+) -> crate::factory::worker::FleetViewBuilder {
+    StoreView::builder()
+        .online(me())
+        .online(builder_machine())
+        .online(second())
+        .sample(sample(builder_machine(), 0))
+        .sample(sample(second(), 1))
+        .held(builder_machine(), holds_codex(AgentCan::default()))
+        .held(
+            second(),
+            holds_codex(AgentCan {
+                can: second_can,
+                why: None,
+            }),
+        )
+        .account(codex_key(builder_machine(), AccountStatus::Ready))
+        .account(codex_key(second(), second_key))
+}
+
+#[test]
+fn a_stored_codex_choice_places_the_claim_where_a_build_can_run() {
+    let mut rig = Rig::new();
+    with_second(&mut rig);
+    rig.fleet_settings(|f| f.codex = Some(codex_choice()));
+    rig.view = both(true).build();
+    rig.hub.ready(5);
+    let report = rig.pass();
+    assert_eq!(report.failed, None, "{report:?}");
+    assert_eq!(targets(&rig), [Target::Machine(second())]);
+    let run = RunId::new(REPO, 5, 1).unwrap();
+    assert!(steps_of(&rig, &run).contains(&ON_CODEX.to_owned()));
+}
+
+#[test]
+fn a_stored_codex_choice_no_machine_can_run_waits_and_never_starts_on_claude() {
+    let mut rig = Rig::new();
+    with_second(&mut rig);
+    rig.fleet_settings(|f| f.codex = Some(codex_choice()));
+    rig.view = both(false).build();
+    rig.hub.ready(5);
+    let report = rig.pass();
+    assert_eq!(report.failed, None, "{report:?}");
+    let reason = waiting_reason(&report, 5).unwrap();
+    for name in ["builder", "second"] {
+        let said = format!("{name} has not reported that it can run a Codex build.");
+        assert!(reason.contains(&said), "{reason}");
+    }
+    assert!(rig.claimed_issues().is_empty());
+    assert!(targets(&rig).is_empty());
+    assert!(rig.worker.inner.started_providers().is_empty());
+}
+
+#[test]
+fn a_failed_key_keeps_the_next_build_off_its_machine_until_a_turn_completes_there() {
+    let mut rig = Rig::new();
+    with_second(&mut rig);
+    rig.fleet_settings(|f| f.codex = Some(codex_choice()));
+    rig.view = both_with(true, AccountStatus::Failed).build();
+    rig.hub.ready(5);
+    let report = rig.pass();
+    assert_eq!(report.failed, None, "{report:?}");
+    let reason = waiting_reason(&report, 5).unwrap();
+    assert!(reason.contains("second: main is Failed"), "{reason}");
+    assert!(targets(&rig).is_empty());
+
+    rig.view = both(true).build();
+    rig.pass();
+    assert_eq!(targets(&rig), [Target::Machine(second())]);
+}
+
+#[test]
+fn a_claude_claim_is_placed_as_before_on_a_machine_that_reports_no_build() {
+    let mut rig = Rig::new();
+    with_second(&mut rig);
+    rig.view = both(true).build();
+    rig.hub.ready(5);
+    rig.pass();
+    assert_eq!(targets(&rig), [Target::Machine(builder_machine())]);
+    let run = RunId::new(REPO, 5, 1).unwrap();
+    assert!(!steps_of(&rig, &run).contains(&ON_CODEX.to_owned()));
+}
+
+#[test]
+fn a_codex_claim_with_no_machine_never_goes_to_vims() {
+    let mut claude = Rig::new();
+    overflowing(&mut claude);
+    claude.hub.ready(5);
+    claude.pass();
+    assert_eq!(targets(&claude), [Target::Host(HostKind::Vims)]);
+
+    let mut rig = Rig::new();
+    overflowing(&mut rig);
+    rig.fleet_settings(|f| f.codex = Some(codex_choice()));
+    first_codex_key(&mut rig.shared);
+    rig.hub.ready(5);
+    let report = rig.pass();
+    assert_eq!(report.failed, None, "{report:?}");
+    assert!(waiting_reason(&report, 5).is_some(), "{report:?}");
+    assert!(targets(&rig).is_empty());
+    assert!(rig.claimed_issues().is_empty());
+    assert!(rig.worker.inner.rooms().is_empty());
+}
+
+#[test]
+fn a_codex_claim_waits_with_placements_reason_when_every_machine_is_full() {
+    let mut rig = Rig::new();
+    with_second(&mut rig);
+    no_machine(&mut rig);
+    rig.shared.limits.insert(second(), limits(0));
+    rig.fleet_settings(|f| f.codex = Some(codex_choice()));
+    first_codex_key(&mut rig.shared);
+    rig.view = both(true).build();
+    rig.hub.ready(5);
+    let report = rig.pass();
+    assert!(
+        waiting_reason(&report, 5).unwrap().contains("builder"),
+        "{report:?}"
+    );
+    assert!(rig.claimed_issues().is_empty());
+}
+
+fn moved(codex: bool) -> (Rig, RunId, String) {
+    let mut rig = Rig::new();
+    with_second(&mut rig);
+    rig.shared.machines.push(Machine {
+        id: third(),
+        name: "third".into(),
+        address: String::new(),
+        key: Hex::default(),
+    });
+    rig.shared.limits.insert(third(), limits(8));
+    let run = claimed_with_its_workspace_archived_on_the_builder(&mut rig);
+    if codex {
+        let cause = Cause::new(CauseStep::Start, "test");
+        let step = Event::StepChanged {
+            step: ON_CODEX.into(),
+        };
+        rig.ledger.write(&run, &step, &cause).unwrap();
+    } else {
+        rig.fleet_settings(|f| f.codex = Some(codex_choice()));
+    }
+    rig.view = both(false)
+        .online(third())
+        .sample(sample(third(), 2))
+        .held(
+            third(),
+            holds_codex(AgentCan {
+                can: true,
+                why: None,
+            }),
+        )
+        .account(codex_key(third(), AccountStatus::Ready))
+        .workspace(workspace_record(builder_machine(), archived(), "fac/5-1").gone())
+        .build();
+    let report = rig.pass();
+    assert_eq!(report.failed, None, "{report:?}");
+    (rig, run, format!("{report:?}"))
+}
+
+fn third() -> MachineId {
+    MachineId(uuid::Uuid::from_u128(0x4))
+}
+
+#[test]
+fn a_moved_claim_of_a_codex_run_goes_where_a_codex_build_can_run_after_settings_leave_it() {
+    let (rig, run, said) = moved(true);
+    let step = format!("claim-moved {}", third());
+    assert!(steps_of(&rig, &run).contains(&step), "{said}");
+    assert_eq!(targets(&rig), [Target::Machine(third())], "{said}");
+}
+
+#[test]
+fn a_moved_claim_of_a_claude_run_is_placed_for_claude_after_settings_turn_to_codex() {
+    let (rig, run, said) = moved(false);
+    let step = format!("claim-moved {}", second());
+    assert!(steps_of(&rig, &run).contains(&step), "{said}");
+    assert_eq!(targets(&rig), [Target::Machine(second())], "{said}");
+}
