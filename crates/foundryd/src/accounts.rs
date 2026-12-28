@@ -515,9 +515,7 @@ impl SignIns {
         tokio::spawn(async move {
             let outcome = inner.follow_antigravity(terminal).await;
             remove(dir).await;
-            inner.say(id, outcome);
-            tokio::time::sleep(inner.timing.kept).await;
-            lock(&inner.entries).remove(&id);
+            inner.settled(id, outcome).await;
         });
         Ok((id, terminal))
     }
@@ -565,9 +563,7 @@ impl SignIns {
                     }
                 }
             };
-            inner.say(id, outcome);
-            tokio::time::sleep(inner.timing.kept).await;
-            lock(&inner.entries).remove(&id);
+            inner.settled(id, outcome).await;
         });
         Ok((id, terminal))
     }
@@ -677,6 +673,12 @@ impl Inner {
         if let Some(entry) = lock(&self.entries).get_mut(&id) {
             entry.outcome = outcome;
         }
+    }
+
+    async fn settled(&self, id: AccountId, outcome: Outcome) {
+        self.say(id, outcome);
+        tokio::time::sleep(self.timing.kept).await;
+        lock(&self.entries).remove(&id);
     }
 
     fn cancelled(&self, id: AccountId) -> bool {
