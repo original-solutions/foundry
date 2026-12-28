@@ -18100,22 +18100,32 @@ mod grok_sessions {
     }
 
     #[tokio::test]
-    async fn a_resume_never_moves_to_another_account_in_the_same_folder() {
-        let grok = Grok::new(WAITS).await;
-        let record = grok.account("work", AccountStatus::Ready);
-        let body = Session {
-            account: Some(SessionAccount {
-                identity: IdentityKey::new("grok", "before"),
-                directory: record.directory.clone(),
-            }),
-            ..grok.ended_on(&record)
-        };
-        let old = put(&grok.f, grok.f.me, false, body);
+    async fn a_resume_never_moves_to_another_account_or_another_folder() {
+        for (which, identity, folder) in [
+            ("another account in its folder", Some("before"), None),
+            ("its account in another folder", None, Some("before")),
+        ] {
+            let grok = Grok::new(WAITS).await;
+            let record = grok.account("work", AccountStatus::Ready);
+            let body = Session {
+                account: Some(SessionAccount {
+                    identity: identity.map_or(record.identity.clone(), |name| {
+                        IdentityKey::new("grok", name)
+                    }),
+                    directory: folder.map_or(record.directory.clone(), |name| {
+                        format!("{}-{name}", record.directory)
+                    }),
+                }),
+                ..grok.ended_on(&record)
+            };
+            let old = put(&grok.f, grok.f.me, false, body);
 
-        assert_eq!(
-            account_refusal(resumed(&grok.f, old).await).0,
-            "account_removed"
-        );
+            assert_eq!(
+                account_refusal(resumed(&grok.f, old).await).0,
+                "account_removed",
+                "{which}"
+            );
+        }
     }
 
     mod hooks {
