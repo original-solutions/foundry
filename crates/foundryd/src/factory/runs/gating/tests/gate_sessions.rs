@@ -3908,3 +3908,253 @@ mod a_receipt_that_names_none_of_the_criteria {
         assert_eq!(Log::read(&events).tally(2).review_rounds, 1);
     }
 }
+
+mod gate_session_start_timeout {
+    use super::gate_session_in_ci::{built_at, gate_machine, gsession, on, placed, starts};
+    use super::gate_session_retries_writes_and_waits::{ended, stuck_code};
+    use super::*;
+    use crate::factory::runs::RunReads;
+
+    const LIMIT: Duration = Duration::from_secs(5 * 60);
+    const SECOND: Duration = Duration::from_secs(1);
+    const RETRIED: &str =
+        "gate-session-retried 1 1 1 the gate session did not start within 5 minutes";
+
+    fn at_turn(run: &RunId, k: u32, state: SessionState, turn: Option<u64>) -> FleetViewBuilder {
+        let view = built_at(run, SessionState::Idle, None, None, 1)
+            .session(session_record(machine(), gsession(k), gate_ws(1), state))
+            .workspace(workspace_record(machine(), gate_ws(1), &gate::name(run, 1)));
+        let Some(turn) = turn else {
+            return view;
+        };
+        view.turn(SessionTurn {
+            session: gsession(k),
+            workspace: gate_ws(1),
+            project: project_id(),
+            turn,
+            prompts: 1,
+            question: false,
+        })
+    }
+
+    fn retries_at_five_minutes(state: SessionState, turn: Option<u64>) {
+        let (mut rig, run, _hub) = on();
+        placed(&mut rig, &run, 1);
+        rig.view = at_turn(&run, 1, state, turn).build();
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        rig.clock.advance(LIMIT - SECOND);
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert!(!has_step(&rig, &run, "gate-session-retried"));
+        assert!(!ended(&rig, 1));
+        assert_eq!(starts(&rig).len(), 1);
+
+        rig.worker.on_start_session(Ok(gsession(2)));
+        rig.clock.advance(SECOND);
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert_eq!(step_count(&rig, &run, RETRIED), 1);
+        assert_eq!(step_count(&rig, &run, "gate-session-started 1 "), 2);
+        assert!(!has_step(&rig, &run, "gate-could-not-run"));
+        assert!(archived(&rig).is_empty());
+        let after_the_first_start: Vec<Call> = calls(&rig)
+            .into_iter()
+            .filter(|call| {
+                matches!(
+                    call,
+                    Call::StartGateSession { .. } | Call::EndSessions { .. }
+                )
+            })
+            .skip(1)
+            .collect();
+        assert!(
+            matches!(
+                &after_the_first_start[..],
+                [
+                    Call::EndSessions { workspace: left },
+                    Call::StartGateSession { workspace: again, .. },
+                ] if *left == gate_ws(1) && *again == gate_ws(1)
+            ),
+            "{after_the_first_start:?}"
+        );
+    }
+
+    #[test]
+    fn a_session_still_starting_is_retried_at_five_minutes_and_not_a_second_before() {
+        retries_at_five_minutes(SessionState::Starting, None);
+    }
+
+    #[test]
+    fn an_idle_session_that_ended_no_turn_is_retried_at_five_minutes() {
+        retries_at_five_minutes(SessionState::Idle, Some(0));
+    }
+
+    #[test]
+    fn an_idle_session_with_no_recorded_turn_is_retried_at_five_minutes() {
+        retries_at_five_minutes(SessionState::Idle, None);
+    }
+
+    #[test]
+    fn a_session_that_goes_from_starting_to_idle_keeps_its_first_timer() {
+        let (mut rig, run, _hub) = on();
+        placed(&mut rig, &run, 1);
+        rig.view = at_turn(&run, 1, SessionState::Starting, None).build();
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        rig.clock.advance(LIMIT - SECOND);
+        rig.view = at_turn(&run, 1, SessionState::Idle, None).build();
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert!(!has_step(&rig, &run, "gate-session-retried"));
+        rig.worker.on_start_session(Ok(gsession(2)));
+        rig.clock.advance(SECOND);
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert_eq!(step_count(&rig, &run, RETRIED), 1);
+    }
+
+    #[test]
+    fn a_session_that_begins_to_work_drops_its_timer_and_runs_past_five_minutes() {
+        let (mut rig, run, _hub) = on();
+        placed(&mut rig, &run, 1);
+        rig.view = at_turn(&run, 1, SessionState::Starting, None).build();
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        rig.clock.advance(LIMIT - SECOND);
+        rig.view = at_turn(&run, 1, SessionState::Working, None).build();
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        rig.clock.advance(LIMIT);
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        rig.view = at_turn(&run, 1, SessionState::Idle, Some(0)).build();
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert!(!has_step(&rig, &run, "gate-session-retried"));
+        assert!(!ended(&rig, 1));
+        assert_eq!(starts(&rig).len(), 1);
+    }
+
+    #[test]
+    fn every_other_state_drops_the_timer() {
+        for (state, turn) in [
+            (Some(SessionState::Working), None),
+            (Some(SessionState::WaitingForYou), None),
+            (Some(SessionState::Failed), None),
+            (Some(SessionState::Finished), Some(1)),
+            (Some(SessionState::Idle), Some(1)),
+            (None, None),
+        ] {
+            let (mut rig, run, _hub) = on();
+            placed(&mut rig, &run, 1);
+            rig.view = at_turn(&run, 1, SessionState::Starting, None).build();
+            assert_eq!(go(&rig, &run), GateStep::Running);
+            rig.clock.advance(LIMIT - SECOND);
+            rig.view = match state {
+                Some(state) => at_turn(&run, 1, state, turn).build(),
+                None => built_at(&run, SessionState::Idle, None, None, 1).build(),
+            };
+            rig.worker
+                .on_factory_file(Err(WorkerError::Unreachable("asleep".into())));
+            rig.worker.on_start_session(Ok(gsession(2)));
+            go(&rig, &run);
+            let now = LIMIT * 3;
+            assert_eq!(
+                lock(&rig.reads).gate_session_stalled_for(&run, gsession(1), now),
+                Duration::ZERO,
+                "{state:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn five_sessions_that_never_start_stick_gate_could_not_run() {
+        let (mut rig, run, _hub) = on();
+        placed(&mut rig, &run, 1);
+        for k in 1..=5u32 {
+            rig.view = at_turn(&run, k, SessionState::Starting, None).build();
+            assert_eq!(go(&rig, &run), GateStep::Running, "{k}");
+            rig.clock.advance(LIMIT - SECOND);
+            assert_eq!(go(&rig, &run), GateStep::Running, "{k}");
+            assert_eq!(
+                step_count(&rig, &run, "gate-session-retried "),
+                k as usize - 1
+            );
+            rig.clock.advance(SECOND);
+            if k < 5 {
+                rig.worker.on_start_session(Ok(gsession(k + 1)));
+                assert_eq!(go(&rig, &run), GateStep::Running, "{k}");
+                assert_eq!(step_count(&rig, &run, "gate-session-retried "), k as usize);
+            }
+        }
+        assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
+        assert_eq!(stuck_code(&rig, &run), "gate-could-not-run");
+        assert_eq!(step_count(&rig, &run, "gate-session-retried "), 4);
+        assert_eq!(starts(&rig).len(), 5);
+        let last = calls(&rig)
+            .into_iter()
+            .rfind(|call| {
+                matches!(
+                    call,
+                    Call::StartGateSession { .. } | Call::EndSessions { .. }
+                )
+            })
+            .unwrap();
+        assert!(matches!(last, Call::EndSessions { workspace } if workspace == gate_ws(1)));
+    }
+
+    #[test]
+    fn a_retry_that_waits_for_its_machine_to_hear_goes_on_as_soon_as_it_has() {
+        let (mut rig, run, _hub) = on();
+        placed(&mut rig, &run, 1);
+        rig.view = at_turn(&run, 1, SessionState::Starting, None).build();
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        rig.clock.advance(LIMIT);
+        let mut unheard = gate_machine();
+        unheard.unheard = vec![project_id()];
+        rig.view = at_turn(&run, 1, SessionState::Starting, None)
+            .held(machine(), unheard)
+            .build();
+        for _ in 0..3 {
+            let step = go(&rig, &run);
+            assert!(matches!(step, GateStep::Waiting { .. }), "{step:?}");
+        }
+        assert!(!has_step(&rig, &run, "gate-session-retried"));
+        assert_eq!(starts(&rig).len(), 1);
+
+        rig.view = at_turn(&run, 1, SessionState::Starting, None).build();
+        rig.worker.on_start_session(Ok(gsession(2)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert_eq!(step_count(&rig, &run, RETRIED), 1);
+        assert_eq!(starts(&rig).len(), 2);
+    }
+
+    #[test]
+    fn the_timer_counts_from_the_first_look_at_one_session_of_one_run() {
+        let (_rig, run, _hub) = on();
+        let other = RunId::new(REPO, ISSUE, 2).unwrap();
+        let mut reads = RunReads::default();
+        let at = |seconds| Duration::from_secs(seconds);
+        assert_eq!(
+            reads.gate_session_stalled_for(&run, gsession(1), at(10)),
+            at(0)
+        );
+        assert_eq!(
+            reads.gate_session_stalled_for(&run, gsession(1), at(70)),
+            at(60)
+        );
+        assert_eq!(
+            reads.gate_session_stalled_for(&run, gsession(1), at(5)),
+            at(0)
+        );
+        assert_eq!(
+            reads.gate_session_stalled_for(&run, gsession(1), at(80)),
+            at(70)
+        );
+        assert_eq!(
+            reads.gate_session_stalled_for(&run, gsession(2), at(90)),
+            at(0)
+        );
+        assert_eq!(
+            reads.gate_session_stalled_for(&run, gsession(2), at(95)),
+            at(5)
+        );
+        reads.clear_gate_session_stalled(&other);
+        reads.clear_gate_session_stalled(&run);
+        assert_eq!(
+            reads.gate_session_stalled_for(&run, gsession(2), at(99)),
+            at(0)
+        );
+    }
+}
