@@ -991,6 +991,39 @@ mod tests {
         }
     }
 
+    mod skip_tokens {
+        use super::*;
+
+        #[test]
+        fn the_token_that_starts_a_line_is_named_and_is_itself_a_skip() {
+            for (text, token) in [
+                ("#[test]\n    #[ignore = \"slow\"]\nfn a() {}\n", "#[ignore"),
+                ("it.skip('a', () => {});\n", "it.skip"),
+                ("\ttest.skip.each([1])('a', () => {});\n", "test.skip"),
+                ("describe.skip('a', () => {\n", "describe.skip"),
+            ] {
+                assert_eq!(skip_token(text), Some(token), "{text}");
+                assert_eq!(skip_token(token), Some(token));
+                assert!(skips(text) && skips(token), "{text}");
+            }
+        }
+
+        #[test]
+        fn a_text_with_no_token_at_the_start_of_a_line_has_none() {
+            for text in [
+                "",
+                "#[test]\nfn a() {}\n",
+                "#[test] #[ignore]\nfn a() {}\n",
+                "#[ignored_by_nothing]\nfn a() {}\n",
+                "it.skipIf(true)('a', () => {});\n",
+                "test.skip_all();\n",
+            ] {
+                assert_eq!(skip_token(text), None, "{text}");
+                assert!(!skips(text), "{text}");
+            }
+        }
+    }
+
     mod ignored_and_skipped {
         use super::*;
 

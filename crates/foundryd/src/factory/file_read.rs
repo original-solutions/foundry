@@ -426,7 +426,7 @@ mod tests {
         assert_eq!(blobs, vec!["old.txt", "src/a.rs", "tests/a.rs"]);
         assert_eq!(
             read.texts.into_iter().collect::<Vec<_>>(),
-            vec![("tests/a.rs".to_owned(), "#[test]\nfn a() {}\n".to_owned())]
+            vec![("tests/a.rs".to_owned(), String::new())]
         );
     }
 
@@ -584,23 +584,23 @@ mod tests {
             String::from_utf8(out.stdout).unwrap().trim().to_owned()
         };
         let original = blob("#[test]\nfn a() {}\n");
-        let other = blob("fn swapped() {}\n");
+        let other = blob("#[ignore]\nfn swapped() {}\n");
         git(dir.path(), &["replace", &original, &other]);
         let shown = std::process::Command::new("git")
             .args(["show", &format!("{sha}:tests/a.rs")])
             .current_dir(dir.path())
             .output()
             .unwrap();
-        assert_eq!(String::from_utf8_lossy(&shown.stdout), "fn swapped() {}\n");
+        assert_eq!(
+            String::from_utf8_lossy(&shown.stdout),
+            "#[ignore]\nfn swapped() {}\n"
+        );
 
         let read = file_read(&Git::new(), dir.path(), FactoryFile::AcReceipt, &sha, CAP)
             .await
             .unwrap();
 
-        assert_eq!(
-            read.texts.get("tests/a.rs").map(String::as_str),
-            Some("#[test]\nfn a() {}\n")
-        );
+        assert_eq!(read.texts["tests/a.rs"], "");
     }
 
     #[tokio::test]
@@ -769,7 +769,8 @@ mod tests {
         let dir = repo();
         let names: Vec<String> = (0..300).map(|n| format!("tests/t{n:03}.rs")).collect();
         for (n, name) in names.iter().enumerate() {
-            write(dir.path(), name, &format!("fn t{n}() {{}}\n"));
+            let skip = if n == 7 { "#[ignore]\n" } else { "" };
+            write(dir.path(), name, &format!("{skip}fn t{n}() {{}}\n"));
         }
         write(dir.path(), "tests/same.rs", "fn t0() {}\n");
         let sha = commit_all(dir.path());
@@ -798,9 +799,14 @@ mod tests {
             .unwrap();
 
         assert_eq!(read.texts.len(), 301);
-        assert_eq!(read.texts["tests/t007.rs"], "fn t7() {}\n");
-        assert_eq!(read.texts["tests/t299.rs"], "fn t299() {}\n");
-        assert_eq!(read.texts["tests/same.rs"], "fn t0() {}\n");
+        for (path, text) in &read.texts {
+            let expected = if path == "tests/t007.rs" {
+                "#[ignore"
+            } else {
+                ""
+            };
+            assert_eq!(text, expected, "{path}");
+        }
         let calls = std::fs::read_to_string(&log).unwrap();
         assert_eq!(calls.matches("cat-file").count(), 1, "{calls}");
     }
@@ -898,97 +904,143 @@ mod tests {
         assert!(read.too_large.is_empty());
     }
 
-    #[tokio::test]
-    async fn a_test_text_over_1_mib_is_left_out_and_named_but_its_blob_is_still_named() {
-        let dir = repo();
-        write(dir.path(), "tests/big.rs", &"a".repeat(1024 * 1024 + 1));
-        write(dir.path(), "tests/edge.rs", &"b".repeat(1024 * 1024));
-        let sha = commit_all(dir.path());
-        write(
-            dir.path(),
-            ".factory/ac-receipt.txt",
-            &tests_receipt(&["tests/big.rs", "tests/edge.rs"]),
-        );
-
-        let read = file_read(&Git::new(), dir.path(), FactoryFile::AcReceipt, &sha, CAP)
+    async fn read_tests(dir: &Path, names: &[&str]) -> FileRead {
+        let sha = commit_all(dir);
+        write(dir, ".factory/ac-receipt.txt", &tests_receipt(names));
+        file_read(&Git::new(), dir, FactoryFile::AcReceipt, &sha, CAP)
             .await
-            .unwrap();
+            .unwrap()
+    }
 
-        assert!(read.blobs.contains("tests/big.rs") && read.blobs.contains("tests/edge.rs"));
-        assert_eq!(read.texts.keys().collect::<Vec<_>>(), vec!["tests/edge.rs"]);
+    fn assert_all_clean(read: &FileRead, names: &[&str]) {
         assert_eq!(
-            read.too_large
+            read.texts
                 .iter()
-                .map(String::as_str)
+                .map(|(path, text)| (path.as_str(), text.as_str()))
                 .collect::<Vec<_>>(),
-            vec!["tests/big.rs"]
+            names.iter().map(|name| (*name, "")).collect::<Vec<_>>()
         );
+        assert_eq!(read.too_large, Vec::<String>::new());
+        let answer = serde_json::to_vec(read).unwrap();
+        assert!(answer.len() < 4096, "{}", answer.len());
     }
 
     #[tokio::test]
-    async fn test_texts_past_3_mib_in_total_are_left_out_in_path_order_and_the_answer_fits() {
+    async fn a_test_text_over_16_mib_is_left_out_and_named_but_its_blob_is_still_named() {
+        let dir = repo();
+        write(dir.path(), "tests/big.rs", &"a".repeat(2 * 1024 * 1024));
+        write(dir.path(), "tests/edge.rs", &"b".repeat(16 * 1024 * 1024));
+        write(
+            dir.path(),
+            "tests/over.rs",
+            &"c".repeat(16 * 1024 * 1024 + 1),
+        );
+
+        let read = read_tests(
+            dir.path(),
+            &["tests/big.rs", "tests/edge.rs", "tests/over.rs"],
+        )
+        .await;
+
+        assert!(read.blobs.contains("tests/big.rs") && read.blobs.contains("tests/over.rs"));
+        assert_eq!(
+            read.texts.into_iter().collect::<Vec<_>>(),
+            vec![
+                ("tests/big.rs".to_owned(), String::new()),
+                ("tests/edge.rs".to_owned(), String::new()),
+            ]
+        );
+        assert_eq!(read.too_large, vec!["tests/over.rs"]);
+    }
+
+    #[tokio::test]
+    async fn test_texts_past_3_mib_in_total_are_all_scanned_and_the_answer_fits() {
         let dir = repo();
         let names = ["tests/t1.rs", "tests/t2.rs", "tests/t3.rs", "tests/t4.rs"];
         for name in names {
-            write(dir.path(), name, &"c".repeat(900 * 1024));
+            write(dir.path(), name, &"c".repeat(1200 * 1024));
         }
-        let sha = commit_all(dir.path());
-        write(
-            dir.path(),
-            ".factory/ac-receipt.txt",
-            &tests_receipt(&names),
-        );
 
-        let read = file_read(&Git::new(), dir.path(), FactoryFile::AcReceipt, &sha, CAP)
-            .await
-            .unwrap();
+        let read = read_tests(dir.path(), &names).await;
 
-        assert_eq!(
-            read.texts.keys().map(String::as_str).collect::<Vec<_>>(),
-            vec!["tests/t1.rs", "tests/t2.rs", "tests/t3.rs"]
-        );
-        assert_eq!(
-            read.too_large
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>(),
-            vec!["tests/t4.rs"]
-        );
-        let answer = serde_json::to_vec(&read).unwrap();
-        assert!(answer.len() < CAP, "{}", answer.len());
+        assert_all_clean(&read, &names);
     }
 
     #[tokio::test]
-    async fn texts_that_grow_when_escaped_are_dropped_last_first_until_the_answer_fits() {
+    async fn texts_that_would_grow_when_escaped_are_all_scanned_and_the_answer_fits() {
         let dir = repo();
         let names = ["tests/q1.rs", "tests/q2.rs", "tests/q3.rs"];
         for name in names {
             write(dir.path(), name, &"\"".repeat(1024 * 1024));
         }
-        let sha = commit_all(dir.path());
-        write(
-            dir.path(),
-            ".factory/ac-receipt.txt",
-            &tests_receipt(&names),
-        );
 
-        let read = file_read(&Git::new(), dir.path(), FactoryFile::AcReceipt, &sha, CAP)
-            .await
-            .unwrap();
+        let read = read_tests(dir.path(), &names).await;
 
-        assert_eq!(
-            read.texts.keys().map(String::as_str).collect::<Vec<_>>(),
-            vec!["tests/q1.rs"]
-        );
-        assert_eq!(
-            read.too_large
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>(),
-            vec!["tests/q3.rs", "tests/q2.rs"]
-        );
-        let answer = serde_json::to_vec(&read).unwrap();
-        assert!(answer.len() < CAP, "{}", answer.len());
+        assert_all_clean(&read, &names);
+    }
+
+    mod local_skip_scan {
+        use super::*;
+        use crate::factory::receipt::{Attempt, Reason, Verdict, check};
+
+        #[tokio::test]
+        async fn test_texts_past_64_mib_in_total_are_left_out_in_path_order() {
+            let dir = repo();
+            let names = [
+                "tests/t1.rs",
+                "tests/t2.rs",
+                "tests/t3.rs",
+                "tests/t4.rs",
+                "tests/t5.rs",
+            ];
+            for name in names {
+                write(dir.path(), name, &"c".repeat(16 * 1024 * 1024));
+            }
+
+            let read = read_tests(dir.path(), &names).await;
+
+            assert_eq!(
+                read.texts.keys().map(String::as_str).collect::<Vec<_>>(),
+                names[..4]
+            );
+            assert_eq!(read.too_large, vec!["tests/t5.rs"]);
+        }
+
+        #[tokio::test]
+        async fn a_receipt_citing_a_large_test_file_is_checked_by_its_skips_not_its_size() {
+            let ignored = Verdict::Rejected(vec![receipt::Rejection {
+                criterion: Some("One.".to_owned()),
+                block: None,
+                reason: Reason::Ignored("tests/big.rs".to_owned()),
+            }]);
+            for (last, token, expected) in [
+                ("#[test]\nfn a() {}\n", "", Verdict::Accepted),
+                (
+                    "#[test]\n    #[ignore = \"slow\"]\nfn a() {}\n",
+                    "#[ignore",
+                    ignored.clone(),
+                ),
+                ("it.skip('a', () => {});\n", "it.skip", ignored),
+            ] {
+                let dir = repo();
+                let filler = "let a = 1;\n".repeat(120 * 1024);
+                assert!(filler.len() > 1024 * 1024);
+                write(dir.path(), "tests/big.rs", &format!("{filler}{last}"));
+
+                let read = read_tests(dir.path(), &["tests/big.rs"]).await;
+
+                assert_eq!(read.too_large, Vec::<String>::new());
+                assert_eq!(read.texts["tests/big.rs"], token);
+                let verdict = check(&Attempt {
+                    issue_body: "## Acceptance criteria\n\n- [ ] One.\n",
+                    receipt: read.text.as_deref().unwrap(),
+                    blobs: &read.blobs,
+                    test_texts: &read.texts,
+                    not_executed: &std::collections::BTreeSet::new(),
+                });
+                assert_eq!(verdict, expected, "{last}");
+            }
+        }
     }
 
     #[test]
