@@ -213,28 +213,31 @@ fn assert_refused(output: &Output, why: &str) {
 mod command_line {
     use super::*;
 
+    const SKIP_PERMISSIONS: &str = "--dangerously-skip-permissions";
+
     #[test]
     fn every_flag_foundry_passes_is_taken_in_one_start() {
         let agy = Agy::new("flags").sign_in();
         let flags = ["--model", "gemini-4-neon-low", "--conversation", ID];
-        let output = agy.session("[print_args]", &[&flags[..], &["-i", "hi"]].concat(), "");
+        let last = [SKIP_PERMISSIONS, "-i", "hi"];
+        let output = agy.session("[print_args]", &[&flags[..], &last].concat(), "");
         assert_ok(&output);
         let printed = stdout(&output);
-        for flag in ["--no-server", "--add-dir", "--conversation", "-i", "hi"] {
+        for flag in [
+            "--no-server",
+            SKIP_PERMISSIONS,
+            "--add-dir",
+            "--conversation",
+            "-i",
+            "hi",
+        ] {
             assert!(printed.contains(&format!("ARG={flag}\n")), "{printed}");
         }
     }
 
     #[test]
     fn an_unknown_flag_is_refused_and_runs_no_step() {
-        for flag in [
-            "--mode",
-            "-p",
-            "--print",
-            "--model=x",
-            "--",
-            "--dangerously-skip-permissions",
-        ] {
+        for flag in ["--mode", "-p", "--print", "--model=x", "--"] {
             let agy = Agy::new("unknown-flag").sign_in();
             let output = agy.session("[{print: RAN}]", &[flag], "");
             assert_refused(&output, &format!("unknown flag: {flag}"));
@@ -267,6 +270,9 @@ mod command_line {
         let agy = Agy::new("repeated").sign_in();
         let output = agy.session("[{print: RAN}]", &["--no-server"], "");
         assert_refused(&output, "--no-server is given twice");
+        let twice = [SKIP_PERMISSIONS, SKIP_PERMISSIONS];
+        let output = agy.session("[{print: RAN}]", &twice, "");
+        assert_refused(&output, &format!("{SKIP_PERMISSIONS} is given twice"));
     }
 
     #[test]
@@ -291,6 +297,7 @@ mod command_line {
             &["resume"][..],
             &["login"],
             &["login", "--status", "--no-server"],
+            &["login", "--status", SKIP_PERMISSIONS],
             &["login", "--status", "--conversation", "x"],
             &["models", "-i", "x"],
             &["models", "--status"],

@@ -11,6 +11,7 @@ import { keep, KEEP_AFTER, recall } from "./memory";
 import { nextSteps } from "./next";
 import { liveRun, ME, onCommit, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { NOTIFY_KEY } from "./notify";
+import { ABSENT_AFTER } from "./panes";
 import type { AttentionItem } from "./attention/attention";
 import { STORAGE_SINCE } from "./generated/limits";
 import type { Digest, DirectorThreadList, FactoryOverview, MachineList, Placement, PlacementPreview } from "./generated/rest";
@@ -254,6 +255,41 @@ describe("App", () => {
 
       expect(document.querySelector("[data-stale]")).toBeNull();
       expect(screen.getByRole("status").textContent).toContain("Back after");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("leaves the page of a terminal closed while the daemon was lost, once the state it sends again has no record of it", async () => {
+    mockActions();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const router = await open("/terminals/t2", live);
+      const without = { ...live, records: live.records.filter((r) => r.kind !== "terminal" || r.body.id !== "t2") };
+      act(() => sockets("/api/events").at(-1)!.end(1006));
+      await act(() => vi.advanceTimersByTimeAsync(new Backoff().next()));
+      const again = sockets("/api/events").at(-1)!;
+      act(() => again.open());
+      act(() => again.deliver(JSON.stringify(without)));
+      await act(() => vi.advanceTimersByTimeAsync(ABSENT_AFTER));
+      await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t1"));
+      expect(screen.queryByTestId("pane-t2")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stays on the page of a terminal the last state did not hold while the daemon is lost", async () => {
+    mockActions();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const router = await open("/terminals/t2", live);
+      const without = { ...live, records: live.records.filter((r) => r.kind !== "terminal" || r.body.id !== "t2") };
+      const events = sockets("/api/events").at(-1)!;
+      act(() => events.deliver(JSON.stringify(without)));
+      act(() => events.end(1006));
+      await act(() => vi.advanceTimersByTimeAsync(ABSENT_AFTER * 2));
+      expect(router.state.location.pathname).toBe("/terminals/t2");
     } finally {
       vi.useRealTimers();
     }
@@ -1892,6 +1928,93 @@ describe("App", () => {
     fireEvent.dragEnter(pane, { dataTransfer: { types: ["Files"], files: [], items: [{ kind: "file" }] } });
     expect(screen.getByText("Files go only to terminals on this machine")).toBeDefined();
     expect(screen.queryByRole("group", { name: /^Next for/ })).toBeNull();
+  });
+
+  describe("a relay session's page and the wait before an absent terminal is left", () => {
+    const relay: HostSession = {
+      session: "s9",
+      generation: 1,
+      owner: ME,
+      workspace: "w9",
+      project: "p1",
+      task: { kind: "manual" },
+      state: "idle",
+      offset: 0,
+      prompts: 0,
+      steps: { launch: 0, capture: 0, kill: 0, wake: 0 },
+      keyboard: { holder: "person" },
+      power: "running",
+    };
+    const withheld = { ...live, hosts_withheld: true };
+    const sendHosts = (sessions: HostSession[]) =>
+      act(() => sockets("/api/events").at(-1)!.deliver(JSON.stringify({ type: "host_records", protocol: 1, sessions, workspaces: [] })));
+
+    it("stays while the relay records hold the session", async () => {
+      mockActions();
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const router = await open("/terminals/s9", live);
+        sendHosts([relay]);
+        await act(() => vi.advanceTimersByTimeAsync(ABSENT_AFTER * 2));
+        expect(router.state.location.pathname).toBe("/terminals/s9");
+        expect(screen.getByTestId("pane-s9")).toBeDefined();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("stays while the daemon says the relay records are withheld, and after they arrive with the session", async () => {
+      mockActions();
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const router = await open("/terminals/s9", withheld);
+        await act(() => vi.advanceTimersByTimeAsync(ABSENT_AFTER * 2));
+        expect(router.state.location.pathname).toBe("/terminals/s9");
+        sendHosts([relay]);
+        await act(() => vi.advanceTimersByTimeAsync(ABSENT_AFTER * 2));
+        expect(router.state.location.pathname).toBe("/terminals/s9");
+        expect(screen.getByTestId("pane-s9")).toBeDefined();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("stays named and reconnects when the daemon withholds the relay records of an open page", async () => {
+      mockActions();
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        await open("/terminals/s9", live);
+        sendHosts([relay]);
+        const keys = within(screen.getByTestId("pane-s9")).getByRole("toolbar", { name: /^Keys for/ });
+        const label = keys.getAttribute("aria-label");
+        act(() => sockets("/api/events").at(-1)!.deliver(JSON.stringify(withheld)));
+        expect(within(screen.getByTestId("pane-s9")).getByRole("toolbar", { name: /^Keys for/ }).getAttribute("aria-label")).toBe(label);
+
+        const before = sockets("/api/terminals/s9").length;
+        act(() => sockets("/api/terminals/s9").at(-1)!.end(1006));
+        await act(() => vi.advanceTimersByTimeAsync(new Backoff().next() + 1));
+        expect(screen.queryByText(/no longer running/i)).toBeNull();
+        expect(sockets("/api/terminals/s9")).toHaveLength(before + 1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("leaves once the withheld relay records arrive without the session and the wait has passed", async () => {
+      mockActions();
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const router = await open("/terminals/s9", withheld);
+        await act(() => vi.advanceTimersByTimeAsync(ABSENT_AFTER * 2));
+        sendHosts([]);
+        await act(() => vi.advanceTimersByTimeAsync(ABSENT_AFTER / 2));
+        expect(router.state.location.pathname).toBe("/terminals/s9");
+        await act(() => vi.advanceTimersByTimeAsync(ABSENT_AFTER));
+        await waitFor(() => expect(router.state.location.pathname).not.toBe("/terminals/s9"));
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it("offers Take over on a factory relay session's terminal header while its run is building", async () => {

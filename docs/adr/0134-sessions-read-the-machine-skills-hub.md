@@ -25,7 +25,7 @@ Git and each machine's installer removed that reason. Every machine Foundry runs
 - A host session no longer loads the `foundry` plugin or passes `--plugin-dir`.
 - **Accepted risk: Bash can write into the hub.** A shell command in a host session can change a skill in the hub, through the stage or the resolved path, and every later session on the machine reads the change. Foundry adds no Bash deny pattern for it: a command pattern list stops only the commands written plainly and is not a boundary (`docs/specs/session-permissions.md`, Alternatives). Tom accepted the risk in approving `docs/specs/machine-skills.md` (Scope, Out, and Risks, "Bash can still write into the hub"). Who closes it:
   - Factory builds and gate sessions, the sessions that run Bash with no person at the prompt: #1952, the sandbox of `docs/specs/session-permissions.md`. Its write roots (SP2) leave the hub, the stage and the resolved path out, and it waits for this change.
-  - Manual and scheduled sessions: a person answers each prompt, and `docs/specs/session-permissions.md` SP10 leaves them without a sandbox. The risk stays accepted there.
+  - Manual and scheduled sessions: `docs/specs/session-permissions.md` SP10 leaves them without a sandbox. A person answers each prompt of a scheduled session. A Claude session a person starts on a fleet machine runs Bash without asking. The risk stays accepted there.
 
 ## Code
 

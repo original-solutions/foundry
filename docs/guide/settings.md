@@ -82,7 +82,7 @@ Three read-only sessions review each pull request on their own, one per lens, an
 
 Each seat has a **Model**, picked as on **Factory**, and an **Effort**. A seat with no model or effort of its own uses the **Model** and **Effort** on [Factory](#factory): its picker reads `Factory's (sonnet)`, or `Factory's` while the factory's settings load, and its help ends with `Default: Factory's model, sonnet`. Choose `Factory's (medium)` in **Effort**, or press **Use default** under a value a seat holds, to give that value back to Factory's. Changes go through the bar, where a value given back reads `Factory's`.
 
-The page reads `One vendor: these seats can share blind spots.` when every seat's model runs on one provider. Every seat runs through Claude Code today, so the line always shows.
+The page reads `One vendor: these seats can share blind spots.` when all three seats are on one agent.
 
 ## Projects
 
