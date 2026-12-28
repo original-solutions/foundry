@@ -9843,6 +9843,19 @@ mod tests {
         }
 
         #[test]
+        fn a_stopped_session_waiting_on_a_question_says_so() {
+            let mut case = Case::of(false, SessionState::WaitingForYou, OnLimit::Stop);
+            case.state(4_000, TrailState::WaitingForYou, Some("AskUserQuestion"));
+            case.over(OnLimit::Stop);
+            case.ended(SessionState::Finished);
+            assert_eq!(
+                case.detail(),
+                "nightly-deps on this-mac: stopped after 120 minutes while waiting for an \
+                 answer to a question; Resume it to carry on"
+            );
+        }
+
+        #[test]
         fn only_the_newest_state_before_over_limit_names_a_tool() {
             let mut case = Case::of(false, SessionState::Working, OnLimit::Stop);
             case.state(4_000, TrailState::WaitingForYou, Some("Bash"));
