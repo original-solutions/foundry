@@ -1606,6 +1606,7 @@ mod scan_cost {
             "pub(crate) mod a;\n",
             "mod\n    a\n;\n",
             "mod /* why */ a;\n",
+            "mod// why\na;\n",
             "mod a // why\n;\n",
             "mod tests {}\nmod a;\n",
         ] {
