@@ -1,5 +1,5 @@
 import { post, refused, type MachineHeld } from "./api";
-import { AGENT_PROVIDERS_SINCE, CODEX_OPEN, EFFORTS, KNOWN_MODELS } from "./generated/limits";
+import { AGENT_PROVIDERS_SINCE, ANTIGRAVITY_OPEN, ANTIGRAVITY_SINCE, CODEX_OPEN, EFFORTS, KNOWN_MODELS } from "./generated/limits";
 import type { AccountKind, AccountRecord, AccountSettings, AccountStatus, AgentHeld, AgentHeldModel, IdentityKey, Plan, Provider, SessionDefaults } from "./generated/wire";
 import { plural } from "./labels";
 import { Unconfirmed } from "./machineSecrets";
@@ -69,7 +69,7 @@ export function sessionDefaults(settings: AccountSettings | undefined): SessionD
 
 export const startEffort = (effort: string) => (EFFORTS.includes(effort) ? effort : "high");
 
-const providerNames: Record<string, string> = { claude: "Claude", codex: "Codex" };
+const providerNames: Record<string, string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
 
 export const providerLabel = (provider: string) => providerNames[provider] ?? provider;
 
@@ -77,7 +77,7 @@ const payLabels: Partial<Record<AccountKind, string>> = { subscription: "Subscri
 
 export const payLabel = (kind: AccountKind): string | undefined => payLabels[kind];
 
-export type SessionProvider = "claude" | "codex";
+export type SessionProvider = "claude" | "codex" | "antigravity";
 
 export interface AgentFleet {
   synced: boolean;
@@ -92,6 +92,16 @@ export function codexOn(fleet: AgentFleet | undefined, here: string | undefined,
   const speaks = machine === here ? fleet.protocol : fleet.protocols?.[machine];
   if (held === undefined || speaks === undefined || speaks < AGENT_PROVIDERS_SINCE) return undefined;
   return held.agents?.find((agent) => agent.provider === "codex") ?? "missing";
+}
+
+export function antigravityOn(fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): AgentHeld | "missing" | "older" | undefined {
+  if (!ANTIGRAVITY_OPEN || !fleet?.synced || machine === undefined) return undefined;
+  const held = fleet.held[machine];
+  const speaks = machine === here ? fleet.protocol : fleet.protocols?.[machine];
+  if (speaks === undefined) return undefined;
+  if (speaks < ANTIGRAVITY_SINCE) return "older";
+  if (held === undefined) return undefined;
+  return held.agents?.find((agent) => agent.provider === "antigravity") ?? "missing";
 }
 
 export interface CodexPick {
@@ -113,8 +123,63 @@ export function codexPick(reported: AgentHeldModel[] | undefined, model: string 
 }
 
 export const CODEX_SKILLS = "Codex reads its own skills folder, not this machine's skills hub.";
+export const ANTIGRAVITY_SKILLS = "Antigravity reads its own skills folder, not this machine's skills hub.";
 
 export const notInstalled = (provider: SessionProvider, machine: string) => `${providerLabel(provider)} is not installed on ${machine}.`;
+
+export const olderForAntigravity = (machine: string) => `${machine} runs an older Foundry, which cannot run Antigravity. Update it first.`;
+
+export interface AgentsOn {
+  agents: { codex?: AgentHeld; antigravity?: AgentHeld };
+  offered: SessionProvider[];
+  missing: string[];
+}
+
+export function agentsOn(fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined, name: string): AgentsOn {
+  const on: AgentsOn = { agents: {}, offered: [], missing: [] };
+  const found = { codex: codexOn(fleet, here, machine), antigravity: antigravityOn(fleet, here, machine) };
+  for (const provider of ["codex", "antigravity"] as const) {
+    const agent = found[provider];
+    if (agent === "missing") on.missing.push(notInstalled(provider, name));
+    else if (agent === "older") on.missing.push(olderForAntigravity(name));
+    else if (agent !== undefined) {
+      on.agents[provider] = agent;
+      on.offered.push(provider);
+    }
+  }
+  if (on.offered.length > 0) on.offered.unshift("claude");
+  return on;
+}
+
+export const providerOn = ({ agents }: AgentsOn, wanted: SessionProvider): SessionProvider => (wanted === "claude" || agents[wanted] === undefined ? "claude" : wanted);
+
+export const antigravityPick = (reported: AgentHeldModel[] | undefined, model: string | undefined): CodexPick => ({ ...codexPick(reported, model, undefined), efforts: [] });
+
+export const antigravityPays = (machine: string) => `Google account on ${machine}`;
+
+const ANTIGRAVITY_LEAST = "1.6.4";
+
+function olderThan(version: string, least: string): boolean {
+  const parts = version.split(".").map((part) => Number.parseInt(part, 10));
+  if (Number.isNaN(parts[0])) return false;
+  for (const [at, wanted] of least.split(".").map(Number).entries()) {
+    const part = parts[at] || 0;
+    if (part !== wanted) return part < wanted;
+  }
+  return false;
+}
+
+export interface AntigravityRefusal {
+  words: string;
+  signIn?: true;
+}
+
+export function antigravityRefusal(agent: AgentHeld, machine: string): AntigravityRefusal | undefined {
+  if (agent.version !== undefined && olderThan(agent.version, ANTIGRAVITY_LEAST)) {
+    return { words: `Antigravity CLI on ${machine} is ${agent.version}. Foundry needs ${ANTIGRAVITY_LEAST} or later. Run \`agy update\` there.` };
+  }
+  return agent.signed_in === false ? { words: `Antigravity is not signed in on ${machine}.`, signIn: true } : undefined;
+}
 
 export { EFFORTS, KNOWN_MODELS };
 
@@ -168,9 +233,9 @@ export interface SignInStarted {
   terminal: string;
 }
 
-export type SignInOutcome = { state: "pending" } | { state: "signed_in"; email: string; plan?: Plan } | { state: "duplicate"; email: string } | { state: "failed"; reason: string };
+export type SignInOutcome = { state: "pending" } | { state: "machine_signed_in" } | { state: "signed_in"; email: string; plan?: Plan } | { state: "duplicate"; email: string } | { state: "failed"; reason: string };
 
-export type SignInRequest = { provider: "claude" } | { provider: "codex"; label: string; device_auth?: true };
+export type SignInRequest = { provider: "claude" } | { provider: "antigravity" } | { provider: "codex"; label: string; device_auth?: true };
 
 export interface KeyRequest {
   provider: Provider;
@@ -202,7 +267,14 @@ export async function addKey(machine: string, request: KeyRequest): Promise<void
   if (status < 200 || status >= 300) throw refused(status, json);
 }
 
-export const signInOutcome = (machine: string, signIn: string) => answer<SignInOutcome>(`${signInPath(machine)}/${encodeURIComponent(signIn)}`);
+const oneSignIn = (machine: string, signIn: string) => `${signInPath(machine)}/${encodeURIComponent(signIn)}`;
+
+export const signInOutcome = (machine: string, signIn: string) => answer<SignInOutcome>(oneSignIn(machine, signIn));
+
+export async function cancelSignIn(machine: string, signIn: string): Promise<void> {
+  const { status, json } = await post(`${oneSignIn(machine, signIn)}/cancel`);
+  if (status !== 200 && status !== 404) throw refused(status, json);
+}
 
 export const words: Record<AccountStatus, string> = {
   ready: "Ready",

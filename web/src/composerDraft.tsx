@@ -14,6 +14,7 @@ export interface Draft {
   provider?: SessionProvider;
   codexModel?: string;
   codexEffort?: string;
+  antigravityModel?: string;
   projectId?: string;
   machine?: string;
   pr?: number;

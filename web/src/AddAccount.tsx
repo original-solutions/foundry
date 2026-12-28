@@ -1,12 +1,12 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { AlertCircleIcon, CheckCircleIcon, XIcon } from "./accountIcons";
 import { ApiError } from "./api";
 import { Unconfirmed } from "./machineSecrets";
 import { fieldLook, useReturnFocus } from "./Modal";
 import { rove } from "./roving";
-import { addKey, planName, providerLabel, signInOutcome, startSignIn, type SignInOutcome, type SignInRequest, type SignInStarted } from "./accounts";
+import { addKey, cancelSignIn, planName, providerLabel, signInOutcome, startSignIn, type SignInOutcome, type SignInRequest, type SignInStarted } from "./accounts";
 import type { MachineView } from "./fleet";
 import { newId } from "./projectApi";
 import { TerminalPane } from "./TerminalPane";
@@ -117,6 +117,20 @@ const signInWords: Record<AddProvider, string> = {
   claude: "Pick the machine to sign in on. A terminal opens there running claude auth login. Finish the sign-in in your browser, in Anthropic's own flow. Foundry never sees your token.",
   codex: "Pick the machine to sign in on. A terminal opens there running codex login. Finish the sign-in in your browser, in OpenAI's own flow. Foundry never sees your token.",
 };
+
+const codeLook = "whitespace-nowrap rounded px-1 py-px font-mono";
+
+export function Words({ surface = "bg-(--set-raised)", children }: { surface?: string; children: string }) {
+  return children.split("`").map((part, at) =>
+    at % 2 === 0 ? (
+      part
+    ) : (
+      <code key={at} className={`${codeLook} ${surface}`}>
+        {part}
+      </code>
+    ),
+  );
+}
 
 type OnStarted = (machine: string, started: SignInStarted) => void;
 
@@ -435,6 +449,12 @@ function outcomeShown(outcome: SignInOutcome, name: string, title: string) {
         </Result>
       );
     }
+    case "machine_signed_in":
+      return (
+        <Result testId="signed-in-modal" title={title} ok>
+          {`Antigravity is signed in on ${name}.`}
+        </Result>
+      );
     case "duplicate":
       return <Result testId="already-signed-in-modal" title={title} ok={false}>{`${outcome.email} is already signed in on ${name}. The new sign-in was discarded.`}</Result>;
     case "failed":
@@ -455,10 +475,11 @@ function failedAfter(state: { status: string; error: Error | null; errorUpdatedA
   return !linkDown(state.error) || state.errorUpdatedAt - endedAt >= linkDownFor ? state.error : undefined;
 }
 
-export function Signing<O extends { state: string }>({ running, name, title, here, queryKey, ask, show, onSignedIn }: {
+export function Signing<O extends { state: string }>({ running, name, title, words, here, queryKey, ask, show, onSignedIn }: {
   running: Running;
   name: string;
   title: string;
+  words?: string;
   here?: string;
   queryKey: readonly string[];
   ask: () => Promise<O>;
@@ -478,7 +499,7 @@ export function Signing<O extends { state: string }>({ running, name, title, her
     refetchOnReconnect: false,
     refetchInterval: (query) => (settled(query.state.data) || failedAfter(query.state, endedAt) ? false : 1000),
   });
-  const signedIn = outcome.data?.state === "signed_in";
+  const signedIn = outcome.data?.state === "signed_in" || outcome.data?.state === "machine_signed_in";
   useEffect(() => {
     if (signedIn) onSignedIn?.();
   }, [signedIn, onSignedIn]);
@@ -506,7 +527,9 @@ export function Signing<O extends { state: string }>({ running, name, title, her
     >
       <DialogHead title={title} closable={!ended || releasedAt === endedAt} />
       <div className="flex w-full shrink-0 flex-col items-start gap-3 px-5 pt-2.5 pb-5">
-        <p className="w-full text-[13px] leading-[19px] text-(--set-muted)">{ended ? `Checking the sign-in on ${name}.` : `Signing in on ${name}. Finish the sign-in in your browser.`}</p>
+        <p className="w-full text-[13px] leading-[19px] text-(--set-muted)">
+          <Words>{ended ? `Checking the sign-in on ${name}.` : (words ?? `Signing in on ${name}. Finish the sign-in in your browser.`)}</Words>
+        </p>
         <div className={`h-[360px] w-full overflow-hidden rounded-lg bg-(--set-bg) ${outlined}`}>
           <TerminalPane id={running.terminal} running active machine={running.machine} here={running.machine === here} statusLine={false} onEnded={ending} />
         </div>
@@ -514,6 +537,8 @@ export function Signing<O extends { state: string }>({ running, name, title, her
     </Dialog.Content>
   );
 }
+
+const signInKey = (running: Running) => ["sign-in", running.machine, running.sign_in] as const;
 
 interface AddProps {
   open: AddAccountOpen | undefined;
@@ -542,7 +567,7 @@ function SignInDialog({ open, onClose, onSignedIn, machines, here, title, childr
               name={nameOf(running.machine)}
               title={title}
               here={here}
-              queryKey={["sign-in", running.machine, running.sign_in]}
+              queryKey={signInKey(running)}
               ask={() => signInOutcome(running.machine, running.sign_in)}
               show={(outcome) => outcomeShown(outcome, nameOf(running.machine), title)}
               onSignedIn={onSignedIn}
@@ -576,4 +601,92 @@ export function AddAccount(props: AddProps) {
       {(open, onStarted) => <Choose open={open} title={title} machines={props.machines} onStarted={onStarted} />}
     </SignInDialog>
   );
+}
+
+const antigravityTitle = "Sign in to Antigravity";
+const antigravityWords = "Sign in, finish the setup, then type `/exit`.";
+
+function Opening({ name, error }: { name: string; error: Error | null }) {
+  const focus = useReturnFocus();
+  return (
+    <Dialog.Content aria-describedby={undefined} className={`${card} w-[420px]`} {...focus}>
+      <DialogHead title={antigravityTitle} />
+      <div className="flex w-full shrink-0 flex-col items-start px-5 pt-2.5 pb-5">
+        {error ? (
+          <p role="alert" className="text-[12px] text-(--set-err)">
+            {error.message}
+          </p>
+        ) : (
+          <p role="status" className="w-full text-[13px] leading-[19px] text-(--set-muted)">{`Opening a terminal on ${name}.`}</p>
+        )}
+      </div>
+      <Footer>
+        <Dialog.Close className={plainButton}>Cancel</Dialog.Close>
+      </Footer>
+    </Dialog.Content>
+  );
+}
+
+export function useAntigravitySignIn({ here, onSignedIn }: { here?: string; onSignedIn?: () => void }) {
+  const queryClient = useQueryClient();
+  const [machine, setMachine] = useState<{ id: string; name: string }>();
+  const [running, setRunning] = useState<Running>();
+  const attempt = useRef(0);
+  const { mutate: end } = useMutation({ mutationFn: ({ machine, sign_in }: Running) => cancelSignIn(machine, sign_in), retry: 2 });
+  const start = useMutation({
+    mutationFn: (asked: { machine: string; attempt: number }) => startSignIn(asked.machine, { provider: "antigravity" }),
+    onSuccess: (started, asked) => {
+      const opened = { machine: asked.machine, ...started };
+      if (asked.attempt === attempt.current) setRunning(opened);
+      else end(opened);
+    },
+  });
+  useEffect(
+    () => () => {
+      attempt.current += 1;
+    },
+    [],
+  );
+  useEffect(() => {
+    if (!running) return;
+    return () => {
+      if (!settled(queryClient.getQueryData<SignInOutcome>(signInKey(running)))) end(running);
+    };
+  }, [end, queryClient, running]);
+  const signIn = (on: { id: string; name: string }) => {
+    attempt.current += 1;
+    setMachine(on);
+    start.mutate({ machine: on.id, attempt: attempt.current });
+  };
+  const close = () => {
+    attempt.current += 1;
+    setMachine(undefined);
+    setRunning(undefined);
+    start.reset();
+  };
+  const dialog = (
+    <Dialog.Root open={machine !== undefined} onOpenChange={(next) => !next && close()}>
+      <Dialog.Portal>
+        <Dialog.Overlay className={scrim} />
+        {machine &&
+          (running ? (
+            <Signing
+              key={running.sign_in}
+              running={running}
+              name={machine.name}
+              title={antigravityTitle}
+              words={antigravityWords}
+              here={here}
+              queryKey={signInKey(running)}
+              ask={() => signInOutcome(running.machine, running.sign_in)}
+              show={(outcome) => outcomeShown(outcome, machine.name, antigravityTitle)}
+              onSignedIn={onSignedIn}
+            />
+          ) : (
+            <Opening name={machine.name} error={start.error} />
+          ))}
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+  return { signIn, dialog };
 }
