@@ -5020,6 +5020,23 @@ pub(crate) mod codex_sign_in {
             assert!(!lacks_program(&["codex".to_owned()], None));
             assert!(!lacks_program(&[], Some(holds.as_os_str())));
         }
+
+        #[test]
+        fn a_program_in_a_folder_the_daemon_may_not_read_is_not_called_missing() {
+            let root = tempfile::tempdir().unwrap();
+            let shut = root.path().join("shut");
+            std::fs::create_dir(&shut).unwrap();
+            std::fs::write(shut.join("codex"), "").unwrap();
+            let mode = |bits| {
+                std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(bits)).unwrap();
+            };
+
+            mode(0o000);
+            let lacks = lacks_program(&["codex".to_owned()], Some(shut.as_os_str()));
+            mode(0o700);
+
+            assert!(!lacks);
+        }
     }
 
     fn contents(dir: &Path) -> Vec<(String, u64)> {
