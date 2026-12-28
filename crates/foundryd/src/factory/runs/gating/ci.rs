@@ -534,7 +534,13 @@ impl Gate<'_, '_> {
             Ok(None) => return Ok(false),
             Err(error) => {
                 self.warn_not_rerun(&wait.sha, &error);
-                return Ok(!is_refusal(&error));
+                if is_refusal(&error) {
+                    return Ok(false);
+                }
+                if let Some(read) = unread {
+                    self.record(read, "required-checks-read", wait.attempt)?;
+                }
+                return Ok(true);
             }
         };
         if let Some(read) = unread

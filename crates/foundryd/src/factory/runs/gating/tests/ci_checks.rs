@@ -3471,18 +3471,33 @@ mod cancel_ci_on_send_back {
     #[test]
     fn a_check_still_going_beside_a_rerun_that_ended_cancelled_is_waited_for() {
         type Row<'a> = (&'a str, &'a str, Option<&'a str>, &'a str);
-        let (rig, run, hub) = rerun_after_its_checks_passed();
-        jobs(&hub, ("success", 71), ("cancelled", 71));
-        let url = format!("https://github.com/{REPO}/actions/runs/71/job/71");
-        let rows: [Row<'_>; 2] = [
-            ("lint", "in_progress", None, &url),
-            ("test", "completed", Some("cancelled"), &url),
-        ];
-        hub.set_run_pages(HEAD, &rows);
-        at_head(&hub, &[(71, "completed", Some("cancelled"), 2)]);
+        for missing in [false, true] {
+            let (rig, run, hub) = rerun_after_its_checks_passed();
+            jobs(&hub, ("success", 71), ("cancelled", 71));
+            let url = format!("https://github.com/{REPO}/actions/runs/71/job/71");
+            let rows: [Row<'_>; 2] = [
+                ("lint", "in_progress", None, &url),
+                ("test", "completed", Some("cancelled"), &url),
+            ];
+            hub.set_run_pages(HEAD, &rows[usize::from(missing)..]);
+            at_head(&hub, &[(71, "completed", Some("cancelled"), 2)]);
+            assert_eq!(go(&rig, &run), GateStep::ChecksPending, "{missing}");
+            rig.clock.advance(31 * MINUTE);
+            assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 }, "{missing}");
+        }
+    }
+
+    #[test]
+    fn a_rerun_first_answered_at_the_limit_keeps_the_pass_read_before_it() {
+        let (rig, run, hub) = gated_again_after_a_cancel("success");
+        jobs(&hub, ("success", 71), ("success", 71));
+        hub.drop_answer("actions/runs?head_sha", 1);
         assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+        assert_eq!(reruns(&hub), 0);
+        jobs(&hub, ("success", 71), ("cancelled", 71));
         rig.clock.advance(31 * MINUTE);
         assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+        assert_eq!(reruns(&hub), 1);
     }
 
     #[test]
@@ -3514,14 +3529,19 @@ mod cancel_ci_on_send_back {
 
     #[test]
     fn a_stop_between_a_kept_pass_and_its_read_still_keeps_the_pass() {
-        let (rig, run, hub) = rerun_after_its_checks_passed();
-        jobs(&hub, ("success", 71), ("cancelled", 71));
-        at_head(&hub, &[(71, "completed", Some("cancelled"), 2)]);
-        let db = refusing(&rig, "checks_read");
-        assert!(try_go(&rig, &run).is_err());
-        assert!(has_step(&rig, &run, &format!("gate-passed {HEAD} ")));
-        db.execute_batch("DROP TRIGGER refuse_event").unwrap();
-        assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+        for still_going in [false, true] {
+            let (rig, run, hub) = rerun_after_its_checks_passed();
+            jobs(&hub, ("success", 71), ("cancelled", 71));
+            at_head(&hub, &[(71, "completed", Some("cancelled"), 2)]);
+            let db = refusing(&rig, "checks_read");
+            assert!(try_go(&rig, &run).is_err());
+            assert!(has_step(&rig, &run, &format!("gate-passed {HEAD} ")));
+            db.execute_batch("DROP TRIGGER refuse_event").unwrap();
+            if still_going {
+                checks(&hub, HEAD, "in_progress", None);
+            }
+            assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 }, "{still_going}");
+        }
     }
 
     #[test]
