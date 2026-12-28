@@ -3381,6 +3381,27 @@ mod tests {
             }
 
             #[test]
+            fn a_kept_checks_still_running_is_read_again_after_ten_seconds() {
+                let (rig, run) = gated_run();
+                github_says(&rig, |fake| {
+                    fake.pull.merge_state = MergeState::Blocked;
+                    fake.checks = Checks::Pending;
+                });
+                pass(&rig, &run);
+                github_says(&rig, |fake| fake.pull.merge_state = MergeState::Unknown);
+                rig.clock.advance(SOON);
+                pass(&rig, &run);
+                assert_eq!(reads(&rig), 2);
+                assert_eq!(blocked(&rig, &run).as_deref(), Some(CHECKS_RUNNING));
+                rig.clock.advance(PR_UNKNOWN_EVERY - SECOND);
+                pass(&rig, &run);
+                assert_eq!(reads(&rig), 2);
+                rig.clock.advance(SECOND);
+                pass(&rig, &run);
+                assert_eq!(reads(&rig), 3);
+            }
+
+            #[test]
             fn an_unknown_mergeability_is_read_again_after_ten_seconds_in_every_state() {
                 assert_eq!(PR_UNKNOWN_EVERY, Duration::from_secs(10));
                 for (state, checks, wait) in [

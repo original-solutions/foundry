@@ -6362,6 +6362,71 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
                 assert_eq!(live(&rig, &run).step, "building");
             }
 
+            fn finishes_its_round(rig: &Rig, run: &RunId) {
+                let write = |event: Event| {
+                    let cause = Cause::new(CauseStep::Start, "test");
+                    rig.ledger.write(run, &event, &cause).unwrap();
+                };
+                write(Event::SessionLaunched {
+                    thread_id: uuid::Uuid::from_u128(0x5e6).to_string(),
+                    worktree: Some(uuid::Uuid::from_u128(0xa1).to_string()),
+                    branch: Some("fac/8-1".into()),
+                    model_instance: None,
+                    model: Some("opus".into()),
+                    model_options: None,
+                    resumed_from: None,
+                    base: Some("main".into()),
+                    title: Some("Make it faster".into()),
+                });
+                for text in [
+                    &format!("gate-passed {SHA} 2"),
+                    "build-session-ended",
+                    "build-archiving",
+                    "build-archived",
+                    "gate-results-posted",
+                ] {
+                    step(rig, run, text);
+                }
+                write(Event::StateChanged {
+                    from: State::Building,
+                    to: State::PrOpen,
+                });
+                rig.hub.issue(8, &["factory:pr-open"]);
+                rig.hub.edit(8, |i| i.assignees = vec![LOGIN.into()]);
+                rig.hub.lock().undrafted.insert(12);
+            }
+
+            #[test]
+            fn is_held_after_an_earlier_round_a_person_asked_for() {
+                let (mut rig, run) = mergeable_run();
+                assert_eq!(operator_asks(&rig, &run), ConflictsAsk::Recorded);
+                quiet_pass(&mut rig);
+                assert_eq!(live(&rig, &run).step, "building");
+                finishes_its_round(&rig, &run);
+                let decided = rounds(&rig, &run);
+                assert!(!decided.is_empty());
+
+                let asks = vec![CauseStep::Operator, CauseStep::Pass];
+                rig.fleet_settings(|f| f.max_runs = 0);
+                conflicting(&rig);
+                rig.hub.lock().head = MOVED.into();
+                quiet_pass(&mut rig);
+                assert_eq!(asked_by(&rig, &run), asks);
+                assert_eq!(rounds(&rig, &run), decided);
+
+                rig.project_settings(|p| p.paused = true);
+                assert!(!round_waiting(&rig.ledger.read(&run).unwrap()));
+                let report = slot_frees(&mut rig);
+                assert_eq!(rounds(&rig, &run), decided, "{report:?}");
+                assert_eq!(live(&rig, &run).step, "pr-open", "{report:?}");
+                assert_eq!(asked_by(&rig, &run), asks);
+
+                rig.project_settings(|p| p.paused = false);
+                let report = quiet_pass(&mut rig);
+                assert!(rounds(&rig, &run).len() > decided.len(), "{report:?}");
+                assert_eq!(live(&rig, &run).step, "building", "{report:?}");
+            }
+
             #[test]
             fn the_queue_sent_back_starts_with_the_queue_on() {
                 let (mut rig, run) = waiting_run();
