@@ -7,10 +7,12 @@
 //! and the machine id in a claim marker. Only a tracker built with a hider posts: see
 //! [`Commenting`].
 
+use std::collections::BTreeMap;
 use std::str::FromStr;
 
 use foundry_proto::factory::{RunId, TurnMode};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 use super::gh::{invalid_argument, parse_error};
 use super::read::{
@@ -1237,11 +1239,22 @@ struct PullRun {
     same_repo: bool,
 }
 
-pub fn cancel_pull_runs<G: Gh + ?Sized>(
+#[derive(Deserialize)]
+struct EndedRun {
+    id: u64,
+    status: String,
+    conclusion: Option<String>,
+    run_attempt: u32,
+    workflow_id: u64,
+    same_repo: bool,
+}
+
+fn pull_runs<G: Gh + ?Sized, R: DeserializeOwned>(
     gh: &G,
     repo: &str,
     sha: &str,
-) -> Result<usize, TrackerError> {
+    fields: &str,
+) -> Result<Vec<R>, TrackerError> {
     if plain_owner_and_name(repo).is_none() {
         return Err(invalid_argument(repo, "a repo written as owner/name"));
     }
@@ -1254,29 +1267,97 @@ pub fn cancel_pull_runs<G: Gh + ?Sized>(
         format!("repos/{repo}/actions/runs?head_sha={sha}&event=pull_request&per_page=100"),
         "--paginate".into(),
         "--jq".into(),
-        "[.workflow_runs[] | {id, status, same_repo: \
-         (.head_repository.full_name == .repository.full_name)}]"
-            .into(),
+        format!(
+            "[.workflow_runs[] | {{{fields}, same_repo: \
+             (.head_repository.full_name == .repository.full_name)}}]"
+        ),
     ];
-    let runs: Vec<PullRun> = gh_pages(gh, &args, "JSON arrays of workflow runs")?;
+    gh_pages(gh, &args, "JSON arrays of workflow runs")
+}
+
+fn post_to_run<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    id: u64,
+    action: &str,
+) -> Result<(), TrackerError> {
+    let post = [
+        "api".to_string(),
+        "-X".into(),
+        "POST".into(),
+        format!("repos/{repo}/actions/runs/{id}/{action}"),
+    ];
+    gh.gh(&post).map(drop)
+}
+
+pub fn cancel_pull_runs<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    sha: &str,
+) -> Result<usize, TrackerError> {
+    let runs: Vec<PullRun> = pull_runs(gh, repo, sha, "id, status")?;
     let mut cancelled = 0;
+    let mut first_error = None;
     for run in runs
         .iter()
         .filter(|run| run.same_repo && run.status != "completed")
     {
-        let cancel = [
-            "api".to_string(),
-            "-X".into(),
-            "POST".into(),
-            format!("repos/{repo}/actions/runs/{}/cancel", run.id),
-        ];
-        match gh.gh(&cancel) {
-            Ok(_) => cancelled += 1,
+        match post_to_run(gh, repo, run.id, "cancel") {
+            Ok(()) => cancelled += 1,
             Err(error) if matches!(refused_with(&error), Some((409, _))) => {}
-            Err(error) => return Err(error),
+            Err(error) => {
+                first_error.get_or_insert(error);
+            }
         }
     }
-    Ok(cancelled)
+    first_error.map_or(Ok(cancelled), Err)
+}
+
+pub fn rerun_cancelled_pull_runs<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    sha: &str,
+    up_to_attempt: u32,
+) -> Result<usize, TrackerError> {
+    let runs: Vec<EndedRun> = pull_runs(
+        gh,
+        repo,
+        sha,
+        "id, status, conclusion, run_attempt, workflow_id",
+    )?;
+    let mut newest: BTreeMap<u64, EndedRun> = BTreeMap::new();
+    for run in runs.into_iter().filter(|run| run.same_repo) {
+        if newest
+            .get(&run.workflow_id)
+            .is_none_or(|known| known.id < run.id)
+        {
+            newest.insert(run.workflow_id, run);
+        }
+    }
+    let mut going = 0;
+    let mut first_error = None;
+    for run in newest
+        .values()
+        .filter(|run| run.run_attempt <= up_to_attempt)
+    {
+        if run.status != "completed" {
+            going += 1;
+        } else if run.conclusion.as_deref() == Some("cancelled") {
+            match post_to_run(gh, repo, run.id, "rerun") {
+                Ok(()) => going += 1,
+                Err(error)
+                    if refused_with(&error)
+                        .is_some_and(|(_, words)| words.contains("already running")) =>
+                {
+                    going += 1;
+                }
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+    }
+    first_error.map_or(Ok(going), Err)
 }
 
 pub fn create_queue_ref<G: Gh + ?Sized>(
@@ -5257,6 +5338,157 @@ mod cancel_pull_runs_tests {
                 "{repo} {sha}: {answer:?}"
             );
             assert_eq!(gh.calls(), Vec::<Vec<String>>::new());
+        }
+    }
+
+    #[test]
+    fn a_run_that_cannot_be_cancelled_does_not_keep_the_others_going() {
+        let gh = FakeTracker::answering([
+            runs(&[
+                (1, "queued", true),
+                (2, "queued", true),
+                (3, "queued", true),
+            ]),
+            refused("the first refusal (HTTP 500)"),
+            Answer::ok("{}"),
+            refused("the second refusal (HTTP 500)"),
+        ]);
+        let error = cancel_pull_runs(&gh, REPO, SHA).unwrap_err().to_string();
+        assert!(error.contains("the first refusal"), "{error}");
+        assert_eq!(gh.calls()[1..], [1, 2, 3].map(cancel_of));
+    }
+}
+
+#[cfg(test)]
+mod rerun_cancelled_pull_runs_tests {
+    use super::super::fake::FakeTracker;
+    use super::super::gh::Answer;
+    use super::*;
+
+    const REPO: &str = "rawphp/softfac";
+    const SHA: &str = "4ead4ead4ead4ead4ead4ead4ead4ead4ead4ead";
+
+    type Row = (u64, u64, &'static str, Option<&'static str>, u32, bool);
+
+    fn runs(rows: &[Row]) -> Answer {
+        let rows: Vec<serde_json::Value> = rows
+            .iter()
+            .map(|(id, workflow, status, conclusion, attempt, same_repo)| {
+                serde_json::json!({
+                    "id": id,
+                    "status": status,
+                    "conclusion": conclusion,
+                    "run_attempt": attempt,
+                    "workflow_id": workflow,
+                    "same_repo": same_repo,
+                })
+            })
+            .collect();
+        Answer::ok(serde_json::Value::from(rows).to_string())
+    }
+
+    fn rerun_of(id: u64) -> Vec<String> {
+        vec![
+            "api".into(),
+            "-X".into(),
+            "POST".into(),
+            format!("repos/{REPO}/actions/runs/{id}/rerun"),
+        ]
+    }
+
+    #[test]
+    fn only_cancelled_runs_of_the_repo_itself_are_started_again() {
+        let gh = FakeTracker::answering([
+            runs(&[
+                (1, 10, "completed", Some("cancelled"), 1, true),
+                (2, 20, "completed", Some("failure"), 1, true),
+                (3, 30, "completed", Some("success"), 1, true),
+                (4, 40, "completed", Some("cancelled"), 1, false),
+                (5, 50, "completed", Some("cancelled"), 1, true),
+            ]),
+            Answer::ok("{}"),
+            Answer::ok("{}"),
+        ]);
+        assert_eq!(rerun_cancelled_pull_runs(&gh, REPO, SHA, 1), Ok(2));
+        let calls = gh.calls();
+        assert_eq!(
+            calls[0],
+            [
+                "api",
+                &format!(
+                    "repos/{REPO}/actions/runs?head_sha={SHA}&event=pull_request&per_page=100"
+                ),
+                "--paginate",
+                "--jq",
+                "[.workflow_runs[] | {id, status, conclusion, run_attempt, workflow_id, same_repo: (.head_repository.full_name == .repository.full_name)}]",
+            ]
+        );
+        assert_eq!(calls[1..], [1, 5].map(rerun_of));
+    }
+
+    #[test]
+    fn a_run_a_newer_one_of_its_workflow_replaced_stays_cancelled() {
+        let gh = FakeTracker::answering([runs(&[
+            (2, 10, "completed", Some("success"), 1, true),
+            (1, 10, "completed", Some("cancelled"), 1, true),
+        ])]);
+        assert_eq!(rerun_cancelled_pull_runs(&gh, REPO, SHA, 1), Ok(0));
+        assert_eq!(gh.calls().len(), 1);
+    }
+
+    #[test]
+    fn a_run_started_again_more_often_than_asked_is_left_alone() {
+        let rows = [
+            (1, 10, "completed", Some("cancelled"), 2, true),
+            (2, 20, "in_progress", None, 2, true),
+        ];
+        let gh = FakeTracker::answering([runs(&rows)]);
+        assert_eq!(rerun_cancelled_pull_runs(&gh, REPO, SHA, 1), Ok(0));
+        assert_eq!(gh.calls().len(), 1);
+        let gh = FakeTracker::answering([runs(&rows), Answer::ok("{}")]);
+        assert_eq!(rerun_cancelled_pull_runs(&gh, REPO, SHA, 2), Ok(2));
+        assert_eq!(gh.calls()[1..], [rerun_of(1)]);
+    }
+
+    #[test]
+    fn a_run_whose_cancel_has_not_finished_counts_and_is_not_started_again() {
+        let gh = FakeTracker::answering([runs(&[(1, 10, "in_progress", None, 1, true)])]);
+        assert_eq!(rerun_cancelled_pull_runs(&gh, REPO, SHA, 1), Ok(1));
+        assert_eq!(gh.calls().len(), 1);
+    }
+
+    #[test]
+    fn a_run_github_says_is_already_running_counts() {
+        let gh = FakeTracker::answering([
+            runs(&[(1, 10, "completed", Some("cancelled"), 1, true)]),
+            Answer::fail(1, "gh: This workflow is already running (HTTP 403)\n"),
+        ]);
+        assert_eq!(rerun_cancelled_pull_runs(&gh, REPO, SHA, 1), Ok(1));
+    }
+
+    #[test]
+    fn a_refused_rerun_is_an_error_once_every_other_run_was_tried() {
+        let gh = FakeTracker::answering([
+            runs(&[
+                (1, 10, "completed", Some("cancelled"), 1, true),
+                (2, 20, "completed", Some("cancelled"), 1, true),
+            ]),
+            Answer::fail(1, "gh: Resource not accessible by integration (HTTP 403)\n"),
+            Answer::ok("{}"),
+        ]);
+        let error = rerun_cancelled_pull_runs(&gh, REPO, SHA, 1)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("not accessible"), "{error}");
+        assert_eq!(gh.calls()[1..], [1, 2].map(rerun_of));
+    }
+
+    #[test]
+    fn a_repo_or_commit_that_is_not_one_is_refused_before_github_is_asked() {
+        for (repo, sha) in [("softfac", SHA), (REPO, "4ead"), (REPO, "main")] {
+            let gh = FakeTracker::answering([]);
+            rerun_cancelled_pull_runs(&gh, repo, sha, 1).unwrap_err();
+            assert_eq!(gh.calls().len(), 0);
         }
     }
 }

@@ -414,9 +414,9 @@ impl Gate<'_, '_> {
                     .map(Reach::Done);
             }
             back.mark(self, &log, attempt)?;
-            return self
-                .owed_to_ended(attempt, state, back.anchor())
-                .map(Reach::Done);
+            let step = self.owed_to_ended(attempt, state, back.anchor())?;
+            self.cancel_once_taken(&log, attempt, back, &step);
+            return Ok(Reach::Done(step));
         }
         let Some(state) = state else {
             return self
@@ -425,9 +425,9 @@ impl Gate<'_, '_> {
         };
         if self.builder_out_of_reach(&seen, state)? {
             back.mark(self, &log, attempt)?;
-            return self
-                .owed_after_a_send(attempt, None, back.anchor())
-                .map(Reach::Done);
+            let step = self.owed_after_a_send(attempt, None, back.anchor())?;
+            self.cancel_once_taken(&log, attempt, back, &step);
+            return Ok(Reach::Done(step));
         }
         if !can_take_a_message(state) {
             return Ok(Reach::Done(GateStep::NotReady));
@@ -485,19 +485,28 @@ impl Gate<'_, '_> {
                 "gate-sending",
                 Some(attempt),
             )?;
-            if matches!(back, Back::Failure(_)) {
-                let (_, log) = self.fresh()?;
-                if let Some((wait, _)) = log
-                    .ci
-                    .iter()
-                    .rev()
-                    .find(|(wait, _)| wait.attempt == attempt)
-                {
-                    self.cancel_ci_runs(&wait.sha);
-                }
-            }
         }
-        self.send(attempt, ordinal, message)
+        let sent = self.send(attempt, ordinal, message);
+        if !sending
+            && matches!(back, Back::Failure(_))
+            && let Ok((_, log)) = self.fresh()
+        {
+            self.cancel_attempt_runs(&log, attempt);
+        }
+        sent
+    }
+
+    fn cancel_once_taken(&self, log: &Log, attempt: u32, back: Back, step: &GateStep) {
+        if matches!(back, Back::Failure(_)) && !matches!(step, GateStep::NotReady) {
+            self.cancel_attempt_runs(log, attempt);
+        }
+    }
+
+    fn cancel_attempt_runs(&self, log: &Log, attempt: u32) {
+        let mut waits = log.ci.iter().rev().map(|(wait, _)| wait);
+        if let Some(wait) = waits.find(|wait| wait.attempt == attempt) {
+            self.cancel_ci_runs(&wait.sha);
+        }
     }
 
     pub(super) fn cancel_ci_runs(&self, sha: &str) {
@@ -510,10 +519,10 @@ impl Gate<'_, '_> {
         if let Err(error) = tracker.cancel_pull_runs(self.ctx.repo(), sha) {
             let error = crate::secrets::redact(&error.to_string());
             tracing::warn!(
+                project = %self.ctx.project.id,
                 run = %self.run,
                 sha,
-                %error,
-                "the pull request's workflow runs could not be cancelled"
+                "factory: the pull request's workflow runs could not be cancelled: {error}"
             );
         }
     }

@@ -334,12 +334,58 @@ impl Gate<'_, '_> {
                 if let Some(step) = self.ci_reread(seen, log, budget, wait)? {
                     return Ok(Err(step));
                 }
-                let names = failed_names(&checks);
-                self.checks_failed(attempt, pull.clone(), state, turn, Some(read), &names)?
+                if self.rerun_what_a_send_back_cancelled(log, wait) {
+                    self.checks_pending(budget, attempt, &checks, read)?
+                } else {
+                    let names = failed_names(&checks);
+                    self.checks_failed(attempt, pull.clone(), state, turn, Some(read), &names)?
+                }
             }
-            ChecksSay::Waiting => self.checks_pending(budget, attempt, &checks, read)?,
+            ChecksSay::Waiting => {
+                if checks
+                    .iter()
+                    .any(|check| check.state == CheckState::Missing)
+                {
+                    self.rerun_what_a_send_back_cancelled(log, wait);
+                }
+                self.checks_pending(budget, attempt, &checks, read)?
+            }
         };
         Ok(Err(step))
+    }
+
+    fn rerun_what_a_send_back_cancelled(&self, log: &Log, wait: &CiWaiting) -> bool {
+        let failed_before: BTreeSet<u32> = log
+            .ci
+            .iter()
+            .map(|(earlier, _)| earlier)
+            .filter(|earlier| {
+                earlier.attempt < wait.attempt
+                    && earlier.sha.eq_ignore_ascii_case(&wait.sha)
+                    && log.failing.contains_key(&earlier.attempt)
+            })
+            .map(|earlier| earlier.attempt)
+            .collect();
+        let Ok(up_to_attempt @ 1..) = u32::try_from(failed_before.len()) else {
+            return false;
+        };
+        let Ok(tracker) = self.ctx.tracker() else {
+            return false;
+        };
+        match tracker.rerun_cancelled_pull_runs(self.ctx.repo(), &wait.sha, up_to_attempt) {
+            Ok(going) => going > 0,
+            Err(error) => {
+                let error = crate::secrets::redact(&error.to_string());
+                tracing::warn!(
+                    project = %self.ctx.project.id,
+                    run = %self.run,
+                    sha = wait.sha,
+                    "factory: the pull request's cancelled workflow runs could not be started \
+                     again: {error}"
+                );
+                false
+            }
+        }
     }
 
     fn read_pull(

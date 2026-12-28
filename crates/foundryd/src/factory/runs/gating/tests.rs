@@ -137,6 +137,7 @@ struct HubState {
     answers: BTreeMap<String, String>,
     workflow_runs: BTreeMap<String, Value>,
     refusals: Vec<(String, String)>,
+    at_cancel: Option<Box<dyn Fn() + Send>>,
 }
 
 struct Hub {
@@ -288,6 +289,10 @@ impl Hub {
         self.lock().refusals.push((needle.into(), said.into()));
     }
 
+    fn at_cancel(&self, seen: impl Fn() + Send + 'static) {
+        self.lock().at_cancel = Some(Box::new(seen));
+    }
+
     fn reads(&self) -> Vec<String> {
         self.lock().reads.clone()
     }
@@ -436,9 +441,15 @@ impl crate::factory::github::Gh for Hub {
             }
             (Some("api"), Some("-X"))
                 if word(3).is_some_and(|path| {
-                    path.contains("/actions/runs/") && path.ends_with("/cancel")
+                    path.contains("/actions/runs/")
+                        && (path.ends_with("/cancel") || path.ends_with("/rerun"))
                 }) =>
             {
+                if word(3).is_some_and(|path| path.ends_with("/cancel"))
+                    && let Some(seen) = &state.at_cancel
+                {
+                    seen();
+                }
                 Ok("{}".into())
             }
             (Some("api"), Some(path)) if state.answers.contains_key(path) => {

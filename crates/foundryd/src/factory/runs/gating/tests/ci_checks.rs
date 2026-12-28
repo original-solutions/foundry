@@ -2030,6 +2030,14 @@ mod cancel_ci_on_send_back {
         for secret in ["hunter2", &key] {
             assert!(!text.contains(secret), "{text}");
         }
+        assert!(
+            text.contains("factory: the pull request's workflow runs could not be cancelled: "),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("project={}", rig.ctx().project.id)),
+            "{text}"
+        );
     }
 
     #[test]
@@ -2162,5 +2170,255 @@ mod cancel_ci_on_send_back {
             }
             assert_eq!(actions(&hub), Vec::<String>::new());
         }
+    }
+
+    fn cancelled_at_moved() -> [String; 2] {
+        [
+            format!(
+                "api repos/{REPO}/actions/runs?head_sha={MOVED}&event=pull_request&per_page=100"
+            ),
+            format!("api -X POST repos/{REPO}/actions/runs/72/cancel"),
+        ]
+    }
+
+    fn second_attempt_waits_on_a_new_commit() -> (Rig, RunId, Arc<Hub>) {
+        let (mut rig, run, hub) = waiting();
+        checks(&hub, HEAD, "completed", Some("failure"));
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+        assert_eq!(actions(&hub), cancelled_at_head());
+        hub.set_head(MOVED);
+        checks(&hub, MOVED, "in_progress", None);
+        reported_again(&mut rig, &run, &hub, 2);
+        assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+        assert_eq!(actions(&hub), cancelled_at_head());
+        (rig, run, hub)
+    }
+
+    #[test]
+    fn a_second_attempt_sent_back_cancels_only_its_own_commit() {
+        let (rig, run, hub) = second_attempt_waits_on_a_new_commit();
+        checks(&hub, MOVED, "completed", Some("failure"));
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 2 });
+        assert_eq!(actions(&hub)[2..], cancelled_at_moved());
+    }
+
+    #[test]
+    fn a_second_attempt_that_times_out_cancels_only_its_own_commit() {
+        let (rig, run, hub) = second_attempt_waits_on_a_new_commit();
+        rig.clock.advance(31 * MINUTE);
+        assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
+        assert_eq!(actions(&hub)[2..], cancelled_at_moved());
+    }
+
+    #[test]
+    fn the_send_back_goes_before_the_cancel() {
+        let (rig, run, hub) = waiting();
+        checks(&hub, HEAD, "completed", Some("failure"));
+        let (ledger, of) = (rig.ledger.clone(), run.clone());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let at = seen.clone();
+        hub.at_cancel(move || {
+            let events = ledger.read(&of).unwrap();
+            let sent = events.iter().filter(|e| e.event == "gate_sent_back");
+            lock(&at).push(sent.count());
+        });
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+        assert_eq!(*lock(&seen), [1]);
+    }
+
+    #[test]
+    fn a_stuck_run_is_labelled_before_the_cancel() {
+        let (rig, run, hub) = waiting();
+        let (sim, seen) = (rig.sim.clone(), Arc::new(Mutex::new(Vec::new())));
+        let at = seen.clone();
+        hub.at_cancel(move || lock(&at).push(sim.labels()));
+        rig.clock.advance(31 * MINUTE);
+        assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
+        assert_eq!(*lock(&seen), [["factory:stuck"]]);
+    }
+
+    #[test]
+    fn a_failed_check_a_resume_takes_cancels_the_runs_once() {
+        let (mut rig, run, hub) = waiting();
+        checks(&hub, HEAD, "completed", Some("failure"));
+        show(&mut rig, &run, SessionState::Finished, 1, &[]);
+        assert_eq!(go(&rig, &run), GateStep::Resuming { attempt: 1 });
+        assert_eq!(sends(&rig), vec![]);
+        assert_eq!(actions(&hub), cancelled_at_head());
+        go(&rig, &run);
+        assert_eq!(actions(&hub), cancelled_at_head());
+    }
+
+    #[test]
+    fn open_review_findings_a_resume_takes_cancel_the_runs() {
+        let mut flow = Flow::ci();
+        running(&flow.hub);
+        placed(&mut flow.rig, &flow.run, 1);
+        flow.show(SessionState::Finished);
+        flow.rig.worker.on_factory_file(Ok(receipt(PASSING)));
+        assert_eq!(flow.go(), GateStep::Running);
+        assert_eq!(flow.go(), GateStep::Running);
+        flow.rig.worker.on_review_state(Ok(ReviewState::Done));
+        flow.rig
+            .worker
+            .on_factory_file(Ok(crate::factory::worker::FileRead {
+                head: HEAD.into(),
+                text: Some(result(10, "open", 1, (1, 0))),
+                ..Default::default()
+            }));
+        view_at(
+            &mut flow.rig,
+            &flow.run,
+            SessionState::Finished,
+            Some((1, SessionState::Finished)),
+            None,
+            1,
+        );
+        assert_eq!(flow.go(), GateStep::Resuming { attempt: 1 });
+        assert!(has_step(&flow.rig, &flow.run, "gate-failing 1 review"));
+        assert_eq!(actions(&flow.hub), cancelled_at_head());
+    }
+
+    #[test]
+    fn a_gate_outside_ci_never_cancels_when_a_resume_takes_the_failure() {
+        let (mut rig, run, hub) = waiting();
+        rig.config.gate_in_ci = false;
+        place(&mut rig, &run, 1, 1);
+        show(&mut rig, &run, SessionState::Finished, 1, &[exited(1, 101)]);
+        rig.worker.on_tail(Ok(FAIL_TAIL.into()));
+        assert_eq!(go(&rig, &run), GateStep::Resuming { attempt: 1 });
+        assert_eq!(actions(&hub), Vec::<String>::new());
+    }
+
+    fn ended_at(hub: &Hub, run_attempt: u32, conclusion: &str) {
+        hub.set_workflow_runs(
+            HEAD,
+            json!([{
+                "id": 71,
+                "status": "completed",
+                "conclusion": conclusion,
+                "run_attempt": run_attempt,
+                "workflow_id": 5,
+                "same_repo": true,
+            }]),
+        );
+    }
+
+    fn rerun_at_head() -> [String; 2] {
+        [
+            cancelled_at_head()[0].clone(),
+            format!("api -X POST repos/{REPO}/actions/runs/71/rerun"),
+        ]
+    }
+
+    fn gated_again_after_a_cancel(conclusion: &str) -> (Rig, RunId, Arc<Hub>) {
+        let (mut rig, run, hub) = waiting();
+        checks(&hub, HEAD, "completed", Some("failure"));
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+        assert_eq!(actions(&hub), cancelled_at_head());
+        checks(&hub, HEAD, "completed", Some(conclusion));
+        ended_at(&hub, 1, "cancelled");
+        reported_again(&mut rig, &run, &hub, 2);
+        (rig, run, hub)
+    }
+
+    #[test]
+    fn a_commit_gated_again_reruns_what_its_send_back_cancelled_and_passes() {
+        let (rig, run, hub) = gated_again_after_a_cancel("cancelled");
+        assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+        assert_eq!(actions(&hub)[2..], rerun_at_head());
+        assert!(!has_step(&rig, &run, "gate-failing 2"));
+        checks(&hub, HEAD, "completed", Some("success"));
+        assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+        assert_eq!(sends(&rig).len(), 1);
+    }
+
+    #[test]
+    fn checks_skipped_behind_a_cancelled_run_are_run_again() {
+        let (rig, run, hub) = gated_again_after_a_cancel("skipped");
+        assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+        assert_eq!(actions(&hub)[2..], rerun_at_head());
+    }
+
+    #[test]
+    fn a_rerun_that_fails_is_sent_back() {
+        for conclusion in ["failure", "cancelled"] {
+            let (rig, run, hub) = gated_again_after_a_cancel("cancelled");
+            assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+            checks(&hub, HEAD, "completed", Some(conclusion));
+            ended_at(&hub, 2, conclusion);
+            assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 2 });
+            let reruns = actions(&hub)
+                .iter()
+                .filter(|call| call.ends_with("/rerun"))
+                .count();
+            assert_eq!(reruns, 1, "{conclusion}");
+        }
+    }
+
+    #[test]
+    fn a_refused_rerun_is_warned_of_and_the_checks_fail_as_before() {
+        let (rig, run, hub) = gated_again_after_a_cancel("cancelled");
+        let key = format!("fsk_{}", "a1B2".repeat(11));
+        hub.refuse("/rerun", &format!("{key} not accessible (HTTP 403)"));
+        let logged = crate::test_log::Logged::default();
+        {
+            let _capture = logged.capture();
+            assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 2 });
+        }
+        let text = logged.text();
+        assert!(
+            text.contains(
+                "factory: the pull request's cancelled workflow runs could not be started again: "
+            ),
+            "{text}"
+        );
+        assert!(text.contains("HTTP 403"), "{text}");
+        assert!(!text.contains(&key), "{text}");
+    }
+
+    #[test]
+    fn a_first_attempt_never_reruns_a_cancelled_run() {
+        let (rig, run, hub) = waiting();
+        checks(&hub, HEAD, "completed", Some("cancelled"));
+        ended_at(&hub, 1, "cancelled");
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+        assert!(!actions(&hub).iter().any(|call| call.ends_with("/rerun")));
+    }
+
+    #[test]
+    fn a_ruled_attempt_on_the_same_commit_reruns_what_the_findings_cancelled() {
+        let mut flow = Flow::ci();
+        running(&flow.hub);
+        placed(&mut flow.rig, &flow.run, 1);
+        flow.show(SessionState::Finished);
+        flow.rig.worker.on_factory_file(Ok(receipt(PASSING)));
+        assert_eq!(flow.go(), GateStep::Running);
+        assert_eq!(flow.go(), GateStep::Running);
+        let step = flow.finishes(ReviewState::Done, Some(result(10, "open", 1, (1, 0))));
+        assert_eq!(step, GateStep::SentBack { attempt: 1 });
+        checks(&flow.hub, HEAD, "completed", Some("cancelled"));
+        ended_at(&flow.hub, 1, "cancelled");
+        flow.rig.step(
+            &flow.run,
+            &format!(
+                "ruling-requested 1 {HEAD} {} F1",
+                Target::Machine(machine())
+            ),
+        );
+        flow.rig.step(
+            &flow.run,
+            r#"ruling-saved 1 https://github.com/rawphp/softfac/pull/12#issuecomment-88 [{"id":"F1","ruling":"wrong","reason":"already covered"}]"#,
+        );
+        flow.hub.set_tip(BRANCH, HEAD);
+        reported_again(&mut flow.rig, &flow.run, &flow.hub, 2);
+        view_at(&mut flow.rig, &flow.run, SessionState::Idle, None, None, 2);
+        assert_eq!(flow.go(), GateStep::Running);
+        assert!(has_step(&flow.rig, &flow.run, "ci-waiting 2 "));
+        flow.rig.worker.on_create(Ok(gate_ws(3)));
+        assert_eq!(flow.go(), GateStep::Running);
+        assert_eq!(actions(&flow.hub)[2..], rerun_at_head());
+        assert!(!has_step(&flow.rig, &flow.run, "gate-failing 2"));
+        assert_eq!(sends(&flow.rig).len(), 1);
     }
 }

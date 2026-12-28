@@ -2291,6 +2291,33 @@ mod gating_recovery_gaps {
     }
 
     #[test]
+    fn red_ci_checks_whose_build_machine_is_gone_cancel_the_runs_still_going() {
+        let (mut rig, run, hub) = built();
+        rig.config.gate_in_ci = true;
+        rig.config.required_checks = vec!["ci".into()];
+        hub.set_changed(&[("src/lib.rs", None)]);
+        hub.set_workflow_runs(
+            HEAD,
+            json!([{"id": 71, "status": "in_progress", "same_repo": true}]),
+        );
+        hub.set_checks(HEAD, BUSY);
+        assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+        hub.set_checks(HEAD, RED);
+        builder_gone(&mut rig, &run, &[]);
+        assert_eq!(go(&rig, &run), GateStep::Resuming { attempt: 1 });
+        assert!(sends(&rig).is_empty());
+        let cancels = |hub: &Hub| {
+            hub.reads()
+                .iter()
+                .filter(|read| read.contains("/actions/runs/71/cancel"))
+                .count()
+        };
+        assert_eq!(cancels(&hub), 1);
+        go(&rig, &run);
+        assert_eq!(cancels(&hub), 1);
+    }
+
+    #[test]
     fn an_unshown_gate_archived_while_it_may_still_appear_waits() {
         let (rig, run, _hub) = built();
         rig.step(

@@ -323,7 +323,7 @@ const NO_DIRECTOR: &str = "this tracker names no director to post as";
 
 macro_rules! forward_tracker {
     ($to:ident => ALL) => {
-        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs);
+        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs);
     };
     ($to:ident => $($method:ident),+ $(,)?) => {
         $($crate::factory::github::forward_tracker!(@ $to $method);)+
@@ -656,6 +656,11 @@ macro_rules! forward_tracker {
     (@ $to:ident cancel_pull_runs) => {
         fn cancel_pull_runs(&self, repo: &str, sha: &str) -> ::std::result::Result<usize, $crate::factory::github::TrackerError> {
             $crate::factory::github::Tracker::cancel_pull_runs(self.$to(), repo, sha)
+        }
+    };
+    (@ $to:ident rerun_cancelled_pull_runs) => {
+        fn rerun_cancelled_pull_runs(&self, repo: &str, sha: &str, up_to_attempt: u32) -> ::std::result::Result<usize, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::rerun_cancelled_pull_runs(self.$to(), repo, sha, up_to_attempt)
         }
     };
 }
@@ -1074,6 +1079,15 @@ pub trait Tracker: Send + Sync {
     ) -> Result<Vec<RefCheck>, TrackerError>;
     fn cancel_pull_runs(&self, repo: &str, sha: &str) -> Result<usize, TrackerError> {
         let _ = (repo, sha);
+        Ok(0)
+    }
+    fn rerun_cancelled_pull_runs(
+        &self,
+        repo: &str,
+        sha: &str,
+        up_to_attempt: u32,
+    ) -> Result<usize, TrackerError> {
+        let _ = (repo, sha, up_to_attempt);
         Ok(0)
     }
 }
@@ -1506,6 +1520,14 @@ impl<T: Gh> Tracker for T {
     }
     fn cancel_pull_runs(&self, repo: &str, sha: &str) -> Result<usize, TrackerError> {
         write::cancel_pull_runs(self, repo, sha)
+    }
+    fn rerun_cancelled_pull_runs(
+        &self,
+        repo: &str,
+        sha: &str,
+        up_to_attempt: u32,
+    ) -> Result<usize, TrackerError> {
+        write::rerun_cancelled_pull_runs(self, repo, sha, up_to_attempt)
     }
 }
 
