@@ -36,7 +36,7 @@ In:
 
 Out:
 
-- Vims runs, and every factory session other than a build session (the gate, review, arbiter and Director sessions). Foundry never captures a conversation for them, so they never settle, and their ending, sweep and archive stay as they are today. Their records still expire, as [Expiry](#expiry) says for a session without a conversation.
+- Vims runs, and every factory session other than a build session (the gate, review, arbiter and Director sessions). Foundry never captures a conversation for them, so they never settle, and their ending, sweep and archive stay as they are today. The records of those factory sessions still expire, as [Expiry](#expiry) says for a session without a conversation. What Foundry records of a Vims run is in factory records, which expiry doesn't touch.
 - A factory build session's own Resume, which goes through the factory (#2057). A build session is the factory session whose start names its run (`run` on the session record). It records its conversation like any session a person started, but the web lists it only while its run is stuck, and nobody unsettles or forgets it by hand. Its ending, the factory's sweep and archive stay as they are today, and expiry still deletes it 7 days after it ended.
 - Shells and sessions with no prompt. They have no conversation to resume, so they go as today. A session's record then expires as [Expiry](#expiry) says.
 - A title taken from the brief. A brief stays out of records as P1 says. A settled entry shows its name if it was renamed, otherwise its workspace's name and its model.
