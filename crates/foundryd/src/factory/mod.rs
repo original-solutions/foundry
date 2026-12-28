@@ -3013,7 +3013,8 @@ mod tests {
                 .message(DirectorMessageId(uuid::Uuid::from_u128(1)), "What waits?")
                 .unwrap();
             let sessions = FakeThreads::default();
-            Conversation::new(store.clone(), me(), shown(), wall, issues).tick(&sessions);
+            let online = Arc::new(|| BTreeSet::from([me()]));
+            Conversation::new(store.clone(), me(), shown(), wall, issues, online).tick(&sessions);
             sessions
                 .calls()
                 .into_iter()

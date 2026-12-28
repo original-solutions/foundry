@@ -1,5 +1,4 @@
-use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -30,7 +29,7 @@ use crate::factory::ledger::steps::Step;
 use crate::factory::ledger::{Hide, WallClock};
 use crate::factory::lifecycle::State;
 use crate::factory::worker::WorkerError;
-use crate::factory::{ActingCoordinator, github_repo, watched};
+use crate::factory::{ActingCoordinator, github_repo, status, watched};
 use crate::lock::lock;
 use crate::schedule::Hold;
 use crate::store::{Store, StoreError};
@@ -43,6 +42,7 @@ pub const HAND_OFF_EVERY: Duration = Duration::from_secs(60);
 
 const RECORDS_BYTES: usize = 256 * 1024;
 const NOTE_BYTES: usize = 256;
+const LEFT_OUT_NAMES_BYTES: usize = 4096;
 const BODY_FILE: &str = "conversation.md";
 const PROJECTS_FILE: &str = "projects.md";
 const THREAD_FILE: &str = "thread.jsonl";
@@ -61,6 +61,7 @@ const SAID_NOTHING: &str = "the turn ended with no text";
 const STILL_BUSY: &str = "a turn typed in its terminal ran longer than 10 minutes";
 
 pub type Issues = Arc<dyn Fn(&str) -> Option<Arc<IssueSnapshot>> + Send + Sync>;
+pub type Online = Arc<dyn Fn() -> BTreeSet<MachineId> + Send + Sync>;
 
 type Records = Vec<Vec<String>>;
 
@@ -70,6 +71,7 @@ pub struct Conversation {
     hide: Hide,
     wall: WallClock,
     issues: Issues,
+    online: Online,
     thread: DirectorThread,
     live: Option<Live>,
     due: Option<String>,
@@ -133,6 +135,7 @@ impl Conversation {
         hide: Hide,
         wall: WallClock,
         issues: Issues,
+        online: Online,
     ) -> Self {
         Self {
             thread: DirectorThread::new(store.clone(), me, hide.clone(), wall.clone()),
@@ -141,6 +144,7 @@ impl Conversation {
             hide,
             wall,
             issues,
+            online,
             live: None,
             due: None,
             owed: None,
@@ -591,23 +595,21 @@ impl Conversation {
             file(PROJECTS_FILE, &built.projects),
             file(THREAD_FILE, &cut(&[entries])),
             file(RECORDS_FILE, &cut(&records)),
-            file(STATUS_FILE, &cut(&self.statuses(settings)?)),
+            file(STATUS_FILE, &self.statuses(settings)?),
         ])
     }
 
-    fn statuses(&self, settings: &SharedSettings) -> Result<Records, StoreError> {
-        let mut lines = Vec::new();
+    fn statuses(&self, settings: &SharedSettings) -> Result<String, StoreError> {
+        let online = (self.online)();
+        let (mut names, mut lines) = (Vec::new(), Vec::new());
         for project in &settings.projects {
             let statuses = self.lock().statuses(project.id)?;
-            let latest = statuses.iter().max_by_key(|(writer, status)| {
-                let newest = (status.holds, status.generation, status.pass);
-                (newest, Reverse(*writer))
-            });
-            if let Some((_, status)) = latest {
+            if let Some((_, status)) = status::believed(&statuses, &online, self.me) {
+                names.push(project.name.as_str());
                 lines.push(vec![status_line(project, status)]);
             }
         }
-        Ok(lines)
+        Ok(cut_statuses(&names, &lines))
     }
 
     fn open(&self, settings: &SharedSettings) -> Result<(Vec<Open>, Records), StoreError> {
@@ -905,6 +907,8 @@ fn status_line(project: &settings::Project, status: &FactoryStatus) -> String {
         "project": project.id,
         "name": project.name,
         "repo": project.repo,
+        "holds": status.holds,
+        "not_holding": status.not_holding,
         "idle": status.idle,
         "runs": runs.collect::<Vec<_>>(),
         "held_up": held_up.collect::<Vec<_>>(),
@@ -918,11 +922,42 @@ fn json(record: &impl serde::Serialize) -> Option<String> {
 }
 
 fn cut(groups: &[Vec<String>]) -> String {
+    cut_with_note(groups, NOTE_BYTES, |left_out| {
+        json!({
+            "left_out": left_out.iter().sum::<usize>(),
+            "why": "the older lines are left out so that this file stays under 256 KB",
+        })
+    })
+}
+
+fn cut_statuses(names: &[&str], lines: &[Vec<String>]) -> String {
+    cut_with_note(lines, NOTE_BYTES + LEFT_OUT_NAMES_BYTES, |left_out| {
+        let missing = names.iter().zip(left_out).filter(|(_, left)| **left > 0);
+        let mut room = LEFT_OUT_NAMES_BYTES;
+        let named: Vec<_> = missing
+            .map_while(|(name, _)| {
+                room = room.checked_sub(json!(name).to_string().len() + 1)?;
+                Some(name)
+            })
+            .collect();
+        json!({
+            "left_out": left_out.iter().sum::<usize>(),
+            "projects": named,
+            "why": "the current status of this many projects is left out so that this file stays under 256 KB",
+        })
+    })
+}
+
+fn cut_with_note(
+    groups: &[Vec<String>],
+    note_bytes: usize,
+    note: impl FnOnce(&[usize]) -> serde_json::Value,
+) -> String {
     let all: Vec<_> = groups.iter().flatten().map(String::as_str).collect();
     if bytes(&all) <= RECORDS_BYTES {
         return lines(&all);
     }
-    let mut left = RECORDS_BYTES - NOTE_BYTES;
+    let mut left = RECORDS_BYTES - note_bytes;
     let mut taken: Vec<_> = groups.iter().map(|group| (group, group.len(), 0)).collect();
     let mut open: Vec<_> = (0..groups.len()).collect();
     while let Some(least) = open.iter().copied().min_by_key(|&at| taken[at].2) {
@@ -941,10 +976,8 @@ fn cut(groups: &[Vec<String>]) -> String {
         .flat_map(|(group, from, _)| &group[*from..])
         .map(String::as_str)
         .collect();
-    let note = serde_json::json!({
-        "left_out": all.len() - kept.len(),
-        "why": "the older lines are left out so that this file stays under 256 KB",
-    });
+    let left_out: Vec<_> = taken.iter().map(|(_, from, _)| *from).collect();
+    let note = note(&left_out);
     format!("{note}\n{}", lines(&kept))
 }
 
@@ -1013,6 +1046,7 @@ pub struct Driver {
     pub hide: Hide,
     pub wall: WallClock,
     pub issues: Issues,
+    pub online: Online,
     pub clock: Arc<dyn Clock>,
     pub acts: Arc<dyn ActingCoordinator>,
     pub sessions: Arc<dyn ThreadSessions>,
@@ -1025,6 +1059,7 @@ pub async fn run(driver: Driver) {
         driver.hide.clone(),
         driver.wall.clone(),
         driver.issues.clone(),
+        driver.online.clone(),
     );
     let handing_off = HandingOff {
         hand_off: HandOff::new(driver.me, driver.hide.clone()),
@@ -1084,7 +1119,7 @@ async fn while_acting(driver: &Driver, part: impl Part, every: Duration) {
 #[cfg(test)]
 #[cfg(not(macos_check))]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -1105,8 +1140,8 @@ mod tests {
     use uuid::Uuid;
 
     use super::{
-        Conversation, Driver, Issues, NOTE_BYTES, RECORDS_BYTES, REPLY_LIMIT_MS, SIZE_GRACE_MS,
-        START_RETRY_MS, cut, ruling_in_flight, run, running,
+        Conversation, Driver, Issues, NOTE_BYTES, Online, RECORDS_BYTES, REPLY_LIMIT_MS,
+        SIZE_GRACE_MS, START_RETRY_MS, cut, cut_statuses, ruling_in_flight, run, running,
     };
     use crate::clock::Clock;
     use crate::factory::director_thread::sessions::{
@@ -1231,6 +1266,11 @@ mod tests {
         })
     }
 
+    fn hearing(online: &Arc<Mutex<BTreeSet<MachineId>>>) -> Online {
+        let online = online.clone();
+        Arc::new(move || online.lock().unwrap().clone())
+    }
+
     struct Rig {
         _dir: TempDir,
         store: Arc<Mutex<Store>>,
@@ -1238,6 +1278,7 @@ mod tests {
         wall: WallClock,
         hide: Hide,
         reads: Reads,
+        online: Arc<Mutex<BTreeSet<MachineId>>>,
         sessions: FakeThreads,
         thread: DirectorThread,
         conversation: Conversation,
@@ -1255,6 +1296,7 @@ mod tests {
             let told = clock.clone();
             let wall: WallClock = Arc::new(move || told.load(Ordering::SeqCst));
             let reads = Reads::default();
+            let online = Arc::new(Mutex::new(BTreeSet::from([machine(ME), machine(OTHER)])));
             let rig = Self {
                 _dir: dir,
                 thread: DirectorThread::new(store.clone(), machine(ME), hide.clone(), wall.clone()),
@@ -1264,6 +1306,7 @@ mod tests {
                     hide.clone(),
                     wall.clone(),
                     answering(&reads),
+                    hearing(&online),
                 ),
                 sessions: FakeThreads::default(),
                 store,
@@ -1271,6 +1314,7 @@ mod tests {
                 wall,
                 hide,
                 reads,
+                online,
                 version: 0,
             };
             rig.settings(|settings| {
@@ -1311,6 +1355,7 @@ mod tests {
                 self.hide.clone(),
                 self.wall.clone(),
                 answering(&self.reads),
+                hearing(&self.online),
             );
         }
 
@@ -2310,6 +2355,7 @@ mod tests {
                     hide: rig.hide.clone(),
                     wall: rig.wall.clone(),
                     issues: answering(&rig.reads),
+                    online: hearing(&rig.online),
                     clock: Arc::new(Ticking(tokio::time::Instant::now())),
                     acts: acts.clone(),
                     sessions: sessions.clone(),
@@ -3278,13 +3324,14 @@ mod tests {
 
     mod factory_status_file {
         use foundry_proto::factory::{
-            FactoryStatus, FinishedRun, HeldUp, HeldUpKind, LiveRun, PrEnd, RunActivity,
-            RunOutcome, StuckCode,
+            FactoryStatus, FinishedRun, HeldUp, HeldUpKind, LiveRun, NotHolding, PrEnd,
+            RunActivity, RunOutcome, StuckCode,
         };
         use serde_json::{Value, json};
 
         use super::*;
         use crate::factory::pass::idle_not_holding;
+        use crate::factory::status::not_holding;
 
         const FILE: &str = "factory-status.jsonl";
         const TOKEN: &str = "ghp_statussecret";
@@ -3379,6 +3426,8 @@ mod tests {
                 "project": project(91),
                 "name": "foundry",
                 "repo": "https://github.com/tom/foundry",
+                "holds": true,
+                "not_holding": null,
                 "idle": null,
                 "runs": [{
                     "run": run(1), "title": "Live", "step": "gate",
@@ -3423,24 +3472,79 @@ mod tests {
         }
 
         #[test]
-        fn the_newest_holders_status_is_given_or_the_newest_when_none_holds() {
-            for (mine, theirs, expected) in [
+        fn the_newest_holders_status_is_given_or_the_acting_coordinators_when_none_holds() {
+            let cases = [
                 ((false, 1, 9), (true, 2, 10), "true 2 10"),
                 ((true, 2, 1), (false, 3, 50), "true 2 1"),
                 ((true, 2, 9), (true, 3, 1), "true 3 1"),
+                ((true, 3, 1), (true, 2, 9), "true 3 1"),
                 ((true, 3, 2), (true, 3, 1), "true 3 2"),
+                ((true, 3, 1), (true, 3, 2), "true 3 2"),
                 ((false, 4, 1), (false, 3, 9), "false 4 1"),
-            ] {
-                for (one, two) in [(ME, OTHER), (OTHER, ME)] {
-                    let mut rig = Rig::new();
-                    for (owner, (holds, generation, pass)) in [(one, mine), (two, theirs)] {
-                        let status = status(project(91), holds, generation, pass);
-                        writes(&mut rig, owner, status);
-                    }
-                    let lines = parsed(&given(&mut rig));
-                    assert_eq!(lines.len(), 1);
-                    assert_eq!(lines[0]["idle"], expected);
+                ((false, 3, 9), (false, 4, 1), "false 3 9"),
+            ];
+            let mut rig = Rig::new();
+            named(&rig, 92..=98);
+            for (n, (mine, theirs, _)) in (91..).zip(cases) {
+                for (owner, (holds, generation, pass)) in [(ME, mine), (OTHER, theirs)] {
+                    let status = status(project(n), holds, generation, pass);
+                    writes(&mut rig, owner, status);
                 }
+            }
+            let lines = parsed(&given(&mut rig));
+            let idle: Vec<_> = lines.iter().map(|line| &line["idle"]).collect();
+            assert_eq!(idle, cases.map(|(_, _, expected)| expected));
+        }
+
+        #[test]
+        fn an_offline_holders_status_never_hides_the_acting_coordinators() {
+            let mut rig = Rig::new();
+            let old = FactoryStatus {
+                runs: vec![live()],
+                ..status(project(91), true, 3, 7)
+            };
+            writes(&mut rig, OTHER, old);
+            writes(&mut rig, ME, status(project(91), false, 0, 1));
+            rig.online.lock().unwrap().remove(&machine(OTHER));
+
+            rig.answered(1, 10);
+            let (_, start) = rig.starts().remove(0);
+            let lines = parsed(text(&start.files, FILE));
+            assert_eq!(lines.len(), 1);
+            assert_eq!(lines[0]["idle"], "false 0 1");
+            assert_eq!(lines[0]["runs"], json!([]));
+
+            rig.online.lock().unwrap().insert(machine(OTHER));
+            rig.ask(2);
+            rig.reads([at_rest(1, "Answer 1.", Some(10))]);
+            let (_, files, _) = rig.sends().remove(0);
+            let lines = parsed(text(&files, FILE));
+            assert_eq!(lines[0]["idle"], "true 3 7");
+        }
+
+        #[test]
+        fn a_status_that_does_not_hold_the_lease_says_why() {
+            let no_token = NotHolding::NoToken {
+                login: "tom".into(),
+            };
+            let held_by = NotHolding::HeldBy {
+                machine: machine(OTHER),
+                generation: 4,
+            };
+            for (why, expected) in [
+                (no_token, json!({ "kind": "no_token", "login": "tom" })),
+                (
+                    held_by,
+                    json!({ "kind": "held_by", "machine": machine(OTHER), "generation": 4 }),
+                ),
+            ] {
+                let mut rig = Rig::new();
+                writes(&mut rig, ME, not_holding(project(91), why));
+                let lines = parsed(&given(&mut rig));
+                assert_eq!(lines.len(), 1);
+                assert_eq!(lines[0]["idle"], Value::Null);
+                assert_eq!(lines[0]["holds"], false);
+                assert_eq!(lines[0]["not_holding"], expected);
             }
         }
 
@@ -3507,8 +3611,30 @@ mod tests {
             assert!(file.len() <= RECORDS_BYTES, "{}", file.len());
             let lines = parsed(&file);
             assert_eq!(lines[0]["left_out"], 2);
+            assert_eq!(lines[0]["projects"], json!(["p92", "p95"]));
+            let why = lines[0]["why"].as_str().unwrap();
+            assert!(why.contains("current status"), "{why}");
+            assert!(!why.contains("older"), "{why}");
             let names: Vec<_> = lines[1..].iter().map(|line| &line["name"]).collect();
             assert_eq!(names, ["foundry", "p93", "p94"]);
+        }
+
+        #[test]
+        fn names_past_their_room_are_counted_and_the_file_stays_under_the_limit() {
+            let names: Vec<_> = (100..400)
+                .map(|n| format!("{n}{}", "\"".repeat(1000)))
+                .collect();
+            let names: Vec<_> = names.iter().map(String::as_str).collect();
+            let status = json!({ "idle": "x".repeat(1000) }).to_string();
+            let statuses = vec![vec![status]; names.len()];
+
+            let file = cut_statuses(&names, &statuses);
+            assert!(file.len() <= RECORDS_BYTES, "{}", file.len());
+            let lines = parsed(&file);
+            let kept = lines.len() - 1;
+            assert_eq!(lines[0]["left_out"], names.len() - kept);
+            assert_eq!(lines[0]["projects"], json!(names[kept..kept + 2]));
+            assert!(kept > 240, "{kept}");
         }
     }
 }
