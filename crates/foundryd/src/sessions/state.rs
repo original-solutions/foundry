@@ -81,6 +81,7 @@ pub enum Hook {
     CodexSessionEnd,
     IdlePrompt,
     GrokQuestion,
+    GrokWaitEnded,
     /// Any event the session state does not depend on.
     Other,
 }
@@ -243,6 +244,7 @@ pub fn next_state(state: SessionState, event: Event) -> SessionState {
             // A session that is idle, or waits on a question already, is not waiting on a new
             // one: the question it waits on stays.
             Hook::Notification if matches!(state, Starting | Working | Stuck) => WaitingForYou,
+            Hook::GrokWaitEnded if matches!(state, WaitingForYou | Stuck) => Working,
             Hook::Stop | Hook::StopFailure | Hook::Interrupt => Idle,
             Hook::StopAwaitingBackground => Working,
             Hook::IdlePrompt if matches!(state, Working | Stuck) => Idle,
@@ -254,6 +256,7 @@ pub fn next_state(state: SessionState, event: Event) -> SessionState {
             | Hook::PostModelRequest
             | Hook::CodexSessionEnd
             | Hook::IdlePrompt
+            | Hook::GrokWaitEnded
             | Hook::Other => state,
         },
         Event::Journal {
@@ -1108,5 +1111,36 @@ mod grok_question {
     fn the_session_is_not_at_rest() {
         let payload = serde_json::json!({});
         assert_eq!(at_rest_after(Hook::GrokQuestion, &payload), Some(false));
+    }
+}
+
+#[cfg(test)]
+mod grok_wait_ended {
+    use SessionState::*;
+
+    use super::*;
+
+    fn after(state: SessionState) -> SessionState {
+        next_state(state, Event::Hook(Hook::GrokWaitEnded))
+    }
+
+    #[test]
+    fn a_session_that_waits_or_is_stuck_is_working() {
+        for state in [WaitingForYou, Stuck] {
+            assert_eq!(after(state), Working, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn a_session_in_any_other_state_stays_in_it() {
+        for state in [Starting, Working, Idle, Finished, Failed, Unreachable] {
+            assert_eq!(after(state), state);
+        }
+    }
+
+    #[test]
+    fn it_says_nothing_of_whether_the_session_is_at_rest() {
+        let payload = serde_json::json!({});
+        assert_eq!(at_rest_after(Hook::GrokWaitEnded, &payload), None);
     }
 }

@@ -24,11 +24,19 @@ enum Asker {
     Subagent(String),
 }
 
+#[derive(Default, PartialEq, Eq)]
+enum Turn {
+    #[default]
+    Unknown,
+    Runs,
+    Ended,
+}
+
 #[derive(Default)]
 pub struct GrokEvents {
     conversation: Option<String>,
     prompts: Vec<String>,
-    turn_ended: bool,
+    turn: Turn,
     waits: HashSet<Asker>,
 }
 
@@ -45,10 +53,14 @@ impl GrokEvents {
             Hook::SessionStart => Some(self.started(&payload)),
             Hook::UserPromptSubmit => Some(self.prompted(&payload)),
             Hook::PreToolUse if asks(&payload) => {
-                self.turn_ended = false;
+                let hook = match self.turn {
+                    Turn::Runs => Hook::Notification,
+                    Turn::Unknown | Turn::Ended => Hook::GrokQuestion,
+                };
+                self.turn = Turn::Runs;
                 self.wait(Asker::Main);
                 let given = common(Hook::Notification, &payload);
-                Some((Hook::GrokQuestion, saying(given, ASKED)))
+                Some((hook, saying(given, ASKED)))
             }
             Hook::PreToolUse | Hook::PostToolUse => self.used_a_tool(event, &payload),
             Hook::Notification => self.notified(&payload),
@@ -80,9 +92,6 @@ impl GrokEvents {
     }
 
     fn started(&mut self, payload: &Value) -> (Hook, Value) {
-        if self.conversation.is_none() {
-            self.turn_ended = true;
-        }
         self.waits.remove(&Asker::Main);
         self.converse(payload);
         let mut given = common(Hook::SessionStart, payload);
@@ -95,7 +104,7 @@ impl GrokEvents {
         if let Some(prompt) = text(payload, "promptId") {
             self.prompts.push(prompt.to_owned());
         }
-        self.turn_ended = false;
+        self.turn = Turn::Runs;
         self.waits.clear();
         let mut given = common(Hook::UserPromptSubmit, payload);
         copy_text(&mut given, payload, "prompt");
@@ -114,7 +123,7 @@ impl GrokEvents {
     }
 
     fn used_a_tool(&mut self, hook: Hook, payload: &Value) -> Option<(Hook, Value)> {
-        self.turn_ended = false;
+        self.turn = Turn::Runs;
         self.waits.remove(&Asker::Main);
         if !self.waits.is_empty() {
             return None;
@@ -137,7 +146,7 @@ impl GrokEvents {
             }
             IDLE_KIND => {
                 if self.waits.is_empty() {
-                    self.turn_ended = true;
+                    self.turn = Turn::Ended;
                 }
                 Some((Hook::IdlePrompt, given.into()))
             }
@@ -156,7 +165,7 @@ impl GrokEvents {
         if replaced || late {
             return None;
         }
-        self.turn_ended = true;
+        self.turn = Turn::Ended;
         self.waits.clear();
         Some(())
     }
@@ -180,7 +189,7 @@ impl GrokEvents {
                 let ended = self.waits.remove(&asker?);
                 (ended && self.waits.is_empty()).then(|| {
                     (
-                        Hook::PostToolUse,
+                        Hook::GrokWaitEnded,
                         self.for_a_subagent(Hook::PostToolUse).into(),
                     )
                 })
@@ -198,7 +207,7 @@ impl GrokEvents {
     }
 
     fn wait(&mut self, asker: Asker) {
-        if !self.turn_ended {
+        if self.turn != Turn::Ended {
             self.waits.insert(asker);
         }
     }
@@ -862,7 +871,7 @@ mod tests {
                 assert_eq!(
                     session.translate(of_subagent(A, payload)),
                     Some((
-                        Hook::PostToolUse,
+                        Hook::GrokWaitEnded,
                         json!({"hook_event_name": "PostToolUse", "session_id": MAIN})
                     ))
                 );
@@ -1152,6 +1161,98 @@ mod tests {
             session.state = Idle;
             assert_eq!(session.take(question()), WaitingForYou);
             assert_eq!(session.take(answered()), Working);
+        }
+    }
+
+    mod a_question_of_the_main_agent_while_its_turn_runs {
+        use super::*;
+
+        fn is_a_notification(session: &mut Session) {
+            assert_eq!(session.state, Working);
+            let (hook, given) = session.translate(question()).unwrap();
+            assert_eq!(hook, Hook::Notification);
+            assert_eq!(given["message"], "Grok asks a question");
+            assert_eq!(session.state, WaitingForYou);
+            assert_eq!(session.take(answered()), Working);
+        }
+
+        #[test]
+        fn it_is_a_notification_so_a_factory_session_keeps_it_as_one_of_claudes() {
+            is_a_notification(&mut Session::working());
+        }
+
+        #[test]
+        fn it_is_one_again_once_an_event_shows_that_a_new_turn_runs() {
+            for shows in [prompt("p2"), run_command(), command_ran(), question()] {
+                let mut session = Session::working();
+                session.take(stop("p1"));
+                session.take(shows);
+                session.take(command_ran());
+                is_a_notification(&mut session);
+            }
+        }
+    }
+
+    mod a_subagents_question_after_the_main_turn_ended {
+        use super::*;
+
+        #[test]
+        fn it_does_not_hold_back_the_main_agents_next_tool_event() {
+            for next in [run_command(), command_ran()] {
+                let mut session = Session::working();
+                assert_eq!(session.take(stop("p1")), Idle);
+                assert_eq!(session.take(of_subagent(A, question())), Idle);
+                assert_eq!(session.take(next), Working);
+            }
+        }
+    }
+
+    mod after_a_restart_of_the_daemon {
+        use super::*;
+
+        fn restarted(state: SessionState) -> Session {
+            let mut session = Session::new();
+            session.state = state;
+            session
+        }
+
+        #[test]
+        fn a_subagents_question_and_answer_leave_an_idle_session_idle_made_up_failures_included() {
+            for answer in [
+                answered(),
+                stop("sub-1"),
+                made_up_stop_failure("sub-1", json!("server_error")),
+                session_end(),
+            ] {
+                let mut session = restarted(Idle);
+                assert_eq!(session.take(of_subagent(A, question())), Idle);
+                assert_eq!(session.take(of_subagent(A, answer)), Idle);
+                assert_eq!(session.take(run_command()), Working);
+            }
+        }
+
+        #[test]
+        fn a_subagents_question_and_answer_show_while_the_main_turn_runs() {
+            let mut session = restarted(Working);
+            assert_eq!(session.take(of_subagent(A, question())), WaitingForYou);
+            assert_eq!(session.take(of_subagent(A, answered())), Working);
+        }
+
+        #[test]
+        fn a_new_start_in_the_middle_of_a_turn_leaves_the_turn_running() {
+            let mut session = restarted(Working);
+            assert_eq!(session.take(session_start()), Working);
+            assert_eq!(session.take(of_subagent(A, question())), WaitingForYou);
+            assert_eq!(session.take(of_subagent(A, answered())), Working);
+        }
+
+        #[test]
+        fn a_question_of_the_main_agent_waits_from_every_live_state() {
+            for state in [Starting, Working, WaitingForYou, Idle, Stuck] {
+                let mut session = restarted(state);
+                assert_eq!(session.hook(question()), Some(Hook::GrokQuestion));
+                assert_eq!(session.state, WaitingForYou, "{state:?}");
+            }
         }
     }
 
