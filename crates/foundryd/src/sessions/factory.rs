@@ -409,6 +409,34 @@ impl GateKind {
             provider: Provider::Claude,
         }
     }
+
+    fn council(provider: Provider, project: ProjectId) -> Self {
+        Self {
+            mark: Mark {
+                owner: MarkOwner::Project(project),
+                kind: None,
+            },
+            args: FactoryArgs::Council,
+            provider,
+        }
+    }
+
+    fn launch(self, effort: String, generation: u64, first_body: Option<String>) -> FactoryLaunch {
+        FactoryLaunch {
+            provider: self.provider,
+            id: SessionId::random(),
+            mark: self.mark,
+            effort,
+            env: git_auth::helpers_off_env(),
+            generation,
+            first_body,
+            comment: None,
+            args: self.args,
+            hub: None,
+            run: None,
+            suite_elsewhere: false,
+        }
+    }
 }
 
 pub(super) struct SeatFiles {
@@ -1231,11 +1259,7 @@ pub(super) async fn resumed_seat(
         return Ok(None);
     };
     let workspace = resume.workspace;
-    let generation = lock(&inner.factory)
-        .ended
-        .get(&workspace)
-        .copied()
-        .unwrap_or(0);
+    let generation = inner.ends_so_far(workspace);
     let profile = codex::profile_path(Path::new(&account.directory), resume.from);
     let mark = folder(&inner.dir, resume.from).join(MARK);
     let (seat, effort) = blocking(move || {
@@ -1261,23 +1285,8 @@ pub(super) async fn resumed_seat(
                 "this council seat's workspace has no record, so it cannot be resumed.".into(),
             )
         })?;
-    Ok(Some(FactoryLaunch {
-        provider: resume.provider,
-        id: SessionId::random(),
-        mark: Mark {
-            owner: MarkOwner::Project(project),
-            kind: None,
-        },
-        effort,
-        env: git_auth::helpers_off_env(),
-        generation,
-        first_body: None,
-        comment: None,
-        args: FactoryArgs::Council,
-        hub: None,
-        run: None,
-        suite_elsewhere: false,
-    }))
+    let seat = GateKind::council(resume.provider, project);
+    Ok(Some(seat.launch(effort, generation, None)))
 }
 
 async fn may_start(
@@ -1549,15 +1558,7 @@ impl Sessions {
             model: start.model,
             effort: start.effort,
         };
-        let mark = Mark {
-            owner: MarkOwner::Project(start.project),
-            kind: None,
-        };
-        let kind = GateKind {
-            mark,
-            args: FactoryArgs::Council,
-            provider,
-        };
+        let kind = GateKind::council(provider, start.project);
         let seat = self
             .start_gate_kind(workspace, worktree, start, first, kind)
             .await?;
@@ -1613,7 +1614,7 @@ impl Sessions {
         start: ThreadSessionStart,
         line: &str,
     ) -> Result<SessionId, SessionError> {
-        let generation = self.ends_so_far(workspace);
+        let generation = self.inner.ends_so_far(workspace);
         let inner = self.inner.clone();
         let own_folder = own_folder.to_path_buf();
         let prompt = super::first_prompt(line);
@@ -1789,14 +1790,6 @@ impl Sessions {
         move |text| hider.hide(text)
     }
 
-    fn ends_so_far(&self, workspace: WorkspaceId) -> u64 {
-        lock(&self.inner.factory)
-            .ended
-            .get(&workspace)
-            .copied()
-            .unwrap_or(0)
-    }
-
     async fn start_gate_kind(
         &self,
         workspace: WorkspaceId,
@@ -1806,37 +1799,19 @@ impl Sessions {
         kind: GateKind,
     ) -> Result<SessionId, SessionError> {
         check_body(&first)?;
-        let GateKind {
-            mark,
-            args,
-            provider,
-        } = kind;
-        let generation = self.ends_so_far(workspace);
+        let generation = self.inner.ends_so_far(workspace);
         let inner = self.inner.clone();
         let worktree = worktree.to_path_buf();
         let prompt = super::first_prompt(&first.line);
         let first_body = first.body;
         tokio::spawn(async move {
-            may_start(&inner, &worktree, args == FactoryArgs::Local).await?;
-            let id = SessionId::random();
-            let mut env = git_auth::helpers_off_env();
-            if args == FactoryArgs::Local {
-                env.extend(local_env(&inner.data, &folder(&inner.dir, id)));
+            let local = kind.args == FactoryArgs::Local;
+            may_start(&inner, &worktree, local).await?;
+            let mut launch = kind.launch(start.effort, generation, first_body);
+            if local {
+                let own = local_env(&inner.data, &folder(&inner.dir, launch.id));
+                launch.env.extend(own);
             }
-            let launch = FactoryLaunch {
-                provider,
-                id,
-                mark,
-                effort: start.effort,
-                env,
-                generation,
-                first_body,
-                comment: None,
-                args,
-                hub: None,
-                run: None,
-                suite_elsewhere: false,
-            };
             inner
                 .start_kind(
                     workspace,
@@ -1935,7 +1910,7 @@ impl Sessions {
 
     #[cfg(test)]
     pub(crate) fn factory_ends(&self, workspace: WorkspaceId) -> u64 {
-        self.ends_so_far(workspace)
+        self.inner.ends_so_far(workspace)
     }
 
     pub async fn cut_off_factory(&self, workspace: WorkspaceId) -> Result<(), SessionError> {
@@ -2102,6 +2077,14 @@ impl Inner {
         {
             None
         }
+    }
+
+    fn ends_so_far(&self, workspace: WorkspaceId) -> u64 {
+        lock(&self.factory)
+            .ended
+            .get(&workspace)
+            .copied()
+            .unwrap_or(0)
     }
 
     /// [`Sessions::send_factory`].
