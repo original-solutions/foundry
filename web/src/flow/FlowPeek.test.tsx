@@ -534,6 +534,13 @@ describe("shadow councils in the peek", () => {
     expect(panes.seen.at(-1)).toMatchObject({ id: "t-intent1" });
   });
 
+  it("keeps a seat's terminal read-only while the run gates", async () => {
+    await peek(runCard({ step: "building", gating: true }, "gate", { shadows: [council(1)] }));
+    fireEvent.click(within(group(1)).getByRole("button", { name: /intent/ }));
+    expect(panes.seen.at(-1)).toMatchObject({ id: "t-intent1", readOnly: true });
+    expect(within(group(1)).getByText("read-only while the gate runs")).toBeDefined();
+  });
+
   it("reads No workspace on this fleet over the groups of a run with no other workspace", async () => {
     const { drawer } = await peek(runCard({ step: "building" }, "building", { workspaces: [], terminals: [], lead: undefined, shadows: [council(1)] }));
     const none = within(drawer).getByText("No workspace on this fleet");
@@ -550,6 +557,15 @@ describe("shadow councils in the peek", () => {
     expect(within(drawer).queryByText("No terminals in this workspace")).toBeNull();
     expect(within(group(1)).getAllByRole("button", { name: /Working/ })).toHaveLength(3);
     expect(within(group(1)).getByRole("button", { expanded: true }).textContent).toContain("correctness");
+  });
+
+  it("lists a shell of a shadow's own card above the group, apart from the seats", async () => {
+    const own = council(1);
+    await peek(placed({ title: "Shadow council 1 · #12", workspaces: [{ workspace: view({ id: "x1", name: "fac/12-1-s1" }), machine: studio }], terminals: [...own.seats, shellRow("running")], lead: own.seats[0], shadows: [own] }));
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0].textContent).toContain("shell");
+    expect(rows()[0].compareDocumentPosition(group(1)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(group(1)).getAllByRole("listitem")).toHaveLength(3);
   });
 });
 

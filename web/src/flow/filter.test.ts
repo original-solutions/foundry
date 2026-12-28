@@ -6,7 +6,7 @@ import { emptyState, type MachineView, type WorkspaceView } from "../fleet";
 import { FleetViewContext, type FleetViewValue } from "../FleetView";
 import { heldUp, liveRun, ME, OTHER, settings } from "../test-fixtures";
 import { clearFlowFilter, FILTER_KEY, filterBoard, matches, setFlowFilter, toggleMachine, toggleProject, useFlowFilter } from "./filter";
-import { COLUMNS, type FlowBoard, type FlowCard } from "./place";
+import { COLUMNS, type FlowBoard, type FlowCard, type FlowSession } from "./place";
 
 const machine = (id: string, name: string): MachineView => ({ id, name, listed: true, status: "online", sample: null, workspaces: [] });
 const STUDIO = machine(ME, "studio");
@@ -73,6 +73,14 @@ describe("flow filter matching", () => {
     expect(matches(held, { machine: OTHER })).toBe(true);
     expect(matches(unplaced, { machine: OTHER })).toBe(false);
     expect(matches(hosted, { machine: OTHER })).toBe(false);
+  });
+
+  it("counts the machine a shadow council on a run's card works on", () => {
+    const seat: FlowSession = { kind: "session", terminal: "t9", session: "s9", state: "working", machine: MINI, workspace: "x1", seat: "intent" };
+    const both = { ...run, shadows: [{ number: 1, workspace: "x1", seats: [seat], top: seat }] };
+    expect(matches(both, { machine: OTHER })).toBe(true);
+    expect(matches(both, { machine: ME })).toBe(true);
+    expect(matches(both, { machine: "elsewhere" })).toBe(false);
   });
 
   it("shows a card with no machine only while the machine half is off", () => {

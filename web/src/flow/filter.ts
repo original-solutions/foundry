@@ -27,6 +27,7 @@ function machinesOf(card: FlowCard): string[] {
     ...runMachine(card),
     ...card.workspaces.flatMap((entry) => (entry.machine ? [entry.machine.id] : [])),
     ...card.terminals.flatMap((entry) => (entry.machine ? [entry.machine.id] : [])),
+    ...(card.shadows ?? []).flatMap((shadow) => shadow.seats.flatMap((seat) => (seat.machine ? [seat.machine.id] : []))),
     ...card.items.map((item) => item.machine),
   ];
 }
