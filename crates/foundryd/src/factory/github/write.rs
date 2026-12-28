@@ -7,6 +7,7 @@
 //! and the machine id in a claim marker. Only a tracker built with a hider posts: see
 //! [`Commenting`].
 
+use std::collections::BTreeMap;
 use std::str::FromStr;
 
 use foundry_proto::factory::{RunId, TurnMode};
@@ -16,7 +17,7 @@ use super::gh::{invalid_argument, parse_error};
 use super::read::{
     COMMIT_ROW, FactoryIdentity, branch_tip, commit_row, commit_shape, encode_segment, full_id,
     gh_json, gh_pages, held_pull_label, is_branch_path, is_plain_file_path, is_plain_ref_name,
-    is_safe_branch_name, pull_request,
+    is_safe_branch_name, plain_owner_and_name, pull_request,
 };
 use super::{Commenting, Gh, OtherKind, TextCheck, Tracker, TrackerError};
 use crate::factory::decision;
@@ -1418,6 +1419,112 @@ pub fn set_pull_label<G: Gh + ?Sized>(
         },
         _ => Ok(()),
     }
+}
+
+#[derive(Deserialize)]
+struct PullRun {
+    id: u64,
+    workflow_id: u64,
+    status: String,
+    conclusion: Option<String>,
+    same_repo: bool,
+}
+
+const PULL_RUNS: &str = "[.workflow_runs[] | {id, workflow_id, status, conclusion, same_repo: (.head_repository.full_name == .repository.full_name)}]";
+
+fn own_pull_runs<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    sha: &str,
+) -> Result<Vec<PullRun>, TrackerError> {
+    if plain_owner_and_name(repo).is_none() {
+        return Err(invalid_argument(repo, "a repo written as owner/name"));
+    }
+    if sha.len() != 40 || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(invalid_argument(sha, "a 40-character commit id"));
+    }
+    let mut runs: Vec<PullRun> = gh_pages(
+        gh,
+        &[
+            "api".into(),
+            format!("repos/{repo}/actions/runs?head_sha={sha}&event=pull_request&per_page=100"),
+            "--paginate".into(),
+            "--jq".into(),
+            PULL_RUNS.into(),
+        ],
+        "JSON arrays of workflow runs",
+    )?;
+    runs.retain(|run| run.same_repo);
+    Ok(runs)
+}
+
+fn post_to_run<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    id: u64,
+    verb: &str,
+) -> Result<(), TrackerError> {
+    gh.gh(&[
+        "api".into(),
+        "-X".into(),
+        "POST".into(),
+        format!("repos/{repo}/actions/runs/{id}/{verb}"),
+    ])
+    .map(drop)
+}
+
+pub fn cancel_pull_runs<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    sha: &str,
+) -> Result<usize, TrackerError> {
+    let runs = own_pull_runs(gh, repo, sha)?;
+    let mut cancelled = 0;
+    let mut failed = None;
+    for run in runs.iter().filter(|run| run.status != "completed") {
+        match post_to_run(gh, repo, run.id, "cancel") {
+            Ok(()) => cancelled += 1,
+            Err(error) if matches!(refused_with(&error), Some((409, _))) => {}
+            Err(error) => {
+                failed.get_or_insert(error);
+            }
+        }
+    }
+    failed.map_or(Ok(cancelled), Err)
+}
+
+pub fn rerun_cancelled_pull_runs<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    sha: &str,
+) -> Result<usize, TrackerError> {
+    let mut newest: BTreeMap<u64, PullRun> = BTreeMap::new();
+    for run in own_pull_runs(gh, repo, sha)? {
+        if newest
+            .get(&run.workflow_id)
+            .is_none_or(|kept| kept.id < run.id)
+        {
+            newest.insert(run.workflow_id, run);
+        }
+    }
+    let mut rerun = 0;
+    let mut refused = None;
+    let mut unanswered = None;
+    for run in newest
+        .values()
+        .filter(|run| run.status == "completed" && run.conclusion.as_deref() == Some("cancelled"))
+    {
+        match post_to_run(gh, repo, run.id, "rerun") {
+            Ok(()) => rerun += 1,
+            Err(error) if error.refused() => {
+                refused.get_or_insert(error);
+            }
+            Err(error) => {
+                unanswered.get_or_insert(error);
+            }
+        }
+    }
+    unanswered.or(refused).map_or(Ok(rerun), Err)
 }
 
 #[cfg(test)]

@@ -700,6 +700,19 @@ pub enum TrackerError {
     Other { kind: OtherKind, message: String },
 }
 
+impl TrackerError {
+    pub fn refused(&self) -> bool {
+        matches!(
+            self,
+            Self::NotFound { .. }
+                | Self::Other {
+                    kind: OtherKind::Failed | OtherKind::InvalidArgument,
+                    ..
+                }
+        )
+    }
+}
+
 /// Which failure a [`TrackerError::Other`] is, so a caller tells them apart without reading the
 /// text. These are the failures the runner tags apart and its callers switch on
 /// (`GitHubSpawnError`, `GitHubInvalidArgument`, `GitHubParse`), and two for the rest: no
@@ -1512,6 +1525,14 @@ impl<T: Gh> Tracker for T {
         names: &[String],
     ) -> Result<Vec<RefCheck>, TrackerError> {
         read::ref_checks(self, repo, sha, event, branch, names)
+    }
+
+    fn cancel_pull_runs(&self, repo: &str, sha: &str) -> Result<usize, TrackerError> {
+        write::cancel_pull_runs(self, repo, sha)
+    }
+
+    fn rerun_cancelled_pull_runs(&self, repo: &str, sha: &str) -> Result<usize, TrackerError> {
+        write::rerun_cancelled_pull_runs(self, repo, sha)
     }
 }
 
