@@ -1070,12 +1070,11 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     // An attempt gated in CI waits for its checks: the time is the factory's.
                     worked.hold(ms);
                 }
-                if matches!(typed, Step::GateQueued { .. }) {
+                if matches!(typed, Step::GateQueued { .. }) && working(seen.state) {
                     worked.queue(ms);
                 }
                 if typed == Step::MachineWaitOver
                     && worked.queue_holds()
-                    && working(seen.state)
                     && cause_text(&event.cause, "reason") == Some(SESSION_AT_WORK)
                 {
                     worked.resume(ms);
@@ -1641,7 +1640,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
         (Some(k), Some(open)) if open.is_empty() => Some(k),
         _ => None,
     };
-    seen.gate_queue_holds = worked.queue_holds() && working(seen.state);
+    seen.gate_queue_holds = worked.queue_holds();
     seen.worked_ms = worked.ms;
     seen.worked_periods = worked.periods;
     seen.working_since = worked.since;
@@ -3377,6 +3376,21 @@ mod tests {
                 assert_eq!(seen.worked_ms, 12 * MINUTE);
                 assert_eq!(seen.working_since, None);
             }
+        }
+
+        #[test]
+        fn a_gate_queued_while_the_run_is_not_building_holds_no_clock() {
+            let seen = seen_of(&[
+                line(0, "claimed", json!({})),
+                moved(0, "ready", "triage"),
+                moved(0, "triage", "building"),
+                moved(10 * MINUTE, "building", "pr-open"),
+                queued("gate"),
+                at_work(50 * MINUTE),
+            ]);
+            assert_eq!(seen.worked_ms, 10 * MINUTE);
+            assert_eq!(seen.working_since, None);
+            assert!(!seen.gate_queue_holds);
         }
     }
 
