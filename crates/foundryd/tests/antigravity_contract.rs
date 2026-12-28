@@ -3139,3 +3139,64 @@ mod rig {
         assert!(!tests.is_empty());
     }
 }
+
+mod terminal_size_without_stty {
+    use super::*;
+
+    const INSIDE: &str = "FOUNDRY_TEST_SIZE_READ_INSIDE_A_TERMINAL";
+
+    fn run_inside(size: (u16, u16), test: &str, env: &[(String, String)]) -> (Option<i32>, String) {
+        let pty = Pty::open(size.0, size.1).unwrap();
+        let this = std::env::current_exe().unwrap().into_os_string();
+        let argv = [this, "--exact".into(), test.into()];
+        let mut child = pty.spawn(&argv, Path::new("/"), env).unwrap();
+        let (mut master, _slave) = pty.into_master().unwrap();
+        let mut said = Vec::new();
+        let ended = until(STARTUP * 2, || {
+            let ended = child.try_wait().unwrap();
+            let _ = master.read_to_end(&mut said);
+            ended
+        });
+        if ended.is_none() {
+            let group = nix::unistd::Pid::from_raw(child.id() as i32);
+            let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
+            let _ = child.wait();
+        }
+        let code = ended.and_then(|ended| ended.code());
+        (code, String::from_utf8_lossy(&said).into_owned())
+    }
+
+    #[test]
+    fn a_session_started_in_a_terminal_runs_no_stty() {
+        let root = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let (fake, marker) = (root.path().join("stty"), root.path().join("stty-ran"));
+        let quoted = shell_quote(marker.to_str().unwrap());
+        write(&fake, &format!("#!/bin/sh\n: > {quoted}\nexit 1\n"));
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let folders =
+            std::iter::once(root.path().to_path_buf()).chain(std::env::split_paths(&path));
+        let path = std::env::join_paths(folders).unwrap();
+        let env = [("PATH".to_string(), path.into_string().unwrap())];
+        let test = "rig::a_dropped_session_ends_its_process";
+        let (code, said) = run_inside((100, 35), test, &env);
+        assert_eq!(code, Some(0), "{said}");
+        assert!(said.contains("1 passed"), "{said}");
+        assert!(!marker.exists(), "the session ran `stty`");
+    }
+
+    #[test]
+    fn a_session_takes_the_size_of_its_terminal_unless_it_is_tiny() {
+        if let Ok(wanted) = std::env::var(INSIDE) {
+            assert_eq!(format!("{:?}", terminal_size()), wanted);
+            return;
+        }
+        let test = "terminal_size_without_stty::a_session_takes_the_size_of_its_terminal_unless_it_is_tiny";
+        for (opened, used) in [((100, 35), (100, 35)), ((10, 40), (120, 40))] {
+            let env = [(INSIDE.to_string(), format!("{used:?}"))];
+            let (code, said) = run_inside(opened, test, &env);
+            assert_eq!(code, Some(0), "{said}");
+            assert!(said.contains("1 passed"), "{said}");
+        }
+    }
+}
