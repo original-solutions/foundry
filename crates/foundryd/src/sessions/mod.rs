@@ -3318,7 +3318,6 @@ fn is_busy(error: &StoreError) -> bool {
     )
 }
 
-/// Runs `work` on the blocking pool, so file and store work never stalls an async worker.
 const VERSION_WITHIN: Duration = Duration::from_secs(10);
 
 async fn agy_version(agy: &[String]) -> Option<String> {
@@ -3349,6 +3348,7 @@ fn is_version(word: &str) -> bool {
         && dotted.split('.').all(|part| part.parse::<u32>().is_ok())
 }
 
+/// Runs `work` on the blocking pool, so file and store work never stalls an async worker.
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, SessionError> {
