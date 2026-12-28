@@ -1112,6 +1112,16 @@ describe("apply and the relay records", () => {
     expect(state.hostWorkspaces).toBeUndefined();
   });
 
+  it("knows relay records are withheld from the state that says so, until they are sent or a later state says nothing", () => {
+    const withheld = { ...full([]), hosts_withheld: true } as UiMessage;
+    let state = apply(emptyState, withheld);
+    expect(state.hostsWithheld).toBe(true);
+    state = apply(state, one(workspace(ME, "w1", "a")));
+    expect(state.hostsWithheld).toBe(true);
+    expect(apply(state, hosts([], [])).hostsWithheld).toBeFalsy();
+    expect(apply(state, full([])).hostsWithheld).toBeFalsy();
+  });
+
   it("leaves an older daemon's UI, which is sent no relay records, with none and the rest as it was", () => {
     let state = apply(emptyState, full([workspace(ME, "w1", "a")]));
     state = apply(state, said(status("p1", 1)));

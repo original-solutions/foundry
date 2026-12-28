@@ -181,6 +181,7 @@ async fn full_state_for(
         status,
         acting,
         accounts,
+        hosts_withheld: false,
     };
     Ok((state, versions, held_at))
 }
@@ -252,6 +253,7 @@ struct HostsSent {
     read_at: Option<BTreeMap<MachineId, u64>>,
     sessions: Vec<HostSession>,
     workspaces: Vec<ManualWorkspace>,
+    withheld: bool,
     unreadable: HideRetry,
 }
 
@@ -368,17 +370,13 @@ async fn send_factory(
     Ok(Factory::Sent)
 }
 
-async fn send_hosts(
+async fn hosts_text(
     api: &Api,
-    socket: &mut WebSocket,
     hosts: &mut HostsSent,
     versions: &BTreeMap<MachineId, u64>,
-) -> Result<bool, StoreError> {
-    if hosts.unreadable.waiting() {
-        return Ok(true);
-    }
-    if hosts.read_at.as_ref() == Some(versions) {
-        return Ok(true);
+) -> Result<Option<String>, StoreError> {
+    if hosts.unreadable.waiting() || hosts.read_at.as_ref() == Some(versions) {
+        return Ok(None);
     }
     let read = on_store(&api.store, |store| {
         Ok((
@@ -388,12 +386,13 @@ async fn send_hosts(
     })
     .await?;
     let (Some(sessions), Some(workspaces)) = read else {
+        hosts.withheld = true;
         hosts.read_at = Some(versions.clone());
-        return Ok(true);
+        return Ok(None);
     };
-    if sessions == hosts.sessions && workspaces == hosts.workspaces {
+    if !hosts.withheld && sessions == hosts.sessions && workspaces == hosts.workspaces {
         hosts.read_at = Some(versions.clone());
-        return Ok(true);
+        return Ok(None);
     }
     let message = UiMessage::HostRecords {
         protocol: PROTOCOL,
@@ -401,13 +400,11 @@ async fn send_hosts(
         workspaces,
     };
     let Some(text) = hidden_text(api, &message).await else {
+        hosts.withheld = true;
         hosts.unreadable.failed("relay sessions");
-        return Ok(true);
+        return Ok(None);
     };
     hosts.unreadable.hidden("relay sessions");
-    if socket.send(ws::Message::Text(text.into())).await.is_err() {
-        return Ok(false);
-    }
     if let UiMessage::HostRecords {
         sessions,
         workspaces,
@@ -417,8 +414,15 @@ async fn send_hosts(
         hosts.sessions = sessions;
         hosts.workspaces = workspaces;
     }
+    hosts.withheld = false;
     hosts.read_at = Some(versions.clone());
-    Ok(true)
+    Ok(Some(text))
+}
+
+fn saying_hosts_are_withheld(state: &[u8]) -> Result<String, StoreError> {
+    let mut state: serde_json::Value = serde_json::from_slice(state)?;
+    state["hosts_withheld"] = true.into();
+    Ok(state.to_string())
 }
 
 fn next_wait(last: Option<Duration>) -> Duration {
@@ -694,7 +698,9 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
                 None => return Ok(()),
             },
         }
-        if !send_hosts(api, &mut socket, &mut sent.hosts, &meta.relay_at).await? {
+        if let Some(text) = hosts_text(api, &mut sent.hosts, &meta.relay_at).await?
+            && socket.send(ws::Message::Text(text.into())).await.is_err()
+        {
             return Ok(());
         }
     }
@@ -703,7 +709,14 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
 async fn send_state(api: &Api, socket: &mut WebSocket) -> Result<Option<Sent>, StoreError> {
     let online = api.peers.online();
     let cached = cached_state_for(api, &online).await?;
-    let text = Utf8Bytes::try_from(cached.json.clone()).expect("serde_json emits valid utf-8");
+    let relay_at = on_store(&api.store, |store| store.relay_versions()).await?;
+    let mut hosts = HostsSent::default();
+    let hosts_after = hosts_text(api, &mut hosts, &relay_at).await?;
+    let text = if hosts.withheld {
+        saying_hosts_are_withheld(&cached.json)?.into()
+    } else {
+        Utf8Bytes::try_from(cached.json.clone()).expect("serde_json emits valid utf-8")
+    };
     if socket.send(ws::Message::Text(text)).await.is_err() {
         return Ok(None);
     }
@@ -722,6 +735,11 @@ async fn send_state(api: &Api, socket: &mut WebSocket) -> Result<Option<Sent>, S
     {
         return Ok(None);
     }
+    if let Some(text) = hosts_after
+        && socket.send(ws::Message::Text(text.into())).await.is_err()
+    {
+        return Ok(None);
+    }
     Ok(Some(Sent {
         versions: cached.versions.clone(),
         seq: cached.seq,
@@ -731,7 +749,7 @@ async fn send_state(api: &Api, socket: &mut WebSocket) -> Result<Option<Sent>, S
         held_at: cached.held_at.clone(),
         accounts: Arc::clone(&cached.accounts),
         factory,
-        hosts: HostsSent::default(),
+        hosts,
     }))
 }
 
@@ -1369,6 +1387,138 @@ mod factory_events {
             let (text, sessions, _) = next_hosts(&mut socket).await;
             assert!(!text.contains(TOKEN), "{text}");
             assert_eq!(sessions.len(), 1);
+        }
+
+        mod withheld {
+            use super::*;
+
+            async fn opened(served: &Served) -> (Socket, String) {
+                let url = format!("ws://{}/api/events", served.addr);
+                let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+                let first = next_text(&mut socket).await;
+                (socket, first)
+            }
+
+            fn withheld(text: &str) -> Option<bool> {
+                match serde_json::from_str::<UiMessage>(text).unwrap() {
+                    UiMessage::State { hosts_withheld, .. } => {
+                        assert_eq!(text.contains("hosts_withheld"), hosts_withheld, "{text}");
+                        Some(hosts_withheld)
+                    }
+                    _ => None,
+                }
+            }
+
+            fn unread_relay_row(served: &Served) {
+                let conn =
+                    rusqlite::Connection::open(served._dir.path().join("foundry.db")).unwrap();
+                conn.execute(
+                    "UPDATE factory_records SET record = '{}' WHERE kind = 'host_session'",
+                    [],
+                )
+                .unwrap();
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_state_sent_while_relay_records_cannot_be_hidden_says_they_are_withheld() {
+                let served = serve().await;
+                served.write_host(
+                    served.me,
+                    FactoryBody::HostSession(relay_session(served.me, 1)),
+                );
+                served.secrets.readable(false);
+                let (mut socket, first) = opened(&served).await;
+                assert_eq!(withheld(&first), Some(true), "{first}");
+                assert!(!first.contains(TOKEN), "{first}");
+                served.secrets.readable(true);
+                let (text, sessions, _) = next_hosts(&mut socket).await;
+                assert!(!text.contains(TOKEN), "{text}");
+                assert_eq!(sessions.len(), 1);
+
+                let (mut socket, first) = opened(&served).await;
+                assert_eq!(withheld(&first), Some(false), "{first}");
+                assert_eq!(next_hosts(&mut socket).await.1, sessions);
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_state_with_no_relay_records_says_none_are_withheld() {
+                let served = serve().await;
+                served.secrets.readable(false);
+                let (_socket, first) = opened(&served).await;
+                assert_eq!(withheld(&first), Some(false), "{first}");
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_relay_row_this_build_cannot_read_is_withheld_until_every_row_reads() {
+                let served = serve().await;
+                served.write_host(
+                    served.me,
+                    FactoryBody::HostSession(relay_session(served.me, 1)),
+                );
+                unread_relay_row(&served);
+                let (mut socket, first) = opened(&served).await;
+                assert_eq!(withheld(&first), Some(true), "{first}");
+                rusqlite::Connection::open(served._dir.path().join("foundry.db"))
+                    .unwrap()
+                    .execute(
+                        "DELETE FROM factory_records WHERE kind = 'host_session'",
+                        [],
+                    )
+                    .unwrap();
+                served.write_host(served.me, FactoryBody::ManualWorkspace(manual(served.me)));
+                let (_, sessions, workspaces) = next_hosts(&mut socket).await;
+                assert_eq!(sessions, []);
+                assert_eq!(workspaces, [manual(served.me)]);
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn withheld_relay_records_that_are_gone_are_followed_by_an_empty_message_once() {
+                let served = serve().await;
+                served.write_host(
+                    served.me,
+                    FactoryBody::HostSession(relay_session(served.me, 1)),
+                );
+                served.secrets.readable(false);
+                let (mut socket, first) = opened(&served).await;
+                assert_eq!(withheld(&first), Some(true), "{first}");
+                rusqlite::Connection::open(served._dir.path().join("foundry.db"))
+                    .unwrap()
+                    .execute(
+                        "DELETE FROM factory_records WHERE kind = 'host_session'",
+                        [],
+                    )
+                    .unwrap();
+                served.secrets.readable(true);
+                let (_, sessions, workspaces) = next_hosts(&mut socket).await;
+                assert_eq!((sessions, workspaces), (vec![], vec![]));
+                let texts = texts_within(&mut socket, Duration::from_secs(1)).await;
+                assert!(texts.is_empty(), "{texts:?}");
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_state_sent_again_mid_stream_says_relay_records_are_withheld_since() {
+                let served = serve().await;
+                served.write_host(
+                    served.me,
+                    FactoryBody::HostSession(relay_session(served.me, 1)),
+                );
+                let (mut socket, first) = opened(&served).await;
+                assert_eq!(withheld(&first), Some(false), "{first}");
+                next_hosts(&mut socket).await;
+                served.write_status(served.me, holding(1, None));
+                next_status(&mut socket).await;
+                served.secrets.readable(false);
+                {
+                    let mut store = served.store.lock().unwrap();
+                    let mut settings = store.settings().unwrap();
+                    settings.seq += 1;
+                    settings.projects.clear();
+                    store.apply_settings(settings).unwrap();
+                }
+                let texts = texts_within(&mut socket, Duration::from_secs(1)).await;
+                let said: Vec<bool> = texts.iter().filter_map(|text| withheld(text)).collect();
+                assert_eq!(said, [true], "{texts:?}");
+            }
         }
 
         mod relay_reads_on_a_relay_change {

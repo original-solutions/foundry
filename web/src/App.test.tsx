@@ -1930,6 +1930,72 @@ describe("App", () => {
     expect(screen.queryByRole("group", { name: /^Next for/ })).toBeNull();
   });
 
+  describe("a relay session's page and the wait before an absent terminal is left", () => {
+    const relay: HostSession = {
+      session: "s9",
+      generation: 1,
+      owner: ME,
+      workspace: "w9",
+      project: "p1",
+      task: { kind: "manual" },
+      state: "idle",
+      offset: 0,
+      prompts: 0,
+      steps: { launch: 0, capture: 0, kill: 0, wake: 0 },
+      keyboard: { holder: "person" },
+      power: "running",
+    };
+    const withheld = { ...live, hosts_withheld: true };
+    const sendHosts = (sessions: HostSession[]) =>
+      act(() => sockets("/api/events").at(-1)!.deliver(JSON.stringify({ type: "host_records", protocol: 1, sessions, workspaces: [] })));
+
+    it("stays while the relay records hold the session", async () => {
+      mockActions();
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const router = await open("/terminals/s9", live);
+        sendHosts([relay]);
+        await act(() => vi.advanceTimersByTimeAsync(ABSENT_AFTER * 2));
+        expect(router.state.location.pathname).toBe("/terminals/s9");
+        expect(screen.getByTestId("pane-s9")).toBeDefined();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("stays while the daemon says the relay records are withheld, and after they arrive with the session", async () => {
+      mockActions();
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const router = await open("/terminals/s9", withheld);
+        await act(() => vi.advanceTimersByTimeAsync(ABSENT_AFTER * 2));
+        expect(router.state.location.pathname).toBe("/terminals/s9");
+        sendHosts([relay]);
+        await act(() => vi.advanceTimersByTimeAsync(ABSENT_AFTER * 2));
+        expect(router.state.location.pathname).toBe("/terminals/s9");
+        expect(screen.getByTestId("pane-s9")).toBeDefined();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("leaves once the withheld relay records arrive without the session and the wait has passed", async () => {
+      mockActions();
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const router = await open("/terminals/s9", withheld);
+        await act(() => vi.advanceTimersByTimeAsync(ABSENT_AFTER * 2));
+        sendHosts([]);
+        await act(() => vi.advanceTimersByTimeAsync(ABSENT_AFTER / 2));
+        expect(router.state.location.pathname).toBe("/terminals/s9");
+        await act(() => vi.advanceTimersByTimeAsync(ABSENT_AFTER));
+        await waitFor(() => expect(router.state.location.pathname).not.toBe("/terminals/s9"));
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   it("offers Take over on a factory relay session's terminal header while its run is building", async () => {
     await open("/terminals/s9", live);
     const relay: HostSession = {
