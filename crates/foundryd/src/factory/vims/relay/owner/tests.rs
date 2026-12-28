@@ -741,23 +741,33 @@ mod entered_its_state {
         assert_eq!(since(&rig, session), Some(failed));
     }
 
-    #[test]
-    fn hook_lines_read_after_a_failure_leave_the_failure_s_time_alone() {
+    fn a_failure_keeps_its_time_through_later_hook_lines(state: SessionState) {
         let rig = Rig::new();
         let session = SessionId::random();
         let mut owner = watched(&rig, session);
         rig.tick(&mut owner, a());
         let failed = rig.wall();
         assert!(owner.write(&rig.ctx(a()), |session| {
-            session.state = SessionState::Failed;
+            session.state = state;
+            session.since = Some(failed);
             session.failure = Some("no".into());
         }));
 
-        rig.append(session, PROMPT);
-        rig.append(session, ASKS);
-        assert!(read_at(&rig, &mut owner, session, SessionState::Failed) > failed);
+        for line in [PROMPT, ASKS] {
+            rig.append(session, line);
+            assert!(read_at(&rig, &mut owner, session, state) > failed);
+            assert_eq!(since(&rig, session), Some(failed));
+        }
+    }
 
-        assert_eq!(since(&rig, session), Some(failed));
+    #[test]
+    fn hook_lines_read_after_a_failed_session_leave_its_time_alone() {
+        a_failure_keeps_its_time_through_later_hook_lines(SessionState::Failed);
+    }
+
+    #[test]
+    fn hook_lines_read_after_a_stuck_session_with_a_failure_leave_its_time_alone() {
+        a_failure_keeps_its_time_through_later_hook_lines(SessionState::Stuck);
     }
 }
 
