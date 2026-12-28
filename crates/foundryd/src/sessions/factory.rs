@@ -2481,6 +2481,8 @@ exec "$agent" "$@""#;
             let home = tempfile::tempdir().unwrap();
             let config = Config {
                 codex: vec!["codex".into()],
+                agy: vec!["agy".into()],
+                foundryd: "foundryd".into(),
                 claude: [
                     "sh",
                     "-c",

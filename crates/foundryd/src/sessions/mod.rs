@@ -245,6 +245,8 @@ pub struct Config {
     /// added to it.
     pub claude: Vec<String>,
     pub codex: Vec<String>,
+    pub agy: Vec<String>,
+    pub foundryd: PathBuf,
     /// Claude Code's state file, where a worktree is marked trusted.
     pub claude_json: PathBuf,
     /// The loopback port [`Sessions::router`] is served on.
@@ -343,6 +345,11 @@ impl Sessions {
     #[cfg(test)]
     pub(crate) fn codex(&self) -> &[String] {
         &self.inner.config.codex
+    }
+
+    #[cfg(test)]
+    pub(crate) fn agy(&self) -> &[String] {
+        &self.inner.config.agy
     }
 
     /// The sessions of machine `me`, whose settings files live under `data_dir`, started in
@@ -3286,6 +3293,8 @@ mod adopt_tests {
         ));
         let config = Config {
             codex: vec!["codex".into()],
+            agy: vec!["agy".into()],
+            foundryd: "foundryd".into(),
             claude: vec!["claude".into()],
             claude_json: data.path().join(".claude.json"),
             hook_port: 9,

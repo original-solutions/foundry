@@ -338,6 +338,7 @@ pub(crate) struct NodeConfig {
 pub(crate) struct Seams {
     pub claude: Option<Vec<String>>,
     pub codex: Option<Vec<String>>,
+    pub agy: Option<Vec<String>>,
     pub sign_in: Option<Vec<String>>,
     pub dialer: Option<Arc<dyn crate::sync::Dialer>>,
     pub host_names: Option<Vec<String>>,
@@ -561,6 +562,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     let factory_lessons = lessons.sender();
     let claude = seams.claude.unwrap_or_else(|| vec!["claude".into()]);
     let codex = seams.codex.unwrap_or_else(|| vec!["codex".into()]);
+    let agy = seams.agy.unwrap_or_else(|| vec!["agy".into()]);
     let sessions = Sessions::new(
         me,
         store.clone(),
@@ -569,6 +571,8 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         sessions::Config {
             claude: claude.clone(),
             codex: codex.clone(),
+            agy,
+            foundryd: exe.clone(),
             claude_json,
             hook_port: port,
             gateway_url: gateway_url.clone(),
@@ -2375,6 +2379,25 @@ mod tests {
             let home = other.path();
             let node = built_with(home, home.join("foundry-holder"), None, seams).await;
             assert_runs_codex_as(&node, &named);
+        }
+
+        #[tokio::test]
+        async fn the_agy_command_is_agy_unless_a_seam_names_another() {
+            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            std::fs::create_dir(dir.path().join("data")).unwrap();
+            let node = built(dir.path()).await;
+            assert_eq!(node.sessions.agy(), ["agy".to_owned()]);
+
+            let other = tempfile::tempdir_in("/tmp").unwrap();
+            std::fs::create_dir(other.path().join("data")).unwrap();
+            let named = vec!["fake-agy".to_owned(), "--script".to_owned()];
+            let seams = Seams {
+                agy: Some(named.clone()),
+                ..Seams::default()
+            };
+            let home = other.path();
+            let node = built_with(home, home.join("foundry-holder"), None, seams).await;
+            assert_eq!(node.sessions.agy(), named);
         }
 
         #[tokio::test]

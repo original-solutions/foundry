@@ -158,6 +158,11 @@ impl Fixture {
                 "--script".into(),
                 script_path.to_string_lossy().into_owned(),
             ],
+            agy: vec![
+                "sh".into(),
+                data.path().join("agy.sh").to_string_lossy().into_owned(),
+            ],
+            foundryd: built("foundryd"),
             claude: vec![
                 fake_agent().to_string_lossy().into_owned(),
                 "--script".into(),
@@ -1252,6 +1257,8 @@ async fn a_command_that_cannot_start_fails_the_start_and_leaves_no_session_or_se
     // Rebuild the sessions over a command that does not exist.
     let config = Config {
         codex: vec!["codex".into()],
+        agy: vec!["agy".into()],
+        foundryd: "foundryd".into(),
         claude: vec!["/nonexistent/claude".into()],
         claude_json: f.claude_json(),
         hook_port: f.port,
@@ -3675,6 +3682,8 @@ async fn a_session_is_at_rest_from_a_stop_that_lists_nothing_until_its_next_turn
         f.data.path(),
         Config {
             codex: vec!["codex".into()],
+            agy: vec!["agy".into()],
+            foundryd: "foundryd".into(),
             claude: Vec::new(),
             claude_json: f.claude_json(),
             hook_port: f.port,
@@ -12875,6 +12884,8 @@ pub(super) mod issued_keys {
             let mut f = Fixture::new("- wait_input\n").await;
             let config = Config {
                 codex: vec!["codex".into()],
+                agy: vec!["agy".into()],
+                foundryd: "foundryd".into(),
                 claude: vec!["/nonexistent/claude".into()],
                 claude_json: f.claude_json(),
                 hook_port: f.port,

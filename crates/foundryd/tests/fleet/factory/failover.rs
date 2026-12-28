@@ -715,6 +715,8 @@ async fn rig_machine(
             data.path(),
             sessions::Config {
                 codex: vec!["codex".into()],
+                agy: vec!["agy".into()],
+                foundryd: "foundryd".into(),
                 claude,
                 claude_json: home.path().join(".claude.json"),
                 hook_port: hooks.local_addr().unwrap().port(),

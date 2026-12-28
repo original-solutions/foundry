@@ -159,6 +159,8 @@ impl Served {
             data.path(),
             sessions::Config {
                 codex,
+                agy: vec!["agy".into()],
+                foundryd: "foundryd".into(),
                 claude: vec!["false".into()],
                 claude_json: data.path().join(".claude.json"),
                 hook_port: hook_listener.local_addr().unwrap().port(),
