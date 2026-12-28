@@ -309,7 +309,7 @@ Every card in **Need you** has **Dismiss**, for what you know about and accept. 
 
 How long it stays away depends on what it tells of, and the dialog says which:
 
-- A session that waits, is stuck or failed, a held run and a scheduled start over its limit are dismissed for this one time. When the same session or run needs you again later, it shows again.
+- A session that waits, is stuck or failed, on Vims too, a held run and a scheduled start over its limit are dismissed for this one time. When the same session or run needs you again later, it shows again.
 - Any other alert, and a workspace with nothing left to do, is dismissed for good. That kind of alert stays hidden for that project, machine or workspace even if its cause clears and comes back, until you **Restore** it. An idle factory also stays hidden when it goes idle for another reason.
 
 An alert of another kind still shows, on the same card too, and so does the same kind on another project or machine.
