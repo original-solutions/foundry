@@ -89,6 +89,12 @@ else
 fi
 
 printf '#!/bin/sh\nexec %s --script %s "$@"\n' "$BIN/foundry-fake-agent" "$HOMEDIR/agent.yaml" > "$HOMEDIR/bin/claude"
+{
+  echo '- sign_in'
+  echo '- print: "fake agy ready"'
+  for _ in $(seq 50); do printf -- '- wait_prompt\n- stop: {last_assistant_message: "fake agy done"}\n'; done
+} > "$HOMEDIR/agy.yaml"
+printf '#!/bin/sh\nexec %s agy --script %s "$@"\n' "$BIN/foundry-fake-agent" "$HOMEDIR/agy.yaml" > "$HOMEDIR/bin/agy"
 cat > "$HOMEDIR/tailscale" <<'SH'
 #!/bin/sh
 case "$*" in
@@ -104,7 +110,7 @@ case "$*" in
 *) exit 1 ;;
 esac
 SH
-chmod 755 "$HOMEDIR/bin/claude" "$HOMEDIR/bin/codex" "$HOMEDIR/tailscale"
+chmod 755 "$HOMEDIR/bin/claude" "$HOMEDIR/bin/codex" "$HOMEDIR/bin/agy" "$HOMEDIR/tailscale"
 
 API_PORT="$(free_port)"
 UI_PORT="$(free_port)"

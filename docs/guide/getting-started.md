@@ -1,6 +1,6 @@
 # Getting started
 
-Foundry runs Claude Code, or Codex where you pick it, on tasks for you, each in a workspace of its own, and shows them all in one page. This page covers opening that page, starting your first task, and starting every task after it.
+Foundry runs Claude Code, or Codex or Antigravity where you pick it, on tasks for you, each in a workspace of its own, and shows them all in one page. This page covers opening that page, starting your first task, and starting every task after it.
 
 ## Open the UI
 
@@ -20,7 +20,7 @@ Under the box, from left to right:
 
 - **Project.** One button per project, with its face: the two letters and colour its workspaces carry everywhere. The first one is picked. Pick the repo the task belongs to. **Projects** next to them opens the project list, described below.
 - **from.** The base branch the new branch starts from. Left empty, it reads **default branch**, and the new branch starts from the repo's default branch, whatever the repo calls it. Type a branch to start from that one.
-- **with.** The model the task's agent runs on. That agent is Claude Code unless you pick Codex. It starts on the model set under **Settings → AI accounts**, `opus` when none is set. Pick another from the list, or type one under **Custom model…**. The list has the aliases `opus`, `sonnet`, `haiku` and `fable`, then the two newest versions of each by full id, such as `claude-opus-5-5`. An alias follows the newest version; an id stays on that version. When the machine under **on.** is one you named, or this machine, and it has Codex installed, the list also offers **Codex** with its own models and efforts. See [Start Codex](sessions.md#start-codex). **let Foundry choose**, **Vims** and a repeated task run Claude.
+- **with.** The model the task's agent runs on. That agent is Claude Code unless you pick Codex or Antigravity. It starts on the model set under **Settings → AI accounts**, `opus` when none is set. Pick another from the list, or type one under **Custom model…**. The list has the aliases `opus`, `sonnet`, `haiku` and `fable`, then the two newest versions of each by full id, such as `claude-opus-5-5`. An alias follows the newest version; an id stays on that version. When the machine under **on.** is one you named, or this machine, and it has Codex installed, the list also offers **Codex** with its own models and efforts. See [Start Codex](sessions.md#start-codex). It offers **Antigravity** in the same way, with its own models and no effort. See [Start Antigravity](sessions.md#start-antigravity). **let Foundry choose**, **Vims** and a repeated task run Claude.
 - **Effort.** The menu beside the model: `low`, `medium`, `high`, `xhigh` or `max`. It starts on the effort set under **Settings → AI accounts**, `high` when none is set. It reads **auto** and cannot be changed on **Vims**, or on a machine whose Foundry is too old to take one, and the agent then uses its own.
 - **on.** Only appears when the fleet has other machines or when Vims is offered. Choose **this machine**, **let Foundry choose**, a machine by name, or **Vims**. **let Foundry choose** is listed only when there are other machines. An offline machine is listed but cannot be picked. With no other machine and no Vims, the line just says "on this machine".
 - **Start.** Makes the workspace and starts the agent you picked. `Cmd+Enter` (`Ctrl+Enter` on Windows and Linux) does the same from the box.
@@ -51,7 +51,7 @@ While Foundry works, a line under the box says what it is doing: "Making fix-the
 When it finishes, you have:
 
 - A workspace with its own git branch and its own folder, made from the base branch you chose.
-- Claude Code, or Codex if you picked it, already running in that folder, with your task as its first prompt.
+- Claude Code, or Codex or Antigravity if you picked it, already running in that folder, with your task as its first prompt.
 - The session's terminal open on screen, where you can watch the agent work or type to it. See [Working in a terminal](sessions.md).
 
 If the workspace was made but its session did not start, the box stays on screen and says why. The workspace exists, so a second try would only find its name taken. To archive it or open a shell in it, type its name in **Jump to anything** (`Cmd+K` on a Mac, `Ctrl+K` elsewhere); it has no card on the board. **Go to the board** under the message takes you on. If the daemon only has a warning about the workspace's setup, you still land in the session, and an amber card at the top right keeps the message until you press **Dismiss**.
@@ -117,6 +117,10 @@ Nobody may be watching when a scheduled run works, so each run has a time limit:
 - **Then** is what happens at the limit. **End it** ends the session. **Only tell me** leaves it running. Both put a **Scheduled session over its limit** alert in [Need you](board.md#when-something-needs-you).
 
 A session the limit ended keeps its conversation, and **Resume** carries it on, for 7 days. See [Resume an ended session](sessions.md#resume-an-ended-session). The limit does not touch a session that has finished its turn and sits idle, and once a person has sent a prompt to a scheduled session, the limit no longer applies to it.
+
+A scheduled task does not ask before it edits a file or runs a command, whatever the machine's own Claude Code settings say. The few things Claude Code would still ask about are refused: Claude does the step another way, or says in its last message what it could not do. If Claude asks you a question, the session shows **Needs you** and waits for your answer. The dialog reminds you of this while a repeat is chosen.
+
+The session has no sandbox, and no person sees a call before it runs. An instruction hidden in a repo can reach every file, key and token that the user Foundry runs as can. The time limit is the only bound, so schedule a task only in a repo you trust, and pick **End it** unless you have a reason not to.
 
 Write the task, pick the project, base, model and effort as for any task, and press **Schedule**. The dialog says "Scheduled. Next run Mon 7 Dec, 09:00." with a **Close** button. The schedule is shared by every machine.
 

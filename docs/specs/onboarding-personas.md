@@ -35,11 +35,11 @@ The goal: each persona installs Foundry, signs in, adds a project, runs a manual
 
 ## Where each persona stands today
 
-The table and the list under it are the audit this spec was written from, before phase 3, except where a cell says what holds after phase 3. Since then a person can add a Codex account, an API key or an endpoint under **Settings → AI accounts** and run a manual session on it, with its state tracked. [agent-providers.md](agent-providers.md) says what phase 3 changes, and its build status is in [README.md](README.md).
+The table and the list under it are the audit this spec was written from, before phase 3, except where a cell says what holds after phase 3, and PE's interactive session, which says what holds after phase 4. Since then a person can add a Codex account, an API key or an endpoint under **Settings → AI accounts** and run a manual session on it, with its state tracked. [agent-providers.md](agent-providers.md) says what phase 3 changes, and its build status is in [README.md](README.md). Phase 4 added a manual Antigravity session on the Google account that `agy` is signed in to on a machine ([antigravity.md](antigravity.md)).
 
 | Capability | PA | PB | PC | PD | PE |
 |------------|----|----|----|----|----|
-| Interactive session | works | partial: the key only works when put in the service environment by hand | partial: gateway mode sends calls to any Anthropic-compatible URL, untested | partial: a plain shell, the person types `codex`; Foundry tracks no state | partial: as PD |
+| Interactive session | works | partial: the key only works when put in the service environment by hand | partial: gateway mode sends calls to any Anthropic-compatible URL, untested | partial: a plain shell, the person types `codex`; Foundry tracks no state | works |
 | Factory build | works for Tom only: `factory-build` is not in this repo | as PA | partial | blocked | blocked |
 | Review stage | blocked outside Trilogy: review-gate is the private `Trilogy-Care/tc-review-gate`. [council.md](council.md) replaces it with a review built into the binary | as PA | as PA | blocked | blocked |
 | Director and arbiter | works, on `fable` | works | partial: `fable` is pinned (`crates/foundryd/src/sessions/claude.rs:351`) | blocked, and still blocked after phase 3 ([agent-providers.md](agent-providers.md#out), Out) | blocked |
@@ -166,7 +166,7 @@ J6 and J7 pass.
 
 ### Phase 4: Gemini
 
-Reuses phase 3's agent support for `agy`. What blocks it is in the table [Antigravity, Gemini CLI and Grok](agent-providers.md#antigravity-gemini-cli-and-grok). [antigravity-contract.md](../antigravity-contract.md) records that it says when it needs a person and runs with no Node, and lists what its spec must settle.
+Reuses phase 3's agent support for `agy`. [antigravity.md](antigravity.md) is its spec: manual sessions only, on the one Google account that `agy` is signed in to on each machine. [antigravity-contract.md](../antigravity-contract.md) records the runs it rests on.
 
 J8 passes.
 
@@ -180,7 +180,7 @@ J8 passes.
 | OP-T5 | OP1, OP5, OP6, #1875, #1876, #1877, #1878 |
 | OP9 | #1864 |
 | Phase 3 | `session-permissions.md` approved |
-| Phase 4 | phase 3, a spec for `agy` that settles the blockers in [agent-providers.md](agent-providers.md#antigravity-gemini-cli-and-grok) |
+| Phase 4 | phase 3, [antigravity.md](antigravity.md) |
 | Linux checks in J2, J3, J4, J5, J7, J8 and Tom's runbook | gain session permissions SP6's sandbox needs once it lands |
 | `review: council` in J3 and J5 | council.md's CN11 exit criteria, and every machine at `COUNCIL_REVIEW_SINCE` |
 

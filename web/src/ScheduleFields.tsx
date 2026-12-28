@@ -4,7 +4,7 @@ import type { Project, When } from "./api";
 import { scheduleOf } from "./composerPlan";
 import { SCHEDULE_LIMIT_MAX, SCHEDULE_LIMIT_MIN } from "./generated/limits";
 import { inlineField } from "./Modal";
-import { browserZone, clockOf, createSchedule, days, limitInRange, limitOf, limitOutOfRange, minutesOf, slotText, whenOf, type Day, type Limit, type NewSchedule } from "./scheduleApi";
+import { browserZone, clockOf, createSchedule, days, limitInRange, limitOf, limitOutOfRange, minutesOf, runsUnasked, slotText, whenOf, type Day, type Limit, type NewSchedule } from "./scheduleApi";
 
 interface ScheduleState {
   repeating: boolean;
@@ -169,6 +169,7 @@ export function ScheduleFields({
         </label>
       )}
       {repeating && <LimitFields limit={typed} disabled={off} onLimit={setTyped} />}
+      {repeating && <span className="basis-full">{runsUnasked}</span>}
     </>
   );
 }

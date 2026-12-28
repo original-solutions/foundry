@@ -415,6 +415,97 @@ mod tests {
         }
     }
 
+    mod what_ships_is_what_the_contract_ran {
+        use std::collections::BTreeMap;
+
+        use super::*;
+
+        const SETTINGS_RUN: &str = include_str!("../../tests/fixtures/antigravity/settings.json");
+        const HOOKS_RUN: &str = include_str!("../../tests/fixtures/antigravity/hooks.json");
+        const ARGUMENTS_RUN: &str = include_str!("../../tests/fixtures/antigravity/arguments.json");
+
+        fn keys(value: &Value, at: &str, named: &[(&str, &str)]) -> BTreeMap<String, Value> {
+            let below = |key: &str, value: &Value| keys(value, &format!("{at}/{key}"), named);
+            match value {
+                Value::Object(held) if !held.is_empty() => {
+                    held.iter().flat_map(|(key, v)| below(key, v)).collect()
+                }
+                Value::Array(held) if !held.is_empty() => held
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(index, v)| below(&index.to_string(), v))
+                    .collect(),
+                Value::String(text) => {
+                    let filled = named
+                        .iter()
+                        .fold(text.clone(), |text, (name, with)| text.replace(name, with));
+                    BTreeMap::from([(at.to_owned(), filled.into())])
+                }
+                other => BTreeMap::from([(at.to_owned(), other.clone())]),
+            }
+        }
+
+        fn same_key_by_key(ships: &Value, ran: &str, named: &[(&str, &str)]) {
+            let ran: Value = serde_json::from_str(ran).unwrap();
+            let (ships, ran) = (keys(ships, "", &[]), keys(&ran, "", named));
+            let names = |of: &BTreeMap<String, Value>| of.keys().cloned().collect::<Vec<_>>();
+            assert_eq!(names(&ships), names(&ran));
+            for (key, value) in &ran {
+                assert_eq!(&ships[key], value, "{key}");
+            }
+        }
+
+        #[test]
+        fn the_settings_file() {
+            let fx = Fx::new();
+            fx.written(Some(LONG), Some(TOLD));
+            same_key_by_key(
+                &fx.json(SETTINGS),
+                SETTINGS_RUN,
+                &[
+                    ("@WORKTREE@", fx.worktree().to_str().unwrap()),
+                    ("@SESSION@", fx.folder().to_str().unwrap()),
+                    ("@STATUS@", &fx.command("status")),
+                ],
+            );
+        }
+
+        #[test]
+        fn the_hooks_file() {
+            let fx = Fx::new();
+            fx.written(Some(LONG), Some(TOLD));
+            same_key_by_key(
+                &fx.json(HOOKS),
+                HOOKS_RUN,
+                &[("@HOOK@", &fx.command("hook"))],
+            );
+        }
+
+        #[test]
+        fn the_arguments_of_a_start_and_of_a_resume() {
+            let ran: Value = serde_json::from_str(ARGUMENTS_RUN).unwrap();
+            for (run, conversation) in [("start", None), ("resume", Some("conv-a".to_owned()))] {
+                let argv = Launch {
+                    conversation,
+                    ..launch(false)
+                }
+                .argv(&["agy".into()]);
+                let program = argv.iter().position(|argument| argument == "agy").unwrap();
+                same_key_by_key(
+                    &json!(argv[program + 1..]),
+                    &ran[run].to_string(),
+                    &[
+                        ("@MODEL@", "gemini-4-neon-low"),
+                        ("@SETTINGS@", "/data/agy/one/settings.json"),
+                        ("@SESSION@", "/data/agy/one"),
+                        ("@CONVERSATION@", "conv-a"),
+                        ("@PROMPT@", "fix it"),
+                    ],
+                );
+            }
+        }
+    }
+
     mod environment {
         use super::*;
 

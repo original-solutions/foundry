@@ -269,6 +269,7 @@ mod tests {
             let config = Config {
                 codex: vec!["codex".into()],
                 agy: vec!["agy".into()],
+                grok: vec!["grok".into()],
                 foundryd: "foundryd".into(),
                 claude: [
                     &built("foundry-fake-agent").to_string_lossy(),
@@ -347,6 +348,7 @@ mod tests {
                         effort: "xhigh".into(),
                         run: None,
                         suite_elsewhere: false,
+                        provider: foundry_proto::factory::Provider::Claude,
                     },
                     Message {
                         line: "/factory-build acme/widgets#7".into(),

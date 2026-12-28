@@ -1,5 +1,5 @@
 import { post, refused, type MachineHeld } from "./api";
-import { AGENT_PROVIDERS_SINCE, ANTIGRAVITY_OPEN, ANTIGRAVITY_SINCE, CODEX_OPEN, EFFORTS, GROK_OPEN, GROK_SINCE, KNOWN_MODELS } from "./generated/limits";
+import { AGENT_PROVIDERS_SINCE, ANTIGRAVITY_OPEN, ANTIGRAVITY_SINCE, CODEX_OPEN, EFFORTS, GROK_OPEN, GROK_SINCE, INSTALL_CLI_SINCE, KNOWN_MODELS } from "./generated/limits";
 import type { AccountKind, AccountRecord, AccountSettings, AccountStatus, AgentHeld, AgentHeldModel, IdentityKey, Plan, Provider, SessionDefaults } from "./generated/wire";
 import { plural } from "./labels";
 import { Unconfirmed } from "./machineSecrets";
@@ -92,35 +92,43 @@ export interface AgentFleet {
   protocols?: Record<string, number>;
 }
 
+const protocolOf = (fleet: AgentFleet | undefined, here: string | undefined, machine: string) =>
+  machine === here ? fleet?.protocol : fleet?.protocols?.[machine];
+
+const UNREAD_CODEX: AgentHeld = { provider: "codex" };
+
 export function codexOn(fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): AgentHeld | "missing" | undefined {
   if (!CODEX_OPEN.sessions || !fleet?.synced || machine === undefined) return undefined;
   const held = fleet.held[machine];
-  const speaks = machine === here ? fleet.protocol : fleet.protocols?.[machine];
+  const speaks = protocolOf(fleet, here, machine);
   if (held === undefined || speaks === undefined || speaks < AGENT_PROVIDERS_SINCE) return undefined;
   const codex = held.agents?.find((agent) => agent.provider === "codex");
-  return codex ?? (held.unread_agents?.includes("codex") ? undefined : "missing");
+  return codex ?? (held.unread_agents?.includes("codex") ? UNREAD_CODEX : "missing");
 }
 
 type ProviderOn = AgentHeld | "missing" | "older" | undefined;
 
-function agentSince(provider: Provider, since: number, fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): ProviderOn {
+function agentSince(provider: Provider, since: number, unread: AgentHeld | undefined, fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): ProviderOn {
   if (!fleet?.synced || machine === undefined) return undefined;
   const held = fleet.held[machine];
-  const speaks = machine === here ? fleet.protocol : fleet.protocols?.[machine];
+  const speaks = protocolOf(fleet, here, machine);
   if (speaks === undefined) return undefined;
   if (speaks < since) return "older";
   if (held === undefined) return undefined;
-  return held.agents?.find((agent) => agent.provider === provider) ?? "missing";
+  return held.agents?.find((agent) => agent.provider === provider) ?? (held.unread_agents?.includes(provider) ? unread : "missing");
 }
 
-export const antigravityOn = (fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): ProviderOn =>
-  ANTIGRAVITY_OPEN ? agentSince("antigravity", ANTIGRAVITY_SINCE, fleet, here, machine) : undefined;
+const UNREAD_ANTIGRAVITY: AgentHeld = { provider: "antigravity" };
 
-export function grokOn(fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): ProviderOn {
-  if (!GROK_OPEN) return undefined;
-  const on = agentSince("grok", GROK_SINCE, fleet, here, machine);
-  const unread = machine !== undefined && fleet?.held[machine]?.unread_agents?.includes("grok");
-  return on === "missing" && unread ? undefined : on;
+export const antigravityOn = (fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): ProviderOn =>
+  ANTIGRAVITY_OPEN ? agentSince("antigravity", ANTIGRAVITY_SINCE, UNREAD_ANTIGRAVITY, fleet, here, machine) : undefined;
+
+export const grokOn = (fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): ProviderOn =>
+  GROK_OPEN ? agentSince("grok", GROK_SINCE, undefined, fleet, here, machine) : undefined;
+
+export function installsClis(fleet: AgentFleet | undefined, here: string | undefined, machine: string): boolean {
+  const speaks = protocolOf(fleet, here, machine);
+  return speaks !== undefined && speaks >= INSTALL_CLI_SINCE;
 }
 
 export interface CodexPick {

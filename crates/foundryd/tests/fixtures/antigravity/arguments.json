@@ -1,0 +1,28 @@
+{
+  "start": [
+    "--dangerously-skip-permissions",
+    "--no-server",
+    "--model",
+    "@MODEL@",
+    "--settings",
+    "@SETTINGS@",
+    "--add-dir",
+    "@SESSION@",
+    "-i",
+    "@PROMPT@"
+  ],
+  "resume": [
+    "--dangerously-skip-permissions",
+    "--no-server",
+    "--model",
+    "@MODEL@",
+    "--settings",
+    "@SETTINGS@",
+    "--add-dir",
+    "@SESSION@",
+    "--conversation",
+    "@CONVERSATION@",
+    "-i",
+    "@PROMPT@"
+  ]
+}

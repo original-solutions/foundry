@@ -757,6 +757,7 @@ async fn start_api_server(
             sessions::Config {
                 codex: vec!["codex".into()],
                 agy: vec!["agy".into()],
+                grok: vec!["grok".into()],
                 foundryd: "foundryd".into(),
                 claude: vec!["claude".to_owned()],
                 claude_json: dir.join("claude.json"),
@@ -1547,6 +1548,7 @@ async fn bench_s4_session_skills_startup(scale: usize) -> BenchResult {
             sessions::Config {
                 codex: vec!["codex".into()],
                 agy: vec!["agy".into()],
+                grok: vec!["grok".into()],
                 foundryd: "foundryd".into(),
                 claude: vec![
                     release_bin("foundry-fake-agent").display().to_string(),

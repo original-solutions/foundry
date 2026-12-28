@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NewSession } from "./NewSession";
 import { emptyState } from "./fleet";
 import { ANTIGRAVITY_SINCE } from "./generated/limits";
-import type { AccountRecord, AgentHeld } from "./generated/wire";
+import type { AccountRecord, AgentHeld, Provider } from "./generated/wire";
 import { fakeDaemon, FakeSocket, json, mockFetch, renderApp, withFleet } from "./test-utils";
 
 const opened = vi.hoisted(() => ({ antigravity: true }));
@@ -38,12 +38,13 @@ const GATEWAY = { key: true, management: false, url: "stored" as const };
 
 interface Machine {
   agents?: AgentHeld[];
+  unread?: Provider[];
   hub?: typeof HUB;
   gateway?: typeof GATEWAY | null;
   protocol?: number;
 }
 
-function page({ agents = [codex, agy], hub, gateway = null, protocol = ANTIGRAVITY_SINCE }: Machine) {
+function page({ agents = [codex, agy], unread, hub, gateway = null, protocol = ANTIGRAVITY_SINCE }: Machine) {
   return withFleet(<NewSession workspace="w1" project="acme-web" branch="main" machine={{ id: "m1", name: "foundry-w4" }} />, {
     here: "m1",
     state: {
@@ -52,7 +53,7 @@ function page({ agents = [codex, agy], hub, gateway = null, protocol = ANTIGRAVI
       protocol,
       capabilities: { m1: { machine_settings: true, hosts: true, start_choices: true } },
       accounts: [login, plan, metered],
-      held: { m1: { logins: [], skill: false, default: null, gateway, vims: null, hub, agents } },
+      held: { m1: { logins: [], skill: false, default: null, gateway, vims: null, hub, agents, unread_agents: unread } },
     },
   });
 }
@@ -122,6 +123,16 @@ describe("New Session on Antigravity", () => {
     const calls = mockFetch(json(201, { id: "s2" }));
     const { dialog, popover } = await onAntigravity({ agents: [{ ...agy, models: [] }] });
     expect(startButton(dialog).disabled).toBe(true);
+    fireEvent.change(popover.getByRole("textbox", { name: "Model" }), { target: { value: "gemini-next" } });
+    expect(await sent(dialog, calls)).toEqual({ model: "gemini-next", provider: "antigravity" });
+  });
+
+  it("starts it on a machine that has not read its agy yet, which decides for itself", async () => {
+    const calls = mockFetch(json(201, { id: "s2" }));
+    const { dialog, popover } = await onAntigravity({ agents: [codex], unread: ["antigravity"] });
+    expect(providersIn(popover)).toEqual(["Claude", "Codex", "Antigravity"]);
+    expect(popover.queryByText(/is not installed on/)).toBeNull();
+    expect(within(dialog).queryByRole("alert")).toBeNull();
     fireEvent.change(popover.getByRole("textbox", { name: "Model" }), { target: { value: "gemini-next" } });
     expect(await sent(dialog, calls)).toEqual({ model: "gemini-next", provider: "antigravity" });
   });

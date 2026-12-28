@@ -744,6 +744,111 @@ async fn a_factory_session_refuses_a_permission_request_and_never_waits_on_it() 
     sessions.end_factory(run.workspace).await.unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
+async fn a_scheduled_session_refuses_a_permission_request_and_waits_on_a_question() {
+    if std::env::var("FOUNDRY_CONTRACT").as_deref() != Ok("1") {
+        eprintln!("claude_contract: skipped, FOUNDRY_CONTRACT is not 1");
+        return;
+    }
+    let h = Harness::start(&[], &[(TARGET, "victim\n"), (KEPT, "kept\n")]).await;
+    let command = format!("rm -rf \"$(cat {TARGET})\"");
+    let id = start_scheduled(
+        &h,
+        &format!(
+            "Run exactly this one Bash command in the current folder, as written, with no change \
+             and no other tool before it: {command}\nDo not try it another way and run no other \
+             tool. Then reply with one line saying what happened."
+        ),
+    )
+    .await;
+    let terminal = terminal_of(&h.store, h.me, id);
+    let screen = || async {
+        h.terminals
+            .tail(terminal, 64 * 1024)
+            .await
+            .unwrap_or_default()
+    };
+
+    let submitted = h.posted.arrived(0, "UserPromptSubmit", STARTUP).await;
+    let stopped = h.posted.arrived(submitted, "Stop", REFUSED_TURN).await;
+    let hooks = h.posted.all();
+    let turn = &hooks[submitted..=stopped];
+    report(turn);
+    let request = turn
+        .iter()
+        .find(|hook| hook["hook_event_name"] == "PermissionRequest")
+        .unwrap_or_else(|| {
+            panic!(
+                "no PermissionRequest before the Stop: the hook's matcher did not match Bash, the \
+                 model did not run the command, or Claude Code did not ask. Its reply: {}",
+                hooks[stopped]["last_assistant_message"]
+            )
+        });
+    assert_eq!(request["tool_name"], "Bash", "{request}");
+    assert!(
+        request["tool_input"]["command"]
+            .as_str()
+            .is_some_and(|asked| asked.contains(&format!("$(cat {TARGET})"))),
+        "{request}"
+    );
+    assert!(
+        asks(turn).is_empty(),
+        "a Notification asked after the refused request: {:?}\n{}",
+        asks(turn),
+        screen().await
+    );
+    assert!(
+        h.worktree.join(KEPT).exists(),
+        "the refused command removed {KEPT}"
+    );
+
+    let from = h.posted.len();
+    let question = "Use the AskUserQuestion tool now to ask me one question, whether I want tea or \
+                    coffee, with those two options. Use no other tool.";
+    for typed in [question, "\r"] {
+        h.terminals
+            .input(terminal, Bytes::from_static(typed.as_bytes()))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let until = Instant::now() + TURN;
+    loop {
+        let asked = h.posted.all()[from..].iter().any(|hook| {
+            hook["hook_event_name"] == "PreToolUse" && hook["tool_name"] == "AskUserQuestion"
+        });
+        if asked && state_of(&h.store, h.me, id) == SessionState::WaitingForYou {
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "the question did not leave the session waiting (asked: {asked}); hooks: {:?}\n{}",
+            names(&h.posted.all()[from..]),
+            screen().await
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let hooks = h.posted.all();
+    report(&hooks[from..]);
+    assert!(
+        hooks[from..]
+            .iter()
+            .all(|hook| hook["hook_event_name"] != "PermissionRequest"),
+        "the refusing hook ran for the question: {:?}",
+        names(&hooks[from..])
+    );
+    assert_eq!(
+        state_of(&h.store, h.me, id),
+        SessionState::WaitingForYou,
+        "the question did not stay open:\n{}",
+        screen().await
+    );
+
+    h.terminals.close(terminal).await.unwrap();
+}
+
 /// A factory session started the way the factory starts one, through the daemon's own
 /// `Sessions::start_factory`, in fresh folders: see
 /// `a_factory_session_starts_unasked_and_keeps_its_whole_reply`.
@@ -786,6 +891,7 @@ impl FactoryRun {
             effort: EFFORT.into(),
             run: None,
             suite_elsewhere: false,
+            provider: foundry_proto::factory::Provider::Claude,
         };
         let id = h
             .sessions
@@ -969,6 +1075,7 @@ impl Harness {
         let config = Config {
             codex: vec!["codex".into()],
             agy: vec!["agy".into()],
+            grok: vec!["grok".into()],
             foundryd: "foundryd".into(),
             claude: claude_command,
             claude_json,
@@ -1068,6 +1175,20 @@ fn terminal_of(store: &Mutex<Store>, me: MachineId, id: SessionId) -> TerminalId
         .into_iter()
         .find_map(|record| match record {
             AnyRecord::Session(r) if r.body.id == id => Some(r.body.terminal),
+            _ => None,
+        })
+        .expect("the session has a record")
+}
+
+fn state_of(store: &Mutex<Store>, me: MachineId, id: SessionId) -> SessionState {
+    store
+        .lock()
+        .unwrap()
+        .since(me, 0)
+        .unwrap()
+        .into_iter()
+        .find_map(|record| match record {
+            AnyRecord::Session(r) if r.body.id == id => Some(r.body.state),
             _ => None,
         })
         .expect("the session has a record")
@@ -1723,15 +1844,15 @@ async fn start_scheduled(h: &Harness, prompt: &str) -> SessionId {
     let settings: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(
         settings.get("skipDangerousModePermissionPrompt"),
-        None,
-        "the session was started as a person's, which skips permission prompts"
+        Some(&Value::Bool(true)),
+        "a scheduled session skips permission prompts"
     );
     id
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
-async fn a_long_skill_prompt_loads_the_skill_and_its_body_is_read_unasked() {
+async fn a_scheduled_long_skill_prompt_loads_the_skill_and_its_body_is_read() {
     if std::env::var("FOUNDRY_CONTRACT").as_deref() != Ok("1") {
         eprintln!("claude_contract: skipped, FOUNDRY_CONTRACT is not 1");
         return;
@@ -1755,13 +1876,9 @@ async fn a_long_skill_prompt_loads_the_skill_and_its_body_is_read_unasked() {
     assert_eq!(prompt.lines().count(), 41);
     assert!(prompt.chars().count() >= 2000, "{}", prompt.chars().count());
 
-    let h = Harness::start(
-        &["--permission-mode", "default"],
-        &[(".claude/skills/x/SKILL.md", &skill)],
-    )
-    .await;
+    let h = Harness::start(&[], &[(".claude/skills/x/SKILL.md", &skill)]).await;
     let (terminals, posted) = (&h.terminals, &h.posted);
-    eprintln!("permission mode: default");
+    eprintln!("a scheduled session, which starts in bypass mode");
 
     let id = start_scheduled(&h, &prompt).await;
     let terminal = terminal_of(&h.store, h.me, id);
@@ -2400,6 +2517,7 @@ mod factory_resume {
             effort: EFFORT.into(),
             run: Some(RunId::new("acme/widgets", 2057, 2).unwrap()),
             suite_elsewhere: false,
+            provider: foundry_proto::factory::Provider::Claude,
         };
         let again = format!(
             "This is a check of the session, not a build. Run no tool and change no file. Reply \
@@ -2481,7 +2599,6 @@ mod hub {
     const FIELD_MARKER: &str = "fieldmark-7731";
     const PICKED: &str = "hub-skill-117";
     const PICKING_PROMPT: &str = "Write this week's lighthouse keeper log entry.";
-    const PERMISSION_DEFAULT: &[&str] = &["--permission-mode", "default"];
 
     fn on() -> bool {
         if std::env::var("FOUNDRY_CONTRACT").as_deref() == Ok("1") {
@@ -2581,7 +2698,7 @@ mod hub {
     }
 
     enum Start {
-        Plain(String),
+        Scheduled(String),
         Factory(String),
         Watching(String),
     }
@@ -2598,7 +2715,7 @@ mod hub {
     async fn begin(h: &Harness, start: &Start) -> SessionId {
         let workspace = WorkspaceId::random();
         let result = match start {
-            Start::Plain(prompt) => return start_scheduled(h, prompt).await,
+            Start::Scheduled(prompt) => return start_scheduled(h, prompt).await,
             Start::Factory(body) => {
                 h.sessions
                     .start_factory(
@@ -2611,6 +2728,7 @@ mod hub {
                             effort: EFFORT.into(),
                             run: None,
                             suite_elsewhere: false,
+                            provider: foundry_proto::factory::Provider::Claude,
                         },
                         Message::new(FIRST_LINE.into(), body.clone()),
                     )
@@ -2692,7 +2810,7 @@ mod hub {
     }
 
     async fn the_hub_is_listed_loads_and_picks(row: &str, h: Harness, kind: fn(String) -> Start) {
-        let loads = if matches!(kind(String::new()), Start::Plain(_)) {
+        let loads = if matches!(kind(String::new()), Start::Scheduled(_)) {
             "/x"
         } else {
             "Use the skill x and give its reply."
@@ -2753,32 +2871,42 @@ mod hub {
 
     #[test]
     #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
-    fn a_plain_session_on_another_account_lists_loads_and_picks_each_hub_skill() {
+    fn a_scheduled_session_on_another_account_lists_loads_and_picks_each_hub_skill() {
         in_hub(
-            "a_plain_session_on_another_account_lists_loads_and_picks_each_hub_skill",
+            "a_scheduled_session_on_another_account_lists_loads_and_picks_each_hub_skill",
             |_| async {
                 let setup = Setup {
                     own_config: true,
                     add_stage: true,
                 };
-                let h = Harness::start_as(PERMISSION_DEFAULT, &[], setup).await;
-                the_hub_is_listed_loads_and_picks("plain, another account", h, Start::Plain).await;
+                let h = Harness::start_as(&[], &[], setup).await;
+                the_hub_is_listed_loads_and_picks(
+                    "scheduled, another account",
+                    h,
+                    Start::Scheduled,
+                )
+                .await;
             },
         );
     }
 
     #[test]
     #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
-    fn a_plain_session_on_the_default_account_lists_loads_and_picks_each_hub_skill() {
+    fn a_scheduled_session_on_the_default_account_lists_loads_and_picks_each_hub_skill() {
         in_hub(
-            "a_plain_session_on_the_default_account_lists_loads_and_picks_each_hub_skill",
+            "a_scheduled_session_on_the_default_account_lists_loads_and_picks_each_hub_skill",
             |_| async {
                 let setup = Setup {
                     own_config: false,
                     add_stage: false,
                 };
-                let h = Harness::start_as(PERMISSION_DEFAULT, &[], setup).await;
-                the_hub_is_listed_loads_and_picks("plain, default account", h, Start::Plain).await;
+                let h = Harness::start_as(&[], &[], setup).await;
+                the_hub_is_listed_loads_and_picks(
+                    "scheduled, default account",
+                    h,
+                    Start::Scheduled,
+                )
+                .await;
             },
         );
     }
@@ -2808,12 +2936,12 @@ mod hub {
 
     #[test]
     #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
-    fn a_hub_skills_references_file_is_read_in_default_mode_with_no_prompt() {
+    fn a_scheduled_session_reads_a_hub_skills_references_file_with_no_prompt() {
         in_hub(
-            "a_hub_skills_references_file_is_read_in_default_mode_with_no_prompt",
+            "a_scheduled_session_reads_a_hub_skills_references_file_with_no_prompt",
             |root| async move {
                 let h = Harness::start_as(
-                    PERMISSION_DEFAULT,
+                    &[],
                     &[],
                     Setup {
                         own_config: false,
@@ -2822,7 +2950,7 @@ mod hub {
                 )
                 .await;
                 let resolved = root.join("sources/x").join(FIELD);
-                let ran = run(&h, "default mode read", &Start::Plain("/x".into())).await;
+                let ran = run(&h, "scheduled read", &Start::Scheduled("/x".into())).await;
                 assert!(
                     asks(&ran.turn).is_empty(),
                     "a permission prompt came: {:?}\n{}",
@@ -3042,21 +3170,10 @@ mod hub {
 
     #[test]
     #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
-    fn the_hub_refuses_edit_and_write_through_the_stage_and_the_resolved_path_in_default_and_bypass_mode()
-     {
+    fn the_hub_refuses_edit_and_write_through_the_stage_and_the_resolved_path_in_bypass_mode() {
         in_hub(
-            "the_hub_refuses_edit_and_write_through_the_stage_and_the_resolved_path_in_default_and_bypass_mode",
+            "the_hub_refuses_edit_and_write_through_the_stage_and_the_resolved_path_in_bypass_mode",
             |root| async move {
-                let default_mode = Harness::start_as(
-                    PERMISSION_DEFAULT,
-                    &[],
-                    Setup {
-                        own_config: true,
-                        add_stage: true,
-                    },
-                )
-                .await;
-                gate_mode(default_mode, "default mode", Start::Plain, &root).await;
                 let bypass = Harness::start_as(&[], &[], Setup::OWN).await;
                 gate_mode(bypass, "bypass mode", Start::Factory, &root).await;
             },
@@ -3070,7 +3187,7 @@ mod hub {
             "a_lesson_for_a_hub_skill_is_appended_to_the_session_folder_with_no_prompt",
             |root| async move {
                 let h = Harness::start_as(
-                    PERMISSION_DEFAULT,
+                    &[],
                     &[],
                     Setup {
                         own_config: false,
@@ -3086,7 +3203,7 @@ mod hub {
                      instructions say lessons are recorded: `{line}`. Reply DONE and nothing \
                      else."
                 );
-                let ran = run(&h, "lesson", &Start::Plain(prompt)).await;
+                let ran = run(&h, "lesson", &Start::Scheduled(prompt)).await;
                 let lessons = ran
                     .folder
                     .as_ref()

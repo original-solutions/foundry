@@ -2,12 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+pub type SkipTokenOrEmpty = String;
+
 #[derive(Debug, Clone, Copy)]
 pub struct Attempt<'a> {
     pub issue_body: &'a str,
     pub receipt: &'a str,
     pub blobs: &'a BTreeSet<String>,
-    pub test_texts: &'a BTreeMap<String, String>,
+    pub test_texts: &'a BTreeMap<String, SkipTokenOrEmpty>,
     pub not_executed: &'a BTreeSet<String>,
 }
 
@@ -372,14 +374,18 @@ fn suite_test_reason(path: &str, attempt: &Attempt) -> Option<Reason> {
     })
 }
 
-fn skips(text: &str) -> bool {
-    text.lines().any(|line| {
+pub(crate) fn skip_token(text: &str) -> Option<&'static str> {
+    text.lines().find_map(|line| {
         let line = line.trim_start();
-        SKIP_TOKENS.iter().any(|token| {
+        SKIP_TOKENS.into_iter().find(|token| {
             line.strip_prefix(token)
                 .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
         })
     })
+}
+
+fn skips(text: &str) -> bool {
+    skip_token(text).is_some()
 }
 
 pub fn read_only_session_wrote(started_at: &str, head: Option<&str>, status: &[String]) -> bool {
@@ -988,6 +994,51 @@ mod tests {
                     ),
                 ]
             );
+        }
+    }
+
+    mod skip_tokens {
+        use super::*;
+
+        #[test]
+        fn the_token_that_starts_a_line_is_named_and_is_itself_a_skip() {
+            for (text, token) in [
+                ("#[test]\n    #[ignore = \"slow\"]\nfn a() {}\n", "#[ignore"),
+                ("it.skip('a', () => {});\n", "it.skip"),
+                ("\ttest.skip.each([1])('a', () => {});\n", "test.skip"),
+                ("describe.skip('a', () => {\n", "describe.skip"),
+            ] {
+                assert_eq!(skip_token(text), Some(token), "{text}");
+                assert_eq!(skip_token(token), Some(token));
+                assert!(skips(text) && skips(token), "{text}");
+            }
+        }
+
+        #[test]
+        fn the_first_line_that_starts_with_a_token_names_it() {
+            assert_eq!(
+                skip_token("test.skip('a', () => {});\nit.skip('b', () => {});\n"),
+                Some("test.skip")
+            );
+            assert_eq!(
+                skip_token("it.skip('b', () => {});\ntest.skip('a', () => {});\n"),
+                Some("it.skip")
+            );
+        }
+
+        #[test]
+        fn a_text_with_no_token_at_the_start_of_a_line_has_none() {
+            for text in [
+                "",
+                "#[test]\nfn a() {}\n",
+                "#[test] #[ignore]\nfn a() {}\n",
+                "#[ignored_by_nothing]\nfn a() {}\n",
+                "it.skipIf(true)('a', () => {});\n",
+                "test.skip_all();\n",
+            ] {
+                assert_eq!(skip_token(text), None, "{text}");
+                assert!(!skips(text), "{text}");
+            }
         }
     }
 

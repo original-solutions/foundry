@@ -184,6 +184,15 @@ fn refuse_scheduled_factory(
     }
 }
 
+fn refuse_scheduled_codex(origin: Option<Origin>, provider: Provider) -> Result<(), SessionError> {
+    match (origin, provider) {
+        (Some(_), Provider::Codex) => Err(SessionError::Refused(
+            "A Codex session cannot start from a schedule.".into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
 fn ran(body: &mut Session, model: Option<&str>) {
     if let Some(model) = model {
         body.ran_model = Some(model.to_owned());
@@ -191,8 +200,8 @@ fn ran(body: &mut Session, model: Option<&str>) {
 }
 
 fn transcript_after(body: &Session, conversation: &str, named: Option<&str>) -> Option<String> {
-    let keeps =
-        body.provider == Provider::Codex && body.conversation.as_deref() == Some(conversation);
+    let keeps = matches!(body.provider, Provider::Codex | Provider::Grok)
+        && body.conversation.as_deref() == Some(conversation);
     named
         .map(str::to_owned)
         .or_else(|| body.transcript.clone().filter(|_| keeps))
@@ -248,6 +257,7 @@ pub struct Config {
     pub claude: Vec<String>,
     pub codex: Vec<String>,
     pub agy: Vec<String>,
+    pub grok: Vec<String>,
     pub foundryd: PathBuf,
     /// Claude Code's state file, where a worktree is marked trusted.
     pub claude_json: PathBuf,
@@ -343,6 +353,7 @@ struct Live {
     hook_applied: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     begun: Option<Duration>,
     journal: Option<hooks::Following>,
+    grok: Mutex<grok_events::GrokEvents>,
 }
 
 impl Sessions {
@@ -354,6 +365,11 @@ impl Sessions {
     #[cfg(test)]
     pub(crate) fn agy(&self) -> &[String] {
         &self.inner.config.agy
+    }
+
+    #[cfg(test)]
+    pub(crate) fn grok(&self) -> &[String] {
+        &self.inner.config.grok
     }
 
     /// The sessions of machine `me`, whose settings files live under `data_dir`, started in
@@ -737,6 +753,7 @@ impl Inner {
             || factory.map_or(choice.provider, |f| f.provider),
             |resume| resume.provider,
         );
+        refuse_scheduled_codex(choice.origin, provider)?;
         let id = factory.map_or_else(SessionId::random, |f| f.id);
         let Prepared {
             token,
@@ -756,6 +773,9 @@ impl Inner {
             Provider::Antigravity if factory.is_none() => {
                 self.prepare_antigravity(id, worktree, model, prompt, parts)
                     .await?
+            }
+            Provider::Grok if factory.is_none() => {
+                self.prepare_grok(id, model, prompt, parts).await?
             }
             Provider::Grok => {
                 return Err(SessionError::Refused(
@@ -815,6 +835,7 @@ impl Inner {
             hook_applied: Mutex::default(),
             begun: Some(self.clock_now()),
             journal: agent.journal(),
+            grok: Mutex::default(),
         });
         // Locked before the session can be found, and kept until its record is written: a hook
         // the child posts before `Terminals::start` returns waits here, and is applied on top
@@ -913,7 +934,7 @@ impl Inner {
             choice,
             ..
         } = parts;
-        let by_person = factory.is_none() && choice.origin.is_none();
+        let scheduled = choice.origin.is_some();
         let gateway = self.issue_now(id).await?;
         let chosen = async {
             Ok::<_, SessionError>(match (&gateway, resume) {
@@ -1085,10 +1106,10 @@ impl Inner {
                     claude::council_settings_json(&curl, &refusals)
                 } else if marked.is_some() {
                     claude::factory_settings_json(&curl, sandbox.as_ref())
-                } else if by_person {
-                    claude::person_settings_json(&curl)
+                } else if scheduled {
+                    claude::scheduled_settings_json(&curl)
                 } else {
-                    claude::settings_json(&curl)
+                    claude::person_settings_json(&curl)
                 };
                 for path in &credentials {
                     claude::deny_read(&mut json, path, &worktree);
@@ -1192,7 +1213,7 @@ impl Inner {
             prompt,
             agent: Agent::Claude(claude::Launch {
                 settings,
-                skips_permissions: by_person,
+                skips_permissions: factory.is_none(),
                 gateway,
                 account,
                 provider_key,
@@ -1375,6 +1396,37 @@ impl Inner {
         .await?
     }
 
+    async fn ready_antigravity(
+        &self,
+        machine: &str,
+    ) -> Result<crate::antigravity::AgyEnv, SessionError> {
+        let agy = self.config.agy.clone();
+        let missing = blocking(move || {
+            crate::accounts::lacks_program(&agy, std::env::var_os("PATH").as_deref())
+        })
+        .await?;
+        if missing {
+            return Err(SessionError::Refused(format!(
+                "Antigravity is not installed on {machine}."
+            )));
+        }
+        let version = crate::antigravity::agy_version(&self.config.agy).await;
+        if let Some(version) = version.filter(|v| !crate::antigravity::new_enough(v)) {
+            return Err(SessionError::Refused(format!(
+                "Antigravity CLI on {machine} is {version}. Foundry needs {} or later. \
+                 Run `agy update` there.",
+                crate::antigravity::OLDEST_VERSION
+            )));
+        }
+        let env = crate::antigravity::agy_env(&self.config.agy).await;
+        if env.signed_in == Some(false) {
+            return Err(SessionError::Refused(format!(
+                "Antigravity is not signed in on {machine}."
+            )));
+        }
+        Ok(env)
+    }
+
     async fn prepare_antigravity(
         &self,
         id: SessionId,
@@ -1383,8 +1435,11 @@ impl Inner {
         prompt: Option<&str>,
         parts: Parts<'_>,
     ) -> Result<Prepared, SessionError> {
-        let env = crate::antigravity::agy_env(&self.config.agy).await;
         let shared = self.on_store(|store| store.settings_shared()).await?;
+        let env = self
+            .ready_antigravity(&shared.machine_name(self.me))
+            .await?;
+        let resumed = parts.resume.is_some();
         let token = new_token();
         let (_, curl, given) = self.files(id);
         let written = {
@@ -1399,7 +1454,11 @@ impl Inner {
                 claude::write_curl_config(&curl, &url, &token)?;
                 let given_json = claude::given_json(None, None, &[]);
                 claude::write_new_private(&given, given_json.to_string().as_bytes())?;
-                let seen = claude::hub_seen(&data, crate::skills::hub::find(hub_home))?;
+                let seen = if resumed {
+                    None
+                } else {
+                    claude::hub_seen(&data, crate::skills::hub::find(hub_home))?
+                };
                 let lessons = match &seen {
                     Some(seen) => Some(prepare_lessons(&skills_folder, seen, &shared)?.1),
                     None => None,
@@ -1434,6 +1493,88 @@ impl Inner {
                 first,
                 ssh: env.ssh,
             }),
+        })
+    }
+
+    async fn prepare_grok(
+        &self,
+        id: SessionId,
+        model: &str,
+        prompt: Option<&str>,
+        parts: Parts<'_>,
+    ) -> Result<Prepared, SessionError> {
+        let choice = parts.choice;
+        let account = match parts.resume.map(|resume| &resume.account) {
+            Some(Some(bound)) => {
+                self.login.resume_grok(bound).await?;
+                bound.clone()
+            }
+            Some(None) => {
+                return Err(SessionError::Refused(
+                    "this Grok session has no account on record, so it cannot be resumed.".into(),
+                ));
+            }
+            None => {
+                self.login
+                    .choose_grok(choice.account.as_ref(), choice.try_again)
+                    .await?
+            }
+        };
+        let shared = self.on_store(|store| store.settings_shared()).await?;
+        let home = PathBuf::from(&account.directory);
+        let token = new_token();
+        let (_, curl, given) = self.files(id);
+        let mut set = grok::env(&home);
+        set.push((
+            grok::HOOK_CONFIG.to_owned(),
+            curl.to_string_lossy().into_owned(),
+        ));
+        let written = {
+            let (url, token) = (self.hook_url(id), token.clone());
+            let (dir, data) = (self.dir.clone(), self.data.clone());
+            let skills_folder = crate::skills::folder(&self.data, id);
+            let hub_home = self.hub_home();
+            let prompt = prompt.map(str::to_owned);
+            blocking(move || {
+                let dir = claude::private_dir(&dir)?;
+                claude::write_curl_config(&curl, &url, &token)?;
+                let given_json = claude::given_json(None, None, &[]);
+                claude::write_new_private(&given, given_json.to_string().as_bytes())?;
+                grok::write_hooks(&home)?;
+                let seen = claude::hub_seen(&data, crate::skills::hub::find(hub_home))?;
+                let lessons = match &seen {
+                    Some(seen) => Some(prepare_lessons(&skills_folder, seen, &shared)?.1),
+                    None => None,
+                };
+                let first = prompt
+                    .map(|prompt| grok::first_message(&prompt, &prompt_file(&dir, id)))
+                    .transpose()?;
+                Ok((lessons.filter(|lessons| !lessons.is_empty()), first))
+            })
+            .await
+        };
+        let (lessons, first) = match written.and_then(|r| r) {
+            Ok(written) => written,
+            Err(error) => {
+                self.discard(id).await;
+                return Err(error);
+            }
+        };
+        Ok(Prepared {
+            token,
+            given: Vec::new(),
+            bound: Some(account),
+            prompt: None,
+            agent: Agent::Grok(
+                grok::Launch {
+                    model: Some(model.to_owned()).filter(|model| !model.trim().is_empty()),
+                    effort: choice.effort.clone(),
+                    lessons,
+                    conversation: parts.resume.map(|resume| resume.conversation.clone()),
+                    first,
+                },
+                set,
+            ),
         })
     }
 
@@ -1837,6 +1978,7 @@ impl Inner {
             hook_applied: Mutex::default(),
             begun: None,
             journal,
+            grok: Mutex::default(),
         });
         lock(&self.live).insert(id, live.clone());
         live
@@ -1997,6 +2139,11 @@ impl Inner {
                 )
             }
             Agent::Antigravity(launch) => (worktree, launch.argv(&self.config.agy), Vec::new()),
+            Agent::Grok(launch, set) => (
+                worktree,
+                grok::wrapped(launch.argv(&self.config.grok), set),
+                set.clone(),
+            ),
         };
         let terminal = self.terminals.start(workspace, folder, &argv, &env).await?;
         Ok((terminal, floor))
@@ -2859,6 +3006,7 @@ enum Agent {
     Claude(claude::Launch),
     Codex(codex::Launch),
     Antigravity(antigravity::Launch),
+    Grok(grok::Launch, Vec<(String, String)>),
 }
 
 impl Agent {
@@ -2867,13 +3015,14 @@ impl Agent {
             Agent::Claude(_) => Provider::Claude,
             Agent::Codex(_) => Provider::Codex,
             Agent::Antigravity(_) => Provider::Antigravity,
+            Agent::Grok(..) => Provider::Grok,
         }
     }
 
     fn journal(&self) -> Option<hooks::Following> {
         match self {
             Agent::Antigravity(launch) => Some(hooks::Following::new(&launch.folder)),
-            Agent::Claude(_) | Agent::Codex(_) => None,
+            Agent::Claude(_) | Agent::Codex(_) | Agent::Grok(..) => None,
         }
     }
 }
@@ -3537,6 +3686,7 @@ mod adopt_tests {
         let config = Config {
             codex: vec!["codex".into()],
             agy: vec!["agy".into()],
+            grok: vec!["grok".into()],
             foundryd: "foundryd".into(),
             claude: vec!["claude".into()],
             claude_json: data.path().join(".claude.json"),

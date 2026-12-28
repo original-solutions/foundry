@@ -1,14 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{
-    AccountKind, HostKind, HostOptions, HostSettings, IdentityKey, PoolMode, ProjectFactory,
-    ProjectHost, ProjectQueue, Provider,
+    AccountKind, AgentModel, FactorySettings, HostKind, HostOptions, HostSettings, IdentityKey,
+    PoolMode, ProjectFactory, ProjectHost, ProjectQueue, Provider,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
-    AGENT_PROVIDERS_SINCE, ALLOWED_MACHINES_SINCE, AWAY_SINCE, CODEX_SEATS_SINCE,
-    DIRECTOR_SETTINGS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, MERGE_QUEUE_SINCE, OVERFLOW_SINCE,
-    POOL_SINCE, QUEUE_RECORD_SINCE, RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE,
+    AGENT_PROVIDERS_SINCE, ALLOWED_MACHINES_SINCE, AWAY_SINCE, CODEX_BUILDS_SINCE,
+    CODEX_SEATS_SINCE, DIRECTOR_SETTINGS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, MERGE_QUEUE_SINCE,
+    OVERFLOW_SINCE, POOL_SINCE, QUEUE_RECORD_SINCE, RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE,
     SCHEDULE_EFFORT_SINCE, SCHEDULES_SINCE,
 };
 use foundry_proto::settings::{
@@ -196,13 +196,18 @@ pub(super) fn codex_listing_refusal(
     name: &str,
     protocol: Option<u16>,
 ) -> Result<Option<String>, StoreError> {
+    let builds = held_builds_codex(held).is_some();
     let seat = has_codex_seat(&held.council);
-    let needs = if seat {
+    let needs = if builds {
+        CODEX_BUILDS_SINCE
+    } else if seat {
         CODEX_SEATS_SINCE
     } else {
         AGENT_PROVIDERS_SINCE
     };
-    if protocol.is_some_and(|speaks| speaks >= needs) || !(seat || holds_codex(store, held)?) {
+    if protocol.is_some_and(|speaks| speaks >= needs)
+        || !(builds || seat || holds_codex(store, held)?)
+    {
         return Ok(None);
     }
     Ok(Some(format!(
@@ -233,6 +238,14 @@ fn is_codex(provider: Provider, identity: &IdentityKey) -> bool {
     }
 }
 
+fn held_builds_codex(held: &SharedSettings) -> Option<&AgentModel> {
+    held.factory.as_ref()?.codex.as_ref()
+}
+
+fn sets_builds_codex(held: &SharedSettings, factory: &FactorySettings) -> bool {
+    factory.codex.is_some() && factory.codex.as_ref() != held_builds_codex(held)
+}
+
 fn has_codex_seat(council: &CouncilSettings) -> bool {
     CouncilLens::ALL
         .iter()
@@ -247,16 +260,22 @@ fn sets_codex_seat(held: &SharedSettings, council: &CouncilSettings) -> bool {
 }
 
 fn adding_codex_needs(held: &SharedSettings, edit: &Edit) -> Option<u16> {
-    if let Edit::SetCouncil { settings } = edit {
-        return sets_codex_seat(held, settings).then_some(CODEX_SEATS_SINCE);
+    match edit {
+        Edit::SetCouncil { settings } => {
+            sets_codex_seat(held, settings).then_some(CODEX_SEATS_SINCE)
+        }
+        Edit::SetFactory { settings } => {
+            sets_builds_codex(held, settings).then_some(CODEX_BUILDS_SINCE)
+        }
+        _ => adds_codex(held, edit).then_some(AGENT_PROVIDERS_SINCE),
     }
-    adds_codex(held, edit).then_some(AGENT_PROVIDERS_SINCE)
 }
 
 fn passing_codex_needs(held: &SharedSettings, edit: &Edit) -> Option<u16> {
     adding_codex_needs(held, edit).or_else(|| {
         let carries = match edit {
             Edit::SetCouncil { settings } => has_codex_seat(settings),
+            Edit::SetFactory { settings } => settings.codex.is_some(),
             _ => CODEX_KEYS.contains(edit.key().setting()),
         };
         carries.then_some(AGENT_PROVIDERS_SINCE)

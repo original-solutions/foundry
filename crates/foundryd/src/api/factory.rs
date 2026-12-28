@@ -239,7 +239,7 @@ async fn serve(State(api): State<Api>, uri: Uri, body: Bytes) -> Response {
 async fn here(api: &Api, worker: Worker, body: Bytes) -> Response {
     let answered = match worker {
         Worker::Create => create(api, &body).await,
-        Worker::Start(id) => start(api, id, &body).await,
+        Worker::Start(id) => start(api, id, &body, CODEX_OPEN.builds).await,
         Worker::End(id) => end(api, id).await,
         Worker::File(id) => file(api, id, &body).await,
         Worker::Review(id) => review(api, id, &body).await,
@@ -257,7 +257,7 @@ async fn here(api: &Api, worker: Worker, body: Bytes) -> Response {
         Worker::CouncilStop(id) => council_stop(api, id).await,
         Worker::Message(id) => message(api, id, &body).await,
         Worker::Turn(id) => turn(api, id, &body).await,
-        Worker::Resume(id) => resume(api, id, &body).await,
+        Worker::Resume(id) => resume(api, id, &body, CODEX_OPEN.builds).await,
         Worker::Resumed(id) => resumed(api, id, &body).await,
         Worker::Tail(id) => tail(api, id).await,
         Worker::ThreadStart(machine) => director_job::start(api, machine, &body).await,
@@ -581,6 +581,7 @@ impl Start {
                 effort: self.effort,
                 run: self.run,
                 suite_elsewhere: self.suite_elsewhere,
+                provider: self.provider,
             }),
             None => Begin::Gate(GateStart {
                 project: self.project,
@@ -606,6 +607,7 @@ impl Start {
             effort: self.effort,
             run: Some(run.clone()),
             suite_elsewhere: self.suite_elsewhere,
+            provider: self.provider,
         };
         Ok((first, run, factory))
     }
@@ -619,8 +621,13 @@ fn read_start(body: &Bytes, codex_open: bool) -> Result<Start, ApiError> {
     Ok(start)
 }
 
-async fn resume(api: &Api, id: SessionId, body: &Bytes) -> Result<Response, ApiError> {
-    let start = read_start(body, CODEX_OPEN.builds)?;
+async fn resume(
+    api: &Api,
+    id: SessionId,
+    body: &Bytes,
+    codex_open: bool,
+) -> Result<Response, ApiError> {
+    let start = read_start(body, codex_open)?;
     let comment = start.comment;
     let (first, run, factory) = start.taken_up()?;
     let (sessions, workspaces) = (api.sessions.clone(), api.workspaces.clone());
@@ -637,6 +644,7 @@ async fn resume(api: &Api, id: SessionId, body: &Bytes) -> Result<Response, ApiE
                 move |resume| async move {
                     workspaces
                         .start_in(resume.workspace, move |worktree| async move {
+                            agent_ready(&starting, factory.provider).await?;
                             starting
                                 .start_factory_resumed(&worktree, &resume, factory, first, comment)
                                 .await
@@ -702,8 +710,23 @@ fn resume_answer(id: SessionId, resumed: FactoryResumed) -> Result<Response, Api
     }
 }
 
-async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
-    let start = read_start(body, CODEX_OPEN.builds)?;
+async fn agent_ready(
+    sessions: &crate::sessions::Sessions,
+    provider: Provider,
+) -> Result<(), ApiError> {
+    if provider != Provider::Codex {
+        return Ok(());
+    }
+    sessions.codex_factory_ready().await.map_err(start_refused)
+}
+
+async fn start(
+    api: &Api,
+    id: WorkspaceId,
+    body: &Bytes,
+    codex_open: bool,
+) -> Result<Response, ApiError> {
+    let start = read_start(body, codex_open)?;
     let project = start.project;
     let (first, factory) = start.begun()?;
     let (sessions, store, me) = (api.sessions.clone(), api.store.clone(), api.peers.me());
@@ -746,6 +769,7 @@ async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Api
             }
             match factory {
                 Begin::Login(factory) => {
+                    agent_ready(&sessions, factory.provider).await?;
                     sessions.start_factory(id, &worktree, factory, first).await
                 }
                 Begin::Gate(gate) => {
@@ -4228,7 +4252,7 @@ mod tests {
         async fn a_resume_naming_no_run_is_400() {
             let dir = tempfile::tempdir().unwrap();
             let api = super::review_session::api(dir.path());
-            let answer = resume(&api, SessionId::random(), &body(None)).await;
+            let answer = resume(&api, SessionId::random(), &body(None), false).await;
             assert_eq!(status(answer), StatusCode::BAD_REQUEST);
         }
 
@@ -4237,7 +4261,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let api = super::review_session::api(dir.path());
             let run = Some("acme__widgets__2056__2");
-            let answer = resume(&api, SessionId::random(), &body(run)).await;
+            let answer = resume(&api, SessionId::random(), &body(run), false).await;
             assert_eq!(status(answer), StatusCode::NOT_FOUND);
         }
     }
@@ -4660,6 +4684,7 @@ pub(super) mod review_session {
             sessions::Config {
                 codex: vec!["codex".into()],
                 agy: vec!["agy".into()],
+                grok: vec!["grok".into()],
                 foundryd: "foundryd".into(),
                 claude: vec!["claude".into()],
                 claude_json: dir.join(".claude.json"),
@@ -5162,6 +5187,7 @@ mod arbiter {
             crate::sessions::Config {
                 codex: vec!["codex".into()],
                 agy: vec!["agy".into()],
+                grok: vec!["grok".into()],
                 foundryd: "foundryd".into(),
                 claude: vec!["claude".into()],
                 claude_json: dir.join(".claude.json"),
@@ -5597,6 +5623,8 @@ mod arbiter {
     async fn read_state(api: &Api, id: WorkspaceId, head: &str) -> (StatusCode, String) {
         answer(api, Worker::ArbiterState(id), state(head)).await
     }
+
+    mod codex_builds_tests;
 
     mod ruling_stop {
         use super::*;

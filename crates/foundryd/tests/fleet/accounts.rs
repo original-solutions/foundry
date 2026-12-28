@@ -34,7 +34,12 @@ const CODEX_SCRIPT: &str = "
 - wait_input
 ";
 
-fn built(name: &str) -> PathBuf {
+const AGY_SCRIPT: &str = "
+- sign_in
+- wait_prompt
+";
+
+pub(crate) fn built(name: &str) -> PathBuf {
     let exe = std::env::current_exe().unwrap();
     let path = exe.parent().and_then(Path::parent).unwrap().join(name);
     assert!(
@@ -60,9 +65,11 @@ fn status(email: &str) -> String {
     .to_string()
 }
 
-struct Served {
+pub(crate) struct Served {
     addr: SocketAddr,
-    data: TempDir,
+    pub(crate) data: TempDir,
+    pub(crate) terminals: Arc<Terminals>,
+    pub(crate) sessions: Arc<Sessions>,
     server: JoinHandle<()>,
     hooks: JoinHandle<()>,
     marking: JoinHandle<()>,
@@ -87,7 +94,7 @@ impl Drop for Served {
 }
 
 impl Served {
-    async fn of(daemon: &Daemon, email: &str) -> Self {
+    pub(crate) async fn of(daemon: &Daemon, email: &str) -> Self {
         Self::over(
             daemon.id,
             daemon.store.clone(),
@@ -98,7 +105,7 @@ impl Served {
         .await
     }
 
-    async fn over(
+    pub(crate) async fn over(
         me: MachineId,
         store: Arc<Mutex<Store>>,
         peers: Peers,
@@ -140,6 +147,16 @@ impl Served {
             "--script".into(),
             script.display().to_string(),
         ];
+        let script = data.path().join("agy.yaml");
+        std::fs::write(&script, AGY_SCRIPT).unwrap();
+        let agy = vec![
+            "env".into(),
+            format!("HOME={}", data.path().join("agy-home").display()),
+            built("foundry-fake-agent").display().to_string(),
+            "agy".into(),
+            "--script".into(),
+            script.display().to_string(),
+        ];
         let hook_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let terminals = Arc::new(Terminals::new(
             me,
@@ -160,8 +177,9 @@ impl Served {
             data.path(),
             sessions::Config {
                 codex,
-                agy: vec!["agy".into()],
-                foundryd: "foundryd".into(),
+                agy: agy.clone(),
+                grok: vec!["grok".into()],
+                foundryd: built("foundryd"),
                 claude: vec!["false".into()],
                 claude_json: data.path().join(".claude.json"),
                 hook_port: hook_listener.local_addr().unwrap().port(),
@@ -176,7 +194,8 @@ impl Served {
             store.clone(),
             terminals.clone(),
             coordinator,
-        );
+        )
+        .with_agy(agy);
         let secrets = Arc::new(FileSecrets::new(data.path().join("secrets.json")));
         let keys = api::accounts::provider_keys(
             me,
@@ -201,9 +220,9 @@ impl Served {
         let api = Api::new(
             store,
             peers.clone(),
-            terminals,
+            terminals.clone(),
             workspaces,
-            sessions,
+            sessions.clone(),
             Vec::new(),
         );
         let app = api::accounts::sign_in_router(api.clone(), sign_ins)
@@ -218,6 +237,8 @@ impl Served {
         Self {
             addr,
             data,
+            terminals,
+            sessions,
             server,
             hooks,
             marking,
@@ -246,7 +267,7 @@ impl Served {
         self.data.path().join("home").join("accounts")
     }
 
-    async fn post(&self, path: &str, body: &str) -> (u16, String) {
+    pub(crate) async fn post(&self, path: &str, body: &str) -> (u16, String) {
         let url = format!("http://{}{path}", self.addr);
         let body = body.to_owned();
         tokio::task::spawn_blocking(move || {
@@ -284,7 +305,7 @@ impl Served {
         )
     }
 
-    async fn ended(&self, machine: MachineId, sign_in: &str) -> Value {
+    pub(crate) async fn ended(&self, machine: MachineId, sign_in: &str) -> Value {
         let path = format!("/api/machines/{machine}/accounts/sign-in/{sign_in}");
         let started = tokio::time::Instant::now();
         loop {
@@ -428,7 +449,7 @@ async fn a_sign_in_naming_a_machine_that_is_cut_off_is_503_with_the_cause() {
     }
 }
 
-struct Counted(Arc<AtomicUsize>);
+pub(crate) struct Counted(pub(crate) Arc<AtomicUsize>);
 
 impl Dialer for Counted {
     fn dial(&self, _: &Machine) -> BoxFuture<'static, io::Result<Conn>> {
@@ -437,7 +458,7 @@ impl Dialer for Counted {
     }
 }
 
-async fn speaks(peers: &Peers, old: MachineId, protocol: u16) -> Conn {
+pub(crate) async fn speaks(peers: &Peers, old: MachineId, protocol: u16) -> Conn {
     let (near, far) = Conn::pair();
     let accepting = peers.clone();
     tokio::spawn(async move { accepting.accept(far).await });
@@ -581,7 +602,7 @@ mod cancelled_sign_in {
     }
 }
 
-mod provider_keys {
+pub(crate) mod provider_keys {
     use foundry_proto::factory::AccountKind;
     use foundry_proto::messages::AGENT_PROVIDERS_SINCE;
     use foundry_proto::settings::{Edit, ReAddId};
@@ -649,7 +670,7 @@ mod provider_keys {
             .any(|held| held.id == record.id && held.removed)
     }
 
-    pub(super) async fn linked(fleet: &Fleet) {
+    pub(crate) async fn linked(fleet: &Fleet) {
         let (a, b) = (&fleet.daemons[0], &fleet.daemons[1]);
         until(WAIT, "the machines link and know each other", || {
             a.peers.linked().contains(&b.id)
@@ -973,7 +994,7 @@ mod provider_keys {
     }
 }
 
-mod codex_sessions {
+pub(crate) mod codex_sessions {
     use foundry_proto::ids::ProjectId;
     use foundry_proto::settings::{Edit, Project};
     use uuid::Uuid;
@@ -1006,7 +1027,7 @@ mod codex_sessions {
         );
     }
 
-    async fn project(fleet: &Fleet, remotes: &Path) -> ProjectId {
+    pub(crate) async fn project(fleet: &Fleet, remotes: &Path) -> ProjectId {
         git(remotes, &["init", "-q", "--bare", "remote.git"]);
         git(remotes, &["clone", "-q", "remote.git", "src"]);
         let src = remotes.join("src");
@@ -1036,7 +1057,7 @@ mod codex_sessions {
         id
     }
 
-    async fn made(on: &Served, path: &str, body: Value) -> String {
+    pub(crate) async fn made(on: &Served, path: &str, body: Value) -> String {
         let (status, text) = on.post(path, &body.to_string()).await;
         assert_eq!(status, 201, "{path}: {text}");
         assert!(!text.contains(KEY), "{text}");
@@ -1044,7 +1065,7 @@ mod codex_sessions {
         answer["id"].as_str().unwrap().to_owned()
     }
 
-    fn session(on: &Daemon, id: &str) -> Option<Record<Session>> {
+    pub(crate) fn session(on: &Daemon, id: &str) -> Option<Record<Session>> {
         on.held(
             |record| matches!(record, AnyRecord::Session(held) if held.body.id.to_string() == id),
         )

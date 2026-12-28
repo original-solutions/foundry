@@ -21,6 +21,7 @@ use foundry_proto::state::{SessionState, TerminalState};
 use serde::{Deserialize, Serialize};
 
 use crate::factory::messages::Message;
+use crate::factory::receipt::SkipTokenOrEmpty;
 use crate::factory::release_manager::{Candidate, Placed};
 use crate::factory::runs::progress::names_a_factory_workspace;
 use crate::lock::lock;
@@ -167,7 +168,7 @@ pub struct FileRead {
     pub head: String,
     pub status: Vec<String>,
     pub blobs: BTreeSet<String>,
-    pub texts: BTreeMap<String, String>,
+    pub texts: BTreeMap<String, SkipTokenOrEmpty>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub too_large: Vec<String>,
 }
@@ -1994,6 +1995,7 @@ struct FakeState {
     review_starts: Vec<ReviewStart>,
     started_runs: Vec<Option<RunId>>,
     started_suites_elsewhere: Vec<bool>,
+    started_providers: Vec<Provider>,
     review_state: VecDeque<Result<ReviewRead, WorkerError>>,
     send: VecDeque<Result<u64, SendRefused>>,
     resume_session: VecDeque<Result<Resumed, ResumeRefused>>,
@@ -2111,6 +2113,10 @@ impl FakeWorker {
 
     pub fn started_suites_elsewhere(&self) -> Vec<bool> {
         self.lock().started_suites_elsewhere.clone()
+    }
+
+    pub fn started_providers(&self) -> Vec<Provider> {
+        self.lock().started_providers.clone()
     }
 
     pub fn on_review_state(&self, answer: Result<ReviewState, WorkerError>) -> &Self {
@@ -2350,6 +2356,7 @@ impl Worker for FakeWorker {
         let mut state = self.lock();
         state.started_runs.push(start.run);
         state.started_suites_elsewhere.push(start.suite_elsewhere);
+        state.started_providers.push(start.provider);
         state.calls.push(Call::StartSession {
             workspace,
             project: start.project,
@@ -2625,6 +2632,7 @@ impl Worker for FakeWorker {
     ) -> Result<Resumed, ResumeRefused> {
         let mut state = self.lock();
         state.started_suites_elsewhere.push(start.suite_elsewhere);
+        state.started_providers.push(start.provider);
         state.calls.push(Call::ResumeSession {
             session,
             project: start.project,
@@ -2821,6 +2829,7 @@ mod tests {
             effort: "high".into(),
             run: None,
             suite_elsewhere: false,
+            provider: foundry_proto::factory::Provider::Claude,
         }
     }
 
@@ -6163,6 +6172,7 @@ mod tests {
                 effort: "high".into(),
                 run: Some(RunId::new("a/b", 7, 2).unwrap()),
                 suite_elsewhere: false,
+                provider: foundry_proto::factory::Provider::Claude,
             }
         }
 

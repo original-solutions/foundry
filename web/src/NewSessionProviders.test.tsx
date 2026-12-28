@@ -9,6 +9,7 @@ import { fakeDaemon, json, mockFetch, renderApp, withFleet } from "./test-utils"
 const codexOpen = vi.hoisted(() => ({ sessions: true }));
 vi.mock("./generated/limits", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./generated/limits")>()),
+  ANTIGRAVITY_OPEN: false,
   CODEX_OPEN: {
     builds: false,
     seats: false,
@@ -188,9 +189,9 @@ describe("where New Session offers Codex", () => {
     expect(popover.queryByRole("button", { name: "Codex" })).toBeNull();
   });
 
-  it("neither offers Codex nor calls it missing on a machine that could not read its Codex", async () => {
+  it("offers Codex, and does not call it missing, on a machine that has not read its Codex yet", async () => {
     const popover = await picker(await dialogOf({ agents: [], unread: ["codex"] }));
-    expect(popover.queryByRole("button", { name: "Codex" })).toBeNull();
+    expect(popover.getByRole("button", { name: "Codex" })).toBeDefined();
     expect(popover.queryByText(/is not installed on/)).toBeNull();
   });
 
@@ -269,6 +270,17 @@ describe("a start from New Session with a provider", () => {
     fireEvent.click(startButton(dialog));
     await waitFor(() => expect(calls).toHaveLength(1));
     expect(calls[0]).toEqual({ url: "/api/workspaces/w1/sessions", method: "POST", body: { model: "gpt-5-codex", provider: "codex" } });
+  });
+
+  it("sends Codex from a machine that has not read its Codex yet, which decides for itself", async () => {
+    const calls = mockFetch(json(201, { id: "s2" }));
+    const { dialog, popover } = await onCodex({ agents: [], unread: ["codex"] });
+    expect(popover.queryByText(/is not installed on/)).toBeNull();
+    expect(startButton(dialog).disabled).toBe(true);
+    fireEvent.change(popover.getByRole("textbox", { name: "Model" }), { target: { value: "gpt-next" } });
+    fireEvent.click(startButton(dialog));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]!.body).toEqual({ model: "gpt-next", provider: "codex" });
   });
 
   it("sends no provider for Claude", async () => {

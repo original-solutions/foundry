@@ -253,11 +253,15 @@ impl Daemon {
             seams: crate::daemon::Seams {
                 codex: Some(vec!["false".into()]),
                 agy: Some(vec!["false".into()]),
+                grok: Some(vec!["false".into()]),
                 claude: Some(vec![
                     built("foundry-fake-agent").to_string_lossy().into_owned(),
                     "--script".into(),
                     script_path.to_string_lossy().into_owned(),
                 ]),
+                installers: Some(crate::cli_install::Installers::stand_in(
+                    &home.path().join("install.sh"),
+                )),
                 sign_in: Some(vec!["false".into()]),
                 dialer: Some(dials.clone()),
                 host_names: Some(names.iter().map(|n| (*n).to_owned()).collect()),
@@ -2306,6 +2310,7 @@ impl Daemon {
             effort: "high".into(),
             run: None,
             suite_elsewhere: false,
+            provider: foundry_proto::factory::Provider::Claude,
         };
         let first = crate::factory::messages::Message {
             line: "Build the issue.".into(),
@@ -10238,54 +10243,92 @@ mod antigravity {
 
     use super::*;
 
-    const SHUT: &str = "This build cannot run Antigravity yet.";
-
-    #[tokio::test]
-    async fn a_start_that_names_it_is_refused_and_no_session_is_recorded() {
+    async fn refused(more: serde_json::Value) -> (u16, String) {
         let daemon = Daemon::new(TURN).await;
         daemon.list_me("studio");
         let project = daemon.project();
         let workspace = daemon.create_workspace(project, "fix login").await;
-        for more in [
-            json!({}),
-            json!({ "effort": "high" }),
-            json!({ "try_again": true }),
-        ] {
-            let mut body = json!({ "model": "gemini-marker", "provider": "antigravity" });
-            for (field, value) in more.as_object().unwrap() {
-                body[field] = value.clone();
-            }
-            let reply = daemon
-                .call(
-                    "POST",
-                    &format!("/api/workspaces/{workspace}/sessions"),
-                    Some(body),
-                )
-                .await;
-            assert_eq!(reply.status, 422, "{}", reply.body);
-            assert_eq!(reply.json()["error"], SHUT);
+        let mut body = json!({ "model": "gemini-marker", "provider": "antigravity" });
+        for (field, value) in more.as_object().unwrap() {
+            body[field] = value.clone();
         }
+        let reply = daemon
+            .call(
+                "POST",
+                &format!("/api/workspaces/{workspace}/sessions"),
+                Some(body),
+            )
+            .await;
         let snapshot = daemon.call("GET", "/api/state", None).await;
         assert!(
             !snapshot.body.contains("gemini-marker"),
             "{}",
             snapshot.body
         );
+        let said = reply.json()["error"].as_str().unwrap().to_owned();
+        (reply.status, said)
     }
 
     #[tokio::test]
-    async fn a_sign_in_that_names_it_is_refused_and_makes_no_folder() {
+    async fn a_start_on_a_machine_that_is_not_signed_in_says_so_and_records_no_session() {
+        assert_eq!(
+            refused(json!({})).await,
+            (503, "Antigravity is not signed in on studio.".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_start_that_names_an_effort_or_another_try_is_refused() {
+        assert_eq!(
+            refused(json!({ "effort": "high" })).await,
+            (
+                422,
+                "An Antigravity session takes no effort: its model sets how much it thinks."
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            refused(json!({ "try_again": true })).await,
+            (
+                422,
+                "An Antigravity session takes no try_again: it has no other account to try."
+                    .to_owned()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn a_start_from_a_schedule_is_refused() {
+        let from_a_schedule = json!({
+            "origin": {
+                "kind": "scheduled",
+                "schedule": foundry_proto::ids::ScheduleId::random(),
+                "slot": 1_766_400_000_000_u64,
+            },
+            "limit_minutes": 30,
+            "on_limit": "stop",
+        });
+        assert_eq!(
+            refused(from_a_schedule).await,
+            (
+                422,
+                "An Antigravity session takes no origin: a schedule cannot start it.".to_owned()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_that_names_a_label_is_refused_and_makes_no_folder() {
         let daemon = Daemon::new(TURN).await;
         daemon.list_me("studio");
         let path = daemon.store_path("accounts/sign-in");
-        for body in [
-            r#"{"provider":"antigravity"}"#,
-            r#"{"provider":"antigravity","label":"work"}"#,
-        ] {
-            let reply = daemon.settings(&path, body, false).await;
-            assert_eq!(reply.status, 422, "{body}: {}", reply.body);
-            assert_eq!(reply.json()["error"], SHUT, "{body}");
-        }
+        let body = r#"{"provider":"antigravity","label":"work"}"#;
+        let reply = daemon.settings(&path, body, false).await;
+        assert_eq!(reply.status, 400, "{}", reply.body);
+        assert_eq!(
+            reply.json()["error"],
+            r#"the body must be exactly {"provider": "antigravity"}"#
+        );
         assert!(!daemon.data.path().join("accounts").exists());
     }
 }
