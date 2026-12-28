@@ -1,0 +1,178 @@
+use std::borrow::Cow;
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
+
+use crate::claude_auth::CONFIG_DIR_VAR;
+use crate::codex_auth::HOME_VAR;
+
+const ACCOUNT_VARS: &str = "{account variables}";
+
+const INSTALL_FIRST: &str = r#"name=$1 url=$2 shell=$3 program=$4 scratch=$5
+shift 5
+printf '%s is not installed on this machine. Installing it from %s.\n' "$name" "$url"
+if curl -fsSL --proto-redir '=https' "$url" -o "$scratch/install" &&
+  (unset {account variables}; export CODEX_NON_INTERACTIVE=1; exec "$shell" "$scratch/install" </dev/null) &&
+  command -v "$program" >/dev/null 2>&1
+then
+  rm -f -- "$scratch/install"
+  exec "$@"
+fi
+rm -rf -- "$scratch"
+tty=$(stty -g) && stty -icanon min 0 time 0 && cat >/dev/null
+stty "$tty"
+printf '%s could not be installed. Press Enter to close.\n' "$name"
+read -r _
+exit 1"#;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Installer {
+    pub name: &'static str,
+    pub url: Cow<'static, str>,
+    pub shell: &'static str,
+}
+
+impl Installer {
+    const fn new(name: &'static str, url: &'static str, shell: &'static str) -> Self {
+        Self {
+            name,
+            url: Cow::Borrowed(url),
+            shell,
+        }
+    }
+
+    pub(crate) fn then(&self, program: &str, scratch: &Path, argv: &[String]) -> Vec<String> {
+        let mut first = vec![
+            "sh".to_owned(),
+            "-c".to_owned(),
+            INSTALL_FIRST.replace(ACCOUNT_VARS, &format!("{HOME_VAR} {CONFIG_DIR_VAR}")),
+            "sh".to_owned(),
+            self.name.to_owned(),
+            self.url.clone().into_owned(),
+            self.shell.to_owned(),
+            program.to_owned(),
+            scratch.display().to_string(),
+        ];
+        first.extend_from_slice(argv);
+        first
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Installers {
+    pub claude: Installer,
+    pub codex: Installer,
+    pub antigravity: Installer,
+}
+
+pub const INSTALLERS: Installers = Installers {
+    claude: Installer::new("Claude", "https://claude.ai/install.sh", "bash"),
+    codex: Installer::new("Codex", "https://chatgpt.com/codex/install.sh", "sh"),
+    antigravity: Installer::new(
+        "Antigravity",
+        "https://antigravity.google/cli/install.sh",
+        "bash",
+    ),
+};
+
+pub(crate) fn path_with_local_bin(
+    search: Option<&OsStr>,
+    user_home: Option<&OsStr>,
+) -> Option<OsString> {
+    let search = search?;
+    let user_home = Path::new(user_home?);
+    if !user_home.is_absolute() {
+        return None;
+    }
+    let local_bin = user_home.join(".local/bin");
+    let mut dirs: Vec<_> = std::env::split_paths(search).collect();
+    if dirs.contains(&local_bin) {
+        return None;
+    }
+    dirs.push(local_bin);
+    std::env::join_paths(dirs).ok()
+}
+
+#[cfg(test)]
+impl Installers {
+    pub(crate) fn from(url: &str) -> Self {
+        let all = INSTALLERS;
+        let from = |installer: Installer| Installer {
+            url: Cow::Owned(url.to_owned()),
+            ..installer
+        };
+        Self {
+            claude: from(all.claude),
+            codex: from(all.codex),
+            antigravity: from(all.antigravity),
+        }
+    }
+
+    pub(crate) fn stand_in(script: &Path) -> Self {
+        Self::from(&format!("file://{}", script.display()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_provider_is_installed_from_its_vendors_own_script() {
+        let of = |installer: &Installer| {
+            let Installer { name, url, shell } = installer.clone();
+            (name, url.into_owned(), shell)
+        };
+        assert_eq!(
+            [
+                of(&INSTALLERS.claude),
+                of(&INSTALLERS.codex),
+                of(&INSTALLERS.antigravity),
+            ],
+            [
+                ("Claude", "https://claude.ai/install.sh".to_owned(), "bash"),
+                (
+                    "Codex",
+                    "https://chatgpt.com/codex/install.sh".to_owned(),
+                    "sh"
+                ),
+                (
+                    "Antigravity",
+                    "https://antigravity.google/cli/install.sh".to_owned(),
+                    "bash"
+                ),
+            ]
+        );
+    }
+
+    mod the_daemons_path {
+        use super::*;
+
+        fn with(search: Option<&str>, user_home: Option<&str>) -> Option<String> {
+            path_with_local_bin(search.map(OsStr::new), user_home.map(OsStr::new))
+                .map(|path| path.into_string().unwrap())
+        }
+
+        #[test]
+        fn ends_with_the_users_local_bin_whether_or_not_the_folder_exists() {
+            assert_eq!(
+                with(Some("/usr/bin:/bin"), Some("/home/not-there")).as_deref(),
+                Some("/usr/bin:/bin:/home/not-there/.local/bin")
+            );
+        }
+
+        #[test]
+        fn is_left_alone_when_it_has_that_folder_already() {
+            for has in ["/u/.local/bin:/bin", "/bin:/u/.local/bin/"] {
+                assert_eq!(with(Some(has), Some("/u")), None, "{has}");
+            }
+        }
+
+        #[test]
+        fn is_left_alone_when_it_or_the_home_is_not_known() {
+            assert_eq!(with(None, Some("/u")), None);
+            for user_home in [None, Some(""), Some("u")] {
+                assert_eq!(with(Some("/bin"), user_home), None, "{user_home:?}");
+            }
+        }
+    }
+}

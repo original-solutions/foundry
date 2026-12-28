@@ -25,6 +25,7 @@ use tracing_subscriber::util::SubscriberInitExt as _;
 use crate::api::{self, Api, BindError};
 use crate::attention::{Attention, Marks, Retrier};
 use crate::claude_auth;
+use crate::cli_install::{INSTALLERS, Installers, path_with_local_bin};
 use crate::clock::{self, Clock};
 use crate::coordinator::Coordinator;
 use crate::factory::director_thread::conversation;
@@ -137,7 +138,7 @@ fn io_error(what: impl Into<String>) -> impl FnOnce(io::Error) -> DaemonError {
 
 /// `foundryd run`.
 pub fn run() -> ExitCode {
-    match start() {
+    match start(INSTALLERS) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("foundryd run: {error}");
@@ -147,7 +148,8 @@ pub fn run() -> ExitCode {
 }
 
 /// Runs until a signal stops the daemon (`Ok`) or startup, or a service, fails.
-fn start() -> Result<(), DaemonError> {
+fn start(installers: Installers) -> Result<(), DaemonError> {
+    search_the_users_local_bin();
     let home = crate::home::home().ok_or(DaemonError::NoHome)?;
     let port = port().map_err(DaemonError::Port)?;
     make_home(&home)?;
@@ -175,10 +177,18 @@ fn start() -> Result<(), DaemonError> {
     }
     raise_open_files();
     let runtime = tokio::runtime::Runtime::new().map_err(io_error("cannot start the runtime"))?;
-    let result = runtime.block_on(serve(home.clone(), port));
+    let result = runtime.block_on(serve(home.clone(), port, installers));
     runtime.shutdown_timeout(EXIT_WITHIN);
     ready_for_the_next();
     result
+}
+
+fn search_the_users_local_bin() {
+    let var = |name| std::env::var_os(name);
+    if let Some(path) = path_with_local_bin(var("PATH").as_deref(), var("HOME").as_deref()) {
+        // SAFETY: `start` calls this first, before the runtime or any other thread exists.
+        unsafe { std::env::set_var("PATH", path) };
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -339,6 +349,7 @@ pub(crate) struct Seams {
     pub claude: Option<Vec<String>>,
     pub codex: Option<Vec<String>>,
     pub agy: Option<Vec<String>>,
+    pub installers: Option<Installers>,
     pub sign_in: Option<Vec<String>>,
     pub dialer: Option<Arc<dyn crate::sync::Dialer>>,
     pub host_names: Option<Vec<String>>,
@@ -397,7 +408,7 @@ fn node_config(
     })
 }
 
-async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
+async fn serve(home: PathBuf, port: u16, installers: Installers) -> Result<(), DaemonError> {
     // SIGTERM and SIGINT are not watched until startup is done, so until then they stop the
     // daemon as usual. On a Mac a keychain-era release ran on, opening the store with no update on
     // trial first copies its secrets out of the login keychain, which can wait on a prompt for
@@ -410,7 +421,8 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         shared_store(secrets)
     };
     let exe = std::env::current_exe().map_err(io_error("cannot find this program"))?;
-    let config = node_config(home, port, secrets, exe, |name| std::env::var_os(name))?;
+    let mut config = node_config(home, port, secrets, exe, |name| std::env::var_os(name))?;
+    config.seams.installers = Some(installers);
     let Node {
         me,
         store,
@@ -664,7 +676,8 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         coordinator.clone(),
     )
     .with_codex(codex.clone())
-    .with_agy(agy.clone());
+    .with_agy(agy.clone())
+    .with_installers(seams.installers.unwrap_or(INSTALLERS));
     let agy_watch = crate::factory::held::AntigravityWatch::new(agy, sign_ins.agy_changed());
     let sign_in_reconcile = sign_ins.clone().keep_order();
     #[cfg(test)]
@@ -2327,6 +2340,232 @@ mod tests {
         }
     }
 
+    mod a_service_whose_path_lacks_the_users_local_bin {
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::process::{Child, Command, Stdio};
+        use std::time::Instant;
+
+        use nix::sys::signal::{Signal, kill};
+        use nix::unistd::Pid;
+        use serde_json::{Value, json};
+        use tempfile::TempDir;
+
+        use super::*;
+
+        const CHILD: &str = "daemon::tests::a_service_whose_path_lacks_the_users_local_bin::runs_the_daemon_the_next_test_starts";
+        const INSTALLER: &str = "FOUNDRY_TEST_STAND_IN_INSTALLER";
+        const KEPT: [(&str, &str); 2] = [
+            ("FOUNDRY_HOME", "FOUNDRY_TEST_KEPT_HOME"),
+            ("FOUNDRY_PORT", "FOUNDRY_TEST_KEPT_PORT"),
+        ];
+        const WAIT: Duration = Duration::from_secs(45);
+
+        const INSTALLS_CODEX: &str = r#"mkdir -p "$HOME/.local/bin"
+cat > "$HOME/.local/bin/codex" <<'CODEX'
+#!/bin/sh
+case "$*" in
+login) echo signed-in > "$CODEX_HOME/auth.json" ;;
+'login status') [ -f "$CODEX_HOME/auth.json" ] ;;
+*--version) echo 'codex-cli 0.179.0' ;;
+*) exit 64 ;;
+esac
+CODEX
+chmod 755 "$HOME/.local/bin/codex"
+"#;
+
+        #[test]
+        fn runs_the_daemon_the_next_test_starts() {
+            let Some(script) = std::env::var_os(INSTALLER) else {
+                return;
+            };
+            for (name, kept) in KEPT {
+                let value = std::env::var_os(kept).unwrap();
+                // SAFETY: the parent runs this one test with `--test-threads=1`, so no other
+                // thread reads or writes the environment.
+                unsafe { std::env::set_var(name, value) };
+            }
+            start(Installers::stand_in(Path::new(&script))).unwrap();
+        }
+
+        struct Service {
+            port: u16,
+            child: Child,
+            log: PathBuf,
+            sign_in: Option<String>,
+        }
+
+        impl Drop for Service {
+            fn drop(&mut self) {
+                if let Some(sign_in) = &self.sign_in {
+                    self.send("POST", &format!("{sign_in}/cancel"), None);
+                }
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+            }
+        }
+
+        impl Service {
+            fn on(root: &Path, port: u16) -> Self {
+                let child = Command::new(root.join("bin/foundryd"))
+                    .args([CHILD, "--exact", "--nocapture", "--test-threads=1"])
+                    .env("PATH", "/usr/bin:/bin")
+                    .env("HOME", root.join("home"))
+                    .env("SHELL", "/bin/sh")
+                    .env(KEPT[0].1, root.join("data"))
+                    .env(KEPT[1].1, port.to_string())
+                    .env("FOUNDRY_SECRETS", "file")
+                    .env("FOUNDRY_TAILSCALE", root.join("tailscale"))
+                    .env(INSTALLER, root.join("install.sh"))
+                    .env_remove("CLAUDE_CONFIG_DIR")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(std::fs::File::create(root.join("log")).unwrap())
+                    .spawn()
+                    .unwrap();
+                Self {
+                    port,
+                    child,
+                    log: root.join("log"),
+                    sign_in: None,
+                }
+            }
+
+            fn started(root: &Path) -> Self {
+                for _ in 0..5 {
+                    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                    let port = free.local_addr().unwrap().port();
+                    drop(free);
+                    let mut service = Self::on(root, port);
+                    let up = wait_for("the daemon to answer or stop", || {
+                        if service.child.try_wait().unwrap().is_some() {
+                            return Some(false);
+                        }
+                        service.call("GET", "/api/state", None).map(|_| true)
+                    });
+                    if up {
+                        return service;
+                    }
+                }
+                let log = std::fs::read_to_string(root.join("log")).unwrap_or_default();
+                panic!("the daemon did not start: {log}");
+            }
+
+            fn call(&self, method: &str, path: &str, body: Option<Value>) -> Option<Value> {
+                let (status, text) = self.send(method, path, body)?;
+                let log = std::fs::read_to_string(&self.log).unwrap_or_default();
+                assert!(status < 300, "{method} {path}: {status} {text}\n{log}");
+                serde_json::from_str(&text).ok()
+            }
+
+            fn send(&self, method: &str, path: &str, body: Option<Value>) -> Option<(u16, String)> {
+                let agent = ureq::Agent::new_with_config(
+                    ureq::Agent::config_builder()
+                        .timeout_global(Some(Duration::from_secs(10)))
+                        .http_status_as_error(false)
+                        .build(),
+                );
+                let url = format!("http://127.0.0.1:{}{path}", self.port);
+                let sent = match (method, body) {
+                    ("POST", Some(body)) => agent.post(&url).send_json(body),
+                    ("POST", None) => agent.post(&url).send_empty(),
+                    _ => agent.get(&url).call(),
+                };
+                let mut answer = sent.ok()?;
+                let text = answer.body_mut().read_to_string().ok()?;
+                Some((answer.status().as_u16(), text))
+            }
+
+            fn state(&self) -> Value {
+                self.call("GET", "/api/state", None).unwrap()
+            }
+        }
+
+        fn wait_for<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
+            let end = Instant::now() + WAIT;
+            loop {
+                if let Some(found) = check() {
+                    return found;
+                }
+                assert!(Instant::now() < end, "timed out waiting for {what}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+
+        fn machine_with_a_bare_home() -> TempDir {
+            let named = |parent: &Path| tempfile::Builder::new().prefix("fd").tempdir_in(parent);
+            let root = named(Path::new("/tmp"))
+                .or_else(|_| named(&std::env::temp_dir()))
+                .unwrap();
+            let at = |name: &str| root.path().join(name);
+            let tests = std::env::current_exe().unwrap();
+            let holder = tests.ancestors().nth(2).unwrap().join("foundry-holder");
+            assert!(holder.exists(), "{} is not built", holder.display());
+            std::fs::create_dir(at("bin")).unwrap();
+            std::fs::create_dir(at("home")).unwrap();
+            make_home(&at("data")).unwrap();
+            for (from, to) in [(&tests, "bin/foundryd"), (&holder, "bin/foundry-holder")] {
+                if std::fs::hard_link(from, at(to)).is_err() {
+                    std::fs::copy(from, at(to)).unwrap();
+                }
+            }
+            std::fs::write(at("install.sh"), INSTALLS_CODEX).unwrap();
+            std::fs::write(at("tailscale"), "#!/bin/sh\nexit 1\n").unwrap();
+            let runs = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(at("tailscale"), runs).unwrap();
+            root
+        }
+
+        fn codex_held(state: &Value, machine: &str) -> Option<bool> {
+            let held = state["held"].get(machine)?;
+            let agents = held["agents"].as_array().cloned().unwrap_or_default();
+            Some(agents.iter().any(|agent| agent["provider"] == "codex"))
+        }
+
+        #[test]
+        fn installs_codex_signs_in_and_reports_it_without_a_restart() {
+            let root = machine_with_a_bare_home();
+            let mut service = Service::started(root.path());
+            let me = service.call("GET", "/api/machines", None).unwrap();
+            let machine = me["me"].as_str().unwrap().to_owned();
+            let lacks = wait_for("what the machine holds", || {
+                codex_held(&service.state(), &machine)
+            });
+            assert!(!lacks, "the machine has Codex before anything installs it");
+
+            let sign_ins = format!("/api/machines/{machine}/accounts/sign-in");
+            let asked = json!({"provider": "codex", "label": "Work"});
+            let started = service.call("POST", &sign_ins, Some(asked)).unwrap();
+            let sign_in = format!("{sign_ins}/{}", started["sign_in"].as_str().unwrap());
+            service.sign_in = Some(sign_in.clone());
+            let outcome = wait_for("the sign-in to end", || {
+                let outcome = service.call("POST", &sign_in, None)?;
+                (outcome["state"] != "pending").then_some(outcome)
+            });
+            assert_eq!(outcome["state"], "signed_in", "{outcome}");
+
+            wait_for("the machine to report Codex", || {
+                codex_held(&service.state(), &machine)?.then_some(())
+            });
+            let state = service.state();
+            let accounts: Vec<&Value> = state["accounts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|account| account["email"] == "Work")
+                .collect();
+            assert_eq!(accounts.len(), 1, "{state}");
+            assert_eq!(accounts[0]["status"], "ready", "{state}");
+
+            kill(
+                Pid::from_raw(service.child.id().try_into().unwrap()),
+                Signal::SIGTERM,
+            )
+            .unwrap();
+            let exit = wait_for("the daemon to stop", || service.child.try_wait().unwrap());
+            assert!(exit.success(), "{exit}");
+        }
+    }
+
     mod built_node {
         use super::*;
 
@@ -2402,6 +2641,29 @@ mod tests {
             let home = other.path();
             let node = built_with(home, home.join("foundry-holder"), None, seams).await;
             assert_runs_codex_as(&node, &named);
+        }
+
+        mod the_installers {
+            use super::*;
+
+            #[tokio::test]
+            async fn are_the_vendors_own_unless_a_seam_names_others() {
+                let dir = tempfile::tempdir().unwrap();
+                make_home(&dir.path().join("data")).unwrap();
+                let node = built(dir.path()).await;
+                assert_eq!(node.sign_ins.installers(), Some(&INSTALLERS));
+
+                let other = tempfile::tempdir().unwrap();
+                make_home(&other.path().join("data")).unwrap();
+                let named = Installers::stand_in(&other.path().join("install.sh"));
+                let seams = Seams {
+                    installers: Some(named.clone()),
+                    ..Seams::default()
+                };
+                let home = other.path();
+                let node = built_with(home, home.join("foundry-holder"), None, seams).await;
+                assert_eq!(node.sign_ins.installers(), Some(&named));
+            }
         }
 
         mod the_antigravity_command {

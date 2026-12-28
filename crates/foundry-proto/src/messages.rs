@@ -114,7 +114,8 @@ pub const ANTIGRAVITY_SINCE: u16 = 65;
 pub const DISMISSED_SINCE: u16 = 66;
 pub const CODEX_SEATS_SINCE: u16 = 67;
 pub const GROK_SINCE: u16 = 68;
-pub const CODEX_BUILDS_SINCE: u16 = 69;
+pub const INSTALL_CLI_SINCE: u16 = 69;
+pub const CODEX_BUILDS_SINCE: u16 = 70;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2274,6 +2275,18 @@ mod grok_tests {
     #[test]
     fn running_grok_is_newer_than_a_codex_seat() {
         assert_eq!(GROK_SINCE, CODEX_SEATS_SINCE + 1);
+        const { assert!(PROTOCOL >= GROK_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod install_cli_tests {
+    use super::*;
+
+    #[test]
+    fn installing_a_missing_cli_is_newer_than_running_grok() {
+        assert_eq!(INSTALL_CLI_SINCE, GROK_SINCE + 1);
+        const { assert!(PROTOCOL >= INSTALL_CLI_SINCE) };
     }
 }
 
@@ -2283,7 +2296,7 @@ mod codex_builds {
 
     #[test]
     fn a_build_on_codex_is_the_newest_thing_this_build_speaks() {
-        assert_eq!(CODEX_BUILDS_SINCE, GROK_SINCE + 1);
+        assert_eq!(CODEX_BUILDS_SINCE, INSTALL_CLI_SINCE + 1);
         assert_eq!(PROTOCOL, CODEX_BUILDS_SINCE);
     }
 }
