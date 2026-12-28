@@ -381,6 +381,22 @@ mod version {
     }
 
     #[tokio::test]
+    async fn a_version_of_over_100_bytes_or_with_a_character_no_version_has_is_refused() {
+        let longest = format!("1.0.116-{}", "a".repeat(92));
+        assert_eq!(longest.len(), 100);
+        let printed = |version: &str| format!("echo 'grok {version} (d45bc0d81417)'");
+
+        assert_eq!(read(&printed(&longest)).await, Ok(longest.clone()));
+        for version in [format!("{longest}a"), "1.0.116-\u{1b}[31mx".to_owned()] {
+            assert_eq!(
+                read(&printed(&version)).await,
+                Err("grok --version printed no version".to_owned()),
+                "{version:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn a_grok_that_cannot_start_is_an_error() {
         assert_eq!(
             grok_version(&[], &[]).await,
@@ -395,7 +411,15 @@ mod version {
     #[test]
     fn one_point_oh_point_116_is_the_oldest_version() {
         assert_eq!(OLDEST_VERSION, "1.0.116");
-        for new in ["1.0.116", "1.0.117", "1.0.1000", "1.1.0", "2.0.0-beta.1"] {
+        for new in [
+            "1.0.116",
+            "1.0.116+5",
+            "1.0.116+a-b",
+            "1.0.117",
+            "1.0.1000",
+            "1.1.0",
+            "2.0.0-beta.1",
+        ] {
             assert!(new_enough(new), "{new}");
         }
         for old in ["1.0.115", "1.0.99", "0.9.1000", "1.0.116-beta.2", "", "1.1"] {
