@@ -1067,6 +1067,7 @@ mod council {
         let entry = &state.queue[0];
         assert_eq!(entry.need, placing::Need::Council);
         assert_eq!((entry.attempt, entry.since), (2, 5));
+                provider: Provider::Claude,
     }
 }
 
@@ -1160,6 +1161,7 @@ mod codex_seats {
         let kept = |settings: &SharedSettings| {
             state
                 .for_gates(
+                provider: Provider::Claude,
                     &view,
                     settings,
                     &BTreeSet::new(),
@@ -1186,6 +1188,115 @@ mod codex_seats {
 mod director_thread {
     use foundry_proto::factory::MachineHeld;
     use foundry_proto::ids::TerminalId;
+#[cfg(test)]
+#[cfg(not(macos_check))]
+mod codex_builds {
+    use foundry_proto::factory::{ClaudeCode, MachineHeld};
+    use foundry_proto::messages::PROTOCOL;
+    use foundry_proto::record::{MachineSample, Record};
+    use foundry_proto::units::Bytes;
+
+    use super::*;
+    use crate::factory::placing::GateRoom as _;
+    use crate::factory::worker::StoreView;
+
+    fn without_claude(machine: MachineId) -> StoreView {
+        StoreView::builder()
+            .sample(Record {
+                owner: machine,
+                version: 1,
+                deleted: false,
+                body: MachineSample {
+                    load_per_core: 0.1,
+                    free_memory: Bytes(8_000_000_000),
+                    free_data_volume: Bytes(100_000_000_000),
+                    sessions: 0,
+                    ..MachineSample::fixture()
+                },
+            })
+            .held(
+                machine,
+                MachineHeld {
+                    logins: vec!["tom".to_owned()],
+                    skill: true,
+                    sandbox: Some(true),
+                    claude: Some(ClaudeCode { version: None }),
+                    ..Default::default()
+                },
+            )
+            .online(machine)
+            .speaks(machine, PROTOCOL)
+            .build()
+    }
+
+    fn kept(state: &BookState, view: &StoreView) -> BTreeSet<MachineId> {
+        state
+            .for_gates(
+                view,
+                &SharedSettings::default(),
+                &BTreeSet::new(),
+                None,
+                None,
+                placing::Need::Gate,
+            )
+            .machines
+    }
+
+    #[test]
+    fn a_queued_gate_of_a_codex_run_keeps_a_machine_without_claude_code() {
+        let machine = MachineId::random();
+        let view = without_claude(machine);
+        for (provider, machines) in [
+            (Provider::Codex, BTreeSet::from([machine])),
+            (Provider::Claude, BTreeSet::new()),
+        ] {
+            let mut state = BookState::default();
+            state.enqueue(
+                ProjectId::random(),
+                &[Waited {
+                    run: RunId::new("o/r", 8, 1).unwrap(),
+                    attempt: 1,
+                    kind: QueuedKind::Gate,
+                    ms: 5,
+                    login: "tom".into(),
+                    provider,
+                }],
+            );
+            assert_eq!(kept(&state, &view), machines, "{provider:?}");
+        }
+    }
+
+    #[test]
+    fn a_gate_that_joins_the_queue_keeps_the_agent_of_its_run() {
+        let machine = MachineId::random();
+        let view = without_claude(machine);
+        for (provider, machines) in [
+            (Provider::Codex, BTreeSet::from([machine])),
+            (Provider::Claude, BTreeSet::new()),
+        ] {
+            let book = Book::default();
+            let ticket = book.ticket(ProjectId::random());
+            assert!(book.begin(ticket, Held::default()));
+            Queueing {
+                book: &book,
+                ticket,
+                pass: 1,
+            }
+            .wait(placing::GateWait {
+                run: &RunId::new("o/r", 8, 1).unwrap(),
+                attempt: 1,
+                need: placing::Need::Gate,
+                room: true,
+                login: "tom",
+                since: None,
+                now: 5,
+                provider,
+            });
+            assert_eq!(kept(&book.lock(), &view), machines, "{provider:?}");
+        }
+    }
+}
+
     use foundry_proto::messages::DIRECTOR_CALLS_SINCE;
     use foundry_proto::record::{MachineSample, Record, Session};
     use foundry_proto::settings::Limits;
@@ -1273,6 +1384,7 @@ mod director_thread {
 
     #[test]
     fn a_hand_off_takes_a_gate_slot_a_projects_gate_then_finds_taken() {
+            provider: foundry_proto::factory::Provider::Claude,
         let machine = MachineId::random();
         let view = sampled(machine, 1).build();
         let book = Book::default();

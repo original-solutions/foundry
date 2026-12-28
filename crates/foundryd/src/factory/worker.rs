@@ -2828,6 +2828,7 @@ mod tests {
         owner: MachineId,
         deleted: bool,
         tid: u128,
+            provider: foundry_proto::factory::Provider::Claude,
         state: TerminalState,
         exit_code: Option<i32>,
     ) -> Record<Terminal> {
@@ -6170,6 +6171,7 @@ mod tests {
         fn each_refusal_maps_to_its_failure_cause() {
             let cases = [
                 (ResumeRefused::Gone("x".into()), ResumeFailure::Gone, true),
+                provider: foundry_proto::factory::Provider::Claude,
                 (
                     ResumeRefused::Unknown("x".into()),
                     ResumeFailure::Unknown,

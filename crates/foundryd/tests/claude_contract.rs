@@ -786,6 +786,7 @@ impl FactoryRun {
             effort: EFFORT.into(),
             run: None,
             suite_elsewhere: false,
+            provider: foundry_proto::factory::Provider::Claude,
         };
         let id = h
             .sessions
@@ -2400,6 +2401,7 @@ mod factory_resume {
             effort: EFFORT.into(),
             run: Some(RunId::new("acme/widgets", 2057, 2).unwrap()),
             suite_elsewhere: false,
+            provider: foundry_proto::factory::Provider::Claude,
         };
         let again = format!(
             "This is a check of the session, not a build. Run no tool and change no file. Reply \
@@ -2611,6 +2613,7 @@ mod hub {
                             effort: EFFORT.into(),
                             run: None,
                             suite_elsewhere: false,
+                            provider: foundry_proto::factory::Provider::Claude,
                         },
                         Message::new(FIRST_LINE.into(), body.clone()),
                     )

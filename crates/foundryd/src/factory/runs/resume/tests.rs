@@ -834,7 +834,7 @@ mod interrupted_the_cap {
         never_written(rig);
     }
 
-    fn resume_once(
+    pub(super) fn resume_once(
         rig: &mut Rig,
         run: &RunId,
         k: u32,
@@ -955,7 +955,7 @@ mod interrupted_the_cap {
         assert_eq!(stuck.cause.unwrap()["reason"], "thread-gone");
     }
 
-    fn round_workspace(n: u32) -> WorkspaceId {
+    pub(super) fn round_workspace(n: u32) -> WorkspaceId {
         WorkspaceId(uuid::Uuid::from_u128(0xe00 + u128::from(n)))
     }
 
@@ -963,7 +963,7 @@ mod interrupted_the_cap {
         SessionId(uuid::Uuid::from_u128(0xf00 + u128::from(n)))
     }
 
-    fn a_feedback_round(rig: &mut Rig, run: &RunId, n: u32) -> SessionId {
+    pub(super) fn a_feedback_round(rig: &mut Rig, run: &RunId, n: u32) -> SessionId {
         let relaunching = || Event::FeedbackRelaunching {
             n,
             branch: BRANCH.into(),
@@ -2397,7 +2397,12 @@ mod foundry {
             .workspace(workspace_record(m2(), fresh(), "fac/8-1"))
             .build();
         rig.worker.on_start_session(Ok(resumed_session()));
-        let step = crate::factory::runs::start::advance(&rig.ctx(), &run).unwrap();
+        let step = crate::factory::runs::start::advance(
+            &rig.ctx(),
+            &run,
+            &foundry_proto::settings::SharedSettings::default(),
+        )
+        .unwrap();
         assert!(
             matches!(step, crate::factory::runs::start::StartStep::Started { .. }),
             "{step:?}"
@@ -8186,6 +8191,81 @@ mod factory_build_session {
         rig.view = ended_build_cut_off(&run, secs(15 * 60));
         pass_one(&rig, &run);
         assert_eq!(interruptions(&rig, &run).len(), 1);
+    }
+}
+
+mod codex_builds {
+    use super::interrupted_the_cap::{a_feedback_round, resume_once, round_workspace};
+    use super::*;
+    use foundry_proto::factory::Provider;
+
+    fn started_again(codex: bool) -> (Rig, RunId) {
+        let (mut rig, run) = interrupted();
+        if codex {
+            rig.step(&run, ON_CODEX);
+        } else {
+            rig.settings.fleet.codex = Some(codex_choice());
+        }
+        pass_one(&rig, &run);
+        rig.view = archived();
+        assert_eq!(
+            pass(&rig, &run),
+            ResumeStep::NeedsMachine(Placing::Resume { resumes: 1 })
+        );
+        resume_workspace_made(&mut rig, &run);
+        assert!(matches!(
+            resumed(&mut rig, &run),
+            ResumeStep::Started { resumes: 1, .. }
+        ));
+        (rig, run)
+    }
+
+    fn model_and_effort(rig: &Rig) -> (String, String) {
+        match start_calls(rig).as_slice() {
+            [Call::StartSession { model, effort, .. }] => (model.clone(), effort.clone()),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_codex_build_is_resumed_on_codex_after_settings_leave_it() {
+        let (rig, _) = started_again(true);
+        assert_eq!(rig.settings.fleet.codex, None);
+        assert_eq!(rig.worker.started_providers(), [Provider::Codex]);
+        assert_eq!(
+            model_and_effort(&rig),
+            ("gpt-5.5-codex".to_owned(), "high".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_codex_run_resumed_twice_and_again_after_a_feedback_round_starts_on_its_own_model_each_time()
+     {
+        let (mut rig, run) = failed_with_turns_unasked();
+        rig.step(&run, ON_CODEX);
+        let first = resume_once(&mut rig, &run, 1, session(), old());
+        let made = WorkspaceId(uuid::Uuid::from_u128(0xc01));
+        resume_once(&mut rig, &run, 2, first, made);
+        rig.moved(&run, State::Building, State::PrOpen);
+        let round = a_feedback_round(&mut rig, &run, 1);
+        resume_once(&mut rig, &run, 3, round, round_workspace(1));
+        assert_eq!(rig.worker.started_providers(), [Provider::Codex; 3]);
+        for call in start_calls(&rig) {
+            let Call::StartSession { model, effort, .. } = call else {
+                unreachable!()
+            };
+            assert_eq!((model.as_str(), effort.as_str()), ("gpt-5.5-codex", "high"));
+        }
+    }
+
+    #[test]
+    fn a_claude_build_is_resumed_on_claude_after_settings_turn_to_codex() {
+        let (rig, _) = started_again(false);
+        assert_eq!(rig.worker.started_providers(), [Provider::Claude]);
+        assert_eq!(
+            model_and_effort(&rig),
+            ("opus".to_owned(), rig.settings.fleet.effort.clone())
+        );
     }
 }
 

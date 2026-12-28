@@ -147,6 +147,7 @@ mod a_gate_that_waits_on_its_host {
             session: session_id(&seen.thread_id.unwrap()).unwrap(),
             read: None,
             slot_wait: std::cell::Cell::new(None),
+            provider: foundry_proto::factory::Provider::Claude,
         };
         let req = Log::read(&events).gates.reqs.last().cloned().unwrap();
         let mut slots = Slots {
@@ -180,6 +181,7 @@ mod a_gate_that_waits_on_its_host {
             session: session_id(&seen.thread_id.unwrap()).unwrap(),
             read: None,
             slot_wait: std::cell::Cell::new(None),
+            provider: foundry_proto::factory::Provider::Claude,
         };
         let req = Log::read(&events).gates.reqs.last().cloned().unwrap();
         let mut slots = Slots {
@@ -718,6 +720,49 @@ mod a_busy_fleet_makes_the_gate_wait {
             assert!(!has_step(&rig, &run, "gate-could-not-run "));
         }
     }
+
+    mod codex_builds {
+        use super::*;
+        use crate::factory::runs::testing::ON_CODEX;
+        use foundry_proto::factory::ClaudeCode;
+
+        fn gated(on_codex: bool) -> (Rig, RunId, GateStep) {
+            let (mut rig, run, _hub) = built();
+            if on_codex {
+                rig.step(&run, ON_CODEX);
+            }
+            let held = MachineHeld {
+                claude: Some(ClaudeCode { version: None }),
+                ..gate_machine()
+            };
+            rig.view = fleet(held, 0, 0.1, ROOM, true).build();
+            rig.worker.on_create(Ok(gate_ws(1)));
+            let step = advance(
+                &rig.ctx(),
+                &run,
+                &shared(),
+                &mut open_slots(),
+                &crate::factory::placing::Alone,
+            )
+            .unwrap();
+            (rig, run, step)
+        }
+
+        #[test]
+        fn a_codex_builds_gate_placed_at_once_takes_a_machine_without_claude_code() {
+            let (rig, run, step) = gated(true);
+            assert!(has_step(&rig, &run, "gate-requested 1 1 "), "{step:?}");
+            assert_eq!(creates(&rig), 1);
+        }
+
+        #[test]
+        fn a_claude_builds_gate_is_still_refused_there() {
+            let (rig, run, step) = gated(false);
+            assert!(!has_step(&rig, &run, "gate-requested"), "{step:?}");
+            assert_eq!(creates(&rig), 0);
+        }
+    }
+
     mod allowed_machines {
         use super::*;
         use foundry_proto::factory::ProjectFactory;

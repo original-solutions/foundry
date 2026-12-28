@@ -3040,6 +3040,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         effort: "high".into(),
                         run: None,
                         suite_elsewhere: false,
+                        provider: foundry_proto::factory::Provider::Claude,
                     },
                     messages::reminder(),
                 )

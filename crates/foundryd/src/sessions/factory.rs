@@ -2832,6 +2832,7 @@ exec "$agent" "$@""#;
                 effort: EFFORT.into(),
                 run: None,
                 suite_elsewhere: false,
+                provider: foundry_proto::factory::Provider::Claude,
             }
         }
 

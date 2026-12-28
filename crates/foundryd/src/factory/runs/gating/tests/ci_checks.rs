@@ -1227,6 +1227,7 @@ mod ci_gate {
                     effort: "high".into(),
                     run: None,
                     suite_elsewhere: false,
+                    provider: foundry_proto::factory::Provider::Claude,
                 },
                 messages::reminder(),
             )
@@ -1256,6 +1257,7 @@ mod ci_gate {
                     effort: "high".into(),
                     run: None,
                     suite_elsewhere: false,
+                    provider: foundry_proto::factory::Provider::Claude,
                 },
                 messages::reminder(),
             )

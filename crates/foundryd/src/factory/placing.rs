@@ -3353,7 +3353,7 @@ mod tests {
         const PASSING: &str = "9.0.0";
         const OLD: &str = "1.0.0";
 
-        fn able() -> AgentCan {
+        pub(super) fn able() -> AgentCan {
             AgentCan {
                 can: true,
                 why: None,
@@ -3380,7 +3380,7 @@ mod tests {
             }
         }
 
-        fn account(
+        pub(super) fn account(
             owner: MachineId,
             kind: AccountKind,
             label: &str,
@@ -3403,11 +3403,11 @@ mod tests {
             }
         }
 
-        fn key(owner: MachineId, label: &str, status: AccountStatus) -> AccountRecord {
+        pub(super) fn key(owner: MachineId, label: &str, status: AccountStatus) -> AccountRecord {
             account(owner, AccountKind::ApiKey, label, status)
         }
 
-        fn view(
+        pub(super) fn view(
             machines: &[(MachineId, MachineHeld)],
             accounts: impl IntoIterator<Item = AccountRecord>,
         ) -> StoreView {
@@ -3445,7 +3445,7 @@ mod tests {
             on_codex(two().2, &CouncilLens::ALL)
         }
 
-        fn ordered(mut settings: SharedSettings, labels: &[&str]) -> SharedSettings {
+        pub(super) fn ordered(mut settings: SharedSettings, labels: &[&str]) -> SharedSettings {
             settings
                 .accounts
                 .providers
@@ -3458,7 +3458,10 @@ mod tests {
             settings
         }
 
-        fn named(settings: SharedSettings, named: &[(MachineId, &str)]) -> SharedSettings {
+        pub(super) fn named(
+            settings: SharedSettings,
+            named: &[(MachineId, &str)],
+        ) -> SharedSettings {
             let listed = super::settings(named);
             SharedSettings {
                 machines: listed.machines,
@@ -3744,6 +3747,197 @@ mod tests {
 
         #[test]
         fn a_machine_at_a_session_limit_of_1_with_sessions_running_still_takes_one() {
+    mod codex_builds {
+        use foundry_proto::factory::{AccountKind, AccountStatus, AgentCan, AgentHeld, ClaudeCode};
+
+        use super::codex_seats::{able, account, key, named, ordered, view};
+        use super::*;
+
+        fn codex(build: AgentCan) -> AgentHeld {
+            AgentHeld {
+                provider: Provider::Codex,
+                version: Some("0.180.0".into()),
+                models: Vec::new(),
+                seat: AgentCan::default(),
+                build,
+                signed_in: None,
+            }
+        }
+
+        fn without_claude(build: Option<AgentCan>) -> MachineHeld {
+            MachineHeld {
+                claude: Some(ClaudeCode { version: None }),
+                agents: build.map(codex).into_iter().collect(),
+                ..holds(&[LOGIN], true)
+            }
+        }
+
+        fn placed(
+            view: &StoreView,
+            settings: &SharedSettings,
+            provider: Provider,
+            need: Need,
+        ) -> Result<MachineId, Vec<String>> {
+            let who = For::project(LOGIN, settings, ProjectId::random()).run_on(settings, provider);
+            let taken = could_take(view, &BTreeSet::new(), who.clone(), need);
+            let placed = place_check(view, settings, who, need, &|_| 0, &ForGates::default());
+            assert_eq!(
+                placed.as_ref().ok().into_iter().collect::<Vec<_>>(),
+                taken.iter().take(1).collect::<Vec<_>>(),
+                "the gate queue asks the question a placement does"
+            );
+            placed.map_err(|refused| refused.reasons)
+        }
+
+        #[test]
+        fn a_build_goes_where_the_first_codex_key_is_ready_and_never_to_the_next_key() {
+            let (b, c) = (MachineId::random(), MachineId::random());
+            let settings = named(
+                ordered(SharedSettings::default(), &["first", "next"]),
+                &[(b, "b"), (c, "c")],
+            );
+            let view = view(
+                &[
+                    (b, without_claude(Some(able()))),
+                    (c, without_claude(Some(able()))),
+                ],
+                [
+                    key(b, "first", AccountStatus::Failed),
+                    key(b, "next", AccountStatus::Ready),
+                    key(c, "first", AccountStatus::Ready),
+                ],
+            );
+            assert_eq!(placed(&view, &settings, Provider::Codex, Need::Run), Ok(c));
+        }
+
+        #[test]
+        fn a_build_waits_with_each_machines_reason_when_no_key_is_ready() {
+            let (b, c) = (MachineId::random(), MachineId::random());
+            let mut settings = named(
+                ordered(SharedSettings::default(), &["first"]),
+                &[(b, "b"), (c, "c")],
+            );
+            settings
+                .accounts
+                .providers
+                .get_mut(&Provider::Codex)
+                .unwrap()
+                .disabled
+                .insert(key(c, "only c", AccountStatus::Ready).identity);
+            let view = view(
+                &[
+                    (b, without_claude(Some(able()))),
+                    (c, without_claude(Some(able()))),
+                ],
+                [
+                    key(b, "first", AccountStatus::Failed),
+                    key(c, "only c", AccountStatus::Ready),
+                ],
+            );
+            let mut reasons = placed(&view, &settings, Provider::Codex, Need::Run).unwrap_err();
+            reasons.sort();
+            assert_eq!(
+                reasons,
+                ["b: first is Failed", "c: no OpenAI API key or endpoint"]
+            );
+        }
+
+        #[test]
+        fn a_chatgpt_plan_is_no_candidate_for_a_build() {
+            let mac = MachineId::random();
+            let settings = named(
+                ordered(SharedSettings::default(), &["plan", "ours"]),
+                &[(mac, "mac")],
+            );
+            let machines = [(mac, without_claude(Some(able())))];
+            let plan = || account(mac, AccountKind::Subscription, "plan", AccountStatus::Ready);
+            assert_eq!(
+                placed(
+                    &view(&machines, [plan()]),
+                    &settings,
+                    Provider::Codex,
+                    Need::Run
+                ),
+                Err(vec!["mac: no OpenAI API key or endpoint".to_owned()])
+            );
+            let with_endpoint = view(
+                &machines,
+                [
+                    plan(),
+                    account(mac, AccountKind::Endpoint, "ours", AccountStatus::Ready),
+                ],
+            );
+            assert_eq!(
+                placed(&with_endpoint, &settings, Provider::Codex, Need::Run),
+                Ok(mac)
+            );
+        }
+
+        #[test]
+        fn a_machine_without_claude_code_takes_a_codex_build_and_its_gate_and_nothing_on_claude() {
+            let mac = MachineId::random();
+            let settings = named(SharedSettings::default(), &[(mac, "mac")]);
+            let held = MachineHeld {
+                review: true,
+                ..without_claude(Some(able()))
+            };
+            let view = view(&[(mac, held)], [key(mac, "ours", AccountStatus::Ready)]);
+            let unknown = || Err(vec!["mac: Claude Code version unknown".to_owned()]);
+            for need in [Need::Run, Need::Gate] {
+                assert_eq!(placed(&view, &settings, Provider::Codex, need), Ok(mac));
+                assert_eq!(placed(&view, &settings, Provider::Claude, need), unknown());
+            }
+            for need in [Need::GateSession, Need::Council] {
+                assert_eq!(
+                    placed(&view, &settings, Provider::Codex, need),
+                    unknown(),
+                    "{need:?} runs Claude whatever the build runs"
+                );
+            }
+        }
+
+        #[test]
+        fn a_codex_builds_gate_needs_no_codex_and_no_key() {
+            let mac = MachineId::random();
+            let settings = named(SharedSettings::default(), &[(mac, "mac")]);
+            let view = view(&[(mac, without_claude(None))], []);
+            assert_eq!(
+                placed(&view, &settings, Provider::Codex, Need::Gate),
+                Ok(mac)
+            );
+        }
+
+        #[test]
+        fn a_machine_that_does_not_report_it_can_run_a_build_is_passed_over_with_a_reason() {
+            for (build, why) in [
+                (None, "Codex is not installed on mac."),
+                (
+                    Some(AgentCan::default()),
+                    "mac has not reported that it can run a Codex build.",
+                ),
+                (
+                    Some(AgentCan {
+                        can: false,
+                        why: Some("bwrap is not installed".into()),
+                    }),
+                    "bwrap is not installed",
+                ),
+            ] {
+                let mac = MachineId::random();
+                let settings = named(SharedSettings::default(), &[(mac, "mac")]);
+                let mut held = without_claude(build);
+                for agent in &mut held.agents {
+                    agent.seat = able();
+                }
+                let view = view(&[(mac, held)], [key(mac, "ours", AccountStatus::Ready)]);
+                assert_eq!(
+                    placed(&view, &settings, Provider::Codex, Need::Run),
+                    Err(vec![format!("mac: {why}")])
+                );
+            }
+        }
+    }
+
             let (mac, _, mut settings) = two();
             settings.limits.get_mut(&mac).unwrap().max_sessions = 1;
             let view = one(mac, 3, plain(), PROTOCOL);

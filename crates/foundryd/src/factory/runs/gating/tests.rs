@@ -718,6 +718,7 @@ fn built_claimed_for(
                 effort: "high".into(),
                 run: None,
                 suite_elsewhere: false,
+                provider: foundry_proto::factory::Provider::Claude,
             },
             messages::reminder(),
         )
@@ -986,6 +987,7 @@ fn second_round(rig: &mut Rig, run: &RunId, hub: &Hub) {
                 effort: "high".into(),
                 run: None,
                 suite_elsewhere: false,
+                provider: foundry_proto::factory::Provider::Claude,
             },
             messages::reminder(),
         )

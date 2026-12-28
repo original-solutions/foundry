@@ -1713,6 +1713,7 @@ mod tests {
                     };
                     let first = crate::factory::messages::resume_first(None);
                     worker
+                        provider: foundry_proto::factory::Provider::Claude,
                         .resume_session(SessionId(uuid::Uuid::from_u128(9)), start, first, comment)
                         .unwrap_err()
                 };
@@ -1892,6 +1893,7 @@ mod tests {
             },
             &message,
         );
+                provider: foundry_proto::factory::Provider::Claude,
         assert_eq!(start.path, format!("/api/workspaces/{id}/factory/session"));
         assert_eq!(
             keys(&start),
@@ -1953,6 +1955,7 @@ mod tests {
                 },
                 &message,
             )
+                    provider: foundry_proto::factory::Provider::Claude,
             .body
             .unwrap()
         }
@@ -1986,6 +1989,7 @@ mod tests {
             };
             let first = Message {
                 line: "/factory-build o/r#5".into(),
+                provider: foundry_proto::factory::Provider::Claude,
                 body: None,
             };
             [
@@ -2013,6 +2017,49 @@ mod tests {
     mod gate_session {
         use super::*;
         use crate::sessions::factory::GateStart;
+    mod codex_builds {
+        use super::*;
+        use foundry_proto::factory::Provider;
+
+        fn bodies(provider: Provider) -> [Value; 2] {
+            let id = uuid::Uuid::from_u128(0x56);
+            let start = FactoryStart {
+                project: foundry_proto::ids::ProjectId(id),
+                login: "bot".into(),
+                model: "gpt-5.5-codex".into(),
+                effort: "high".into(),
+                run: None,
+                suite_elsewhere: false,
+                provider,
+            };
+            let first = Message {
+                line: "/factory-build o/r#5".into(),
+                body: None,
+            };
+            [
+                start_request(WorkspaceId(id), &start, &first),
+                resume_request(SessionId(id), &start, &first, None),
+            ]
+            .map(|request| request.body.unwrap())
+        }
+
+        #[test]
+        fn a_start_and_a_resume_on_codex_name_it_with_the_runs_model_and_effort() {
+            for body in bodies(Provider::Codex) {
+                assert_eq!(body["provider"], "codex", "{body}");
+                assert_eq!(body["model"], "gpt-5.5-codex", "{body}");
+                assert_eq!(body["effort"], "high", "{body}");
+            }
+        }
+
+        #[test]
+        fn a_start_and_a_resume_on_claude_say_nothing_of_an_agent() {
+            for body in bodies(Provider::Claude) {
+                assert!(body.get("provider").is_none(), "{body}");
+            }
+        }
+    }
+
 
         #[test]
         fn a_gate_start_is_the_session_route_with_no_login() {
@@ -3524,6 +3571,7 @@ mod tests {
             }
         }
 
+                provider: foundry_proto::factory::Provider::Claude,
         #[test]
         fn the_request_names_the_session_and_carries_the_start_and_the_first_message() {
             let first = Message {
