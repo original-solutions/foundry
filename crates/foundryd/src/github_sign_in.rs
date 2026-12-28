@@ -11,7 +11,9 @@ use serde::Serialize;
 use serde_yaml_ng::Value;
 use uuid::Uuid;
 
-use crate::accounts::{GITHUB_SIGN_INS, SAY_FIRST, TOO_LATE, Watch, private_folder, remove, watch};
+use crate::accounts::{
+    Cancelled, GITHUB_SIGN_INS, SAY_FIRST, TOO_LATE, Watch, private_folder, remove, watch,
+};
 use crate::factory::github_repo;
 use crate::git_auth::{GH_TOKEN_VAR, gh_without_prompts, github_page};
 use crate::github_http::{Http, Method, Reply, Request};
@@ -88,13 +90,6 @@ pub enum Outcome {
     Failed {
         reason: String,
     },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Cancelled {
-    Unknown,
-    Ended,
-    TooLate,
 }
 
 #[derive(Debug, thiserror::Error)]

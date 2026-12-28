@@ -16,9 +16,10 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::{Api, ApiError, Body, carry, error, on_store, parse_id, unprocessable};
-use crate::accounts::{Hidden, KeyError, Keys, NewKey, NotOrdered, SignInError, SignIns};
+use crate::accounts::{
+    Cancelled, Hidden, KeyError, Keys, NewKey, NotOrdered, SignInError, SignIns,
+};
 use crate::coordinator::{ANTIGRAVITY_HAS_NO_ACCOUNTS, Coordinator, codex_behind};
-use crate::github_sign_in::Cancelled;
 use crate::secrets::{Secrets, check_value, is_web_url};
 use crate::store::Store;
 

@@ -18,7 +18,6 @@ use serde::Serialize;
 
 use crate::claude_auth::{self, LoggedOut};
 use crate::codex_auth::{self, LoginFile};
-use crate::github_sign_in::Cancelled;
 use crate::lock::lock;
 use crate::secrets::{PROVIDER_KEY_PREFIX, PROVIDER_URL_PREFIX, Secrets, SecretsError};
 use crate::store::{Store, StoreError};
@@ -169,6 +168,13 @@ pub enum NotOrdered {
 pub(crate) enum Watch {
     Ended,
     Late,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cancelled {
+    Unknown,
+    Ended,
+    TooLate,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -2141,7 +2147,6 @@ mod tests {
 
     mod cancelled_sign_in {
         use super::*;
-        use crate::github_sign_in::Cancelled;
 
         fn not_signed_in() -> Outcome {
             Outcome::Failed {
@@ -5092,7 +5097,6 @@ pub(crate) mod codex_sign_in {
 
     mod cancelled_codex_sign_in {
         use super::*;
-        use crate::github_sign_in::Cancelled;
 
         impl Rig {
             fn holds_the_check(&self) {

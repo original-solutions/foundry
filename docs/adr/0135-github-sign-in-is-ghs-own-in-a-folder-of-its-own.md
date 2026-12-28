@@ -18,8 +18,8 @@ A machine needs a GitHub token for each login it acts as, and until now a person
 
 ## Code
 
-- `crates/foundryd/src/github_sign_in.rs`: `SignIns`, `Cancelled`, `sweep`, `sign_in_argv`, `credential`
+- `crates/foundryd/src/github_sign_in.rs`: `SignIns`, `sweep`, `sign_in_argv`, `credential`
 - `crates/foundryd/src/secrets.rs`: `store_confirmed`
-- `crates/foundryd/src/accounts.rs`: `watch`, `private_folder`
+- `crates/foundryd/src/accounts.rs`: `watch`, `private_folder`, `Cancelled`
 - `crates/foundryd/src/api/github_sign_in.rs`: `router`
 - `web/src/SignInWithGithub.tsx`: `SignInWithGithub`
