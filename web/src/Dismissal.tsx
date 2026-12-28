@@ -22,7 +22,10 @@ function useEach(send: (id: string) => Promise<void>, done?: () => void) {
   });
 }
 
-export function DismissButton({ cards, project = true, className = button }: { cards: string[]; project?: boolean; className?: string }) {
+const quietButton = "group/dismiss opacity-0 group-hover/card:opacity-100 group-focus-within/card:opacity-100 max-md:opacity-100 pointer-coarse:opacity-100 data-[state=open]:opacity-100";
+const quietText = "invisible group-hover/card:visible group-focus-within/card:visible max-md:visible pointer-coarse:visible group-data-[state=open]/dismiss:visible";
+
+export function DismissButton({ cards, project = true, quiet = false, className = button }: { cards: string[]; project?: boolean; quiet?: boolean; className?: string }) {
   const [asked, setAsked] = useState<string[]>();
   const dismissing = useEach(dismissItem, () => setAsked(undefined));
   return (
@@ -33,8 +36,8 @@ export function DismissButton({ cards, project = true, className = button }: { c
         setAsked(open ? cards : undefined);
       }}
       trigger={
-        <button type="button" data-dismissal className={className}>
-          Dismiss
+        <button type="button" data-dismissal aria-label="Dismiss" className={quiet ? `${className} ${quietButton}` : className}>
+          <span className={quiet ? quietText : undefined}>Dismiss</span>
         </button>
       }
       title="Dismiss this permanently?"

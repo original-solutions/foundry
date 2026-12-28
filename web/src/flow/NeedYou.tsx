@@ -318,7 +318,7 @@ function SessionResumeButton({ act, name, now, primary, before, refocusRef }: { 
   );
 }
 
-export function NeedActions({ card, now, drafts = true, second = false }: { card: Placed; now: number; drafts?: boolean; second?: boolean }) {
+export function NeedActions({ card, now, drafts = true, second = false, quiet = false }: { card: Placed; now: number; drafts?: boolean; second?: boolean; quiet?: boolean }) {
   const at = useTerminalActions();
   const { openChanges } = useShell();
   const client = useQueryClient();
@@ -417,13 +417,13 @@ export function NeedActions({ card, now, drafts = true, second = false }: { card
     <div className="flex flex-col gap-1 pt-1">
       <div className="flex flex-wrap gap-1.5 max-md:gap-2">
         {(acts.length > 0 || resume.offered) && (
-          <div data-actions className="contents">
+          <div data-actions className="flex flex-wrap gap-1.5 max-md:grow max-md:gap-2">
             {acts.slice(0, resumeAt).map(button)}
             <ResumeButton resume={resume} className={look(false)} />
             {acts.slice(resumeAt).map(button)}
           </div>
         )}
-        {reasons.length > 0 && <DismissButton cards={reasons} project={card.project !== undefined} className={look(false)} />}
+        {reasons.length > 0 && <DismissButton cards={reasons} project={card.project !== undefined} quiet={quiet} className={look(false)} />}
       </div>
       <ResumePanel resume={resume} look="flow" />
       {failed && (

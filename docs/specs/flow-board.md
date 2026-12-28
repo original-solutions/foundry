@@ -377,6 +377,8 @@ A dismissal covers each reason the card shows, by its key: an attention item's i
 
 A card with a reason that was not dismissed stays in Need you with that reason alone. With every reason dismissed, an alert card and a held run leave the board, and a manual card goes to Building, to Ready for merge or off the board, by its own state. The counts leave dismissed cards out.
 
+The reference draws the cards with no `Dismiss`. So at `md` and wider with a fine pointer, a card's `Dismiss` keeps its place but shows only while the pointer is on the card, while the card or a control in it has focus, and while its dialog is open. It always shows below `md`, on a coarse pointer, in the peek and in the one-by-one view.
+
 Under the column's cards, `Dismissed (<n>)` counts the dismissed cards whose reason still holds, and is left out at 0. It opens a list with the title and reason of each and `Restore`, which brings the card back.
 
 Unlike today's lanes, a held run always shows unless it was dismissed, whether or not one of its sessions needs you. That change is intended. So is the next one: a factory run whose keyboard you hold moves to Need you through `keyboard_held` while you work in it, and returns once you hand it back.
