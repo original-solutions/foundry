@@ -1399,7 +1399,7 @@ describe("dismissed for good", () => {
   });
 
   it("keeps a card while one of its reasons is not dismissed, with only that one on it", () => {
-    const attention = [item("session_waiting:s-m1", { session: "s-m1", workspace: "m1" }), item("setting_overwritten:x@1.a", { kind: "setting_overwritten", workspace: "m1" })];
+    const attention = [item("session_waiting:s-m1", { terminal: "t-m1" }), item("setting_overwritten:x@1.a", { kind: "setting_overwritten", terminal: "t-m1" })];
     const records = manualWith("waiting_for_you", { ws: "m1" });
     const board = build({ records, attention, dismissed: ["session_waiting:s-m1"] });
     const shown = card(board, "m1");
@@ -1410,7 +1410,7 @@ describe("dismissed for good", () => {
   });
 
   it("names a session's wait once when the daemon raised an item for it too", () => {
-    const attention = [item("session_waiting:s-m1", { session: "s-m1", workspace: "m1" })];
+    const attention = [item("session_waiting:s-m1", { terminal: "t-m1" })];
     expect(reasons(build({ records: manualWith("waiting_for_you", { ws: "m1" }), attention }), "m1")).toEqual(["session_waiting:s-m1"]);
   });
 

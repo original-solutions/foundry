@@ -3627,12 +3627,12 @@ describe("the merge queue at the head of Ready for merge", () => {
 });
 
 describe("dismissed Need you cards", () => {
-  const alert = (id: string, project: string | null, what: string): AttentionItem => ({ id, kind: "factory_idle", project, machine: null, machine_name: null, what, todo: "Set a login", terminal: null, issue_url: null, pr_url: null, retryable: false });
+  const alert = (id: string, project: string | null, what: string): AttentionItem => ({ id, kind: "factory_idle", project, machine: "m1", machine_name: "studio", what, todo: "Set a login", terminal: null, issue_url: null, pr_url: null, retryable: false });
   const DEMO = alert("factory_idle:p1", "p1", "demo factory is idle: no login to act as");
   const OTHER_ONE = alert("foreign_claim:p1__7", "p1", "Issue 7 is claimed elsewhere: release it");
   const none = () => new Response(null, { status: 204 });
   const showDismissed = (dismissed: string[], answer: object) =>
-    showFlow(fleet({ settings: settings({ dismissed }) }), undefined, {}, { "/api/attention": () => json(200, answer), "POST /api/attention/:id/restore": none });
+    showFlow(fleet({ factory: busy, settings: settings({ dismissed }) }), undefined, {}, { "/api/attention": () => json(200, answer), "POST /api/attention/:id/restore": none });
   const need = () => screen.getByRole("region", { name: "Need you" });
 
   it("leaves a dismissed card out of the column and its count, and keeps the other alert", async () => {
