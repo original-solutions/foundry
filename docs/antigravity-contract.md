@@ -126,7 +126,7 @@ From macOS. `email`, `plan_tier` and `quota` are removed here.
 
 ## What a run of the tests needs
 
-`crates/foundryd/tests/antigravity_contract.rs` holds a test for rows 1 to 10 and 17 above, and for each of the questions G1 to G10 in [antigravity.md](specs/antigravity.md). They are `#[ignore]` and run only by hand, by a person: they need `agy` signed in to a Google account, they spend model calls, and some of them ask you to press a key.
+`crates/foundryd/tests/antigravity_contract.rs` holds a test for rows 1 to 10 and 17 above, for each of the questions G1 to G10 in [antigravity.md](specs/antigravity.md), and for G11, a question of #2408 that is not in that spec's table. They are `#[ignore]` and run only by hand, by a person: they need `agy` signed in to a Google account, they spend model calls, and some of them ask you to press a key.
 
 On each machine, one Mac and one Linux machine:
 
@@ -172,7 +172,7 @@ Each test starts `agy` in a terminal with the exact arguments of the spec's AG5,
 
 Three things differ from a real session:
 
-- Some tests add `permissions` to the settings, so that the case happens whatever your own rules are. `row1`, `row2`, the sub-agent tests of `g5`, and `g9` at an approval ask before every command. The one-minute tool of `g5`, and `g9` during a tool, allow every command. `g11` asks before every command and every edit, and adds the flag to AG5's command. The other tests use the settings of AG6 as they are.
+- Some tests add `permissions` to the settings, so that the case happens whatever your own rules are. `row1`, `row2`, the sub-agent tests of `g5`, and `g9` at an approval ask before every command. The one-minute tool of `g5`, and `g9` during a tool, allow every command. `g11` has the ask rules `command(*)` and `write_file(*)`, and adds the flag to AG5's command. The other tests use the settings of AG6 as they are.
 - `agy` does not inherit model keys, GitHub tokens, `FOUNDRY_*` or the variables of an SSH connection from your terminal, so that it runs as it would under the daemon.
 - `row8` and `row9` set the proxy variables.
 
@@ -268,11 +268,11 @@ The lines that say `not produced`:
 - **G9 with a slow reporter, all five cases.** Each was tried at least three times on macOS, with different delays before the key, and at least four times on Linux. No status was ever written after a newer `idle` or `Stop`. The start numbers of the statuses that were still waiting are missing from the journal, so it looks as if `agy` stops a status line command that still runs when it starts the next one. By [the spec's rule](specs/antigravity.md#tests), these cases do not hold #2360.
 - **G8.** The Linux machine has no keyring.
 
-**G11** passed on both systems. With rules that ask before every command and every edit, `agy` started with `--dangerously-skip-permissions` edited the file and ran the command, and `tool_confirmation_pending` was never true. This is what #2408 needs.
+**G11** passed on both systems. `agy` started with `--dangerously-skip-permissions` edited the file and ran the command, and `tool_confirmation_pending` was never true. The rules ask before every command, and rows 1 and 2 show that `agy` then asks when the flag is not there. For the edit, the runs show only that `agy` did not ask: no run without the flag has shown that `write_file(*)` makes it ask. The command is the part that matters, since `agy` makes edits without asking by default ([the spec's risks](specs/antigravity.md#risks)). This is what #2408 needs.
 
 **G7** passed on Linux: the first try found no sign-in, and the second try read it.
 
-**Row 7 and G9, Escape during an answer, on Linux** passed twice each with a new prompt. The first one asked for the numbers from one to three thousand in words, and on Linux the model refused to write them in every run, so there was nothing to stop. The tests now ask for a long story. What they check is the same. The macOS results are from the first prompt.
+**Row 7 and G9, Escape during an answer, on Linux** passed twice each with a new prompt. The first one asked for the numbers from one to three thousand in words, and on Linux the model refused to write them in every run, so there was nothing to stop. These tests now ask for a long story. What they check is the same. The macOS results are from the first prompt.
 
 A sub-agent's approval shows above the prompt of the main session and is approved with `ctrl+k`. In one run nobody answered it, and it timed out after 60 seconds.
 
