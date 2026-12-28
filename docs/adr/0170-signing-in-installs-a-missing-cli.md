@@ -1,4 +1,4 @@
-# 169. Signing in installs a missing CLI
+# 170. Signing in installs a missing CLI
 
 Status: accepted, 2026-12-28
 

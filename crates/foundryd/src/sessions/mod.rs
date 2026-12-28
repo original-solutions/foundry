@@ -605,6 +605,21 @@ impl Sessions {
         Some(trail)
     }
 
+    pub async fn close_terminal(&self, terminal: TerminalId) -> Result<(), TerminalError> {
+        let record = SharedStore::from(self.inner.store.clone())
+            .run(move |store| store.session_on(terminal))
+            .await?;
+        let own = record
+            .map(|record| record.body.id)
+            .filter(|id| !lock(&self.inner.factory).marks.contains_key(id))
+            .and_then(|id| self.inner.live(id));
+        let Some(live) = own else {
+            return self.inner.terminals.close(terminal).await;
+        };
+        let inner = self.inner.clone();
+        tokio::spawn(async move { inner.close_on_purpose(&live, terminal).await }).await?
+    }
+
     /// Names session `id` `name`, shown in place of its first prompt, in a new version of its
     /// record. The name is cut to one line as a brief's prompt is, with the gateway key, every
     /// live session's token, token-shaped words and the password of any URL hidden; one that

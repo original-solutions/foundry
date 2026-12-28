@@ -617,6 +617,13 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         None => sessions,
     };
     let sessions = Arc::new(sessions);
+    workspaces.close_terminals_with({
+        let sessions = sessions.clone();
+        Box::new(move |terminal| {
+            let sessions = sessions.clone();
+            Box::pin(async move { sessions.close_terminal(terminal).await })
+        })
+    });
     {
         let home = home.clone();
         tokio::task::spawn_blocking(move || crate::skills::sweep_library(&home)).await?;
