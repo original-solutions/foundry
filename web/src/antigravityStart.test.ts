@@ -1,6 +1,6 @@
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { agentsOn, antigravityOn, antigravityPick, antigravityRefusal, providerLabel, startSignIn, type AgentFleet } from "./accounts";
+import { agentsOn, antigravityOn, antigravityPick, antigravityRefusal, cancelSignIn, providerLabel, startSignIn, type AgentFleet } from "./accounts";
 import { startSession } from "./api";
 import { AGENT_PROVIDERS_SINCE, ANTIGRAVITY_SINCE } from "./generated/limits";
 import type { AgentHeld } from "./generated/wire";
@@ -145,5 +145,28 @@ describe("what is sent for Antigravity", () => {
     const calls = mockFetch(json(200, { sign_in: "s1", terminal: "t1" }));
     expect(await startSignIn("m2", { provider: "antigravity" })).toEqual({ sign_in: "s1", terminal: "t1" });
     expect(calls[0]).toMatchObject({ url: "/api/machines/m2/accounts/sign-in", method: "POST", body: { provider: "antigravity" } });
+  });
+});
+
+describe("cancelSignIn", () => {
+  it("names the machine and the sign-in, with no body", async () => {
+    const calls = mockFetch(json(200, {}));
+    await cancelSignIn("m 1", "s/1");
+    expect(calls).toEqual([{ url: "/api/machines/m%201/accounts/sign-in/s%2F1/cancel", method: "POST", body: undefined }]);
+  });
+
+  it("takes an answer with no body", async () => {
+    mockFetch(new Response(null, { status: 200 }));
+    await expect(cancelSignIn("m1", "s1")).resolves.toBeUndefined();
+  });
+
+  it("has nothing left to end when the machine does not know the sign-in", async () => {
+    mockFetch(json(404, { error: "no such sign-in" }));
+    await expect(cancelSignIn("m1", "s1")).resolves.toBeUndefined();
+  });
+
+  it("fails when the machine was not asked", async () => {
+    mockFetch(json(503, { error: "m1 is not reachable." }));
+    await expect(cancelSignIn("m1", "s1")).rejects.toThrow("m1 is not reachable.");
   });
 });

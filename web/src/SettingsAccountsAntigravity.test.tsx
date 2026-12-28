@@ -31,14 +31,14 @@ const machine = (id: string): MachineView => ({ id, name: `name-${id}`, listed: 
 const holds = (...agents: AgentHeld[]) => ({ logins: [], skill: false, default: null, gateway: null, vims: null, agents });
 const agy = (signed_in?: boolean): AgentHeld => ({ provider: "antigravity", version: "1.6.4", models: [{ model: "gemini-4-neon-low" }], signed_in });
 
-function page(protocols: Record<string, number> = { w5: ANTIGRAVITY_SINCE, mac: ANTIGRAVITY_SINCE, bare: ANTIGRAVITY_SINCE }) {
+function page(protocols: Record<string, number> = { w5: ANTIGRAVITY_SINCE, mac: ANTIGRAVITY_SINCE, bare: ANTIGRAVITY_SINCE }, w4SignedIn = true) {
   const state = {
     ...emptyState,
     synced: true,
     accounts: [],
     records: [],
     settings: settings({}),
-    held: { w4: holds(agy(true)), w5: holds(agy(false)), mac: holds(agy()), bare: holds({ provider: "codex" }) },
+    held: { w4: holds(agy(w4SignedIn)), w5: holds(agy(false)), mac: holds(agy()), bare: holds({ provider: "codex" }) },
     protocol: ANTIGRAVITY_SINCE,
     protocols,
   };
@@ -49,11 +49,12 @@ const rowOf = async (id: string) => within(await section()).getAllByRole("listit
 
 const START = "POST /api/machines/w5/accounts/sign-in";
 const ASK = "POST /api/machines/w5/accounts/sign-in/s1";
-const CLOSE = "POST /api/terminals/t1/close";
+const CANCEL = "POST /api/machines/w5/accounts/sign-in/s1/cancel";
+const w5Cancel = { url: "/api/machines/w5/accounts/sign-in/s1/cancel", method: "POST", body: undefined };
 const started = () => json(200, { sign_in: "s1", terminal: "t1" });
-const answering = (routes: Routes = {}) => fakeDaemon({ [START]: started, [ASK]: () => json(200, { state: "pending" }), [CLOSE]: () => new Response(null, { status: 204 }), ...routes });
+const answering = (routes: Routes = {}) => fakeDaemon({ [START]: started, [ASK]: () => json(200, { state: "pending" }), [CANCEL]: () => json(200, {}), ...routes });
 const signIn = async () => fireEvent.click(within(await rowOf("w5")).getByRole("button", { name: "Sign in" }));
-const closes = (reads: { url: string }[]) => reads.filter((c) => c.url === "/api/terminals/t1/close").length;
+const ends = (reads: { url: string }[]) => reads.filter((c) => /\/(cancel|close)$/.test(c.url));
 
 describe("Settings, AI accounts, before Antigravity opens", () => {
   it("shows nothing of it", async () => {
@@ -106,7 +107,7 @@ describe("the Antigravity sign-in", () => {
     expect(done.textContent).toContain("Antigravity is signed in on name-w5.");
     fireEvent.click(within(done).getByRole("button", { name: "Done" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(closes(reads)).toBe(0);
+    expect(ends(reads)).toEqual([]);
   });
 
   it("ends the terminal when the dialog is closed", async () => {
@@ -115,8 +116,31 @@ describe("the Antigravity sign-in", () => {
     await signIn();
     const dialog = await screen.findByTestId("sign-in-terminal-modal");
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
-    await waitFor(() => expect(closes(reads)).toBe(1));
+    await waitFor(() => expect(ends(reads)).toEqual([w5Cancel]));
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("ends one on the machine that serves the page in the same way", async () => {
+    const { reads } = answering({
+      "POST /api/machines/w4/accounts/sign-in": started,
+      "POST /api/machines/w4/accounts/sign-in/s1": () => json(200, { state: "pending" }),
+      "POST /api/machines/w4/accounts/sign-in/s1/cancel": () => json(200, {}),
+    });
+    await page(undefined, false);
+    fireEvent.click(within(await rowOf("w4")).getByRole("button", { name: "Sign in" }));
+    fireEvent.click(within(await screen.findByTestId("sign-in-terminal-modal")).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(ends(reads)).toEqual([{ ...w5Cancel, url: "/api/machines/w4/accounts/sign-in/s1/cancel" }]));
+  });
+
+  it("asks again when the machine could not be reached", async () => {
+    let status = 503;
+    const { reads } = answering({ [CANCEL]: () => json(status, { error: "w5 is not reachable." }) });
+    await page();
+    await signIn();
+    fireEvent.click(within(await screen.findByTestId("sign-in-terminal-modal")).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(ends(reads)).toEqual([w5Cancel]));
+    status = 200;
+    await waitFor(() => expect(ends(reads)).toEqual([w5Cancel, w5Cancel]), { timeout: 5000 });
   });
 
   it("ends a terminal that starts after the dialog was closed", async () => {
@@ -126,9 +150,9 @@ describe("the Antigravity sign-in", () => {
     await signIn();
     fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(closes(reads)).toBe(0);
+    expect(ends(reads)).toEqual([]);
     answer(started());
-    await waitFor(() => expect(closes(reads)).toBe(1));
+    await waitFor(() => expect(ends(reads)).toEqual([w5Cancel]));
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
@@ -137,9 +161,9 @@ describe("the Antigravity sign-in", () => {
     const view = await page();
     await signIn();
     await screen.findByTestId("sign-in-terminal-modal");
-    expect(closes(reads)).toBe(0);
+    expect(ends(reads)).toEqual([]);
     view.unmount();
-    await waitFor(() => expect(closes(reads)).toBe(1));
+    await waitFor(() => expect(ends(reads)).toEqual([w5Cancel]));
   });
 
   it("ends a terminal that starts after the page went away", async () => {
@@ -150,7 +174,7 @@ describe("the Antigravity sign-in", () => {
     await screen.findByRole("dialog");
     view.unmount();
     answer(started());
-    await waitFor(() => expect(closes(reads)).toBe(1));
+    await waitFor(() => expect(ends(reads)).toEqual([w5Cancel]));
   });
 
   it("leaves a finished sign-in alone when the page goes away", async () => {
@@ -160,7 +184,7 @@ describe("the Antigravity sign-in", () => {
     await screen.findByTestId("signed-in-modal");
     view.unmount();
     await new Promise((done) => setTimeout(done, 20));
-    expect(closes(reads)).toBe(0);
+    expect(ends(reads)).toEqual([]);
   });
 
   it("shows why a sign-in did not start, and starts again", async () => {
@@ -173,7 +197,7 @@ describe("the Antigravity sign-in", () => {
     refuse = false;
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(closes(reads)).toBe(0);
+    expect(ends(reads)).toEqual([]);
     await signIn();
     expect(await screen.findByTestId("sign-in-terminal-modal")).toBeDefined();
   });
