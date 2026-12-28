@@ -1007,6 +1007,27 @@ mod tests {
             assert_eq!(read.too_large, vec!["tests/t5.rs"]);
         }
 
+        #[test]
+        fn texts_past_the_cap_are_dropped_last_first_and_named_until_the_answer_fits() {
+            let mut found = FileRead {
+                texts: ["tests/a.rs", "tests/b.rs", "tests/c.rs"]
+                    .map(|path| (path.to_owned(), "#[ignore".to_owned()))
+                    .into(),
+                ..FileRead::default()
+            };
+            let kept = FileRead {
+                texts: [("tests/a.rs".to_owned(), "#[ignore".to_owned())].into(),
+                too_large: vec!["tests/c.rs".to_owned(), "tests/b.rs".to_owned()],
+                ..FileRead::default()
+            };
+            let cap = serde_json::to_vec(&kept).unwrap().len() + 1;
+
+            fit(&mut found, cap).unwrap();
+
+            assert_eq!(found.texts, kept.texts);
+            assert_eq!(found.too_large, kept.too_large);
+        }
+
         #[tokio::test]
         async fn a_receipt_citing_a_large_test_file_is_checked_by_its_skips_not_its_size() {
             let ignored = Verdict::Rejected(vec![receipt::Rejection {
