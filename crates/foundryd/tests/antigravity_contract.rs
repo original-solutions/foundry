@@ -1146,7 +1146,7 @@ struct Asked {
     lines: Vec<Line>,
     before: usize,
     after: usize,
-    _run: Run,
+    _run: Option<Run>,
 }
 
 fn asked_and_answered(rig: &Rig, rules: Rules, prompt: &str, tool: &str, sentence: &str) -> Asked {
@@ -1160,19 +1160,24 @@ fn asked_and_answered(rig: &Rig, rules: Rules, prompt: &str, tool: &str, sentenc
     run.session.quiet();
     let mut lines = run.folder.since(from);
     lines.sort_by_key(|line| line.start);
-    let before = position(&lines, |line| line.uses("PreToolUse", tool));
-    let before = before.unwrap_or_else(|| not_produced(&format!("`agy` did not use {tool}")));
-    let call = lines[before].call();
-    let after = position(&lines, |line| {
-        line.uses("PostToolUse", tool) && line.call() == call
-    });
-    let after = after.expect("no `PostToolUse` came for the tool that the person answered");
+    let (before, after) = hooks_of(&lines, tool);
     Asked {
         lines,
         before,
         after,
-        _run: run,
+        _run: Some(run),
     }
+}
+
+fn hooks_of(lines: &[Line], tool: &str) -> (usize, usize) {
+    let before = position(lines, |line| line.uses("PreToolUse", tool));
+    let before = before.unwrap_or_else(|| not_produced(&format!("`agy` did not use {tool}")));
+    let call = lines[before].call();
+    let after = position(lines, |line| {
+        line.uses("PostToolUse", tool) && line.call() == call
+    });
+    let after = after.expect("no `PostToolUse` came for the tool that the person answered");
+    (before, after)
 }
 
 fn approved(rig: &Rig) -> Asked {
@@ -1201,9 +1206,10 @@ mod row2 {
 
     pub fn only_between(asked: &Asked) {
         let (lines, before, after) = (&asked.lines, asked.before, asked.after);
-        assert!(lines[before..after].iter().any(Line::pending));
-        assert!(!lines[..before].iter().any(Line::pending));
-        assert!(!lines[after..].iter().any(Line::pending));
+        let pending = |part: &[Line]| part.iter().any(Line::pending);
+        assert!(pending(&lines[before..after]), "the prompt is not pending");
+        assert!(!pending(&lines[..before]), "pending before the prompt");
+        assert!(!pending(&lines[after..]), "pending after the answer");
         let told = |line: &Line| line.kind == "status";
         assert!(
             lines[after..].iter().any(told),
@@ -1302,12 +1308,17 @@ mod row6 {
 
     pub fn on_the_last_line(rig: &Rig) {
         let (_run, stop, last) = one_turn(rig);
-        let transcript = Path::new(stop.seen["transcriptPath"].as_str().unwrap());
-        assert_eq!(transcript.file_name().unwrap(), "transcript_full.jsonl");
+        is_the_message(stop.seen["transcriptPath"].as_str().unwrap(), &last);
+    }
+
+    pub fn is_the_message(transcript: &str, last: &Value) {
+        let name = Path::new(transcript).file_name().unwrap();
+        assert_eq!(name, "transcript_full.jsonl");
         assert_eq!(last["type"], "PLANNER_RESPONSE");
         assert_eq!(last["source"], "MODEL");
         assert_eq!(last["status"], "DONE");
-        assert!(hedgehog(last["content"].as_str().unwrap_or_default()));
+        let content = last["content"].as_str().unwrap_or_default();
+        assert!(hedgehog(content), "the last line is not the message");
     }
 
     by_hand! {
@@ -1383,7 +1394,7 @@ struct Cancelled {
     turn: Vec<Line>,
     settled: bool,
     rests: bool,
-    _run: Run,
+    _run: Option<Run>,
 }
 
 fn cancelled(rig: &Rig, ends: Ends, slow: bool) -> Cancelled {
@@ -1417,7 +1428,7 @@ fn cancelled(rig: &Rig, ends: Ends, slow: bool) -> Cancelled {
         turn,
         settled,
         rests: shown(&run.folder.lines()) == Shown::Idle,
-        _run: run,
+        _run: Some(run),
     }
 }
 
@@ -1440,8 +1451,9 @@ mod row7 {
 
     pub fn no_stop(seen: &Cancelled) {
         still_open(Ends::Answer, &seen.before);
-        assert!(!seen.turn.iter().any(|line| line.event() == "Stop"));
-        assert!(seen.turn.iter().any(|line| line.state() == "idle"));
+        let any = |wanted: fn(&Line) -> bool| seen.turn.iter().any(wanted);
+        assert!(!any(|line| line.event() == "Stop"), "Escape sent `Stop`");
+        assert!(any(|line| line.state() == "idle"), "no status was `idle`");
     }
 
     by_hand! {
@@ -1473,10 +1485,13 @@ mod row8 {
         });
         assert!(ended.is_some(), "the failed turn never came to `idle`");
         std::thread::sleep(WATCH);
-        let lines = run.folder.since(from);
-        let stops: Vec<_> = lines.iter().filter(|l| l.event() == "Stop").collect();
+        judged(&run.folder.since(from), shown(&run.folder.lines()));
+    }
+
+    pub fn judged(turn: &[Line], now: Shown) {
+        let stops: Vec<_> = turn.iter().filter(|l| l.event() == "Stop").collect();
         assert!(stops.is_empty(), "the failed turn sent `Stop`: {stops:?}");
-        assert_eq!(shown(&run.folder.lines()), Shown::Idle);
+        assert_eq!(now, Shown::Idle, "the failed turn does not rest");
     }
 
     by_hand! {
@@ -1501,14 +1516,18 @@ mod row9 {
         let cut = run.count();
         proxy.stop();
         let ended = |lines: &[Line]| lines.iter().skip(cut).any(|l| l.event() == "Stop");
-        let lines = run.folder.wait(RETRIES, ended);
-        let lines = lines.expect("the turn that lost its connection sent no `Stop`");
-        let lines = &lines[cut..];
-        let at = position(lines, |line| line.event() == "Stop").unwrap();
+        run.folder.wait(RETRIES, ended);
+        judged(&run.folder.since(cut));
+    }
+
+    pub fn judged(lines: &[Line]) {
+        let at = position(lines, |line| line.event() == "Stop");
+        let at = at.expect("the turn that lost its connection sent no `Stop`");
         assert_eq!(lines[at].seen["terminationReason"], "ERROR");
-        assert!(!lines[at].seen["error"].as_str().unwrap().is_empty());
+        let error = lines[at].seen["error"].as_str().unwrap_or_default();
+        assert!(!error.is_empty(), "`Stop` has no error text");
         let states: BTreeSet<_> = lines[..at].iter().map(Line::state).collect();
-        assert!(!states.contains("idle"), "{states:?}");
+        assert!(!states.contains("idle"), "`idle` before `Stop`: {states:?}");
     }
 
     by_hand! {
@@ -1537,16 +1556,21 @@ mod row10 {
         };
         let other = without.wait(TURN, rested);
         let other = other.unwrap_or_else(|| not_produced("the second session ended no turn"));
-        assert!(!other.iter().any(|line| line.kind == "hook"));
+        judged(&with.folder.lines(), &other);
+    }
+
+    pub fn judged(own: &[Line], other: &[Line]) {
+        let hooked = other.iter().any(|line| line.kind == "hook");
+        assert!(!hooked, "the session without the folder ran a hook");
         let ids = |lines: &[Line], kind: &str| -> BTreeSet<String> {
             let of_kind = lines.iter().filter(|line| line.kind == kind);
             let named = of_kind.map(|line| line.conversation().to_string());
             named.filter(|id| !id.is_empty()).collect()
         };
-        let own = with.folder.lines();
-        let hooks = ids(&own, "hook");
-        assert_eq!(hooks.len(), 1, "{hooks:?}");
-        assert!(hooks.is_disjoint(&ids(&other, "status")));
+        let hooks = ids(own, "hook");
+        assert_eq!(hooks.len(), 1, "hooks of one session: {hooks:?}");
+        let apart = hooks.is_disjoint(&ids(other, "status"));
+        assert!(apart, "the hooks have the id of the other session");
         let over = own.iter().any(|line| line.event() == "Stop");
         if over {
             not_produced("the first session was over before the second");
@@ -1768,7 +1792,11 @@ mod g5 {
         if ended.is_none() || began.elapsed() < Duration::from_secs(50) {
             not_produced("the command did not hold the turn for a minute");
         }
-        assert_eq!(states, [Shown::Working]);
+        only_working(&states);
+    }
+
+    pub fn only_working(states: &[Shown]) {
+        assert_eq!(states, [Shown::Working], "the states during the command");
     }
 
     fn asks(line: &Line) -> bool {
@@ -1800,7 +1828,10 @@ mod g5 {
         if open < Duration::from_secs(3) {
             not_produced("the sub-agent's command did not wait for an answer");
         }
-        let mut lines = run.folder.since(from);
+        pending_while_it_asks(run.folder.since(from));
+    }
+
+    pub fn pending_while_it_asks(mut lines: Vec<Line>) {
         lines.sort_by_key(|line| line.start);
         let before = position(&lines, asks).unwrap();
         let call = lines[before].call();
@@ -1839,7 +1870,11 @@ mod g5 {
             let lines = run.folder.lines();
             (!answered(&lines[from..])).then(|| shown(&lines))
         });
-        match hidden {
+        still_waiting(hidden);
+    }
+
+    pub fn still_waiting(seen: Option<Shown>) {
+        match seen {
             None => not_produced("no other sub-agent began a step while the approval was open"),
             Some(now) => assert_eq!(now, Shown::Waiting, "the open approval is hidden"),
         }
@@ -1857,8 +1892,7 @@ mod g6 {
 
     const PLAN: &str = "Write an implementation plan for a small tea timer as an artifact and ask me to review it. Change no other file before I approve it.";
 
-    fn goes_on() {
-        let rig = Rig::new();
+    pub fn goes_on(rig: &Rig, within: Duration) {
         let run = rig.idle(Rules::Fixture);
         let from = run.sent(PLAN);
         let reviewing = |lines: &[Line]| {
@@ -1880,14 +1914,14 @@ mod g6 {
             let mut told = lines.iter().rev().filter(|line| line.kind == "status");
             told.next().is_some_and(|line| line.state() != "reviewing")
         };
-        let left = run.folder.wait(STARTUP, left);
+        let left = run.folder.wait(within, left);
         show("the end of the screen after a minute at most:");
         show(&run.session.tail());
         assert!(left.is_some(), "`reviewing` lasts until the person acts");
     }
 
     by_hand! {
-        reviewing_does_not_wait_for_the_person: goes_on();
+        reviewing_does_not_wait_for_the_person: goes_on(&Rig::new(), STARTUP);
     }
 }
 
@@ -1961,7 +1995,10 @@ mod g8 {
     fn first_try() {
         only_on_linux(true);
         let agy = on_path("agy");
-        let (first, second) = (signed_in(&agy, &[]), signed_in(&agy, &over_ssh()));
+        judged(signed_in(&agy, &[]), signed_in(&agy, &over_ssh()));
+    }
+
+    pub fn judged(first: bool, second: bool) {
         if !first && !second {
             not_produced("`agy` is not signed in on this machine");
         }
@@ -2145,7 +2182,11 @@ mod rig {
     fn said(does: &str, test: impl FnOnce(&Rig)) -> String {
         let root = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let rig = stand_in(&root, does);
-        let judged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| test(&rig)));
+        verdict(|| test(&rig))
+    }
+
+    fn verdict(test: impl FnOnce()) -> String {
+        let judged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(test));
         let Err(why) = judged else {
             return "passed".to_string();
         };
@@ -2211,7 +2252,7 @@ mod rig {
         let does = format!("{TURNS}\n{answers}");
         let run = |rig: &Rig| rig.idle(Rules::Fixture);
         let asked = |rig: &Rig| {
-            let _run = run(rig);
+            let _run = Some(run(rig));
             let lines = vec![status(1, "working", true), status(2, "working", true)];
             Asked {
                 lines,
@@ -2225,7 +2266,7 @@ mod rig {
             turn: Vec::new(),
             settled: false,
             rests: false,
-            _run: run(rig),
+            _run: Some(run(rig)),
         };
         let tests: [&dyn Fn(&Rig); 6] = [
             &|rig| row2::only_between(&asked(rig)),
@@ -2331,10 +2372,14 @@ mod rig {
             tell hook '{"hookEventName":"PreInvocation","conversationId":"d"}'
             tell hook '{"hookEventName":"Stop","conversationId":"d"}'
             tell status '{"agent_state":"idle","conversation_id":"c"}'"#;
+        let only_stop = r#"read -r clear; read -r prompt
+            tell hook '{"hookEventName":"Stop","conversationId":"d"}'
+            tell status '{"agent_state":"idle","conversation_id":"d"}'"#;
         let cases = [
             (old, "`/clear` kept the id"),
             (none, "`/clear` left no id"),
             (old_status, "no status"),
+            (only_stop, "no hook PreInvocation"),
         ];
         each_fails(g4::cleared, &cases);
     }
@@ -2345,6 +2390,285 @@ mod rig {
         let other = TURNS.replace("id=c", "id=c; [ -n \"$resumed\" ] && id=d");
         let said = said(&other, g2::keeps_all);
         assert!(failed(&said) && said.contains("the id is new"), "{said}");
+    }
+
+    type Case = (String, fn(&Rig), String);
+
+    fn fails(why: &str, test: impl FnOnce()) {
+        let said = verdict(test);
+        assert!(failed(&said) && said.contains(why), "{why}: {said}");
+    }
+
+    #[test]
+    fn a_missing_hook_or_status_line_is_a_failure() {
+        let tools = r#"tell hook '{"hookEventName":"SessionStart"}'
+            tell hook '{"hookEventName":"PreToolUse"}'
+            tell hook '{"hookEventName":"PostToolUse"}'"#;
+        let all = format!("{tools}\n{STOP}\n{STATUS}");
+        let without = |event: &str| {
+            let told = |line: &&str| !line.contains(&format!("\"{event}\""));
+            all.lines().filter(told).collect::<Vec<_>>().join("\n")
+        };
+        let no_status = "the resumed session ran no status line command";
+        let mut cases: Vec<Case> = vec![
+            (
+                format!("{tools}\n{STOP}"),
+                g10::takes_them,
+                "no status line command ran".into(),
+            ),
+            (STOP.into(), g2::keeps_all, no_status.into()),
+            (
+                "exit 2".into(),
+                g10::takes_them,
+                "refused an argument or a setting".into(),
+            ),
+        ];
+        for event in [
+            "SessionStart",
+            "PreInvocation",
+            "PreToolUse",
+            "PostToolUse",
+            "Stop",
+        ] {
+            cases.push((without(event), g10::takes_them, format!("no {event}")));
+        }
+        for event in ["PreInvocation", "Stop"] {
+            let does = format!(
+                "[ -n \"$resumed\" ] && {{ {}\nexit; }}\n{STOP}",
+                without(event)
+            );
+            cases.push((
+                does,
+                g2::keeps_all,
+                format!("the resumed session sent no {event}"),
+            ));
+        }
+        std::thread::scope(|scope| {
+            for (does, test, why) in &cases {
+                scope.spawn(move || {
+                    let said = said(does, *test);
+                    assert!(
+                        failed(&said) && said.ends_with(why.as_str()),
+                        "{why}: {said}"
+                    );
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn lessons_given_twice_after_a_resume_are_a_failure() {
+        let given = |times: usize| {
+            let lesson = "echo '{\"source\":\"SYSTEM\",\"content\":\"LARKSPUR-41\"}'\n";
+            let transcript = lesson.repeat(times);
+            let does = format!("{{ :\n{transcript}}} >\"$folder/transcript\"\n{STOP}");
+            let path = "\"Stop\",\"transcriptPath\":\"'\"$folder\"'/transcript\"";
+            said(&does.replace("\"Stop\"", path), g3::once)
+        };
+        assert_eq!(given(1), "passed");
+        assert!(given(0).starts_with("not produced"));
+        let twice = given(2);
+        assert!(failed(&twice) && twice.contains("2 times"), "{twice}");
+    }
+
+    #[test]
+    fn a_review_that_never_ends_by_itself_is_a_failure() {
+        let said_of = |then: &str| {
+            let reviewing = r#"tell status '{"agent_state":"reviewing"}'"#;
+            said(
+                &format!("{TURNS}\nread -r prompt\n{reviewing}\n{then}"),
+                |rig| g6::goes_on(rig, Duration::from_secs(3)),
+            )
+        };
+        assert_eq!(said_of(r#"tell status '{"agent_state":"idle"}'"#), "passed");
+        let lasts = said_of("");
+        assert!(failed(&lasts) && lasts.contains("lasts"), "{lasts}");
+    }
+
+    #[test]
+    fn a_tool_that_a_person_answers_is_judged_by_its_hooks_and_its_statuses() {
+        let shell = |start, event| tool(start, event, "run_command", "1");
+        let (pre, post) = (shell(2, "PreToolUse"), shell(4, "PostToolUse"));
+        let asked = |first: bool, open: Line, last: Option<bool>| {
+            let mut lines = vec![status(1, "working", first), pre.clone(), open, post.clone()];
+            lines.extend(last.map(|pending| status(5, "working", pending)));
+            Asked {
+                lines,
+                before: 1,
+                after: 3,
+                _run: None,
+            }
+        };
+        let prompt = || status(3, "working", true);
+        let right = asked(false, prompt(), Some(false));
+        row1::no_hook_between(&right);
+        row2::only_between(&right);
+        let row2_fails = |why: &str, seen: Asked| fails(why, || row2::only_between(&seen));
+        let quiet = || status(3, "working", false);
+        row2_fails("not pending", asked(false, quiet(), Some(false)));
+        row2_fails("before the prompt", asked(true, prompt(), Some(false)));
+        row2_fails("after the answer", asked(false, prompt(), Some(true)));
+        row2_fails("no status after", asked(false, prompt(), None));
+        let mut marked = asked(false, prompt(), None);
+        marked.lines.insert(3, hook(3, "Notification", json!({})));
+        marked.after = 4;
+        fails("a hook marks the prompt", || row1::no_hook_between(&marked));
+        let none = verdict(|| row1::no_hook_between(&asked(false, quiet(), None)));
+        assert!(none.starts_with("not produced"), "{none}");
+        row3::hooks_and_no_pending(&asked(false, quiet(), None));
+        fails("a question is pending", || {
+            row3::hooks_and_no_pending(&right)
+        });
+
+        let other = tool(3, "PostToolUse", "run_command", "2");
+        assert_eq!(
+            hooks_of(&[pre.clone(), other.clone(), post], "run_command"),
+            (0, 2)
+        );
+        fails("no `PostToolUse` came", || {
+            hooks_of(&[pre, other], "run_command");
+        });
+        let unused = verdict(|| {
+            hooks_of(&[], "run_command");
+        });
+        assert!(unused.starts_with("not produced"), "{unused}");
+    }
+
+    #[test]
+    fn a_cancelled_turn_is_judged_by_its_stop_and_its_state() {
+        let seen = |turn: &[Line], settled: bool, rests: bool| Cancelled {
+            before: Vec::new(),
+            turn: turn.to_vec(),
+            settled,
+            rests,
+            _run: None,
+        };
+        let (idle, stop) = (status(2, "idle", false), hook(1, "Stop", json!({})));
+        row7::no_stop(&seen(std::slice::from_ref(&idle), true, true));
+        fails("sent `Stop`", || {
+            row7::no_stop(&seen(&[stop, idle], true, true))
+        });
+        fails("no status was `idle`", || {
+            row7::no_stop(&seen(&[], true, true))
+        });
+        let judged = |settled, rests, slow| {
+            let seen = seen(&[], settled, rests);
+            verdict(|| g9::judged(&seen, Ends::Answer, slow))
+        };
+        assert_eq!(judged(true, true, false), "passed");
+        assert!(judged(true, true, true).starts_with("not produced"));
+        assert!(judged(false, true, false).contains("right after the key"));
+        assert!(judged(true, false, false).contains("once all is written"));
+    }
+
+    #[test]
+    fn a_last_line_that_is_not_the_finished_message_is_a_failure() {
+        let path = "/x/transcript_full.jsonl";
+        let last = json!({
+            "type": "PLANNER_RESPONSE",
+            "source": "MODEL",
+            "status": "DONE",
+            "content": "Hedgehog",
+        });
+        row6::is_the_message(path, &last);
+        fails("transcript_full", || {
+            row6::is_the_message("/x/other.jsonl", &last)
+        });
+        for (field, why) in [
+            ("type", "PLANNER_RESPONSE"),
+            ("source", "MODEL"),
+            ("status", "DONE"),
+            ("content", "not the message"),
+        ] {
+            let mut last = last.clone();
+            last[field] = "other".into();
+            fails(why, || row6::is_the_message(path, &last));
+        }
+    }
+
+    #[test]
+    fn a_turn_that_cannot_reach_the_model_is_judged_by_its_stop() {
+        let stop = |why: &str, error: &str| {
+            let seen = json!({"terminationReason": why, "error": error});
+            hook(3, "Stop", seen)
+        };
+        let idle = status(2, "idle", false);
+        row8::judged(std::slice::from_ref(&idle), Shown::Idle);
+        let error = stop("ERROR", "no connection");
+        fails("sent `Stop`", || {
+            row8::judged(std::slice::from_ref(&error), Shown::Idle);
+        });
+        fails("does not rest", || row8::judged(&[], Shown::Working));
+
+        let working = status(1, "working", false);
+        row9::judged(&[working.clone(), error.clone(), idle.clone()]);
+        fails("sent no `Stop`", || {
+            row9::judged(std::slice::from_ref(&working))
+        });
+        fails("ERROR", || row9::judged(&[stop("NO_TOOL_CALL", "x")]));
+        fails("no error text", || row9::judged(&[stop("ERROR", "")]));
+        fails("`idle` before `Stop`", || row9::judged(&[idle, error]));
+    }
+
+    #[test]
+    fn two_sessions_in_one_worktree_are_told_apart_by_their_ids() {
+        let of = |id: &str| {
+            let mut line = status(1, "idle", false);
+            line.seen["conversation_id"] = id.into();
+            line
+        };
+        let begins = |id: &str| hook(1, "PreInvocation", json!({"conversationId": id}));
+        let own = [begins("a"), of("a")];
+        row10::judged(&own, &[of("b")]);
+        fails("ran a hook", || {
+            row10::judged(&own, &[of("b"), begins("b")])
+        });
+        fails("hooks of one session", || {
+            row10::judged(&[of("a")], &[of("b")])
+        });
+        fails("hooks of one session", || {
+            row10::judged(&[begins("a"), begins("b")], &[of("c")]);
+        });
+        fails("the id of the other", || row10::judged(&own, &[of("a")]));
+        let over = verdict(|| row10::judged(&[hook(1, "Stop", json!({}))], &[of("b")]));
+        assert!(over.starts_with("not produced"), "{over}");
+    }
+
+    #[test]
+    fn a_long_tool_and_a_sub_agents_approval_are_judged_by_the_state() {
+        g5::only_working(&[Shown::Working]);
+        for states in [&[][..], &[Shown::Idle], &[Shown::Working, Shown::Idle]] {
+            fails("during the command", || g5::only_working(states));
+        }
+        g5::still_waiting(Some(Shown::Waiting));
+        fails("is hidden", || g5::still_waiting(Some(Shown::Working)));
+        assert!(verdict(|| g5::still_waiting(None)).starts_with("not produced"));
+        let of_a_sub_agent = |start, event| {
+            let mut line = tool(start, event, "run_command", "1");
+            line.seen["rootConversationId"] = "root".into();
+            line
+        };
+        let lines = |pending_at| {
+            let (pre, post) = (
+                of_a_sub_agent(2, "PreToolUse"),
+                of_a_sub_agent(4, "PostToolUse"),
+            );
+            vec![post, pre, status(pending_at, "working", true)]
+        };
+        g5::pending_while_it_asks(lines(3));
+        for outside in [1, 5] {
+            fails("nothing was pending", || {
+                g5::pending_while_it_asks(lines(outside));
+            });
+        }
+    }
+
+    #[test]
+    fn a_sign_in_that_only_the_second_try_finds_is_a_failure() {
+        g8::judged(true, false);
+        g8::judged(true, true);
+        fails("only the second try", || g8::judged(false, true));
+        assert!(verdict(|| g8::judged(false, false)).starts_with("not produced"));
     }
 
     #[test]
