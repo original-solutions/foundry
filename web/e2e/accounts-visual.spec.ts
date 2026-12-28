@@ -46,7 +46,7 @@ const fonts = path.resolve(import.meta.dirname, "../src/fonts");
 const renders = path.resolve(import.meta.dirname, "../test-results/accounts-visual");
 const REFERENCE = "http://reference.test";
 const WIDTH = 1492;
-const HEIGHT = 1092;
+const HEIGHT = 1176;
 const MAX_DIFF_PIXELS = 100;
 
 const TARGETS: Target[] = [

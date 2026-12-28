@@ -611,8 +611,8 @@ pub(crate) async fn run_with(
                         })
                 })
             });
-            let [_, codex_command, _] = &commands;
-            let unread = unread_agents(&agents, codex_command, path.as_deref());
+            let [_, codex_command, agy_command] = &commands;
+            let unread = unread_agents(&agents, codex_command, agy_command, path.as_deref());
             let held = check(
                 &store,
                 me,
@@ -721,12 +721,20 @@ fn note_failure(failing: &mut Option<String>, error: String) {
     }
 }
 
-fn unread_agents(agents: &[AgentHeld], codex: &[String], search: Option<&OsStr>) -> Vec<Provider> {
-    let read = agents.iter().any(|agent| agent.provider == Provider::Codex);
-    if read || codex.is_empty() || crate::accounts::lacks_program(codex, search) {
-        return Vec::new();
-    }
-    vec![Provider::Codex]
+fn unread_agents(
+    agents: &[AgentHeld],
+    codex: &[String],
+    agy: &[String],
+    search: Option<&OsStr>,
+) -> Vec<Provider> {
+    [(Provider::Codex, codex), (Provider::Antigravity, agy)]
+        .into_iter()
+        .filter(|(provider, command)| {
+            let read = agents.iter().any(|agent| agent.provider == *provider);
+            !read && !command.is_empty() && !crate::accounts::lacks_program(command, search)
+        })
+        .map(|(provider, _)| provider)
+        .collect()
 }
 
 /// One check: what is held now, written when it is not what `last` says was written. Gives
@@ -3641,6 +3649,11 @@ pub(crate) mod tests {
                 held.map(|held| held.agents)
             }
 
+            fn unread(&self) -> Option<Vec<Provider>> {
+                let held = lock(&self.store).held(self.me).unwrap();
+                held.map(|held| held.unread_agents)
+            }
+
             pub(crate) fn record(&self) -> String {
                 serde_json::to_string(&lock(&self.store).held(self.me).unwrap()).unwrap()
             }
@@ -3850,6 +3863,56 @@ pub(crate) mod tests {
                 rig.machine.agents().as_deref() == Some(&[])
             })
             .await;
+        }
+
+        mod unread {
+            use super::*;
+
+            #[tokio::test]
+            async fn an_agy_not_yet_read_is_said_in_the_record_and_no_more_once_read() {
+                let rig = rig(|agy| {
+                    agy.signs_in();
+                    agy.holds_its_answer();
+                });
+                until("the status is asked", || rig.agy.asked() == 1).await;
+                rig.machine.still_holds(&[]).await;
+                assert_eq!(rig.machine.unread(), Some(vec![Provider::Antigravity]));
+
+                rig.agy.answers();
+
+                rig.machine.holds(&[signed_in()]).await;
+                assert_eq!(rig.machine.unread(), Some(Vec::new()));
+            }
+
+            #[tokio::test]
+            async fn an_agy_that_tells_nothing_stays_unread_until_it_is_removed() {
+                let rig = rig(|agy| {
+                    agy.status_exits(7);
+                    agy.prints_version("no version here");
+                });
+                until("the status is asked", || rig.agy.asked() >= 1).await;
+                rig.machine.still_holds(&[]).await;
+                rig.machine.clock.advance(CHECK_EVERY);
+                rig.machine.still_holds(&[]).await;
+                assert_eq!(rig.machine.unread(), Some(vec![Provider::Antigravity]));
+
+                rig.agy.is_removed();
+
+                until("it is not said to be there", || {
+                    rig.machine.clock.advance(CHECK_EVERY);
+                    rig.machine.unread() == Some(Vec::new())
+                })
+                .await;
+            }
+
+            #[tokio::test]
+            async fn a_machine_without_agy_says_nothing_is_unread() {
+                let rig = rig(StandIn::is_removed);
+                rig.machine.holds(&[]).await;
+                rig.machine.clock.advance(CHECK_EVERY);
+                rig.machine.still_holds(&[]).await;
+                assert_eq!(rig.machine.unread(), Some(Vec::new()));
+            }
         }
     }
 

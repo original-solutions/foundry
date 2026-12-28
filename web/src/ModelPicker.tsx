@@ -20,10 +20,11 @@ const chosenRow = "bg-(--set-raised) font-semibold text-(--set-text)";
 function ProviderRail({ current, offered, missing, disabled, onPick }: ProviderChoice) {
   const choices = typeof offered === "boolean" ? (offered ? (["claude", "codex"] as const) : []) : offered;
   const notes = typeof missing === "string" ? [missing] : (missing ?? []);
+  const besideNotes = notes.length > 0 ? "max-md:[@media(max-height:420px)]:w-28" : "";
   return (
     <>
       {choices.length > 0 ? (
-        <div role="group" aria-label="Provider" className="flex w-full shrink-0 flex-col items-start gap-0.5">
+        <div role="group" aria-label="Provider" className={`flex w-full shrink-0 flex-col items-start gap-0.5 ${besideNotes}`}>
           {choices.map((provider) => (
             <button key={provider} type="button" aria-pressed={provider === current} disabled={disabled} onClick={() => onPick(provider)} className={`${row} text-left disabled:opacity-50 ${provider === current ? chosenRow : "text-(--set-muted)"}`}>
               {providerLabel(provider)}
@@ -31,15 +32,19 @@ function ProviderRail({ current, offered, missing, disabled, onPick }: ProviderC
           ))}
         </div>
       ) : (
-        <div data-testid="provider" className={`${row} ${chosenRow}`}>
+        <div data-testid="provider" className={`${row} ${chosenRow} ${besideNotes}`}>
           {providerLabel("claude")}
         </div>
       )}
-      {notes.map((note) => (
-        <p key={note} className="w-full px-2.5 py-1 text-[11px] leading-[15px] break-words text-(--set-dim)">
-          {note}
-        </p>
-      ))}
+      {notes.length > 0 && (
+        <div className="contents max-md:[@media(max-height:420px)]:flex max-md:[@media(max-height:420px)]:min-w-0 max-md:[@media(max-height:420px)]:flex-1 max-md:[@media(max-height:420px)]:flex-col max-md:[@media(max-height:420px)]:gap-0.5">
+          {notes.map((note) => (
+            <p key={note} className="w-full px-2.5 py-1 text-[11px] leading-[15px] break-words text-(--set-dim) max-md:[@media(max-height:420px)]:py-0">
+              {note}
+            </p>
+          ))}
+        </div>
+      )}
     </>
   );
 }
@@ -161,7 +166,7 @@ export function ModelPicker({
       <Popover.Trigger asChild>{trigger(open)}</Popover.Trigger>
       <Popover.Portal>
         <Popover.Content data-page-anchored="" data-testid="model-picker-popover" side="bottom" align="start" sideOffset={3} collisionPadding={8} className={`${popover} max-h-(--radix-popover-content-available-height) w-[460px] max-w-[calc(100vw-16px)] overflow-y-auto max-md:flex-col`}>
-          <div className="mr-[-0.5px] box-content flex w-[119.5px] shrink-0 flex-col items-start gap-0.5 self-stretch border-r border-(--set-border) p-1.5 max-md:mr-0 max-md:mb-[-0.5px] max-md:h-auto max-md:w-[calc(100%-12px)] max-md:border-r-0 max-md:border-b">
+          <div className="mr-[-0.5px] box-content flex w-[119.5px] shrink-0 flex-col items-start gap-0.5 self-stretch border-r border-(--set-border) p-1.5 max-md:mr-0 max-md:mb-[-0.5px] max-md:h-auto max-md:w-[calc(100%-12px)] max-md:border-r-0 max-md:border-b max-md:[@media(max-height:420px)]:flex-row max-md:[@media(max-height:420px)]:items-center">
             <ProviderRail {...(providers ?? { current: "claude", offered: false, onPick: () => {} })} />
           </div>
           <div className="flex min-h-0 min-w-0 flex-1 flex-col items-start self-stretch max-md:w-full">

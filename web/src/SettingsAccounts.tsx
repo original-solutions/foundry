@@ -557,8 +557,10 @@ function AntigravitySection({ state, machines, here }: Pick<PageProps, "state" |
   const { signIn, dialog } = useAntigravitySignIn({ here });
   const heading = useId();
   const rows = machines.flatMap(({ id, name, status }) => {
-    const installs = status === "online" && antigravityOn(state, here, id) === "missing" && installsClis(state, here, id);
-    const agent = state.held[id]?.agents?.find((held) => held.provider === "antigravity") ?? (installs ? ("missing" as const) : undefined);
+    const on = antigravityOn(state, here, id);
+    const installs = status === "online" && on === "missing" && installsClis(state, here, id);
+    const unread = typeof on === "object" ? on : undefined;
+    const agent = state.held[id]?.agents?.find((held) => held.provider === "antigravity") ?? (installs ? ("missing" as const) : unread);
     return agent ? [{ id, name, agent }] : [];
   });
   return (

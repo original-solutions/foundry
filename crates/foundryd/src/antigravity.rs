@@ -11,6 +11,7 @@ pub const OLDEST_VERSION: &str = "1.6.4";
 
 const SSH_VAR: &str = "SSH_CONNECTION";
 const STATUS_WITHIN: Duration = Duration::from_secs(10);
+pub(crate) const VERSION_WITHIN: Duration = Duration::from_secs(10);
 const VERSION_BYTES: usize = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,6 +103,22 @@ async fn status_code(agy: &[String], ssh: bool, within: Duration) -> Option<i32>
     }
 }
 
+pub async fn agy_version(agy: &[String]) -> Option<String> {
+    version_within(agy, false, VERSION_WITHIN)
+        .await
+        .inspect_err(|why| tracing::warn!("Antigravity's version could not be checked: {why}"))
+        .ok()
+}
+
+async fn version_within(agy: &[String], ssh: bool, within: Duration) -> Result<String, String> {
+    printed(agy, "--version", ssh, within)
+        .await?
+        .split_whitespace()
+        .find(|word| numbers(word).is_some())
+        .map(str::to_owned)
+        .ok_or_else(|| "agy --version printed no version".to_owned())
+}
+
 pub async fn agy_read(agy: &[String], env: &AgyEnv) -> Result<AgyRead, String> {
     agy_read_within(agy, env, PROBE_LIMIT).await
 }
@@ -111,13 +128,8 @@ async fn agy_read_within(
     env: &AgyEnv,
     within: Duration,
 ) -> Result<AgyRead, String> {
-    let printed = printed(agy, "--version", env.ssh, within).await?;
-    let version = printed
-        .split_whitespace()
-        .find(|word| numbers(word).is_some())
-        .ok_or("agy --version printed no version")?
-        .to_owned();
-    let models = match self::printed(agy, "models", env.ssh, within).await {
+    let version = version_within(agy, env.ssh, within).await?;
+    let models = match printed(agy, "models", env.ssh, within).await {
         Ok(printed) => printed.lines().filter_map(model_id).collect(),
         Err(why) => {
             tracing::warn!("Antigravity's models could not be read: {why}");
