@@ -1,36 +1,37 @@
-//! Stands in for Claude Code in tests, or for Codex or Antigravity when `codex` or `agy` is the
-//! first argument. It acts out a script of steps and fires hooks by running every command
-//! registered for the event, with the payload on stdin. Claude mode reads them from `--settings`,
-//! Codex mode from `$CODEX_HOME/<profile>.config.toml` for `-p <profile>` (`$HOME/.codex` when
-//! unset), adding `transcript_path` to every payload, and agy mode from `.agents/hooks.json` in
-//! `--add-dir`, with the `statusLine` command from `--settings`.
+//! Stands in for Claude Code in tests, or for Codex, Antigravity or Grok when `codex`, `agy` or
+//! `grok` is the first argument. It acts out a script of steps and fires hooks by running every
+//! command registered for the event, with the payload on stdin. Claude mode reads them from
+//! `--settings`, Codex mode from `$CODEX_HOME/<profile>.config.toml` for `-p <profile>`
+//! (`$HOME/.codex` when unset), agy mode from `.agents/hooks.json` in `--add-dir`, with the
+//! `statusLine` command from `--settings`, and grok mode from `$GROK_HOME/hooks/foundry.json`.
 //!
 //! ```yaml
-//! - wait_input                          # not agy: read one line from stdin; EOF carries on
+//! - wait_input                          # claude, codex: read one line from stdin; EOF carries on
 //! - wait_prompt                         # take one prompt (below)
 //! - first_prompt                        # codex only: the `-- <prompt>` argument, as a prompt
-//! - hook: {event: PreToolUse, tool_name: Bash}   # not agy: extra keys join the payload
-//! - notify: "may I?"                    # not agy: fires Notification with that message
-//! - stop: {last_assistant_message: "done"}       # fires Stop; in agy mode ends the turn
+//! - hook: {event: PreToolUse, tool_name: Bash}   # claude, codex: extra keys join the payload
+//! - notify: "may I?"                    # claude, codex: fires Notification with that message
+//! - stop: {last_assistant_message: "done"}       # fires Stop; in agy and grok ends the turn
 //! - wait_line: "/factory-build"         # read lines until one starts with that; "" takes any
 //! - sleep_ms: 200                       # all modes: also print: "text", print_args, exit: 3
 //! - print_env: ANTHROPIC_AUTH_TOKEN     # prints NAME=value, or "NAME unset"
-//! - sign_in                             # this and the rest agy only: signs `$HOME` in
-//! - run: "ls"                           # a tool that ends; tools need a turn (wait_prompt)
+//! - sign_in                             # agy only: signs `$HOME` in; also at_once: [run: "ls"]
+//! - run: "ls"                           # agy, grok: a tool that ends; tools need a turn
 //! - approval: "ls"                      # a tool that waits for y or yes; else an error, exit 2
 //! - question: {question: "Which?", options: [Red, Blue]}   # any line answers it
-//! - at_once: [run: "ls", approval: "rm x"]       # opens every tool before the first ends
-//! - cancel                              # ends the turn with no Stop
+//! - cancel                              # ends the turn; the rest is grok only, and failed_tool
+//! - fail: {error: rate_limit, message: "wait"}   # or end_turn: no report; also idle_prompt
+//! - late_report: cancel                 # or stop, fail: for the turn with none; also new_session
+//! - spawn_subagent: explore             # then subagent: {subagent_type: explore, tools: [...]}
 //! ```
-//! A script is that list, or a mapping of `steps` and, not in agy mode, `login` (what a login
-//! writes). `models` is what `debug models` prints in Codex mode, and an id-to-name mapping for
-//! `agy models` in agy mode, where `version` is what `--version` prints. The end exits 0.
-//!
-//! `wait_prompt` reads one bracketed paste and its Enter, or one typed line, with echo off, prints
-//! `PROMPT=` and it as JSON, and fires `UserPromptSubmit`. In agy mode it takes the `-i` message
-//! first, fires `PreInvocation`, and ends at `/exit`. `wait_line` prints `LINE=`, fires no hook.
+//! A script is that list, or a mapping of `steps`, `version` (agy, grok), `models` (codex, agy) and
+//! `login` (what a login writes, or `cancelled` in grok mode). The end exits 0. `wait_prompt` reads
+//! one bracketed paste and its Enter, or one typed line, with echo off, prints `PROMPT=` and it as
+//! JSON, and fires `UserPromptSubmit` (agy: `PreInvocation`). Agy and grok take the prompt argument
+//! first, and end at `/exit` and `/quit`. `wait_line` prints `LINE=` and fires no hook.
 
 mod agy;
+mod grok;
 
 use std::collections::BTreeMap;
 use std::io::{BufRead as _, Write as _};
@@ -119,6 +120,7 @@ fn main() -> ExitCode {
     let result = match args.split_first() {
         Some((first, rest)) if first == "codex" => codex(rest),
         Some((first, rest)) if first == "agy" => agy::main(rest),
+        Some((first, rest)) if first == "grok" => grok::main(rest),
         _ => run(Cli::parse()),
     };
     match result {

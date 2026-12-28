@@ -347,8 +347,8 @@ use foundry_proto::state::{SessionState, TerminalState};
 use super::binding;
 use super::building::finish_posted_questions;
 use super::progress::{
-    CHECKS_TIMED_OUT, CiWaiting, PassRecord, Seen, ci_waiting_of, is_lost, parse_machine,
-    read_is_green, read_progress, resume_interrupted, step_text,
+    CHECKS_TIMED_OUT, CiWaiting, GATE_QUEUE_LEFT, PassRecord, SESSION_AT_WORK, Seen, ci_waiting_of,
+    is_lost, parse_machine, read_is_green, read_progress, resume_interrupted, step_text,
 };
 use super::resume::ResumeStep;
 use super::round::stuck_step;
@@ -2681,7 +2681,7 @@ impl Gate<'_, '_> {
             since,
             now: self.ctx.ledger.now_ms(),
         });
-        if since.is_none() {
+        if since.is_none() || self.fresh()?.0.clock_runs() {
             self.write(
                 &Step::GateQueued {
                     attempt,
@@ -3034,7 +3034,13 @@ impl Gate<'_, '_> {
                 };
                 if busy(state, &seen, shown) || turn.is_none() || !seen.pr_reported {
                     if busy(state, &seen, shown) {
-                        super::building::end_machine_wait(self.ctx, self.run, CauseStep::Gate)?;
+                        super::building::end_waits(
+                            self.ctx,
+                            self.run,
+                            &seen,
+                            CauseStep::Gate,
+                            SESSION_AT_WORK,
+                        )?;
                     }
                     return Ok(GateStep::NotReady);
                 }
@@ -3752,7 +3758,15 @@ impl Gate<'_, '_> {
                 // A gate at a host that is not made holds no gate slot (P2c, V9): one placed in
                 // this pass gives back the slot its placement took.
                 let host = matches!(target, Target::Host(_));
+                let leaves_the_queue = || {
+                    if !seen.gate_queue_holds {
+                        return Ok(());
+                    }
+                    let cause = self.cause(GATE_QUEUE_LEFT);
+                    super::building::write_machine_wait_over(ctx, self.run, &cause)
+                };
                 let waits = |slots: &mut Slots, reason: String| {
+                    leaves_the_queue()?;
                     if host && placed_now {
                         slots.gates_free += 1;
                     }
@@ -3766,7 +3780,10 @@ impl Gate<'_, '_> {
                         Err(RunError::Worker(WorkerError::Unreachable(reason))) => {
                             return waits(slots, reason);
                         }
-                        Err(error) => return Err(error),
+                        Err(error) => {
+                            leaves_the_queue()?;
+                            return Err(error);
+                        }
                     }
                 }
                 // A host with no room for the gate's machine keeps the gate where it is, and
@@ -3787,6 +3804,7 @@ impl Gate<'_, '_> {
                             });
                         }
                         slots.gates_free -= 1;
+                        leaves_the_queue()?;
                     }
                 }
                 return match self.create_gate(&req, target, request)? {

@@ -79,6 +79,7 @@ fn a_run_waiting_for_checks_is_open_to_merge_on_the_first_pass_after_a_minute() 
 #[test]
 fn a_conflicting_run_has_no_other_reason() {
     let (mut rig, run) = gated(RUNNING, "DIRTY");
+    rig.fleet_settings(|f| f.max_runs = 0);
     rig.hub.lock().mergeable.insert(12, "CONFLICTING".into());
     rig.pass();
     let live = live(&rig, &run);

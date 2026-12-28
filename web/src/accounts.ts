@@ -1,5 +1,5 @@
 import { post, refused, type MachineHeld } from "./api";
-import { AGENT_PROVIDERS_SINCE, ANTIGRAVITY_OPEN, ANTIGRAVITY_SINCE, CODEX_OPEN, EFFORTS, INSTALL_CLI_SINCE, KNOWN_MODELS } from "./generated/limits";
+import { AGENT_PROVIDERS_SINCE, ANTIGRAVITY_OPEN, ANTIGRAVITY_SINCE, CODEX_OPEN, EFFORTS, GROK_OPEN, GROK_SINCE, INSTALL_CLI_SINCE, KNOWN_MODELS } from "./generated/limits";
 import type { AccountKind, AccountRecord, AccountSettings, AccountStatus, AgentHeld, AgentHeldModel, IdentityKey, Plan, Provider, SessionDefaults } from "./generated/wire";
 import { plural } from "./labels";
 import { Unconfirmed } from "./machineSecrets";
@@ -53,13 +53,19 @@ export function groupAccounts(records: AccountRecord[] | undefined, settings: Ac
   return { enabled: all.filter((i) => !disabled.has(i.identity)), disabled: all.filter((i) => disabled.has(i.identity)) };
 }
 
+const heldGrok = (record: AccountRecord) => record.provider === "grok" && !record.removed;
+
+const listed = (names: string[]) => (names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names.join());
+
 export function accountsSummary(records: AccountRecord[] | undefined, settings: AccountSettings | undefined): string {
   const providers: Provider[] = CODEX_OPEN.sessions ? ["claude", "codex"] : ["claude"];
   const used = providers.map((provider) => ({ provider, enabled: groupAccounts(records, settings, undefined, provider).enabled })).filter((p) => p.enabled.length > 0);
-  if (used.length === 0) return "None";
   const enabled = used.flatMap((p) => p.enabled);
+  const grok = GROK_OPEN ? (records ?? []).filter(heldGrok).length : 0;
+  const names = [...used.map((p) => providerLabel(p.provider)), ...(grok > 0 ? [providerLabel("grok")] : [])];
+  if (names.length === 0) return "None";
   const atLimit = enabled.filter((i) => i.signins.some((s) => s.record.status === "at_limit")).length;
-  const line = `${used.map((p) => providerLabel(p.provider)).join(" and ")} · ${plural(enabled.length, "account")}`;
+  const line = `${listed(names)} · ${plural(enabled.length + grok, "account")}`;
   return atLimit > 0 ? `${line} · ${atLimit} at limit` : line;
 }
 
@@ -69,7 +75,7 @@ export function sessionDefaults(settings: AccountSettings | undefined): SessionD
 
 export const startEffort = (effort: string) => (EFFORTS.includes(effort) ? effort : "high");
 
-const providerNames: Record<string, string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
+const providerNames: Record<string, string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", grok: "Grok" };
 
 export const providerLabel = (provider: string) => providerNames[provider] ?? provider;
 
@@ -77,7 +83,7 @@ const payLabels: Partial<Record<AccountKind, string>> = { subscription: "Subscri
 
 export const payLabel = (kind: AccountKind): string | undefined => payLabels[kind];
 
-export type SessionProvider = "claude" | "codex" | "antigravity";
+export type SessionProvider = "claude" | "codex" | "antigravity" | "grok";
 
 export interface AgentFleet {
   synced: boolean;
@@ -98,14 +104,26 @@ export function codexOn(fleet: AgentFleet | undefined, here: string | undefined,
   return codex ?? (held.unread_agents?.includes("codex") ? undefined : "missing");
 }
 
-export function antigravityOn(fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): AgentHeld | "missing" | "older" | undefined {
-  if (!ANTIGRAVITY_OPEN || !fleet?.synced || machine === undefined) return undefined;
+type ProviderOn = AgentHeld | "missing" | "older" | undefined;
+
+function agentSince(provider: Provider, since: number, fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): ProviderOn {
+  if (!fleet?.synced || machine === undefined) return undefined;
   const held = fleet.held[machine];
   const speaks = protocolOf(fleet, here, machine);
   if (speaks === undefined) return undefined;
-  if (speaks < ANTIGRAVITY_SINCE) return "older";
+  if (speaks < since) return "older";
   if (held === undefined) return undefined;
-  return held.agents?.find((agent) => agent.provider === "antigravity") ?? "missing";
+  return held.agents?.find((agent) => agent.provider === provider) ?? "missing";
+}
+
+export const antigravityOn = (fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): ProviderOn =>
+  ANTIGRAVITY_OPEN ? agentSince("antigravity", ANTIGRAVITY_SINCE, fleet, here, machine) : undefined;
+
+export function grokOn(fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): ProviderOn {
+  if (!GROK_OPEN) return undefined;
+  const on = agentSince("grok", GROK_SINCE, fleet, here, machine);
+  const unread = machine !== undefined && fleet?.held[machine]?.unread_agents?.includes("grok");
+  return on === "missing" && unread ? undefined : on;
 }
 
 export function installsClis(fleet: AgentFleet | undefined, here: string | undefined, machine: string): boolean {
@@ -134,23 +152,31 @@ export function codexPick(reported: AgentHeldModel[] | undefined, model: string 
 export const CODEX_SKILLS = "Codex reads its own skills folder, not this machine's skills hub.";
 export const ANTIGRAVITY_SKILLS = "Antigravity reads its own skills folder, not this machine's skills hub.";
 
+export const GROK_DEFAULT_MODEL = "Grok's own default";
+
+export const GROK_SKILLS = "Grok reads its own skills folders, not this machine's skills hub.";
+
 export const notInstalled = (provider: SessionProvider, machine: string) => `${providerLabel(provider)} is not installed on ${machine}.`;
 
-export const olderForAntigravity = (machine: string) => `${machine} runs an older Foundry, which cannot run Antigravity. Update it first.`;
+const olderFor = (provider: SessionProvider, machine: string) => `${machine} runs an older Foundry, which cannot run ${providerLabel(provider)}. Update it first.`;
+
+export const olderForAntigravity = (machine: string) => olderFor("antigravity", machine);
+
+export const olderForGrok = (machine: string) => olderFor("grok", machine);
 
 export interface AgentsOn {
-  agents: { codex?: AgentHeld; antigravity?: AgentHeld };
+  agents: { codex?: AgentHeld; antigravity?: AgentHeld; grok?: AgentHeld };
   offered: SessionProvider[];
   missing: string[];
 }
 
 export function agentsOn(fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined, name: string): AgentsOn {
   const on: AgentsOn = { agents: {}, offered: [], missing: [] };
-  const found = { codex: codexOn(fleet, here, machine), antigravity: antigravityOn(fleet, here, machine) };
-  for (const provider of ["codex", "antigravity"] as const) {
+  const found = { codex: codexOn(fleet, here, machine), antigravity: antigravityOn(fleet, here, machine), grok: grokOn(fleet, here, machine) };
+  for (const provider of ["codex", "antigravity", "grok"] as const) {
     const agent = found[provider];
     if (agent === "missing") on.missing.push(notInstalled(provider, name));
-    else if (agent === "older") on.missing.push(olderForAntigravity(name));
+    else if (agent === "older") on.missing.push(olderFor(provider, name));
     else if (agent !== undefined) {
       on.agents[provider] = agent;
       on.offered.push(provider);
@@ -188,6 +214,32 @@ export function antigravityRefusal(agent: AgentHeld, machine: string): Antigravi
     return { words: `Antigravity CLI on ${machine} is ${agent.version}. Foundry needs ${ANTIGRAVITY_LEAST} or later. Run \`agy update\` there.` };
   }
   return agent.signed_in === false ? { words: `Antigravity is not signed in on ${machine}.`, signIn: true } : undefined;
+}
+
+const GROK_LEAST = "1.0.116";
+
+export const GROK_HELP = "A Grok plan runs the sessions you start on this machine. Use your own plan: xAI does not allow an account to be shared.";
+
+export const grokAccounts = (records: AccountRecord[] | undefined, machine: string): AccountRecord[] =>
+  (records ?? []).filter((record) => heldGrok(record) && record.owner === machine).sort((a, b) => a.email.localeCompare(b.email) || (a.identity < b.identity ? -1 : 1));
+
+export interface GrokRefusal {
+  words: string;
+  button?: keyof typeof GROK_BUTTONS;
+}
+
+export const GROK_BUTTONS = { add: "Add account", sign_in: "Sign in again", try_again: "Try again" } as const;
+
+export function grokRefusal(agent: AgentHeld, machine: string, account: AccountRecord | undefined): GrokRefusal | undefined {
+  if (agent.version !== undefined && olderThan(agent.version, GROK_LEAST)) {
+    return { words: `Grok on ${machine} is ${agent.version}. Foundry needs ${GROK_LEAST} or later. Run \`grok update\` there.` };
+  }
+  if (account === undefined) return { words: `No Grok account on ${machine}.`, button: "add" };
+  if (account.status === "signed_out") return { words: `${account.email} is signed out on ${machine}.`, button: "sign_in" };
+  if (account.status === "failed") {
+    return { words: `${account.email} has completed no turn on ${machine} since it was added or since the vendor refused it. Try again, or check the account with its vendor.`, button: "try_again" };
+  }
+  return undefined;
 }
 
 export { EFFORTS, KNOWN_MODELS };
@@ -244,7 +296,7 @@ export interface SignInStarted {
 
 export type SignInOutcome = { state: "pending" } | { state: "machine_signed_in" } | { state: "signed_in"; email: string; plan?: Plan } | { state: "duplicate"; email: string } | { state: "failed"; reason: string };
 
-export type SignInRequest = { provider: "claude" } | { provider: "antigravity" } | { provider: "codex"; label: string; device_auth?: true };
+export type SignInRequest = { provider: "claude" } | { provider: "antigravity" } | { provider: "codex" | "grok"; label: string; device_auth?: true };
 
 export interface KeyRequest {
   provider: Provider;
@@ -265,6 +317,8 @@ async function answer<T>(path: string, body?: unknown): Promise<T> {
 }
 
 export const startSignIn = (machine: string, request: SignInRequest = { provider: "claude" }) => answer<SignInStarted>(signInPath(machine), request);
+
+export const removeAccount = (machine: string, id: string) => answer<unknown>(`${accountsPath(machine)}/${encodeURIComponent(id)}/remove`);
 
 const keyAnswerWithin = 60_000;
 
