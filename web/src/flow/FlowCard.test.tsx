@@ -16,7 +16,7 @@ import { button, primaryButton } from "../Modal";
 import { FlowCard, Head } from "./FlowCard";
 import { clearFlowFilter, setFlowFilter } from "./filter";
 import { look } from "./look";
-import type { Column, FlowCard as Placed, FlowTerminal } from "./place";
+import type { Column, FlowCard as Placed, FlowSession, FlowShadow, FlowTerminal } from "./place";
 import { leadOf } from "./cardText";
 
 const NOW = 1_800_000_000_000;
@@ -220,6 +220,32 @@ describe("flow card session rows", () => {
     const [row] = rows(card);
     expect(row.className.split(" ")).toContain("flex-wrap");
     expect(within(row).getByText("Idle").parentElement?.className.split(" ")).toContain("ml-auto");
+  });
+});
+
+describe("shadow council rows", () => {
+  const seat = (name: string, state: SessionState, k: number, minutes = 3) => sessionRow(state, { session: `${name}${k}`, terminal: `t-${name}${k}`, workspace: `x${k}`, seat: name, since: NOW - minutes * MIN }) as FlowSession;
+  const council = (k: number, state: SessionState = "working"): FlowShadow => {
+    const seats = [seat("correctness", "working", k), seat("shipping risk", state, k, 8), seat("intent", "idle", k)];
+    return { number: k, workspace: `x${k}`, seats, top: seats[1] };
+  };
+
+  it("shows one row per council after the sessions and before the shells, with no model", () => {
+    const own = sessionRow("working");
+    const box = show(runCard(liveRun({}), "building", { workspaces: [{ workspace: view(), machine: studio }], terminals: [own, shellRow("running")], lead: own, shadows: [council(1), council(2, "waiting_for_you")] }));
+    expect(rows(box).map((row) => row.textContent)).toEqual(["claudeopusWorking14m", "shadow council 1Working8m", "shadow council 2Waiting for you8m", "shellOpen"]);
+    expect(dot(rows(box)[2]).className).toBe(dot(rows(box)[1]).className.replace("--flow-accent", "--flow-warn"));
+  });
+
+  it("shows the rows on a run with no other terminal", () => {
+    expect(rows(show(runCard(liveRun({}), "building", { shadows: [council(1)] })))).toHaveLength(1);
+  });
+
+  it("titles a shadow's own card by its council and issue, with the one row", () => {
+    const { seats, ...rest } = council(1);
+    const box = show(placed({ title: "Shadow council 1 · #12", workspaces: [{ workspace: view({ id: "x1", name: "fac/12-1-s1" }), machine: studio }], terminals: seats, lead: seats[0], shadows: [{ seats, ...rest }] }));
+    expect(box.getAttribute("aria-label")).toBe("Shadow council 1 · #12");
+    expect(rows(box).map((row) => row.textContent)).toEqual(["shadow council 1Working8m"]);
   });
 });
 

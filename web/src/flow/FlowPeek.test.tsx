@@ -13,7 +13,7 @@ import type { RunQueue, RunRuling } from "../generated/wire";
 import { FlowCard } from "./FlowCard";
 import { FactoryContext } from "../factory";
 import { FlowPeek } from "./FlowPeek";
-import type { Column, FlowCard as Placed, FlowTerminal } from "./place";
+import type { Column, FlowCard as Placed, FlowSession, FlowShadow, FlowTerminal } from "./place";
 
 const panes = vi.hoisted(() => ({ seen: [] as Record<string, unknown>[] }));
 
@@ -500,6 +500,56 @@ describe("flow peek manual pull request and empty workspace", () => {
     await peek(placed({ terminals: [shellRow("running")], lead: undefined }));
     expect(rows()).toHaveLength(1);
     expect(screen.queryByText("No terminals in this workspace")).toBeNull();
+  });
+});
+
+const councilSeat = (name: string, k: number) => sessionRow("working", { session: `${name}${k}`, terminal: `t-${name}${k}`, workspace: `x${k}`, seat: name }) as FlowSession;
+const council = (k: number): FlowShadow => {
+  const seats = ["correctness", "shipping risk", "intent"].map((name) => councilSeat(name, k));
+  return { number: k, workspace: `x${k}`, seats, top: seats[0] };
+};
+
+describe("shadow councils in the peek", () => {
+  const group = (k: number) => screen.getByRole("list", { name: `Shadow council ${k}` });
+  const names = (list: HTMLElement) => within(list).getAllByRole("button", { expanded: false }).map((row) => row.textContent);
+
+  it("groups the seats below the run's own terminals, which stay counted and open alone", async () => {
+    const { drawer } = await peek(runCard({ step: "building" }, "building", { shadows: [council(1), council(2)] }));
+    expect(within(drawer).getByText("2 sessions · foundry-studio · login-fix")).toBeDefined();
+    for (const k of [1, 2]) {
+      const head = within(drawer).getByRole("heading", { name: `Shadow council ${k}` });
+      expect(within(head.parentElement as HTMLElement).getByText("decides nothing").className).toContain("text-(--flow-dim)");
+      expect(names(group(k))).toEqual(["correctnessopusWorking", "shipping riskopusWorking", "intentopusWorking"]);
+    }
+    expect(rows()).toHaveLength(2);
+    expect(within(rows()[0]).getByRole("button", { expanded: true }).textContent).toContain("claude");
+    expect(rows()[1].compareDocumentPosition(group(1)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(drawer).getByRole("link", { name: "Open workspace" }).getAttribute("href")).toBe("/terminals/t1");
+  });
+
+  it("opens a seat's terminal in its row", async () => {
+    await peek(runCard({ step: "building" }, "building", { shadows: [council(1)] }));
+    fireEvent.click(within(group(1)).getByRole("button", { name: /intent/ }));
+    expect(within(group(1)).getByRole("button", { expanded: true }).textContent).toContain("intent");
+    expect(panes.seen.at(-1)).toMatchObject({ id: "t-intent1" });
+  });
+
+  it("reads No workspace on this fleet over the groups of a run with no other workspace", async () => {
+    const { drawer } = await peek(runCard({ step: "building" }, "building", { workspaces: [], terminals: [], lead: undefined, shadows: [council(1)] }));
+    const none = within(drawer).getByText("No workspace on this fleet");
+    expect(none.compareDocumentPosition(group(1)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    for (const name of ["Changes", "New session", "New shell", "Archive"]) expect(within(drawer).queryByRole("button", { name })).toBeNull();
+    expect(within(drawer).queryByRole("link", { name: "Open workspace" })).toBeNull();
+  });
+
+  it("shows a shadow's own card by name, with its seats in the one group", async () => {
+    const own = council(1);
+    const { drawer } = await peek(placed({ title: "Shadow council 1 · #12", workspaces: [{ workspace: view({ id: "x1", name: "fac/12-1-s1" }), machine: studio }], terminals: own.seats, lead: own.seats[0], shadows: [own] }));
+    expect(within(drawer).getByRole("heading", { level: 2 }).textContent).toBe("Shadow council 1 · #12");
+    expect(screen.queryByRole("list", { name: "Terminals" })).toBeNull();
+    expect(within(drawer).queryByText("No terminals in this workspace")).toBeNull();
+    expect(within(group(1)).getAllByRole("button", { name: /Working/ })).toHaveLength(3);
+    expect(within(group(1)).getByRole("button", { expanded: true }).textContent).toContain("correctness");
   });
 });
 
@@ -1500,6 +1550,13 @@ describe("flow peek v2 links, workspace actions and terminal controls", () => {
     Object.defineProperty(document, "execCommand", { configurable: true, writable: true, value: exec });
     return exec;
   };
+
+  it("keeps the workspace actions on a shadow council's own card", async () => {
+    const own = council(1);
+    const machine = fleet(view({ id: "x1", name: "fac/12-1-s1" }));
+    await peekOn(on(machine, { title: "Shadow council 1 · #12", terminals: own.seats, lead: own.seats[0], shadows: [own] }), [machine]);
+    expect(names(workspaceRow())).toEqual(["Changes", "New session", "New shell", "Archive"]);
+  });
 
   it("puts a workspace actions row directly under the Workspace head, with Changes, New session and New shell, then Archive at right", async () => {
     const machine = fleet(fleetView());

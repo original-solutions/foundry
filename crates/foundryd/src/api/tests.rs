@@ -9202,6 +9202,74 @@ mod council_seat {
                 .contains(&gate)
         );
     }
+
+    mod seat_name {
+        use foundry_proto::settings::CouncilLens;
+
+        use super::*;
+        use crate::api::council_review::{CouncilHost, LiveCouncil};
+        use crate::test_log::Logged;
+
+        async fn seated(daemon: &Daemon, lens: CouncilLens) -> SessionId {
+            let project = daemon.project();
+            let workspace = daemon.create_workspace(project, "seat").await;
+            let start = crate::sessions::factory::CouncilStart {
+                project,
+                lens,
+                model: MODEL.into(),
+                effort: "high".into(),
+            };
+            let first = crate::factory::messages::Message {
+                line: "Review the change.".into(),
+                body: None,
+            };
+            LiveCouncil::new(daemon.workspaces.clone(), daemon.sessions.clone())
+                .start(workspace, start, first)
+                .await
+                .unwrap()
+        }
+
+        #[tokio::test]
+        async fn a_seats_record_is_named_by_its_lens() {
+            for (lens, name) in [
+                (CouncilLens::Correctness, "correctness"),
+                (CouncilLens::ShippingRisk, "shipping risk"),
+                (CouncilLens::Intent, "intent"),
+            ] {
+                let daemon = Daemon::new("- wait_input\n").await;
+                let seat = seated(&daemon, lens).await;
+                assert_eq!(
+                    session_record(&daemon, seat).body.name.as_deref(),
+                    Some(name)
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_seat_whose_name_cannot_be_written_still_starts() {
+            let daemon = Daemon::new("- wait_input\n").await;
+            let logged = Logged::default();
+            let _capture = logged.capture();
+            rusqlite::Connection::open(daemon.data.path().join("store.sqlite"))
+                .unwrap()
+                .execute_batch(
+                    "CREATE TRIGGER refuse_name BEFORE UPDATE ON records
+                     WHEN new.record LIKE '%shipping risk%'
+                     BEGIN SELECT RAISE(ABORT, 'no name'); END;",
+                )
+                .unwrap();
+            let seat = seated(&daemon, CouncilLens::ShippingRisk).await;
+            assert_eq!(session_record(&daemon, seat).body.name, None);
+            assert!(daemon.sessions.is_factory(seat).is_some());
+            let warnings = logged.warnings();
+            assert!(
+                warnings
+                    .iter()
+                    .any(|w| w.contains("a council seat could not be named")),
+                "{warnings:?}"
+            );
+        }
+    }
 }
 
 mod skill_placement {
