@@ -7,7 +7,7 @@ use crate::factory::runs::progress::UNREACHABLE_FOR;
 use crate::factory::runs::testing::{
     ON_CODEX, codex_choice, codex_key, first_codex_key, holds_codex,
 };
-use foundry_proto::factory::{AccountStatus, AgentCan, Provider};
+use foundry_proto::factory::{AccountStatus, AgentCan, ClaudeCode, MachineHeld, Provider};
 
 fn second() -> MachineId {
     MachineId(uuid::Uuid::from_u128(0x3))
@@ -297,14 +297,14 @@ fn claimed_before_its_launch(rig: &Rig) -> RunId {
     run
 }
 
-fn builder_gone_for(span: Duration) -> StoreView {
+fn builder_gone_for(span: Duration, held: MachineHeld) -> StoreView {
     StoreView::builder()
         .online(me())
         .online(second())
         .unreachable(builder_machine(), span)
         .sample(sample(builder_machine(), 0))
         .sample(sample(second(), 1))
-        .held(builder_machine(), holds_codex(AgentCan::default()))
+        .held(builder_machine(), held)
         .held(
             second(),
             holds_codex(AgentCan {
@@ -333,19 +333,15 @@ fn count(rig: &Rig, run: &RunId, step: &str) -> usize {
 
 const CANNOT_BUILD: &str = "builder has not reported that it can run a Codex build.";
 
-#[test]
-fn a_claim_held_for_codex_moves_once_its_machine_is_long_unreachable() {
-    let mut rig = Rig::new();
-    with_second(&mut rig);
-    rig.fleet_settings(|f| f.codex = Some(codex_choice()));
+fn is_held_then_moves(mut rig: Rig, held: &MachineHeld, says: &str, decided: &str) {
     let run = claimed_before_its_launch(&rig);
-    rig.view = builder_gone_for(UNREACHABLE_FOR - Duration::from_secs(1));
+    rig.view = builder_gone_for(UNREACHABLE_FOR - Duration::from_secs(1), held.clone());
     let report = rig.pass();
-    assert!(format!("{report:?}").contains(CANNOT_BUILD), "{report:?}");
+    assert!(format!("{report:?}").contains(says), "{report:?}");
     assert!(targets(&rig).is_empty(), "{report:?}");
-    assert_eq!(count(&rig, &run, ON_CODEX), 0);
+    assert_eq!(count(&rig, &run, decided), 0);
 
-    rig.view = builder_gone_for(UNREACHABLE_FOR);
+    rig.view = builder_gone_for(UNREACHABLE_FOR, held.clone());
     rig.worker
         .inner
         .on_create(Err(WorkerError::Unreachable("gone".into())));
@@ -353,11 +349,40 @@ fn a_claim_held_for_codex_moves_once_its_machine_is_long_unreachable() {
     let said: Vec<String> = (0..2).map(|_| format!("{:?}", rig.pass())).collect();
     let moved = format!("claim-moved {}", second());
     assert_eq!(count(&rig, &run, &moved), 1, "{said:#?}");
-    assert_eq!(count(&rig, &run, ON_CODEX), 1, "{said:#?}");
+    assert_eq!(count(&rig, &run, decided), 1, "{said:#?}");
     assert_eq!(
         targets(&rig).last(),
         Some(&Target::Machine(second())),
         "{said:#?}"
+    );
+}
+
+#[test]
+fn a_claim_held_for_codex_moves_once_its_machine_is_long_unreachable() {
+    let mut rig = Rig::new();
+    with_second(&mut rig);
+    rig.fleet_settings(|f| f.codex = Some(codex_choice()));
+    is_held_then_moves(
+        rig,
+        &holds_codex(AgentCan::default()),
+        CANNOT_BUILD,
+        ON_CODEX,
+    );
+}
+
+#[test]
+fn a_claim_held_for_claude_moves_once_its_machine_is_long_unreachable() {
+    let mut rig = Rig::new();
+    with_second(&mut rig);
+    let held = MachineHeld {
+        claude: Some(ClaudeCode { version: None }),
+        ..holds_codex(AgentCan::default())
+    };
+    is_held_then_moves(
+        rig,
+        &held,
+        "builder: Claude Code version unknown",
+        "launch-model opus",
     );
 }
 
