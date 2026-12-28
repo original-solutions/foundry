@@ -1,14 +1,259 @@
-use serde_json::Value;
+use std::collections::HashSet;
 
-use super::state::Hook;
+use serde_json::{Map, Value};
+
+use super::state::{Hook, IDLE_KIND};
+
+const QUESTIONS: [&str; 2] = ["ask_user_question", "AskQuestion"];
+
+const ASKED: &str = "Grok asks a question";
+
+const INTERRUPT: &str = "Interrupt";
+
+const UNKNOWN: &str = "unknown";
+
+const FAILURES: [&str; 5] = [
+    "authentication_failed",
+    "billing_error",
+    "rate_limit",
+    "server_error",
+    UNKNOWN,
+];
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Asker {
+    Main,
+    Subagent(String),
+}
 
 #[derive(Default)]
-pub struct GrokEvents;
+pub struct GrokEvents {
+    conversation: Option<String>,
+    prompts: Vec<String>,
+    turn_ended: bool,
+    waits: HashSet<Asker>,
+}
 
 impl GrokEvents {
-    pub fn translate(&mut self, _payload: Value) -> Option<(Hook, Value)> {
-        None
+    pub fn translate(&mut self, payload: Value) -> Option<(Hook, Value)> {
+        let event = event_of(&payload)?;
+        if payload
+            .get("subagentType")
+            .is_some_and(|kind| !kind.is_null())
+        {
+            return self.of_a_subagent(event, &payload);
+        }
+        match event {
+            Hook::SessionStart => Some(self.started(&payload)),
+            Hook::UserPromptSubmit => Some(self.prompted(&payload)),
+            Hook::PreToolUse if asks(&payload) => {
+                self.wait(Asker::Main);
+                Some(asked(common(Hook::Notification, &payload), ASKED))
+            }
+            Hook::PreToolUse | Hook::PostToolUse => self.used_a_tool(event, &payload),
+            Hook::Notification => self.notified(&payload),
+            Hook::Stop if text(&payload, "reason") == Some("end_turn") => {
+                self.ended(&payload)?;
+                let mut given = common(Hook::Stop, &payload);
+                copy_text(&mut given, &payload, "last_assistant_message");
+                copy_background(&mut given, &payload);
+                Some((Hook::Stop, given.into()))
+            }
+            Hook::StopFailure => {
+                self.ended(&payload)?;
+                let class = text(&payload, "error")
+                    .filter(|class| FAILURES.contains(class))
+                    .unwrap_or(UNKNOWN);
+                let mut given = common(Hook::StopFailure, &payload);
+                given.insert("error".into(), class.into());
+                copy_background(&mut given, &payload);
+                Some((Hook::StopFailure, given.into()))
+            }
+            Hook::Interrupt => {
+                self.ended(&payload)?;
+                let mut given = common(event, &payload);
+                given.insert("hook_event_name".into(), INTERRUPT.into());
+                Some((event, given.into()))
+            }
+            _ => None,
+        }
     }
+
+    fn started(&mut self, payload: &Value) -> (Hook, Value) {
+        if self.conversation.is_none() {
+            self.turn_ended = true;
+        }
+        self.waits.remove(&Asker::Main);
+        self.converse(payload);
+        let mut given = common(Hook::SessionStart, payload);
+        copy_text(&mut given, payload, "source");
+        (Hook::SessionStart, given.into())
+    }
+
+    fn prompted(&mut self, payload: &Value) -> (Hook, Value) {
+        self.converse(payload);
+        if let Some(prompt) = text(payload, "promptId") {
+            self.prompts.push(prompt.to_owned());
+        }
+        self.turn_ended = false;
+        self.waits.clear();
+        let mut given = common(Hook::UserPromptSubmit, payload);
+        copy_text(&mut given, payload, "prompt");
+        (Hook::UserPromptSubmit, given.into())
+    }
+
+    fn converse(&mut self, payload: &Value) {
+        let Some(id) = text(payload, "session_id") else {
+            return;
+        };
+        if self.conversation.as_deref() != Some(id) {
+            self.conversation = Some(id.to_owned());
+            self.prompts.clear();
+            self.waits.clear();
+        }
+    }
+
+    fn used_a_tool(&mut self, hook: Hook, payload: &Value) -> Option<(Hook, Value)> {
+        self.turn_ended = false;
+        self.waits.remove(&Asker::Main);
+        if !self.waits.is_empty() {
+            return None;
+        }
+        let mut given = common(hook, payload);
+        copy_text(&mut given, payload, "tool_name");
+        if let Some(input) = payload.get("tool_input").filter(|input| input.is_object()) {
+            given.insert("tool_input".into(), input.clone());
+        }
+        Some((hook, given.into()))
+    }
+
+    fn notified(&mut self, payload: &Value) -> Option<(Hook, Value)> {
+        let given = common(Hook::Notification, payload);
+        match text(payload, "notification_type")? {
+            "permission_prompt" => {
+                self.wait(Asker::Main);
+                let message = text(payload, "message").unwrap_or("Grok asks for approval");
+                Some(asked(given, message))
+            }
+            IDLE_KIND => {
+                if self.waits.is_empty() {
+                    self.turn_ended = true;
+                }
+                Some((Hook::IdlePrompt, given.into()))
+            }
+            _ => None,
+        }
+    }
+
+    fn ended(&mut self, payload: &Value) -> Option<()> {
+        let replaced = text(payload, "session_id")
+            .zip(self.conversation.as_deref())
+            .is_some_and(|(reported, newest)| reported != newest);
+        let late = text(payload, "promptId").is_some_and(|reported| {
+            self.prompts.iter().any(|prompt| prompt == reported)
+                && self.prompts.last().is_some_and(|newest| newest != reported)
+        });
+        if replaced || late {
+            return None;
+        }
+        self.turn_ended = true;
+        self.waits.clear();
+        Some(())
+    }
+
+    fn of_a_subagent(&mut self, event: Hook, payload: &Value) -> Option<(Hook, Value)> {
+        let asker = text(payload, "session_id").map(|id| Asker::Subagent(id.to_owned()));
+        match event {
+            Hook::PreToolUse if asks(payload) => {
+                self.wait(asker.unwrap_or(Asker::Main));
+                Some(asked(self.for_a_subagent(Hook::Notification), ASKED))
+            }
+            Hook::SessionStart
+            | Hook::UserPromptSubmit
+            | Hook::PreToolUse
+            | Hook::PostToolUse
+            | Hook::Stop
+            | Hook::StopFailure
+            | Hook::Interrupt
+            | Hook::SessionEnd => {
+                let ended = self.waits.remove(&asker?);
+                (ended && self.waits.is_empty()).then(|| {
+                    (
+                        Hook::PostToolUse,
+                        self.for_a_subagent(Hook::PostToolUse).into(),
+                    )
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn for_a_subagent(&self, hook: Hook) -> Map<String, Value> {
+        let mut given = named(hook);
+        if let Some(conversation) = &self.conversation {
+            given.insert("session_id".into(), conversation.as_str().into());
+        }
+        given
+    }
+
+    fn wait(&mut self, asker: Asker) {
+        if !self.turn_ended {
+            self.waits.insert(asker);
+        }
+    }
+}
+
+fn event_of(payload: &Value) -> Option<Hook> {
+    Some(match text(payload, "hook_event_name")? {
+        "PostToolUseFailure" => Hook::PostToolUse,
+        "StopCancelled" => Hook::Interrupt,
+        name => Hook::from_name(name),
+    })
+}
+
+fn asks(payload: &Value) -> bool {
+    text(payload, "tool_name").is_some_and(|tool| QUESTIONS.contains(&tool))
+}
+
+fn asked(mut given: Map<String, Value>, message: &str) -> (Hook, Value) {
+    given.insert("message".into(), message.into());
+    (Hook::Notification, given.into())
+}
+
+fn named(hook: Hook) -> Map<String, Value> {
+    Map::from_iter([("hook_event_name".to_owned(), hook.name().into())])
+}
+
+fn common(hook: Hook, payload: &Value) -> Map<String, Value> {
+    let mut given = named(hook);
+    for field in ["session_id", "transcript_path", "cwd"] {
+        copy_text(&mut given, payload, field);
+    }
+    given
+}
+
+fn copy_text(given: &mut Map<String, Value>, payload: &Value, field: &str) {
+    if let Some(value) = text(payload, field) {
+        given.insert(field.to_owned(), value.into());
+    }
+}
+
+fn copy_background(given: &mut Map<String, Value>, payload: &Value) {
+    for (grok, claude) in [
+        ("backgroundTasks", "background_tasks"),
+        ("sessionCrons", "session_crons"),
+    ] {
+        if let Some(value) = payload.get(grok).filter(|value| value.is_array()) {
+            given.insert(claude.to_owned(), value.clone());
+        }
+    }
+}
+
+fn text<'a>(payload: &'a Value, field: &str) -> Option<&'a str> {
+    payload
+        .get(field)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
 }
 
 #[cfg(test)]
@@ -378,6 +623,15 @@ mod tests {
                     ))
                 );
                 assert_eq!(session.state, WaitingForYou);
+            }
+        }
+
+        #[test]
+        fn a_request_for_approval_without_a_message_still_says_what_it_is() {
+            for message in [json!(null), json!(""), json!(7)] {
+                let (hook, given) = alone(with(approval(), json!({"message": message}))).unwrap();
+                assert_eq!(hook, Hook::Notification);
+                assert_eq!(given["message"], "Grok asks for approval");
             }
         }
 

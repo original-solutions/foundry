@@ -10,7 +10,7 @@ use super::result_line;
 pub const IDLE_MESSAGE: &str = "Claude is waiting for your input";
 
 /// The `notification_type` of that notice.
-const IDLE_KIND: &str = "idle_prompt";
+pub const IDLE_KIND: &str = "idle_prompt";
 
 /// The kinds of background work, as a `Stop`'s `background_tasks` names them, that hold a
 /// session at work: background agents that end on their own and then wake the main thread. A
@@ -240,6 +240,7 @@ pub fn next_state(state: SessionState, event: Event) -> SessionState {
             Hook::Notification if matches!(state, Starting | Working | Stuck) => WaitingForYou,
             Hook::Stop | Hook::StopFailure | Hook::Interrupt => Idle,
             Hook::StopAwaitingBackground => Working,
+            Hook::IdlePrompt if matches!(state, Working | Stuck) => Idle,
             Hook::SessionStart
             | Hook::Notification
             | Hook::IdleNotice
