@@ -485,6 +485,14 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     stopped
 }
 
+fn service_path(home: &Path, exe: &Path) -> PathBuf {
+    if update::from_current(home, exe, env!("CARGO_PKG_VERSION")) {
+        home.join("current/foundryd")
+    } else {
+        exe.to_path_buf()
+    }
+}
+
 pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     let NodeConfig {
         home,
@@ -572,7 +580,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             claude: claude.clone(),
             codex: codex.clone(),
             agy,
-            foundryd: exe.clone(),
+            foundryd: service_path(&home, &exe),
             claude_json,
             hook_port: port,
             gateway_url: gateway_url.clone(),
@@ -2492,6 +2500,20 @@ mod tests {
             std::fs::write(folder.join("foundryd"), "").unwrap();
             update::point_current(home, version).unwrap();
             folder.join("foundryd").canonicalize().unwrap()
+        }
+
+        #[test]
+        fn only_a_daemon_that_runs_from_current_is_named_by_the_link() {
+            let dir = tempfile::tempdir().unwrap();
+            let exe = installed(dir.path());
+            let other = dir.path().join("foundryd");
+            std::fs::write(&other, "").unwrap();
+
+            assert_eq!(
+                service_path(dir.path(), &exe),
+                dir.path().join("current/foundryd")
+            );
+            assert_eq!(service_path(dir.path(), &other), other);
         }
 
         #[tokio::test]
