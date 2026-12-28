@@ -2649,6 +2649,24 @@ mod conflict_during_gating {
     }
 
     #[test]
+    fn a_conflict_that_stops_a_review_whose_gate_session_was_left_is_still_sent_back() {
+        let mut flow = started_after_the_pass();
+        let left = format!("gate-left 1 {} gone", gate_ws(1).0);
+        flow.rig.step(&flow.run, &left);
+        flow.hub.set_mergeable("CONFLICTING");
+        builder_is(&mut flow, SessionState::Unreachable);
+        assert_eq!(flow.go(), GateStep::NotReady);
+        assert_eq!(step_count(&flow.rig, &flow.run, "review-dropped "), 1);
+        assert_eq!(sends(&flow.rig), vec![]);
+
+        flow.hub.set_mergeable("UNKNOWN");
+        builder_is(&mut flow, SessionState::Idle);
+        let step = flow.go();
+        sent_back_for_the_conflict(&flow.rig, &flow.run, &flow.hub, &step);
+        assert!(!has_step(&flow.rig, &flow.run, "review-could-not-run"));
+    }
+
+    #[test]
     fn a_conflict_stops_the_acceptance_session_at_once_when_the_builder_is_out_of_reach() {
         let in_ci = || {
             let (mut rig, run, hub) = on();
