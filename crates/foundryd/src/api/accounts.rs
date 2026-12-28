@@ -345,7 +345,7 @@ async fn started(
         Asked::Claude => sign_ins.start().await,
         Asked::Codex { label, device_auth } => sign_ins.start_codex(&label, device_auth).await,
         Asked::Antigravity => sign_ins.start_antigravity().await,
-        Asked::Grok { .. } => return grok_shut().into_response(),
+        Asked::Grok { label, device_auth } => sign_ins.start_grok(&label, device_auth).await,
     };
     match started {
         Ok((sign_in, terminal)) => Json(serde_json::json!({
@@ -353,7 +353,8 @@ async fn started(
             "terminal": terminal,
         }))
         .into_response(),
-        Err(cause @ (SignInError::NoCodex | SignInError::NoAntigravity)) => {
+        Err(SignInError::GrokUnset) => grok_shut().into_response(),
+        Err(cause @ (SignInError::NoCodex | SignInError::NoAntigravity | SignInError::NoGrok)) => {
             error(StatusCode::SERVICE_UNAVAILABLE, cause.to_string())
         }
         Err(cause @ SignInError::Order(NotOrdered::Refused(_))) => {

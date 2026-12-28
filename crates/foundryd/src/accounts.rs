@@ -20,6 +20,7 @@ use serde::Serialize;
 use crate::antigravity::{agy_env, in_folder};
 use crate::claude_auth::{self, LoggedOut};
 use crate::codex_auth::{self, LoginFile};
+use crate::grok_auth::{self, SignInFile};
 use crate::lock::lock;
 use crate::secrets::{PROVIDER_KEY_PREFIX, PROVIDER_URL_PREFIX, Secrets, SecretsError};
 use crate::store::{Store, StoreError};
@@ -76,6 +77,14 @@ pub const NOT_KEPT: &str = "The login worked, but the account could not be kept 
 pub const NO_CODEX: &str =
     "Codex is not installed on this machine. Install it there, then start the sign-in again.";
 pub const CODEX_NOT_SIGNED_IN: &str = "The sign-in ended before Codex was signed in, so no account was added. Start it again and finish the sign-in in its terminal.";
+
+pub const NO_GROK: &str =
+    "Grok is not installed on this machine. Install it there, then start the sign-in again.";
+
+pub const GROK_NOT_SIGNED_IN: &str = "The sign-in ended before Grok was signed in, so no account was added. Start it again and finish the sign-in in its terminal.";
+
+pub const GROK_AGAIN_NOT_SIGNED_IN: &str =
+    "The sign-in ended before Grok was signed in, so nothing changed.";
 
 pub const AGAIN_NOT_SIGNED_IN: &str =
     "The sign-in ended before Codex was signed in, so nothing changed.";
@@ -136,6 +145,9 @@ impl Timing {
 pub(crate) trait Watched: Send + Sync {
     fn attach(&self, terminal: TerminalId) -> BoxFuture<'_, Result<Output, TerminalError>>;
     fn close(&self, terminal: TerminalId) -> BoxFuture<'_, Result<(), TerminalError>>;
+    fn exit_code(&self, _terminal: TerminalId) -> Option<i32> {
+        None
+    }
 }
 
 impl Watched for Terminals {
@@ -149,6 +161,10 @@ impl Watched for Terminals {
 
     fn close(&self, terminal: TerminalId) -> BoxFuture<'_, Result<(), TerminalError>> {
         Box::pin(Terminals::close(self, terminal))
+    }
+
+    fn exit_code(&self, terminal: TerminalId) -> Option<i32> {
+        Terminals::exit_code(self, terminal)
     }
 }
 
@@ -224,6 +240,31 @@ pub enum SignInError {
     NoCodex,
     #[error("{NO_ANTIGRAVITY}")]
     NoAntigravity,
+    #[error("{NO_GROK}")]
+    NoGrok,
+    #[error("this Foundry was given no way to run Grok")]
+    GrokUnset,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrokRemoval {
+    Removed,
+    Unknown,
+    NotGrok,
+}
+
+type Set = Vec<(String, String)>;
+
+#[derive(Clone, Copy)]
+pub struct GrokHome {
+    pub env: fn(&Path) -> Set,
+    pub wrapped: fn(Vec<String>, &[(String, String)]) -> Vec<String>,
+    pub write_hooks: fn(&Path) -> io::Result<()>,
+}
+
+struct Grok {
+    command: Vec<String>,
+    home: GrokHome,
 }
 
 pub(crate) fn lacks_program(command: &[String], search: Option<&OsStr>) -> bool {
@@ -260,6 +301,7 @@ struct Inner {
     claude: Vec<String>,
     codex: OnceLock<Vec<String>>,
     agy: OnceLock<Vec<String>>,
+    grok: OnceLock<Grok>,
     agy_changed: Arc<AtomicBool>,
     store: Arc<Mutex<Store>>,
     terminals: Arc<dyn Holds>,
@@ -277,7 +319,48 @@ struct Entry {
     outcome: Outcome,
     cancelled: bool,
     keeping: bool,
-    standing_login: Option<StandingLogin>,
+    standing: Option<Standing>,
+    code: Option<i32>,
+}
+
+impl Entry {
+    fn last_code(&mut self, terminals: &dyn Holds) -> Option<i32> {
+        if !self.cancelled && self.code.is_none() {
+            self.code = terminals.exit_code(self.terminal);
+        }
+        self.code
+    }
+}
+
+#[derive(Clone)]
+enum Standing {
+    Codex(StandingLogin),
+    Grok(GrokLogin),
+}
+
+impl Standing {
+    async fn signed_in(&self, code: Option<i32>) -> bool {
+        match self {
+            Self::Codex(login) => login.now().await == LoginNow::New,
+            Self::Grok(login) => login.signed_in(code).await.unwrap_or(false),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct GrokLogin {
+    dir: PathBuf,
+    before: Option<SignInFile>,
+}
+
+impl GrokLogin {
+    async fn signed_in(&self, code: Option<i32>) -> io::Result<bool> {
+        let dir = self.dir.clone();
+        let now = tokio::task::spawn_blocking(move || grok_auth::sign_in_file(&dir))
+            .await
+            .map_err(io::Error::other)??;
+        Ok(grok_auth::signed_in(self.before, now, code))
+    }
 }
 
 #[derive(Clone)]
@@ -375,6 +458,7 @@ impl SignIns {
                 claude,
                 codex: OnceLock::new(),
                 agy: OnceLock::new(),
+                grok: OnceLock::new(),
                 agy_changed: Arc::default(),
                 store,
                 terminals,
@@ -409,6 +493,17 @@ impl SignIns {
     #[cfg(test)]
     pub(crate) fn agy(&self) -> Option<&[String]> {
         self.inner.agy.get().map(Vec::as_slice)
+    }
+
+    #[must_use]
+    pub fn with_grok(self, command: Vec<String>, home: GrokHome) -> Self {
+        let _ = self.inner.grok.set(Grok { command, home });
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn grok(&self) -> Option<&[String]> {
+        self.inner.grok.get().map(|grok| grok.command.as_slice())
     }
 
     pub(crate) fn agy_changed(&self) -> Arc<AtomicBool> {
@@ -520,6 +615,87 @@ impl SignIns {
         Ok((id, terminal))
     }
 
+    pub async fn start_grok(
+        &self,
+        label: &str,
+        device_auth: bool,
+    ) -> Result<(AccountId, TerminalId), SignInError> {
+        let inner = &self.inner;
+        let Grok { command, home } = inner.grok.get().ok_or(SignInError::GrokUnset)?;
+        if not_installed(command).await {
+            return Err(SignInError::NoGrok);
+        }
+        let id = AccountId::random();
+        let again = inner.grok_labelled(label).await?;
+        let dir = match &again {
+            Some(record) => PathBuf::from(&record.directory),
+            None => inner.dir.join(id.to_string()),
+        };
+        let (made, first, write_hooks) = (dir.clone(), again.is_none(), home.write_hooks);
+        let before = tokio::task::spawn_blocking(move || {
+            grok_folder(&made, first, write_hooks)?;
+            grok_auth::sign_in_file(&made)
+        })
+        .await
+        .map_err(|_| SignInError::Folder(io::ErrorKind::Other))?
+        .map_err(|error| SignInError::Folder(error.kind()))?;
+        let env = (home.env)(&dir);
+        let mut argv = command.clone();
+        let way = if device_auth {
+            "--device-auth"
+        } else {
+            "--oauth"
+        };
+        argv.extend(["login".to_owned(), way.to_owned()]);
+        let argv = (home.wrapped)(argv, &env);
+        let terminal = match inner.terminals.hold(&argv, &env).await {
+            Ok(terminal) => terminal,
+            Err(error) => {
+                if first {
+                    remove(dir).await;
+                }
+                return Err(error.into());
+            }
+        };
+        let login = GrokLogin { dir, before };
+        let standing = again.is_some().then(|| Standing::Grok(login.clone()));
+        inner.opened(id, terminal, standing);
+        let (inner, label) = (inner.clone(), label.to_owned());
+        tokio::spawn(async move {
+            let outcome = match again {
+                Some(record) => inner.follow_grok_again(id, terminal, &login, record).await,
+                None => inner.follow_new_grok(id, terminal, login, label).await,
+            };
+            inner.settled(id, outcome).await;
+        });
+        Ok((id, terminal))
+    }
+
+    pub async fn remove_grok(&self, account: AccountId) -> Result<GrokRemoval, StoreError> {
+        let me = self.inner.me;
+        on_store(&self.inner.store, move |store| {
+            let held = store
+                .accounts()?
+                .into_iter()
+                .find(|record| record.id == account && record.owner == me);
+            let Some(record) = held else {
+                return Ok(GrokRemoval::Unknown);
+            };
+            if record.provider != Provider::Grok {
+                return Ok(GrokRemoval::NotGrok);
+            }
+            if !record.removed {
+                let removed = AccountRecord {
+                    removed: true,
+                    ..record
+                };
+                store.write_own_factory(me, FactoryBody::Account(removed))?;
+            }
+            Ok(GrokRemoval::Removed)
+        })
+        .await
+    }
+
     async fn open(
         &self,
         id: AccountId,
@@ -529,11 +705,11 @@ impl SignIns {
         signing: Signing,
     ) -> Result<(AccountId, TerminalId), SignInError> {
         let env = [(home_var.to_owned(), dir.display().to_string())];
-        let standing_login = match &signing {
-            Signing::Again(_, login) => Some(login.clone()),
+        let standing = match &signing {
+            Signing::Again(_, login) => Some(Standing::Codex(login.clone())),
             Signing::Claude | Signing::Codex(_) => None,
         };
-        let made_here = standing_login.is_none();
+        let made_here = standing.is_none();
         let terminal = match self.inner.terminals.hold(argv, &env).await {
             Ok(terminal) => terminal,
             Err(error) => {
@@ -543,7 +719,7 @@ impl SignIns {
                 return Err(error.into());
             }
         };
-        self.inner.opened(id, terminal, standing_login);
+        self.inner.opened(id, terminal, standing);
         let inner = self.inner.clone();
         tokio::spawn(async move {
             let terminals: &dyn Holds = inner.terminals.as_ref();
@@ -569,7 +745,7 @@ impl SignIns {
     }
 
     pub async fn cancel(&self, id: AccountId) -> Cancelled {
-        let (terminal, standing_login) = {
+        let (terminal, standing, code) = {
             let mut entries = lock(&self.inner.entries);
             let Some(entry) = entries.get_mut(&id) else {
                 return Cancelled::Unknown;
@@ -579,12 +755,13 @@ impl SignIns {
                 Outcome::Pending if !entry.keeping => {}
                 _ => return Cancelled::TooLate,
             }
+            let code = entry.last_code(self.inner.terminals.as_ref());
             entry.cancelled = true;
-            (entry.terminal, entry.standing_login.clone())
+            (entry.terminal, entry.standing.clone(), code)
         };
         let closed = close(self.inner.terminals.as_ref(), terminal).await;
-        match standing_login {
-            Some(login) if closed == Cancelled::Ended && login.now().await == LoginNow::New => {
+        match standing {
+            Some(login) if closed == Cancelled::Ended && login.signed_in(code).await => {
                 Cancelled::TooLate
             }
             _ => closed,
@@ -658,13 +835,14 @@ async fn follow(terminals: &dyn Watched, terminal: TerminalId) {
 }
 
 impl Inner {
-    fn opened(&self, id: AccountId, terminal: TerminalId, standing_login: Option<StandingLogin>) {
+    fn opened(&self, id: AccountId, terminal: TerminalId, standing: Option<Standing>) {
         let entry = Entry {
             terminal,
             outcome: Outcome::Pending,
             cancelled: false,
             keeping: false,
-            standing_login,
+            standing,
+            code: None,
         };
         lock(&self.entries).insert(id, entry);
     }
@@ -703,6 +881,144 @@ impl Inner {
 
     fn agy(&self) -> &[String] {
         self.agy.get_or_init(|| vec!["agy".to_owned()])
+    }
+
+    async fn grok_labelled(&self, label: &str) -> Result<Option<AccountRecord>, StoreError> {
+        let (me, label) = (self.me, label.to_owned());
+        on_store(&self.store, move |store| {
+            let mut held: Vec<_> = store
+                .accounts()?
+                .into_iter()
+                .filter(|record| is_grok_labelled(me, &label, record))
+                .collect();
+            held.sort_by_key(|record| record.removed);
+            Ok(held.into_iter().next())
+        })
+        .await
+    }
+
+    async fn grok_ends(
+        &self,
+        id: AccountId,
+        terminal: TerminalId,
+        login: &GrokLogin,
+    ) -> Result<(), GrokEnd> {
+        let terminals: &dyn Holds = self.terminals.as_ref();
+        let watched = tokio::time::timeout(self.timing.deadline, follow(terminals, terminal)).await;
+        let code = lock(&self.entries)
+            .get_mut(&id)
+            .and_then(|entry| entry.last_code(terminals));
+        close(terminals, terminal).await;
+        match login.signed_in(code).await {
+            Ok(true) => Ok(()),
+            _ if watched.is_err() => Err(GrokEnd::Late),
+            Ok(false) => Err(GrokEnd::NotSignedIn),
+            Err(error) => {
+                tracing::warn!(sign_in = %id, %error, "Grok's sign-in file could not be looked at");
+                Err(GrokEnd::NotChecked)
+            }
+        }
+    }
+
+    async fn follow_new_grok(
+        &self,
+        id: AccountId,
+        terminal: TerminalId,
+        login: GrokLogin,
+        label: String,
+    ) -> Outcome {
+        let ended = self.grok_ends(id, terminal, &login).await;
+        let dir = login.dir;
+        let refused = match ended {
+            Ok(()) if self.begins_keeping(id) => None,
+            Ok(()) | Err(GrokEnd::NotSignedIn) => Some(GROK_NOT_SIGNED_IN),
+            Err(GrokEnd::Late) => Some(TOO_LATE),
+            Err(GrokEnd::NotChecked) => Some(NOT_CHECKED),
+        };
+        if let Some(reason) = refused {
+            remove(dir).await;
+            return failed(reason);
+        }
+        let sign_in = SignIn {
+            identity: IdentityKey::new("grok", &id.to_string()),
+            email: label.clone(),
+            plan: Plan::default(),
+        };
+        let record = self.fresh(id, &dir, Provider::Grok, &sign_in);
+        let me = self.me;
+        let kept = on_store(&self.store, move |store| {
+            let twice = store
+                .accounts()?
+                .iter()
+                .any(|held| !held.removed && is_grok_labelled(me, &record.email, held));
+            if !twice {
+                store.write_own_factory(me, FactoryBody::Account(record))?;
+            }
+            Ok(!twice)
+        })
+        .await;
+        match kept {
+            Ok(true) => {
+                clear(dir.join(SIGNING_IN)).await;
+                Outcome::SignedIn {
+                    email: label,
+                    plan: sign_in.plan,
+                }
+            }
+            Ok(false) => {
+                remove(dir).await;
+                Outcome::Duplicate { email: label }
+            }
+            Err(error) => self.unwritten(id, dir, &error).await,
+        }
+    }
+
+    async fn follow_grok_again(
+        &self,
+        id: AccountId,
+        terminal: TerminalId,
+        login: &GrokLogin,
+        started: AccountRecord,
+    ) -> Outcome {
+        if let Err(end) = self.grok_ends(id, terminal, login).await {
+            return failed(match end {
+                GrokEnd::NotSignedIn => GROK_AGAIN_NOT_SIGNED_IN,
+                GrokEnd::Late => TOO_LATE,
+                GrokEnd::NotChecked => AGAIN_UNCHANGED_NOT_CHECKED,
+            });
+        }
+        self.begins_keeping(id);
+        let (me, account, was_removed) = (self.me, started.id, started.removed);
+        let kept = on_store(&self.store, move |store| {
+            let held = store.accounts()?.into_iter().find(|record| {
+                record.id == account && record.owner == me && (was_removed || !record.removed)
+            });
+            let Some(record) = held else {
+                return Ok(false);
+            };
+            let ready = AccountRecord {
+                status: AccountStatus::Ready,
+                removed: false,
+                ..record
+            };
+            store.write_own_factory(me, FactoryBody::Account(ready))?;
+            Ok::<_, StoreError>(true)
+        })
+        .await;
+        match kept {
+            Ok(true) => Outcome::SignedIn {
+                email: started.email,
+                plan: started.plan,
+            },
+            Ok(false) => {
+                tracing::warn!(sign_in = %id, "the Grok account was removed while it signed in again");
+                failed(NOT_KEPT)
+            }
+            Err(error) => {
+                tracing::warn!(sign_in = %id, %error, "the signed-in account's record could not be written");
+                failed(NOT_KEPT)
+            }
+        }
     }
 
     async fn follow_antigravity(&self, terminal: TerminalId) -> Outcome {
@@ -1320,6 +1636,16 @@ impl Inner {
     }
 }
 
+enum GrokEnd {
+    NotSignedIn,
+    Late,
+    NotChecked,
+}
+
+fn is_grok_labelled(me: MachineId, label: &str, record: &AccountRecord) -> bool {
+    record.owner == me && record.provider == Provider::Grok && record.email == label
+}
+
 fn appended(provider: Provider, identity: &IdentityKey) -> Edit {
     Edit::AppendAccount {
         provider,
@@ -1742,6 +2068,23 @@ fn codex_folder(dir: &Path, first: bool) -> io::Result<()> {
         return Ok(());
     }
     std::fs::write(config, codex_auth::CONFIG).inspect_err(|_| {
+        if first {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    })
+}
+
+fn grok_folder(
+    dir: &Path,
+    first: bool,
+    write_hooks: fn(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    if first {
+        marked_folder(dir)?;
+    } else if !dir.is_dir() {
+        private_folder(dir)?;
+    }
+    write_hooks(dir).inspect_err(|_| {
         if first {
             let _ = std::fs::remove_dir_all(dir);
         }
@@ -7028,6 +7371,782 @@ pub(crate) mod codex_sign_in {
             owner: MachineId::random(),
             ..record
         }));
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod grok_sign_in {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use bytes::Bytes;
+    use foundry_proto::factory::AccountKind;
+    use futures::stream;
+    use nix::sys::signal::{Signal, killpg};
+    use nix::unistd::Pid;
+
+    use super::*;
+    use crate::sessions::grok;
+
+    const WAIT: Duration = Duration::from_secs(20);
+
+    pub(crate) const SECRET: &str = "a-token-only-grok-may-read";
+
+    pub(crate) struct Opened {
+        pub(crate) argv: Vec<String>,
+        env: Set,
+        pub(crate) home: PathBuf,
+        marked: bool,
+        hooks: bool,
+        mode: u32,
+    }
+
+    #[derive(Default)]
+    pub(crate) struct Screens {
+        pub(crate) opened: Mutex<Vec<Opened>>,
+        running: Mutex<HashMap<TerminalId, tokio::process::Child>>,
+        groups: Mutex<HashMap<TerminalId, i32>>,
+        codes: Arc<Mutex<HashMap<TerminalId, i32>>>,
+        refuses: AtomicBool,
+        loses_codes: AtomicBool,
+    }
+
+    impl Holds for Screens {
+        fn hold<'a>(
+            &'a self,
+            argv: &'a [String],
+            env: &'a [(String, String)],
+        ) -> BoxFuture<'a, Result<TerminalId, TerminalError>> {
+            Box::pin(async move {
+                let id = TerminalId::random();
+                if self.refuses.load(Ordering::SeqCst) {
+                    return Err(TerminalError::Refused {
+                        id,
+                        reason: "no room".into(),
+                    });
+                }
+                let home = env
+                    .iter()
+                    .find(|(name, _)| name == "GROK_HOME")
+                    .map(|(_, value)| PathBuf::from(value))
+                    .expect("a Grok terminal has a GROK_HOME");
+                lock(&self.opened).push(Opened {
+                    argv: argv.to_vec(),
+                    env: env.to_vec(),
+                    marked: home.join(SIGNING_IN).exists(),
+                    hooks: ["foundry.json", "foundry.sh"]
+                        .iter()
+                        .all(|name| home.join("hooks").join(name).is_file()),
+                    mode: std::fs::metadata(&home).unwrap().permissions().mode() & 0o777,
+                    home,
+                });
+                let child = tokio::process::Command::new(&argv[0])
+                    .args(&argv[1..])
+                    .envs(env.iter().cloned())
+                    .process_group(0)
+                    .kill_on_drop(true)
+                    .spawn()
+                    .unwrap();
+                let group = i32::try_from(child.id().unwrap()).unwrap();
+                lock(&self.groups).insert(id, group);
+                lock(&self.running).insert(id, child);
+                Ok(id)
+            })
+        }
+    }
+
+    impl Watched for Screens {
+        fn attach(&self, terminal: TerminalId) -> BoxFuture<'_, Result<Output, TerminalError>> {
+            Box::pin(async move {
+                let mut child = lock(&self.running)
+                    .remove(&terminal)
+                    .ok_or(TerminalError::Unknown(terminal))?;
+                let codes = self.codes.clone();
+                let output: Output = stream::once(async move {
+                    if let Some(code) = child.wait().await.ok().and_then(|exit| exit.code()) {
+                        lock(&codes).insert(terminal, code);
+                    }
+                    Ok(Bytes::new())
+                })
+                .boxed();
+                Ok(output)
+            })
+        }
+
+        fn close(&self, terminal: TerminalId) -> BoxFuture<'_, Result<(), TerminalError>> {
+            Box::pin(async move {
+                if let Some(group) = lock(&self.groups).remove(&terminal) {
+                    let _ = killpg(Pid::from_raw(group), Signal::SIGKILL);
+                }
+                Ok(())
+            })
+        }
+
+        fn exit_code(&self, terminal: TerminalId) -> Option<i32> {
+            if self.loses_codes.load(Ordering::SeqCst) {
+                return None;
+            }
+            lock(&self.codes).get(&terminal).copied()
+        }
+    }
+
+    #[derive(Default)]
+    struct NoOrder {
+        asked: AtomicUsize,
+    }
+
+    impl Orders for NoOrder {
+        fn edit(&self, _edit: Edit) -> BoxFuture<'_, Result<(), NotOrdered>> {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    pub(crate) struct Rig {
+        data: tempfile::TempDir,
+        pub(crate) me: MachineId,
+        pub(crate) store: Arc<Mutex<Store>>,
+        pub(crate) screens: Arc<Screens>,
+        orders: Arc<NoOrder>,
+        pub(crate) sign_ins: SignIns,
+    }
+
+    fn quick() -> Timing {
+        Timing {
+            deadline: Duration::from_secs(60),
+            kept: Duration::from_secs(3600),
+            again: Duration::from_millis(50),
+            settle: Duration::from_secs(60),
+            recheck: Duration::from_millis(100),
+            status: Duration::from_secs(10),
+        }
+    }
+
+    fn grok_home() -> GrokHome {
+        GrokHome {
+            env: grok::env,
+            wrapped: grok::wrapped,
+            write_hooks: |home| grok::write_hooks(home).map_err(io::Error::other),
+        }
+    }
+
+    fn no_hooks() -> GrokHome {
+        GrokHome {
+            write_hooks: |_| Err(io::ErrorKind::StorageFull.into()),
+            ..grok_home()
+        }
+    }
+
+    impl Rig {
+        pub(crate) fn new() -> Self {
+            Self::with(quick(), grok_home())
+        }
+
+        fn with(timing: Timing, home: GrokHome) -> Self {
+            let data = tempfile::tempdir().unwrap();
+            let me = MachineId::random();
+            let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+            let mut held = store.settings().unwrap();
+            held.seq += 1;
+            store.apply_settings(held).unwrap();
+            let store = Arc::new(Mutex::new(store));
+            let bin = data.path().join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let grok = bin.join("grok");
+            std::fs::write(
+                &grok,
+                "#!/bin/sh\n\
+                     here=$(dirname \"$0\")\n\
+                     case \"$*\" in\n\
+                     'login --oauth'|'login --device-auth') ;;\n\
+                     *) exit 9 ;;\n\
+                     esac\n\
+                     while [ ! -f \"$here/go\" ]; do sleep 0.02; done\n\
+                     if [ -f \"$here/writes\" ]; then\n\
+                       rm -f \"$GROK_HOME/auth.json\"\n\
+                       cp \"$here/writes\" \"$GROK_HOME/auth.json\"\n\
+                       chmod 000 \"$GROK_HOME/auth.json\"\n\
+                     fi\n\
+                     while [ -f \"$here/lingers\" ]; do sleep 0.02; done\n\
+                     if [ -f \"$here/exit\" ]; then exit \"$(cat \"$here/exit\")\"; fi\n\
+                     exit 0\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&grok, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let (screens, orders) = (Arc::new(Screens::default()), Arc::new(NoOrder::default()));
+            let sign_ins = SignIns::build(
+                me,
+                &data.path().join("home"),
+                vec!["a-claude-nobody-runs-here".to_owned()],
+                store.clone(),
+                screens.clone(),
+                orders.clone(),
+                timing,
+            )
+            .with_grok(vec![grok.display().to_string()], home);
+            Self {
+                data,
+                me,
+                store,
+                screens,
+                orders,
+                sign_ins,
+            }
+        }
+
+        fn bin(&self, name: &str) -> PathBuf {
+            self.data.path().join("bin").join(name)
+        }
+
+        fn accounts(&self) -> PathBuf {
+            self.data.path().join("home").join("accounts")
+        }
+
+        pub(crate) fn folders(&self) -> Vec<PathBuf> {
+            std::fs::read_dir(self.accounts())
+                .map(|entries| entries.map(|entry| entry.unwrap().path()).collect())
+                .unwrap_or_default()
+        }
+
+        pub(crate) fn finishes(&self) {
+            self.writes(SECRET);
+            self.go();
+        }
+
+        fn writes(&self, content: &str) {
+            std::fs::write(self.bin("writes"), content).unwrap();
+        }
+
+        pub(crate) fn go(&self) {
+            std::fs::write(self.bin("go"), "").unwrap();
+        }
+
+        pub(crate) fn waits(&self) {
+            std::fs::remove_file(self.bin("go")).unwrap();
+        }
+
+        fn lingers(&self) {
+            std::fs::write(self.bin("lingers"), "").unwrap();
+        }
+
+        fn exits(&self, code: i32) {
+            std::fs::write(self.bin("exit"), code.to_string()).unwrap();
+        }
+
+        pub(crate) async fn outcome(&self, id: AccountId) -> Outcome {
+            tokio::time::timeout(WAIT, async {
+                loop {
+                    match self.sign_ins.outcome(id) {
+                        Some(Outcome::Pending) => {}
+                        Some(outcome) => return outcome,
+                        None => panic!("the sign-in is not known"),
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the sign-in ends within the wait")
+        }
+
+        async fn until(&self, what: &str, holds: impl Fn(&Self) -> bool) {
+            tokio::time::timeout(WAIT, async {
+                while !holds(self) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{what} within the wait"));
+        }
+
+        async fn signs(&self) -> (AccountId, Outcome) {
+            let (id, _) = self.sign_ins.start_grok("Work", false).await.unwrap();
+            (id, self.outcome(id).await)
+        }
+
+        pub(crate) fn records(&self) -> Vec<AccountRecord> {
+            lock(&self.store).accounts().unwrap()
+        }
+
+        pub(crate) fn version(&self) -> Option<u64> {
+            lock(&self.store).highest_factory_version(self.me).unwrap()
+        }
+
+        fn write(&self, record: &AccountRecord) {
+            lock(&self.store)
+                .write_own_factory(self.me, FactoryBody::Account(record.clone()))
+                .unwrap();
+        }
+
+        pub(crate) fn has(&self, provider: Provider, status: AccountStatus) -> AccountRecord {
+            let id = AccountId::random();
+            let directory = self.accounts().join(id.to_string());
+            private_folder(&directory).unwrap();
+            std::fs::create_dir(directory.join("sessions")).unwrap();
+            std::fs::write(directory.join("sessions").join("one.json"), "a talk").unwrap();
+            let sign_in = directory.join("auth.json");
+            std::fs::write(&sign_in, "an-old-token-only-grok-may-read").unwrap();
+            std::fs::set_permissions(&sign_in, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let record = AccountRecord {
+                kind: AccountKind::Subscription,
+                id,
+                owner: self.me,
+                provider,
+                identity: IdentityKey::new("grok", &id.to_string()),
+                email: "Work".into(),
+                plan: Plan::default(),
+                directory: directory.display().to_string(),
+                default_login: false,
+                status,
+                at_limit: None,
+                removed: false,
+            };
+            self.write(&record);
+            record
+        }
+
+        fn is_in_no_order(&self) {
+            assert_eq!(self.orders.asked.load(Ordering::SeqCst), 0);
+            let settings = lock(&self.store).settings().unwrap();
+            assert!(!settings.accounts.providers.contains_key(&Provider::Grok));
+        }
+
+        fn never_began(&self) {
+            assert!(self.folders().is_empty());
+            assert!(self.records().is_empty());
+            assert_eq!(self.version(), None);
+        }
+    }
+
+    fn signed_in() -> Outcome {
+        Outcome::SignedIn {
+            email: "Work".into(),
+            plan: Plan::default(),
+        }
+    }
+
+    fn details(folder: &Path) -> Option<SignInFile> {
+        grok_auth::sign_in_file(folder).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_new_label_opens_grok_login_in_a_new_folder_of_its_own() {
+        for (device_auth, way) in [(false, "--oauth"), (true, "--device-auth")] {
+            let rig = Rig::new();
+
+            let (id, _) = rig.sign_ins.start_grok("Work", device_auth).await.unwrap();
+
+            let folder = rig.accounts().join(id.to_string());
+            assert_eq!(rig.folders(), [folder.clone()]);
+            let opened = lock(&rig.screens.opened);
+            assert_eq!(opened.len(), 1);
+            let terminal = &opened[0];
+            assert_eq!(terminal.home, folder);
+            assert_eq!(terminal.env, grok::env(&folder));
+            assert_eq!(terminal.argv[0], "/usr/bin/env");
+            assert!(
+                terminal
+                    .argv
+                    .windows(2)
+                    .any(|pair| pair == ["-u", "OPENAI_API_KEY"])
+            );
+            let run = [rig.bin("grok").display().to_string()];
+            assert!(
+                terminal
+                    .argv
+                    .ends_with(&[&run[..], &["login".into(), way.into()]].concat())
+            );
+            assert!(terminal.marked);
+            assert!(terminal.hooks);
+            assert_eq!(terminal.mode, 0o700);
+            assert!(rig.records().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_ready_sign_in_writes_its_record_and_joins_no_order() {
+        let rig = Rig::new();
+        rig.finishes();
+
+        let (id, outcome) = rig.signs().await;
+
+        assert_eq!(outcome, signed_in());
+        let folder = rig.accounts().join(id.to_string());
+        assert_eq!(
+            rig.records(),
+            [AccountRecord {
+                kind: AccountKind::Subscription,
+                id,
+                owner: rig.me,
+                provider: Provider::Grok,
+                identity: IdentityKey::new("grok", &id.to_string()),
+                email: "Work".into(),
+                plan: Plan::default(),
+                directory: folder.display().to_string(),
+                default_login: false,
+                status: AccountStatus::Ready,
+                at_limit: None,
+                removed: false,
+            }]
+        );
+        assert!(details(&folder).is_some());
+        rig.until("the marker is cleared", |_| {
+            !folder.join(SIGNING_IN).exists()
+        })
+        .await;
+        rig.is_in_no_order();
+        assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::TooLate);
+    }
+
+    #[tokio::test]
+    async fn a_new_sign_in_that_is_not_ready_leaves_no_folder_and_no_record() {
+        let cases: [(&str, fn(&Rig)); 5] = [
+            ("another code than 0 with a new file", |rig| {
+                rig.writes(SECRET);
+                rig.exits(3);
+            }),
+            ("no file", |_| {}),
+            ("an empty file", |rig| rig.writes("")),
+            ("a file of 2 bytes", |rig| rig.writes("{}")),
+            ("a code nobody could read", |rig| {
+                rig.writes(SECRET);
+                rig.screens.loses_codes.store(true, Ordering::SeqCst);
+            }),
+        ];
+        for (case, set) in cases {
+            let rig = Rig::new();
+            set(&rig);
+            rig.go();
+
+            let (_, outcome) = rig.signs().await;
+
+            assert_eq!(outcome, failed(GROK_NOT_SIGNED_IN), "{case}");
+            rig.never_began();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_new_sign_in_leaves_no_folder_and_no_record() {
+        let rig = Rig::new();
+        let (id, _) = rig.sign_ins.start_grok("Work", false).await.unwrap();
+
+        assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
+
+        assert_eq!(rig.outcome(id).await, failed(GROK_NOT_SIGNED_IN));
+        rig.never_began();
+    }
+
+    #[tokio::test]
+    async fn a_new_sign_in_cancelled_before_grok_ended_is_not_kept() {
+        let rig = Rig::new();
+        rig.lingers();
+        rig.finishes();
+        let (id, _) = rig.sign_ins.start_grok("Work", false).await.unwrap();
+        let folder = rig.accounts().join(id.to_string());
+        rig.until("the new file is there", |_| details(&folder).is_some())
+            .await;
+
+        assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
+
+        assert_eq!(rig.outcome(id).await, failed(GROK_NOT_SIGNED_IN));
+        rig.never_began();
+    }
+
+    #[tokio::test]
+    async fn a_new_sign_in_past_its_deadline_is_ended() {
+        let timing = Timing {
+            deadline: Duration::from_millis(200),
+            ..quick()
+        };
+        let rig = Rig::with(timing, grok_home());
+
+        let (_, outcome) = rig.signs().await;
+
+        assert_eq!(outcome, failed(TOO_LATE));
+        rig.never_began();
+    }
+
+    #[tokio::test]
+    async fn a_label_the_machine_has_signs_in_again_in_the_same_folder() {
+        for status in [
+            AccountStatus::Ready,
+            AccountStatus::Failed,
+            AccountStatus::SignedOut,
+        ] {
+            let rig = Rig::new();
+            let record = rig.has(Provider::Grok, status);
+            let folder = PathBuf::from(&record.directory);
+            rig.finishes();
+
+            let (_, outcome) = rig.signs().await;
+
+            assert_eq!(outcome, signed_in());
+            assert_eq!(rig.folders(), [folder.clone()]);
+            assert_eq!(
+                rig.records(),
+                [AccountRecord {
+                    status: AccountStatus::Ready,
+                    ..record
+                }]
+            );
+            let opened = lock(&rig.screens.opened);
+            assert_eq!(opened[0].home, folder);
+            assert!(opened[0].hooks);
+            assert!(!opened[0].marked);
+            assert_eq!(
+                std::fs::read_to_string(folder.join("sessions").join("one.json")).unwrap(),
+                "a talk"
+            );
+            rig.is_in_no_order();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_again_that_is_not_ready_changes_nothing() {
+        let cases: [(&str, fn(&Rig)); 3] = [
+            ("the file that was there", |_| {}),
+            ("another code than 0 with a new file", |rig| {
+                rig.writes(SECRET);
+                rig.exits(1);
+            }),
+            ("a file of 2 bytes", |rig| rig.writes("{}")),
+        ];
+        for (case, set) in cases {
+            let rig = Rig::new();
+            let record = rig.has(Provider::Grok, AccountStatus::Failed);
+            let version = rig.version();
+            set(&rig);
+            rig.go();
+
+            let (_, outcome) = rig.signs().await;
+
+            assert_eq!(outcome, failed(GROK_AGAIN_NOT_SIGNED_IN), "{case}");
+            assert_eq!(rig.folders(), [PathBuf::from(&record.directory)]);
+            assert_eq!(rig.records(), [record]);
+            assert_eq!(rig.version(), version);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_sign_in_again_changes_nothing() {
+        for removed in [false, true] {
+            let rig = Rig::new();
+            let record = AccountRecord {
+                removed,
+                ..rig.has(Provider::Grok, AccountStatus::Failed)
+            };
+            rig.write(&record);
+            let folder = PathBuf::from(&record.directory);
+            let (version, before) = (rig.version(), details(&folder));
+            let (id, _) = rig.sign_ins.start_grok("Work", false).await.unwrap();
+
+            assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
+
+            assert_eq!(rig.outcome(id).await, failed(GROK_AGAIN_NOT_SIGNED_IN));
+            assert_eq!(rig.records(), [record]);
+            assert_eq!(rig.version(), version);
+            assert_eq!(details(&folder), before);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_removed_label_comes_back_with_its_old_folder() {
+        let rig = Rig::new();
+        let record = rig.has(Provider::Grok, AccountStatus::Ready);
+        assert_eq!(
+            rig.sign_ins.remove_grok(record.id).await.unwrap(),
+            GrokRemoval::Removed
+        );
+        rig.finishes();
+
+        let (_, outcome) = rig.signs().await;
+
+        assert_eq!(outcome, signed_in());
+        assert_eq!(rig.folders(), [PathBuf::from(&record.directory)]);
+        assert_eq!(rig.records(), [record]);
+    }
+
+    #[tokio::test]
+    async fn an_account_removed_while_it_signs_in_again_stays_removed() {
+        let rig = Rig::new();
+        let record = rig.has(Provider::Grok, AccountStatus::Failed);
+        let (id, _) = rig.sign_ins.start_grok("Work", false).await.unwrap();
+        rig.sign_ins.remove_grok(record.id).await.unwrap();
+        rig.finishes();
+
+        assert_eq!(rig.outcome(id).await, failed(NOT_KEPT));
+        assert_eq!(
+            rig.records(),
+            [AccountRecord {
+                removed: true,
+                ..record
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn two_new_sign_ins_with_one_label_keep_one_account() {
+        let rig = Rig::new();
+        let (first, _) = rig.sign_ins.start_grok("Work", false).await.unwrap();
+        let (second, _) = rig.sign_ins.start_grok("Work", false).await.unwrap();
+        assert_eq!(rig.folders().len(), 2);
+        rig.finishes();
+
+        let outcomes = [rig.outcome(first).await, rig.outcome(second).await];
+
+        let twice = Outcome::Duplicate {
+            email: "Work".into(),
+        };
+        assert!(outcomes.contains(&signed_in()));
+        assert!(outcomes.contains(&twice));
+        assert_eq!(rig.records().len(), 1);
+        assert_eq!(rig.folders(), [PathBuf::from(&rig.records()[0].directory)]);
+    }
+
+    #[tokio::test]
+    async fn a_label_another_machine_or_another_agent_has_is_a_new_account() {
+        let rig = Rig::new();
+        let codex = rig.has(Provider::Codex, AccountStatus::Ready);
+        let other = MachineId::random();
+        let there = AccountRecord {
+            id: AccountId::random(),
+            owner: other,
+            identity: IdentityKey::new("grok", "there"),
+            provider: Provider::Grok,
+            ..codex.clone()
+        };
+        lock(&rig.store)
+            .write_own_factory(other, FactoryBody::Account(there.clone()))
+            .unwrap();
+        rig.finishes();
+
+        let (id, outcome) = rig.signs().await;
+
+        assert_eq!(outcome, signed_in());
+        let records = rig.records();
+        assert_eq!(records.len(), 3);
+        assert!(records.contains(&codex) && records.contains(&there));
+        let made = records.iter().find(|record| record.id == id).unwrap();
+        assert_eq!(made.identity, IdentityKey::new("grok", &id.to_string()));
+        assert_eq!(made.owner, rig.me);
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_that_cannot_start_says_why_and_leaves_nothing_new() {
+        let unset = Rig::new();
+        let none = SignIns::build(
+            unset.me,
+            &unset.data.path().join("home"),
+            vec!["a-claude-nobody-runs-here".to_owned()],
+            unset.store.clone(),
+            unset.screens.clone(),
+            unset.orders.clone(),
+            quick(),
+        );
+        assert!(matches!(
+            none.start_grok("Work", false).await,
+            Err(SignInError::GrokUnset)
+        ));
+        unset.never_began();
+
+        let missing = Rig::new();
+        std::fs::remove_file(missing.bin("grok")).unwrap();
+        assert!(matches!(
+            missing.sign_ins.start_grok("Work", false).await,
+            Err(SignInError::NoGrok)
+        ));
+        missing.never_began();
+
+        let hookless = Rig::with(quick(), no_hooks());
+        assert!(matches!(
+            hookless.sign_ins.start_grok("Work", false).await,
+            Err(SignInError::Folder(io::ErrorKind::StorageFull))
+        ));
+        hookless.never_began();
+
+        let full = Rig::new();
+        full.screens.refuses.store(true, Ordering::SeqCst);
+        assert!(matches!(
+            full.sign_ins.start_grok("Work", false).await,
+            Err(SignInError::Terminal(_))
+        ));
+        full.never_began();
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_again_that_cannot_start_keeps_the_account_and_its_folder() {
+        for (home, refuses) in [(no_hooks(), false), (grok_home(), true)] {
+            let rig = Rig::with(quick(), home);
+            rig.screens.refuses.store(refuses, Ordering::SeqCst);
+            let record = rig.has(Provider::Grok, AccountStatus::Ready);
+            let folder = PathBuf::from(&record.directory);
+            let before = details(&folder);
+
+            assert!(rig.sign_ins.start_grok("Work", false).await.is_err());
+
+            assert_eq!(rig.records(), [record]);
+            assert_eq!(details(&folder), before);
+            assert!(folder.join("sessions").join("one.json").is_file());
+        }
+    }
+
+    #[tokio::test]
+    async fn remove_marks_a_grok_record_removed_and_keeps_its_folder() {
+        let rig = Rig::new();
+        let record = rig.has(Provider::Grok, AccountStatus::Ready);
+        let folder = PathBuf::from(&record.directory);
+        let before = details(&folder);
+
+        for _ in 0..2 {
+            assert_eq!(
+                rig.sign_ins.remove_grok(record.id).await.unwrap(),
+                GrokRemoval::Removed
+            );
+            assert_eq!(rig.version(), Some(2));
+        }
+
+        assert_eq!(
+            rig.records(),
+            [AccountRecord {
+                removed: true,
+                ..record
+            }]
+        );
+        assert_eq!(details(&folder), before);
+        assert!(folder.join("sessions").join("one.json").is_file());
+        rig.is_in_no_order();
+    }
+
+    #[tokio::test]
+    async fn remove_refuses_an_account_that_is_not_groks_or_not_here() {
+        let rig = Rig::new();
+        let kept: Vec<_> = [Provider::Claude, Provider::Codex]
+            .map(|provider| rig.has(provider, AccountStatus::Ready))
+            .into();
+        let other = MachineId::random();
+        let there = AccountRecord {
+            id: AccountId::random(),
+            owner: other,
+            provider: Provider::Grok,
+            ..kept[0].clone()
+        };
+        lock(&rig.store)
+            .write_own_factory(other, FactoryBody::Account(there.clone()))
+            .unwrap();
+
+        for record in &kept {
+            assert_eq!(
+                rig.sign_ins.remove_grok(record.id).await.unwrap(),
+                GrokRemoval::NotGrok
+            );
+        }
+        for account in [there.id, AccountId::random()] {
+            assert_eq!(
+                rig.sign_ins.remove_grok(account).await.unwrap(),
+                GrokRemoval::Unknown
+            );
+        }
+
+        assert!(rig.records().iter().all(|record| !record.removed));
     }
 }
 
