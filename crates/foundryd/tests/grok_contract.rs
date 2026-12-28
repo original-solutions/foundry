@@ -1066,7 +1066,12 @@ fn request_of_a_subagent(run: &Run, text: &str, made: impl Fn() -> bool) -> (usi
     (at, id.to_string())
 }
 
-fn runs_unasked(run: &Run, made: impl Fn() -> bool, command: &str) {
+fn has_run_with(hook: &Value, text: &str) -> bool {
+    let input = hook.get("tool_input").or_else(|| hook.get("toolInput"));
+    is(hook, "PostToolUse") && input.is_some_and(|input| says(input, text))
+}
+
+fn runs_unasked(run: &Run, made: impl Fn() -> bool, of_the_shell: bool, text: &str) {
     let answered = |hook: &Value| is_request(hook) || is_end_of_turn(hook);
     let (_, hook) = run.first(0, "end of the turn", TURN, answered);
     assert!(!is_request(&hook), "Grok asked for approval");
@@ -1074,16 +1079,10 @@ fn runs_unasked(run: &Run, made: impl Fn() -> bool, command: &str) {
         made(),
         "not produced: the turn ended and Grok did not make the change"
     );
-    let mut shell = run.posted.all();
-    shell.retain(is_of_the_shell);
-    let with_the_tool = match command {
-        "" => shell.is_empty(),
-        command => shell
-            .iter()
-            .any(|hook| is(hook, "PostToolUse") && says(hook, command)),
-    };
+    let (shell, others): (Vec<_>, Vec<_>) = run.posted.all().into_iter().partition(is_of_the_shell);
+    let tools = if of_the_shell { &shell } else { &others };
     assert!(
-        with_the_tool,
+        (of_the_shell || shell.is_empty()) && tools.iter().any(|hook| has_run_with(hook, text)),
         "not produced: Grok made the change with another tool"
     );
     runs_the_hooks_from_the_start(&run.posted.names());
@@ -1288,10 +1287,10 @@ mod r4 {
 
     by_hand! {
         grok_runs_a_command_without_asking: with_a_home_that_allows_nothing(|rig| {
-            with_a_command(rig, NO_QUESTIONS, |run, made| runs_unasked(run, made, COMMAND));
+            with_a_command(rig, NO_QUESTIONS, |run, made| runs_unasked(run, made, true, COMMAND));
         });
         grok_edits_without_asking: with_a_home_that_allows_nothing(|rig| {
-            with_an_edit(rig, NO_QUESTIONS, |run, made| runs_unasked(run, made, ""));
+            with_an_edit(rig, NO_QUESTIONS, |run, made| runs_unasked(run, made, false, "last"));
         });
     }
 }
@@ -2536,8 +2535,10 @@ mod rig {
             hook
         };
         let shell = after("run_terminal_command", "touch a");
-        let edit = after("search_replace", "");
-        let look = after("read_file", "");
+        let mut edit = after("search_replace", "");
+        edit["toolInput"] = json!({"old_string": "first", "new_string": "last"});
+        let mut look = after("read_file", "");
+        look["toolResult"] = json!("the last line");
         let tried = before_tool("run_terminal_command", "touch a", "");
         let mut broke = tried.clone();
         broke["hookEventName"] = json!("PostToolUseFailure");
@@ -2547,26 +2548,35 @@ mod rig {
             hooks.push(end_of_turn());
             hooks
         };
-        for (hooks, command) in [
-            (turn(&[&shell]), "touch a"),
-            (turn(&[&look, &shell]), "touch a"),
-            (turn(&[&look, &edit]), ""),
+        for (hooks, of_the_shell, text) in [
+            (turn(&[&shell]), true, "touch a"),
+            (turn(&[&look, &shell]), true, "touch a"),
+            (turn(&[&look, &edit]), false, "last"),
         ] {
-            with_hooks(&hooks, |run| runs_unasked(run, || true, command));
+            with_hooks(&hooks, |run| runs_unasked(run, || true, of_the_shell, text));
         }
         let another = "not produced: Grok made the change with another";
-        for (hooks, made, command, said) in [
-            (turn(&[&request("")]), true, "", "Grok asked for approval"),
-            (turn(&[&edit]), false, "", "not produced: the turn ended"),
-            (turn(&[&look, &shell]), true, "", another),
-            (turn(&[&look, &tried]), true, "", another),
-            (turn(&[&look, &broke]), true, "", another),
+        for (hooks, made, text, said) in [
+            (turn(&[&request("")]), true, "last", "Grok asked for"),
+            (
+                turn(&[&edit]),
+                false,
+                "last",
+                "not produced: the turn ended",
+            ),
+            (turn(&[]), true, "last", another),
+            (turn(&[&look]), true, "last", another),
+            (turn(&[&edit, &shell]), true, "last", another),
+            (turn(&[&edit, &tried]), true, "last", another),
+            (turn(&[&edit, &broke]), true, "last", another),
+            (turn(&[]), true, "touch a", another),
             (turn(&[&tried, &broke]), true, "touch a", another),
             (turn(&[&edit]), true, "touch a", another),
             (turn(&[&shell, &edit]), true, "touch b", another),
         ] {
             with_hooks(&hooks, |run| {
-                let heard = said_by(|| runs_unasked(run, || made, command));
+                let of_the_shell = text != "last";
+                let heard = said_by(|| runs_unasked(run, || made, of_the_shell, text));
                 assert!(heard.starts_with(said), "{said}: {heard}");
             });
         }
