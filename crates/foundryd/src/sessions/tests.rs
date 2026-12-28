@@ -16424,6 +16424,26 @@ mod antigravity_sessions {
     }
 
     #[tokio::test]
+    async fn a_first_prompt_records_its_conversation_after_the_status_line_said_working() {
+        let (agy, id) = idle_before_its_first_prompt(ONE_PROMPT).await;
+
+        agy.types(id, "fix it").await;
+
+        until("the conversation in the record", || {
+            agy.f.record(id).unwrap().body.conversation.is_some()
+        })
+        .await;
+        assert_eq!(agy.f.state(id), Some(SessionState::Working));
+        assert_the_first_prompt_is_recorded(&agy, id);
+        let journal = agy.journal(id);
+        let before_the_hook = journal.split("PreInvocation").next().unwrap();
+        assert!(
+            before_the_hook.contains(r#""agent_state":"working""#),
+            "{journal}"
+        );
+    }
+
+    #[tokio::test]
     async fn a_post_is_refused_while_the_store_takes_nothing_and_the_next_records_the_prompt() {
         let (agy, id) = idle_before_its_first_prompt(ONE_PROMPT).await;
         fail_next_writes(&agy.f, usize::MAX);
