@@ -148,7 +148,7 @@ H builds the fallbacks of G3 and G6, each with a test:
 
 The fallback of G5 is an entry in the guide for each of the two cases under "State" that are not marked. Issue I writes it, and it does not hold H. If G7 is a no, its fallback is an entry in the guide too, and the same holds for it.
 
-The fallback of G12 has two parts. Whoever records the result changes AG5 and the Risks row in the same pull request, and issue I writes the entry in the guide. Neither holds H. `not produced` on a system, also after a second run, takes this fallback as a `failed` does: a person who found no way to turn asking on, or saw no prompt, has not shown that it works.
+G12 passed on both systems, so its fallback is not needed. Turning asking on can still take two steps, so AG5 and the Risks row name them, and issue I writes an entry in the guide that gives both: set Tool Permission to `request-review` in `/config`, and leave auto mode with shift+tab. If a later run is a no, whoever records it changes AG5 and the Risks row in the same pull request, and the entry in the guide becomes the fallback. None of this holds H. `not produced` on a system, also after a second run, takes this fallback as a `failed` does: a person who found no way to turn asking on, or whose turn did not end in time, has not shown that it works.
 
 G1, G2, G3, G9, G10 and row 17 pass, or H builds their fallback, before H opens Antigravity. For these, only a result from a run with `--dangerously-skip-permissions` in the command counts, on macOS and on Linux. The one exception is G9 at an approval, which needs a prompt and so runs without the flag. Those results are in, on both systems: all passed except that a resume sends no `SessionStart` (G3), whose fallback H builds, and that the slow-reporter half of G9 was not produced, which does not hold H. G5, G7 and G12 only need a result before then, since their fallback is text. For G12 that is a result on macOS and one on Linux, and a `not produced` after a second run counts as one.
 
@@ -200,7 +200,7 @@ For G9, `not produced` is neither a pass nor a failure. The cases with a slow re
 | F | The fake agent's Antigravity mode | `crates/foundry-fake-agent/src/main.rs` | none |
 | G | The contract tests. A person runs them | `crates/foundryd/tests/antigravity_contract.rs` (*new*), `docs/antigravity-contract.md` | none |
 | H | Joins B to E in the daemon, checks the start's refusals on the machine, adds the fleet tests, builds what G's run asks for and sets `ANTIGRAVITY_OPEN` | `crates/foundryd/src/daemon.rs`, `crates/foundryd/src/sessions/mod.rs`, `crates/foundryd/src/api/actions.rs`, `crates/foundry-proto/src/factory.rs`, `web/src/generated/`, `crates/foundryd/tests/fleet/`, and the files a fallback names | B, C, D, E, F, G's run |
-| I | The guide, with the two cases of G5 that are not marked and the entry of G12 unless it passed on both systems, the feature map and the other specs | `docs/` | H |
+| I | The guide, with the two cases of G5 that are not marked and an entry that gives the two steps for turning asking on (G12), the feature map and the other specs | `docs/` | H |
 
 A waits for #2157 because both change how a start picks its provider, and Codex opens there.
 

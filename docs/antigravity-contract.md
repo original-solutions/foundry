@@ -34,7 +34,7 @@ All runs were on 2026-12-27 with `agy` 1.6.4, on macOS 27.2.1 (arm64) and Ubuntu
 - **It takes the person's status line.** One command holds the place, so the person's own does not show in a Foundry session unless Foundry's prints it.
 - **Its input names the person.** It has `email`, `plan_tier` and `quota`. Foundry must drop them before anything is logged, recorded or sent.
 - **The last message is only in the transcript.** S6 of the spec's shape says that Foundry never parses another agent's transcript. [antigravity.md](specs/antigravity.md), AG9, settles this: it makes an exception for the last line.
-- **Turns with no `Stop`.** A cancelled turn shows only as `agent_state` going to `idle`. On 2026-12-27 so did a turn that fails at the start, and nothing in that input said that it failed. On 2026-12-28 such a turn sent `Stop` with `ERROR` (Row 8, under [What the runs of 2026-12-28 found](#what-the-runs-of-2026-12-28-found)). A turn that fails after its retries sends `Stop` with `ERROR` too, but looks like work for minutes first.
+- **Turns with no `Stop`.** A cancelled turn shows only as `agent_state` going to `idle`. On 2026-12-27 so did a turn that fails at the start, and nothing in that input said that it failed. On 2026-12-28 such a turn sent `Stop` with `ERROR` (Row 8, under [What the runs of 2026-12-28 and 2026-12-29 found](#what-the-runs-of-2026-12-28-and-2026-12-29-found)). A turn that fails after its retries sends `Stop` with `ERROR` too, but looks like work for minutes first.
 - **The folder with the hooks joins the workspace.** `--add-dir` puts it in `workspacePaths`, so the agent can read it and may write to it. A session must not be able to change its own hooks.
 - **Trust.** The runs passed `trustedWorkspaces` in `--settings` for the worktree and the hooks folder, and saw no trust question. A start without it was not tested.
 - **A folder per account means a `HOME` per account.** There is no setting for `agy` alone, so Git, SSH and every tool the session runs see the other `HOME` too.
@@ -145,7 +145,7 @@ On each machine, one Mac and one Linux machine:
 | `row3` | you, to choose an answer to a question |
 | `row7`, all of `g9` | you, to press Escape, or to answer No |
 | `g5`, the two with a sub-agent | you, to answer approvals |
-| `g12` | you, to make `agy` ask again and send it READY, and then to answer Yes at an approval. In 1.6.4, open `/config`, set Tool Permission to `request-review`, and press shift+tab until the line at the bottom does not say `auto`, `plan` or `accept-edits`. If no prompt comes, the test says `not produced` after 3 minutes: run it once more, then record that, and say so in the pull request. Before you start, take any rule of your own that asks for or allows a command out of `agy`'s settings, since it could decide the result. If the test fails, say in the pull request whether `agy` showed a prompt |
+| `g12` | you, to make `agy` ask again and send it READY, and then to answer Yes at an approval. In 1.6.4, open `/config`, set Tool Permission to `request-review`, and press shift+tab until the line at the bottom does not say `auto`, `plan` or `accept-edits`. If READY is not sent within 3 minutes, or the turn with the command does not end within 3 minutes after that or does not run it, the test says `not produced`: run it once more, then record that, and say so in the pull request. If the command runs with no prompt, the test says `failed`: check both settings and run it again before you record that. Before you start, take any rule of your own that asks for or allows a command out of `agy`'s settings, since it could decide the result. If the test fails, say in the pull request whether `agy` showed a prompt |
 | `row8`, `row9` | nothing more. The test runs a proxy on localhost and stops it. `row9` takes about 3 minutes |
 | `g7` | a Linux machine with no keyring, and you, to sign in once more. No model call |
 | `g8` | a Linux machine with a keyring, where `agy` is signed in. No model call |
@@ -289,7 +289,7 @@ In one trial of each on the Mac, `agy` ran `touch` without asking after only the
 
 **G7** passed on Linux: the first try found no sign-in, and the second try read it.
 
-**Row 7 and G9, Escape during an answer, on Linux** passed twice each with a new prompt. The first one asked for the numbers from one to three thousand in words, and on Linux the model refused to write them in every run, so there was nothing to stop. These tests now ask for a long story. What they check is the same. The macOS results are from the first prompt.
+**Row 7 and G9, Escape during an answer, on Linux** passed twice each with a new prompt. The first one asked for the numbers from one to three thousand in words, and on Linux the model refused to write them in every run, so there was nothing to stop. These tests now ask for a long story. What they check is the same. The macOS result of Row 7 is from the first prompt. The macOS result of G9 is from the run with the flag, which used the long story.
 
 A sub-agent's approval shows above the prompt of the main session and is approved with `ctrl+k`. In one run nobody answered it, and it timed out after 60 seconds.
 
