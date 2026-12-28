@@ -206,11 +206,13 @@ macOS: not run yet
 
 Linux: not run yet
 
-## The shape of each event
+## The events as they arrived
 
-These blocks show which fields each event has, not the values that Grok sent. The values are placeholders, as "What a test prints" says. A fake agent cannot send a block as it stands: it puts a string where the block says `<text, N characters>`, a number, without quotes, where it says `"<number>"`, an id of its own for each numbered id, and a name of its own for each `<field N>`. The block does not say whether Grok sent an id as a string or as a number.
+Each heading below is the place for one payload of that event as it arrived: paste it whole, as the test printed it, in a `json` block under its system. The objects, the lists, the field names of letters and `_`, `true`, `false`, `null`, the empty strings and the plain words in the listed fields are what Grok sent. The test puts a placeholder in place of everything else before it prints, because it can be private: "What a test prints" says what each placeholder stands for.
 
-Paste one payload of each event from what the tests print, in a `json` block under its system. For `Notification`, paste one `permission_prompt` and one `idle_prompt`. An event that a test tried to produce and that never arrived says `did not arrive`.
+For `Notification`, paste one `permission_prompt` and one `idle_prompt`. An event that a test tried to produce and that never arrived says `did not arrive`.
+
+A fake agent that sends one of these payloads puts values of its own where the placeholders are: a string for `<text, N characters>`, a number, without quotes, for `"<number>"`, an id for each numbered id, and a name for each `<field N>`. The block does not say whether Grok sent an id as a string or as a number.
 
 By Grok's guide a command that ends with another code than 0 sends `PostToolUse`. `PostToolUseFailure` comes only when Grok cannot start a tool or a tool of an MCP server returns an error, and no test provokes that. When `events::a_command_that_fails_sends_an_event_after_the_tool` printed `PostToolUse` and no test printed a `PostToolUseFailure`, write `not provoked` under `PostToolUseFailure`.
 
