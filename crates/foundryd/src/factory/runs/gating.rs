@@ -3529,9 +3529,14 @@ impl Gate<'_, '_> {
             )?;
         }
         let (_, log) = self.fresh()?;
-        let kind = log
-            .owed_before_a_conflict(attempt)
-            .unwrap_or(Kind::Conflict);
+        let owed = log.owed_before_a_conflict(attempt);
+        if owed.is_none()
+            && !log.failing.contains_key(&attempt)
+            && let Some(step) = self.settle_open_verdict(&log, attempt, &pull.head_sha, turn)?
+        {
+            return Ok(step);
+        }
+        let kind = owed.unwrap_or(Kind::Conflict);
         if kind == Kind::Review {
             if let Some(step) = self.drop_session(attempt, &log)? {
                 return Ok(step);

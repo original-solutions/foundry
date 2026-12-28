@@ -2360,7 +2360,7 @@ mod conflict_during_gating {
     use super::gate_session_in_ci::{FAILING, PASSING, green, idle, on, placed, receipt, view_at};
     use super::gate_session_review::done_again;
     use super::local_gate_session as local;
-    use super::parallel_review_with_ci::{last_send_body, started_while_ci_pending};
+    use super::parallel_review_with_ci::{last_send_body, pending, started_while_ci_pending};
     use super::review_session::{Flow, result};
     use super::*;
     use crate::factory::ledger::events::CheckRead;
@@ -2645,6 +2645,114 @@ mod conflict_during_gating {
             sent_back_for_the_conflict(&flow.rig, &flow.run, &flow.hub, &step);
             assert_eq!(step_count(&flow.rig, &flow.run, "review-dropped "), 1);
             assert!(!has_step(&flow.rig, &flow.run, "review-could-not-run"));
+        }
+    }
+
+    fn review_recorded_as_ended(start: fn() -> Flow, code: i32, saved: bool) -> Flow {
+        let mut flow = start();
+        let status = if code == 0 { "done" } else { "open" };
+        let open = if code == 0 { (0, 0) } else { (1, 0) };
+        flow.rig.write(
+            &flow.run,
+            Event::GateCleanupFailed {
+                dir: gate::name(&flow.run, 2),
+                error: result(code, status, 1, open),
+            },
+        );
+        flow.rig.step(&flow.run, &format!("gate-ended 2 {code}"));
+        if saved {
+            let comment = "https://github.com/rawphp/softfac/pull/12#issuecomment-77";
+            flow.rig.step(
+                &flow.run,
+                &format!("review-saved 2 open 1 3 {HEAD} 1 0 0 {comment} F1"),
+            );
+        }
+        assert!(!has_step(&flow.rig, &flow.run, "gate-failing"));
+        flow.hub.set_mergeable("CONFLICTING");
+        builder_is(&mut flow, SessionState::Idle);
+        flow
+    }
+
+    #[test]
+    fn open_findings_not_yet_marked_failing_go_back_with_the_conflict_and_spend_a_review_round() {
+        for start in [started_after_the_pass, started_while_ci_pending] {
+            for saved in [true, false] {
+                let flow = review_recorded_as_ended(start, 10, saved);
+                assert_eq!(flow.go(), GateStep::SentBack { attempt: 1 }, "{saved}");
+                assert_eq!(step_count(&flow.rig, &flow.run, "gate-failing "), 1);
+                assert!(has_step(&flow.rig, &flow.run, "gate-failing 1 review"));
+                assert!(!has_step(&flow.rig, &flow.run, "review-dropped"));
+                assert_eq!(step_count(&flow.rig, &flow.run, "review-saved "), 1);
+                assert_eq!(sends(&flow.rig).len(), 1);
+                let body = last_send_body(&flow.rig);
+                assert!(body.contains("F1 | blocker"), "{body}");
+                assert!(body.ends_with(&conflict_text()), "{body}");
+                let tally = Log::read(&flow.rig.events(&flow.run)).tally(2);
+                assert_eq!(tally.review_rounds, 1);
+                assert_eq!(tally.gate_retries, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_passed_review_not_yet_settled_leaves_the_conflict_to_be_sent_alone() {
+        for start in [started_after_the_pass, started_while_ci_pending] {
+            let flow = review_recorded_as_ended(start, 0, false);
+            let step = flow.go();
+            sent_back_for_the_conflict(&flow.rig, &flow.run, &flow.hub, &step);
+        }
+    }
+
+    #[test]
+    fn a_conflict_found_while_the_checks_are_read_again_is_sent_back_after_github_forgets_it() {
+        for state in [SessionState::Working, SessionState::Unreachable] {
+            let mut flow = started_while_ci_pending();
+            green(&flow.hub);
+            flow.rig.worker.on_review_state(Ok(ReviewState::Running));
+            assert_eq!(flow.go(), GateStep::Running);
+            assert!(has_step(&flow.rig, &flow.run, "gate-passed "));
+            pending(&flow.hub);
+            assert_eq!(
+                flow.finishes(ReviewState::Done, Some(result(0, "done", 1, (0, 0)))),
+                GateStep::ChecksPending
+            );
+            assert!(has_step(&flow.rig, &flow.run, "checks-rereading 1 "));
+
+            flow.hub.set_mergeable("CONFLICTING");
+            builder_is(&mut flow, state);
+            assert_eq!(flow.go(), GateStep::NotReady);
+            assert!(has_step(&flow.rig, &flow.run, "gate-failing 1 conflict"));
+            assert_eq!(sends(&flow.rig), vec![]);
+
+            flow.hub.set_mergeable("UNKNOWN");
+            green(&flow.hub);
+            builder_is(&mut flow, SessionState::Idle);
+            let step = flow.go();
+            sent_back_for_the_conflict(&flow.rig, &flow.run, &flow.hub, &step);
+        }
+    }
+
+    #[test]
+    fn a_conflict_after_a_local_pass_with_nothing_running_is_kept_until_the_builder_is_free() {
+        for state in [SessionState::Working, SessionState::Unreachable] {
+            let (mut rig, run, hub) = built();
+            place(&mut rig, &run, 1, 1);
+            rig.sim.fail("pr ready", 1);
+            show(&mut rig, &run, SessionState::Idle, 1, &[exited(1, 0)]);
+            rig.worker.on_tail(Ok(PASS_TAIL.into()));
+            assert!(matches!(try_go(&rig, &run), Err(RunError::Tracker(_))));
+            assert!(has_step(&rig, &run, "gate-passed "));
+
+            hub.set_mergeable("CONFLICTING");
+            view_at(&mut rig, &run, state, None, None, 1);
+            assert_eq!(go(&rig, &run), GateStep::NotReady);
+            assert!(has_step(&rig, &run, "gate-failing 1 conflict"));
+            assert_eq!(sends(&rig), vec![]);
+
+            hub.set_mergeable("UNKNOWN");
+            view_at(&mut rig, &run, SessionState::Idle, None, None, 1);
+            let step = go(&rig, &run);
+            sent_back_for_the_conflict(&rig, &run, &hub, &step);
         }
     }
 

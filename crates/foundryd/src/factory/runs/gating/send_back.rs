@@ -60,11 +60,7 @@ impl Gate<'_, '_> {
             return Ok(step);
         }
         let mut tally = log.tally(attempt);
-        let event = match kind {
-            Kind::Receipt => gate_spend::Event::ReceiptFailed,
-            _ => gate_spend::Event::SuiteRed(gate_spend::Suite::Setup),
-        };
-        let spend = tally.spend(event, &self.ctx.config.limits);
+        let spend = self.spend_for(&mut tally, kind);
         if spend.stuck.is_some() {
             let since = u32::try_from(tally.gate_retries).unwrap_or(u32::MAX);
             let note = self.config_note(&seen, &log, attempt, kind, &pull)?;
@@ -83,17 +79,22 @@ impl Gate<'_, '_> {
             .reqs
             .iter()
             .any(|req| req.attempt == attempt && req.held());
-        if !reviewing && !Self::session_open(log, attempt) {
+        if !reviewing && !log.passed.contains_key(&attempt) && !Self::session_open(log, attempt) {
             return Ok(());
         }
-        let spend = log.tally(attempt).spend(
-            gate_spend::Event::SuiteRed(gate_spend::Suite::Setup),
-            &self.ctx.config.limits,
-        );
+        let spend = self.spend_for(&mut log.tally(attempt), Kind::Conflict);
         if spend.stuck.is_some() {
             return Ok(());
         }
         self.mark_failing(log, attempt, Kind::Conflict)
+    }
+
+    fn spend_for(&self, tally: &mut gate_spend::Tally, kind: Kind) -> gate_spend::Spend {
+        let event = match kind {
+            Kind::Receipt => gate_spend::Event::ReceiptFailed,
+            _ => gate_spend::Event::SuiteRed(gate_spend::Suite::Setup),
+        };
+        tally.spend(event, &self.ctx.config.limits)
     }
 
     fn used_up(

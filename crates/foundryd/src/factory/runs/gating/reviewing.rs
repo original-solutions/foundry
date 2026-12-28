@@ -961,6 +961,54 @@ impl Gate<'_, '_> {
         self.settle_council(saved, turn)
     }
 
+    pub(super) fn settle_open_verdict(
+        &self,
+        log: &Log,
+        attempt: u32,
+        sha: &str,
+        turn: Option<u64>,
+    ) -> Result<Option<GateStep>, RunError> {
+        if self.ctx.config.review_gate
+            && let Some(req) = log
+                .reviews
+                .reqs
+                .iter()
+                .rev()
+                .find(|req| {
+                    req.attempt == attempt
+                        && req.council.is_none()
+                        && !req.cnr
+                        && !req.dropped
+                        && req.ended.is_some()
+                })
+                .filter(|req| req.sha.eq_ignore_ascii_case(sha))
+            && self.ended_open(log, req)?
+        {
+            return self.settle_review(req.clone(), turn).map(Some);
+        }
+        if self.council()
+            && let Some(req) = log.council_with_findings(attempt, sha)
+        {
+            return self.settle_council(req.clone(), turn).map(Some);
+        }
+        Ok(None)
+    }
+
+    fn ended_open(&self, log: &Log, req: &Req) -> Result<bool, RunError> {
+        let open =
+            |saved: &Saved| saved.status == "open" && saved.head.eq_ignore_ascii_case(&req.sha);
+        if let Some(round) = log.saved.iter().find(|round| round.k == req.k) {
+            return Ok(open(&round.saved));
+        }
+        let Some((code, tail)) = &req.ended else {
+            return Ok(false);
+        };
+        let file = review::parse(self.review_text(tail)?.as_bytes());
+        Ok(file.is_some_and(|file| {
+            file.exit == i64::from(*code) && file.last.as_ref().is_some_and(open)
+        }))
+    }
+
     pub(super) fn settle_council(&self, req: Req, turn: Option<u64>) -> Result<GateStep, RunError> {
         let Some((council, end, open)) = req
             .council

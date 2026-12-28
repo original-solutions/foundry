@@ -18,7 +18,7 @@ fn pending_on(hub: &Hub, sha: &str) {
     );
 }
 
-fn pending(hub: &Hub) {
+pub(super) fn pending(hub: &Hub) {
     pending_on(hub, HEAD);
 }
 

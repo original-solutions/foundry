@@ -2489,7 +2489,7 @@ mod second_turn {
 mod pending_checks {
     use super::*;
 
-    fn started() -> Flow {
+    pub(super) fn started() -> Flow {
         let mut flow = begin(Review::Council);
         checks(&flow.rig.fake, HEAD, CheckState::Pending);
         flow.gate_passes();
@@ -2775,19 +2775,122 @@ mod cleanup {
         assert!(flow.comments().is_empty());
     }
 
+    fn comes_to_conflict(flow: &Flow) {
+        let later = "c".repeat(40);
+        let fake = &flow.rig.fake;
+        fake.put_merge(REPO, &later, HEAD, FakeMerge::Conflict);
+        fake.put_file(REPO, ".dw/config.yml", &later, DEFAULT_CONFIG);
+        fake.set_tip(REPO, "main", &later);
+    }
+
+    fn started_after_the_pass() -> Flow {
+        let mut flow = begin(Review::Council);
+        flow.started();
+        assert!(flow.has("gate-passed "), "{:#?}", flow.steps());
+        flow
+    }
+
+    fn found_but_not_posted(flow: &Flow, read: CouncilReviewRead) {
+        flow.rig.fake.fail(Op::CouncilPost, 1);
+        flow.rig.worker.on_council_state(Ok(read));
+        assert_eq!(flow.go(), GateStep::Running, "{:#?}", flow.steps());
+        assert!(flow.has("council-saved "), "{:#?}", flow.steps());
+        assert!(!flow.has("gate-failing "), "{:#?}", flow.steps());
+        assert!(flow.comments().is_empty());
+        comes_to_conflict(flow);
+    }
+
+    #[test]
+    fn council_findings_not_yet_posted_are_posted_and_sent_back_with_the_later_conflict() {
+        for start in [started_after_the_pass, pending_checks::started] {
+            let flow = start();
+            found_but_not_posted(&flow, finds(&["c1"]));
+
+            assert_eq!(
+                flow.go(),
+                GateStep::SentBack { attempt: 1 },
+                "{:#?}",
+                flow.steps()
+            );
+            assert_eq!(flow.count("gate-failing "), 1);
+            assert!(flow.has("gate-failing 1 review"), "{:#?}", flow.steps());
+            assert!(!flow.has("review-dropped "));
+            assert_eq!(flow.comments().len(), 1);
+            assert_eq!(sends(&flow.rig).len(), 1);
+            let body = parallel_review_with_ci::last_send_body(&flow.rig);
+            assert!(body.contains("c1 | src/lib.rs:4 | the c1 fault"), "{body}");
+            assert!(
+                body.ends_with(&messages::merge_conflict_text("main", &[])),
+                "{body}"
+            );
+            let tally = Log::read(&flow.rig.events(&flow.run)).tally(2);
+            assert_eq!(tally.review_rounds, 1);
+            assert_eq!(tally.gate_retries, 0);
+        }
+    }
+
+    #[test]
+    fn council_findings_that_fill_the_message_leave_room_for_the_conflict() {
+        let ids: Vec<String> = (1..=90).map(|n| format!("c{n}")).collect();
+        let faults: Vec<CouncilFindingGiven> = ids
+            .iter()
+            .map(|id| found(id, &format!("{id} {}", "x".repeat(900))))
+            .collect();
+        let read = done_with(
+            [
+                verdict(false, faults, &[]),
+                verdict(true, Vec::new(), &[]),
+                verdict(true, Vec::new(), &[]),
+            ],
+            false,
+        );
+        let conflict = messages::merge_conflict_text("main", &[]);
+        let fits = |body: &str, room: usize| {
+            assert!(body.len() <= room, "{} over {room}", body.len());
+            assert!(body.len() + 1100 > room, "{} under {room}", body.len());
+            assert!(body.contains(messages::END_WITH_DONE), "{body}");
+            assert!(body.contains("c1 | src/lib.rs:4 | c1 x"), "{body}");
+            assert!(body.ends_with(&format!("\n\n{conflict}")), "{body}");
+        };
+
+        let flow = started_after_the_pass();
+        found_but_not_posted(&flow, read.clone());
+        assert_eq!(flow.go(), GateStep::SentBack { attempt: 1 });
+        let body = parallel_review_with_ci::last_send_body(&flow.rig);
+        fits(&body, messages::BODY_LIMIT);
+
+        let mut flow = started_after_the_pass();
+        found_but_not_posted(&flow, read);
+        view_at(
+            &mut flow.rig,
+            &flow.run,
+            SessionState::Finished,
+            None,
+            None,
+            flow.turn,
+        );
+        assert_eq!(flow.go(), GateStep::Resuming { attempt: 1 });
+        assert!(sends(&flow.rig).is_empty());
+        for room in [messages::BODY_LIMIT, 6000] {
+            let owed = crate::factory::runs::gating::owed_failure(
+                &flow.rig.ctx(),
+                &flow.run,
+                &flow.rig.events(&flow.run),
+                room,
+            )
+            .unwrap()
+            .and_then(|message| message.body)
+            .expect("the failure is owed");
+            fits(&owed, room);
+        }
+    }
+
     #[test]
     fn a_council_running_when_the_pull_request_comes_to_conflict_is_stopped_and_sent_back() {
         let mut flow = begin(Review::Council);
         flow.started();
         assert!(flow.has("gate-passed "), "{:#?}", flow.steps());
-        let later = "c".repeat(40);
-        flow.rig
-            .fake
-            .put_merge(REPO, &later, HEAD, FakeMerge::Conflict);
-        flow.rig
-            .fake
-            .put_file(REPO, ".dw/config.yml", &later, DEFAULT_CONFIG);
-        flow.rig.fake.set_tip(REPO, "main", &later);
+        comes_to_conflict(&flow);
 
         assert_eq!(
             flow.go(),

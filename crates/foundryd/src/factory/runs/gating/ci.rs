@@ -9,9 +9,7 @@ use super::{
     checks_timed_out, end_live_in, end_session_in, exhausted, failed_names, gone,
 };
 use crate::factory::gate;
-use crate::factory::github::{
-    CheckState, CheckStatus, Mergeable, PullRequest, Tracker, TrackerError,
-};
+use crate::factory::github::{CheckState, CheckStatus, PullRequest, Tracker, TrackerError};
 use crate::factory::ledger::cut_output;
 use crate::factory::ledger::events::Event;
 use crate::factory::ledger::steps::{SessionStuck, Step};
@@ -138,34 +136,8 @@ impl Gate<'_, '_> {
                 }
                 return self.send_back(attempt, Kind::Review, turn);
             }
-            if self.ctx.config.review_gate
-                && let Some(req) = log
-                    .reviews
-                    .reqs
-                    .iter()
-                    .rev()
-                    .find(|req| {
-                        req.attempt == attempt
-                            && req.session
-                            && !req.cnr
-                            && !req.dropped
-                            && req.ended.is_some()
-                    })
-                    .filter(|req| {
-                        log.saved.iter().any(|round| {
-                            round.k == req.k
-                                && round.saved.status == "open"
-                                && round.saved.head.eq_ignore_ascii_case(&wait.sha)
-                        })
-                    })
-                    .cloned()
-            {
-                return self.settle_review(req, turn);
-            }
-            if self.council()
-                && let Some(req) = log.council_with_findings(attempt, &wait.sha)
-            {
-                return self.settle_council(req.clone(), turn);
+            if let Some(step) = self.settle_open_verdict(log, attempt, &wait.sha, turn)? {
+                return Ok(step);
             }
         }
         let state = self.ctx.view.session_state(self.session);
@@ -308,7 +280,7 @@ impl Gate<'_, '_> {
         {
             return self.checks_ran_out(timed.missing).map(Err);
         }
-        if pull.mergeable == Mergeable::Conflicting {
+        if log.conflict_stands(attempt, pull) {
             return self.conflicted(seen, attempt, pull.clone(), turn).map(Err);
         }
         let checks = match self
