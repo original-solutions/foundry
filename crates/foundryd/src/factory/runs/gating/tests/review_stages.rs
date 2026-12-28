@@ -2704,6 +2704,24 @@ mod conflict_during_gating {
     }
 
     #[test]
+    fn a_verdict_that_no_longer_counts_leaves_the_conflict_to_be_sent_alone() {
+        for start in [started_after_the_pass, started_while_ci_pending] {
+            for after in [
+                "gate-ended 2 0",
+                "review-dropped 2",
+                "gate-failing 1 conflict",
+            ] {
+                let flow = review_recorded_as_ended(start, 10, false);
+                flow.rig.step(&flow.run, after);
+                let step = flow.go();
+                sent_back_for_the_conflict(&flow.rig, &flow.run, &flow.hub, &step);
+                assert!(!has_step(&flow.rig, &flow.run, "review-saved"), "{after}");
+                assert!(!has_step(&flow.rig, &flow.run, "review-could-not-run"));
+            }
+        }
+    }
+
+    #[test]
     fn a_conflict_found_while_the_checks_are_read_again_is_sent_back_after_github_forgets_it() {
         for state in [SessionState::Working, SessionState::Unreachable] {
             let mut flow = started_while_ci_pending();
