@@ -1631,18 +1631,13 @@ impl View {
         path: &str,
         body: &Bytes,
     ) -> Result<Option<Response>, ApiError> {
-        let acting = self.coordinator.acting().await?;
-        if acting == self.peers.me() {
+        let not_done = "this machine no longer acts as coordinator, so the edit was not made here; \
+                        send it again";
+        let elsewhere =
+            carry::acting_elsewhere(&self.coordinator, &self.peers, headers, not_done).await?;
+        let Some(acting) = elsewhere else {
             return Ok(None);
-        }
-        if headers.contains_key(CARRIED) {
-            return Err(ApiError::Rejected(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "this machine no longer acts as coordinator, so the edit was not made here; send \
-                 it again"
-                    .to_owned(),
-            ));
-        }
+        };
         Ok(Some(
             self.carry_to(acting, path, Some("application/json"), body)
                 .await,

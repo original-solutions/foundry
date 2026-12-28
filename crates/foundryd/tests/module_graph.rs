@@ -3873,6 +3873,36 @@ mod rules_still_copied_after_167 {
             set(&["api/carry.rs", "attention.rs"]),
             "ask api::acting_elsewhere"
         );
+        let read_by_a_route: BTreeMap<String, usize> = counted(reads_who_acts)
+            .into_iter()
+            .filter(|(path, _)| path.starts_with("api/"))
+            .collect();
+        assert_eq!(
+            read_by_a_route,
+            pinned(&[("api/carry.rs", 1), ("api/factory.rs", 3)]),
+            "ask api::acting_elsewhere; api/factory.rs asks for room on Vims, grants it, and words \
+             a merge queue's gate"
+        );
+    }
+
+    fn reads_who_acts(tokens: &[String]) -> usize {
+        count(tokens, &[".", "acting", "("])
+    }
+
+    #[test]
+    fn a_route_that_compares_who_acts_by_hand_is_seen() {
+        for source in [
+            "fn f() { let acting = self.coordinator.acting().await?; if acting == me { } }",
+            "fn f() { if view.coordinator\n.acting()\n.await? != view.peers.me() { } }",
+        ] {
+            assert_eq!(reads_who_acts(&code_tokens(source)), 1, "{source}");
+        }
+        assert_eq!(
+            reads_who_acts(&code_tokens(
+                "fn f() { carry::acting_elsewhere(&c, &p, headers, not_done).await?; }"
+            )),
+            0
+        );
     }
 
     #[test]

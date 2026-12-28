@@ -7,7 +7,7 @@ Status: accepted, 2026-12-29
 Decisions [161](0161-a-rule-two-modules-share-has-one-owner.md), [164](0164-a-poisoned-lock-an-unread-secret-store-and-three-small-rules-have-one-owner.md) and [167](0167-a-removal-an-edit-refusal-and-four-small-rules-have-one-owner.md) gave shared rules one owner each. More were still written out in several modules:
 
 - A machine was looked up by its id in the shared settings in about 20 places. Three routes each worded the answer for a machine that is not listed.
-- Four routes are served only by the acting coordinator. Each asked who acts, and each built the refusal for a machine that no longer does.
+- Some requests are served only by the acting coordinator. Five modules in `api/` each asked who acts, and each built the refusal for a machine that no longer does: `director_save.rs`, `director_thread.rs`, `projects.rs`, `search.rs`, and `factory.rs` for three of its edits.
 - Two routes each chose the status for a body that cannot be read, two each answered for a workspace that was made but whose setup did not start, and two each turned a refused restore into its words.
 - Antigravity and Grok each read a version and compared it with the oldest one Foundry accepts. Antigravity and Codex each ran a sign-in check that reads the exit code alone. Four modules worded why a probe of a program failed.
 - The web drew its close icon in six files and its more icon in three.
@@ -15,7 +15,7 @@ Decisions [161](0161-a-rule-two-modules-share-has-one-owner.md), [164](0164-a-po
 ## Decision
 
 - `SharedSettings::machine` finds a machine by its id, and `listed_machine` in `api/mod.rs` answers `404` when there is none. `api/machine_link.rs` and `api/machine_priority.rs` keep their own words, because they quote what was sent.
-- `acting_elsewhere` in `api/carry.rs` gives the machine to carry a request to, or nothing when this machine acts. The caller says what was not done. `attention.rs` holds the rule, `acting_for`, and still asks it, because it answers with a `Refusal` of its own.
+- `acting_elsewhere` in `api/carry.rs` gives the machine to carry a request to, or nothing when this machine acts. The caller says what was not done. `attention.rs` holds the rule, `acting_for`, and still asks it, because it answers with a `Refusal` of its own. The route in `api/factory.rs` that grants room on Vims also compares for itself: only another machine calls it, and it never carries the request on.
 - `unread_body` and `made_without_setup` in `api/error.rs` give those two answers. `Restored::ready` gives the words of a refused restore.
 - `cli_version.rs` reads and compares the version of a provider's program. `codex_models.rs` keeps its own check, because it reads the numbers as Claude Code's version is read.
 - `process.rs` runs every probe. `probed` and `stdout_within` say why one failed. The first waits on a thread and quotes the last line of the error output. The second waits on the async runtime and quotes nothing, because what `agy` prints can hold an email address. `exit_code_within` reads the exit code alone and throws the output away.
