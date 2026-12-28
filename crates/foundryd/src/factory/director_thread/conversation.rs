@@ -3457,6 +3457,22 @@ mod tests {
         }
 
         #[test]
+        fn two_equal_statuses_give_the_lowest_machines_as_the_factory_page_does() {
+            for owners in [[ME, OTHER], [OTHER, ME]] {
+                let mut rig = Rig::new();
+                for owner in owners {
+                    let status = FactoryStatus {
+                        idle: Some(owner.to_string()),
+                        ..status(project(91), true, 3, 1)
+                    };
+                    writes(&mut rig, owner, status);
+                }
+                let lines = parsed(&given(&mut rig));
+                assert_eq!(lines[0]["idle"], ME.min(OTHER).to_string());
+            }
+        }
+
+        #[test]
         fn a_project_with_no_status_has_no_line() {
             let mut rig = Rig::new();
             assert_eq!(given(&mut rig), "");
