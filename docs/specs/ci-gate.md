@@ -111,6 +111,8 @@ The results comment lists each required check with its result and a link to its 
 
 Feedback rounds after `pr-open` gate their new head the same way.
 
+When a CI-gated attempt fails and goes back to the session, or its run goes stuck before the checks have all passed, Foundry cancels the `pull_request` workflow runs still going on that attempt's recorded commit, so they do not hold runners for a result nobody will use. It cancels once per failed attempt and only on the recorded commit, never on a newer push. It leaves alone runs of another event, runs from a fork and runs that have completed. The cancel is best effort. It needs a token with `actions: write`. When the token does not have it, or GitHub does not answer, Foundry logs a warning and the send-back or the stuck stop goes on as it would have. A project without `gate_in_ci` cancels nothing.
+
 ### Renaming a required check
 
 A pull request that renames or removes a required check changes `.github/`, so it is gated locally. After the local gate it still waits for the names in the default branch's `required_checks`, which it no longer produces, so it ends `checks-timed-out`. A change like that is merged by hand, with the workflow and the config change together, or keeps the old name until the config has moved. While `review_gate` is on, a local attempt does not wait for `required_checks`, so renaming a required check does not end `checks-timed-out`.
@@ -155,6 +157,7 @@ Gating tests, through the fake tracker:
 - A `cancelled` or `timed_out` Actions run on the recorded head is a failed check.
 - An unknown `mergeable` state with every check passed still passes.
 - Reads that keep failing through the wait end the run stuck at `checks_minutes`.
+- A send-back for a failed check, a rejected receipt or open review findings cancels the workflow runs on the failed attempt's commit once, and never those on a newer head. A run stuck before its checks have passed cancels them too. A refused cancel changes neither. Without `gate_in_ci` nothing is cancelled.
 - The results comment lists each required check, its result and its link, and is the same when posted after a restart.
 
 On foundry, after the key is turned on, the canary runs (see "Foundry's own config") are read from their run records: the timestamps of `FACTORY-DONE`, the checks read and the label change, one run with a red check sent back and retried, and one run whose pull request changes `.github/` gated locally.
