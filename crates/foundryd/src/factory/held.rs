@@ -248,21 +248,25 @@ async fn able_to_build(
 struct CodexWatch {
     command: Vec<String>,
     home: Option<PathBuf>,
+    user_home: Option<PathBuf>,
     read: CodexKept,
     running: Option<tokio::task::JoinHandle<Result<CodexRead, String>>>,
     models_unable: Option<String>,
     seat_unable: Option<String>,
+    build_unable: Option<String>,
 }
 
 impl CodexWatch {
-    fn new(command: Vec<String>, data: Option<&Path>) -> Self {
+    fn new(command: Vec<String>, data: Option<&Path>, user_home: Option<PathBuf>) -> Self {
         Self {
             command,
             home: data.map(|data| data.join(CODEX_READ_HOME)),
+            user_home,
             read: CodexKept::default(),
             running: None,
             models_unable: None,
             seat_unable: None,
+            build_unable: None,
         }
     }
 
@@ -272,13 +276,15 @@ impl CodexWatch {
             self.running = None;
             self.models_unable = None;
             self.seat_unable = None;
+            self.build_unable = None;
             return;
         };
         if self.running.is_none() && self.read.due(now, &found) {
             self.read.begun(found);
             let (command, home, clock) = (self.command.clone(), home.clone(), clock.clone());
+            let user_home = self.user_home.clone();
             self.running = Some(tokio::task::spawn_blocking(move || {
-                codex_models::read(&command, &home, &*clock)
+                codex_models::read(&command, &home, user_home.as_deref(), &*clock)
             }));
         }
     }
@@ -296,7 +302,8 @@ impl CodexWatch {
             if let Ok(read) = &read {
                 self.note_models(read.models.as_ref().err());
                 self.note_seat(&read.seat);
-                partly_failed = read.models.is_err() || !read.seat.can;
+                self.note_build(&read.build);
+                partly_failed = read.partly_failed();
             }
             self.read.read(read, now);
             if partly_failed {
@@ -332,6 +339,20 @@ impl CodexWatch {
         }
     }
 
+    fn note_build(&mut self, build: &AgentCan) {
+        if build.can {
+            if self.build_unable.take().is_some() {
+                tracing::info!("Codex can run a build on this machine again");
+            }
+            return;
+        }
+        let why = build.why.clone().unwrap_or_default();
+        if self.build_unable.as_ref() != Some(&why) {
+            tracing::warn!(%why, "Codex cannot run a build on this machine");
+            self.build_unable = Some(why);
+        }
+    }
+
     fn held(&self) -> Vec<AgentHeld> {
         self.read
             .known
@@ -341,7 +362,7 @@ impl CodexWatch {
                 version: Some(read.version.clone()),
                 models: read.models.clone().unwrap_or_default(),
                 seat: read.seat.clone(),
-                build: AgentCan::default(),
+                build: read.build.clone(),
                 signed_in: None,
             })
             .collect()
@@ -456,6 +477,7 @@ pub(crate) async fn run(
 ) {
     let home = std::env::var_os("HOME");
     let skill = crate::skills::hub::path(home.clone());
+    let user_home = crate::skills::hub::service_home(home.clone());
     let review = review_link(home).map(|link| ReviewCheck {
         link,
         python: PathBuf::from(PYTHON),
@@ -475,6 +497,7 @@ pub(crate) async fn run(
         codex,
         agy,
         Some(data),
+        user_home,
         crate::clock::system(),
         Some(freshness),
     )
@@ -502,11 +525,12 @@ pub(crate) async fn run_with(
     codex: Vec<String>,
     mut agy: AntigravityWatch,
     data: Option<PathBuf>,
+    user_home: Option<PathBuf>,
     clock: Arc<dyn Clock>,
     freshness: Option<Arc<Freshness>>,
 ) {
     let mut written: Option<MachineHeld> = None;
-    let mut codex = CodexWatch::new(codex, data.as_deref());
+    let mut codex = CodexWatch::new(codex, data.as_deref(), user_home);
     let watch = Arc::new(Mutex::new(HubWatch {
         path: hub,
         switch: data,
@@ -1247,6 +1271,7 @@ pub(crate) mod tests {
             codex,
             AntigravityWatch::new(Vec::new(), Arc::default()),
             Some(dir.path().to_path_buf()),
+            Some(dir.path().join("user")),
             clock.clone(),
             Some(freshness.clone()),
         ));
@@ -1996,6 +2021,7 @@ pub(crate) mod tests {
             Vec::new(),
             Vec::new(),
             AntigravityWatch::new(Vec::new(), Arc::default()),
+            None,
             None,
             clock.clone(),
             None,
@@ -2970,6 +2996,7 @@ pub(crate) mod tests {
                 Vec::new(),
                 AntigravityWatch::new(Vec::new(), Arc::default()),
                 None,
+                None,
                 clock.clone(),
                 None,
             ));
@@ -3012,6 +3039,7 @@ pub(crate) mod tests {
                 Vec::new(),
                 Vec::new(),
                 AntigravityWatch::new(Vec::new(), Arc::default()),
+                None,
                 None,
                 Arc::new(FakeClock::new()),
                 None,
@@ -3632,6 +3660,7 @@ pub(crate) mod tests {
                     Vec::new(),
                     Vec::new(),
                     AntigravityWatch::new(agy, changed),
+                    None,
                     None,
                     clock.clone(),
                     None,
@@ -4537,6 +4566,7 @@ pub(crate) mod tests {
                     Vec::new(),
                     Vec::new(),
                     AntigravityWatch::new(Vec::new(), Arc::default()),
+                    None,
                     None,
                     self.clock.clone(),
                     None,

@@ -8,7 +8,7 @@ use serde::Deserialize;
 use crate::clock::Clock;
 use crate::process::{PROBE_LIMIT, Ran, ran, run_bounded};
 use crate::sessions::claude::ClaudeVersion;
-use crate::sessions::codex::seat_check;
+use crate::sessions::codex::{Check, build_check, seat_check};
 
 pub(crate) const CODEX_READ_HOME: &str = "codex-models";
 
@@ -16,12 +16,17 @@ const MODELS_OUTPUT: usize = 8 * 1024 * 1024;
 const REASON_OUTPUT: usize = 64 * 1024;
 const LINE_SHOWN: usize = 100;
 const REASON_SHOWN: usize = 200;
+const NO_HOME: &str =
+    "this user has no home folder, so the files a build must not read cannot be told";
+pub(crate) const NO_BUILD_ON_A_MAC: &str =
+    "A Codex build does not run on macOS yet: its sandbox failed Foundry's tests there.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CodexRead {
     pub(crate) version: String,
     pub(crate) models: Result<Vec<AgentHeldModel>, String>,
     pub(crate) seat: AgentCan,
+    pub(crate) build: AgentCan,
 }
 
 #[derive(Deserialize)]
@@ -41,7 +46,18 @@ struct PrintedLevel {
     effort: String,
 }
 
-pub(crate) fn read(codex: &[String], home: &Path, clock: &dyn Clock) -> Result<CodexRead, String> {
+impl CodexRead {
+    pub(crate) fn partly_failed(&self) -> bool {
+        self.models.is_err() || !self.seat.can || (!self.build.can && !cfg!(target_os = "macos"))
+    }
+}
+
+pub(crate) fn read(
+    codex: &[String],
+    home: &Path,
+    user_home: Option<&Path>,
+    clock: &dyn Clock,
+) -> Result<CodexRead, String> {
     let (program, args) = codex
         .split_first()
         .ok_or_else(|| "no codex command is set".to_owned())?;
@@ -56,13 +72,26 @@ pub(crate) fn read(codex: &[String], home: &Path, clock: &dyn Clock) -> Result<C
         version: version_in(&printed)?,
         models: listed(&mut command(&["debug", "models"]), clock)
             .map_err(|why| cut(&why, REASON_SHOWN)),
-        seat: seat(codex, home, clock),
+        seat: can(seat_check(codex, home), clock),
+        build: build(codex, home, user_home, clock),
     })
 }
 
-fn seat(codex: &[String], home: &Path, clock: &dyn Clock) -> AgentCan {
+fn build(codex: &[String], home: &Path, user_home: Option<&Path>, clock: &dyn Clock) -> AgentCan {
+    let no = |why: &str| AgentCan {
+        can: false,
+        why: Some(why.to_owned()),
+    };
+    match user_home {
+        _ if cfg!(target_os = "macos") => no(NO_BUILD_ON_A_MAC),
+        None => no(NO_HOME),
+        Some(user_home) => can(build_check(codex, home, user_home), clock),
+    }
+}
+
+fn can(check: Result<Check, String>, clock: &dyn Clock) -> AgentCan {
     const WHAT: &str = "codex sandbox";
-    let checked = seat_check(codex, home)
+    let checked = check
         .map_err(|error| format!("{WHAT} did not start: {error}"))
         .and_then(|mut check| answered(WHAT, &mut check.command, REASON_OUTPUT, clock));
     AgentCan {
