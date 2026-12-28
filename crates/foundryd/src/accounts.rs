@@ -2502,6 +2502,18 @@ mod tests {
                 .unwrap();
             }
 
+            fn installs_from(&mut self, url: &str) {
+                self.sign_ins = SignIns::new(
+                    self.me,
+                    &self.data.path().join("home"),
+                    vec![self.bin().join("claude").display().to_string()],
+                    self.store.clone(),
+                    self.terminals.clone(),
+                    self.coordinator.clone(),
+                )
+                .with_installers(Installers::from(url));
+            }
+
             fn folders(&self) -> Vec<PathBuf> {
                 std::fs::read_dir(self.accounts())
                     .map(|found| found.map(|entry| entry.unwrap().path()).collect())
@@ -2628,20 +2640,63 @@ mod tests {
                 )
                 .unwrap();
             });
-            rig.sign_ins = SignIns::new(
-                rig.me,
-                &rig.data.path().join("home"),
-                vec![rig.bin().join("claude").display().to_string()],
-                rig.store.clone(),
-                rig.terminals.clone(),
-                rig.coordinator.clone(),
-            )
-            .with_installers(Installers::from(&url));
+            rig.installs_from(&url);
 
             rig.explains("curl: ").await;
 
             served.join().unwrap();
             assert!(!ran.exists());
+        }
+
+        #[tokio::test]
+        async fn runs_nothing_that_a_redirect_to_plain_http_leads_to() {
+            let mut rig = without_claude();
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/install.sh", listener.local_addr().unwrap());
+            let ran = rig.bin().join("ran");
+            let script = format!("touch '{}'\n", ran.display());
+            let moved = format!(
+                "HTTP/1.1 302 Found\r\nLocation: {url}?moved\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let served = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{script}",
+                script.len()
+            );
+            std::thread::spawn(move || {
+                for answer in [moved, served] {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let _ = stream.read(&mut [0; 4096]).unwrap();
+                    stream.write_all(answer.as_bytes()).unwrap();
+                }
+            });
+            rig.installs_from(&url);
+
+            rig.explains("curl: ").await;
+
+            assert!(!ran.exists());
+        }
+
+        #[tokio::test]
+        async fn enter_pressed_during_the_install_does_not_close_the_explanation() {
+            let rig = without_claude();
+            rig.installs(
+                "echo installing\nuntil [ -e \"$bin/typed\" ]; do sleep 0.1; done\necho 'no space left'\nexit 7",
+            );
+            let (id, terminal) = rig.sign_ins.start().await.unwrap();
+            rig.shown(terminal, "\ninstalling").await;
+            let enter = || bytes::Bytes::from_static(b"\r");
+            rig.terminals.input(terminal, enter()).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            std::fs::write(rig.bin().join("typed"), "").unwrap();
+
+            rig.shown(terminal, "Press Enter to close.").await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert_eq!(rig.sign_ins.outcome(id), Some(Outcome::Pending));
+
+            rig.terminals.input(terminal, enter()).await.unwrap();
+            let reason = FAILED.to_owned();
+            assert_eq!(rig.ended(id).await, Outcome::Failed { reason });
+            rig.assert_nothing_kept();
         }
 
         #[tokio::test]

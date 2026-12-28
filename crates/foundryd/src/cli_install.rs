@@ -10,7 +10,7 @@ const ACCOUNT_VARS: &str = "{account variables}";
 const INSTALL_FIRST: &str = r#"name=$1 url=$2 shell=$3 program=$4 scratch=$5
 shift 5
 printf '%s is not installed on this machine. Installing it from %s.\n' "$name" "$url"
-if curl -fsSL "$url" -o "$scratch/install" &&
+if curl -fsSL --proto-redir '=https' "$url" -o "$scratch/install" &&
   (unset {account variables}; export CODEX_NON_INTERACTIVE=1; exec "$shell" "$scratch/install" </dev/null) &&
   command -v "$program" >/dev/null 2>&1
 then
@@ -18,6 +18,8 @@ then
   exec "$@"
 fi
 rm -rf -- "$scratch"
+tty=$(stty -g) && stty -icanon min 0 time 0 && cat >/dev/null
+stty "$tty"
 printf '%s could not be installed. Press Enter to close.\n' "$name"
 read -r _
 exit 1"#;
