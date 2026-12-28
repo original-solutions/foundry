@@ -3900,4 +3900,54 @@ mod rules_still_copied_after_167 {
                 .collect();
         assert_eq!(outside, BTreeMap::new(), "ask Restored::ready");
     }
+    fn reads_a_version_by_hand(tokens: &[String]) -> usize {
+        count(tokens, &["[", "u32", ";", "3", "]"])
+    }
+
+    #[test]
+    fn a_provider_clis_version_is_read_and_compared_in_one_place() {
+        assert_eq!(
+            counted(reads_a_version_by_hand),
+            pinned(&[("cli_version.rs", 1)]),
+            "ask cli_version::is_version and cli_version::at_least"
+        );
+    }
+
+    const OTHER_KILLS: &[(&str, usize, &str)] = &[(
+        "workspaces/review.rs",
+        1,
+        "the review round's program, in a signal handler",
+    )];
+
+    #[test]
+    fn a_child_process_and_its_group_are_ended_in_one_place() {
+        let mut killers = pinned(&[("process.rs", 2)]);
+        killers.extend(OTHER_KILLS.iter().map(|(p, n, _)| (p.to_string(), *n)));
+        assert_eq!(
+            counted(|tokens| count(tokens, &["killpg", "("])),
+            killers,
+            "run a child with process::run_bounded, output_within, stdout_within or exit_code_within"
+        );
+    }
+
+    #[test]
+    fn why_a_probe_of_a_program_failed_is_worded_in_one_place() {
+        for (words, others) in [
+            (
+                "exited with code {code}",
+                &["factory/vims/worker/turns.rs"][..],
+            ),
+            ("by a signal", &[]),
+        ] {
+            let mut files = set(&["process.rs"]);
+            files.extend(set(others));
+            assert_eq!(
+                strings_per_file(|text| text.contains(words))
+                    .into_keys()
+                    .collect::<BTreeSet<_>>(),
+                files,
+                "{words}: ask process::probed, stdout_within or exit_code_within; turns.rs speaks of a turn's script"
+            );
+        }
+    }
 }

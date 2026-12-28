@@ -7,13 +7,13 @@ use std::time::Duration;
 use foundry_proto::factory::AccountStatus;
 use tokio::process::Command;
 
-use crate::process::{PROBE_LIMIT, output_within};
+use crate::cli_version::{at_least, is_version};
+use crate::process::{PROBE_LIMIT, stdout_within};
 
 pub const OLDEST_VERSION: &str = "1.0.116";
 
 const SIGN_IN_FILE: &str = "auth.json";
 const EMPTY_SIGN_IN: u64 = 2;
-const VERSION_BYTES: usize = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SignInFile {
@@ -68,43 +68,21 @@ async fn grok_version_within(
         .arg("--version")
         .envs(env.iter().map(|(name, value)| (name, value)))
         .stdin(Stdio::null());
-    let output = match output_within(&mut command, within).await {
-        Some(Ok(output)) => output,
-        Some(Err(_)) => return Err("grok --version did not start".to_owned()),
-        None => return Err("grok --version did not finish in time".to_owned()),
-    };
-    match output.status.code() {
-        Some(0) => String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .find_map(printed_version)
-            .ok_or_else(|| "grok --version printed no version".to_owned()),
-        Some(code) => Err(format!("grok --version exited with code {code}")),
-        None => Err("grok --version was stopped by a signal".to_owned()),
-    }
+    stdout_within("grok --version", &mut command, within)
+        .await?
+        .lines()
+        .find_map(printed_version)
+        .ok_or_else(|| "grok --version printed no version".to_owned())
 }
 
 fn printed_version(line: &str) -> Option<String> {
     let build = line.strip_prefix("grok ")?.trim_end().strip_suffix(')')?;
     let (version, _) = build.split_once(" (")?;
-    numbers(version).map(|_| version.to_owned())
+    is_version(version).then(|| version.to_owned())
 }
 
 pub fn new_enough(version: &str) -> bool {
-    numbers(version) >= numbers(OLDEST_VERSION)
-}
-
-fn numbers(version: &str) -> Option<([u32; 3], bool)> {
-    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+');
-    if version.len() > VERSION_BYTES || !version.chars().all(allowed) {
-        return None;
-    }
-    let (release, _) = version.split_once('+').unwrap_or((version, ""));
-    let (dotted, early) = release.split_once('-').unwrap_or((release, ""));
-    let parts: Vec<u32> = dotted
-        .split('.')
-        .map(|part| part.parse().ok())
-        .collect::<Option<_>>()?;
-    Some((parts.try_into().ok()?, early.is_empty()))
+    at_least(version, OLDEST_VERSION)
 }
 
 #[cfg(test)]
