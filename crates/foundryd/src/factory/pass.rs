@@ -2351,12 +2351,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         if k.info.state == Some(State::PrOpen) {
             match stop::reconcile(&ctx, run)? {
                 ReconcileStep::Unchanged => {
-                    let resolves = ctx.reads().should_auto_resolve(run);
-                    if resolves
-                        && self.settings.project.merge_queue.is_off()
-                        && !self.settings.project.paused
-                        && !self.settings.fleet.paused
-                    {
+                    if feedback::resolves_unasked(&ctx, run) {
                         let guard = ctx.calls.guard();
                         feedback::ask_to_resolve_conflicts(
                             ctx.ledger,

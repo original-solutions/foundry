@@ -652,6 +652,14 @@ fn pr_open(
     Ok(ReconcileStep::Unchanged)
 }
 
+fn holds_gated(pull: &PullRequest, gated: Option<&str>) -> bool {
+    gated.is_some_and(|sha| sha.eq_ignore_ascii_case(&pull.head_sha))
+}
+
+pub(super) fn conflicts_unasked(pull: &PullRequest, gated: Option<&str>) -> bool {
+    pull.mergeable == Mergeable::Conflicting && !pull.is_draft && holds_gated(pull, gated)
+}
+
 fn merge_answer(
     pull: &PullRequest,
     gated: Option<&str>,
@@ -664,15 +672,14 @@ fn merge_answer(
         blocked,
         again_after: PR_EVERY,
     };
-    let holds_gated = gated.is_some_and(|sha| sha.eq_ignore_ascii_case(&pull.head_sha));
     if pull.mergeable == Mergeable::Conflicting {
         return MergeAnswer {
             conflicting: true,
-            auto_resolve: holds_gated && !pull.is_draft,
+            auto_resolve: conflicts_unasked(pull, gated),
             ..answer(None)
         };
     }
-    if !holds_gated {
+    if !holds_gated(pull, gated) {
         return answer(Some(NEW_COMMITS));
     }
     if pull.is_draft {
@@ -3484,6 +3491,7 @@ mod tests {
                 rig.ctx().reads().keep_pull_request(&other, now, kept);
                 assert_eq!(reconcile(&rig.ctx(), &run).unwrap(), ReconcileStep::Ended);
                 assert!(!rig.ctx().reads().pull_request_holds(&other, now));
+                assert_eq!(rig.ctx().reads().merge_answer(&other), Some(kept));
             }
 
             #[test]
