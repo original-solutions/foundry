@@ -131,9 +131,12 @@ struct HubState {
     head_after_files: Option<String>,
     base_after_files: Option<String>,
     head_after_checks: Option<String>,
+    head_after_pull_reads: Option<(usize, String)>,
     failures: Vec<(String, usize)>,
     reads: Vec<String>,
     answers: BTreeMap<String, String>,
+    workflow_runs: BTreeMap<String, Value>,
+    refusals: Vec<(String, String)>,
 }
 
 struct Hub {
@@ -253,6 +256,10 @@ impl Hub {
         self.lock().head_after_files = Some(head.into());
     }
 
+    fn set_head_after_pull_reads(&self, reads: usize, head: &str) {
+        self.lock().head_after_pull_reads = Some((reads, head.into()));
+    }
+
     fn set_head_after_checks(&self, head: &str) {
         self.lock().head_after_checks = Some(head.into());
     }
@@ -271,6 +278,14 @@ impl Hub {
 
     fn fail(&self, needle: &str, times: usize) {
         self.lock().failures.push((needle.into(), times));
+    }
+
+    fn set_workflow_runs(&self, sha: &str, runs: Value) {
+        self.lock().workflow_runs.insert(sha.into(), runs);
+    }
+
+    fn refuse(&self, needle: &str, said: &str) {
+        self.lock().refusals.push((needle.into(), said.into()));
     }
 
     fn reads(&self) -> Vec<String> {
@@ -313,6 +328,16 @@ impl crate::factory::github::Gh for Hub {
                 state.failures[at].1 -= 1;
                 return Err(Self::failed(args));
             }
+            if let Some((_, said)) = state
+                .refusals
+                .iter()
+                .find(|(needle, _)| joined.contains(needle.as_str()))
+            {
+                return Err(TrackerError::Other {
+                    kind: OtherKind::Failed,
+                    message: format!("`gh {joined}` exited with status 1: gh: {said}"),
+                });
+            }
         }
         match (word(0), word(1)) {
             (Some("pr"), Some("view")) => {
@@ -324,6 +349,16 @@ impl crate::factory::github::Gh for Hub {
                         message: "`gh pr view` failed: Could not resolve to a PullRequest".into(),
                     });
                 };
+                {
+                    let mut state = self.lock();
+                    if let Some((left, head)) = state.head_after_pull_reads.take() {
+                        if left > 1 {
+                            state.head_after_pull_reads = Some((left - 1, head));
+                        } else if let Some(pull) = state.pulls.get_mut(&number) {
+                            pull.head = head;
+                        }
+                    }
+                }
                 Ok(json!({
                     "number": number,
                     "isDraft": pull.draft,
@@ -387,6 +422,24 @@ impl crate::factory::github::Gh for Hub {
                     pull.head = head;
                 }
                 Ok(Value::Array(runs).to_string())
+            }
+            (Some("api"), Some(path)) if path.contains("/actions/runs?head_sha=") => {
+                let sha = path
+                    .split("head_sha=")
+                    .nth(1)
+                    .and_then(|rest| rest.split('&').next())
+                    .unwrap_or_default();
+                Ok(state
+                    .workflow_runs
+                    .get(sha)
+                    .map_or_else(|| "[]".into(), Value::to_string))
+            }
+            (Some("api"), Some("-X"))
+                if word(3).is_some_and(|path| {
+                    path.contains("/actions/runs/") && path.ends_with("/cancel")
+                }) =>
+            {
+                Ok("{}".into())
             }
             (Some("api"), Some(path)) if state.answers.contains_key(path) => {
                 Ok(state.answers[path].clone())

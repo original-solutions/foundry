@@ -2866,7 +2866,13 @@ impl Gate<'_, '_> {
         self.end_session(true)?;
         self.archive_all_except(kept_when_stuck)?;
         end_sessions_where(self.ctx, &self.fresh()?.1, true, |_| true)?;
-        let (seen, _) = self.fresh()?;
+        let (seen, log) = self.fresh()?;
+        if let Some((wait, _)) = log.ci.last()
+            && !log.failing.contains_key(&wait.attempt)
+            && seen.pass.as_ref().is_none_or(|pass| pass.sha != wait.sha)
+        {
+            self.cancel_ci_runs(&wait.sha);
+        }
         let mut at = self.at(&seen);
         // Ended above, so the stuck path stops nothing. It keeps the build workspace, unless
         // its machine is gone, which `end_session` does not call either.

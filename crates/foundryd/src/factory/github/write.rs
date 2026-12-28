@@ -16,7 +16,7 @@ use super::gh::{invalid_argument, parse_error};
 use super::read::{
     COMMIT_ROW, FactoryIdentity, branch_tip, commit_row, commit_shape, encode_segment, full_id,
     gh_json, gh_pages, held_pull_label, is_branch_path, is_plain_file_path, is_plain_ref_name,
-    is_safe_branch_name, pull_request,
+    is_safe_branch_name, plain_owner_and_name, pull_request,
 };
 use super::{Commenting, Gh, OtherKind, TextCheck, Tracker, TrackerError};
 use crate::factory::decision;
@@ -1228,6 +1228,55 @@ fn refused_with(error: &TrackerError) -> Option<(u16, String)> {
     let (status, words) = github_refusal(error)?;
     let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
     matches!(status, 403 | 409 | 422).then_some((status, words))
+}
+
+#[derive(Deserialize)]
+struct PullRun {
+    id: u64,
+    status: String,
+    same_repo: bool,
+}
+
+pub fn cancel_pull_runs<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    sha: &str,
+) -> Result<usize, TrackerError> {
+    if plain_owner_and_name(repo).is_none() {
+        return Err(invalid_argument(repo, "a repo written as owner/name"));
+    }
+    full_id(sha)?;
+    if sha.len() != 40 {
+        return Err(invalid_argument(sha, "a 40-character commit id"));
+    }
+    let args = [
+        "api".to_string(),
+        format!("repos/{repo}/actions/runs?head_sha={sha}&event=pull_request&per_page=100"),
+        "--paginate".into(),
+        "--jq".into(),
+        "[.workflow_runs[] | {id, status, same_repo: \
+         (.head_repository.full_name == .repository.full_name)}]"
+            .into(),
+    ];
+    let runs: Vec<PullRun> = gh_pages(gh, &args, "JSON arrays of workflow runs")?;
+    let mut cancelled = 0;
+    for run in runs
+        .iter()
+        .filter(|run| run.same_repo && run.status != "completed")
+    {
+        let cancel = [
+            "api".to_string(),
+            "-X".into(),
+            "POST".into(),
+            format!("repos/{repo}/actions/runs/{}/cancel", run.id),
+        ];
+        match gh.gh(&cancel) {
+            Ok(_) => cancelled += 1,
+            Err(error) if matches!(refused_with(&error), Some((409, _))) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(cancelled)
 }
 
 pub fn create_queue_ref<G: Gh + ?Sized>(
@@ -5060,6 +5109,153 @@ mod merge_queue {
         for on in [true, false] {
             let gh = scripted([]);
             assert!(is_invalid(gh.set_pull_label(REPO, 12, " ", on)));
+            assert_eq!(gh.calls(), Vec::<Vec<String>>::new());
+        }
+    }
+}
+
+#[cfg(test)]
+#[cfg(not(macos_check))]
+mod cancel_pull_runs_tests {
+    use super::super::fake::FakeTracker;
+    use super::super::gh::Answer;
+    use super::*;
+
+    const REPO: &str = "rawphp/softfac";
+    const SHA: &str = "4ead4ead4ead4ead4ead4ead4ead4ead4ead4ead";
+
+    fn runs(rows: &[(u64, &str, bool)]) -> Answer {
+        let rows: Vec<serde_json::Value> = rows
+            .iter()
+            .map(|(id, status, same_repo)| {
+                serde_json::json!({"id": id, "status": status, "same_repo": same_repo})
+            })
+            .collect();
+        Answer::ok(serde_json::Value::from(rows).to_string())
+    }
+
+    fn refused(said: &str) -> Answer {
+        Answer::fail(1, format!("gh: {said}\n"))
+    }
+
+    fn cancel_of(id: u64) -> Vec<String> {
+        vec![
+            "api".into(),
+            "-X".into(),
+            "POST".into(),
+            format!("repos/{REPO}/actions/runs/{id}/cancel"),
+        ]
+    }
+
+    #[test]
+    fn every_unfinished_run_of_the_repo_itself_is_cancelled_and_counted() {
+        let gh = FakeTracker::answering([
+            runs(&[
+                (1, "queued", true),
+                (2, "completed", true),
+                (3, "in_progress", true),
+                (4, "in_progress", false),
+                (5, "waiting", true),
+                (6, "pending", true),
+                (7, "requested", true),
+            ]),
+            Answer::ok("{}"),
+            Answer::ok("{}"),
+            Answer::ok("{}"),
+            Answer::ok("{}"),
+            Answer::ok("{}"),
+        ]);
+        assert_eq!(cancel_pull_runs(&gh, REPO, SHA), Ok(5));
+        let calls = gh.calls();
+        assert_eq!(
+            calls[0],
+            [
+                "api",
+                &format!(
+                    "repos/{REPO}/actions/runs?head_sha={SHA}&event=pull_request&per_page=100"
+                ),
+                "--paginate",
+                "--jq",
+                "[.workflow_runs[] | {id, status, same_repo: (.head_repository.full_name == .repository.full_name)}]",
+            ]
+        );
+        assert_eq!(calls[1..], [1, 3, 5, 6, 7].map(cancel_of));
+    }
+
+    #[test]
+    fn runs_on_every_page_are_cancelled() {
+        let gh = FakeTracker::answering([
+            Answer::ok(
+                r#"[{"id":1,"status":"queued","same_repo":true}][{"id":2,"status":"queued","same_repo":true}]"#,
+            ),
+            Answer::ok("{}"),
+            Answer::ok("{}"),
+        ]);
+        assert_eq!(cancel_pull_runs(&gh, REPO, SHA), Ok(2));
+        assert_eq!(gh.calls()[1..], [1, 2].map(cancel_of));
+    }
+
+    #[test]
+    fn nothing_to_cancel_is_only_the_listing() {
+        let gh = FakeTracker::answering([runs(&[(1, "completed", true), (2, "queued", false)])]);
+        assert_eq!(cancel_pull_runs(&gh, REPO, SHA), Ok(0));
+        assert_eq!(gh.calls().len(), 1);
+    }
+
+    #[test]
+    fn a_run_that_finished_meanwhile_is_passed_over_and_the_next_is_still_cancelled() {
+        let gh = FakeTracker::answering([
+            runs(&[(1, "in_progress", true), (2, "in_progress", true)]),
+            refused("Cannot cancel a workflow run that is completed. (HTTP 409)"),
+            Answer::ok("{}"),
+        ]);
+        assert_eq!(cancel_pull_runs(&gh, REPO, SHA), Ok(1));
+        assert_eq!(gh.calls()[1..], [1, 2].map(cancel_of));
+    }
+
+    #[test]
+    fn a_token_that_may_not_cancel_is_an_error() {
+        let gh = FakeTracker::answering([
+            runs(&[(1, "in_progress", true)]),
+            refused("Resource not accessible by integration (HTTP 403)"),
+        ]);
+        let error = cancel_pull_runs(&gh, REPO, SHA).unwrap_err();
+        assert!(error.to_string().contains("HTTP 403"), "{error}");
+    }
+
+    #[test]
+    fn a_listing_that_fails_is_an_error_and_cancels_nothing() {
+        let gh = FakeTracker::answering([refused("Server Error (HTTP 502)")]);
+        cancel_pull_runs(&gh, REPO, SHA).unwrap_err();
+        assert_eq!(gh.calls().len(), 1);
+    }
+
+    #[test]
+    fn a_repo_or_commit_that_is_not_one_is_refused_before_any_call() {
+        let long = "4e".repeat(32);
+        for (repo, sha) in [
+            ("softfac", SHA),
+            ("", SHA),
+            ("rawphp/soft/fac", SHA),
+            ("rawphp/softfac?x=1", SHA),
+            (REPO, ""),
+            (REPO, "4ead4ead"),
+            (REPO, "main"),
+            (REPO, "zead4ead4ead4ead4ead4ead4ead4ead4ead4ead"),
+            (REPO, long.as_str()),
+        ] {
+            let gh = FakeTracker::answering([]);
+            let answer = cancel_pull_runs(&gh, repo, sha);
+            assert!(
+                matches!(
+                    answer,
+                    Err(TrackerError::Other {
+                        kind: OtherKind::InvalidArgument,
+                        ..
+                    })
+                ),
+                "{repo} {sha}: {answer:?}"
+            );
             assert_eq!(gh.calls(), Vec::<Vec<String>>::new());
         }
     }

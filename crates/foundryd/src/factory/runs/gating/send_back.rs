@@ -485,8 +485,37 @@ impl Gate<'_, '_> {
                 "gate-sending",
                 Some(attempt),
             )?;
+            if matches!(back, Back::Failure(_)) {
+                let (_, log) = self.fresh()?;
+                if let Some((wait, _)) = log
+                    .ci
+                    .iter()
+                    .rev()
+                    .find(|(wait, _)| wait.attempt == attempt)
+                {
+                    self.cancel_ci_runs(&wait.sha);
+                }
+            }
         }
         self.send(attempt, ordinal, message)
+    }
+
+    pub(super) fn cancel_ci_runs(&self, sha: &str) {
+        if !self.ctx.config.gate_in_ci {
+            return;
+        }
+        let Ok(tracker) = self.ctx.tracker() else {
+            return;
+        };
+        if let Err(error) = tracker.cancel_pull_runs(self.ctx.repo(), sha) {
+            let error = crate::secrets::redact(&error.to_string());
+            tracing::warn!(
+                run = %self.run,
+                sha,
+                %error,
+                "the pull request's workflow runs could not be cancelled"
+            );
+        }
     }
 
     fn send(&self, attempt: u32, ordinal: u32, message: Message) -> Result<GateStep, RunError> {

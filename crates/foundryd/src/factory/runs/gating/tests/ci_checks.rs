@@ -1876,3 +1876,267 @@ mod a_lost_lease_at_the_failed_checks_read {
         assert!(unchanged);
     }
 }
+
+mod cancel_ci_on_send_back {
+    use super::gate_session_in_ci::{FAILING, PASSING, idle, on, placed, receipt};
+    use super::review_session::{Flow, result};
+    use super::*;
+    use crate::factory::github::read::ACTIONS_APP_ID;
+    use crate::factory::worker::ReviewState;
+
+    const MINUTE: Duration = Duration::from_secs(60);
+
+    fn checks(hub: &Hub, sha: &str, status: &str, conclusion: Option<&str>) {
+        hub.set_runs(
+            sha,
+            &[
+                ("lint", "completed", Some("success"), ACTIONS_APP_ID),
+                ("test", status, conclusion, ACTIONS_APP_ID),
+            ],
+        );
+    }
+
+    fn running(hub: &Hub) {
+        checks(hub, HEAD, "in_progress", None);
+        for (sha, id) in [(HEAD, 71), (MOVED, 72)] {
+            hub.set_workflow_runs(
+                sha,
+                json!([{"id": id, "status": "in_progress", "same_repo": true}]),
+            );
+        }
+    }
+
+    fn ci_built() -> (Rig, RunId, Arc<Hub>) {
+        let (mut rig, run, hub) = built();
+        rig.config.gate_in_ci = true;
+        rig.config.required_checks = vec!["lint".into(), "test".into()];
+        hub.set_changed(&[("src/lib.rs", None)]);
+        running(&hub);
+        (rig, run, hub)
+    }
+
+    fn waiting() -> (Rig, RunId, Arc<Hub>) {
+        let (rig, run, hub) = ci_built();
+        assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+        assert_eq!(actions(&hub), Vec::<String>::new());
+        (rig, run, hub)
+    }
+
+    fn actions(hub: &Hub) -> Vec<String> {
+        hub.reads()
+            .iter()
+            .filter(|read| read.contains("/actions/runs"))
+            .map(|read| {
+                read.split(" --paginate")
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    fn cancelled_at_head() -> [String; 2] {
+        [
+            format!(
+                "api repos/{REPO}/actions/runs?head_sha={HEAD}&event=pull_request&per_page=100"
+            ),
+            format!("api -X POST repos/{REPO}/actions/runs/71/cancel"),
+        ]
+    }
+
+    #[test]
+    fn a_failed_check_sent_back_cancels_the_runs_on_its_commit_once() {
+        let (rig, run, hub) = waiting();
+        checks(&hub, HEAD, "completed", Some("failure"));
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+        assert_eq!(actions(&hub), cancelled_at_head());
+        go(&rig, &run);
+        assert_eq!(actions(&hub), cancelled_at_head());
+    }
+
+    #[test]
+    fn a_send_tried_again_does_not_cancel_again() {
+        let (rig, run, hub) = waiting();
+        checks(&hub, HEAD, "completed", Some("failure"));
+        rig.worker.on_send(Err(SendRefused::Failed {
+            reason: "the terminal did not answer".into(),
+            prompts: Some(1),
+        }));
+        assert!(matches!(try_go(&rig, &run), Err(RunError::Send(_))));
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+        assert_eq!(actions(&hub), cancelled_at_head());
+    }
+
+    #[test]
+    fn a_newer_push_is_never_cancelled() {
+        let (rig, run, hub) = waiting();
+        checks(&hub, HEAD, "completed", Some("failure"));
+        hub.set_head_after_pull_reads(2, MOVED);
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+        assert_eq!(hub.lock().pulls[&12].head, MOVED);
+        assert_eq!(actions(&hub), cancelled_at_head());
+    }
+
+    #[test]
+    fn a_rejected_receipt_cancels_the_runs_still_going() {
+        let (mut rig, run, hub) = on();
+        running(&hub);
+        placed(&mut rig, &run, 1);
+        idle(&mut rig, &run, 1);
+        rig.worker.on_factory_file(Ok(receipt(FAILING)));
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+        assert!(has_step(&rig, &run, "gate-failing 1 receipt"));
+        assert_eq!(actions(&hub), cancelled_at_head());
+    }
+
+    #[test]
+    fn open_review_findings_cancel_the_runs_still_going() {
+        let mut flow = Flow::ci();
+        running(&flow.hub);
+        placed(&mut flow.rig, &flow.run, 1);
+        flow.show(SessionState::Finished);
+        flow.rig.worker.on_factory_file(Ok(receipt(PASSING)));
+        assert_eq!(flow.go(), GateStep::Running);
+        assert_eq!(flow.go(), GateStep::Running);
+        assert_eq!(actions(&flow.hub), Vec::<String>::new());
+        let step = flow.finishes(ReviewState::Done, Some(result(10, "open", 1, (1, 0))));
+        assert_eq!(step, GateStep::SentBack { attempt: 1 });
+        assert!(has_step(&flow.rig, &flow.run, "gate-failing 1 review"));
+        assert_eq!(actions(&flow.hub), cancelled_at_head());
+    }
+
+    #[test]
+    fn a_token_that_may_not_cancel_logs_a_redacted_warning_and_the_send_back_lands() {
+        let (rig, run, hub) = waiting();
+        let key = format!("fsk_{}", "a1B2".repeat(11));
+        hub.refuse(
+            "/cancel",
+            &format!("https://bot:hunter2@github.com {key} not accessible (HTTP 403)"),
+        );
+        checks(&hub, HEAD, "completed", Some("failure"));
+        let logged = crate::test_log::Logged::default();
+        {
+            let _capture = logged.capture();
+            assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+        }
+        assert_eq!(event_count(&rig, &run, "gate_sent_back"), 1);
+        assert_eq!(sends(&rig).len(), 1);
+        assert_eq!(actions(&hub), cancelled_at_head());
+        let text = logged.text();
+        assert!(text.contains("WARN"), "{text}");
+        assert!(text.contains("HTTP 403"), "{text}");
+        assert!(text.contains("***@github.com"), "{text}");
+        for secret in ["hunter2", &key] {
+            assert!(!text.contains(secret), "{text}");
+        }
+    }
+
+    #[test]
+    fn checks_that_time_out_cancel_the_runs_still_going_and_the_run_is_stuck() {
+        let (rig, run, hub) = waiting();
+        rig.clock.advance(31 * MINUTE);
+        let step = go(&rig, &run);
+        assert_stuck(
+            &rig,
+            &run,
+            &step,
+            "checks-timed-out",
+            "the required checks did not finish within 30 minutes",
+        );
+        assert_eq!(actions(&hub), cancelled_at_head());
+    }
+
+    #[test]
+    fn a_failure_with_no_retry_left_cancels_the_runs_still_going() {
+        let (mut rig, run, hub) = waiting();
+        rig.config.limits.gate_retries = 0;
+        checks(&hub, HEAD, "completed", Some("failure"));
+        let step = go(&rig, &run);
+        assert!(matches!(step, GateStep::Stuck { .. }), "{step:?}");
+        assert_eq!(actions(&hub), cancelled_at_head());
+    }
+
+    #[test]
+    fn a_stuck_run_whose_head_moved_cancels_only_the_commit_it_waited_on() {
+        let (mut rig, run, hub) = on();
+        running(&hub);
+        placed(&mut rig, &run, 1);
+        rig.step(&run, "gate-session-stuck 1 1 gate-session-wrote");
+        hub.set_head(MOVED);
+        let step = go(&rig, &run);
+        assert!(matches!(step, GateStep::Stuck { .. }), "{step:?}");
+        assert_eq!(actions(&hub), cancelled_at_head());
+    }
+
+    #[test]
+    fn a_run_stuck_after_its_send_back_cancels_nothing_more() {
+        let (mut rig, run, hub) = waiting();
+        checks(&hub, HEAD, "completed", Some("failure"));
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+        rig.view = gate_machine(StoreView::builder()).build();
+        let step = go(&rig, &run);
+        assert_stuck(&rig, &run, &step, "session-gone", SESSION_GONE);
+        assert_eq!(actions(&hub), cancelled_at_head());
+    }
+
+    #[test]
+    fn a_run_stuck_after_its_commit_passed_cancels_nothing() {
+        let mut flow = Flow::ci();
+        running(&flow.hub);
+        checks(&flow.hub, HEAD, "completed", Some("success"));
+        flow.started();
+        assert!(has_step(
+            &flow.rig,
+            &flow.run,
+            &format!("gate-passed {HEAD} 2")
+        ));
+        running(&flow.hub);
+        let step = flow.finishes(ReviewState::Done, Some(result(0, "done", 1, (0, 0))));
+        assert_eq!(step, GateStep::ChecksPending);
+        flow.rig.clock.advance(31 * MINUTE);
+        let step = flow.go();
+        assert_stuck(
+            &flow.rig,
+            &flow.run,
+            &step,
+            "checks-timed-out",
+            "the required checks did not finish within 30 minutes",
+        );
+        assert_eq!(actions(&flow.hub), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_refused_cancel_still_leaves_the_run_stuck() {
+        let (rig, run, hub) = waiting();
+        hub.refuse(
+            "/cancel",
+            "Resource not accessible by integration (HTTP 403)",
+        );
+        rig.clock.advance(31 * MINUTE);
+        let step = go(&rig, &run);
+        assert_stuck(
+            &rig,
+            &run,
+            &step,
+            "checks-timed-out",
+            "the required checks did not finish within 30 minutes",
+        );
+        assert_eq!(actions(&hub), cancelled_at_head());
+    }
+
+    #[test]
+    fn a_gate_outside_ci_never_cancels_on_a_send_back_or_when_stuck() {
+        for retries in [1, 0] {
+            let (mut rig, run, hub) = waiting();
+            rig.config.gate_in_ci = false;
+            rig.config.limits.gate_retries = retries;
+            let step = gated(&mut rig, &run, 1, PASS_TAIL);
+            if retries == 0 {
+                assert!(matches!(step, GateStep::Stuck { .. }), "{step:?}");
+            } else {
+                assert_eq!(step, GateStep::SentBack { attempt: 1 });
+            }
+            assert_eq!(actions(&hub), Vec::<String>::new());
+        }
+    }
+}
