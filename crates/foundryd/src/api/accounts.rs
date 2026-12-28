@@ -310,7 +310,7 @@ async fn started(
             "terminal": terminal,
         }))
         .into_response(),
-        Err(cause @ SignInError::NoCodex) => {
+        Err(cause @ (SignInError::NoCodex | SignInError::NoAntigravity)) => {
             error(StatusCode::SERVICE_UNAVAILABLE, cause.to_string())
         }
         Err(cause @ SignInError::Order(NotOrdered::Refused(_))) => {
@@ -1697,6 +1697,22 @@ mod agent_providers {
             for said in [answer, outcome, machine.record(), logged.text()] {
                 assert!(!said.contains(EMAIL), "{said}");
             }
+            rig.assert_nothing_kept();
+        }
+
+        #[tokio::test]
+        async fn a_machine_without_agy_answers_503_and_says_to_install_it() {
+            let rig = Rig::new();
+            rig.agy.is_removed();
+
+            let (status, answer) = answered(&rig, br#"{"provider":"antigravity"}"#).await;
+
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(
+                answer,
+                serde_json::json!({ "error": "Antigravity is not installed on this machine. Install it there, then start the sign-in again." })
+            );
+            assert!(rig.desk.opened_nothing());
             rig.assert_nothing_kept();
         }
 

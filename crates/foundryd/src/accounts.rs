@@ -86,6 +86,9 @@ pub const AGAIN_NOT_ACCEPTED: &str = "Codex wrote a new login for this account, 
 
 pub const AGAIN_NOT_CHECKED: &str = "Codex wrote a new login for this account, but the login could not be checked, so the account's status did not change. Start the sign-in again; if it fails again, this machine's daemon log says why.";
 
+pub const NO_ANTIGRAVITY: &str =
+    "Antigravity is not installed on this machine. Install it there, then start the sign-in again.";
+
 pub const ANTIGRAVITY_NOT_SIGNED_IN: &str =
     "The sign-in ended before Antigravity was signed in, so nothing changed.";
 
@@ -219,6 +222,8 @@ pub enum SignInError {
     Unreached,
     #[error("{NO_CODEX}")]
     NoCodex,
+    #[error("{NO_ANTIGRAVITY}")]
+    NoAntigravity,
 }
 
 pub(crate) fn lacks_program(command: &[String], search: Option<&OsStr>) -> bool {
@@ -233,6 +238,15 @@ pub(crate) fn lacks_program(command: &[String], search: Option<&OsStr>) -> bool 
             .any(|dir| there(&dir.join(program))),
         (None, _) | (_, None) => false,
     }
+}
+
+async fn not_installed(command: &[String]) -> bool {
+    let command = command.to_vec();
+    tokio::task::spawn_blocking(move || {
+        lacks_program(&command, std::env::var_os("PATH").as_deref())
+    })
+    .await
+    .unwrap_or(false)
 }
 
 #[derive(Clone)]
@@ -431,13 +445,7 @@ impl SignIns {
         device_auth: bool,
     ) -> Result<(AccountId, TerminalId), SignInError> {
         let inner = &self.inner;
-        let command = inner.codex().to_vec();
-        let lacking = tokio::task::spawn_blocking(move || {
-            lacks_program(&command, std::env::var_os("PATH").as_deref())
-        })
-        .await
-        .unwrap_or(false);
-        if lacking {
+        if not_installed(inner.codex()).await {
             return Err(SignInError::NoCodex);
         }
         let id = AccountId::random();
@@ -477,6 +485,9 @@ impl SignIns {
     }
 
     pub async fn start_antigravity(&self) -> Result<(AccountId, TerminalId), SignInError> {
+        if not_installed(self.inner.agy()).await {
+            return Err(SignInError::NoAntigravity);
+        }
         let id = AccountId::random();
         let dir = self.inner.dir.join(id.to_string());
         let made = dir.clone();
@@ -5112,6 +5123,19 @@ pub(crate) mod antigravity_sign_in {
             }
         }
 
+        fn running(&self, agy: &str) -> SignIns {
+            SignIns::build(
+                self.me,
+                &self.data.path().join("home"),
+                vec!["a-claude-nobody-runs-here".to_owned()],
+                self.store.clone(),
+                self.desk.clone(),
+                Arc::new(NoOrders),
+                Timing::DAEMON,
+            )
+            .with_agy(vec![agy.to_owned()])
+        }
+
         async fn started(&self) -> (AccountId, TerminalId) {
             let started = self.sign_ins.start_antigravity().await.unwrap();
             self.agy.is_up().await;
@@ -5194,6 +5218,32 @@ pub(crate) mod antigravity_sign_in {
 
         assert_eq!(rig.agy.wrote("ssh"), "none\n");
         rig.desk.ends(terminal);
+    }
+
+    #[tokio::test]
+    async fn a_machine_without_agy_says_to_install_it_and_opens_nothing() {
+        let rig = Rig::new();
+        rig.agy.is_removed();
+
+        for sign_ins in [rig.sign_ins.clone(), rig.running("an-agy-nobody-installed")] {
+            let error = sign_ins.start_antigravity().await.unwrap_err();
+
+            assert_eq!(
+                error.to_string(),
+                "Antigravity is not installed on this machine. Install it there, then start the sign-in again."
+            );
+            assert!(rig.desk.opened_nothing());
+            rig.assert_nothing_kept();
+        }
+    }
+
+    #[tokio::test]
+    async fn an_agy_on_the_daemons_path_is_not_called_missing() {
+        let rig = Rig::new();
+
+        let (_, terminal) = rig.running("true").start_antigravity().await.unwrap();
+
+        assert!(rig.desk.holds_open(terminal));
     }
 
     #[tokio::test]
