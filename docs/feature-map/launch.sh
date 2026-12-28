@@ -97,7 +97,14 @@ ip) echo 127.0.0.1 ;;
 *) exit 1 ;;
 esac
 SH
-chmod 755 "$HOMEDIR/bin/claude" "$HOMEDIR/tailscale"
+cat > "$HOMEDIR/bin/codex" <<'SH'
+#!/bin/sh
+case "$*" in
+--version) echo "codex-cli 0.179.0" ;;
+*) exit 1 ;;
+esac
+SH
+chmod 755 "$HOMEDIR/bin/claude" "$HOMEDIR/bin/codex" "$HOMEDIR/tailscale"
 
 API_PORT="$(free_port)"
 UI_PORT="$(free_port)"
