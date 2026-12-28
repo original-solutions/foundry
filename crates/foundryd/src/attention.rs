@@ -509,6 +509,7 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
             SettingKey::Priority => "the coordinator order".to_owned(),
             SettingKey::Limits(id) => format!("the limits of {}", fleet.name(*id)),
             SettingKey::Paused(id) => format!("the pause of {}", fleet.name(*id)),
+            SettingKey::Dismissed(_) => "a dismissed card".to_owned(),
             SettingKey::Project(id) => {
                 let named = fleet.settings.project(*id);
                 let held = [&overwritten.kept, &overwritten.lost]
@@ -605,6 +606,7 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
         };
         let text = |value: Option<&SettingValue>| match (key, value) {
             (SettingKey::Paused(_), None) => "unpaused".to_owned(),
+            (SettingKey::Dismissed(_), None) => "restored".to_owned(),
             _ => value_text(fleet, value),
         };
         items.push(fleet.item_detailed(
@@ -1065,6 +1067,7 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
     match value {
         None => "removed".to_owned(),
         Some(SettingValue::Paused) => "paused".to_owned(),
+        Some(SettingValue::Dismissed) => "dismissed".to_owned(),
         Some(SettingValue::Machine(machine)) => format!("{} ({})", machine.name, machine.address),
         Some(SettingValue::Priority(order)) => order
             .iter()

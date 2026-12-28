@@ -29,6 +29,7 @@ export const AWAY_SINCE = 42;
 export const STORAGE_SINCE = 47;
 export const AGENT_PROVIDERS_SINCE = 53;
 export const QUEUE_RECORD_SINCE = 60;
+export const DISMISSED_SINCE = 66;
 export const CODEX_OPEN = {"builds":false,"seats":false,"sessions":true};
 export const ANTIGRAVITY_SINCE = 65;
 export const ANTIGRAVITY_OPEN = false;

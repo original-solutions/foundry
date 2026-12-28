@@ -495,6 +495,7 @@ fn keep_factory_value(held: &SharedSettings, copy: &mut SharedSettings, key: &Se
         | SettingKey::Director
         | SettingKey::Learning(..)
         | SettingKey::Paused(_)
+        | SettingKey::Dismissed(_)
         | SettingKey::Council
         | SettingKey::Away
         | SettingKey::ProjectQueue(_) => {}
@@ -582,6 +583,7 @@ pub fn keep_family(held: &SharedSettings, copy: &mut SharedSettings, family: Fam
                 .copied()
                 .collect();
         }
+        Family::Dismissed => copy.dismissed.clone_from(&held.dismissed),
         Family::Queue => {
             for (project, theirs) in &mut copy.project_factory {
                 let ours = held.project_factory.get(project);
@@ -880,6 +882,8 @@ fn same_settings_with_seens(
         learning_seen: _,
         paused,
         pause_seen: _,
+        dismissed,
+        dismissed_seen: _,
         council,
         council_seen: _,
         away,
@@ -907,6 +911,7 @@ fn same_settings_with_seens(
         && director == &b.director
         && learnings == &b.learnings
         && paused == &b.paused
+        && dismissed == &b.dismissed
         && council == &b.council
         && away == &b.away
         && Family::ALL
@@ -946,6 +951,8 @@ pub(super) fn same_settings(a: &SharedSettings, b: &SharedSettings) -> bool {
         learning_seen,
         paused,
         pause_seen,
+        dismissed,
+        dismissed_seen,
         council,
         council_seen,
         away,
@@ -981,7 +988,9 @@ pub(super) fn same_settings(a: &SharedSettings, b: &SharedSettings) -> bool {
         && learnings == &b.learnings
         && learning_seen == &b.learning_seen
         && paused == &b.paused
+        && dismissed == &b.dismissed
         && pause_seen == &b.pause_seen
+        && dismissed_seen == &b.dismissed_seen
         && council == &b.council
         && away == &b.away
         && council_seen == &b.council_seen
@@ -1125,6 +1134,8 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
         learning_seen: _,
         paused,
         pause_seen: _,
+        dismissed,
+        dismissed_seen: _,
         council,
         council_seen: _,
         away,
@@ -1186,6 +1197,7 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
         plain.extend(held.keys().map(|n| SettingKey::Learning(*project, *n)));
     }
     plain.extend(paused.iter().map(|id| SettingKey::Paused(*id)));
+    plain.extend(dismissed.iter().cloned().map(SettingKey::Dismissed));
     keys.extend(plain.into_iter().map(StampKey::Setting));
     keys.extend(overwritten.keys().cloned().map(StampKey::Overwritten));
     keys
@@ -1272,6 +1284,10 @@ fn get(settings: &SharedSettings, key: &StampKey) -> Option<Value> {
             .cloned()
             .map(SettingValue::Learning),
         SettingKey::Paused(id) => settings.paused.contains(id).then_some(SettingValue::Paused),
+        SettingKey::Dismissed(card) => settings
+            .dismissed
+            .contains(card)
+            .then_some(SettingValue::Dismissed),
     };
     value.map(Value::Setting)
 }
@@ -1431,6 +1447,14 @@ pub(super) fn put(
             }
             _ => {
                 settings.paused.remove(id);
+            }
+        },
+        StampKey::Setting(SettingKey::Dismissed(card)) => match value {
+            Some(Value::Setting(SettingValue::Dismissed)) => {
+                settings.dismissed.insert(card.clone());
+            }
+            _ => {
+                settings.dismissed.remove(card);
             }
         },
         StampKey::Setting(SettingKey::Director) => {

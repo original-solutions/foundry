@@ -186,6 +186,18 @@ pub struct SharedSettings {
         ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
     )]
     pub queue_seen: Box<BTreeMap<MachineId, u64>>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<BTreeSet<String>>")
+    )]
+    pub dismissed: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "is_unseen")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
+    )]
+    pub dismissed_seen: Box<BTreeMap<MachineId, u64>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1025,6 +1037,7 @@ impl SharedSettings {
             Family::Away => &self.away_seen,
             Family::Codex => &self.codex_seen,
             Family::Queue => &self.queue_seen,
+            Family::Dismissed => &self.dismissed_seen,
         }
     }
 
@@ -1043,6 +1056,7 @@ impl SharedSettings {
             Family::Away => &mut self.away_seen,
             Family::Codex => &mut self.codex_seen,
             Family::Queue => &mut self.queue_seen,
+            Family::Dismissed => &mut self.dismissed_seen,
         }
     }
 
@@ -1069,6 +1083,7 @@ impl SharedSettings {
             Family::Director => self.director = DirectorSettings::default(),
             Family::Learning => self.learnings.clear(),
             Family::Pause => self.paused.clear(),
+            Family::Dismissed => self.dismissed.clear(),
             Family::Council => self.council = CouncilSettings::default(),
             Family::Away => self.away = None,
             Family::Codex => {
@@ -1212,6 +1227,7 @@ pub enum SettingKey {
     Council,
     Away,
     ProjectQueue(ProjectId),
+    Dismissed(String),
 }
 
 pub const CODEX_KEYS: [SettingKey; 3] = [
@@ -1235,10 +1251,11 @@ pub enum Family {
     Away,
     Codex,
     Queue,
+    Dismissed,
 }
 
 impl Family {
-    pub const ALL: [Family; 13] = [
+    pub const ALL: [Family; 14] = [
         Family::Factory,
         Family::Host,
         Family::Schedule,
@@ -1252,6 +1269,7 @@ impl Family {
         Family::Away,
         Family::Codex,
         Family::Queue,
+        Family::Dismissed,
     ];
 
     pub fn since(self) -> u16 {
@@ -1269,6 +1287,7 @@ impl Family {
             Family::Away => crate::messages::AWAY_SINCE,
             Family::Codex => crate::messages::AGENT_PROVIDERS_SINCE,
             Family::Queue => crate::messages::QUEUE_RECORD_SINCE,
+            Family::Dismissed => crate::messages::DISMISSED_SINCE,
         }
     }
 
@@ -1287,6 +1306,7 @@ impl Family {
             Family::Away => "away",
             Family::Codex => "Codex account",
             Family::Queue => "merge queue",
+            Family::Dismissed => "dismissed card",
         }
     }
 }
@@ -1313,6 +1333,7 @@ impl SettingKey {
             Self::Council => Some(Family::Council),
             Self::Away => Some(Family::Away),
             Self::ProjectQueue(_) => Some(Family::Queue),
+            Self::Dismissed(_) => Some(Family::Dismissed),
         }
     }
 
@@ -1411,6 +1432,7 @@ impl fmt::Display for SettingKey {
             Self::Council => f.write_str("council"),
             Self::Away => f.write_str("away"),
             Self::ProjectQueue(id) => write!(f, "merge_queue:{id}"),
+            Self::Dismissed(card) => write!(f, "dismissed:{card}"),
         }
     }
 }
@@ -1437,6 +1459,7 @@ impl FromStr for SettingKey {
             "limits" => Ok(Self::Limits(MachineId(id(rest)?))),
             "paused" => Ok(Self::Paused(MachineId(id(rest)?))),
             "factory" => Ok(Self::ProjectFactory(ProjectId(id(rest)?))),
+            "dismissed" if !rest.is_empty() => Ok(Self::Dismissed(rest.to_owned())),
             "merge_queue" => Ok(Self::ProjectQueue(ProjectId(id(rest)?))),
             "schedule" => Ok(Self::Schedule(ScheduleId(id(rest)?))),
             "skill" => Ok(Self::Skill(SkillId(id(rest)?))),
@@ -1582,6 +1605,7 @@ pub enum SettingValue {
     Council(CouncilSettings),
     Away(AwaySettings),
     ProjectQueue(ProjectQueue),
+    Dismissed,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1758,6 +1782,10 @@ pub enum Edit {
     SetAway {
         settings: AwaySettings,
     },
+    SetDismissed {
+        card: String,
+        dismissed: bool,
+    },
 }
 
 impl Edit {
@@ -1824,6 +1852,7 @@ impl Edit {
             Self::SetPaused { machine, .. } => SettingKey::Paused(*machine),
             Self::SetCouncil { .. } => SettingKey::Council,
             Self::SetAway { .. } => SettingKey::Away,
+            Self::SetDismissed { card, .. } => SettingKey::Dismissed(card.clone()),
         };
         StampKey::Setting(setting)
     }
@@ -1874,6 +1903,9 @@ impl Edit {
                 EditValue::Sets(SettingValue::Council(settings.clone()))
             }
             Self::SetAway { settings } => EditValue::Sets(SettingValue::Away(settings.clone())),
+            Self::SetDismissed {
+                dismissed: true, ..
+            } => EditValue::Sets(SettingValue::Dismissed),
             Self::PauseSchedule { .. }
             | Self::ScheduleFired { .. }
             | Self::ChangeSchedule { .. }
@@ -1890,6 +1922,9 @@ impl Edit {
             | Self::RemoveProject { .. }
             | Self::RemoveLimits { .. }
             | Self::SetPaused { paused: false, .. }
+            | Self::SetDismissed {
+                dismissed: false, ..
+            }
             | Self::Dismiss { .. } => EditValue::Removes,
         }
     }
