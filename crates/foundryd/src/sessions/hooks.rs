@@ -174,11 +174,17 @@ impl Following {
 }
 
 impl Journal {
-    fn take(&mut self, _session: SessionId, followed: &Followed) {
-        self.unreadable = false;
+    fn take(&mut self, session: SessionId, followed: &Followed) {
         self.unrecorded.take(followed);
-        if std::mem::take(&mut self.replayed) && followed.state == SessionState::Working {
+        if self.replayed && followed.state == SessionState::Working {
             self.unrecorded.new_lines = false;
+        }
+        match &followed.stopped {
+            Some(error) => self.failed(session, error),
+            None => {
+                self.unreadable = false;
+                self.replayed = false;
+            }
         }
     }
 

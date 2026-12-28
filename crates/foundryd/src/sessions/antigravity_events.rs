@@ -480,8 +480,8 @@ impl Reader {
                 .read_until(b'\n', &mut held)
             {
                 Ok(read) => read as u64,
-                Err(_) if place.offset > from => {
-                    return Ok(self.followed(events, new_lines, None));
+                Err(error) if place.offset > from => {
+                    return Ok(self.followed(events, new_lines, Some(error.kind())));
                 }
                 Err(error) => return Err(error),
             };
