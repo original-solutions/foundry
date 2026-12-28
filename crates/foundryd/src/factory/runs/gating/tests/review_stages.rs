@@ -2809,27 +2809,47 @@ mod conflict_during_gating {
         }
     }
 
+    fn conflict_after_a_local_pass_with_nothing_running(
+        state: SessionState,
+    ) -> (Rig, RunId, Arc<Hub>) {
+        let (mut rig, run, hub) = built();
+        place(&mut rig, &run, 1, 1);
+        rig.sim.fail("pr ready", 1);
+        show(&mut rig, &run, SessionState::Idle, 1, &[exited(1, 0)]);
+        rig.worker.on_tail(Ok(PASS_TAIL.into()));
+        assert!(matches!(try_go(&rig, &run), Err(RunError::Tracker(_))));
+        assert!(has_step(&rig, &run, "gate-passed "));
+
+        hub.set_mergeable("CONFLICTING");
+        view_at(&mut rig, &run, state, None, None, 1);
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        assert_eq!(merge_lines(&rig, &run), [1]);
+        assert!(!has_step(&rig, &run, "gate-failing"));
+        assert_eq!(sends(&rig), vec![]);
+        (rig, run, hub)
+    }
+
     #[test]
     fn a_conflict_after_a_local_pass_with_nothing_running_is_kept_until_the_builder_is_free() {
         for state in [SessionState::Working, SessionState::Unreachable] {
-            let (mut rig, run, hub) = built();
-            place(&mut rig, &run, 1, 1);
-            rig.sim.fail("pr ready", 1);
-            show(&mut rig, &run, SessionState::Idle, 1, &[exited(1, 0)]);
-            rig.worker.on_tail(Ok(PASS_TAIL.into()));
-            assert!(matches!(try_go(&rig, &run), Err(RunError::Tracker(_))));
-            assert!(has_step(&rig, &run, "gate-passed "));
-
-            hub.set_mergeable("CONFLICTING");
-            view_at(&mut rig, &run, state, None, None, 1);
-            assert_eq!(go(&rig, &run), GateStep::NotReady);
-            assert!(has_step(&rig, &run, "gate-failing 1 conflict"));
-            assert_eq!(sends(&rig), vec![]);
-
+            let (mut rig, run, hub) = conflict_after_a_local_pass_with_nothing_running(state);
             hub.set_mergeable("UNKNOWN");
             view_at(&mut rig, &run, SessionState::Idle, None, None, 1);
             let step = go(&rig, &run);
             sent_back_for_the_conflict(&rig, &run, &hub, &step);
+        }
+    }
+
+    #[test]
+    fn a_conflict_gone_after_a_local_pass_with_nothing_running_lets_the_attempt_finish() {
+        for state in [SessionState::Working, SessionState::Unreachable] {
+            let (mut rig, run, hub) = conflict_after_a_local_pass_with_nothing_running(state);
+            hub.set_mergeable("MERGEABLE");
+            view_at(&mut rig, &run, SessionState::Idle, None, None, 1);
+            assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+            assert!(!draft(&hub));
+            assert_eq!(sends(&rig), vec![]);
+            assert!(!has_step(&rig, &run, "gate-failing"));
         }
     }
 
@@ -3105,10 +3125,9 @@ mod conflict_during_gating {
         rig.worker.on_factory_file(Ok(receipt(PASSING)));
         go(&rig, &run);
         let pass = read_progress(&rig.events(&run)).pass.unwrap();
-        let ran: Vec<&str> = pass
-            .ran()
-            .iter()
-            .map(|line| line.command.as_str())
+        let ran: Vec<String> = commands_ran(&pass)
+            .into_iter()
+            .map(|result| result.command)
             .collect();
         assert_eq!(ran, rig.config.gate);
     }

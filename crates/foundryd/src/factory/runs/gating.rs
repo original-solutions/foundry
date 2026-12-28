@@ -445,7 +445,7 @@ pub enum GateStep {
 }
 
 /// The `merge` command line a conflict is recorded under.
-pub(super) const MERGE_COMMAND: &str = "merge";
+const MERGE_COMMAND: &str = "merge";
 
 const NO_CRITERIA: &str = "The issue has no acceptance criteria.";
 
@@ -2427,6 +2427,21 @@ fn could_not_run_stop(reason: &str) -> Stop {
 /// Whether the session can take a message now: only an idle one.
 fn can_take_a_message(state: SessionState) -> bool {
     state == SessionState::Idle
+}
+
+fn commands_ran(pass: &PassRecord) -> Vec<CommandResult> {
+    let count = usize::try_from(pass.count).unwrap_or(0);
+    let mut ran: Vec<CommandResult> = pass
+        .lines
+        .iter()
+        .filter(|line| line.command != MERGE_COMMAND)
+        .map(|line| CommandResult {
+            command: line.command.clone(),
+            exit_code: line.exit_code,
+            duration_ms: line.duration_ms,
+        })
+        .collect();
+    ran.split_off(ran.len().saturating_sub(count))
 }
 
 fn checks_decided(seen: &Seen, of: impl Fn(&str, Option<u32>) -> bool) -> bool {
@@ -4640,15 +4655,7 @@ impl Gate<'_, '_> {
                 _ => true,
             })
             .collect();
-        let results: Vec<CommandResult> = pass
-            .ran()
-            .into_iter()
-            .map(|line| CommandResult {
-                command: line.command.clone(),
-                exit_code: line.exit_code,
-                duration_ms: line.duration_ms,
-            })
-            .collect();
+        let results = commands_ran(pass);
         let comment = if log.is_ci(pass.attempt) {
             // The read that decided the pass, as it was recorded: the same after a restart.
             let read = (seen.checks_passed.as_deref() == Some(pass.sha.as_str()))

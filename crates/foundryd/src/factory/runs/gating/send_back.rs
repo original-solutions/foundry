@@ -79,7 +79,7 @@ impl Gate<'_, '_> {
             .reqs
             .iter()
             .any(|req| req.attempt == attempt && req.held());
-        if !reviewing && !log.passed.contains_key(&attempt) && !Self::session_open(log, attempt) {
+        if !reviewing && !Self::session_open(log, attempt) {
             return Ok(());
         }
         let spend = self.spend_for(&mut log.tally(attempt), Kind::Conflict);

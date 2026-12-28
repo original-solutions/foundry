@@ -31,7 +31,6 @@ use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::record::{Record, Workspace};
 use serde_json::Value;
 
-use super::gating::MERGE_COMMAND;
 use super::start::known_apps;
 use super::{RunContext, RunError, StuckCode, TextAnswer};
 use crate::factory::gate;
@@ -67,18 +66,6 @@ pub struct PassRecord {
     pub lines: Vec<CommandLine>,
     /// How many of the last `lines` the marker says the passing run wrote.
     pub count: u32,
-}
-
-impl PassRecord {
-    pub fn ran(&self) -> Vec<&CommandLine> {
-        let count = usize::try_from(self.count).unwrap_or(0);
-        let mut ran: Vec<&CommandLine> = self
-            .lines
-            .iter()
-            .filter(|line| line.command != MERGE_COMMAND)
-            .collect();
-        ran.split_off(ran.len().saturating_sub(count))
-    }
 }
 
 /// One `gate_command` line.
