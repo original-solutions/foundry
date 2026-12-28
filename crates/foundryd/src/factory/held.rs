@@ -390,7 +390,12 @@ impl AntigravityWatch {
                 self.signed_in = env.signed_in.or(self.signed_in);
                 read
             });
-            self.read.read(joined("the read of agy", done), now);
+            let read = joined("the read of agy", done);
+            let no_models = read.as_ref().is_ok_and(|read| read.models.is_empty());
+            self.read.read(read, now);
+            if no_models && self.signed_in == Some(true) {
+                self.read.next_at = Some(now + UNKNOWN_AFTER);
+            }
         }
     }
 
@@ -3749,6 +3754,25 @@ pub(crate) mod tests {
             rig.agy.answers();
 
             rig.machine.holds(&[signed_out()]).await;
+        }
+
+        #[tokio::test]
+        async fn a_failed_read_of_the_models_while_signed_in_is_tried_after_a_minute() {
+            let rig = rig(|agy| {
+                agy.signs_in();
+                agy.loses_its_models();
+            });
+            let without = entry(Some("1.4.2"), &[], Some(true));
+            rig.machine.holds(std::slice::from_ref(&without)).await;
+            rig.agy.finds_its_models();
+
+            rig.machine
+                .clock
+                .advance(UNKNOWN_AFTER - Duration::from_secs(1));
+            rig.machine.still_holds(&[without]).await;
+            rig.machine.clock.advance(CHECK_EVERY);
+
+            rig.machine.holds(&[signed_in()]).await;
         }
 
         #[tokio::test]
