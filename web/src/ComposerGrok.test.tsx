@@ -70,6 +70,7 @@ const daemon = () =>
   }).reads;
 const show = (here = [grok], accounts = both) => renderApp(<Box here={here} accounts={accounts} />);
 const type = (value: string) => fireEvent.change(document.getElementById("task") as HTMLElement, { target: { value } });
+const send = () => fireEvent.keyDown(document.getElementById("task") as HTMLElement, { key: "Enter", ctrlKey: true });
 const on = async (id: string) => fireEvent.change(await screen.findByRole("combobox", { name: "Machine" }), { target: { value: id } });
 async function openPicker() {
   if (!screen.queryByTestId("model-picker-popover")) fireEvent.click(screen.getByRole("button", { name: /^Model/ }));
@@ -175,10 +176,8 @@ describe("the composer where Grok cannot start", () => {
   };
 
   it("refuses a Grok that is too old", async () => {
-    const calls = await refused([{ ...grok, version: "1.0.9" }], []);
+    await refused([{ ...grok, version: "1.0.9" }], []);
     expect(screen.getByRole("alert").textContent).toBe("Grok on studio is 1.0.9. Foundry needs 1.0.116 or later. Run grok update there.");
-    fireEvent.keyDown(document.getElementById("task") as HTMLElement, { key: "Enter", ctrlKey: true });
-    expect(sessions(calls)).toEqual([]);
   });
 
   it("offers Add account where the machine has none", async () => {
@@ -198,8 +197,17 @@ describe("the composer where Grok cannot start", () => {
     expect(within(await screen.findByTestId("add-account-modal")).getByText("Sign in as home")).toBeDefined();
   });
 
+  it("starts only the account that can run when the keyboard sends", async () => {
+    const calls = await refused([grok], [grokAccount("m1", "home", { status: "signed_out" }), grokAccount("m1", "work")]);
+    send();
+    fireEvent.change(screen.getByRole("combobox", { name: "Account" }), { target: { value: "grok/m1-work" } });
+    send();
+    await waitFor(() => expect(sessions(calls)).toEqual([{ model: "", provider: "grok", account: "grok/m1-work", prompt: "look" }]));
+  });
+
   it("offers Try again for a failed account, and sends it as one", async () => {
     const calls = await refused([grok], [grokAccount("m1", "home", { status: "failed" })]);
+    send();
     expect(screen.getByRole("alert").textContent).toContain("home has completed no turn on studio since it was added or since the vendor refused it.");
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(sessions(calls)).toEqual([{ model: "", provider: "grok", account: "grok/m1-home", try_again: true, prompt: "look" }]));

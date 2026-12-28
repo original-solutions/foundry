@@ -200,6 +200,7 @@ describe("New Session where Grok cannot start", () => {
     const { dialog } = await onGrok({ accounts: [grokAccount("home", { status: "failed" })] });
     expect(within(dialog).getByRole("alert").textContent).toBe("home has completed no turn on studio since it was added or since the vendor refused it. Try again, or check the account with its vendor.");
     expect(startButton(dialog).disabled).toBe(true);
+    fireEvent.keyDown(within(dialog).getByRole("textbox", { name: "Prompt" }), { key: "Enter", ctrlKey: true });
     fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(calls).toHaveLength(1));
     expect(calls[0]!.body).toEqual({ model: "", provider: "grok", account: "grok/home", try_again: true });
