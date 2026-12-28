@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use crate::factory::receipt;
+use crate::factory::receipt::{self, SkipTokenOrEmpty};
 use crate::factory::worker::{FactoryFile, FileRead};
 use crate::plain_file::plain_file;
 
@@ -152,10 +152,10 @@ async fn read_at(
                 total += size;
                 read.push((path, object));
             }
-            let texts = blob_skips(git, worktree, &read).await?;
+            let skips = blob_skips(git, worktree, &read).await?;
             found
                 .texts
-                .extend(read.into_iter().map(|(path, _)| path).zip(texts));
+                .extend(read.into_iter().map(|(path, _)| path).zip(skips));
         }
     }
     found.text = text;
@@ -168,7 +168,7 @@ async fn blob_skips(
     git: &Git,
     worktree: &Path,
     blobs: &[(String, String)],
-) -> Result<Vec<String>, ReadError> {
+) -> Result<Vec<SkipTokenOrEmpty>, ReadError> {
     use std::io::Write;
 
     if blobs.is_empty() {
@@ -191,7 +191,10 @@ async fn blob_skips(
     scan_batch(out.stdout, objects).await
 }
 
-async fn scan_batch(batch: Vec<u8>, objects: Vec<String>) -> Result<Vec<String>, ReadError> {
+async fn scan_batch(
+    batch: Vec<u8>,
+    objects: Vec<String>,
+) -> Result<Vec<SkipTokenOrEmpty>, ReadError> {
     tokio::task::spawn_blocking(move || {
         let mut rest = batch.as_slice();
         let mut skips = Vec::with_capacity(objects.len());
@@ -230,12 +233,12 @@ fn fit(found: &mut FileRead, cap: usize) -> Result<(), ReadError> {
     };
     let mut left = over(found);
     while left > 0 {
-        let Some((path, text)) = found.texts.pop_last() else {
+        let Some((path, skip)) = found.texts.pop_last() else {
             return Err(ReadError::Failed(
                 "the answer is too large to carry even with no test texts",
             ));
         };
-        let freed = serde_json::to_vec(&text).map_or(0, |bytes| bytes.len());
+        let freed = serde_json::to_vec(&skip).map_or(0, |bytes| bytes.len());
         found.too_large.push(path);
         left = left.saturating_sub(freed);
         if left == 0 {

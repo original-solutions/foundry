@@ -2,12 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+pub type SkipTokenOrEmpty = String;
+
 #[derive(Debug, Clone, Copy)]
 pub struct Attempt<'a> {
     pub issue_body: &'a str,
     pub receipt: &'a str,
     pub blobs: &'a BTreeSet<String>,
-    pub test_texts: &'a BTreeMap<String, String>,
+    pub test_texts: &'a BTreeMap<String, SkipTokenOrEmpty>,
     pub not_executed: &'a BTreeSet<String>,
 }
 

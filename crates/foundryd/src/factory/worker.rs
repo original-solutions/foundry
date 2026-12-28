@@ -21,6 +21,7 @@ use foundry_proto::state::{SessionState, TerminalState};
 use serde::{Deserialize, Serialize};
 
 use crate::factory::messages::Message;
+use crate::factory::receipt::SkipTokenOrEmpty;
 use crate::factory::release_manager::{Candidate, Placed};
 use crate::factory::runs::progress::names_a_factory_workspace;
 use crate::lock::lock;
@@ -167,7 +168,7 @@ pub struct FileRead {
     pub head: String,
     pub status: Vec<String>,
     pub blobs: BTreeSet<String>,
-    pub texts: BTreeMap<String, String>,
+    pub texts: BTreeMap<String, SkipTokenOrEmpty>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub too_large: Vec<String>,
 }
