@@ -425,6 +425,12 @@ pub fn settings_json(curl_config: &Path) -> Value {
     settings_around(&post_command(curl_config))
 }
 
+pub fn person_settings_json(curl_config: &Path) -> Value {
+    let mut settings = settings_json(curl_config);
+    settings["skipDangerousModePermissionPrompt"] = json!(true);
+    settings
+}
+
 fn event_name(hook: Hook) -> &'static str {
     hook.name().unwrap_or_default()
 }
@@ -2559,6 +2565,7 @@ pub fn claude_json(config_dir: Option<OsString>, home: Option<OsString>) -> Opti
 
 pub(super) struct Launch {
     pub(super) settings: PathBuf,
+    pub(super) skips_permissions: bool,
     pub(super) gateway: Option<Credential>,
     pub(super) account: Option<PathBuf>,
     pub(super) provider_key: Option<String>,
@@ -2579,9 +2586,11 @@ impl Launch {
         argv.extend([
             "--settings".into(),
             self.settings.to_string_lossy().into_owned(),
-            "--model".into(),
-            model.to_string(),
         ]);
+        if self.skips_permissions {
+            argv.push("--dangerously-skip-permissions".into());
+        }
+        argv.extend(["--model".into(), model.to_string()]);
         if let Some(prompt) = &self.lessons {
             argv.extend(["--append-system-prompt".into(), prompt.clone()]);
         }
