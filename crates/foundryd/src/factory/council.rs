@@ -1139,6 +1139,7 @@ pub fn record_text(posted: &Posted<'_>, hide: &dyn Fn(&str) -> String) -> String
 pub const SHADOW_HEADING: &str = "Shadow council: decides nothing";
 const WOULD_MERGE: &str = "Would merge with review: council and autonomy: merge:";
 const COUNTED_BY_THE_SHADOW: [usize; 6] = [1, 2, 4, 5, 6, 7];
+const DID_NOT_PASS: &str = "the council did not pass this commit.";
 const UNREAD: &str = "could not be read";
 pub(super) const RUNS_BRANCH_GONE: &str =
     "not known, because the pull request's branch was deleted";
@@ -1184,9 +1185,10 @@ pub fn shadow_text(
         Some(files) => format!("This change is {} lines.", line_total(files)),
         None => "This change's line count could not be read.".to_owned(),
     };
+    let passed = !seats.is_empty() && seats.iter().all(|seat| seat.ready) && open.is_empty();
     let mut text = format!(
         "{SHADOW_HEADING}\n{lines}\n{WOULD_MERGE} {}\nAs they stood:\n{}\n\nThe seats:\n",
-        would_merge(facts, hide),
+        would_merge(facts, passed, hide),
         as_they_stood(facts, hide)
     );
     seat_lines(&mut text, seats, hide);
@@ -1195,12 +1197,15 @@ pub fn shadow_text(
     text
 }
 
-fn would_merge(facts: &MergeFacts, hide: &dyn Fn(&str) -> String) -> String {
+fn would_merge(facts: &MergeFacts, passed: bool, hide: &dyn Fn(&str) -> String) -> String {
     let marked_ready = MergeFacts {
         draft: Some(false),
         ..facts.clone()
     };
-    let all = conditions(&marked_ready);
+    let mut all = conditions(&marked_ready);
+    if !passed {
+        all[0] = fail(DID_NOT_PASS);
+    }
     let failing: Vec<String> = COUNTED_BY_THE_SHADOW
         .iter()
         .filter_map(|n| match &all[n - 1] {
@@ -5516,8 +5521,8 @@ mod tests {
                 .replace("<lens>", CouncilLens::ALL[0].as_str())
                 .replace(
                     "merge: yes.",
-                    "merge: no. a seat rated the risk high. the change is 4 lines, over the \
-                     limit of 3.",
+                    "merge: no. the council did not pass this commit. a seat rated the risk high. \
+                     the change is 4 lines, over the limit of 3.",
                 )
                 .replace(
                     "No open findings.",
@@ -5788,6 +5793,151 @@ mod tests {
             assert_eq!(after.get("c1").unwrap().state, State::Closed);
             assert_eq!(after.next_free(), 3);
             assert_eq!(record.open(), ["c1"]);
+        }
+    }
+
+    mod shadow_did_not_pass {
+        use super::*;
+
+        const SAID: &str = "Would merge with review: council and autonomy: merge:";
+        const NOT_PASSED: &str = "the council did not pass this commit.";
+
+        fn facts(clean_pass: bool, risk: Risk, max_lines: u64) -> MergeFacts {
+            MergeFacts {
+                clean_pass: Some(clean_pass),
+                seats: Some(vec![
+                    SeatVerdict {
+                        win: Win::High,
+                        risk,
+                    };
+                    3
+                ]),
+                ci_attempt: Some(true),
+                built_on_vims: Some(false),
+                checks: Some(Vec::new()),
+                settled_by_person_or_ruling: Some(false),
+                diff_facts: Some(
+                    b":100644 100644 1111111 2222222 M\0src/lib.rs\x003\t1\tsrc/lib.rs\0".to_vec(),
+                ),
+                protected: Vec::new(),
+                max_lines,
+                own: Some(true),
+                open: Some(true),
+                draft: Some(true),
+                same_repo: Some(true),
+                targets_default: Some(true),
+                base_is_tip: Some(true),
+                rules_require_checks_and_up_to_date: Some(true),
+                rulesets: Some(Vec::new()),
+                mergeable: Some(Mergeable::Clean),
+                unresolved_threads: Some(0),
+                changes_requested: Some(0),
+                factory_paused: Some(false),
+                factory_switch_on: Some(true),
+                coordinator_paused: Some(false),
+                needs_person: Some(0),
+                head_moved: false,
+            }
+        }
+
+        fn passing_but_for(clean_pass: bool) -> MergeFacts {
+            facts(clean_pass, Risk::Low, 400)
+        }
+
+        fn seats(ready: &[bool]) -> Vec<CouncilSeatEnd> {
+            CouncilLens::ALL
+                .into_iter()
+                .zip(ready)
+                .map(|(lens, ready)| CouncilSeatEnd {
+                    lens,
+                    model: "opus".to_owned(),
+                    effort: "high".to_owned(),
+                    ready: *ready,
+                    win: Some(Win::High),
+                    risk: Some(Risk::Low),
+                })
+                .collect()
+        }
+
+        fn finding() -> Held {
+            Held {
+                id: "c1".to_owned(),
+                text: "it loses the row".to_owned(),
+                site: Site::None,
+                state: State::Open,
+                head: HEAD.to_owned(),
+                raised_ms: 0,
+            }
+        }
+
+        fn would(facts: &MergeFacts, ready: &[bool], open: &[&Held]) -> String {
+            shadow_text(facts, &seats(ready), open, &str::to_owned)
+                .lines()
+                .find_map(|line| line.strip_prefix(SAID))
+                .expect("a would-merge line")
+                .trim()
+                .to_owned()
+        }
+
+        #[test]
+        fn seats_that_said_no_are_not_called_a_second_turn_pass() {
+            let facts = facts(false, Risk::Medium, 3);
+            let said = would(&facts, &[false, false, false], &[&finding()]);
+            assert!(!said.contains(PASS_SECOND_TURN), "{said}");
+            assert_eq!(
+                said,
+                format!(
+                    "no. {NOT_PASSED} {RISK_MEDIUM} the change is 4 lines, over the limit of 3."
+                )
+            );
+        }
+
+        #[test]
+        fn an_open_finding_is_no_pass_though_every_seat_is_ready() {
+            for clean_pass in [true, false] {
+                assert_eq!(
+                    would(
+                        &passing_but_for(clean_pass),
+                        &[true, true, true],
+                        &[&finding()]
+                    ),
+                    format!("no. {NOT_PASSED}")
+                );
+            }
+        }
+
+        #[test]
+        fn one_seat_that_is_not_ready_is_no_pass_though_nothing_is_open() {
+            for clean_pass in [true, false] {
+                assert_eq!(
+                    would(&passing_but_for(clean_pass), &[true, false, true], &[]),
+                    format!("no. {NOT_PASSED}")
+                );
+            }
+        }
+
+        #[test]
+        fn no_seats_is_no_pass() {
+            assert_eq!(
+                would(&passing_but_for(true), &[], &[]),
+                format!("no. {NOT_PASSED}")
+            );
+        }
+
+        #[test]
+        fn a_pass_on_the_second_turn_still_says_so() {
+            assert_eq!(
+                would(&passing_but_for(false), &[true, true, true], &[]),
+                format!("no. {PASS_SECOND_TURN}")
+            );
+        }
+
+        #[test]
+        fn a_clean_pass_still_says_yes() {
+            assert_eq!(
+                would(&passing_but_for(true), &[true, true, true], &[]),
+                "yes."
+            );
         }
     }
 
