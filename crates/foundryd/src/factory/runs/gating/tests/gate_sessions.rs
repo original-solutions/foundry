@@ -3743,6 +3743,104 @@ mod first_message_lists_what_the_attempt_is_gated_on {
     }
 }
 
+mod gate_session_issue_body {
+    use super::gate_session_in_ci::{gsession, on, starts};
+    use super::*;
+    use crate::factory::messages::BODY_LIMIT;
+
+    const DETAILED: &str = "Fix the page.\n\n\
+        ## Acceptance criteria\n\n\
+        - [ ] The page says hello to:\n  - a new user\n  - a returning user, as Notes says\n\n\
+        ## Notes\n\n| user | words |\n|---|---|\n| returning | hello again |\n";
+
+    fn on_with(body: &str) -> (Rig, RunId, Arc<Hub>) {
+        let (rig, run, hub) = on();
+        rig.sim.set_body(body);
+        rig.worker.on_create(Ok(gate_ws(1)));
+        (rig, run, hub)
+    }
+
+    fn snapshot_of(rig: &mut Rig, body: &str) {
+        let mut snapshot = (*snapshot_holding(&["factory:building"], &[LOGIN], UPDATED)).clone();
+        snapshot.issues[0].body = body.into();
+        rig.snapshot = Some(Arc::new(snapshot));
+    }
+
+    fn first_bodies(rig: &Rig) -> Vec<String> {
+        starts(rig)
+            .into_iter()
+            .map(|call| match call {
+                Call::StartGateSession { first, .. } => first.body.unwrap_or_default(),
+                other => panic!("expected a gate session in {other:?}"),
+            })
+            .collect()
+    }
+
+    fn only_body(rig: &Rig) -> String {
+        let [body] = &first_bodies(rig)[..] else {
+            panic!("expected one gate session in {:?}", calls(rig));
+        };
+        body.clone()
+    }
+
+    #[test]
+    fn sub_bullets_and_notes_reach_the_session_and_the_criterion_stays_one_line() {
+        let (rig, run, _hub) = on_with(DETAILED);
+        rig.worker.on_start_session(Ok(gsession(1)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        let body = only_body(&rig);
+        assert!(body.contains("\ncriterion: The page says hello to:\n\n"), "{body}");
+        assert_eq!(body.matches("\ncriterion: ").count(), 1, "{body}");
+        assert!(body.ends_with(DETAILED), "{body}");
+        assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
+    }
+
+    #[test]
+    fn an_issue_body_over_the_limit_reaches_the_session_cut_to_fit() {
+        let (rig, run, _hub) = on_with(&format!("{DETAILED}{}", "y".repeat(BODY_LIMIT)));
+        rig.worker.on_start_session(Ok(gsession(1)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        let body = only_body(&rig);
+        assert!(body.len() <= BODY_LIMIT, "{}", body.len());
+        assert!(body.starts_with("The factory runs the project gate"), "{body}");
+        assert!(body.contains(DETAILED), "{body}");
+    }
+
+    #[test]
+    fn a_session_started_on_a_later_pass_gets_the_body_too() {
+        let (rig, run, _hub) = on_with(DETAILED);
+        rig.worker
+            .on_start_session(Err(WorkerError::Unreachable("away".into())));
+        rig.worker.on_start_session(Ok(gsession(1)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        let bodies = first_bodies(&rig);
+        assert_eq!(bodies.len(), 2);
+        assert!(bodies[1].ends_with(DETAILED), "{}", bodies[1]);
+        assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 2);
+    }
+
+    #[test]
+    fn a_body_the_snapshot_holds_reaches_the_session_with_no_live_read() {
+        let (mut rig, run, _hub) = on_with("Do the thing.");
+        snapshot_of(&mut rig, DETAILED);
+        rig.worker.on_start_session(Ok(gsession(1)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert!(only_body(&rig).ends_with(DETAILED));
+        assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 0);
+    }
+
+    #[test]
+    fn a_snapshot_body_with_no_criteria_gives_way_to_the_live_one_read_once() {
+        let (mut rig, run, _hub) = on_with(DETAILED);
+        snapshot_of(&mut rig, "Do the thing.");
+        rig.worker.on_start_session(Ok(gsession(1)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert!(only_body(&rig).ends_with(DETAILED));
+        assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
+    }
+}
+
 mod a_receipt_that_names_none_of_the_criteria {
     use super::gate_session_in_ci::{
         PASSING, creates_of, gsession, idle, on, placed, receipt, starts,
