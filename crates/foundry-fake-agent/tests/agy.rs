@@ -791,6 +791,18 @@ mod steps {
     }
 
     #[test]
+    fn a_status_with_no_hook_before_it_is_spaced_from_the_status_before_it() {
+        let agy = Agy::new("status-spacing").sign_in();
+        agy.write_hooks(&json!({}));
+        let started = Instant::now();
+        assert_ok(&agy.session("[wait_prompt, run: ls, cancel]", &["-i", "go"], ""));
+        let took = started.elapsed();
+        let states = ["working", "tool_use", "working", "idle"];
+        assert_eq!(agy.names(), states.map(|state| format!("status {state}")));
+        assert!(took >= Duration::from_millis(3 * 300), "{took:?}");
+    }
+
+    #[test]
     fn input_that_ends_at_a_typed_prompt_is_an_error_and_not_a_clean_exit() {
         let agy = Agy::new("prompt-end").sign_in();
         let script = agy.script("[wait_prompt]");
