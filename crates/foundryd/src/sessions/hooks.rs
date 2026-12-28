@@ -1696,8 +1696,9 @@ async fn apply(
     let at = super::now();
     let ran_model = said.ran_model.as_deref();
     let factory = lock(&inner.factory).marks.contains_key(&live.id);
+    let codex = live.provider == Provider::Codex;
     let captured = match &said.prompted {
-        Some(prompted) if factory && live.body.lock().await.run.is_some() => Some((
+        Some(prompted) if factory && (codex || live.body.lock().await.run.is_some()) => Some((
             prompted.conversation.as_str(),
             prompted.transcript.as_deref(),
         )),
