@@ -4,7 +4,7 @@ import { Composer, useCreateWorkspace } from "./Composer";
 import { ComposerDraftsContext, createComposerDrafts } from "./composerDraft";
 import { emptyState } from "./fleet";
 import { AGENT_PROVIDERS_SINCE, EFFORTS } from "./generated/limits";
-import type { AgentHeld } from "./generated/wire";
+import type { AgentHeld, Provider } from "./generated/wire";
 import { settings } from "./test-fixtures";
 import { fakeDaemon, json, renderApp, withFleet } from "./test-utils";
 
@@ -41,7 +41,7 @@ const machines = [
 ];
 const choices = { machine_settings: true, hosts: true, start_choices: true };
 
-function Box({ here = codex, schedulable = false, vims = false, attachable = false }: { here?: AgentHeld; schedulable?: boolean; vims?: boolean; attachable?: boolean }) {
+function Box({ here = codex, unread, schedulable = false, vims = false, attachable = false }: { here?: AgentHeld; unread?: Provider[]; schedulable?: boolean; vims?: boolean; attachable?: boolean }) {
   const launch = useCreateWorkspace();
   const given = settings({
     accounts: { defaults: { provider: "claude", model: "opus", effort: "medium" } },
@@ -53,7 +53,7 @@ function Box({ here = codex, schedulable = false, vims = false, attachable = fal
       synced: true,
       settings: given,
       capabilities: { m2: choices, m3: choices, m4: choices },
-      held: { m1: machine([here], hub), m2: machine([codex]), m3: machine(), m4: machine([codex]), m5: machine() },
+      held: { m1: machine([here], hub), m2: machine([codex]), m3: { ...machine(), unread_agents: unread }, m4: machine([codex]), m5: machine() },
       protocol: AGENT_PROVIDERS_SINCE,
       protocols: { m2: AGENT_PROVIDERS_SINCE, m3: AGENT_PROVIDERS_SINCE, m4: AGENT_PROVIDERS_SINCE - 1, m5: AGENT_PROVIDERS_SINCE - 1 },
     },
@@ -248,6 +248,18 @@ describe("a Codex start from the Composer", () => {
     fireEvent.click(screen.getByRole("button", { name: "Start" }));
     await waitFor(() => expect(sessions(calls)).toHaveLength(1));
     expect(sessions(calls)[0]).toEqual({ model: "opus", effort: "medium", prompt: "Fix it" });
+  });
+
+  it("stays picked on a machine that has not read its Codex yet, and never starts Claude instead", async () => {
+    const calls = daemon();
+    await renderApp(<Box unread={["codex"]} />);
+    await pickCodex("gpt-5-mini");
+    await on("m3");
+    expect(modelButton().getAttribute("aria-label")).toBe("Model gpt-5-mini");
+    type("Fix it");
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(sessions(calls)).toHaveLength(1));
+    expect(sessions(calls)[0]).toEqual({ model: "gpt-5-mini", provider: "codex", prompt: "Fix it" });
   });
 
   it("starts each item of a split task on Codex", async () => {

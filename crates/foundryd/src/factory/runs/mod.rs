@@ -2206,9 +2206,13 @@ pub(crate) mod testing {
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::{Arc, Mutex};
 
-    use foundry_proto::factory::{FactorySettings, ProjectFactory, RunEvent, RunId};
-    use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
+    use foundry_proto::factory::{
+        AccountKind, AccountRecord, AccountStatus, AgentCan, AgentHeld, AgentModel,
+        FactorySettings, IdentityKey, MachineHeld, Plan, ProjectFactory, Provider, RunEvent, RunId,
+    };
+    use foundry_proto::ids::{AccountId, MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
     use foundry_proto::record::{MachineSample, Record, Session, Workspace};
+    use foundry_proto::settings::SharedSettings;
     use foundry_proto::state::SessionState;
     use foundry_proto::units::Bytes;
     use serde_json::{Value, json};
@@ -2233,6 +2237,59 @@ pub(crate) mod testing {
             address: String::new(),
             key: Hex::default(),
         }
+    }
+
+    pub const ON_CODEX: &str = "launch-provider codex gpt-5.5-codex medium";
+
+    pub fn codex_choice() -> AgentModel {
+        AgentModel {
+            model: "gpt-5.5-codex".into(),
+            effort: "medium".into(),
+        }
+    }
+
+    pub fn holds_codex(build: AgentCan) -> MachineHeld {
+        MachineHeld {
+            logins: vec![LOGIN.into()],
+            skill: true,
+            sandbox: Some(true),
+            agents: vec![AgentHeld {
+                provider: Provider::Codex,
+                version: Some("0.180.0".into()),
+                models: Vec::new(),
+                seat: AgentCan::default(),
+                build,
+                signed_in: None,
+            }],
+            ..Default::default()
+        }
+    }
+
+    pub fn codex_key(owner: MachineId, status: AccountStatus) -> AccountRecord {
+        let id = AccountId::random();
+        AccountRecord {
+            id,
+            owner,
+            provider: Provider::Codex,
+            kind: AccountKind::ApiKey,
+            identity: IdentityKey::new("key", "main"),
+            email: "main".into(),
+            plan: Plan::default(),
+            directory: format!("/accounts/{id}"),
+            default_login: false,
+            status,
+            at_limit: None,
+            removed: false,
+        }
+    }
+
+    pub fn first_codex_key(settings: &mut SharedSettings) {
+        settings
+            .accounts
+            .providers
+            .entry(Provider::Codex)
+            .or_default()
+            .order = vec![IdentityKey::new("key", "main")];
     }
 
     pub const REPO: &str = "rawphp/softfac";
@@ -5073,6 +5130,7 @@ mod tests {
             effort: "e".into(),
             run: None,
             suite_elsewhere: false,
+            provider: foundry_proto::factory::Provider::Claude,
         };
         let results: Vec<(&str, Result<(), RunError>)> = vec![
             ("set_state", ctx.set_state(ISSUE, State::Triage)),

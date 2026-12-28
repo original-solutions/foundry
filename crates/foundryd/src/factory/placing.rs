@@ -25,7 +25,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{
-    AccountStatus, FactorySettings, MachineHeld, ProjectFactory, Provider, RunId,
+    AccountStatus, AgentCan, AgentHeld, FactorySettings, MachineHeld, ProjectFactory, Provider,
+    RunId,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
@@ -101,6 +102,7 @@ pub struct GateWait<'s> {
     pub login: &'s str,
     pub since: Option<u64>,
     pub now: u64,
+    pub provider: Provider,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,6 +129,7 @@ pub struct For<'a> {
     heard: Option<ProjectId>,
     claude_seats: bool,
     codex_seats: Option<&'a SharedSettings>,
+    codex_build: Option<&'a SharedSettings>,
 }
 
 impl<'a> For<'a> {
@@ -137,6 +140,7 @@ impl<'a> For<'a> {
             heard: None,
             claude_seats: true,
             codex_seats: None,
+            codex_build: None,
         }
     }
 
@@ -156,6 +160,14 @@ impl<'a> For<'a> {
             heard: None,
             claude_seats: !CouncilLens::ALL.iter().all(on_codex),
             codex_seats: CouncilLens::ALL.iter().any(on_codex).then_some(settings),
+            codex_build: None,
+        }
+    }
+
+    pub fn run_on(self, settings: &'a SharedSettings, provider: Provider) -> Self {
+        For {
+            codex_build: (provider == Provider::Codex).then_some(settings),
+            ..self
         }
     }
 
@@ -189,20 +201,18 @@ impl<'a> For<'a> {
         let settings = self
             .codex_seats
             .filter(|_| matches!(need, Need::Council | Need::Shadow))?;
-        let name = settings.machine_name(machine);
-        let Some(codex) = held
-            .agents
-            .iter()
-            .find(|agent| agent.provider == Provider::Codex)
-        else {
-            return Some(format!("Codex is not installed on {name}."));
-        };
-        if !codex.seat.can {
-            return Some(codex.seat.why.clone().unwrap_or_else(|| {
-                format!("{name} has not reported that it can run a Codex seat.")
-            }));
-        }
-        no_factory_account(view, settings, machine)
+        codex_reason(view, settings, machine, held, |codex| &codex.seat, "seat")
+    }
+
+    fn codex_build_reason(
+        &self,
+        view: &dyn FleetView,
+        machine: MachineId,
+        held: &MachineHeld,
+        need: Need,
+    ) -> Option<String> {
+        let settings = self.codex_build.filter(|_| need == Need::Run)?;
+        codex_reason(view, settings, machine, held, |codex| &codex.build, "build")
     }
 
     pub fn only_allows(&self, machines: &[MachineId]) -> bool {
@@ -210,6 +220,31 @@ impl<'a> For<'a> {
             !allowed.is_empty() && allowed.iter().all(|machine| machines.contains(machine))
         })
     }
+}
+
+fn codex_reason(
+    view: &dyn FleetView,
+    settings: &SharedSettings,
+    machine: MachineId,
+    held: &MachineHeld,
+    can: impl Fn(&AgentHeld) -> &AgentCan,
+    work: &str,
+) -> Option<String> {
+    let name = settings.machine_name(machine);
+    let Some(codex) = held
+        .agents
+        .iter()
+        .find(|agent| agent.provider == Provider::Codex)
+    else {
+        return Some(format!("Codex is not installed on {name}."));
+    };
+    let can = can(codex);
+    if !can.can {
+        return Some(can.why.clone().unwrap_or_else(|| {
+            format!("{name} has not reported that it can run a Codex {work}.")
+        }));
+    }
+    no_factory_account(view, settings, machine)
 }
 
 #[cfg(test)]
@@ -951,7 +986,8 @@ fn not_held(view: &dyn FleetView, machine: MachineId, who: &For<'_>, need: Need)
         Need::Run | Need::Gate | Need::Thread { .. } => {}
     }
     let runs_claude = match need {
-        Need::Run | Need::Gate | Need::GateSession | Need::Council => true,
+        Need::Run | Need::Gate => who.codex_build.is_none(),
+        Need::GateSession | Need::Council => true,
         Need::Shadow => who.claude_seats,
         _ => false,
     };
@@ -959,6 +995,7 @@ fn not_held(view: &dyn FleetView, machine: MachineId, who: &For<'_>, need: Need)
         why.extend(claude_code_reason(held));
     }
     why.extend(who.codex_seat_reason(view, machine, held, need));
+    why.extend(who.codex_build_reason(view, machine, held, need));
     if matches!(
         need,
         Need::Run | Need::GateSession | Need::Council | Need::Shadow
@@ -966,6 +1003,25 @@ fn not_held(view: &dyn FleetView, machine: MachineId, who: &For<'_>, need: Need)
         why.extend(sandbox_reason(held));
     }
     (!why.is_empty()).then(|| why.join(", "))
+}
+
+pub fn cannot_run(
+    view: &dyn FleetView,
+    settings: &SharedSettings,
+    who: &For<'_>,
+    machine: MachineId,
+) -> Option<String> {
+    let why = not_held(view, machine, who, Need::Run)?;
+    Some(format!("{}: {why}", settings.machine_name(machine)))
+}
+
+pub fn cannot_run_claude_code(
+    view: &dyn FleetView,
+    settings: &SharedSettings,
+    machine: MachineId,
+) -> Option<String> {
+    let why = claude_code_reason(view.held(Target::Machine(machine))?)?;
+    Some(format!("{}: {why}", settings.machine_name(machine)))
 }
 
 pub fn codex_seats_wait(view: &dyn FleetView, who: &For<'_>, machine: MachineId) -> Option<String> {
@@ -3353,7 +3409,7 @@ mod tests {
         const PASSING: &str = "9.0.0";
         const OLD: &str = "1.0.0";
 
-        fn able() -> AgentCan {
+        pub(super) fn able() -> AgentCan {
             AgentCan {
                 can: true,
                 why: None,
@@ -3380,7 +3436,7 @@ mod tests {
             }
         }
 
-        fn account(
+        pub(super) fn account(
             owner: MachineId,
             kind: AccountKind,
             label: &str,
@@ -3403,11 +3459,11 @@ mod tests {
             }
         }
 
-        fn key(owner: MachineId, label: &str, status: AccountStatus) -> AccountRecord {
+        pub(super) fn key(owner: MachineId, label: &str, status: AccountStatus) -> AccountRecord {
             account(owner, AccountKind::ApiKey, label, status)
         }
 
-        fn view(
+        pub(super) fn view(
             machines: &[(MachineId, MachineHeld)],
             accounts: impl IntoIterator<Item = AccountRecord>,
         ) -> StoreView {
@@ -3445,7 +3501,7 @@ mod tests {
             on_codex(two().2, &CouncilLens::ALL)
         }
 
-        fn ordered(mut settings: SharedSettings, labels: &[&str]) -> SharedSettings {
+        pub(super) fn ordered(mut settings: SharedSettings, labels: &[&str]) -> SharedSettings {
             settings
                 .accounts
                 .providers
@@ -3458,7 +3514,10 @@ mod tests {
             settings
         }
 
-        fn named(settings: SharedSettings, named: &[(MachineId, &str)]) -> SharedSettings {
+        pub(super) fn named(
+            settings: SharedSettings,
+            named: &[(MachineId, &str)],
+        ) -> SharedSettings {
             let listed = super::settings(named);
             SharedSettings {
                 machines: listed.machines,
@@ -3696,6 +3755,8 @@ mod tests {
             }
         }
     }
+
+    mod codex_builds;
 
     mod council_seat {
         use super::*;

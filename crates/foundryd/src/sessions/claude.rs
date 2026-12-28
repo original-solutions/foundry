@@ -29,6 +29,7 @@ use crate::claude_auth::{CONFIG_DIR_VAR, LoggedOut, logged_in};
 use crate::codex_auth;
 use crate::file_stamp::FileStamp;
 use crate::git_auth::ASKPASS;
+use crate::grok_auth;
 use crate::lock::lock;
 use crate::secrets::Secrets;
 use crate::store::{Store, StoreError};
@@ -447,6 +448,16 @@ pub fn person_settings_json(curl_config: &Path) -> Value {
     settings
 }
 
+pub fn scheduled_settings_json(curl_config: &Path) -> Value {
+    let mut settings = person_settings_json(curl_config);
+    settings["hooks"][event_name(Hook::PermissionRequest)] = refusing_hook(
+        &post_command(curl_config),
+        ALL_BUT_QUESTIONS,
+        SCHEDULED_PERMISSION_REFUSED,
+    );
+    settings
+}
+
 fn event_name(hook: Hook) -> &'static str {
     hook.name().unwrap_or_default()
 }
@@ -491,6 +502,14 @@ pub const PERMISSION_REFUSED: &str = "Foundry runs this session with nobody to a
      and no command substitution. If there is no other way, end with FACTORY-STOP: stuck and \
      say what the call was.";
 
+pub const SCHEDULED_PERMISSION_REFUSED: &str = "Foundry runs this scheduled task with nobody to \
+     answer a permission prompt, so this call was refused and did not run. Do the step another \
+     way that needs no approval: a removal names its literal paths, with no glob after a cd, no \
+     variable and no command substitution. If there is no other way, go on with the rest of the \
+     task and say in your last message what could not be done.";
+
+const ALL_BUT_QUESTIONS: &str = "^(?!AskUserQuestion$)";
+
 /// What a factory session's settings file holds: [`settings_json`], the key that lets a machine
 /// that never accepted the mode start without Claude Code stopping at the confirmation, and a
 /// `PermissionRequest` hook for every tool.
@@ -518,22 +537,26 @@ fn blocking_hook(command: &str) -> Value {
     }])
 }
 
+fn refusing_hook(command: &str, matcher: &str, message: &str) -> Value {
+    let refusal = json!({"hookSpecificOutput": {
+        "hookEventName": event_name(Hook::PermissionRequest),
+        "decision": {"behavior": "deny", "message": message},
+    }});
+    let command = format!(
+        "{command}; printf '%s' {}",
+        shell_quote(&refusal.to_string())
+    );
+    json!([{"matcher": matcher, "hooks": [{"type": "command", "command": command}]}])
+}
+
 pub const FACTORY_AUTOCOMPACT: &str = "150000";
 
 pub fn factory_settings_around(command: &str, sandbox: Option<&Sandbox>) -> Value {
     let mut settings = settings_around(command);
     settings["enableAllProjectMcpServers"] = json!(false);
     settings["skipDangerousModePermissionPrompt"] = json!(true);
-    let refusal = json!({"hookSpecificOutput": {
-        "hookEventName": event_name(Hook::PermissionRequest),
-        "decision": {"behavior": "deny", "message": PERMISSION_REFUSED},
-    }});
-    let command = format!(
-        "{command}; printf '%s' {}",
-        shell_quote(&refusal.to_string())
-    );
     settings["hooks"][event_name(Hook::PermissionRequest)] =
-        json!([{"matcher": "*", "hooks": [{"type": "command", "command": command}]}]);
+        refusing_hook(command, "*", PERMISSION_REFUSED);
     if let Some(sandbox) = sandbox {
         settings["sandbox"] = sandbox.block();
     }
@@ -1415,6 +1438,7 @@ fn after_turn(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     SignedOut,
+    GrokSignedOut,
     AtLimit,
     Failed,
     TurnFailed,
@@ -1429,7 +1453,7 @@ pub enum Refusal {
 impl Refusal {
     pub fn reason(self) -> &'static str {
         match self {
-            Self::SignedOut => "account_signed_out",
+            Self::SignedOut | Self::GrokSignedOut => "account_signed_out",
             Self::AtLimit => "account_at_limit",
             Self::Failed => "account_failed",
             Self::TurnFailed => "account_turn_failed",
@@ -1446,6 +1470,7 @@ impl Refusal {
             Self::SignedOut => format!(
                 "{email} is signed out on {machine}. Sign in again from Settings › AI accounts, or pick another account."
             ),
+            Self::GrokSignedOut => format!("{email} is signed out on {machine}."),
             Self::AtLimit => format!(
                 "{email} hit its usage limit on {machine}. Try again, or pick another account."
             ),
@@ -1456,6 +1481,7 @@ impl Refusal {
                 "{email} has completed no turn on {machine} since it was added or since the vendor refused it. Try again, or check the account with its vendor."
             ),
             Self::NoAccount(Provider::Codex) => format!("No Codex account is on {machine}."),
+            Self::NoAccount(Provider::Grok) => format!("No Grok account on {machine}."),
             Self::NoAccount(_) => format!("No Claude account is signed in on {machine}."),
             Self::NoFactoryKey => {
                 format!("Codex factory work needs an OpenAI API key or an endpoint on {machine}.")
@@ -1704,6 +1730,31 @@ impl Held {
                 tracing::debug!(%error, "the accounts were not read to check their Codex logins");
                 Vec::new()
             }
+        }
+    }
+
+    async fn check_grok(&self) {
+        let me = self.me;
+        let checked = on_store(&self.store, move |store| -> Result<(), StoreError> {
+            let live = store
+                .accounts()?
+                .into_iter()
+                .filter(live_of(me, Provider::Grok));
+            let changed: Vec<AccountRecord> = live
+                .filter_map(|record| {
+                    let found = grok_auth::sign_in_file(Path::new(&record.directory));
+                    let status = grok_auth::after_check(record.status, &found);
+                    (status != record.status).then_some(AccountRecord { status, ..record })
+                })
+                .collect();
+            for record in changed {
+                store.write_own_factory(me, FactoryBody::Account(record))?;
+            }
+            Ok(())
+        })
+        .await;
+        if let Err(error) = checked {
+            tracing::warn!(%error, "the Grok accounts of this machine were not checked");
         }
     }
 
@@ -2102,6 +2153,60 @@ impl Login {
         self.with_codex_key(account.clone()).await
     }
 
+    pub(super) async fn choose_grok(
+        &self,
+        pick: Option<&IdentityKey>,
+        try_again: bool,
+    ) -> Result<SessionAccount, SessionError> {
+        let none = Refusal::NoAccount(Provider::Grok);
+        let Some(held) = self.held.get() else {
+            return Err(none.refused("", "this machine"));
+        };
+        let (records, settings) = held.read().await?;
+        let machine = machine_name(&settings, held.me);
+        let candidate = pick
+            .and_then(|pick| chosen(&records, &settings, held.me, Provider::Grok, Some(pick)))
+            .ok_or_else(|| none.refused("", &machine))?;
+        judged(candidate, try_again).map_err(|refusal| {
+            let refusal = match refusal {
+                Refusal::SignedOut => Refusal::GrokSignedOut,
+                other => other,
+            };
+            refusal.refused(&candidate.email, &machine)
+        })?;
+        Ok(SessionAccount {
+            identity: candidate.identity.clone(),
+            directory: candidate.directory.clone(),
+        })
+    }
+
+    pub(super) async fn resume_grok(&self, account: &SessionAccount) -> Result<(), SessionError> {
+        let Some(held) = self.held.get() else {
+            return Err(Refusal::Removed.refused(account.identity.email(), "this machine"));
+        };
+        let (records, settings) = held.read().await?;
+        let on_record = records.iter().find(|record| {
+            record.owner == held.me
+                && record.provider == Provider::Grok
+                && record.identity == account.identity
+                && record.directory == account.directory
+        });
+        let refusal = barred(&settings, Provider::Grok, &account.identity).or_else(|| {
+            match on_record.filter(|record| startable(held.me, Provider::Grok)(record)) {
+                None => Some(Refusal::Removed),
+                Some(record) if record.status == AccountStatus::SignedOut => {
+                    Some(Refusal::GrokSignedOut)
+                }
+                Some(_) => None,
+            }
+        });
+        let Some(refusal) = refusal else {
+            return Ok(());
+        };
+        let email = on_record.map_or(account.identity.email(), |record| record.email.as_str());
+        Err(refusal.refused(email, &machine_name(&settings, held.me)))
+    }
+
     async fn resume_on(
         &self,
         held: &Held,
@@ -2257,6 +2362,7 @@ impl Login {
                 let _ = self.check_codex(held, &record).await;
             }
         }
+        held.check_grok().await;
     }
 
     pub(crate) async fn turn_ended(
@@ -6912,6 +7018,7 @@ mod account_checks {
                     ..codex.rig.account("work", AccountStatus::Ready)
                 };
                 codex.exits(&record, 1);
+                std::fs::write(Path::new(&record.directory).join("auth.json"), "{ }").unwrap();
                 codex.rig.write(&record);
                 record
             }
@@ -8721,6 +8828,223 @@ mod account_at_start {
         assert_eq!(listed_name(&settings(me, &[]), MachineId::random()), None);
         assert_eq!(listed_name(&blank, me), None);
         assert_eq!(machine_name(&blank, me), "this machine");
+    }
+}
+
+#[cfg(test)]
+mod grok_accounts {
+    use foundry_proto::factory::{
+        AccountKind, AccountRecord, AccountStatus, AtLimit, FactoryBody, IdentityKey, Plan,
+    };
+    use foundry_proto::ids::{AccountId, MachineId, SessionId};
+
+    use super::*;
+    use crate::store::Store;
+
+    const EVERY_STATUS: [AccountStatus; 5] = [
+        AccountStatus::Ready,
+        AccountStatus::SignedOut,
+        AccountStatus::AtLimit,
+        AccountStatus::Failed,
+        AccountStatus::Unknown,
+    ];
+    const SIGNED_IN: &str = "a-token-only-grok-may-read";
+
+    struct Rig {
+        root: tempfile::TempDir,
+        me: MachineId,
+        store: Arc<std::sync::Mutex<Store>>,
+        login: Login,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let me = MachineId::random();
+            let store = Store::open(root.path().join("foundry.db")).unwrap();
+            let store = Arc::new(std::sync::Mutex::new(store));
+            let login = Login::new(vec!["false".into()], Some("http://gateway".into()));
+            login.hold(me, store.clone(), Some(root.path().join("default")));
+            Self {
+                root,
+                me,
+                store,
+                login,
+            }
+        }
+
+        fn account(&self, status: AccountStatus, auth: Option<&str>) -> AccountRecord {
+            let id = AccountId::random();
+            let directory = self.root.path().join("accounts").join(id.to_string());
+            std::fs::create_dir_all(&directory).unwrap();
+            if let Some(auth) = auth {
+                std::fs::write(directory.join("auth.json"), auth).unwrap();
+            }
+            let record = AccountRecord {
+                kind: AccountKind::Subscription,
+                id,
+                owner: self.me,
+                provider: Provider::Grok,
+                identity: IdentityKey::new("grok", &id.to_string()),
+                email: "Work".into(),
+                plan: Plan::default(),
+                directory: directory.display().to_string(),
+                default_login: false,
+                status,
+                at_limit: None,
+                removed: false,
+            };
+            self.write(&record);
+            record
+        }
+
+        fn write(&self, record: &AccountRecord) {
+            let body = FactoryBody::Account(record.clone());
+            let mut store = self.store.lock().unwrap();
+            store.write_own_factory(self.me, body).unwrap();
+        }
+
+        fn record(&self, id: AccountId) -> AccountRecord {
+            let records = self.store.lock().unwrap().accounts().unwrap();
+            records.into_iter().find(|record| record.id == id).unwrap()
+        }
+
+        fn version(&self) -> Option<u64> {
+            let store = self.store.lock().unwrap();
+            store.highest_factory_version(self.me).unwrap()
+        }
+
+        async fn turn_ends(&self, record: &AccountRecord, end: TurnEnd) {
+            let on = SessionAccount {
+                identity: record.identity.clone(),
+                directory: record.directory.clone(),
+            };
+            let by = by();
+            let ended = self.login.turn_ended(Provider::Grok, &on, end, &by);
+            ended.await.unwrap();
+        }
+    }
+
+    fn by() -> AtLimit {
+        AtLimit {
+            session: SessionId::random(),
+            name: "fix-login-redirect".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn each_status_after_each_end_of_a_turn() {
+        use AccountStatus::{AtLimit, Failed, Ready, SignedOut, Unknown};
+        let table = [
+            (Ready, TurnEnd::Refused, Failed),
+            (SignedOut, TurnEnd::Refused, Failed),
+            (AtLimit, TurnEnd::Refused, Failed),
+            (Failed, TurnEnd::Refused, Failed),
+            (Unknown, TurnEnd::Refused, Failed),
+            (Ready, TurnEnd::Completed, Ready),
+            (SignedOut, TurnEnd::Completed, SignedOut),
+            (AtLimit, TurnEnd::Completed, Ready),
+            (Failed, TurnEnd::Completed, Ready),
+            (Unknown, TurnEnd::Completed, Unknown),
+            (Ready, TurnEnd::RateLimited, Ready),
+            (SignedOut, TurnEnd::RateLimited, SignedOut),
+            (AtLimit, TurnEnd::RateLimited, AtLimit),
+            (Failed, TurnEnd::RateLimited, Failed),
+            (Unknown, TurnEnd::RateLimited, Unknown),
+        ];
+        let rig = Rig::new();
+        for (before, end, wanted) in table {
+            let record = rig.account(before, Some(SIGNED_IN));
+
+            rig.turn_ends(&record, end).await;
+
+            let after = AccountRecord {
+                status: wanted,
+                ..record
+            };
+            assert_eq!(rig.record(after.id), after, "{before:?} {end:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_check_that_finds_no_sign_in_makes_every_status_signed_out() {
+        for auth in [None, Some(""), Some("{}")] {
+            for status in EVERY_STATUS {
+                let rig = Rig::new();
+                let record = rig.account(status, auth);
+
+                rig.login.round().await;
+
+                let after = AccountRecord {
+                    status: AccountStatus::SignedOut,
+                    ..record
+                };
+                assert_eq!(rig.record(after.id), after, "{status:?} {auth:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_check_that_finds_a_sign_in_changes_no_status_and_writes_nothing() {
+        for auth in [SIGNED_IN, "{ }"] {
+            for status in EVERY_STATUS {
+                let rig = Rig::new();
+                let record = rig.account(status, Some(auth));
+                let written = rig.version();
+
+                rig.login.round().await;
+
+                assert_eq!(rig.record(record.id), record, "{status:?} {auth}");
+                assert_eq!(rig.version(), written, "{status:?} {auth}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_check_that_cannot_look_changes_nothing() {
+        let rig = Rig::new();
+        let record = rig.account(AccountStatus::Ready, None);
+        let directory = Path::new(&record.directory);
+        std::fs::remove_dir(directory).unwrap();
+        std::fs::write(directory, "not a folder").unwrap();
+        let written = rig.version();
+
+        rig.login.round().await;
+
+        assert_eq!(rig.record(record.id), record);
+        assert_eq!(rig.version(), written);
+    }
+
+    #[tokio::test]
+    async fn a_signed_out_account_is_written_once() {
+        let rig = Rig::new();
+        rig.account(AccountStatus::Ready, None);
+        rig.login.round().await;
+        let written = rig.version();
+
+        rig.login.round().await;
+
+        assert_eq!(rig.version(), written);
+    }
+
+    #[tokio::test]
+    async fn a_removed_account_and_another_providers_are_not_looked_at() {
+        let rig = Rig::new();
+        let removed = AccountRecord {
+            removed: true,
+            ..rig.account(AccountStatus::Ready, None)
+        };
+        rig.write(&removed);
+        let antigravity = AccountRecord {
+            provider: Provider::Antigravity,
+            ..rig.account(AccountStatus::Ready, None)
+        };
+        rig.write(&antigravity);
+
+        rig.login.round().await;
+
+        assert_eq!(rig.record(removed.id), removed);
+        assert_eq!(rig.record(antigravity.id), antigravity);
     }
 }
 

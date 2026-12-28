@@ -1,6 +1,6 @@
 # Working in a terminal
 
-A terminal is where you talk to Claude Code or Codex, watch what it does, read its changes and answer it. Open one from a card on the Flow board or from the jump palette. See [The Flow board](board.md).
+A terminal is where you talk to Claude Code, Codex or Antigravity, watch what it does, read its changes and answer it. Open one from a card on the Flow board or from the jump palette. See [The Flow board](board.md).
 
 ## The header
 
@@ -26,7 +26,7 @@ When the bar is short of room, for example in a split with Steps open, what you 
 
 ## Sessions and shells
 
-A session is Claude Code, or [Codex](#start-codex) when you pick it. A shell is a plain command line in the same worktree, for running tests, checking git or making an edit yourself. Both show in the tab strip and the jump palette, and both take typing: click in the terminal and type.
+A session is Claude Code, or [Codex](#start-codex) or [Antigravity](#start-antigravity) when you pick it. A shell is a plain command line in the same worktree, for running tests, checking git or making an edit yourself. Both show in the tab strip and the jump palette, and both take typing: click in the terminal and type.
 
 Only a session reports what it is doing. A shell shows **Open** while it is open, **Ended** after a clean exit and **Failed · exit N** after any other. In a factory run's workspace, a terminal that has ended says where the run stands instead, and so does an open shell. See [Session states](#session-states).
 
@@ -34,7 +34,7 @@ Only a session reports what it is doing. A shell shows **Open** while it is open
 
 Press **+**, then choose:
 
-- **New session…** opens the **New session** dialog. **Workspace** names the project, branch and machine the session starts in. Write an optional **Prompt**, and the agent you pick starts on it the moment it opens; the paperclip in the prompt box attaches files. **Model** reads like **Claude · opus · high**: it starts on the model and effort **Settings → AI accounts** shows, `opus` and `high` when none is set. On a machine whose Foundry is too old to take a chosen effort or account it reads **auto**, its efforts are greyed out, and Claude Code picks the effort. Click it to pick another model or effort, or Codex. **Account** says which account the session runs on; on such a machine it is plain text and the machine picks the account. **Start session**, or `Cmd+Enter` (`Ctrl+Enter` elsewhere) from the prompt box, starts it. If the machine refuses the start because the account is at its usage limit, signed out or failed, the dialog says why, with **Try again** for an account at its limit or failed, **Sign in again** for one signed out, and **Pick another account**. See [Try a failed account again](#try-a-failed-account-again), and [AI accounts](settings.md#ai-accounts) for a signed-out Claude account, which **Sign in again** does not bring back today.
+- **New session…** opens the **New session** dialog. **Workspace** names the project, branch and machine the session starts in. Write an optional **Prompt**, and the agent you pick starts on it the moment it opens; the paperclip in the prompt box attaches files. **Model** reads like **Claude · opus · high**: it starts on the model and effort **Settings → AI accounts** shows, `opus` and `high` when none is set. On a machine whose Foundry is too old to take a chosen effort or account it reads **auto**, its efforts are greyed out, and Claude Code picks the effort. Click it to pick another model or effort, or Codex or Antigravity. **Account** says which account the session runs on; on such a machine it is plain text and the machine picks the account. **Start session**, or `Cmd+Enter` (`Ctrl+Enter` elsewhere) from the prompt box, starts it. If the machine refuses the start because the account is at its usage limit, signed out or failed, the dialog says why, with **Try again** for an account at its limit or failed, **Sign in again** for one signed out, and **Pick another account**. See [Try a failed account again](#try-a-failed-account-again), and [AI accounts](settings.md#ai-accounts) for a signed-out Claude account, which **Sign in again** does not bring back today.
 - **New shell** opens a shell at once and takes you to it.
 
 ![The plus menu with New session and New shell](images/sessions-new-menu.png)
@@ -48,9 +48,9 @@ A Claude session you start or resume on one of your machines does not ask before
 - **What it can reach.** It has no sandbox, so it can read, change and delete every file that the user Foundry runs as can, not only the workspace. That includes the keys and tokens on that machine, and it can use the network. A wrong command, or an instruction hidden in a repo, runs without anyone checking it first. Start one only in a repo you trust.
 - **What still holds.** The deny rules in your own Claude Code settings still apply. Claude Code still asks about a few things, such as a removal it cannot check, and Claude can still ask you a question. The session then shows **Needs you**.
 - **To change the mode**, press Shift+Tab in the terminal. It moves to the next mode, and the line under Claude's prompt box names the one you are in. The change is for that session only.
-- **A scheduled task is different.** Its session follows the machine's own Claude Code settings and asks where they say to. If you resume that session yourself, it stops asking, like any other you start.
+- **A scheduled task does not ask either**, and nobody may be there to see what it does. What Claude Code would still ask about is refused, and Claude tries another way. See [Repeat a task on a schedule](getting-started.md#repeat-a-task-on-a-schedule). While that session is still running, this stays so even after you type in it or change its mode with Shift+Tab. To be asked, end the session and resume it. If you resume that session yourself, it is like any other you start: nothing is refused for you, and what Claude Code still asks waits for your answer.
 - **A task you start on Vims is different too.** Its session follows the mode set for Claude Code on Vims, not this one. Today that is auto mode, which runs a low-risk call without asking and asks about or blocks the rest, so the task can stop and wait for you.
-- **A Codex session** you start or resume does not ask either. See [Start Codex](#start-codex).
+- **A Codex or an Antigravity session** you start or resume does not ask either. See [Start Codex](#start-codex) and [Start Antigravity](#start-antigravity).
 
 ### Start Codex
 
@@ -68,6 +68,30 @@ What is different from a Claude session:
 - **What it can reach.** A command in the session, or a hook, can read, change and delete every file that the user Foundry runs as can, not only the workspace, and it can use the network. That includes every key and token Foundry keeps on that machine, whichever account the session runs on. A Claude session's commands can reach them too. A wrong command, or an instruction hidden in a repo, runs without anyone checking it first. If you mind that, use keys with a spending limit, and keep a key off a machine that runs sessions you do not trust.
 - **Skills.** On a machine with a skills hub the dialog says `Codex reads its own skills folder, not this machine's skills hub.`
 - **States.** A session you start with no prompt stays **Starting** until you send the first one, because Codex reports nothing before that. A model call that fails, for a usage limit or a refused key, leaves the session **Working** and then **Stuck**, and only the terminal says why. [Session states](#session-states) says when a Codex session shows **Needs you**.
+
+### Start Antigravity
+
+Antigravity is Google's agent, and `agy` is its command. It runs on a machine you name, and only when you pick it. `agy` 1.6.4 or later must be installed there and signed in to a Google account: [Antigravity](settings.md#antigravity) in AI accounts says how. Each machine has one account for it, and a fleet that several people share [must not run it on one person's plan](settings.md#antigravity).
+
+1. In **New session**, or in **New task** with a machine picked under **on.**, open the model list. When the machine has `agy`, the list has **Antigravity** at its side. When it does not, it says `Antigravity is not installed on <machine>.`
+2. Click **Antigravity**, then pick a model. There is no effort to pick: the model's name says it, as in `gemini-4-neon-low`. When Foundry could not read the machine's models, type the model's name instead.
+3. The dialog says which account pays: `Google account on <machine>`. When it says `Antigravity is not signed in on <machine>.`, press **Sign in** beside it. When it says that the machine's Antigravity CLI is older than 1.6.4, run `agy update` there.
+4. Press **Start session**, or **Start** in **New task**.
+
+What is different from a Claude session:
+
+- **Antigravity does not ask, and it has no sandbox.** A session you start or resume edits files, runs commands and commits without asking, as a Claude session does.
+- **What it can reach.** A command in the session can read, change and delete every file that the user Foundry runs as can, not only the workspace, and it can use the network. That includes every key and token Foundry keeps on that machine. The repo's own hooks in `.agents/hooks.json` run with no review. A wrong command, or an instruction hidden in a repo, runs without anyone checking it first. Start Antigravity only in a repo you trust.
+- **To turn asking on**, do both steps in the terminal. After only one of them, `agy` can still run a command without asking. Foundry starts and resumes every Antigravity session with asking off, so do both steps again in each one.
+  1. Type `/config` and set **Tool Permission** to `request-review`.
+  2. Press Shift+Tab until the line at the bottom of the terminal does not say `auto`, `plan` or `accept-edits`.
+
+  With both done, `agy` asked before it ran a command in Foundry's checks. Asking before an edit has not been shown, so `agy` may still edit files without asking.
+- **Resume.** [Resume an ended session](#resume-an-ended-session) works for Antigravity too. The session runs on the Google account signed in on that machine then, and it does not ask either.
+- **States.** The session shows **Needs you** when Antigravity asks for permission, asks you a question or has a plan for you to review. [Session states](#session-states) names two cases where it shows **Ready** while work goes on.
+- **A usage limit or a failed call.** Foundry has no state for either. Antigravity's own message is in the terminal.
+- **Skills.** On a machine with a skills hub the dialog says `Antigravity reads its own skills folder, not this machine's skills hub.`
+- **What does not run on it.** Council seats, factory builds and scheduled tasks never run on Antigravity. It runs only in a session that you start or resume yourself.
 
 ### Try a failed account again
 
@@ -90,10 +114,17 @@ The tab, the jump palette and the Flow board all show a session's state the same
 | State | What it means | What to do |
 | --- | --- | --- |
 | **Working** | Claude is in the middle of a turn, or its turn ended while a background agent it started still works. Claude goes on when that agent ends. | Nothing. Watch the terminal or open **Steps**. |
-| **Needs you** | Claude asked a question or wants permission. | Open the terminal and answer. On a phone the key bar offers **1**, **2** and **3**. `Cmd+J` goes on to the next one. A factory run's session never waits here: Foundry refuses the permission prompt for it and Claude tries another way. |
+| **Needs you** | Claude asked a question or wants permission. | Open the terminal and answer. On a phone the key bar offers **1**, **2** and **3**. `Cmd+J` goes on to the next one. A factory run's session never waits here: Foundry refuses the permission prompt for it and Claude tries another way. A scheduled task's session does not wait for a permission either, but a question Claude asks in it does wait here. |
 | **Ready** | The turn is done, no background agent of Claude's is still at work, and Claude waits for your next prompt. A background shell left running, such as a dev server or a watcher, does not keep a session **Working**. In a factory run, a turn whose last line is its `FACTORY-DONE` or `FACTORY-STOP` result line is **Ready** whatever still runs, and while the run is live it shows the run's step instead, such as **Building**. A turn that Claude Code cuts short with an API error, such as a rate limit, also leaves a session **Ready**: Foundry has no separate state for it, so read the terminal. A factory run's build session whose turn ends that way goes stuck, with the error in the reason. See the factory paragraph below the table. | Type a prompt, or pick a next step. |
 
 A Codex session shows **Needs you** only when Codex asks for permission, which it does only when you or the repo turned approvals on. When Codex asks you any other question, the session stays **Working**, because Codex does not tell Foundry that it is waiting. Open the terminal to see the question and answer it.
+
+An Antigravity session shows **Ready** while work still goes on in two cases, because Antigravity ends its turn then:
+
+- A command that takes more than about 10 seconds moves to the background, and the turn ends. When the command ends, Antigravity goes on by itself and the session shows **Working** again.
+- A turn can end while a sub-agent still works.
+
+Look at the terminal before you type a prompt or end such a session.
 
 You may also see **Starting**, before the session has reported anything (for a Codex session with no prompt, until you send the first one), and **Stuck**, after ten minutes with no output. Open a stuck session and see what it is doing. A session in a live factory run reads **Quiet 10+ min** instead, wherever it shows, because the factory watches it. See [The columns](board.md#the-columns). **Failed** and **Ended** mean it stopped. **Unreachable** means its machine cannot be reached right now.
 
@@ -240,7 +271,7 @@ When the open terminal goes, its neighbouring tab shows, or the Flow board if it
 
 ### Resume an ended session
 
-A session that has been sent at least one prompt can be resumed for 7 days after it ends, whether you ended it, it stopped by itself or its workspace was archived. **Resume** opens its last conversation in a new terminal, with the same agent and on the account it ran on. There are three places to press it:
+A session that has been sent at least one prompt can be resumed for 7 days after it ends, whether you ended it, it stopped by itself or its workspace was archived. **Resume** opens its last conversation in a new terminal, with the same agent and on the account it ran on. An Antigravity session is the exception: it resumes on the Google account that `agy` is signed in to on that machine at that moment, which may not be the one it ran on. There are three places to press it:
 
 - The ended session's page, which reads **Ended. You can resume it until** and the date.
 - Under a session that stopped by itself, beside **Clear**, until you clear it.

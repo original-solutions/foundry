@@ -2,7 +2,7 @@ import type { LiveRun, Project, SessionState, TerminalState } from "../api";
 import { letters } from "../face";
 import { gateWorkspace, shadowWorkspace } from "../factory";
 import { type MachineView, stuckBuildText } from "../fleet";
-import type { RunActivity } from "../generated/wire";
+import type { Provider, RunActivity } from "../generated/wire";
 import { needTitle } from "./needText";
 import { ageText, type FlowCard as Placed, type FlowShadow, type FlowTerminal } from "./place";
 import type { Reach } from "./reach";
@@ -32,10 +32,10 @@ export const leadOf = (card: Placed) => card.lead?.terminal ?? card.terminals[0]
 
 export type RowLook = { dot: string; name: string; nameLook?: string; label: string; labelLook: string; model?: string; age?: string };
 
-export function sessionLook(session: { state: SessionState; since?: number; model?: string; workspace: string; seat?: string }, card: Placed, now: number): RowLook {
+export function sessionLook(session: { state: SessionState; since?: number; provider?: Provider; model?: string; workspace: string; seat?: string }, card: Placed, now: number): RowLook {
   const age = session.since === undefined ? undefined : ageText(now - session.since);
   const home = card.workspaces.find((w) => w.workspace.id === session.workspace)?.workspace.name;
-  const name = session.seat ?? (home !== undefined && gateWorkspace(home) ? "gate" : "claude");
+  const name = session.seat ?? (home !== undefined && gateWorkspace(home) ? "gate" : (session.provider ?? "claude"));
   if (card.column === "merge" && card.kind === "run" && session.state === "idle") return { dot: "bg-(--flow-ok)", name, label: "Done", labelLook: "text-(--flow-ok)", model: session.model, age };
   const look = SESSION[session.state];
   return { dot: look.dot, name, label: look.label, labelLook: look.text, model: session.model, age };

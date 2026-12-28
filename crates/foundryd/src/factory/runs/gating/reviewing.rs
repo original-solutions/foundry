@@ -629,6 +629,7 @@ impl Gate<'_, '_> {
                 login: &self.ctx.project.fleet_login,
                 since: Some(since),
                 now: self.ctx.ledger.now_ms(),
+                provider: self.provider,
             });
         }
         Ok(Some(GateStep::Waiting {

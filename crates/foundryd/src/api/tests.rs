@@ -253,6 +253,7 @@ impl Daemon {
             seams: crate::daemon::Seams {
                 codex: Some(vec!["false".into()]),
                 agy: Some(vec!["false".into()]),
+                grok: Some(vec!["false".into()]),
                 claude: Some(vec![
                     built("foundry-fake-agent").to_string_lossy().into_owned(),
                     "--script".into(),
@@ -2309,6 +2310,7 @@ impl Daemon {
             effort: "high".into(),
             run: None,
             suite_elsewhere: false,
+            provider: foundry_proto::factory::Provider::Claude,
         };
         let first = crate::factory::messages::Message {
             line: "Build the issue.".into(),

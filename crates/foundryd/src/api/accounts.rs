@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use super::{Api, ApiError, Body, carry, error, on_store, parse_id, unprocessable};
 use crate::accounts::{
-    Cancelled, Hidden, KeyError, Keys, NewKey, NotOrdered, SignInError, SignIns,
+    Cancelled, GrokRemoval, Hidden, KeyError, Keys, NewKey, NotOrdered, SignInError, SignIns,
 };
 use crate::coordinator::{
     ANTIGRAVITY_HAS_NO_ACCOUNTS, Coordinator, GROK_ACCOUNT_IS_ONE_MACHINES, codex_behind,
@@ -210,8 +210,15 @@ pub fn sign_in_router(api: Api, sign_ins: SignIns) -> Router {
 }
 
 pub(crate) fn sign_in_bare(sign_ins: SignIns) -> Router {
-    Router::new()
-        .route("/api/machines/{id}/accounts/sign-in", post(start))
+    sign_in_routes(sign_ins, GROK_OPEN)
+}
+
+fn sign_in_routes(sign_ins: SignIns, grok_open: bool) -> Router {
+    let routes = Router::new()
+        .route(
+            "/api/machines/{id}/accounts/sign-in",
+            post(move |sign_ins, id, body| start(sign_ins, id, body, grok_open)),
+        )
         .route(
             "/api/machines/{id}/accounts/sign-in/{sign_in}",
             post(outcome),
@@ -219,8 +226,16 @@ pub(crate) fn sign_in_bare(sign_ins: SignIns) -> Router {
         .route(
             "/api/machines/{id}/accounts/sign-in/{sign_in}/cancel",
             post(cancel),
+        );
+    let routes = if grok_open {
+        routes.route(
+            "/api/machines/{id}/accounts/{account}/remove",
+            post(remove_grok),
         )
-        .with_state(Arc::new(sign_ins))
+    } else {
+        routes
+    };
+    routes.with_state(Arc::new(sign_ins))
 }
 
 #[derive(Deserialize)]
@@ -316,6 +331,7 @@ async fn start(
     State(sign_ins): State<Arc<SignIns>>,
     Path(id): Path<String>,
     body: Bytes,
+    grok_open: bool,
 ) -> Response {
     if let Some(answer) = refused(sign_ins.me(), &id) {
         return answer;
@@ -325,7 +341,7 @@ async fn start(
         &body,
         CODEX_OPEN.sessions,
         ANTIGRAVITY_OPEN,
-        GROK_OPEN,
+        grok_open,
     )
     .await
 }
@@ -345,7 +361,7 @@ async fn started(
         Asked::Claude => sign_ins.start().await,
         Asked::Codex { label, device_auth } => sign_ins.start_codex(&label, device_auth).await,
         Asked::Antigravity => sign_ins.start_antigravity().await,
-        Asked::Grok { .. } => return grok_shut().into_response(),
+        Asked::Grok { label, device_auth } => sign_ins.start_grok(&label, device_auth).await,
     };
     match started {
         Ok((sign_in, terminal)) => Json(serde_json::json!({
@@ -353,6 +369,10 @@ async fn started(
             "terminal": terminal,
         }))
         .into_response(),
+        Err(SignInError::GrokUnset) => grok_shut().into_response(),
+        Err(cause @ SignInError::NoGrok) => {
+            error(StatusCode::SERVICE_UNAVAILABLE, cause.to_string())
+        }
         Err(cause @ SignInError::Order(NotOrdered::Refused(_))) => {
             error(StatusCode::BAD_GATEWAY, cause.to_string())
         }
@@ -408,6 +428,37 @@ async fn cancel(
             StatusCode::CONFLICT,
             "it is too late to cancel this sign-in: its account signed in, and this machine is adding it or has added it".to_owned(),
         ),
+    }
+}
+
+async fn remove_grok(
+    State(sign_ins): State<Arc<SignIns>>,
+    Path((id, account)): Path<(String, String)>,
+) -> Response {
+    if let Some(answer) = refused(sign_ins.me(), &id) {
+        return answer;
+    }
+    let account = match parse_id(&account, "account", AccountId) {
+        Ok(account) => account,
+        Err(not_found) => return not_found.into_response(),
+    };
+    match sign_ins.remove_grok(account).await {
+        Ok(GrokRemoval::Removed) => StatusCode::OK.into_response(),
+        Ok(GrokRemoval::Unknown) => error(
+            StatusCode::NOT_FOUND,
+            format!("this machine holds no account {account}"),
+        ),
+        Ok(GrokRemoval::NotGrok) => error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Only a Grok account is removed on its own machine.".to_owned(),
+        ),
+        Err(cause) => {
+            tracing::warn!(error = %cause, "a Grok account could not be removed");
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the account was not removed; see the daemon log".to_owned(),
+            )
+        }
     }
 }
 
@@ -2126,6 +2177,247 @@ mod agent_providers {
 #[cfg(not(macos_check))]
 #[path = "accounts/key_tests.rs"]
 mod key_accounts;
+
+#[cfg(test)]
+#[cfg(not(macos_check))]
+mod grok_accounts {
+    use foundry_proto::factory::{AccountRecord, AccountStatus};
+    use foundry_proto::ids::TerminalId;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    use super::*;
+    use crate::accounts::grok_sign_in::{Rig, SECRET};
+
+    struct Serving {
+        rig: Rig,
+        addr: std::net::SocketAddr,
+        server: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for Serving {
+        fn drop(&mut self) {
+            self.server.abort();
+        }
+    }
+
+    impl Serving {
+        async fn new(open: bool) -> Self {
+            let rig = Rig::new();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let routes = sign_in_routes(rig.sign_ins.clone(), open);
+            let server = tokio::spawn(async move {
+                axum::serve(listener, routes).await.unwrap();
+            });
+            Self { rig, addr, server }
+        }
+
+        async fn post(&self, path: &str, body: &str) -> (u16, String) {
+            let mut stream = tokio::net::TcpStream::connect(self.addr).await.unwrap();
+            let request = format!(
+                "POST /api/machines/{path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\
+                 Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                self.addr,
+                body.len()
+            );
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).await.unwrap();
+            assert!(!response.contains(SECRET), "{response}");
+            let (head, body) = response.split_once("\r\n\r\n").unwrap();
+            (
+                head.split(' ').nth(1).unwrap().parse().unwrap(),
+                body.to_owned(),
+            )
+        }
+
+        async fn begins(&self) -> AccountId {
+            let me = self.rig.me;
+            let (status, body) = self
+                .post(
+                    &format!("{me}/accounts/sign-in"),
+                    r#"{"provider":"grok","label":"work"}"#,
+                )
+                .await;
+            assert_eq!(status, 200, "{body}");
+            let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let _: TerminalId = body["terminal"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .map(TerminalId)
+                .unwrap();
+            AccountId(body["sign_in"].as_str().unwrap().parse().unwrap())
+        }
+
+        async fn ends(&self, sign_in: AccountId) -> serde_json::Value {
+            self.rig.outcome(sign_in).await;
+            let me = self.rig.me;
+            let (status, body) = self
+                .post(&format!("{me}/accounts/sign-in/{sign_in}"), "")
+                .await;
+            assert_eq!(status, 200, "{body}");
+            serde_json::from_str(&body).unwrap()
+        }
+
+        async fn cancels(&self, sign_in: AccountId) {
+            let me = self.rig.me;
+            let answer = self
+                .post(&format!("{me}/accounts/sign-in/{sign_in}/cancel"), "")
+                .await;
+            assert_eq!(answer.0, 200, "{}", answer.1);
+            self.rig.outcome(sign_in).await;
+        }
+
+        async fn removes(&self, account: AccountId) -> (u16, String) {
+            let me = self.rig.me;
+            self.post(&format!("{me}/accounts/{account}/remove"), "")
+                .await
+        }
+
+        fn only(&self) -> AccountRecord {
+            let records = self.rig.records();
+            assert_eq!(records.len(), 1, "{records:?}");
+            records[0].clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_machine_without_grok_answers_503_and_says_so() {
+        let served = Serving::new(true).await;
+        served.rig.has_no_grok();
+
+        let (status, body) = served
+            .post(
+                &format!("{}/accounts/sign-in", served.rig.me),
+                r#"{"provider":"grok","label":"work"}"#,
+            )
+            .await;
+
+        assert_eq!(status, 503, "{body}");
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["error"], crate::accounts::NO_GROK);
+        assert_eq!(served.rig.folders(), Vec::<std::path::PathBuf>::new());
+    }
+
+    #[tokio::test]
+    async fn an_account_lives_from_its_sign_in_to_its_remove_and_comes_back() {
+        let served = Serving::new(true).await;
+
+        let cancelled = served.begins().await;
+        assert_eq!(served.rig.folders().len(), 1);
+        served.cancels(cancelled).await;
+        assert_eq!(served.rig.records(), []);
+        assert_eq!(served.rig.folders(), Vec::<std::path::PathBuf>::new());
+
+        let first = served.begins().await;
+        assert_eq!(served.rig.records(), []);
+        served.rig.finishes();
+        let outcome = served.ends(first).await;
+        assert_eq!(outcome["state"], "signed_in", "{outcome}");
+        let added = served.only();
+        assert_eq!(
+            (added.email.as_str(), added.status, added.removed),
+            ("work", AccountStatus::Ready, false)
+        );
+        let folder = std::path::PathBuf::from(&added.directory);
+        assert_eq!(served.rig.folders(), std::slice::from_ref(&folder));
+        assert!(folder.join("auth.json").exists());
+
+        served.rig.waits();
+        let again = served.begins().await;
+        served.cancels(again).await;
+        assert_eq!(served.only(), added);
+        assert!(folder.join("auth.json").exists());
+
+        assert_eq!(served.removes(added.id).await.0, 200);
+        let removed = served.only();
+        assert_eq!(
+            removed,
+            AccountRecord {
+                removed: true,
+                ..added.clone()
+            }
+        );
+        assert_eq!(served.rig.folders(), std::slice::from_ref(&folder));
+        assert!(folder.join("auth.json").exists());
+        assert_eq!(served.removes(added.id).await.0, 200);
+        assert_eq!(served.only(), removed);
+
+        let back = served.begins().await;
+        assert!(served.only().removed);
+        served.rig.finishes();
+        let outcome = served.ends(back).await;
+        assert_eq!(outcome["state"], "signed_in", "{outcome}");
+        let returned = served.only();
+        assert_eq!(
+            (returned.id, returned.directory, returned.removed),
+            (added.id, added.directory, false)
+        );
+        assert_eq!(served.rig.folders(), [folder]);
+    }
+
+    #[tokio::test]
+    async fn an_account_this_machine_does_not_hold_is_not_found() {
+        let served = Serving::new(true).await;
+        let unknown = AccountId::random();
+        let (status, body) = served.removes(unknown).await;
+        assert_eq!(status, 404);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({ "error": format!("this machine holds no account {unknown}") })
+        );
+        let me = served.rig.me;
+        assert_eq!(
+            served
+                .post(&format!("{me}/accounts/work/remove"), "")
+                .await
+                .0,
+            404
+        );
+        let other = MachineId::random();
+        assert_eq!(
+            served
+                .post(&format!("{other}/accounts/{unknown}/remove"), "")
+                .await
+                .0,
+            421
+        );
+    }
+
+    #[tokio::test]
+    async fn an_account_of_another_provider_is_refused_and_stays() {
+        for provider in [Provider::Claude, Provider::Codex] {
+            let served = Serving::new(true).await;
+            served.rig.has(provider, AccountStatus::Ready);
+            let before = served.only();
+            let (status, body) = served.removes(before.id).await;
+            assert_eq!(status, 422, "{provider:?}: {body}");
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+                serde_json::json!({ "error": "Only a Grok account is removed on its own machine." })
+            );
+            assert_eq!(served.only(), before, "{provider:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_remove_route_is_not_served_while_grok_is_shut() {
+        let served = Serving::new(false).await;
+        served.rig.has(Provider::Grok, AccountStatus::Ready);
+        let before = served.only();
+        let folders = served.rig.folders();
+        assert_eq!(served.removes(before.id).await, (404, String::new()));
+        assert_eq!(served.only(), before);
+        let me = served.rig.me;
+        let sign_in = r#"{"provider":"grok","label":"work"}"#;
+        let (status, _) = served
+            .post(&format!("{me}/accounts/sign-in"), sign_in)
+            .await;
+        assert_eq!(status, 422);
+        assert_eq!(served.rig.folders(), folders);
+    }
+}
 
 #[cfg(test)]
 #[cfg(not(macos_check))]

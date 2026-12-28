@@ -1202,6 +1202,7 @@ mod firing {
             crate::sessions::Config {
                 codex: vec!["codex".into()],
                 agy: vec!["agy".into()],
+                grok: vec!["grok".into()],
                 foundryd: "foundryd".into(),
                 claude: vec!["claude".into()],
                 claude_json: data.join(".claude.json"),

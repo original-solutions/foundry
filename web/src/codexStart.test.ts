@@ -54,7 +54,7 @@ describe("codexOn", () => {
 
   it("is unknown, not missing, on a machine that has Codex but could not read it", () => {
     const m3 = (unread_agents: Provider[], agents: AgentHeld[] = []) => fleet({ held: { m3: { ...held(agents), unread_agents } } });
-    expect(codexOn(m3(["codex"]), "m1", "m3")).toBeUndefined();
+    expect(codexOn(m3(["codex"]), "m1", "m3")).toEqual({ provider: "codex" });
     expect(codexOn(m3(["antigravity"]), "m1", "m3")).toBe("missing");
     expect(codexOn(m3([]), "m1", "m3")).toBe("missing");
     expect(codexOn(m3(["codex"], [codex]), "m1", "m3")).toEqual(codex);

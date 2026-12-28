@@ -1,11 +1,11 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read as _, Write as _};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::os::fd::OwnedFd;
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::fd::{AsRawFd as _, OwnedFd};
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -272,12 +272,22 @@ impl Drop for Session {
 }
 
 fn stty(tty: &File, args: &[&str]) -> Option<String> {
-    let done = Command::new("stty")
+    let mut command = Command::new("stty");
+    command
         .args(args)
         .stdin(tty.try_clone().ok()?)
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+        .stderr(Stdio::null());
+    // SAFETY: the hook runs in the forked child before exec, and makes only the
+    // async-signal-safe `signal` call.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::signal(libc::SIGTTOU, libc::SIG_IGN) == libc::SIG_ERR {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let done = command.output().ok()?;
     let said = String::from_utf8_lossy(&done.stdout).trim().to_string();
     done.status.success().then_some(said)
 }
@@ -287,16 +297,26 @@ fn terminal() -> Option<File> {
     opened.ok()
 }
 
-fn size_said(said: &str) -> Option<(u16, u16)> {
-    let (rows, cols) = said.split_once(' ')?;
-    let size = (cols.parse().ok()?, rows.parse().ok()?);
-    (size.0 >= 20 && size.1 >= 10).then_some(size)
+fn size_of(tty: &File) -> Option<(u16, u16)> {
+    let mut size = libc::winsize {
+        ws_row: 0,
+        ws_col: 0,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: TIOCGWINSZ writes one `winsize` through the pointer, which points at a live local.
+    let rc = unsafe { libc::ioctl(tty.as_raw_fd(), libc::TIOCGWINSZ, &mut size) };
+    (rc == 0 && size.ws_col >= 20 && size.ws_row >= 10).then_some((size.ws_col, size.ws_row))
 }
 
 fn terminal_size() -> (u16, u16) {
-    terminal()
-        .and_then(|tty| stty(&tty, &["size"]))
-        .and_then(|said| size_said(&said))
+    let opened = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open("/dev/tty");
+    opened
+        .ok()
+        .and_then(|tty| size_of(&tty))
         .unwrap_or((120, 40))
 }
 
@@ -3063,10 +3083,15 @@ mod rig {
 
     #[test]
     fn the_size_of_the_terminal_is_read_and_a_tiny_one_is_not_used() {
-        assert_eq!(size_said("40 120"), Some((120, 40)));
-        for bad in ["0 0", "40", "", "a b", "5 120"] {
-            assert_eq!(size_said(bad), None);
+        let opened = |cols, rows| {
+            let (_master, slave) = Pty::open(cols, rows).unwrap().into_master().unwrap();
+            size_of(&File::from(slave))
+        };
+        assert_eq!(opened(120, 40), Some((120, 40)));
+        for (cols, rows) in [(120, 5), (10, 40), (0, 0)] {
+            assert_eq!(opened(cols, rows), None);
         }
+        assert_eq!(size_of(&File::open("/dev/null").unwrap()), None);
     }
 
     #[test]
@@ -3103,6 +3128,18 @@ mod rig {
         assert!(nix::sys::signal::killpg(group, None).is_ok());
         drop(session);
         assert!(nix::sys::signal::killpg(group, None).is_err());
+    }
+
+    #[test]
+    fn a_session_starts_from_a_background_job_of_a_terminal() {
+        let test = "rig::a_dropped_session_ends_its_process";
+        let job = "set -m; \"$0\" --exact \"$1\" & wait \"$!\"";
+        let mut argv = ["/bin/sh", "-c", job].map(OsString::from).to_vec();
+        argv.extend([std::env::current_exe().unwrap().into(), test.into()]);
+        let session = Session::spawned(&argv, Path::new("/"), &[]);
+        until(STARTUP, || session.over().then_some(())).expect("the job is stopped");
+        session.drained();
+        assert!(session.tail().contains("1 passed"), "{}", session.tail());
     }
 
     #[test]
@@ -3165,5 +3202,66 @@ mod rig {
         lines.sort();
         assert_eq!(lines, tests);
         assert!(!tests.is_empty());
+    }
+}
+
+mod terminal_size_without_stty {
+    use super::*;
+
+    const INSIDE: &str = "FOUNDRY_TEST_SIZE_READ_INSIDE_A_TERMINAL";
+
+    fn run_inside(size: (u16, u16), test: &str, env: &[(String, String)]) -> (Option<i32>, String) {
+        let pty = Pty::open(size.0, size.1).unwrap();
+        let this = std::env::current_exe().unwrap().into_os_string();
+        let argv = [this, "--exact".into(), test.into()];
+        let mut child = pty.spawn(&argv, Path::new("/"), env).unwrap();
+        let (mut master, _slave) = pty.into_master().unwrap();
+        let mut said = Vec::new();
+        let ended = until(STARTUP * 2, || {
+            let ended = child.try_wait().unwrap();
+            let _ = master.read_to_end(&mut said);
+            ended
+        });
+        if ended.is_none() {
+            let group = nix::unistd::Pid::from_raw(child.id() as i32);
+            let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
+            let _ = child.wait();
+        }
+        let code = ended.and_then(|ended| ended.code());
+        (code, String::from_utf8_lossy(&said).into_owned())
+    }
+
+    #[test]
+    fn a_session_started_in_a_terminal_runs_no_stty() {
+        let root = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let (fake, marker) = (root.path().join("stty"), root.path().join("stty-ran"));
+        let quoted = shell_quote(marker.to_str().unwrap());
+        write(&fake, &format!("#!/bin/sh\n: > {quoted}\nexit 1\n"));
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let folders =
+            std::iter::once(root.path().to_path_buf()).chain(std::env::split_paths(&path));
+        let path = std::env::join_paths(folders).unwrap();
+        let env = [("PATH".to_string(), path.into_string().unwrap())];
+        let test = "rig::a_dropped_session_ends_its_process";
+        let (code, said) = run_inside((100, 35), test, &env);
+        assert_eq!(code, Some(0), "{said}");
+        assert!(said.contains("1 passed"), "{said}");
+        assert!(!marker.exists(), "the session ran `stty`");
+    }
+
+    #[test]
+    fn a_session_takes_the_size_of_its_terminal_unless_it_is_tiny() {
+        if let Ok(wanted) = std::env::var(INSIDE) {
+            assert_eq!(format!("{:?}", terminal_size()), wanted);
+            return;
+        }
+        let test = "terminal_size_without_stty::a_session_takes_the_size_of_its_terminal_unless_it_is_tiny";
+        for (opened, used) in [((100, 35), (100, 35)), ((10, 40), (120, 40))] {
+            let env = [(INSIDE.to_string(), format!("{used:?}"))];
+            let (code, said) = run_inside(opened, test, &env);
+            assert_eq!(code, Some(0), "{said}");
+            assert!(said.contains("1 passed"), "{said}");
+        }
     }
 }

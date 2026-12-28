@@ -171,6 +171,7 @@ impl Served {
             sessions::Config {
                 codex: vec!["codex".into()],
                 agy: vec!["agy".into()],
+                grok: vec!["grok".into()],
                 foundryd: "foundryd".into(),
                 claude,
                 claude_json: home.path().join(".claude.json"),
@@ -2101,12 +2102,7 @@ result: pass
                 assert_eq!(answer["head"], commit.as_str());
                 assert_eq!(answer["status"], json!([".factory/"]));
                 assert_eq!(answer["blobs"], json!(["src/a.rs", "tests/a.rs"]));
-                assert_eq!(
-                    answer["texts"],
-                    json!({"tests/a.rs": "#[test]
-fn a() {}
-"})
-                );
+                assert_eq!(answer["texts"], json!({"tests/a.rs": ""}));
                 let shown = answer["text"].as_str().unwrap();
                 assert!(shown.starts_with("criterion: One "), "{shown}");
                 assert!(shown.contains("test: tests/a.rs"), "{shown}");

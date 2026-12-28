@@ -834,7 +834,7 @@ mod interrupted_the_cap {
         never_written(rig);
     }
 
-    fn resume_once(
+    pub(super) fn resume_once(
         rig: &mut Rig,
         run: &RunId,
         k: u32,
@@ -955,7 +955,7 @@ mod interrupted_the_cap {
         assert_eq!(stuck.cause.unwrap()["reason"], "thread-gone");
     }
 
-    fn round_workspace(n: u32) -> WorkspaceId {
+    pub(super) fn round_workspace(n: u32) -> WorkspaceId {
         WorkspaceId(uuid::Uuid::from_u128(0xe00 + u128::from(n)))
     }
 
@@ -963,7 +963,7 @@ mod interrupted_the_cap {
         SessionId(uuid::Uuid::from_u128(0xf00 + u128::from(n)))
     }
 
-    fn a_feedback_round(rig: &mut Rig, run: &RunId, n: u32) -> SessionId {
+    pub(super) fn a_feedback_round(rig: &mut Rig, run: &RunId, n: u32) -> SessionId {
         let relaunching = || Event::FeedbackRelaunching {
             n,
             branch: BRANCH.into(),
@@ -2397,7 +2397,12 @@ mod foundry {
             .workspace(workspace_record(m2(), fresh(), "fac/8-1"))
             .build();
         rig.worker.on_start_session(Ok(resumed_session()));
-        let step = crate::factory::runs::start::advance(&rig.ctx(), &run).unwrap();
+        let step = crate::factory::runs::start::advance(
+            &rig.ctx(),
+            &run,
+            &foundry_proto::settings::SharedSettings::default(),
+        )
+        .unwrap();
         assert!(
             matches!(step, crate::factory::runs::start::StartStep::Started { .. }),
             "{step:?}"
@@ -8188,6 +8193,8 @@ mod factory_build_session {
         assert_eq!(interruptions(&rig, &run).len(), 1);
     }
 }
+
+mod codex_builds;
 
 mod first_build_activity {
     use foundry_proto::factory::RunActivity;
