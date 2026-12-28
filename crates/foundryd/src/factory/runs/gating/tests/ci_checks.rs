@@ -3710,6 +3710,29 @@ mod cancel_ci_on_send_back {
     }
 
     #[test]
+    fn a_pass_kept_before_a_stop_is_asked_about_again_when_github_does_not_answer() {
+        let (rig, run, hub) = rerun_after_its_checks_passed();
+        jobs(&hub, ("success", 71), ("cancelled", 71));
+        at_head(&hub, &[(71, "completed", Some("cancelled"), 2)]);
+        let db = refusing(&rig, "checks_read");
+        assert!(try_go(&rig, &run).is_err());
+        db.execute_batch("DROP TRIGGER refuse_event").unwrap();
+        hub.drop_answer("actions/runs?head_sha", 1);
+        assert!(try_go(&rig, &run).is_err());
+        assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+    }
+
+    #[test]
+    fn a_run_list_from_before_the_rerun_is_waited_on() {
+        let (rig, run, hub) = rerun_after_its_checks_passed();
+        jobs(&hub, ("success", 71), ("cancelled", 71));
+        at_head(&hub, &[(71, "completed", Some("cancelled"), 1)]);
+        assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+        at_head(&hub, &[(71, "completed", Some("failure"), 2)]);
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 2 });
+    }
+
+    #[test]
     fn a_cancel_that_cannot_be_recorded_first_is_not_made() {
         let (rig, run, hub) = waiting();
         checks(&hub, HEAD, "completed", Some("failure"));
