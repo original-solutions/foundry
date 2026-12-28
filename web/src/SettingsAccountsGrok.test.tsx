@@ -1,4 +1,5 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyState, type MachineView } from "./fleet";
 import { GROK_SINCE } from "./generated/limits";
@@ -33,7 +34,13 @@ const grok: AgentHeld = { provider: "grok", version: "1.0.116" };
 const grokAccount = (owner: string, label: string, extra: Partial<AccountRecord> = {}): AccountRecord => ({ id: `${owner}/${label}`, owner, provider: "grok", kind: "subscription", identity: `grok/${owner}-${label}`, email: label, directory: `/h/${label}`, status: "ready", ...extra });
 const held = [grokAccount("w5", "work", { status: "signed_out" }), grokAccount("w4", "work"), grokAccount("w4", "Home", { status: "failed" }), grokAccount("w4", "gone", { removed: true })];
 
-function page({ accounts = held, w5 = GROK_SINCE }: { accounts?: AccountRecord[]; w5?: number } = {}) {
+let sync: (accounts: AccountRecord[]) => void;
+
+function Page({ accounts: first, w5, offline }: { accounts: AccountRecord[]; w5: number; offline: string[] }) {
+  const [accounts, setAccounts] = useState(first);
+  useEffect(() => {
+    sync = setAccounts;
+  }, []);
   const state = {
     ...emptyState,
     synced: true,
@@ -44,11 +51,18 @@ function page({ accounts = held, w5 = GROK_SINCE }: { accounts?: AccountRecord[]
     protocol: GROK_SINCE,
     protocols: { w5, bare: GROK_SINCE },
   };
-  return renderApp(withFleet(<SettingsAccounts {...pageProps({ state, machines: ["w4", "w5", "bare"].map(machine), here: "w4" })} />), "/settings/accounts");
+  const machines = ["w4", "w5", "bare"].map((id) => ({ ...machine(id), ...(offline.includes(id) ? { status: "offline" as const } : {}) }));
+  return withFleet(<SettingsAccounts {...pageProps({ state, machines, here: "w4" })} />);
 }
+const page = ({ accounts = held, w5 = GROK_SINCE, offline = [] }: { accounts?: AccountRecord[]; w5?: number; offline?: string[] } = {}) => renderApp(<Page accounts={accounts} w5={w5} offline={offline} />, "/settings/accounts");
 const section = async () => within(await screen.findByRole("region", { name: "Grok" }));
 const rows = async () => (await section()).getAllByRole("listitem");
 const rowOf = async (words: string) => within((await rows()).find((row) => row.textContent?.startsWith(words))!);
+const removeRow = async (words: string) => {
+  fireEvent.click((await rowOf(words)).getByRole("button", { name: "Remove" }));
+  fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove" }));
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+};
 const posts = (reads: { url: string; method: string; body?: unknown }[]) => reads.filter((c) => c.method === "POST").map(({ url, body }) => ({ url, body }));
 
 const SIGN_IN = "POST /api/machines/w5/accounts/sign-in";
@@ -122,6 +136,53 @@ describe("Settings, AI accounts, Grok", () => {
     expect(await (await section()).findByText(/name-w5 holds no such account/)).toBeDefined();
   });
 
+  it("says why a Remove was refused in its own row, with another under way", async () => {
+    let refuse: (answer: Response) => void = () => {};
+    const { reads } = fakeDaemon({
+      "POST /api/machines/w5/accounts/w5%2Fwork/remove": () => new Promise<Response>((answer) => (refuse = answer)),
+      "POST /api/machines/w4/accounts/w4%2FHome/remove": () => json(200, {}),
+    });
+    await page();
+    await removeRow("workname-w5");
+    await removeRow("Homename-w4");
+    await waitFor(() => expect(posts(reads)).toHaveLength(2));
+    refuse(json(404, { error: "name-w5 holds no such account" }));
+    expect((await (await rowOf("workname-w5")).findByRole("alert")).textContent).toContain("name-w5 holds no such account");
+    expect((await section()).getAllByRole("alert")).toHaveLength(1);
+  });
+
+  it("puts the keyboard on Add account once a removed account leaves the list", async () => {
+    const { reads } = fakeDaemon({ "POST /api/machines/w5/accounts/w5%2Fwork/remove": () => json(200, {}) });
+    await page();
+    await removeRow("workname-w5");
+    await waitFor(() => expect(posts(reads)).toHaveLength(1));
+    act(() => sync(held.filter((account) => account.id !== "w5/work")));
+    expect(await rows()).toHaveLength(2);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Add account" })));
+  });
+
+  it("does not move the keyboard for an account whose Remove was refused", async () => {
+    fakeDaemon({ "POST /api/machines/w5/accounts/w5%2Fwork/remove": () => json(404, { error: "name-w5 holds no such account" }) });
+    await page();
+    await removeRow("workname-w5");
+    await (await section()).findByRole("alert");
+    act(() => sync(held.filter((account) => account.id !== "w5/work")));
+    expect(await rows()).toHaveLength(2);
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("leaves the keyboard where the person moved it", async () => {
+    const { reads } = fakeDaemon({ "POST /api/machines/w5/accounts/w5%2Fwork/remove": () => json(200, {}) });
+    await page();
+    await removeRow("workname-w5");
+    await waitFor(() => expect(posts(reads)).toHaveLength(1));
+    const other = (await rowOf("Homename-w4")).getByRole("button", { name: "Sign in again" });
+    other.focus();
+    act(() => sync(held.filter((account) => account.id !== "w5/work")));
+    expect(await rows()).toHaveLength(2);
+    expect(document.activeElement).toBe(other);
+  });
+
   it("signs in again on the row's machine with the row's label", async () => {
     const { reads } = signingIn();
     await page();
@@ -132,6 +193,28 @@ describe("Settings, AI accounts, Grok", () => {
     fireEvent.click(again.getByRole("button", { name: "Open sign-in terminal" }));
     expect(within(await screen.findByTestId("sign-in-terminal-modal")).getByText("terminal t1 on w5")).toBeDefined();
     expect(posts(reads).filter((c) => c.url.endsWith("/sign-in"))).toEqual([{ url: "/api/machines/w5/accounts/sign-in", body: { provider: "grok", label: "work" } }]);
+  });
+
+  it("offers no machine but the row's to sign in again", async () => {
+    await page();
+    fireEvent.click((await rowOf("workname-w5")).getByRole("button", { name: "Sign in again" }));
+    expect((await modal()).getAllByRole("radio").map((radio) => radio.getAttribute("aria-label") ?? radio.textContent)).toEqual([expect.stringContaining("name-w5")]);
+  });
+
+  it("does not sign in on another machine while the row's is offline", async () => {
+    const { reads } = signingIn();
+    await page({ offline: ["w5", "bare"] });
+    fireEvent.click((await rowOf("workname-w5")).getByRole("button", { name: "Sign in again" }));
+    const again = await modal();
+    expect(again.queryByRole("radio", { name: "name-w4" })).toBeNull();
+    expect(again.getByRole("radio", { name: "name-w5" }).hasAttribute("disabled")).toBe(true);
+    for (const name of ["Open sign-in terminal", "Sign in with a device code"]) {
+      const button = again.getByRole<HTMLButtonElement>("button", { name });
+      expect(button.disabled).toBe(true);
+      expect(button.title).toBe("Pick a machine to sign in on");
+      fireEvent.click(button);
+    }
+    expect(posts(reads)).toEqual([]);
   });
 });
 

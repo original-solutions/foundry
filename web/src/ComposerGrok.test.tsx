@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { emptyState } from "./fleet";
+import { emptyState, type MachineView } from "./fleet";
 import { EFFORTS, GROK_SINCE } from "./generated/limits";
 import type { AccountRecord, AgentHeld } from "./generated/wire";
 import { Composer, useCreateWorkspace } from "./Composer";
@@ -41,6 +41,7 @@ const machines = [
   { id: "m2", name: "laptop", online: true },
   { id: "m3", name: "older", online: true },
 ];
+const listed = machines.map(({ id, name }): MachineView => ({ id, name, listed: true, status: id === "m2" ? "offline" : "online", sample: null, workspaces: [] }));
 const choices = { machine_settings: true, hosts: true, start_choices: true };
 
 function Box({ here, accounts }: { here: AgentHeld[]; accounts: AccountRecord[] }) {
@@ -58,6 +59,7 @@ function Box({ here, accounts }: { here: AgentHeld[]; accounts: AccountRecord[] 
       protocols: { m2: GROK_SINCE, m3: GROK_SINCE - 1 },
     },
     here: "m1",
+    machines: listed,
   });
 }
 
@@ -165,6 +167,35 @@ describe("the composer on Grok", () => {
   });
 });
 
+describe("the composer with a list of tasks for Grok", () => {
+  const split = async (label: string) => {
+    fireEvent.click(await screen.findByRole("button", { name: "Split into 2 tasks" }));
+    expect(screen.getByText("A workspace for each item, with Grok at work on it.")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: label }));
+  };
+
+  it("starts each on the account picked", async () => {
+    const calls = daemon();
+    await show();
+    type("- Fix the footer\n- Tidy the readme");
+    await pick("Grok");
+    fireEvent.change(account(), { target: { value: "grok/m1-Work" } });
+    await split("Start 2");
+    await waitFor(() => expect(sessions(calls)).toHaveLength(2));
+    expect(sessions(calls)).toEqual(["Fix the footer", "Tidy the readme"].map((prompt) => ({ model: "", provider: "grok", account: "grok/m1-Work", prompt })));
+  });
+
+  it("sends each as a try of a failed account", async () => {
+    const calls = daemon();
+    await show([grok], [grokAccount("m1", "home", { status: "failed" })]);
+    type("- Fix the footer\n- Tidy the readme");
+    await pick("Grok");
+    await split("Try again");
+    await waitFor(() => expect(sessions(calls)).toHaveLength(2));
+    for (const body of sessions(calls)) expect(body).toMatchObject({ provider: "grok", account: "grok/m1-home", try_again: true });
+  });
+});
+
 describe("the composer where Grok cannot start", () => {
   const refused = async (here: AgentHeld[], accounts: AccountRecord[]) => {
     const calls = daemon();
@@ -188,6 +219,14 @@ describe("the composer where Grok cannot start", () => {
     fireEvent.change(add.getByRole("textbox", { name: "Label" }), { target: { value: "work" } });
     fireEvent.click(add.getByRole("button", { name: "Open sign-in terminal" }));
     await waitFor(() => expect(calls.filter((c) => c.url.endsWith("/sign-in")).map((c) => c.body)).toEqual([{ provider: "grok", label: "work" }]));
+  });
+
+  it("shows in Add account the machines as the rest of the page has them", async () => {
+    await refused([grok], [grokAccount("m2", "lab")]);
+    fireEvent.click(screen.getByRole("button", { name: "Add account" }));
+    const laptop = within(await screen.findByTestId("add-account-modal")).getByRole("radio", { name: "laptop" });
+    expect(laptop.textContent).toContain("Offline");
+    expect(laptop.hasAttribute("disabled")).toBe(true);
   });
 
   it("offers Sign in again for a signed-out account", async () => {

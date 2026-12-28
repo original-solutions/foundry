@@ -216,3 +216,21 @@ describe("New Session where Grok cannot start", () => {
     expect(calls[1]!.body).toEqual({ model: "", provider: "grok", account: "grok/home", try_again: true });
   });
 });
+
+describe("New Session when the daemon refuses the Grok account", () => {
+  it("signs in again as Grok, on its machine and under its label", async () => {
+    const { reads } = fakeDaemon({
+      "POST /api/workspaces/w1/sessions": () => json(503, { error: "home is signed out on studio.", reason: "account_signed_out" }),
+      "POST /api/machines/m1/accounts/sign-in": () => json(200, { sign_in: "s1", terminal: "t1" }),
+      "POST /api/machines/m1/accounts/sign-in/s1": () => json(200, { state: "pending" }),
+    });
+    const { dialog } = await onGrok();
+    fireEvent.click(startButton(dialog));
+    const notice = within(await within(dialog).findByTestId("signed-out-notice"));
+    fireEvent.click(notice.getByRole("button", { name: "Sign in again" }));
+    const again = within(await screen.findByTestId("add-account-modal"));
+    expect(again.getByText("Sign in as home")).toBeDefined();
+    fireEvent.click(again.getByRole("button", { name: "Open sign-in terminal" }));
+    await waitFor(() => expect(reads.filter((c) => c.url.endsWith("/sign-in")).map(({ url, body }) => ({ url, body }))).toEqual([{ url: "/api/machines/m1/accounts/sign-in", body: { provider: "grok", label: "home" } }]));
+  });
+});
