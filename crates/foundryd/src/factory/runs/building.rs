@@ -1372,10 +1372,9 @@ fn advance_can_finish_questions(ctx: &RunContext<'_>, seen: &Seen) -> bool {
 /// finished run, a relaunch decided, a run that is not working, one stuck or asked to stop, one
 /// whose stuck path the advance step began, one whose questions comment it began while it can
 /// still finish it (an idle session with its newest turn unread since the launch; it finishes
-/// them with the words it decided on). A pull
-/// request that was reported does not skip the run (spec, `limits.minutes`): the time a gate ran,
-/// the run waited in the gate queue and the checks were waited for are already left out of
-/// [`Seen::worked_ms`].
+/// them with the words it decided on). A pull request that was reported does not skip the run
+/// (spec, `limits.minutes`): the time a gate ran, the run waited in the gate queue and the checks
+/// were waited for are already left out of [`Seen::worked_ms`].
 fn time_limit_at(
     ctx: &RunContext<'_>,
     run: &RunId,

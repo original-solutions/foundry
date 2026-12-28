@@ -16,9 +16,8 @@
 //!   `gate_checkout`), the time the run waited in the gate queue (from its `gate-queued` step) and
 //!   the time the required checks were waited for (from the `gate-passed` step, or an attempt
 //!   gated in CI's `ci-waiting` step), through [`elapsed_ms`](crate::factory::text::elapsed_ms),
-//!   so a clock that stepped back adds nothing.
-//!   The runner stops counting once a pull request is reported; Foundry does not (spec,
-//!   `limits.minutes`), so a session that hangs on a gate failure sent back still counts.
+//!   so a clock that stepped back adds nothing. The runner stops counting once a pull request is
+//!   reported; Foundry does not, so a session that hangs on a gate failure sent back still counts.
 //! - A model is read as the launch line records it, `model_instance`, `model` and
 //!   `model_options`, with no T3 thread behind it.
 //! - [`run_names`] does not read a branch back from a worktree path: a Foundry launch line
@@ -715,10 +714,9 @@ impl Waits {
     }
 }
 
-/// The time a run has worked, counted in stints. A gate running, a wait in the gate queue, or the
-/// required checks being waited for, `hold`s the clock: the stint so far is added and nothing
-/// counts until the hold ends. Every span goes through [`elapsed_ms`], so a clock that stepped
-/// back adds nothing.
+/// The time a run has worked, counted in stints. A gate, a wait in the gate queue or a wait for the
+/// checks `hold`s the clock: the stint so far is added and nothing counts until the hold ends.
+/// Every span goes through [`elapsed_ms`], so a clock that stepped back adds nothing.
 #[derive(Default)]
 struct Worked {
     ms: u64,
