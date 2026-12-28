@@ -987,7 +987,10 @@ const SANDBOX_SOCKET: &str = "/claude-socks-0123456789abcdef.sock";
 
 pub(super) fn short_tmp(folder: &Path) -> Option<PathBuf> {
     if cfg!(target_os = "linux") {
-        short_tmp_in(folder, Path::new("/tmp"))
+        short_tmp_in(
+            folder,
+            Path::new("/tmp"),
+        )
     } else {
         None
     }
@@ -995,7 +998,9 @@ pub(super) fn short_tmp(folder: &Path) -> Option<PathBuf> {
 
 fn short_tmp_in(folder: &Path, root: &Path) -> Option<PathBuf> {
     let socket = folder.join(TMP).as_os_str().len() + SANDBOX_SOCKET.len();
-    let id = folder.file_name().filter(|_| socket > SOCKET_PATH_MAX)?;
+    let id = folder
+        .file_name()
+        .filter(|_| socket > SOCKET_PATH_MAX)?;
     Some(root.join(format!("foundry-{}", id.to_string_lossy())))
 }
 
@@ -1206,6 +1211,24 @@ fn check_command(
     unanswered: &str,
     refusals: Option<&Path>,
 ) -> String {
+    let allowed = format!(
+        "printf '%s' {}",
+        shell_quote(&tool_allow(event).to_string())
+    );
+    check_saying(curl_config, event, unanswered, refusals, &allowed)
+}
+
+pub(super) fn codex_check_command(curl_config: &Path) -> String {
+    check_saying(curl_config, Hook::PreToolUse, UNANSWERED, None, ":")
+}
+
+fn check_saying(
+    curl_config: &Path,
+    event: Hook,
+    unanswered: &str,
+    refusals: Option<&Path>,
+    allowed: &str,
+) -> String {
     let allow = tool_allow(event).to_string();
     let empty_deny = tool_deny(event, "").to_string();
     let deny_prefix = empty_deny.strip_suffix("\"}}").unwrap_or(&empty_deny);
@@ -1220,11 +1243,10 @@ fn check_command(
         "p=$(cat); n=0; while a=$(printf '%s' \"$p\" | curl -q -sS -m {SEAT_CHECK_SECONDS} -K {config} -X POST \
          --data-binary @- -w '%{{http_code}}' 2>/dev/null); s=$?; [ $s -eq 7 ] && [ $n -lt \
          {HOOK_RETRIES} ]; do n=$((n+1)); sleep 1; done; [ $s -eq 0 ] || a=; case \"$a\" in \
-         {allow_answer}) printf '%s' {allow};; {deny_prefix}*{deny_end}) printf '%s' \"${{a%200}}\";; \
+         {allow_answer}) {allowed};; {deny_prefix}*{deny_end}) printf '%s' \"${{a%200}}\";; \
          *) {noted}printf '%s' {unanswered};; esac",
         config = shell_quote(&curl_config.to_string_lossy()),
         allow_answer = shell_quote(&format!("{allow}200")),
-        allow = shell_quote(&allow),
         deny_prefix = shell_quote(deny_prefix),
         deny_end = shell_quote("\"}}200"),
         unanswered = shell_quote(&tool_deny(event, unanswered).to_string()),
@@ -3902,7 +3924,8 @@ mod tests {
         }
 
         fn machinery() -> Machinery {
-            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            let dir =
+                tempfile::tempdir_in("/tmp").unwrap();
             let root = std::fs::canonicalize(dir.path()).unwrap();
             let data = root.join("data");
             let clone = data.join("clones/p.git");

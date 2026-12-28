@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -22,7 +22,10 @@ const SHORT_HOOK_SECONDS: i64 = 3;
 const PERMISSIONS: &str = "default_permissions";
 const SEAT_PERMISSIONS: &str = "foundry-seat";
 const SEAT_CHECK: &str = "seat-check";
-const SEAT_CHECK_EFFORT: &str = "high";
+const CHECK_EFFORT: &str = "high";
+const BUILD_PERMISSIONS: &str = "foundry-build";
+const BUILD_CHECK: &str = "build-check";
+const LINKS_AT_MOST: usize = 40;
 
 pub(super) const REMOVED: [&str; 7] = [
     "OPENAI_API_KEY",
@@ -73,6 +76,7 @@ pub(super) struct Launch {
     pub(super) first: Option<String>,
     pub(super) account: Account,
     pub(super) start_in: Option<PathBuf>,
+    pub(super) build: bool,
 }
 
 impl Launch {
@@ -93,7 +97,11 @@ impl Launch {
         if let Some(first) = &self.first {
             argv.extend(["--".into(), first.clone()]);
         }
-        claude::without(&REMOVED, argv)
+        let mut removed = REMOVED.to_vec();
+        if self.build {
+            removed.extend(claude::AGENTS);
+        }
+        claude::without(&removed, argv)
     }
 
     pub(super) fn env(&self) -> Vec<(String, String)> {
@@ -122,9 +130,22 @@ pub(super) struct Profile<'a> {
 }
 
 pub(super) enum Bounds<'a> {
-    Person { lessons: Option<&'a str> },
-    Seat { messages: &'a str, program: &'a str },
+    Person {
+        lessons: Option<&'a str>,
+    },
+    Seat {
+        messages: &'a str,
+        program: &'a str,
+    },
+    Build {
+        messages: &'a str,
+        lessons: Option<&'a str>,
+        files: &'a Files,
+        hosts: &'a [String],
+    },
 }
+
+pub(super) type Files = BTreeMap<String, &'static str>;
 
 impl Profile<'_> {
     fn text(&self) -> Result<String, SessionError> {
@@ -172,6 +193,31 @@ impl Profile<'_> {
                 set("permissions", table([(SEAT_PERMISSIONS, seat)]));
                 messages
             }
+            Bounds::Build {
+                messages,
+                lessons,
+                files,
+                hosts,
+            } => {
+                set("approval_policy", "never".into());
+                set("web_search", "disabled".into());
+                let words = std::iter::once(worktree_words(self.worktree))
+                    .chain(lessons.map(str::to_owned))
+                    .collect::<Vec<_>>();
+                set("developer_instructions", words.join("\n\n").into());
+                set("features", table([("network_proxy", true.into())]));
+                set("tui", table([("resume_cwd", "current".into())]));
+                set(PERMISSIONS, BUILD_PERMISSIONS.into());
+                let build = table([
+                    (
+                        "filesystem",
+                        named(files.iter().map(|(at, may)| (at, *may))),
+                    ),
+                    ("network", build_network(hosts)),
+                ]);
+                set("permissions", table([(BUILD_PERMISSIONS, build)]));
+                messages
+            }
         };
         set(
             "projects",
@@ -185,7 +231,7 @@ impl Profile<'_> {
             provider.insert("name".into(), "Foundry".into());
             provider.insert("base_url".into(), base_url.into());
             provider.insert("env_key".into(), KEY_VAR.into());
-            if let Bounds::Seat { .. } = self.bounds {
+            if let Bounds::Seat { .. } | Bounds::Build { .. } = self.bounds {
                 provider.insert("request_max_retries".into(), 0.into());
                 provider.insert("stream_max_retries".into(), 0.into());
             }
@@ -222,12 +268,23 @@ impl Profile<'_> {
                 .name()
                 .map(|event| (event.to_owned(), short(post))),
         );
-        if let Bounds::Seat { .. } = self.bounds {
-            for (event, entry) in seat_refusals() {
-                let entries = event.name().and_then(|event| hooks.get_mut(event));
-                if let Some(Value::Array(entries)) = entries {
-                    entries.push(entry);
+        match self.bounds {
+            Bounds::Person { .. } => {}
+            Bounds::Seat { .. } => {
+                for (event, entry) in seat_refusals() {
+                    let entries = event.name().and_then(|event| hooks.get_mut(event));
+                    if let Some(Value::Array(entries)) = entries {
+                        entries.push(entry);
+                    }
                 }
+            }
+            Bounds::Build { .. } => {
+                let check = claude::codex_check_command(self.curl_config);
+                hooks.extend(
+                    Hook::PreToolUse
+                        .name()
+                        .map(|event| (event.to_owned(), hook([("command", check.into())]))),
+                );
             }
         }
         hooks.into()
@@ -249,6 +306,24 @@ fn table<const N: usize>(entries: [(&str, Value); N]) -> Value {
             .map(|(name, value)| (name.to_owned(), value))
             .collect(),
     )
+}
+
+fn named<'a>(entries: impl Iterator<Item = (&'a String, &'a str)>) -> Value {
+    Value::Table(
+        entries
+            .map(|(name, value)| (name.clone(), value.into()))
+            .collect(),
+    )
+}
+
+fn build_network(hosts: &[String]) -> Value {
+    let every = "*".to_owned();
+    let domains = std::iter::once((&every, "allow")).chain(hosts.iter().map(|host| (host, "deny")));
+    table([
+        ("enabled", true.into()),
+        ("allow_local_binding", true.into()),
+        ("domains", named(domains)),
+    ])
 }
 
 fn hook<const N: usize>(settings: [(&str, Value); N]) -> Value {
@@ -314,64 +389,356 @@ pub(super) fn program_folder(command: &[String], search: Option<&OsStr>) -> Opti
         .map(Path::to_path_buf)
 }
 
-pub(crate) struct SeatCheck {
-    pub(crate) command: Command,
-    profile: PathBuf,
+pub(super) struct BuildPlaces<'a> {
+    pub(super) reach: &'a claude::Reach,
+    pub(super) data: &'a Path,
+    pub(super) given: &'a Path,
+    pub(super) program: &'a Path,
 }
 
-impl Drop for SeatCheck {
+pub(super) fn build_files(places: &BuildPlaces<'_>) -> Result<Files, SessionError> {
+    let files = named_files(places)?;
+    if cfg!(target_os = "linux") {
+        opened_around_the_denied(files)
+    } else {
+        Ok(files)
+    }
+}
+
+fn named_files(places: &BuildPlaces<'_>) -> Result<Files, SessionError> {
+    let BuildPlaces {
+        reach,
+        data,
+        given,
+        program,
+    } = *places;
+    let sign_ins = reach
+        .denied
+        .iter()
+        .filter(|denied| program.starts_with(denied) && denied.ends_with(".codex"))
+        .map(|codex| codex.join("auth.json"));
+    let denied: BTreeSet<PathBuf> = reach
+        .denied
+        .iter()
+        .cloned()
+        .chain(sign_ins)
+        .chain([
+            data.join("secrets.json"),
+            data.join("accounts"),
+            given.to_path_buf(),
+        ])
+        .collect();
+    let reads = reach.read.iter().map(PathBuf::as_path).chain([program]);
+    let writes = reach.write.iter().map(PathBuf::as_path);
+    let closed = reach
+        .closed
+        .iter()
+        .map(PathBuf::as_path)
+        .filter(|closed| reach.write.iter().any(|root| closed.starts_with(root)));
+    for grant in reads.clone().chain(writes.clone()) {
+        if let Some(shut) = denied.iter().find(|shut| shut.starts_with(grant)) {
+            return Err(SessionError::Refused(format!(
+                "{} is a path no build may read, and the build's profile would open {}, which \
+                 holds it.",
+                shut.display(),
+                grant.display()
+            )));
+        }
+    }
+    let mut files = Files::from([(":root".to_owned(), "read")]);
+    let entries = denied
+        .iter()
+        .map(|path| (path.as_path(), "deny"))
+        .chain(reads.map(|path| (path, "read")))
+        .chain(writes.map(|path| (path, "write")))
+        .chain(closed.map(|path| (path, "read")));
+    for (path, access) in entries {
+        let name = path.to_str().ok_or_else(|| {
+            SessionError::Refused(format!(
+                "the path {} is not text, so a Codex build's profile cannot name it.",
+                path.display()
+            ))
+        })?;
+        files.insert(name.to_owned(), access);
+    }
+    Ok(files)
+}
+
+fn opened_around_the_denied(mut files: Files) -> Result<Files, SessionError> {
+    let mut denied = BTreeSet::new();
+    for (path, _) in files.iter().filter(|(_, access)| **access == "deny") {
+        denied.extend(with_links_followed(Path::new(path))?);
+    }
+    let mut around = Vec::new();
+    open_around(Path::new("/"), &denied, &mut around);
+
+    let granted: Vec<String> = files
+        .iter()
+        .filter(|(_, access)| **access != "deny")
+        .map(|(path, _)| path.clone())
+        .collect();
+    files.retain(|folder, access| {
+        *access != "deny"
+            || !granted
+                .iter()
+                .any(|path| Path::new(path).starts_with(folder))
+    });
+    files.remove(":root");
+    files.insert(":minimal".to_owned(), "read");
+    for path in around {
+        files.entry(path).or_insert("read");
+    }
+    Ok(files)
+}
+
+fn with_links_followed(path: &Path) -> Result<Vec<PathBuf>, SessionError> {
+    let mut names = vec![path.to_path_buf()];
+    let mut at = 0;
+    while let Some(name) = names.get(at).cloned() {
+        at += 1;
+        let Some(next) = past_its_first_link(&name) else {
+            continue;
+        };
+        if names.contains(&next) {
+            continue;
+        }
+        if names.len() == LINKS_AT_MOST {
+            return Err(SessionError::Refused(format!(
+                "{} leads through more than {LINKS_AT_MOST} links, so a Codex build's profile \
+                 cannot close every name it has.",
+                path.display()
+            )));
+        }
+        names.push(next);
+    }
+    Ok(names)
+}
+
+fn past_its_first_link(name: &Path) -> Option<PathBuf> {
+    let above: Vec<&Path> = name.ancestors().collect();
+    let (link, target) = above
+        .into_iter()
+        .rev()
+        .find_map(|above| Some((above, std::fs::read_link(above).ok()?)))?;
+    let rest = name.strip_prefix(link).ok()?;
+    Some(without_dots(&link.parent()?.join(target).join(rest)))
+}
+
+fn without_dots(path: &Path) -> PathBuf {
+    let mut plain = PathBuf::new();
+    for part in path.components() {
+        if part == std::path::Component::ParentDir {
+            plain.pop();
+        } else {
+            plain.push(part);
+        }
+    }
+    plain
+}
+
+fn open_around(folder: &Path, denied: &BTreeSet<PathBuf>, into: &mut Vec<String>) {
+    let held = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    for path in held.map(|held| held.path()) {
+        let Ok(real) = path.canonicalize() else {
+            continue;
+        };
+        let of_the_system = ["/dev", "/proc"].map(Path::new);
+        let mut shut = denied.iter().map(PathBuf::as_path).chain(of_the_system);
+        if shut.any(|shut| real.starts_with(shut)) {
+            continue;
+        }
+        if denied.iter().any(|denied| denied.starts_with(&real)) {
+            if real == path {
+                open_around(&path, denied, into);
+            }
+            continue;
+        }
+        let name = path
+            .to_str()
+            .filter(|name| !name.contains(['*', '?', '[', ']']));
+        into.extend(name.map(str::to_owned));
+    }
+}
+
+pub(crate) struct Check {
+    pub(crate) command: Command,
+    profile: PathBuf,
+    _folder: Option<CheckFolder>,
+}
+
+struct CheckFolder(PathBuf);
+
+impl Drop for CheckFolder {
+    fn drop(&mut self) {
+        let unlinked = claude::short_tmp(&self.0)
+            .map_or(Ok(()), |short| {
+                claude::remove_short_tmp(&short, &self.0.join(claude::TMP))
+            })
+            .and_then(|()| std::fs::remove_dir_all(&self.0));
+        if let Err(error) = unlinked {
+            tracing::warn!(folder = %self.0.display(), %error, "cannot remove the Codex check's folder");
+        }
+    }
+}
+
+impl Drop for Check {
     fn drop(&mut self) {
         remove(&self.profile);
     }
 }
 
-pub(crate) fn seat_check(codex: &[String], home: &Path) -> Result<SeatCheck, String> {
-    let (program, args) = codex.split_first().ok_or("no codex command is set")?;
-    let search = std::env::var_os("PATH");
-    let folder = program_folder(codex, search.as_deref())
-        .ok_or_else(|| format!("{program} is not a program on this machine"))?;
-    let place = home.join(SEAT_CHECK);
-    let made = |name: &str| {
-        let path = place.join(name);
-        std::fs::create_dir_all(&path)
-            .and_then(|()| path.canonicalize())
-            .map_err(|error| format!("cannot make {}: {error}", path.display()))
-    };
-    let (worktree, messages) = (made("workspace")?, made("messages")?);
-    let curl_config = messages.with_file_name("seat.curl");
-    let text = |path: &Path| {
-        path.to_str()
-            .map(str::to_owned)
-            .ok_or_else(|| format!("the path {} is not text", path.display()))
-    };
-    let key = Key {
-        value: String::new(),
-        base_url: None,
-    };
-    let name = format!("foundry-{SEAT_CHECK}");
-    let profile = home.join(format!("{name}.config.toml"));
-    remove(&profile);
-    Profile {
-        worktree: &text(&worktree)?,
-        curl_config: &curl_config,
-        effort: Some(SEAT_CHECK_EFFORT),
-        bounds: Bounds::Seat {
-            messages: &text(&messages)?,
-            program: &text(&folder)?,
-        },
-        key: Some(&key),
+impl Check {
+    fn new(
+        codex: &[String],
+        home: &Path,
+        name: &str,
+        permissions: &str,
+        messages: &Path,
+        profile: &Profile<'_>,
+    ) -> Result<Self, String> {
+        let (program, args) = codex.split_first().ok_or("no codex command is set")?;
+        let name = format!("foundry-{name}");
+        let path = home.join(format!("{name}.config.toml"));
+        remove(&path);
+        profile.write(&path).map_err(|error| error.to_string())?;
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .args(["sandbox", "-P", permissions, "-p", &name, "-C"])
+            .arg(messages)
+            .args(["--", "true"])
+            .env(HOME_VAR, home)
+            .current_dir(messages);
+        Ok(Self {
+            command,
+            profile: path,
+            _folder: None,
+        })
     }
-    .write(&profile)
-    .map_err(|error| error.to_string())?;
-    let mut command = Command::new(program);
-    command
-        .args(args)
-        .args(["sandbox", "-P", SEAT_PERMISSIONS, "-p", &name, "-C"])
-        .arg(&messages)
-        .args(["--", "true"])
-        .env(HOME_VAR, home)
-        .current_dir(&messages);
-    Ok(SeatCheck { command, profile })
+}
+
+fn check_program(codex: &[String]) -> Result<PathBuf, String> {
+    let program = codex.first().ok_or("no codex command is set")?;
+    program_folder(codex, std::env::var_os("PATH").as_deref())
+        .ok_or_else(|| format!("{program} is not a program on this machine"))
+}
+
+fn made(path: &Path) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(path)
+        .and_then(|()| path.canonicalize())
+        .map_err(|error| format!("cannot make {}: {error}", path.display()))
+}
+
+fn as_text(path: &Path) -> Result<&str, String> {
+    path.to_str()
+        .ok_or_else(|| format!("the path {} is not text", path.display()))
+}
+
+const NO_KEY: Key = Key {
+    value: String::new(),
+    base_url: None,
+};
+
+pub(crate) fn seat_check(codex: &[String], home: &Path) -> Result<Check, String> {
+    let folder = check_program(codex)?;
+    let place = home.join(SEAT_CHECK);
+    let (worktree, messages) = (
+        made(&place.join("workspace"))?,
+        made(&place.join("messages"))?,
+    );
+    let profile = Profile {
+        worktree: as_text(&worktree)?,
+        curl_config: &messages.with_file_name("seat.curl"),
+        effort: Some(CHECK_EFFORT),
+        bounds: Bounds::Seat {
+            messages: as_text(&messages)?,
+            program: as_text(&folder)?,
+        },
+        key: Some(&NO_KEY),
+    };
+    Check::new(
+        codex,
+        home,
+        SEAT_CHECK,
+        SEAT_PERMISSIONS,
+        &messages,
+        &profile,
+    )
+}
+
+pub(crate) fn build_check(
+    codex: &[String],
+    home: &Path,
+    user_home: &Path,
+) -> Result<Check, String> {
+    let program = check_program(codex)?;
+    let said = |error: SessionError| error.to_string();
+    let data = home
+        .parent()
+        .ok_or("the Codex home has no folder above it")?;
+    let place = made(&home.join(BUILD_CHECK))?;
+    let clone = place.join("clone.git");
+    let own = made(&clone.join("worktrees/tree"))?;
+    let worktree = made(&place.join("worktree"))?;
+    let folder = made(&place.join(format!("messages/{}", std::process::id())))?;
+    let kept = CheckFolder(folder.clone());
+    let messages = made(&folder.join("messages"))?;
+    for (file, text) in [
+        (
+            worktree.join(".git"),
+            format!("gitdir: {}\n", own.display()),
+        ),
+        (own.join("commondir"), "../..\n".to_owned()),
+        (
+            own.join("gitdir"),
+            format!("{}\n", worktree.join(".git").display()),
+        ),
+    ] {
+        std::fs::write(&file, text)
+            .map_err(|error| format!("cannot write {}: {error}", file.display()))?;
+    }
+    let credentials = claude::credential_paths(user_home, &[]);
+    let bounds = claude::Bounds {
+        worktree: &worktree,
+        folder: &folder,
+        data,
+        clone: &clone,
+        credentials: &credentials,
+        seen: None,
+        machines: &[],
+        names: &[],
+    };
+    let sandbox = claude::sandbox(&bounds).map_err(said)?;
+    let reach = claude::reach(&bounds, Some(&sandbox));
+    let files = build_files(&BuildPlaces {
+        reach: &reach,
+        data,
+        given: &place.join("s.given"),
+        program: &program,
+    })
+    .map_err(said)?;
+    let profile = Profile {
+        worktree: as_text(&worktree)?,
+        curl_config: &place.join("s.curl"),
+        effort: Some(CHECK_EFFORT),
+        bounds: Bounds::Build {
+            messages: as_text(&messages)?,
+            lessons: None,
+            files: &files,
+            hosts: &reach.hosts,
+        },
+        key: Some(&NO_KEY),
+    };
+    let mut check = Check::new(
+        codex,
+        home,
+        BUILD_CHECK,
+        BUILD_PERMISSIONS,
+        &messages,
+        &profile,
+    )?;
+    check._folder = Some(kept);
+    Ok(check)
 }
 
 pub(super) fn first_message(
@@ -416,6 +783,10 @@ pub(super) fn effort_of(path: &Path) -> Option<String> {
 
 pub(super) fn is_a_seats(path: &Path) -> bool {
     setting(path, PERMISSIONS).is_some_and(|name| name == SEAT_PERMISSIONS)
+}
+
+pub(super) fn is_a_builds(path: &Path) -> bool {
+    setting(path, PERMISSIONS).is_some_and(|name| name == BUILD_PERMISSIONS)
 }
 
 pub(super) fn remove_profile(session: &Session) {
@@ -749,7 +1120,8 @@ pub(crate) mod tests {
             let clone = data.join("clones/p.git");
             let own = clone.join("worktrees/tree");
             let worktree = data.join("worktrees/p/w");
-            let folder = data.join("sessions/s");
+            let id = dir.path().file_name().unwrap().to_str().unwrap();
+            let folder = data.join("sessions").join(id);
             let stage = data.join("hub-stage");
             let program = root.join("usr/@openai");
             for made in [
@@ -783,9 +1155,31 @@ pub(crate) mod tests {
             }
         }
 
+        impl Drop for Machinery {
+            fn drop(&mut self) {
+                if let Some(short) = claude::short_tmp(&self.folder) {
+                    claude::remove_short_tmp(&short, &self.folder.join(claude::TMP)).ok();
+                }
+            }
+        }
+
         impl Machinery {
+            fn without_other_tests(&self, mut profile: Table) -> Table {
+                let root = self.home.parent().unwrap();
+                profile["permissions"][BUILD_PERMISSIONS]["filesystem"]
+                    .as_table_mut()
+                    .unwrap()
+                    .retain(|path, _| {
+                        let path = Path::new(path);
+                        path.parent() != root.parent() || path == root
+                    });
+                profile
+            }
+
             fn given(&self) -> PathBuf {
-                self.data.join("sessions/s.given")
+                let mut name = self.folder.file_name().unwrap().to_owned();
+                name.push(".given");
+                self.folder.with_file_name(name)
             }
 
             fn reach(&self) -> claude::Reach {
@@ -934,7 +1328,10 @@ pub(crate) mod tests {
                     Some(&key),
                 );
 
-                assert_eq!(parsed(&shipped), fixture(&machinery, wanted));
+                assert_eq!(
+                    machinery.without_other_tests(parsed(&shipped)),
+                    machinery.without_other_tests(fixture(&machinery, wanted))
+                );
             }
         }
 
@@ -1057,16 +1454,18 @@ pub(crate) mod tests {
             for account in ["one", "two"] {
                 std::fs::create_dir_all(data.join("accounts").join(account)).unwrap();
             }
-            for secret in ["secrets.json", "sessions/s.given", "sessions/other.given"] {
+            let given = machinery.given();
+            for secret in ["secrets.json", "sessions/other.given"] {
                 std::fs::write(data.join(secret), "{}").unwrap();
             }
+            std::fs::write(&given, "{}").unwrap();
 
             let mut shut = claude::credential_paths(home, &[]);
             assert!(shut.contains(&home.join(".codex")));
+            shut.push(given.clone());
             shut.extend(
                 [
                     "secrets.json",
-                    "sessions/s.given",
                     "sessions/other.given",
                     "sessions/other/tmp",
                     "accounts",
@@ -1084,8 +1483,8 @@ pub(crate) mod tests {
                 assert!(!closed(&files, &home.join("open")));
                 assert!(!files.keys().any(|path| path.starts_with("/proc")));
             }
-            for path in ["accounts", "secrets.json", "sessions/s.given"] {
-                assert_eq!(machinery.named()[text(&data.join(path))], "deny");
+            for path in [data.join("accounts"), data.join("secrets.json"), given] {
+                assert_eq!(machinery.named()[text(&path)], "deny");
             }
         }
 
@@ -1176,7 +1575,7 @@ pub(crate) mod tests {
             let refused = build_files(&machinery.places(&reach, &given)).unwrap_err();
 
             assert!(
-                matches!(&refused, SessionError::Refused(why) if why.contains(".ssh")),
+                matches!(&refused, SessionError::Refused(why) if why.contains("is a path no build may read")),
                 "{refused}"
             );
         }
@@ -1250,7 +1649,12 @@ pub(crate) mod tests {
 
             assert_eq!(files.get(":root"), None);
             assert_eq!(files[":minimal"], "read");
-            for open in ["home/open", "elsewhere/kept", "dotfiles/other", "vault/other"] {
+            for open in [
+                "home/open",
+                "elsewhere/kept",
+                "dotfiles/other",
+                "vault/other",
+            ] {
                 assert_eq!(at(open), Some("read"), "{open}");
             }
             for denied in ["shut/file", "home/secret", "home/leads", "home/later"] {
@@ -1328,7 +1732,8 @@ pub(crate) mod tests {
             let check = build_check(&codex, &home, &machinery.home).unwrap();
 
             let place = home.join("build-check");
-            let messages = place.join("messages/s/messages");
+            let folder = place.join(format!("messages/{}", std::process::id()));
+            let messages = folder.join("messages");
             let args: Vec<_> = check.command.get_args().collect();
             assert_eq!(
                 args,
@@ -1356,8 +1761,12 @@ pub(crate) mod tests {
             );
             assert_eq!(files.contains_key(":root"), !cfg!(target_os = "linux"));
             assert!(is_a_builds(&profile));
+            let short = claude::short_tmp(&folder);
+            assert!(short.iter().all(|short| short.is_symlink()));
             drop(check);
             assert!(!profile.exists());
+            assert!(!folder.exists());
+            assert!(short.iter().all(|short| !short.is_symlink()));
             assert!(build_check(&codex, &home, &machinery.home).is_ok());
         }
 
