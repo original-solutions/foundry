@@ -5335,6 +5335,22 @@ pub(crate) mod codex_sign_in {
         }
 
         #[tokio::test]
+        async fn a_cancel_with_no_login_file_holds_when_the_check_passes() {
+            let rig = Rig::new();
+            let record = rig.has(AccountStatus::SignedOut, false);
+            let folder = PathBuf::from(&record.directory);
+            rig.exits(0);
+            let (id, _) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+
+            assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
+
+            assert_eq!(rig.outcome(id).await, failed(AGAIN_NOT_SIGNED_IN));
+            assert_eq!(rig.checks(), 1);
+            assert_eq!(codex_auth::login_file(&folder), None);
+            assert_eq!(rig.records(), [record]);
+        }
+
+        #[tokio::test]
         async fn a_new_login_that_fails_its_check_is_never_told_as_nothing_changed() {
             for (exit, reason) in [(1, NEW_LOGIN_REFUSED), (2, NEW_LOGIN_UNCHECKED)] {
                 for signed_in_before in [false, true] {
