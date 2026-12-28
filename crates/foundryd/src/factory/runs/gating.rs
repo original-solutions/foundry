@@ -1458,6 +1458,23 @@ impl Log {
         }
     }
 
+    fn conflict_stands(&self, attempt: u32, pull: &PullRequest) -> bool {
+        pull.mergeable == Mergeable::Conflicting
+            || self.failing.get(&attempt).and_then(|kind| Kind::of(kind)) == Some(Kind::Conflict)
+    }
+
+    fn owed_before_a_conflict(&self, attempt: u32) -> Option<Kind> {
+        match self.failing.get(&attempt) {
+            Some(kind) => {
+                Kind::of(kind).filter(|kind| matches!(kind, Kind::Review | Kind::Receipt))
+            }
+            None => self
+                .session_req(attempt)
+                .filter(|req| req.receipt == Some(false))
+                .map(|_| Kind::Receipt),
+        }
+    }
+
     fn tally(&self, attempt: u32) -> Tally {
         let review_rounds = self
             .failing
@@ -3511,48 +3528,17 @@ impl Gate<'_, '_> {
                 attempt,
             )?;
         }
-        self.fail_attempt(attempt, Kind::Conflict, Some(pull), turn)
-    }
-
-    fn stopped_by_conflict(
-        &self,
-        seen: &Seen,
-        log: &Log,
-        attempt: u32,
-        pull: &PullRequest,
-        turn: Option<u64>,
-    ) -> Result<Option<GateStep>, RunError> {
-        let conflicts = match log.failing.get(&attempt) {
-            Some(kind) => Kind::of(kind) == Some(Kind::Conflict),
-            None => pull.mergeable == Mergeable::Conflicting,
-        };
-        if !conflicts {
-            return Ok(None);
+        let (_, log) = self.fresh()?;
+        let kind = log
+            .owed_before_a_conflict(attempt)
+            .unwrap_or(Kind::Conflict);
+        if kind == Kind::Review {
+            if let Some(step) = self.drop_session(attempt, &log)? {
+                return Ok(step);
+            }
+            return self.send_back(attempt, kind, turn);
         }
-        if let Some(state) = self.ctx.view.session_state(self.session)
-            && self.waits_for_builder(seen, state, turn)?
-        {
-            return Ok(Some(GateStep::NotReady));
-        }
-        let spend = log.tally(attempt).spend(
-            gate_spend::Event::SuiteRed(gate_spend::Suite::Setup),
-            &self.ctx.config.limits,
-        );
-        if spend.stuck.is_none() {
-            self.mark_failing(log, attempt, Kind::Conflict)?;
-        }
-        self.conflicted(seen, attempt, pull.clone(), turn).map(Some)
-    }
-
-    fn waits_for_builder(
-        &self,
-        seen: &Seen,
-        state: SessionState,
-        turn: Option<u64>,
-    ) -> Result<bool, RunError> {
-        Ok(!state.is_ended()
-            && !self.builder_out_of_reach(seen, state)?
-            && (!can_take_a_message(state) || turn.is_none()))
+        self.fail_attempt(attempt, kind, Some(pull), turn)
     }
 
     /// Where the attempt on `pull`, the pull request as this pass first read it, is gated.
@@ -4367,9 +4353,9 @@ impl Gate<'_, '_> {
         }
         if !checks_decided(seen, |sha, _| sha == pass.sha)
             && !log.ready_marked.contains(&pass.attempt)
-            && let Some(step) = self.stopped_by_conflict(seen, log, pass.attempt, &pull, turn)?
+            && log.conflict_stands(pass.attempt, &pull)
         {
-            return Ok(step);
+            return self.conflicted(seen, pass.attempt, pull, turn);
         }
         if !wanted {
             return self.reviewed_or_finished(pass, turn);
@@ -4488,7 +4474,9 @@ impl Gate<'_, '_> {
             return self.stuck(StuckCode::SessionGone, Stop::new(SESSION_GONE));
         };
         let (seen, held) = self.fresh()?;
-        let waiting_for_builder = self.waits_for_builder(&seen, state, turn)?;
+        let waiting_for_builder = !state.is_ended()
+            && !self.builder_out_of_reach(&seen, state)?
+            && (!can_take_a_message(state) || turn.is_none());
         if waiting_for_builder && !self.ctx.config.review_gate {
             return Ok(GateStep::NotReady);
         }

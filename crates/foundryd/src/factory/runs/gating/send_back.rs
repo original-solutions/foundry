@@ -8,7 +8,7 @@ use super::{
 use crate::factory::config;
 use crate::factory::gate::{self, GateResult};
 use crate::factory::gate_spend;
-use crate::factory::github::{CheckState, CheckStatus, PullRequest, TrackerError};
+use crate::factory::github::{CheckState, CheckStatus, Mergeable, PullRequest, TrackerError};
 use crate::factory::ledger::events::Event;
 use crate::factory::ledger::steps::Step;
 use crate::factory::lifecycle::{Event as LifecycleEvent, State, transition};
@@ -35,6 +35,9 @@ impl Gate<'_, '_> {
         turn: Option<u64>,
     ) -> Result<GateStep, RunError> {
         let (_, log) = self.fresh()?;
+        if kind == Kind::Conflict {
+            self.mark_conflict_that_stops_work(&log, attempt)?;
+        }
         if let Some(step) = self.drop_reviews_for(attempt, &log)? {
             return Ok(step);
         }
@@ -72,6 +75,25 @@ impl Gate<'_, '_> {
             return self.stuck(code, stop);
         }
         self.send_back(attempt, kind, turn)
+    }
+
+    fn mark_conflict_that_stops_work(&self, log: &Log, attempt: u32) -> Result<(), RunError> {
+        let reviewing = log
+            .reviews
+            .reqs
+            .iter()
+            .any(|req| req.attempt == attempt && req.held());
+        if !reviewing && !Self::session_open(log, attempt) {
+            return Ok(());
+        }
+        let spend = log.tally(attempt).spend(
+            gate_spend::Event::SuiteRed(gate_spend::Suite::Setup),
+            &self.ctx.config.limits,
+        );
+        if spend.stuck.is_some() {
+            return Ok(());
+        }
+        self.mark_failing(log, attempt, Kind::Conflict)
     }
 
     fn used_up(
@@ -286,6 +308,12 @@ impl Gate<'_, '_> {
             Some(room) => room,
             None => BODY_LIMIT,
         };
+        let conflict = (matches!(kind, Kind::Review | Kind::Receipt)
+            && pull.mergeable == Mergeable::Conflicting)
+            .then(|| messages::merge_conflict_text(self.base(seen), &[]));
+        let room = conflict
+            .as_ref()
+            .map_or(room, |text| room.saturating_sub(text.len() + 2));
         let message = match kind {
             Kind::Command => {
                 let (failure, _) = self.command_failure(log, attempt)?;
@@ -309,13 +337,18 @@ impl Gate<'_, '_> {
             Kind::Review => self.review_found(log, attempt, room)?,
             Kind::Receipt => messages::receipt_failed(&self.receipt_text(log, attempt)?, BODY_PATH),
         };
-        if note {
-            return Ok(Message::new(
+        let after = if note {
+            Some(CONFIG_DIFFERS.to_owned())
+        } else {
+            conflict
+        };
+        Ok(match after {
+            Some(after) => Message::new(
                 message.line,
-                format!("{}\n\n{CONFIG_DIFFERS}", message.body.unwrap_or_default()),
-            ));
-        }
-        Ok(message)
+                format!("{}\n\n{after}", message.body.unwrap_or_default()),
+            ),
+            None => message,
+        })
     }
 
     pub(super) fn taken_before_the_end(

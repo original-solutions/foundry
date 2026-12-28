@@ -119,10 +119,8 @@ impl Gate<'_, '_> {
             return Ok(step);
         }
         let ci_decided = checks_decided(seen, |_, of| of == Some(attempt));
-        if !ci_decided
-            && let Some(step) = self.stopped_by_conflict(seen, log, attempt, &pull, turn)?
-        {
-            return Ok(step);
+        if !ci_decided && log.conflict_stands(attempt, &pull) {
+            return self.conflicted(seen, attempt, pull, turn);
         }
         if let Some(step) = self.gate_session(
             log,
@@ -637,8 +635,8 @@ impl Gate<'_, '_> {
         if let Some(step) = self.finish_exhausted_session_could_not_run(&log, setup.attempt)? {
             return Ok(step);
         }
-        if let Some(step) = self.stopped_by_conflict(&seen, &log, setup.attempt, pull, turn)? {
-            return Ok(step);
+        if log.conflict_stands(setup.attempt, pull) {
+            return self.conflicted(&seen, setup.attempt, pull.clone(), turn);
         }
         let gated = Gated {
             attempt: setup.attempt,

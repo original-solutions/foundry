@@ -2357,7 +2357,8 @@ mod gate_session_review {
 }
 
 mod conflict_during_gating {
-    use super::gate_session_in_ci::{PASSING, green, idle, on, placed, receipt, view_at};
+    use super::gate_session_in_ci::{FAILING, PASSING, green, idle, on, placed, receipt, view_at};
+    use super::gate_session_review::done_again;
     use super::local_gate_session as local;
     use super::parallel_review_with_ci::{last_send_body, started_while_ci_pending};
     use super::review_session::{Flow, result};
@@ -2553,8 +2554,12 @@ mod conflict_during_gating {
         );
     }
 
+    fn conflict_text() -> String {
+        messages::merge_conflict_text("main", &[])
+    }
+
     #[test]
-    fn a_review_failure_on_record_is_sent_back_ahead_of_a_later_conflict() {
+    fn a_review_failure_on_record_goes_back_with_the_later_conflict_in_one_message() {
         for start in [started_after_the_pass, started_while_ci_pending] {
             let mut flow = start();
             flow.rig.worker.on_review_state(Ok(ReviewState::Done));
@@ -2574,6 +2579,7 @@ mod conflict_during_gating {
             assert_eq!(sends(&flow.rig).len(), 1);
             let body = last_send_body(&flow.rig);
             assert!(body.contains("F1 | blocker"), "{body}");
+            assert!(body.ends_with(&conflict_text()), "{body}");
             assert_eq!(step_count(&flow.rig, &flow.run, "gate-failing "), 1);
             let events = flow.rig.events(&flow.run);
             let tally = Log::read(&events).tally(2);
@@ -2583,27 +2589,112 @@ mod conflict_during_gating {
     }
 
     #[test]
-    fn a_conflict_while_the_builder_cannot_take_a_message_leaves_the_review_running() {
+    fn a_rejected_receipt_on_record_goes_back_with_the_later_conflict_in_one_message() {
+        let in_ci = || {
+            let (mut rig, run, hub) = on();
+            placed(&mut rig, &run, 1);
+            idle(&mut rig, &run, 1);
+            (rig, run, hub, 1)
+        };
+        let locally = || {
+            let (mut rig, run, hub) = local::on();
+            local::passed_setup(&mut rig, &run, PASS_TAIL);
+            assert_eq!(go(&rig, &run), GateStep::Running);
+            idle(&mut rig, &run, 2);
+            (rig, run, hub, 2)
+        };
+        for (rig, run, hub, k) in [in_ci(), locally()] {
+            rig.worker.on_factory_file(Ok(receipt(FAILING)));
+            rig.worker
+                .on_archive(Err(WorkerError::Unreachable("a blip".into())));
+            assert_eq!(go(&rig, &run), GateStep::NotReady);
+            assert!(has_step(&rig, &run, &format!("gate-receipt-failed {k}")));
+            assert_eq!(sends(&rig), vec![]);
+
+            hub.set_mergeable("CONFLICTING");
+            assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+            assert_eq!(sends(&rig).len(), 1);
+            let body = last_send_body(&rig);
+            assert!(body.contains("it breaks"), "{body}");
+            assert!(body.ends_with(&conflict_text()), "{body}");
+            assert!(has_step(&rig, &run, "gate-failing 1 receipt"));
+            assert_eq!(step_count(&rig, &run, "gate-failing "), 1);
+        }
+    }
+
+    fn stopped_and_owed(rig: &Rig, run: &RunId, gate: u32) {
+        assert_eq!(go(rig, run), GateStep::NotReady);
+        assert!(has_step(rig, run, "gate-failing 1 conflict"));
+        assert!(archived(rig).contains(&gate_ws(gate)));
+        assert_eq!(sends(rig), vec![]);
+        assert!(!gate_holds_slot(&rig.events(run)));
+    }
+
+    #[test]
+    fn a_conflict_stops_the_review_at_once_and_waits_only_to_send_the_message() {
         for state in [SessionState::Working, SessionState::Unreachable] {
             let mut flow = started_after_the_pass();
-            let archived_before = archived(&flow.rig);
             flow.hub.set_mergeable("CONFLICTING");
             builder_is(&mut flow, state);
-            assert_eq!(flow.go(), GateStep::NotReady, "{state:?}");
-            assert!(!has_step(&flow.rig, &flow.run, "review-dropped"));
-            assert!(!has_step(&flow.rig, &flow.run, "gate-failing"));
-            assert_eq!(archived(&flow.rig), archived_before);
+            stopped_and_owed(&flow.rig, &flow.run, 1);
+            assert_eq!(step_count(&flow.rig, &flow.run, "review-dropped "), 1);
 
             flow.hub.set_mergeable("UNKNOWN");
             builder_is(&mut flow, SessionState::Idle);
-            assert_eq!(flow.go(), GateStep::Running, "{state:?}");
-            assert!(!has_step(&flow.rig, &flow.run, "review-could-not-run"));
-
-            flow.hub.set_mergeable("CONFLICTING");
             let step = flow.go();
             sent_back_for_the_conflict(&flow.rig, &flow.run, &flow.hub, &step);
             assert_eq!(step_count(&flow.rig, &flow.run, "review-dropped "), 1);
+            assert!(!has_step(&flow.rig, &flow.run, "review-could-not-run"));
         }
+    }
+
+    #[test]
+    fn a_conflict_stops_the_acceptance_session_at_once_when_the_builder_is_out_of_reach() {
+        let in_ci = || {
+            let (mut rig, run, hub) = on();
+            placed(&mut rig, &run, 1);
+            (rig, run, hub, 1)
+        };
+        let locally = || {
+            let (mut rig, run, hub) = local::on();
+            local::passed_setup(&mut rig, &run, PASS_TAIL);
+            (rig, run, hub, 2)
+        };
+        for (mut rig, run, hub, gate) in [in_ci(), locally()] {
+            assert_eq!(go(&rig, &run), GateStep::Running);
+            let working = Some((gate, SessionState::Working));
+            view_at(&mut rig, &run, SessionState::Unreachable, working, None, 1);
+            hub.set_mergeable("CONFLICTING");
+            stopped_and_owed(&rig, &run, gate);
+
+            hub.set_mergeable("UNKNOWN");
+            view_at(&mut rig, &run, SessionState::Idle, None, None, 1);
+            let step = go(&rig, &run);
+            sent_back_for_the_conflict(&rig, &run, &hub, &step);
+        }
+    }
+
+    #[test]
+    fn a_new_head_pushed_while_the_conflict_waits_to_be_sent_is_gated_in_its_place() {
+        let mut flow = started_after_the_pass();
+        flow.hub.set_mergeable("CONFLICTING");
+        builder_is(&mut flow, SessionState::Working);
+        stopped_and_owed(&flow.rig, &flow.run, 1);
+
+        flow.hub.set_mergeable("MERGEABLE");
+        flow.hub.set_head(MOVED);
+        done_again(&mut flow.rig, &flow.run, 2);
+        for _ in 0..3 {
+            flow.go();
+        }
+        assert_eq!(sends(&flow.rig), vec![]);
+        assert_eq!(step_count(&flow.rig, &flow.run, "gate-failing "), 1);
+        let events = flow.rig.events(&flow.run);
+        assert!(
+            Log::read(&events).is_ci(2),
+            "{:?}",
+            flow.rig.steps(&flow.run)
+        );
     }
 
     fn sent_back_after_the_archive_wait(rig: &Rig, run: &RunId, hub: &Hub) {
