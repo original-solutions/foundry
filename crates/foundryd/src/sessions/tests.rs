@@ -15393,7 +15393,8 @@ mod antigravity_sessions {
         }
 
         fn folder(&self, id: SessionId) -> PathBuf {
-            self.f.data.path().join("agy").join(id.to_string())
+            let data = self.f.data.path().canonicalize().unwrap();
+            data.join("agy").join(id.to_string())
         }
 
         fn folders(&self) -> usize {
