@@ -1887,7 +1887,7 @@ mod cancel_ci_on_send_back {
     };
     use super::super::review_session::{Flow, result};
     use super::*;
-    use crate::factory::github::Gh;
+    use crate::factory::github::{Budget, Gh, OtherKind, TrackerError};
     use crate::factory::worker::{FileRead, ReviewState};
     use crate::test_log::Logged;
 
@@ -2002,6 +2002,21 @@ mod cancel_ci_on_send_back {
         let _ = try_go(&rig, &run);
         assert_eq!(event_count(&rig, &run, "gate_sent_back"), 0);
         assert_eq!(cancels(&hub), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_receipt_whose_first_send_failed_cancels_when_the_next_pass_sends_it() {
+        let (rig, run, hub) = receipt_due(on());
+        rig.worker.on_send(Err(SendRefused::Failed {
+            reason: "the machine is asleep".into(),
+            prompts: Some(1),
+        }));
+        assert!(try_go(&rig, &run).is_err());
+        assert_eq!(event_count(&rig, &run, "gate_sent_back"), 0);
+        assert_eq!(cancels(&hub), Vec::<String>::new());
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+        assert_eq!(event_count(&rig, &run, "gate_sent_back"), 1);
+        assert_eq!(cancels(&hub), ["7"]);
     }
 
     #[test]
@@ -2314,5 +2329,127 @@ mod cancel_ci_on_send_back {
         assert_eq!(flow.go(), GateStep::Running);
         assert!(has_step(&flow.rig, &flow.run, "ci-waiting 2 "));
         assert_eq!(reruns(&flow.hub), ["7"]);
+    }
+
+    #[test]
+    fn a_ruled_gate_cut_before_its_wait_never_reruns_a_commit_the_pull_request_left() {
+        let flow = ruling_gate_was_requested();
+        flow.hub.leave_unanswered(RERUN, 1);
+        assert!(try_go(&flow.rig, &flow.run).is_err());
+        assert_eq!(reruns(&flow.hub), ["7"]);
+        flow.hub.set_head(&format!("{:040x}", 9));
+        assert_eq!(flow.go(), GateStep::Running);
+        assert!(has_step(&flow.rig, &flow.run, "ci-waiting 2 "));
+        assert_eq!(reruns(&flow.hub), ["7"]);
+        flow.go();
+        assert!(has_step(
+            &flow.rig,
+            &flow.run,
+            "gate-moved-while-pending 2 "
+        ));
+        assert_eq!(reruns(&flow.hub), ["7"]);
+    }
+
+    #[test]
+    fn a_ruled_gate_cut_before_its_wait_reruns_nothing_once_the_pull_request_closes() {
+        for state in ["CLOSED", "MERGED"] {
+            let flow = ruling_gate_was_requested();
+            flow.hub.set_state(state);
+            assert_eq!(flow.go(), GateStep::Running, "{state}");
+            assert_eq!(flow.go(), GateStep::Ended, "{state}");
+            assert_eq!(reruns(&flow.hub), Vec::<String>::new(), "{state}");
+        }
+    }
+
+    #[test]
+    fn a_ruled_gate_cut_before_its_wait_starts_none_while_the_pull_request_is_unread() {
+        let flow = ruling_gate_was_requested();
+        flow.hub.leave_unanswered("pr view", 1);
+        assert!(try_go(&flow.rig, &flow.run).is_err());
+        assert!(!has_step(&flow.rig, &flow.run, "ci-waiting 2 "));
+        assert_eq!(reruns(&flow.hub), Vec::<String>::new());
+        assert_eq!(flow.go(), GateStep::Running);
+        assert!(has_step(&flow.rig, &flow.run, "ci-waiting 2 "));
+        assert_eq!(reruns(&flow.hub), ["7"]);
+    }
+
+    fn command() -> String {
+        "gh api".into()
+    }
+
+    fn other(kind: OtherKind) -> TrackerError {
+        TrackerError::Other {
+            kind,
+            message: "gh api".into(),
+        }
+    }
+
+    fn refusals() -> Vec<TrackerError> {
+        vec![
+            TrackerError::NotFound {
+                command: command(),
+                status: 1,
+                stderr: "HTTP 404: Not Found".into(),
+            },
+            other(OtherKind::Failed),
+            other(OtherKind::InvalidArgument),
+        ]
+    }
+
+    fn no_answers() -> Vec<TrackerError> {
+        vec![
+            TrackerError::Timeout {
+                command: command(),
+                seconds: 60,
+            },
+            TrackerError::Auth {
+                command: command(),
+                stderr: "HTTP 401: Bad credentials".into(),
+            },
+            TrackerError::RateLimited {
+                command: command(),
+                stderr: "HTTP 429".into(),
+            },
+            TrackerError::Paused {
+                login: "docs-bot".into(),
+                budget: Budget::Rest,
+                until: "14:00".into(),
+            },
+            other(OtherKind::NotStarted),
+            other(OtherKind::Parse),
+            other(OtherKind::NoAnswer),
+        ]
+    }
+
+    #[test]
+    fn a_rerun_error_that_is_a_refusal_starts_the_wait() {
+        for error in refusals() {
+            assert!(error.refused(), "{error:?}");
+            let (rig, run, hub) = in_ci();
+            cancelled_before(&hub);
+            hub.answer_once_with(RERUN, error.clone());
+            assert_eq!(
+                go(&rig, &run),
+                GateStep::SentBack { attempt: 1 },
+                "{error:?}"
+            );
+            assert!(has_step(&rig, &run, "ci-waiting 1 "), "{error:?}");
+            assert_eq!(reruns(&hub), ["7"], "{error:?}");
+        }
+    }
+
+    #[test]
+    fn a_rerun_error_that_is_no_refusal_starts_no_wait_and_is_asked_again() {
+        for error in no_answers() {
+            assert!(!error.refused(), "{error:?}");
+            let (rig, run, hub) = in_ci();
+            cancelled_before(&hub);
+            hub.answer_once_with(RERUN, error.clone());
+            assert!(try_go(&rig, &run).is_err(), "{error:?}");
+            assert!(!has_step(&rig, &run, "ci-waiting "), "{error:?}");
+            assert_eq!(go(&rig, &run), GateStep::ChecksPending, "{error:?}");
+            assert!(has_step(&rig, &run, "ci-waiting 1 "), "{error:?}");
+            assert_eq!(reruns(&hub), ["7", "7"], "{error:?}");
+        }
     }
 }

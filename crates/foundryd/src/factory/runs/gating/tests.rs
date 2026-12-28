@@ -143,6 +143,7 @@ struct HubState {
     head_after_view: Option<String>,
     failures: Vec<(String, usize)>,
     unanswered: Vec<(String, usize)>,
+    errors: Vec<(String, TrackerError)>,
     refusals: Vec<(String, String)>,
     reads: Vec<String>,
     answers: BTreeMap<String, String>,
@@ -298,6 +299,10 @@ impl Hub {
         self.lock().unanswered.push((needle.into(), times));
     }
 
+    fn answer_once_with(&self, needle: &str, error: TrackerError) {
+        self.lock().errors.push((needle.into(), error));
+    }
+
     fn reads(&self) -> Vec<String> {
         self.lock().reads.clone()
     }
@@ -386,6 +391,13 @@ impl crate::factory::github::Gh for Hub {
                     kind: OtherKind::Failed,
                     message: message.clone(),
                 });
+            }
+            if let Some(at) = state
+                .errors
+                .iter()
+                .position(|(needle, _)| joined.contains(needle.as_str()))
+            {
+                return Err(state.errors.remove(at).1);
             }
             if let Some(at) = state
                 .unanswered

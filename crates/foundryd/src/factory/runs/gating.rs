@@ -3310,7 +3310,12 @@ impl Gate<'_, '_> {
                 && log.setup_req(ruled.attempt).is_none()
                 && let Some(prev) = log.ci_of(ruled.from)
             {
-                self.rerun_cancelled_ci(&ruled.head)?;
+                let pull = self.ctx.tracker()?.pull_request(self.ctx.repo(), self.pr)?;
+                if pull.is_some_and(|pull| {
+                    pull.open && pull.head_sha.eq_ignore_ascii_case(&ruled.head)
+                }) {
+                    self.rerun_cancelled_ci(&ruled.head)?;
+                }
                 let (generation, now) = self.reading()?;
                 self.write(
                     &Step::CiWaiting {
