@@ -192,15 +192,21 @@ async fn blob_skips(
 }
 
 async fn scan_batch(batch: Vec<u8>, objects: Vec<String>) -> Result<Vec<String>, ReadError> {
-    let mut rest = batch.as_slice();
-    let mut skips = Vec::with_capacity(objects.len());
-    for object in &objects {
-        let text = batch_blob(&mut rest, object)
-            .ok_or(ReadError::Failed("a git call answered what was not asked"))?;
-        let text = String::from_utf8_lossy(text);
-        skips.push(receipt::skip_token(&text).unwrap_or("").to_owned());
-    }
-    Ok(skips)
+    tokio::task::spawn_blocking(move || {
+        let mut rest = batch.as_slice();
+        let mut skips = Vec::with_capacity(objects.len());
+        for object in &objects {
+            let text = batch_blob(&mut rest, object)
+                .ok_or(ReadError::Failed("a git call answered what was not asked"))?;
+            let text = String::from_utf8_lossy(text);
+            skips.push(receipt::skip_token(&text).unwrap_or("").to_owned());
+        }
+        Ok(skips)
+    })
+    .await
+    .unwrap_or(Err(ReadError::Failed(
+        "the test files could not be scanned",
+    )))
 }
 
 fn batch_blob<'a>(rest: &mut &'a [u8], object: &str) -> Option<&'a [u8]> {
