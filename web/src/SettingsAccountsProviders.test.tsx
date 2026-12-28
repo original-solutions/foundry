@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyState, type FleetState, type MachineView } from "./fleet";
-import { AGENT_PROVIDERS_SINCE } from "./generated/limits";
+import { AGENT_PROVIDERS_SINCE, INSTALL_CLI_SINCE } from "./generated/limits";
 import type { AccountRecord, AgentHeld, MachineHeld } from "./generated/wire";
 import type { MachineSample, SharedSettings } from "./api";
 import { fieldLook } from "./Modal";
@@ -257,14 +257,15 @@ describe("SettingsAccounts Codex sign-in", () => {
   });
 });
 
-describe("SettingsAccounts Codex sign-in on a machine without Codex", () => {
+describe("SettingsAccounts Codex sign-in on an older machine without Codex", () => {
+  const OLDER = INSTALL_CLI_SINCE - 1;
   const holding = (...agents: AgentHeld[]): MachineHeld => ({ logins: [], skill: false, default: null, gateway: null, vims: null, agents });
   const cli: AgentHeld = { provider: "codex", version: "0.50.0", models: [] };
   const unreadable: MachineHeld = { ...holding(), unread_agents: ["codex"] };
   const report = {
     held: { w4: holding(cli), w5: holding(), mac: holding(cli), vps: holding() },
-    protocol: AGENT_PROVIDERS_SINCE,
-    protocols: { w5: AGENT_PROVIDERS_SINCE, mac: AGENT_PROVIDERS_SINCE, vps: AGENT_PROVIDERS_SINCE },
+    protocol: OLDER,
+    protocols: { w5: OLDER, mac: OLDER, vps: OLDER },
   };
   const radio = (name: string) => within(dialog()).getByRole<HTMLButtonElement>("radio", { name });
   const chosen = () => within(dialog()).getAllByRole("radio").filter((r) => r.getAttribute("aria-checked") === "true" && r.closest("[aria-label=Machine]")).map((r) => r.getAttribute("aria-label"));
@@ -364,8 +365,8 @@ describe("SettingsAccounts Codex sign-in on a machine without Codex", () => {
   });
 
   it.each(["Open sign-in terminal", "Sign in with a device code"])("shows the machine's own refusal after %s", async (button) => {
-    const words = "Codex is not installed on this machine. Install it there, then start the sign-in again.";
-    daemon({ "POST /api/machines/:id/accounts/sign-in": () => json(503, { error: words }) });
+    const words = "the sign-in could not start; see the daemon log";
+    daemon({ "POST /api/machines/:id/accounts/sign-in": () => json(500, { error: words }) });
     await page([], undefined, report);
     openForm("Codex", "Sign-in");
     type("Label", "Work");
@@ -373,6 +374,69 @@ describe("SettingsAccounts Codex sign-in on a machine without Codex", () => {
     press(button);
     expect((await within(dialog()).findByRole("alert")).textContent).toBe(words);
     expect(screen.queryByTestId("sign-in-terminal-modal")).toBeNull();
+  });
+});
+
+describe("SettingsAccounts Codex sign-in on a machine that installs Codex", () => {
+  const holding = (...agents: AgentHeld[]): MachineHeld => ({ logins: [], skill: false, default: null, gateway: null, vims: null, agents });
+  const cli: AgentHeld = { provider: "codex", version: "0.50.0", models: [] };
+  const report = {
+    held: { w4: holding(), w5: holding(), mac: holding(cli), vps: holding() },
+    protocol: INSTALL_CLI_SINCE,
+    protocols: { w5: INSTALL_CLI_SINCE, mac: INSTALL_CLI_SINCE, vps: INSTALL_CLI_SINCE },
+  };
+  const radio = (name: string) => within(dialog()).getByRole<HTMLButtonElement>("radio", { name });
+  const chosen = () => within(dialog()).getAllByRole("radio").filter((r) => r.getAttribute("aria-checked") === "true" && r.closest("[aria-label=Machine]")).map((r) => r.getAttribute("aria-label"));
+  const reads = (name: string) => [radio(name).textContent, radio(name).disabled];
+
+  it("says so in Add account, and the sign-in starts there", async () => {
+    const fake = daemon();
+    await page([], undefined, report);
+    openForm("Codex", "Sign-in");
+    type("Label", "Work");
+    expect(["name-w4", "name-w5", "name-mac", "name-vps"].map(reads)).toEqual([
+      ["name-w4online, installs Codex", false],
+      ["name-w5online, installs Codex", false],
+      ["name-maconline", false],
+      ["name-vpsOffline", true],
+    ]);
+    pick("name-w5");
+    expect(chosen()).toEqual(["name-w5"]);
+    press("Open sign-in terminal");
+    await screen.findByTestId("sign-in-terminal-modal");
+    expect(bodies(fake, "/sign-in")).toEqual([["/api/machines/w5/accounts/sign-in", { provider: "codex", label: "Work" }]]);
+  });
+
+  it("says so in Sign in on another machine, and the sign-in starts there with a device code", async () => {
+    const fake = daemon();
+    await page([codex("mac", "Work")], undefined, report);
+    fireEvent.click(within(row("Work")).getByRole("button", { name: "Sign in on another machine" }));
+    expect(["name-w5", "name-mac"].map(reads)).toEqual([
+      ["name-w5online, installs Codex", false],
+      ["name-macsigned in", true],
+    ]);
+    pick("name-w5");
+    press("Sign in with a device code");
+    await screen.findByTestId("sign-in-terminal-modal");
+    expect(bodies(fake, "/sign-in")).toEqual([["/api/machines/w5/accounts/sign-in", { provider: "codex", label: "Work", device_auth: true }]]);
+  });
+
+  it("is the opening selection of Sign in again, and of a fleet with no other machine online", async () => {
+    daemon();
+    const { unmount } = await page([codex("w5", "Work", { status: "signed_out" })], undefined, report);
+    fireEvent.click(within(row("Work")).getByRole("button", { name: "Sign in again" }));
+    expect(chosen()).toEqual(["name-w5"]);
+    unmount();
+    await page([], undefined, { ...report, shown: [machine("w5"), machine("vps", "offline")] });
+    openForm("Codex", "Sign-in");
+    expect(chosen()).toEqual(["name-w5"]);
+  });
+
+  it("reads online for a Claude sign-in", async () => {
+    daemon();
+    await page([], undefined, report);
+    openForm("Claude", "Sign-in");
+    expect(reads("name-w5")).toEqual(["name-w5online", false]);
   });
 });
 

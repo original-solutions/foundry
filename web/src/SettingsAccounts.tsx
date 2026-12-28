@@ -7,6 +7,7 @@ import { AddAccount, AddClaudeAccount, outlined, useAntigravitySignIn, Words, ty
 import { EffortPicker } from "./EffortPicker";
 import {
   antigravityOn,
+  installsClis,
   dots,
   fullOrder,
   grokAccounts,
@@ -528,13 +529,16 @@ function ProviderSection({ provider, accounts, nameOf, records, shown, fleet, ed
 
 const antigravityHelp = "Each machine uses the one Google account that Antigravity is signed in to there. To change it, run `/logout` in an Antigravity session, then sign in again.";
 
-function signedInWords({ signed_in }: AgentHeld) {
+function agyWords(agent: AgentHeld | "missing") {
+  if (agent === "missing") return { words: "Not installed", dot: "bg-(--set-dim)" };
+  const { signed_in } = agent;
   if (signed_in === undefined) return { words: "Not known yet", dot: "bg-(--set-dim)" };
   return signed_in ? { words: "Signed in", dot: "bg-(--set-ok)" } : { words: "Signed out", dot: "bg-(--set-err)" };
 }
 
-function AntigravityRow({ name, agent, older, onSignIn }: { name: string; agent: AgentHeld; older: boolean; onSignIn: () => void }) {
-  const { words, dot } = signedInWords(agent);
+function AntigravityRow({ name, agent, older, onSignIn }: { name: string; agent: AgentHeld | "missing"; older: boolean; onSignIn: () => void }) {
+  const { words, dot } = agyWords(agent);
+  const offered = agent === "missing" || agent.signed_in === false;
   return (
     <li className="flex w-full items-center gap-3 border-b border-(--set-border) p-3.5 last:border-b-0 max-md:flex-wrap">
       <div className="flex min-w-0 flex-1 items-center gap-2 max-md:flex-wrap">
@@ -544,7 +548,7 @@ function AntigravityRow({ name, agent, older, onSignIn }: { name: string; agent:
           <span className="text-[11px] whitespace-nowrap text-(--set-muted)">{words}</span>
         </span>
       </div>
-      {older ? <p className="text-[12px] leading-[17px] text-(--set-dim) max-md:w-full">{olderForAntigravity(name)}</p> : agent.signed_in === false && <RowButton onClick={onSignIn}>Sign in</RowButton>}
+      {older ? <p className="text-[12px] leading-[17px] text-(--set-dim) max-md:w-full">{olderForAntigravity(name)}</p> : offered && <RowButton onClick={onSignIn}>Sign in</RowButton>}
     </li>
   );
 }
@@ -552,9 +556,11 @@ function AntigravityRow({ name, agent, older, onSignIn }: { name: string; agent:
 function AntigravitySection({ state, machines, here }: Pick<PageProps, "state" | "machines" | "here">) {
   const { signIn, dialog } = useAntigravitySignIn({ here });
   const heading = useId();
-  const rows = machines.flatMap(({ id, name }) => {
+  const rows = machines.flatMap(({ id, name, status }) => {
     const on = antigravityOn(state, here, id);
-    const agent = state.held[id]?.agents?.find((held) => held.provider === "antigravity") ?? (typeof on === "object" ? on : undefined);
+    const installs = status === "online" && on === "missing" && installsClis(state, here, id);
+    const unread = typeof on === "object" ? on : undefined;
+    const agent = state.held[id]?.agents?.find((held) => held.provider === "antigravity") ?? (installs ? ("missing" as const) : unread);
     return agent ? [{ id, name, agent }] : [];
   });
   return (

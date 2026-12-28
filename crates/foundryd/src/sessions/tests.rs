@@ -8169,8 +8169,8 @@ mod codex_sessions {
         assert_eq!(mode & 0o777, 0o600);
         let table = c.table(id);
         assert_eq!(table["model_reasoning_effort"].as_str(), Some("high"));
-        assert_eq!(table["approval_policy"].as_str(), Some("on-request"));
-        assert_eq!(table["sandbox_mode"].as_str(), Some("workspace-write"));
+        assert_eq!(table["approval_policy"].as_str(), Some("never"));
+        assert_eq!(table["sandbox_mode"].as_str(), Some("danger-full-access"));
         let stop = table["hooks"]["Stop"][0]["hooks"][0]["command"].as_str();
         assert!(
             stop.unwrap()
@@ -8527,6 +8527,85 @@ mod codex_sessions {
             Some("high")
         );
         assert!(!c.profile(old).exists());
+    }
+
+    mod unasked {
+        use foundry_proto::ids::ScheduleId;
+        use foundry_proto::units::EpochMs;
+
+        use super::*;
+
+        async fn assert_never_asks(c: &Codex, id: SessionId) {
+            let table = c.table(id);
+            assert_eq!(table["approval_policy"].as_str(), Some("never"));
+            assert_eq!(table["sandbox_mode"].as_str(), Some("danger-full-access"));
+            assert!(!table.contains_key("default_permissions"));
+            let seen = seen(&c.f, id).await;
+            assert!(
+                seen.contains("ARG=--dangerously-bypass-hook-trust"),
+                "{seen}"
+            );
+            assert!(!seen.contains("ARG=--sandbox"), "{seen}");
+            assert!(
+                !seen.contains("ARG=--dangerously-bypass-approvals-and-sandbox"),
+                "{seen}"
+            );
+        }
+
+        async fn assert_start_and_resume_never_ask(key: Option<codex::Key>) {
+            let c = Codex::new().await;
+            let old = c.settled(key).await;
+            assert_never_asks(&c, old).await;
+            c.rewrite(old, |body| body.transcript = None);
+
+            let outcome = c.resumed(old).await;
+
+            assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+            assert_never_asks(&c, c.replacement(old).id).await;
+        }
+
+        #[tokio::test]
+        async fn a_start_and_a_resume_on_a_subscription_never_ask() {
+            assert_start_and_resume_never_ask(None).await;
+        }
+
+        #[tokio::test]
+        async fn a_start_and_a_resume_on_a_key_never_ask() {
+            assert_start_and_resume_never_ask(Some(key(None))).await;
+        }
+
+        #[tokio::test]
+        async fn a_start_and_a_resume_on_an_endpoint_never_ask() {
+            assert_start_and_resume_never_ask(Some(key(Some("https://own.example/v1")))).await;
+        }
+
+        #[tokio::test]
+        async fn a_start_from_a_schedule_is_refused_before_it_writes_a_profile() {
+            let c = Codex::new().await;
+            let choice = StartChoice {
+                provider: Provider::Codex,
+                account: Some(c.account(None).identity),
+                origin: Some(Origin::Scheduled {
+                    schedule: ScheduleId(uuid::Uuid::from_u128(0xc0de_c5e6)),
+                    slot: EpochMs(1_766_400_000_000),
+                }),
+                ..StartChoice::default()
+            };
+
+            let refused =
+                c.f.sessions
+                    .start_chosen(c.workspace, c.f.worktree.path(), MODEL, None, &choice)
+                    .await;
+
+            match refused {
+                Err(SessionError::Refused(why)) => {
+                    assert_eq!(why, "A Codex session cannot start from a schedule.");
+                }
+                other => panic!("not refused: {other:?}"),
+            }
+            assert_eq!(c.profiles(), 0);
+            assert_eq!(session_records(&c.f.store, c.f.me), 0);
+        }
     }
 
     #[tokio::test]

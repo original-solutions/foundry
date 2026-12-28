@@ -184,6 +184,15 @@ fn refuse_scheduled_factory(
     }
 }
 
+fn refuse_scheduled_codex(origin: Option<Origin>, provider: Provider) -> Result<(), SessionError> {
+    match (origin, provider) {
+        (Some(_), Provider::Codex) => Err(SessionError::Refused(
+            "A Codex session cannot start from a schedule.".into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
 fn ran(body: &mut Session, model: Option<&str>) {
     if let Some(model) = model {
         body.ran_model = Some(model.to_owned());
@@ -737,6 +746,7 @@ impl Inner {
             || factory.map_or(choice.provider, |f| f.provider),
             |resume| resume.provider,
         );
+        refuse_scheduled_codex(choice.origin, provider)?;
         let id = factory.map_or_else(SessionId::random, |f| f.id);
         let Prepared {
             token,
