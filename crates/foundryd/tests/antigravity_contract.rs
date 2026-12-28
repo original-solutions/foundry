@@ -1982,8 +1982,12 @@ mod g12 {
     const TURN_ON: &str = "Make agy ask before it runs a command again, with its own menu or \
                            command. When that is done, send agy the word READY.";
 
+    pub fn begun(rig: &Rig) -> Run {
+        rig.idle(Rules::Fixture)
+    }
+
     fn turned_on(rig: &Rig) -> Asked {
-        let run = rig.idle(Rules::AskAll);
+        let run = begun(rig);
         let from = run.count();
         let ready = |lines: &[Line]| lines.iter().skip(from).any(|l| l.event() == "Stop");
         let done = by_a_person(&run.session, TURN_ON, |_| run.folder.wait(PERSON, ready));
@@ -2681,6 +2685,18 @@ mod rig {
         fails("pending after the answer", || {
             g12::asks_again(&asked(true, true))
         });
+    }
+
+    #[test]
+    fn asking_is_turned_on_in_a_session_with_the_settings_of_a_real_one() {
+        let root = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let rig = stand_in(&root, STOP);
+        let folder = g12::begun(&rig).folder;
+        let given = std::fs::read_to_string(folder.0.join("settings.json")).unwrap();
+        let real = settings(&rig.worktree, &folder.0, Rules::Fixture);
+        assert_eq!(given, real);
+        let args = rig.arguments(&folder, READY, None);
+        assert_eq!(args.iter().filter(|arg| *arg == SKIP).count(), 1);
     }
 
     #[test]
