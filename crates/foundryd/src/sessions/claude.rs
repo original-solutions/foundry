@@ -741,6 +741,8 @@ pub(super) fn sandbox(bounds: &Bounds<'_>) -> Result<Sandbox, SessionError> {
 
     let mut closed = vec![
         (worktree.join(".claude"), Some(Missing::Folder)),
+        (worktree.join(".codex"), Some(Missing::Folder)),
+        (worktree.join(".agents"), Some(Missing::Folder)),
         (worktree.join(".git"), None),
     ];
     for part in [crate::lessons::LESSONS, crate::lessons::DELIVERED] {
@@ -1036,7 +1038,7 @@ fn relative_tmp(short: &Path, tmp: &Path) -> PathBuf {
     path
 }
 
-const HOME_CREDENTIALS: [&str; 23] = [
+const HOME_CREDENTIALS: [&str; 24] = [
     ".ssh",
     ".gnupg",
     ".aws",
@@ -1060,9 +1062,10 @@ const HOME_CREDENTIALS: [&str; 23] = [
     ".claude/.credentials.json",
     ".claude/projects",
     ".claude.json",
+    ".codex",
 ];
 
-pub(super) const NOT_SEARCHED: [&str; 17] = [
+pub(super) const NOT_SEARCHED: [&str; 18] = [
     ".netrc",
     ".docker/config.json",
     ".git-credentials",
@@ -1079,6 +1082,7 @@ pub(super) const NOT_SEARCHED: [&str; 17] = [
     ".claude/.credentials.json",
     ".claude/projects",
     ".claude.json",
+    ".codex",
     ".config/gcloud/virtenv",
 ];
 
