@@ -3749,7 +3749,8 @@ mod first_message_lists_what_the_attempt_is_gated_on {
 }
 
 mod gate_session_issue_body {
-    use super::gate_session_in_ci::{gsession, on, starts};
+    use super::gate_a_failed_attempt_goes_back_into_the_session::HELD;
+    use super::gate_session_in_ci::{gsession, on, on_hiding, starts, view};
     use super::*;
     use crate::factory::messages::BODY_LIMIT;
 
@@ -3829,6 +3830,98 @@ mod gate_session_issue_body {
         assert_eq!(bodies.len(), 2);
         assert!(bodies[1].ends_with(DETAILED), "{}", bodies[1]);
         assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 2);
+    }
+
+    const RENAMED: &str = "Fix the page.\n\n\
+        ## Acceptance criteria\n\n- [ ] The page waves goodbye.\n";
+
+    #[test]
+    fn a_criterion_renamed_after_an_unreachable_start_leaves_the_new_body_out() {
+        let (rig, run, _hub) = on_with(DETAILED);
+        rig.worker
+            .on_start_session(Err(WorkerError::Unreachable("away".into())));
+        rig.worker.on_start_session(Ok(gsession(1)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        rig.sim.set_body(RENAMED);
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert_only_the_first_start_has_the_body(&rig);
+    }
+
+    #[test]
+    fn a_criterion_renamed_before_a_crashed_session_is_retried_leaves_the_new_body_out() {
+        let (mut rig, run, _hub) = on_with(DETAILED);
+        rig.worker.on_start_session(Ok(gsession(1)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        rig.sim.set_body(RENAMED);
+        rig.worker.on_start_session(Ok(gsession(1)));
+        view(
+            &mut rig,
+            &run,
+            SessionState::Idle,
+            Some((1, SessionState::Failed)),
+            None,
+        );
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert_only_the_first_start_has_the_body(&rig);
+    }
+
+    fn assert_only_the_first_start_has_the_body(rig: &Rig) {
+        let [first, second] = &first_bodies(rig)[..] else {
+            panic!("expected two gate sessions in {:?}", calls(rig));
+        };
+        assert!(first.ends_with(DETAILED), "{first}");
+        assert!(
+            second.contains("\ncriterion: The page says hello to:\n"),
+            "{second}"
+        );
+        assert!(!second.contains("waves goodbye"), "{second}");
+        assert_eq!(
+            first
+                .strip_suffix(DETAILED)
+                .map(|kept| kept.starts_with(second.as_str())),
+            Some(true),
+            "{second}"
+        );
+    }
+
+    #[test]
+    fn an_edit_that_keeps_every_criterion_line_sends_the_edited_body() {
+        let edited = DETAILED.replace("hello again", "welcome back");
+        let (rig, run, _hub) = on_with(DETAILED);
+        rig.worker
+            .on_start_session(Err(WorkerError::Unreachable("away".into())));
+        rig.worker.on_start_session(Ok(gsession(1)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        rig.sim.set_body(&edited);
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        let bodies = first_bodies(&rig);
+        assert_eq!(bodies.len(), 2);
+        assert!(bodies[1].ends_with(&edited), "{}", bodies[1]);
+    }
+
+    #[test]
+    fn a_criterion_the_ledger_hid_a_secret_in_still_counts_as_unchanged() {
+        let issue = DETAILED.replace("says hello to:", &format!("hides {HELD} from:"));
+        let (rig, run, _hub) = on_hiding();
+        rig.sim.set_body(&issue);
+        rig.worker.on_create(Ok(gate_ws(1)));
+        rig.worker
+            .on_start_session(Err(WorkerError::Unreachable("away".into())));
+        rig.worker.on_start_session(Ok(gsession(1)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        let bodies = first_bodies(&rig);
+        assert_eq!(bodies.len(), 2);
+        assert!(
+            bodies[1].contains("\ncriterion: The page hides *** from:\n"),
+            "{}",
+            bodies[1]
+        );
+        assert!(
+            bodies[1].contains("| returning | hello again |"),
+            "{}",
+            bodies[1]
+        );
     }
 
     #[test]
