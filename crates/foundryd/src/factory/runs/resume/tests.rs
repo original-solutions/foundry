@@ -8234,7 +8234,7 @@ mod codex_builds {
         assert_eq!(rig.worker.started_providers(), [Provider::Codex]);
         assert_eq!(
             model_and_effort(&rig),
-            ("gpt-5.5-codex".to_owned(), "high".to_owned())
+            ("gpt-5.5-codex".to_owned(), "medium".to_owned())
         );
     }
 
@@ -8254,7 +8254,7 @@ mod codex_builds {
             let Call::StartSession { model, effort, .. } = call else {
                 unreachable!()
             };
-            assert_eq!((model.as_str(), effort.as_str()), ("gpt-5.5-codex", "high"));
+            assert_eq!((model.as_str(), effort.as_str()), ("gpt-5.5-codex", "medium"));
         }
     }
 

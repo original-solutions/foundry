@@ -4228,7 +4228,7 @@ mod tests {
             assert!(matches!(go(&world), FeedbackStep::Started { .. }));
             assert_eq!(
                 started_with(&world),
-                [("gpt-5.5-codex".to_owned(), "high".to_owned())]
+                [("gpt-5.5-codex".to_owned(), "medium".to_owned())]
             );
             assert_eq!(world.rig.worker.started_providers(), [Provider::Codex]);
         }

@@ -2183,12 +2183,12 @@ pub(crate) mod testing {
         }
     }
 
-    pub const ON_CODEX: &str = "launch-provider codex gpt-5.5-codex high";
+    pub const ON_CODEX: &str = "launch-provider codex gpt-5.5-codex medium";
 
     pub fn codex_choice() -> AgentModel {
         AgentModel {
             model: "gpt-5.5-codex".into(),
-            effort: "high".into(),
+            effort: "medium".into(),
         }
     }
 

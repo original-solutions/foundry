@@ -1770,7 +1770,7 @@ mod the_launch {
         }
 
         fn on_its_own_choice() -> (String, String) {
-            ("gpt-5.5-codex".into(), "high".into())
+            ("gpt-5.5-codex".into(), "medium".into())
         }
 
         #[test]
