@@ -62,7 +62,7 @@ To run one row, put its name before `--ignored`, for example `-- r4:: --ignored 
 
 When a test needs you, it prints its sentence and waits for Enter. Then it shows Grok's screen, and what you type goes to Grok. Do only what the sentence says. The test closes the screen when its event has arrived.
 
-**What a test prints.** Each test prints the system, what `grok --version` printed and each event's payload. It never prints the screen of a sign-in. A payload keeps its objects, lists, `true`, `false`, `null` and empty strings. Its other values are placeholders, except the words named below the table.
+**What a test prints.** Each test prints the system, what `grok --version` printed and each event's payload. A test that fails also prints the end of Grok's screen, and so does an R12 test whose turn did not end. No test prints the screen of a sign-in. A payload keeps its objects, lists, `true`, `false`, `null` and empty strings. Its other values are placeholders, except the words named below the table.
 
 | In the output | What it stands for |
 |---------------|--------------------|
@@ -70,11 +70,13 @@ When a test needs you, it prints its sentence and waits for Enter. Then it shows
 | `"<number>"` | A number |
 | `"<session_id 1>"` | The first `session_id` that the run printed, as a string or a number. `prompt_id`, `tool_use_id` and `subagent_id` have their own numbers. The same id always has the same number, in both spellings of the field |
 | `"<field 1>"` | The first field name in that object that is not 1 to 40 letters and `_`, or that starts with `eyJ` as a token does |
-| `<address>`, `<removed>` | An email address and a token in the rest of the output, such as what `grok --version` prints. `~` there is your home folder |
+| `<address>`, `<removed>` | An email address and a token in the rest of the output, such as the end of the screen and what `grok --version` and `grok models` print. `~` there is your home folder |
 
 Id numbers compare only within one run of `cargo test`: `<session_id 1>` in the output of another run can be another session.
 
 A word of at most 40 letters, `_` and `-` that does not look like a token prints as it came in these fields: `hook_event_name`, `reason`, `error`, `notification_type`, `tool_name`, `permission_mode`, `source` and `subagent_type` at the top of a payload, and `type` and `status` below `background_tasks` or `session_crons`. A field name of letters and `_` prints as it came too. The test cannot tell whether such a word is private, so read the output before you paste it here.
+
+The end of the screen, what `grok --version` and `grok models` print, and the message of a failed test are plain text. The test replaces only three things in them: your home folder, email addresses, and words that look like a token. A word looks like a token when it holds `sk-`, `xai-` or `eyJ` and is long enough, or has a run of 40 or more characters with capitals, small letters and digits. Everything else prints as it came: an account, team or session id, a name, a password, a short secret. Take those out yourself before you paste any of it.
 
 **What a test leaves alone.** Each test compares `~/.grok` before and after, by the names, sizes and times of its files. It never reads the content of an `auth.json`. A test that changed a file there fails and names the file.
 
@@ -97,7 +99,7 @@ The person who runs the tests fills in the version, the date and the result of e
 One pull request carries the results and what follows from them:
 
 - this page, with a result on every line;
-- `docs/specs/grok.md`: every answer that is a no, with the fallback that the last column of its row names, and in GK9 the oldest version, which is the one that passed;
+- `docs/specs/grok.md`: every answer that is a no, with the fallback that the last column of its row names, and in GK9 the oldest version, which is the one that passed. Its "Fake agent" line under "Tests" says that the fake agent sends the payloads recorded here. Change it to say that the fake agent sends payloads of the shape recorded here, with values of its own;
 - `docs/specs/agent-providers.md`: the Grok column, Out and S1, as "Changes to other documents" in `docs/specs/grok.md` says.
 
 When the answer is a no and the last column of its row says Blocked, stop. Do not write a fallback and do not close the issue: the spec goes back to Tom.
@@ -204,7 +206,9 @@ macOS: not run yet
 
 Linux: not run yet
 
-## The events as they arrived
+## The shape of each event
+
+These blocks show which fields each event has, not the values that Grok sent. The values are placeholders, as "What a test prints" says. A fake agent cannot send a block as it stands: it puts a string where the block says `<text, N characters>`, a number, without quotes, where it says `"<number>"`, an id of its own for each numbered id, and a name of its own for each `<field N>`. The block does not say whether Grok sent an id as a string or as a number.
 
 Paste one payload of each event from what the tests print, in a `json` block under its system. For `Notification`, paste one `permission_prompt` and one `idle_prompt`. An event that a test tried to produce and that never arrived says `did not arrive`.
 

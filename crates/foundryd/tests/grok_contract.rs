@@ -2389,6 +2389,29 @@ mod rig {
     }
 
     #[test]
+    fn a_shown_text_has_no_token_and_keeps_a_commit_id() {
+        let opaque = "aB3".repeat(20);
+        let commit = "0123456789abcdef".repeat(3)[..40].to_string();
+        let cases = [
+            (
+                "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI3In0.c2lnbmF0dXJl",
+                "<removed>",
+            ),
+            ("sk-0123456789abcdef", "<removed>"),
+            ("xai-0123456789abcdef", "<removed>"),
+            ("nsk-0123456789abcdef", "n<removed>"),
+            (&opaque, "<removed>"),
+            (&commit, &commit),
+        ];
+        for (word, expected) in cases {
+            assert_eq!(
+                printable(&format!("it said {word} twice")),
+                format!("it said {expected} twice")
+            );
+        }
+    }
+
+    #[test]
     fn a_message_prints_a_tool_or_an_error_only_when_it_is_a_plain_word() {
         let heard = |hooks: &[Value], look: fn(&Run)| {
             let mut heard = String::new();
