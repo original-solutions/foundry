@@ -5,8 +5,8 @@ use foundry_proto::state::SessionState;
 
 use super::{
     Archive, CHECKS_TIMED_OUT, CI_UNREAD_CHECKS, CI_UNREAD_PULL, ChecksSay, Gate, GateStep, Kind,
-    Log, Mode, Move, Req, ReqKind, check_command, checks_read, checks_say, checks_timed_out,
-    end_live_in, end_session_in, exhausted, failed_names, gone,
+    Log, Mode, Move, Req, ReqKind, check_command, checks_decided, checks_read, checks_say,
+    checks_timed_out, end_live_in, end_session_in, exhausted, failed_names, gone,
 };
 use crate::factory::gate;
 use crate::factory::github::{
@@ -118,16 +118,11 @@ impl Gate<'_, '_> {
         if let Some(step) = self.ci_moved(seen, log, &budget, wait, &pull)? {
             return Ok(step);
         }
-        let ci_decided = seen
-            .checks_failed
-            .as_ref()
-            .is_some_and(|failed| failed.attempt == Some(attempt))
-            || seen
-                .checks_timed_out
-                .as_ref()
-                .is_some_and(|timed| timed.attempt == Some(attempt));
-        if !ci_decided && pull.mergeable == Mergeable::Conflicting {
-            return self.conflicted(seen, attempt, pull, turn);
+        let ci_decided = checks_decided(seen, |_, of| of == Some(attempt));
+        if !ci_decided
+            && let Some(step) = self.stopped_by_conflict(seen, log, attempt, &pull, turn)?
+        {
+            return Ok(step);
         }
         if let Some(step) = self.gate_session(
             log,
@@ -642,8 +637,8 @@ impl Gate<'_, '_> {
         if let Some(step) = self.finish_exhausted_session_could_not_run(&log, setup.attempt)? {
             return Ok(step);
         }
-        if pull.mergeable == Mergeable::Conflicting {
-            return self.conflicted(&seen, setup.attempt, pull.clone(), turn);
+        if let Some(step) = self.stopped_by_conflict(&seen, &log, setup.attempt, pull, turn)? {
+            return Ok(step);
         }
         let gated = Gated {
             attempt: setup.attempt,

@@ -2377,6 +2377,16 @@ fn can_take_a_message(state: SessionState) -> bool {
     state == SessionState::Idle
 }
 
+fn checks_decided(seen: &Seen, of: impl Fn(&str, Option<u32>) -> bool) -> bool {
+    seen.checks_failed
+        .as_ref()
+        .is_some_and(|failed| of(&failed.sha, failed.attempt))
+        || seen
+            .checks_timed_out
+            .as_ref()
+            .is_some_and(|timed| of(&timed.sha, timed.attempt))
+}
+
 fn resumed(attempt: u32, step: ResumeStep) -> Result<GateStep, RunError> {
     match step {
         ResumeStep::Archiving { .. } => Ok(GateStep::Resuming { attempt }),
@@ -3504,6 +3514,47 @@ impl Gate<'_, '_> {
         self.fail_attempt(attempt, Kind::Conflict, Some(pull), turn)
     }
 
+    fn stopped_by_conflict(
+        &self,
+        seen: &Seen,
+        log: &Log,
+        attempt: u32,
+        pull: &PullRequest,
+        turn: Option<u64>,
+    ) -> Result<Option<GateStep>, RunError> {
+        let conflicts = match log.failing.get(&attempt) {
+            Some(kind) => Kind::of(kind) == Some(Kind::Conflict),
+            None => pull.mergeable == Mergeable::Conflicting,
+        };
+        if !conflicts {
+            return Ok(None);
+        }
+        if let Some(state) = self.ctx.view.session_state(self.session)
+            && self.waits_for_builder(seen, state, turn)?
+        {
+            return Ok(Some(GateStep::NotReady));
+        }
+        let spend = log.tally(attempt).spend(
+            gate_spend::Event::SuiteRed(gate_spend::Suite::Setup),
+            &self.ctx.config.limits,
+        );
+        if spend.stuck.is_none() {
+            self.mark_failing(log, attempt, Kind::Conflict)?;
+        }
+        self.conflicted(seen, attempt, pull.clone(), turn).map(Some)
+    }
+
+    fn waits_for_builder(
+        &self,
+        seen: &Seen,
+        state: SessionState,
+        turn: Option<u64>,
+    ) -> Result<bool, RunError> {
+        Ok(!state.is_ended()
+            && !self.builder_out_of_reach(seen, state)?
+            && (!can_take_a_message(state) || turn.is_none()))
+    }
+
     /// Where the attempt on `pull`, the pull request as this pass first read it, is gated.
     /// Without `gate_in_ci`, and for a base that is not the default branch, locally. Otherwise
     /// the changed files are read, every page, then the pull request again: a head or a base
@@ -4314,19 +4365,11 @@ impl Gate<'_, '_> {
             }
             return self.head_moved(pass.attempt, &pull, log, Move::Spent);
         }
-        let decided = seen
-            .checks_failed
-            .as_ref()
-            .is_some_and(|failed| failed.sha == pass.sha)
-            || seen
-                .checks_timed_out
-                .as_ref()
-                .is_some_and(|timed| timed.sha == pass.sha);
-        if !decided
+        if !checks_decided(seen, |sha, _| sha == pass.sha)
             && !log.ready_marked.contains(&pass.attempt)
-            && pull.mergeable == Mergeable::Conflicting
+            && let Some(step) = self.stopped_by_conflict(seen, log, pass.attempt, &pull, turn)?
         {
-            return self.conflicted(seen, pass.attempt, pull, turn);
+            return Ok(step);
         }
         if !wanted {
             return self.reviewed_or_finished(pass, turn);
@@ -4445,9 +4488,7 @@ impl Gate<'_, '_> {
             return self.stuck(StuckCode::SessionGone, Stop::new(SESSION_GONE));
         };
         let (seen, held) = self.fresh()?;
-        let waiting_for_builder = !state.is_ended()
-            && !self.builder_out_of_reach(&seen, state)?
-            && (!can_take_a_message(state) || turn.is_none());
+        let waiting_for_builder = self.waits_for_builder(&seen, state, turn)?;
         if waiting_for_builder && !self.ctx.config.review_gate {
             return Ok(GateStep::NotReady);
         }

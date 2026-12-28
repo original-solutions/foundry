@@ -4,7 +4,7 @@ use super::gate_sessions::gate_session_in_ci::{
 use super::*;
 use crate::factory::config::Review;
 use crate::factory::council::{Risk, Win};
-use crate::factory::github::fake::{FakeGitHub, FakePull, Op};
+use crate::factory::github::fake::{FakeGitHub, FakeMerge, FakePull, Op};
 use crate::factory::github::read::{CheckState, CheckStatus};
 use crate::factory::github::{Hiding, NoPoster, Poster};
 use crate::factory::ledger::steps::{CouncilSettle, CouncilSite};
@@ -2772,6 +2772,39 @@ mod cleanup {
         crate::factory::runs::stop::reconcile(&flow.rig.ctx(), &flow.run).unwrap();
         let stop = stop_of(&flow, 1).expect("the council is stopped");
         assert!(end_of(&flow, 1, stop).is_some(), "{:#?}", calls(&flow.rig));
+        assert!(flow.comments().is_empty());
+    }
+
+    #[test]
+    fn a_council_running_when_the_pull_request_comes_to_conflict_is_stopped_and_sent_back() {
+        let mut flow = begin(Review::Council);
+        flow.started();
+        assert!(flow.has("gate-passed "), "{:#?}", flow.steps());
+        let later = "c".repeat(40);
+        flow.rig
+            .fake
+            .put_merge(REPO, &later, HEAD, FakeMerge::Conflict);
+        flow.rig
+            .fake
+            .put_file(REPO, ".dw/config.yml", &later, DEFAULT_CONFIG);
+        flow.rig.fake.set_tip(REPO, "main", &later);
+
+        assert_eq!(
+            flow.go(),
+            GateStep::SentBack { attempt: 1 },
+            "{:#?}",
+            flow.steps()
+        );
+        assert_eq!(flow.count("review-dropped "), 1, "{:#?}", flow.steps());
+        assert!(flow.has("gate-failing 1 conflict"), "{:#?}", flow.steps());
+        assert!(!flow.has("gate-ready-marked "));
+        let stop = stop_of(&flow, flow.k).expect("the council is stopped");
+        assert!(
+            end_of(&flow, flow.k, stop).is_some(),
+            "{:#?}",
+            calls(&flow.rig)
+        );
+        assert_eq!(sends(&flow.rig).len(), 1);
         assert!(flow.comments().is_empty());
     }
 

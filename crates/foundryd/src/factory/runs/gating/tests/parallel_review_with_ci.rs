@@ -62,7 +62,7 @@ fn gate_session_starts(rig: &Rig) -> usize {
         .count()
 }
 
-fn last_send_body(rig: &Rig) -> String {
+pub(super) fn last_send_body(rig: &Rig) -> String {
     calls(rig)
         .into_iter()
         .rev()
@@ -105,7 +105,7 @@ fn receipt_passed_while_ci_pending() -> Flow {
     flow
 }
 
-fn started_while_ci_pending() -> Flow {
+pub(super) fn started_while_ci_pending() -> Flow {
     let flow = receipt_passed_while_ci_pending();
     assert_eq!(flow.go(), GateStep::Running);
     assert!(has_step(&flow.rig, &flow.run, "review-session-started "));
