@@ -36,10 +36,14 @@ export async function allAttention(): Promise<AttentionItem[]> {
   }));
 }
 
-export async function dismissItem(id: string): Promise<void> {
-  const { status, json } = await post(`/api/attention/${encodeURIComponent(id)}/dismiss`);
+async function hold(id: string, verb: "dismiss" | "restore"): Promise<void> {
+  const { status, json } = await post(`/api/attention/${encodeURIComponent(id)}/${verb}`);
   if (status !== 204) throw refused(status, json);
 }
+
+export const dismissItem = (id: string) => hold(id, "dismiss");
+
+export const restoreItem = (id: string) => hold(id, "restore");
 
 export const RETRY_SENT = "Retry sent. The factory takes the issue up on its next pass.";
 
