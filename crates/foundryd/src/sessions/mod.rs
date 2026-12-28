@@ -545,7 +545,10 @@ impl Sessions {
         let (worktree, resume) = (worktree.to_path_buf(), resume.clone());
         tokio::spawn(async move {
             let model = resume.model.clone();
-            let kind = Kind::Resume(&resume);
+            let seat = factory::resumed_seat(&inner, &worktree, &resume).await?;
+            let kind = seat.as_ref().map_or(Kind::Resume(&resume), |launch| {
+                Kind::GateResume(launch, &resume)
+            });
             inner
                 .start_kind_with_terminal(resume.workspace, &worktree, &model, None, kind)
                 .await
@@ -2763,6 +2766,7 @@ enum Kind<'a> {
     Gate(&'a FactoryLaunch),
     Resume(&'a Resume),
     FactoryResume(&'a FactoryLaunch, &'a Resume),
+    GateResume(&'a FactoryLaunch, &'a Resume),
 }
 
 #[derive(Clone, Copy)]
@@ -2798,6 +2802,12 @@ impl<'a> Kind<'a> {
             },
             Kind::FactoryResume(launch, resume) => Parts {
                 factory: Some(launch),
+                resume: Some(resume),
+                ..plain
+            },
+            Kind::GateResume(launch, resume) => Parts {
+                factory: Some(launch),
+                gate: true,
                 resume: Some(resume),
                 ..plain
             },

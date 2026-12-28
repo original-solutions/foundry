@@ -19,6 +19,7 @@ const OPENAI_URL: &str = "https://api.openai.com/v1";
 const KEY_PROVIDER: &str = "foundry";
 const EFFORT: &str = "model_reasoning_effort";
 const SHORT_HOOK_SECONDS: i64 = 3;
+const PERMISSIONS: &str = "default_permissions";
 const SEAT_PERMISSIONS: &str = "foundry-seat";
 const SEAT_CHECK: &str = "seat-check";
 const SEAT_CHECK_EFFORT: &str = "high";
@@ -153,7 +154,7 @@ impl Profile<'_> {
                 );
                 set("project_doc_max_bytes", 0.into());
                 set("tui", table([("resume_cwd", "current".into())]));
-                set("default_permissions", SEAT_PERMISSIONS.into());
+                set(PERMISSIONS, SEAT_PERMISSIONS.into());
                 let files = [
                     (":root", "deny"),
                     (":minimal", "read"),
@@ -404,9 +405,17 @@ pub(super) fn profile_path(home: &Path, id: SessionId) -> PathBuf {
     home.join(format!("{}.config.toml", profile_name(id)))
 }
 
-pub(super) fn effort_of(path: &Path) -> Option<String> {
+fn setting(path: &Path, name: &str) -> Option<String> {
     let profile: Table = std::fs::read_to_string(path).ok()?.parse().ok()?;
-    Some(profile.get(EFFORT)?.as_str()?.to_owned())
+    Some(profile.get(name)?.as_str()?.to_owned())
+}
+
+pub(super) fn effort_of(path: &Path) -> Option<String> {
+    setting(path, EFFORT)
+}
+
+pub(super) fn is_a_seats(path: &Path) -> bool {
+    setting(path, PERMISSIONS).is_some_and(|name| name == SEAT_PERMISSIONS)
 }
 
 pub(super) fn remove_profile(session: &Session) {
@@ -715,6 +724,23 @@ pub(crate) mod tests {
 
     mod seat {
         use super::*;
+
+        #[test]
+        fn its_profile_is_told_from_a_persons() {
+            let home = tempfile::tempdir().unwrap();
+            let path = |name: &str| home.path().join(name);
+            seat(None).write(&path("seat")).unwrap();
+            Profile {
+                bounds: Bounds::Person { lessons: None },
+                ..seat(None)
+            }
+            .write(&path("person"))
+            .unwrap();
+
+            assert!(is_a_seats(&path("seat")));
+            assert!(!is_a_seats(&path("person")));
+            assert!(!is_a_seats(&path("gone")));
+        }
 
         const SEAT: &str = include_str!("../../tests/fixtures/codex/seat.config.toml");
         const SESSION: &str = "/data/sessions/one";

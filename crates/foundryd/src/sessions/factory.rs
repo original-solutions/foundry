@@ -29,7 +29,9 @@ use foundry_proto::settings::{CouncilLens, SharedSettings};
 use foundry_proto::state::SessionState;
 
 use super::message::Message;
-use super::{Inner, Live, SessionError, Sessions, blocking, claude, has_ended, lock, turns};
+use super::{
+    Inner, Live, Resume, SessionError, Sessions, blocking, claude, codex, has_ended, lock, turns,
+};
 use crate::git_auth::{self, GITHUB_WEB, GitAuth};
 use crate::github_http::{Http, Method, Request};
 use crate::sandbox::{SANDBOX_REASON, SandboxCheck};
@@ -1218,6 +1220,64 @@ fn netrc_findings(path: &Path) -> Vec<Finding> {
         });
     }
     found
+}
+
+pub(super) async fn resumed_seat(
+    inner: &Arc<Inner>,
+    worktree: &Path,
+    resume: &Resume,
+) -> Result<Option<FactoryLaunch>, SessionError> {
+    let (Provider::Codex, Some(account)) = (resume.provider, &resume.account) else {
+        return Ok(None);
+    };
+    let workspace = resume.workspace;
+    let generation = lock(&inner.factory)
+        .ended
+        .get(&workspace)
+        .copied()
+        .unwrap_or(0);
+    let profile = codex::profile_path(Path::new(&account.directory), resume.from);
+    let mark = folder(&inner.dir, resume.from).join(MARK);
+    let (seat, effort) = blocking(move || {
+        let seat = codex::is_a_seats(&profile) || mark.try_exists().unwrap_or(true);
+        (seat, codex::effort_of(&profile))
+    })
+    .await?;
+    if !seat {
+        return Ok(None);
+    }
+    may_start(inner, worktree, false).await?;
+    let effort = effort.ok_or_else(|| {
+        SessionError::Refused(
+            "this council seat's Codex profile is gone, so it cannot be resumed.".into(),
+        )
+    })?;
+    let project = inner
+        .on_store(move |store| store.workspace(workspace))
+        .await?
+        .map(|record| record.body.project)
+        .ok_or_else(|| {
+            SessionError::Refused(
+                "this council seat's workspace has no record, so it cannot be resumed.".into(),
+            )
+        })?;
+    Ok(Some(FactoryLaunch {
+        provider: resume.provider,
+        id: SessionId::random(),
+        mark: Mark {
+            owner: MarkOwner::Project(project),
+            kind: None,
+        },
+        effort,
+        env: git_auth::helpers_off_env(),
+        generation,
+        first_body: None,
+        comment: None,
+        args: FactoryArgs::Council,
+        hub: None,
+        run: None,
+        suite_elsewhere: false,
+    }))
 }
 
 async fn may_start(
