@@ -2,9 +2,8 @@ use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, Read as _, Write as _};
+use std::io::{self, Read as _};
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -23,6 +22,13 @@ use foundry_holder::pty::Pty;
 use foundryd::sessions::claude::{shell_quote, write_curl_config};
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+mod contract_support;
+
+use contract_support::{
+    filled, git, on_path, placeholders, plain, printable, send_all, terminal_replies, write,
+    write_private,
+};
 
 const STARTUP: Duration = Duration::from_secs(60);
 const TURN: Duration = Duration::from_secs(240);
@@ -129,84 +135,11 @@ fn secrets_of(folder: Option<&Path>, key: Option<String>) -> Vec<String> {
         found.retain(|text| text.len() >= 16);
     }
     found.extend(key);
-    found.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
     found
-}
-
-fn printable(text: &str, secrets: &[String]) -> String {
-    let mut out = text.to_string();
-    for secret in secrets.iter().filter(|s| !s.is_empty()) {
-        out = out.replace(secret.as_str(), "<removed>");
-    }
-    if let Some(home) = std::env::var("HOME").ok().filter(|home| home.len() > 1) {
-        out = out.replace(&home, "~");
-    }
-    let of_a_word = |c: char| c.is_ascii_alphanumeric() || "-_.*+@".contains(c);
-    let mut clean = String::with_capacity(out.len());
-    let mut rest = out.as_str();
-    while !rest.is_empty() {
-        let end = rest.find(|c| !of_a_word(c)).unwrap_or(rest.len());
-        let (word, after) = rest.split_at(end);
-        clean.push_str(&printable_word(word));
-        let mut chars = after.chars();
-        clean.extend(chars.next());
-        rest = chars.as_str();
-    }
-    clean
-}
-
-fn printable_word(word: &str) -> String {
-    if let Some((name, host)) = word.split_once('@')
-        && !name.is_empty()
-        && host.contains('.')
-    {
-        return "<address>".to_string();
-    }
-    let begins = |at: &usize| {
-        let before = &word[..*at];
-        !before.ends_with(|c: char| c.is_ascii_alphanumeric()) || ["n", "r", "t"].contains(&before)
-    };
-    let key = ["sk-", "eyJ"]
-        .iter()
-        .flat_map(|start| word.match_indices(start).map(|(at, _)| at))
-        .filter(begins)
-        .min();
-    match key {
-        Some(at) if word.len() - at >= 12 => format!("{}<removed>", &word[..at]),
-        _ => word.to_string(),
-    }
 }
 
 fn show(text: &str) {
     println!("{}", printable(text, &secrets()));
-}
-
-fn write(path: &Path, text: &str) {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, text).unwrap();
-}
-
-fn write_private(path: &Path, text: &str) {
-    write(path, text);
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
-}
-
-fn git(folder: &Path, args: &[&str]) -> String {
-    let done = Command::new("git")
-        .args(["-c", "user.name=foundry"])
-        .args(["-c", "user.email=foundry@example.invalid"])
-        .args(["-c", "commit.gpgsign=false"])
-        .args(args)
-        .current_dir(folder)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .output()
-        .unwrap();
-    let said = String::from_utf8_lossy(&done.stderr);
-    assert!(done.status.success(), "git {args:?}: {said}");
-    String::from_utf8_lossy(&done.stdout).trim().to_string()
 }
 
 fn copy(from: &Path, to: &Path) {
@@ -229,14 +162,6 @@ fn own_address() -> String {
             Err(_) => "192.0.2.1".to_string(),
         }
     })
-}
-
-fn on_path(name: &str) -> PathBuf {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path)
-        .map(|folder| folder.join(name))
-        .find(|file| file.is_file())
-        .unwrap_or_else(|| panic!("the contract needs `{name}` on PATH"))
 }
 
 fn program_folder(program: &Path) -> PathBuf {
@@ -327,22 +252,6 @@ impl Kind {
             Kind::Build => include_str!("fixtures/codex/build.config.toml"),
         }
     }
-}
-
-fn filled(text: &str, values: &[(&str, String)]) -> String {
-    values.iter().fold(text.to_string(), |text, (name, value)| {
-        let quoted = serde_json::to_string(value).unwrap();
-        text.replace(&format!("@{name}@"), &quoted[1..quoted.len() - 1])
-    })
-}
-
-fn placeholders(text: &str) -> BTreeSet<String> {
-    let named =
-        |word: &&str| !word.is_empty() && word.chars().all(|c| c.is_ascii_uppercase() || c == '_');
-    text.lines()
-        .flat_map(|line| line.split('@').skip(1).filter(named))
-        .map(str::to_string)
-        .collect()
 }
 
 fn without_the_provider(profile: &str) -> String {
@@ -752,64 +661,6 @@ enum Pays {
     Key,
     StandIn(Answer),
     At(String),
-}
-
-fn plain(bytes: &[u8]) -> String {
-    let text = String::from_utf8_lossy(bytes);
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '\x1b' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('[') => {
-                if chars.by_ref().any(|c| ('@'..='~').contains(&c)) {
-                    out.push(' ');
-                }
-            }
-            Some(']') => {
-                while let Some(c) = chars.next() {
-                    if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
-                        break;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    out
-}
-
-fn terminal_replies(kept: &mut Vec<u8>, chunk: &[u8]) -> Vec<u8> {
-    const QUERIES: [(&[u8], &[u8]); 2] = [(b"\x1b[6n", b"\x1b[1;1R"), (b"\x1b[c", b"\x1b[?62c")];
-    let old = kept.len();
-    kept.extend_from_slice(chunk);
-    let mut replies = Vec::new();
-    for start in 0..kept.len() {
-        for (query, reply) in QUERIES {
-            if kept[start..].starts_with(query) && start + query.len() > old {
-                replies.extend_from_slice(reply);
-            }
-        }
-    }
-    kept.drain(..kept.len().saturating_sub(3));
-    replies
-}
-
-fn send_all(mut master: &File, bytes: &[u8]) -> io::Result<()> {
-    let mut sent = 0;
-    while sent < bytes.len() {
-        match master.write(&bytes[sent..]) {
-            Ok(n) => sent += n,
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(())
 }
 
 struct Session {
