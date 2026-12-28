@@ -8530,6 +8530,9 @@ mod codex_sessions {
     }
 
     mod unasked {
+        use foundry_proto::ids::ScheduleId;
+        use foundry_proto::units::EpochMs;
+
         use super::*;
 
         async fn assert_never_asks(c: &Codex, id: SessionId) {
@@ -8574,6 +8577,34 @@ mod codex_sessions {
         #[tokio::test]
         async fn a_start_and_a_resume_on_an_endpoint_never_ask() {
             assert_start_and_resume_never_ask(Some(key(Some("https://own.example/v1")))).await;
+        }
+
+        #[tokio::test]
+        async fn a_start_from_a_schedule_is_refused_before_it_writes_a_profile() {
+            let c = Codex::new().await;
+            let choice = StartChoice {
+                provider: Provider::Codex,
+                account: Some(c.account(None).identity),
+                origin: Some(Origin::Scheduled {
+                    schedule: ScheduleId(uuid::Uuid::from_u128(0xc0de_c5e6)),
+                    slot: EpochMs(1_766_400_000_000),
+                }),
+                ..StartChoice::default()
+            };
+
+            let refused =
+                c.f.sessions
+                    .start_chosen(c.workspace, c.f.worktree.path(), MODEL, None, &choice)
+                    .await;
+
+            match refused {
+                Err(SessionError::Refused(why)) => {
+                    assert_eq!(why, "A Codex session cannot start from a schedule.");
+                }
+                other => panic!("not refused: {other:?}"),
+            }
+            assert_eq!(c.profiles(), 0);
+            assert_eq!(session_records(&c.f.store, c.f.me), 0);
         }
     }
 
