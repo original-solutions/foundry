@@ -34,6 +34,7 @@ pub(super) struct Gated {
 
 const REREAD_FLOOR: Duration = Duration::from_secs(5 * 60);
 const GATE_VERDICT: &str = "the gate's verdict";
+const GATE_SESSION_START_LIMIT: Duration = Duration::from_secs(5 * 60);
 
 pub(super) struct Budget {
     since: Option<(u64, u64)>,
@@ -908,7 +909,37 @@ impl Gate<'_, '_> {
         let Some(started) = req.session_id.as_deref() else {
             return self.open_session(req, &gated.runs).map(Some);
         };
-        match ctx.view.session_state(session_id(started)?) {
+        let session = session_id(started)?;
+        let state = ctx.view.session_state(session);
+        let stalled = match state {
+            Some(SessionState::Starting) => true,
+            Some(SessionState::Idle) => ctx
+                .view
+                .session_turn(session)
+                .is_none_or(|ended| ended.turn == 0),
+            _ => false,
+        };
+        if stalled {
+            let now = ctx.clock.now();
+            let waited = ctx.reads().gate_session_stalled_for(self.run, session, now);
+            if waited < GATE_SESSION_START_LIMIT {
+                return Ok(Some(GateStep::Running));
+            }
+            ctx.reads().clear_gate_session_stalled(self.run);
+            let step = self.retry_turn(
+                req,
+                gated,
+                "the gate session did not start within 5 minutes",
+            )?;
+            if matches!(step, GateStep::Waiting { .. }) {
+                let since = now.saturating_sub(waited);
+                ctx.reads()
+                    .gate_session_stalled_for(self.run, session, since);
+            }
+            return Ok(Some(step));
+        }
+        ctx.reads().clear_gate_session_stalled(self.run);
+        match state {
             None => self.unseen(req, Target::Machine(machine), None).map(Some),
             Some(SessionState::WaitingForYou) => {
                 self.session_stuck(req, SessionStuck::Waited).map(Some)
@@ -916,13 +947,7 @@ impl Gate<'_, '_> {
             Some(SessionState::Failed) => self
                 .retry_turn(req, gated, "the gate session failed")
                 .map(Some),
-            Some(SessionState::Finished) => self.check_receipt(req, gated, pull, turn),
-            Some(SessionState::Idle)
-                if ctx
-                    .view
-                    .session_turn(session_id(started)?)
-                    .is_some_and(|ended| ended.turn >= 1) =>
-            {
+            Some(SessionState::Finished | SessionState::Idle) => {
                 self.check_receipt(req, gated, pull, turn)
             }
             Some(_) => Ok(Some(GateStep::Running)),

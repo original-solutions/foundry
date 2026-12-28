@@ -271,6 +271,7 @@ struct Kept {
     merge_comment_tries: u32,
     merge_comment_tried: bool,
     merge_look: Option<MergeLook>,
+    gate_session_stalled: Option<(SessionId, Duration)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -351,6 +352,27 @@ impl RunReads {
     pub(super) fn is_shown(&mut self, run: &RunId) {
         if let Some(kept) = self.runs.get_mut(run) {
             kept.not_shown = None;
+        }
+    }
+
+    pub(super) fn gate_session_stalled_for(
+        &mut self,
+        run: &RunId,
+        session: SessionId,
+        now: Duration,
+    ) -> Duration {
+        let kept = self.runs.entry(run.clone()).or_default();
+        let stalled = kept
+            .gate_session_stalled
+            .filter(|(held, _)| *held == session)
+            .unwrap_or((session, now));
+        kept.gate_session_stalled = Some(stalled);
+        now.saturating_sub(stalled.1)
+    }
+
+    pub(super) fn clear_gate_session_stalled(&mut self, run: &RunId) {
+        if let Some(kept) = self.runs.get_mut(run) {
+            kept.gate_session_stalled = None;
         }
     }
 
