@@ -3310,6 +3310,7 @@ impl Gate<'_, '_> {
                 && log.setup_req(ruled.attempt).is_none()
                 && let Some(prev) = log.ci_of(ruled.from)
             {
+                self.rerun_cancelled_ci(&ruled.head)?;
                 let (generation, now) = self.reading()?;
                 self.write(
                     &Step::CiWaiting {
@@ -3416,6 +3417,7 @@ impl Gate<'_, '_> {
                 )?;
             }
             (None, Some(base)) => {
+                self.rerun_cancelled_ci(&head)?;
                 let (generation, now) = self.reading()?;
                 self.write(
                     &Step::CiWaiting {

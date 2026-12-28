@@ -486,7 +486,23 @@ impl Gate<'_, '_> {
                 Some(attempt),
             )?;
         }
-        self.send(attempt, ordinal, message)
+        let rejected = self.rejected_in_ci(attempt, back)?;
+        let step = self.send(attempt, ordinal, message)?;
+        if let Some(sha) = rejected {
+            self.cancel_ci(&sha);
+        }
+        Ok(step)
+    }
+
+    fn rejected_in_ci(&self, attempt: u32, back: Back) -> Result<Option<String>, RunError> {
+        if !matches!(back, Back::Failure(Kind::Review | Kind::Receipt)) {
+            return Ok(None);
+        }
+        let (_, log) = self.fresh()?;
+        if log.passed.contains_key(&attempt) {
+            return Ok(None);
+        }
+        Ok(log.ci_of(attempt).map(|wait| wait.sha.clone()))
     }
 
     fn send(&self, attempt: u32, ordinal: u32, message: Message) -> Result<GateStep, RunError> {

@@ -25,6 +25,8 @@ use crate::factory::runs::{RunError, Stop, issue_detail, session_id, workspace_i
 use crate::factory::worker::{FactoryFile, Target, WorkerError, fleet_machine};
 use crate::sessions::factory::{BODY_PATH, GateStart};
 
+const CI_RUNS: &str = "the commit's CI runs";
+
 pub(super) struct Gated {
     pub(super) attempt: u32,
     pub(super) sha: String,
@@ -66,6 +68,7 @@ impl Gate<'_, '_> {
         slots: &mut Slots,
     ) -> Result<GateStep, RunError> {
         let head = pull.head_sha.to_lowercase();
+        self.rerun_cancelled_ci(&head)?;
         let (generation, now) = self.reading()?;
         self.write(
             &Step::CiWaiting {
@@ -84,6 +87,39 @@ impl Gate<'_, '_> {
             .cloned()
             .ok_or_else(|| RunError::Invalid("the CI wait is not on record".into()))?;
         self.wait_ci(&seen, &log, &wait, Some(pull), turn, slots)
+    }
+
+    pub(super) fn rerun_cancelled_ci(&self, head: &str) -> Result<(), RunError> {
+        let Err(error) = self
+            .ctx
+            .tracker()?
+            .rerun_cancelled_pull_runs(self.ctx.repo(), head)
+        else {
+            return Ok(());
+        };
+        if !error.refused() {
+            return Err(error.into());
+        }
+        let error = self.redacted(&error.into());
+        tracing::warn!(run = %self.run, head, %error, "GitHub refused to rerun the cancelled CI runs of a commit");
+        Ok(())
+    }
+
+    pub(super) fn cancel_ci(&self, sha: &str) {
+        let cancelled = self.ctx.tracker().and_then(|tracker| {
+            tracker
+                .cancel_pull_runs(self.ctx.repo(), sha)
+                .map_err(RunError::from)
+        });
+        if let Err(error) = cancelled {
+            let error = self.redacted(&error);
+            tracing::warn!(run = %self.run, sha, %error, "the CI runs of a commit sent back were not all cancelled");
+        }
+    }
+
+    fn redacted(&self, error: &RunError) -> String {
+        self.hidden(&error.to_string(), CI_RUNS)
+            .unwrap_or_else(|_| "an error whose text could not be redacted".to_owned())
     }
 
     pub(super) fn wait_ci(
