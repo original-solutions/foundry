@@ -1486,6 +1486,12 @@ mod tests {
         }
 
         #[test]
+        fn a_working_that_began_before_a_reviewing_does_not_end_the_wait() {
+            let late = [prompt("a", 1), status("reviewing", 3), status("working", 2)];
+            assert_eq!(state_of(&late), SessionState::WaitingForYou);
+        }
+
+        #[test]
         fn session_start_is_idle_only_when_there_is_no_activity() {
             assert_eq!(
                 after(from(None), hook("SessionStart", 1)),
