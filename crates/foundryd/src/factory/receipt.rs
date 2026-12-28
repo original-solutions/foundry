@@ -1013,6 +1013,18 @@ mod tests {
         }
 
         #[test]
+        fn the_first_line_that_starts_with_a_token_names_it() {
+            assert_eq!(
+                skip_token("test.skip('a', () => {});\nit.skip('b', () => {});\n"),
+                Some("test.skip")
+            );
+            assert_eq!(
+                skip_token("it.skip('b', () => {});\ntest.skip('a', () => {});\n"),
+                Some("it.skip")
+            );
+        }
+
+        #[test]
         fn a_text_with_no_token_at_the_start_of_a_line_has_none() {
             for text in [
                 "",
