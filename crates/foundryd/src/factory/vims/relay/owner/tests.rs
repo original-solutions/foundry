@@ -740,6 +740,25 @@ mod entered_its_state {
         rig.ticks(&mut owner, a(), 3);
         assert_eq!(since(&rig, session), Some(failed));
     }
+
+    #[test]
+    fn hook_lines_read_after_a_failure_leave_the_failure_s_time_alone() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = watched(&rig, session);
+        rig.tick(&mut owner, a());
+        let failed = rig.wall();
+        assert!(owner.write(&rig.ctx(a()), |session| {
+            session.state = SessionState::Failed;
+            session.failure = Some("no".into());
+        }));
+
+        rig.append(session, PROMPT);
+        rig.append(session, ASKS);
+        assert!(read_at(&rig, &mut owner, session, SessionState::Failed) > failed);
+
+        assert_eq!(since(&rig, session), Some(failed));
+    }
 }
 
 mod journal {

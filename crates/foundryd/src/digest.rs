@@ -20,7 +20,7 @@ use crate::factory::ledger::events::{Event, names};
 use crate::factory::lifecycle::State;
 use crate::factory::runs::{progress, recorded_code};
 use crate::factory::{github_repo, issue_url};
-use crate::raise::{Item, Kind};
+use crate::raise::{Item, Kind, item_id, occurrence};
 use crate::secrets::redact;
 use crate::store::factory::StoredScheduleEvent;
 use crate::store::{SharedStore, Store, StoreError};
@@ -234,7 +234,9 @@ fn add_run(
         reason: None,
         squash: None,
     };
-    let stands = |e: &RunEvent| !dismissed.contains(&format!("{}:{run}@{}", Kind::RunStuck, e.ms));
+    let stands = |e: &RunEvent| {
+        !dismissed.contains(&occurrence(&item_id(Kind::RunStuck, run), EpochMs(e.ms)))
+    };
     let wedged = after()
         .find_map(|(e, event)| match event {
             Event::Stuck { reason, .. } => Some(stands(e).then(|| DigestRun {
@@ -354,7 +356,7 @@ fn standing_wedge<'a>(
             SlotWedged::Failed => Kind::SessionFailed,
             SlotWedged::OverLimit => Kind::ScheduledOverLimit,
         };
-        !session.is_some_and(|s| dismissed.contains(&format!("{kind}:{s}@{}", e.body.at.0)))
+        !session.is_some_and(|s| dismissed.contains(&occurrence(&item_id(kind, s), e.body.at)))
     })
     .max_by_key(|(e, _)| (e.version, e.owner))
     .map(|(_, why)| why)

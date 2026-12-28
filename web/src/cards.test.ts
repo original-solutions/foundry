@@ -34,8 +34,11 @@ describe("a card's key", () => {
 
 describe("the daemon's own keys", () => {
   it("have the shape the web builds", () => {
-    expect(daemon("raise.rs")).toContain('id: format!("{kind}:{about}")');
-    expect(daemon("attention.rs")).toContain('item.card = item.raised_at.map(|at| format!("{}@{}", item.id, at.0));');
+    const raise = daemon("raise.rs").replaceAll(/\s+/g, " ");
+    expect(raise).toContain('pub fn item_id(kind: Kind, about: impl fmt::Display) -> String { format!("{kind}:{about}") }');
+    expect(raise).toContain('pub fn occurrence(id: &str, at: EpochMs) -> String { format!("{id}@{}", at.0) }');
+    expect(raise).toContain("id: item_id(kind, about),");
+    expect(daemon("attention.rs")).toContain("item.card = item.raised_at.map(|at| occurrence(&item.id, at));");
   });
 
   it("name a foreign claim by its project and issue", () => {

@@ -103,7 +103,7 @@ use crate::factory::runs::progress::shown_name;
 use crate::factory::status::{Freshness, SPENT_UNTIL, believed, factory_on};
 use crate::lock::lock;
 use crate::machine::{Over, over_limits};
-use crate::raise::{Fleet, Item, Kind, Source, title};
+use crate::raise::{Fleet, Item, Kind, Source, occurrence, title};
 use crate::secrets::redact;
 use crate::sessions::STUCK_AFTER;
 use crate::store::factory::StoredScheduleEvent;
@@ -1537,7 +1537,7 @@ impl Attention {
         }
         items.sort_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
         for item in &mut items {
-            item.card = item.raised_at.map(|at| format!("{}@{}", item.id, at.0));
+            item.card = item.raised_at.map(|at| occurrence(&item.id, at));
         }
         let (dismissed, items) = items
             .into_iter()

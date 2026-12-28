@@ -106,6 +106,14 @@ pub struct Item {
     pub sentence: Option<String>,
 }
 
+pub fn item_id(kind: Kind, about: impl fmt::Display) -> String {
+    format!("{kind}:{about}")
+}
+
+pub fn occurrence(id: &str, at: EpochMs) -> String {
+    format!("{id}@{}", at.0)
+}
+
 impl Item {
     pub fn card(&self) -> &str {
         self.card.as_deref().unwrap_or(&self.id)
@@ -133,7 +141,7 @@ impl Fleet {
         todo: String,
     ) -> Item {
         Item {
-            id: format!("{kind}:{about}"),
+            id: item_id(kind, about),
             kind,
             project: None,
             machine,
