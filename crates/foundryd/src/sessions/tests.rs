@@ -7777,7 +7777,12 @@ mod codex_sessions {
             }
             std::os::unix::fs::symlink(&real, link).unwrap();
             let id = start_seat(&c, brief()).await.unwrap();
-            c.f.until_state(id, SessionState::Idle).await;
+            until("the seat's first turn to finish", || {
+                let turn = c.f.store.lock().unwrap().session_turn(id).unwrap();
+                turn.is_some_and(|t| t.turn == 1 && t.prompts == 1)
+                    && c.f.state(id) == Some(SessionState::Idle)
+            })
+            .await;
 
             let next = Message::new(FOLLOW_UP_LINE.to_owned(), "the second turn".to_owned());
             let sent_after = c.f.sessions.send_factory(id, next, None).await.unwrap();
