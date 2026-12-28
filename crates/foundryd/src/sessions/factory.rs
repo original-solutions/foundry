@@ -10924,6 +10924,44 @@ exec "$agent" "$@""#;
         }
 
         #[tokio::test]
+        async fn an_antigravity_session_is_not_resumed_as_a_build_session() {
+            let f = Fx::new("- wait_input\n").await;
+            let project = ProjectId::random();
+            let resume = Resume {
+                provider: Provider::Antigravity,
+                account: None,
+                ..resume_of(WorkspaceId::random(), SessionId::random())
+            };
+
+            let refused = f
+                .sessions
+                .start_factory_resumed(
+                    f.worktree.path(),
+                    &resume,
+                    f.start_for(project),
+                    f.line(),
+                    None,
+                )
+                .await;
+
+            let Err(SessionError::Refused(said)) = refused else {
+                panic!("{refused:?}");
+            };
+            assert_eq!(
+                said,
+                "this build cannot start or resume a session on this agent here."
+            );
+            f.assert_nothing_left(&f.sessions, project);
+            assert!(!f.data.path().join("agy").exists());
+            let written = f.store.lock().unwrap().since(f.me, 0).unwrap();
+            assert!(
+                !written
+                    .iter()
+                    .any(|record| matches!(record, AnyRecord::Session(_) | AnyRecord::Terminal(_)))
+            );
+        }
+
+        #[tokio::test]
         async fn a_codex_session_is_not_resumed_as_a_build_session() {
             let f = Fx::new("- wait_input\n").await;
             f.sessions.login().hold(f.me, f.store.clone(), None);

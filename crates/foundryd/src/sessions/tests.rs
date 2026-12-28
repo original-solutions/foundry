@@ -3009,7 +3009,7 @@ mod field_lessons {
         (f, flaky)
     }
 
-    fn lessons_to(sessions: &Sessions) -> Arc<Recorder> {
+    pub(super) fn lessons_to(sessions: &Sessions) -> Arc<Recorder> {
         let queue = Queue::new();
         assert!(sessions.inner.lessons.set(queue.sender()).is_ok());
         let recorder = Arc::new(Recorder::default());
@@ -3025,13 +3025,13 @@ mod field_lessons {
         crate::lessons::lessons_file(&folder_of(f, id), "triage")
     }
 
-    fn append(f: &Fixture, id: SessionId, text: &str) {
+    pub(super) fn append(f: &Fixture, id: SessionId, text: &str) {
         let path = lessons_file(f, id);
         let now = std::fs::read_to_string(&path).unwrap();
         std::fs::write(&path, format!("{now}{text}")).unwrap();
     }
 
-    fn with_triage(f: &Fixture) {
+    pub(super) fn with_triage(f: &Fixture) {
         let skill = f.home.path().join(".claude/skills/triage");
         std::fs::create_dir_all(&skill).unwrap();
         std::fs::write(skill.join("SKILL.md"), "# Triage").unwrap();
@@ -3089,7 +3089,7 @@ mod field_lessons {
         probe.slow.store(harvests, SeqCst);
     }
 
-    fn runs(f: &Fixture) -> usize {
+    pub(super) fn runs(f: &Fixture) -> usize {
         f.sessions.inner.probe.runs.load(SeqCst)
     }
 
@@ -15479,6 +15479,11 @@ mod antigravity_sessions {
         }
 
         async fn restarted(&mut self) {
+            self.stopped();
+            self.f.sessions.adopt().await;
+        }
+
+        fn stopped(&mut self) {
             let config = self.f.sessions.inner.config.clone();
             let next = Sessions::new(
                 self.f.me,
@@ -15490,7 +15495,21 @@ mod antigravity_sessions {
             .with_secrets(self.f.secrets.clone())
             .with_folders(crate::workspaces::folder_in);
             drop(std::mem::replace(&mut self.f.sessions, next));
-            self.f.sessions.adopt().await;
+        }
+
+        fn unwritten(&self) -> usize {
+            lock(&self.f.store).failing(Op::Apply("session"))
+        }
+
+        fn unreadable_record(&self, id: SessionId) {
+            rusqlite::Connection::open(self.f.data.path().join("foundry.db"))
+                .unwrap()
+                .execute(
+                    "INSERT INTO records (kind, id, owner, version, record) \
+                     VALUES ('session', ?1, ?2, 1000000, '{\"from\":\"a newer build\"}')",
+                    rusqlite::params![id.to_string(), self.f.me.to_string()],
+                )
+                .unwrap();
         }
 
         fn count(&self, id: SessionId, kind: StepKind) -> usize {
@@ -16018,6 +16037,325 @@ mod antigravity_sessions {
             .filter(|event| matches!(event, TrailEvent::FirstPrompt { .. } | TrailEvent::Prompted))
             .collect();
         assert_eq!(prompts, [TrailEvent::FirstPrompt { transcript: None }]);
+    }
+
+    const ONE_PROMPT: &str = "- wait_prompt\n- wait_line: never\n";
+
+    async fn idle_before_its_first_prompt(script: &str) -> (Agy, SessionId) {
+        let agy = Agy::new(script).await;
+        let id = agy.start(None).await;
+        agy.f.until_state(id, SessionState::Idle).await;
+        assert_eq!(agy.f.record(id).unwrap().body.conversation, None);
+        (agy, id)
+    }
+
+    fn assert_the_first_prompt_is_recorded(agy: &Agy, id: SessionId) {
+        let conversation = agy.f.record(id).unwrap().body.conversation;
+        assert!(conversation.is_some_and(|held| agy.journal(id).contains(&held)));
+        assert_eq!(agy.count(id, StepKind::Prompt), 1);
+    }
+
+    #[tokio::test]
+    async fn a_session_that_ends_before_its_first_prompt_leaves_no_folder() {
+        let agy = Agy::new("- wait_line: go\n- exit: 0\n").await;
+        let id = agy.start(None).await;
+        assert!(agy.folder(id).is_dir());
+
+        agy.types(id, "go").await;
+
+        agy.f.until_state(id, SessionState::Finished).await;
+        assert_eq!(agy.f.record(id).unwrap().body.conversation, None);
+        until("the session's files to go", || agy.f.files_gone(id)).await;
+        assert!(!agy.folder(id).exists());
+    }
+
+    #[tokio::test]
+    async fn a_restarted_daemon_removes_the_folder_of_a_session_that_ended_before_its_first_prompt()
+    {
+        let mut agy = Agy::new(SHOWN).await;
+        let never_prompted = Session {
+            conversation: None,
+            ..agy.ended()
+        };
+        let prompted = agy.ended();
+        let gone = agy.with_folder(never_prompted.id);
+        let left = agy.with_folder(prompted.id);
+        for body in [never_prompted, prompted] {
+            put(&agy.f, agy.f.me, false, body);
+        }
+
+        agy.restarted().await;
+
+        until("the folder to go", || !gone.exists()).await;
+        assert!(left.is_dir());
+    }
+
+    async fn stuck(agy: &mut Agy) -> SessionId {
+        let id = agy.start(Some("fix it")).await;
+        agy.until_state(id, SessionState::Working).await;
+        agy.loses_posts().await;
+        tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(300)))
+            .await
+            .unwrap();
+        let live = agy.f.sessions.inner.live(id).unwrap();
+        let inner = &agy.f.sessions.inner;
+        inner.event(&live, Event::Stalled).await.unwrap();
+        assert_eq!(agy.f.state(id), Some(SessionState::Stuck));
+        id
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_restarted_daemon_leaves_a_stuck_session_stuck_until_a_new_line() {
+        let mut agy = Agy::on_a_held_clock(APPROVAL).await;
+        let id = stuck(&mut agy).await;
+
+        agy.restarted().await;
+
+        assert_eq!(agy.f.state(id), Some(SessionState::Stuck));
+        agy.types(id, "go").await;
+        agy.journaled(id, r#""tool_confirmation_pending":true"#)
+            .await;
+        a_minute_passes(&agy, id, SessionState::WaitingForYou).await;
+        agy.types(id, "y").await;
+        agy.journaled(id, r#""hook_event_name":"Stop""#).await;
+        a_minute_passes(&agy, id, SessionState::Idle).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stuck_session_that_asked_while_no_daemon_read_waits_for_the_person() {
+        let mut agy = Agy::on_a_held_clock(APPROVAL).await;
+        let id = stuck(&mut agy).await;
+        agy.types(id, "go").await;
+        agy.journaled(id, r#""tool_confirmation_pending":true"#)
+            .await;
+
+        agy.restarted().await;
+
+        assert_eq!(agy.f.state(id), Some(SessionState::WaitingForYou));
+    }
+
+    #[tokio::test]
+    async fn a_first_prompt_the_store_does_not_take_at_once_is_recorded_by_the_same_post() {
+        let (agy, id) = idle_before_its_first_prompt(ONE_PROMPT).await;
+        fail_next_writes(&agy.f, 2);
+
+        agy.types(id, "fix it").await;
+
+        agy.f.until_state(id, SessionState::Working).await;
+        assert_eq!(agy.unwritten(), 0);
+        until("the prompt on the trail", || {
+            agy.count(id, StepKind::Prompt) == 1
+        })
+        .await;
+        assert_the_first_prompt_is_recorded(&agy, id);
+    }
+
+    #[tokio::test]
+    async fn a_post_is_refused_while_the_store_takes_nothing_and_the_next_records_the_prompt() {
+        let (agy, id) = idle_before_its_first_prompt(ONE_PROMPT).await;
+        fail_next_writes(&agy.f, usize::MAX);
+        agy.types(id, "fix it").await;
+        agy.journaled(id, "PreInvocation").await;
+
+        let refused = post(agy.f.url(id), Some(agy.f.token(id)), "{}").await;
+
+        assert_eq!(refused, StatusCode::INTERNAL_SERVER_ERROR.as_u16());
+        let body = agy.f.record(id).unwrap().body;
+        assert_eq!(body.state, SessionState::Idle);
+        assert_eq!(body.conversation, None);
+        fail_next_writes(&agy.f, 0);
+        let taken = post(agy.f.url(id), Some(agy.f.token(id)), "{}").await;
+        assert_eq!(taken, StatusCode::NO_CONTENT.as_u16());
+        assert_eq!(agy.f.state(id), Some(SessionState::Working));
+        assert_the_first_prompt_is_recorded(&agy, id);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_prompt_the_store_did_not_take_is_recorded_on_the_next_minute() {
+        let mut agy = Agy::on_a_held_clock(ONE_PROMPT).await;
+        let id = agy.start(None).await;
+        agy.until_state(id, SessionState::Idle).await;
+        agy.loses_posts().await;
+        agy.types(id, "fix it").await;
+        agy.journaled(id, "PreInvocation").await;
+        fail_next_writes(&agy.f, 1);
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(Duration::from_secs(60)).await;
+        until_paused("the write that fails", || agy.unwritten() == 0).await;
+        assert_eq!(agy.f.state(id), Some(SessionState::Idle));
+        assert_eq!(agy.f.record(id).unwrap().body.conversation, None);
+
+        a_minute_passes(&agy, id, SessionState::Working).await;
+
+        until_paused("the prompt on the trail", || {
+            agy.count(id, StepKind::Prompt) == 1
+        })
+        .await;
+        assert_the_first_prompt_is_recorded(&agy, id);
+    }
+
+    #[tokio::test]
+    async fn an_exit_the_store_does_not_take_at_once_still_records_the_journal() {
+        let (mut agy, id) = idle_before_its_first_prompt(
+            "- wait_prompt\n- stop: {last_assistant_message: Done.}\n- exit: 0\n",
+        )
+        .await;
+        agy.loses_posts().await;
+        fail_next_writes(&agy.f, 2);
+
+        agy.types(id, "fix it").await;
+
+        agy.f.until_state(id, SessionState::Finished).await;
+        assert_eq!(agy.unwritten(), 0);
+        assert_the_first_prompt_is_recorded(&agy, id);
+        assert_eq!(agy.count(id, StepKind::Done), 1);
+        assert!(agy.folder(id).is_dir());
+    }
+
+    #[tokio::test]
+    async fn a_second_prompt_is_counted_once_and_not_again_after_a_restart() {
+        let mut agy = Agy::new(
+            "- wait_prompt
+- stop: {last_assistant_message: One.}
+- wait_prompt
+- stop: {last_assistant_message: Two.}
+- wait_line: never
+",
+        )
+        .await;
+        let choice = StartChoice {
+            origin: Some(Origin::Scheduled {
+                schedule: SCHEDULE,
+                slot: SLOT,
+            }),
+            limit_minutes: Some(45),
+            on_limit: Some(foundry_proto::settings::OnLimit::Notify),
+            ..StartChoice::default()
+        };
+        let id = agy.start_as(Some("fix it"), choice).await.unwrap();
+        until("the first turn's end", || {
+            agy.count(id, StepKind::Done) == 1
+        })
+        .await;
+        agy.types(id, "and this").await;
+        until("the second turn's end", || {
+            agy.count(id, StepKind::Done) == 2
+        })
+        .await;
+        let prompts = |agy: &Agy| -> Vec<TrailEvent> {
+            agy.events()
+                .into_iter()
+                .filter(|event| {
+                    matches!(event, TrailEvent::FirstPrompt { .. } | TrailEvent::Prompted)
+                })
+                .collect()
+        };
+        let both = [
+            TrailEvent::FirstPrompt { transcript: None },
+            TrailEvent::Prompted,
+        ];
+        until("both prompts", || prompts(&agy).len() >= 2).await;
+        assert_eq!(prompts(&agy), both);
+        assert_eq!(agy.count(id, StepKind::Prompt), 2);
+
+        agy.loses_posts().await;
+        agy.restarted().await;
+
+        assert_eq!(prompts(&agy), both);
+        assert_eq!(agy.count(id, StepKind::Prompt), 2);
+        assert_eq!(agy.count(id, StepKind::Done), 2);
+    }
+
+    #[tokio::test]
+    async fn a_stop_harvests_the_lessons_once_while_the_process_lives() {
+        use super::field_lessons::{append, lessons_to, runs, with_triage};
+
+        let agy = Agy::new(
+            "- wait_prompt
+- wait_line: go
+- stop: {last_assistant_message: Done.}
+- wait_line: never
+",
+        )
+        .await;
+        with_triage(&agy.f);
+        let recorder = lessons_to(&agy.f.sessions);
+        let id = agy.start(Some("fix it")).await;
+        agy.f.until_state(id, SessionState::Working).await;
+        append(&agy.f, id, "- one\n");
+        assert_eq!(runs(&agy.f), 0);
+
+        agy.types(id, "go").await;
+
+        until("the lesson to be sent", || recorder.texts() == ["- one"]).await;
+        agy.f.until_state(id, SessionState::Idle).await;
+        assert_eq!(runs(&agy.f), 1);
+        let again = post(agy.f.url(id), Some(agy.f.token(id)), "{}").await;
+        assert_eq!(again, StatusCode::NO_CONTENT.as_u16());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(runs(&agy.f), 1);
+        assert_eq!(recorder.texts(), ["- one"]);
+    }
+
+    #[tokio::test]
+    async fn a_restarted_daemon_keeps_the_folder_of_a_record_it_cannot_read() {
+        let mut agy = Agy::new(SHOWN).await;
+        let unreadable = SessionId::random();
+        let left = agy.with_folder(unreadable);
+        let gone = agy.with_folder(SessionId::random());
+        agy.unreadable_record(unreadable);
+
+        agy.restarted().await;
+
+        assert!(left.is_dir());
+        assert!(!gone.exists());
+    }
+
+    #[tokio::test]
+    async fn a_restarted_daemon_that_cannot_read_a_resume_marker_removes_no_folder() {
+        let mut agy = Agy::new(SHOWN).await;
+        let unknown = agy.with_folder(SessionId::random());
+        let marker = agy
+            .f
+            .data
+            .path()
+            .join("sessions")
+            .join(format!("{}.resumed", SessionId::random()));
+        std::fs::create_dir_all(&marker).unwrap();
+
+        agy.restarted().await;
+        assert!(unknown.is_dir());
+
+        std::fs::remove_dir(&marker).unwrap();
+        agy.restarted().await;
+        assert!(!unknown.exists());
+    }
+
+    #[tokio::test]
+    async fn a_process_that_ends_while_no_daemon_runs_is_recorded_from_its_journal() {
+        let (mut agy, id) = idle_before_its_first_prompt(
+            "- wait_prompt\n- stop: {last_assistant_message: Done.}\n- exit: 0\n",
+        )
+        .await;
+        agy.loses_posts().await;
+        agy.stopped();
+        agy.types(id, "fix it").await;
+        let terminal = agy.f.record(id).unwrap().body.terminal;
+        until("the terminal to end", || {
+            let terminal = lock(&agy.f.store).terminal(terminal).unwrap();
+            terminal.is_some_and(|terminal| has_ended(&terminal))
+        })
+        .await;
+        assert_eq!(agy.f.record(id).unwrap().body.conversation, None);
+
+        agy.f.sessions.adopt().await;
+
+        agy.f.until_state(id, SessionState::Finished).await;
+        assert_the_first_prompt_is_recorded(&agy, id);
+        assert_eq!(agy.count(id, StepKind::Done), 1);
+        assert_eq!(agy.said(id).as_deref(), Some("Done."));
     }
 }
 

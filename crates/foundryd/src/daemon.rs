@@ -2485,6 +2485,79 @@ mod tests {
             );
         }
 
+        fn installed(home: &Path) -> PathBuf {
+            let version = env!("CARGO_PKG_VERSION");
+            let folder = home.join("versions").join(version);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("foundryd"), "").unwrap();
+            update::point_current(home, version).unwrap();
+            folder.join("foundryd").canonicalize().unwrap()
+        }
+
+        #[tokio::test]
+        async fn a_node_run_through_current_puts_the_link_in_an_agy_sessions_commands() {
+            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            let home = dir.path();
+            make_home(&home.join("data")).unwrap();
+            let exe = installed(&home.join("data"));
+            let auth = home.join(".gemini/antigravity-cli");
+            std::fs::create_dir_all(&auth).unwrap();
+            std::fs::write(auth.join("fake-auth-status.json"), r#"{"loggedIn": true}"#).unwrap();
+            let script = home.join("script.yaml");
+            std::fs::write(&script, "- wait_line: go\n").unwrap();
+            let agy = vec![
+                "env".to_owned(),
+                format!("HOME={}", home.display()),
+                binary("foundry-fake-agent").display().to_string(),
+                "agy".to_owned(),
+                "--script".to_owned(),
+                script.display().to_string(),
+            ];
+            let node = build(NodeConfig {
+                exe,
+                holder: binary("foundry-holder"),
+                seams: Seams {
+                    agy: Some(agy),
+                    user_home: Some(home.to_path_buf()),
+                    ..Seams::default()
+                },
+                ..config(home)
+            })
+            .await
+            .unwrap();
+            let worktree = home.join("worktree");
+            std::fs::create_dir(&worktree).unwrap();
+
+            let id = node
+                .sessions
+                .start_chosen(
+                    foundry_proto::ids::WorkspaceId::random(),
+                    &worktree,
+                    "a-model",
+                    None,
+                    &sessions::StartChoice {
+                        provider: foundry_proto::factory::Provider::Antigravity,
+                        ..sessions::StartChoice::default()
+                    },
+                )
+                .await
+                .unwrap();
+
+            let folder = home.join(format!("data/agy/{id}"));
+            let written = [".agents/hooks.json", "settings.json"]
+                .map(|file| std::fs::read_to_string(folder.join(file)).unwrap());
+            let session = node.store.lock().unwrap().session(id).unwrap().unwrap();
+            node.api
+                .terminals
+                .close(session.body.terminal)
+                .await
+                .unwrap();
+            for held in written {
+                assert!(held.contains("/data/current/foundryd"), "{held}");
+                assert!(!held.contains("/versions/"), "{held}");
+            }
+        }
+
         #[tokio::test]
         async fn a_built_nodes_workspaces_hold_the_review_link_and_the_gateway() {
             let dir = tempfile::tempdir().unwrap();
