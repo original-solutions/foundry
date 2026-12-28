@@ -18474,8 +18474,6 @@ mod grok_sessions {
         let mut grok = Grok::new(PROMPTED).await;
         let (record, id, conversation) = grok.at_work(AccountStatus::Ready).await;
         let f = &mut grok.f;
-        f.server.abort();
-        let _ = (&mut f.server).await;
         let next = Sessions::new(
             f.me,
             f.store.clone(),
@@ -18489,8 +18487,8 @@ mod grok_sessions {
         Grok::holds(f);
         std::fs::remove_file(f.given_file(id)).unwrap();
 
-        f.sessions.adopt().await;
         served(f).await;
+        f.sessions.adopt().await;
 
         let given = std::fs::read_to_string(f.given_file(id)).unwrap_or_default();
         assert!(!given.contains(&f.key));
