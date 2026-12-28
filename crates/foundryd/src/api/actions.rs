@@ -994,7 +994,7 @@ pub(super) async fn close_terminal(
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
     let id = parse_id(&id, "terminal", TerminalId)?;
-    api.terminals.close(id).await?;
+    api.sessions.close_terminal(id).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
