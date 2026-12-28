@@ -272,12 +272,22 @@ impl Drop for Session {
 }
 
 fn stty(tty: &File, args: &[&str]) -> Option<String> {
-    let done = Command::new("stty")
+    let mut command = Command::new("stty");
+    command
         .args(args)
         .stdin(tty.try_clone().ok()?)
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+        .stderr(Stdio::null());
+    // SAFETY: the hook runs in the forked child before exec, and makes only the
+    // async-signal-safe `signal` call.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::signal(libc::SIGTTOU, libc::SIG_IGN) == libc::SIG_ERR {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let done = command.output().ok()?;
     let said = String::from_utf8_lossy(&done.stdout).trim().to_string();
     done.status.success().then_some(said)
 }
@@ -3103,6 +3113,18 @@ mod rig {
         assert!(nix::sys::signal::killpg(group, None).is_ok());
         drop(session);
         assert!(nix::sys::signal::killpg(group, None).is_err());
+    }
+
+    #[test]
+    fn a_session_starts_from_a_background_job_of_a_terminal() {
+        let test = "rig::a_dropped_session_ends_its_process";
+        let job = "set -m; \"$0\" --exact \"$1\" & wait \"$!\"";
+        let mut argv = ["/bin/sh", "-c", job].map(OsString::from).to_vec();
+        argv.extend([std::env::current_exe().unwrap().into(), test.into()]);
+        let session = Session::spawned(&argv, Path::new("/"), &[]);
+        until(STARTUP, || session.over().then_some(())).expect("the job is stopped");
+        session.drained();
+        assert!(session.tail().contains("1 passed"), "{}", session.tail());
     }
 
     #[test]
