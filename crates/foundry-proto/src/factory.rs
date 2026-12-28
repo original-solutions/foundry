@@ -1221,6 +1221,7 @@ pub enum Provider {
     Claude,
     Codex,
     Antigravity,
+    Grok,
     #[serde(other)]
     Unknown,
 }
@@ -1235,6 +1236,7 @@ impl Provider {
             Provider::Claude => "claude",
             Provider::Codex => "codex",
             Provider::Antigravity => "antigravity",
+            Provider::Grok => "grok",
             Provider::Unknown => "unknown",
         }
     }
@@ -1329,6 +1331,8 @@ pub const CODEX_OPEN: CodexOpen = CodexOpen {
 };
 
 pub const ANTIGRAVITY_OPEN: bool = false;
+
+pub const GROK_OPEN: bool = false;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
@@ -7511,6 +7515,47 @@ pub(crate) mod tests {
                     serde_json::from_str::<serde_json::Value>(text).unwrap()
                 );
             }
+        }
+    }
+
+    mod grok {
+        use super::*;
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum OlderProvider {
+            Claude,
+            Codex,
+            Antigravity,
+            #[serde(other)]
+            Unknown,
+        }
+
+        #[test]
+        fn grok_is_written_as_its_own_word_and_round_trips() {
+            assert_eq!(serde_json::to_value(Provider::Grok).unwrap(), "grok");
+            assert_eq!(Provider::Grok.as_str(), "grok");
+            assert!(!Provider::Grok.is_claude());
+            assert_round_trip(&Provider::Grok);
+        }
+
+        #[test]
+        fn an_older_build_reads_grok_as_a_provider_it_does_not_know() {
+            for (provider, older) in [
+                (Provider::Grok, OlderProvider::Unknown),
+                (Provider::Claude, OlderProvider::Claude),
+                (Provider::Codex, OlderProvider::Codex),
+                (Provider::Antigravity, OlderProvider::Antigravity),
+            ] {
+                let written = serde_json::to_string(&provider).unwrap();
+                let read: OlderProvider = serde_json::from_str(&written).unwrap();
+                assert_eq!(read, older);
+            }
+        }
+
+        #[test]
+        fn nobody_can_use_grok_yet() {
+            const { assert!(!GROK_OPEN) };
         }
     }
 

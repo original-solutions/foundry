@@ -96,6 +96,8 @@ pub(super) fn is_refusal(error: &TrackerError) -> bool {
 
 const REREAD_FLOOR: Duration = Duration::from_secs(5 * 60);
 const GATE_VERDICT: &str = "the gate's verdict";
+const SESSION_START: &str = "the gate session's start";
+const CRITERIA_CHANGED: &str = "the issue's acceptance criteria changed since the gate was placed";
 
 pub(super) struct Budget {
     since: Option<(u64, u64)>,
@@ -1089,6 +1091,10 @@ impl Gate<'_, '_> {
             if let Some(step) = self.waits_to_hear(fleet_machine(target)?)? {
                 return Ok(step);
             }
+            let issue_body = self.attempt_issue_body()?;
+            if !self.has_the_criteria(&issue_body, &req.criteria)? {
+                return self.session_lost(req, CRITERIA_CHANGED);
+            }
             let start = GateStart {
                 project: ctx.project.id,
                 model: ctx.settings.fleet.model.clone(),
@@ -1097,7 +1103,7 @@ impl Gate<'_, '_> {
             match ctx.worker()?.start_gate_session(
                 workspace,
                 start,
-                messages::gate_session_first(BODY_PATH, &req.criteria, runs),
+                messages::gate_session_first(BODY_PATH, &req.criteria, &issue_body, runs),
             ) {
                 Ok(session) => self.write(
                     &Step::GateSessionStarted {
@@ -1125,6 +1131,17 @@ impl Gate<'_, '_> {
             }
         }
         Ok(GateStep::Running)
+    }
+
+    fn has_the_criteria(&self, issue_body: &str, placed: &[String]) -> Result<bool, RunError> {
+        let current = receipt::criteria(issue_body);
+        if placed.is_empty() || current == placed {
+            return Ok(true);
+        }
+        let as_the_ledger_holds = |criteria: &[String]| {
+            self.hidden(&serde_json::json!(criteria).to_string(), SESSION_START)
+        };
+        Ok(as_the_ledger_holds(&current)? == as_the_ledger_holds(placed)?)
     }
 
     fn read_session(

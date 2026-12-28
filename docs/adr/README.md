@@ -168,3 +168,5 @@
 - [166. A failed Codex request is read as a StopFailure of a seat or a build](0166-a-failed-codex-request-is-read-as-a-stopfailure-of-a-seat-or-a-build.md)
 - [167. A removal, a refused edit and four small rules have one owner](0167-a-removal-an-edit-refusal-and-four-small-rules-have-one-owner.md)
 - [168. A dismissed card is a shared setting, named by its kind and its subject](0168-a-dismissed-card-is-a-shared-setting-named-by-kind-and-subject.md)
+- [169. A close or an archive ends a person's session as finished](0169-a-close-or-an-archive-ends-a-persons-session-as-finished.md)
+- [170. Signing in installs a missing CLI](0170-signing-in-installs-a-missing-cli.md)

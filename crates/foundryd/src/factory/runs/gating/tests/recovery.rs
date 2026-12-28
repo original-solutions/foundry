@@ -681,6 +681,55 @@ mod foundrys_own {
         assert_eq!(none.gates_free, 0);
     }
 
+    fn no_slot(rig: &Rig, run: &RunId) -> GateStep {
+        let mut none = Slots {
+            runs_free: 1,
+            gates_free: 0,
+        };
+        advance(
+            &rig.ctx(),
+            run,
+            &shared(),
+            &mut none,
+            &crate::factory::placing::Alone,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_run_still_queued_whose_clock_runs_again_is_queued_again_in_its_old_place() {
+        let (rig, run, _hub) = built();
+        rig.step(&run, "gate-queued 1 gate 1000");
+        rig.ledger
+            .write(
+                &run,
+                &Event::StepChanged {
+                    step: "machine-wait-over".into(),
+                },
+                &Cause::new(CauseStep::Advance, "session-ended"),
+            )
+            .unwrap();
+        assert!(read_progress(&rig.events(&run)).clock_runs());
+        for _ in 0..2 {
+            assert_eq!(no_slot(&rig, &run), GateStep::Queued);
+            assert_eq!(step_count(&rig, &run, "gate-queued "), 2);
+            assert_eq!(step_count(&rig, &run, "gate-queued 1 gate 1000"), 2);
+            assert!(read_progress(&rig.events(&run)).gate_queue_holds);
+        }
+    }
+
+    #[test]
+    fn a_session_the_gate_finds_at_work_is_back_in_the_time_limit() {
+        let (mut rig, run, _hub) = built();
+        rig.step(&run, "gate-queued 1 gate 1000");
+        show(&mut rig, &run, SessionState::Working, 1, &[]);
+        for _ in 0..2 {
+            assert_eq!(no_slot(&rig, &run), GateStep::NotReady);
+            assert_eq!(step_count(&rig, &run, "machine-wait-over"), 1);
+            assert!(read_progress(&rig.events(&run)).clock_runs());
+        }
+    }
+
     #[test]
     fn two_runs_in_one_pass_with_one_gate_slot_place_one_gate() {
         let (mut rig, run, hub) = built();

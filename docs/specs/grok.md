@@ -2,7 +2,7 @@
 
 Product: Foundry, a dark software factory that also runs manual sessions.
 
-Status: draft. See [docs/specs/README.md](README.md) for build status. This is step 3 of [optional-gateway.md](optional-gateway.md). It fits Grok Build (`grok`) to the shape in [agent-providers.md](agent-providers.md). It rests on the user guide that ships with Grok Build 1.0.116, read on 2026-12-27. The contract tests below settled what the guide leaves open. They were run on 2026-12-28 with 1.0.116, on macOS and Linux, and [grok-contract.md](../grok-contract.md) has every result. Tom approves this spec by merging its pull request. On 2026-12-28 he decided that a Grok session starts without asking for permission (GK6).
+Status: building. See [docs/specs/README.md](README.md) for build status. This is step 3 of [optional-gateway.md](optional-gateway.md). It fits Grok Build (`grok`) to the shape in [agent-providers.md](agent-providers.md). It rests on the user guide that ships with Grok Build 1.0.116, read on 2026-12-27. The contract tests below settled what the guide leaves open. They were run on 2026-12-28 with 1.0.116, on macOS and Linux, and [grok-contract.md](../grok-contract.md) has every result. Tom approves this spec by merging its pull request. On 2026-12-28 he decided that a Grok session starts without asking for permission (GK6).
 
 ## Why
 
@@ -63,7 +63,7 @@ agent-providers.md left Grok out because four things were `unknown` in xAI's web
 |---|---|
 | `SessionStart` | Idle when Starting |
 | `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure` | Working |
-| `PreToolUse` for the question tool (`ask_user_question` or `AskQuestion`) | Waiting for you, from Starting, Working or Stuck. Its `PostToolUse` makes it Working again |
+| `PreToolUse` for the question tool (`ask_user_question` or `AskQuestion`) | Waiting for you. The main agent's question does this from any live state, Idle too, since it shows that a turn runs. A subagent's does it from Starting, Working or Stuck only. Its `PostToolUse` makes it Working again. No question is kept in a file, as a factory session's is: no Grok session is a factory session (Out) |
 | `Notification` with `permission_prompt` | Waiting for you, from Starting, Working or Stuck, as for Claude |
 | `Notification` with `idle_prompt` | Idle, from Working or Stuck only, and it completes no turn. It is the only sign of a turn that sent none of the three reports below. Claude's `IdleNotice` changes no state, so this is a hook of its own (*new*) |
 | `Stop` with `reason: "end_turn"` | Idle, with the last message |

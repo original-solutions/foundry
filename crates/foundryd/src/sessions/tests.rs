@@ -8169,8 +8169,8 @@ mod codex_sessions {
         assert_eq!(mode & 0o777, 0o600);
         let table = c.table(id);
         assert_eq!(table["model_reasoning_effort"].as_str(), Some("high"));
-        assert_eq!(table["approval_policy"].as_str(), Some("on-request"));
-        assert_eq!(table["sandbox_mode"].as_str(), Some("workspace-write"));
+        assert_eq!(table["approval_policy"].as_str(), Some("never"));
+        assert_eq!(table["sandbox_mode"].as_str(), Some("danger-full-access"));
         let stop = table["hooks"]["Stop"][0]["hooks"][0]["command"].as_str();
         assert!(
             stop.unwrap()
@@ -8527,6 +8527,85 @@ mod codex_sessions {
             Some("high")
         );
         assert!(!c.profile(old).exists());
+    }
+
+    mod unasked {
+        use foundry_proto::ids::ScheduleId;
+        use foundry_proto::units::EpochMs;
+
+        use super::*;
+
+        async fn assert_never_asks(c: &Codex, id: SessionId) {
+            let table = c.table(id);
+            assert_eq!(table["approval_policy"].as_str(), Some("never"));
+            assert_eq!(table["sandbox_mode"].as_str(), Some("danger-full-access"));
+            assert!(!table.contains_key("default_permissions"));
+            let seen = seen(&c.f, id).await;
+            assert!(
+                seen.contains("ARG=--dangerously-bypass-hook-trust"),
+                "{seen}"
+            );
+            assert!(!seen.contains("ARG=--sandbox"), "{seen}");
+            assert!(
+                !seen.contains("ARG=--dangerously-bypass-approvals-and-sandbox"),
+                "{seen}"
+            );
+        }
+
+        async fn assert_start_and_resume_never_ask(key: Option<codex::Key>) {
+            let c = Codex::new().await;
+            let old = c.settled(key).await;
+            assert_never_asks(&c, old).await;
+            c.rewrite(old, |body| body.transcript = None);
+
+            let outcome = c.resumed(old).await;
+
+            assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+            assert_never_asks(&c, c.replacement(old).id).await;
+        }
+
+        #[tokio::test]
+        async fn a_start_and_a_resume_on_a_subscription_never_ask() {
+            assert_start_and_resume_never_ask(None).await;
+        }
+
+        #[tokio::test]
+        async fn a_start_and_a_resume_on_a_key_never_ask() {
+            assert_start_and_resume_never_ask(Some(key(None))).await;
+        }
+
+        #[tokio::test]
+        async fn a_start_and_a_resume_on_an_endpoint_never_ask() {
+            assert_start_and_resume_never_ask(Some(key(Some("https://own.example/v1")))).await;
+        }
+
+        #[tokio::test]
+        async fn a_start_from_a_schedule_is_refused_before_it_writes_a_profile() {
+            let c = Codex::new().await;
+            let choice = StartChoice {
+                provider: Provider::Codex,
+                account: Some(c.account(None).identity),
+                origin: Some(Origin::Scheduled {
+                    schedule: ScheduleId(uuid::Uuid::from_u128(0xc0de_c5e6)),
+                    slot: EpochMs(1_766_400_000_000),
+                }),
+                ..StartChoice::default()
+            };
+
+            let refused =
+                c.f.sessions
+                    .start_chosen(c.workspace, c.f.worktree.path(), MODEL, None, &choice)
+                    .await;
+
+            match refused {
+                Err(SessionError::Refused(why)) => {
+                    assert_eq!(why, "A Codex session cannot start from a schedule.");
+                }
+                other => panic!("not refused: {other:?}"),
+            }
+            assert_eq!(c.profiles(), 0);
+            assert_eq!(session_records(&c.f.store, c.f.me), 0);
+        }
     }
 
     #[tokio::test]
@@ -14283,6 +14362,95 @@ pub(super) mod issued_keys {
     }
 }
 
+mod clean_close_on_archive {
+    use std::sync::atomic::Ordering;
+
+    use super::*;
+
+    async fn ended(f: &Fixture, id: SessionId) -> Option<SessionState> {
+        until("the session to end", || {
+            f.state(id).is_some_and(|state| state.is_ended())
+        })
+        .await;
+        f.state(id)
+    }
+
+    #[tokio::test]
+    async fn a_close_of_a_stuck_sessions_terminal_ends_it_as_finished() {
+        let f = Fixture::new(
+            "
+- hook: {event: SessionStart}
+- hook: {event: UserPromptSubmit}
+- wait_input
+",
+        )
+        .await;
+        let id = f.start().await;
+        f.until_state(id, SessionState::Working).await;
+        let terminal = f.record(id).unwrap().body.terminal;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        tokio::time::pause();
+        settle().await;
+        tokio::time::advance(STUCK_AFTER + Duration::from_secs(1)).await;
+        until_paused("the session to be stuck", || {
+            f.state(id) == Some(SessionState::Stuck)
+        })
+        .await;
+        tokio::time::resume();
+
+        f.sessions.close_terminal(terminal).await.unwrap();
+
+        assert_eq!(ended(&f, id).await, Some(SessionState::Finished));
+    }
+
+    #[tokio::test]
+    async fn a_close_dropped_midway_still_lowers_the_count_and_ends_the_session_as_finished() {
+        let f = Fixture::new("- wait_input\n").await;
+        let id = f.start().await;
+        let terminal = f.record(id).unwrap().body.terminal;
+        let live = f.sessions.inner.live(id).unwrap();
+        let (entered, keeping) = tokio::sync::oneshot::channel::<()>();
+        let (release, held) = tokio::sync::oneshot::channel::<()>();
+        let kept = tokio::spawn({
+            let terminals = f.terminals.clone();
+            async move {
+                terminals
+                    .keep_file(terminal, move |folder| async move {
+                        entered.send(()).unwrap();
+                        held.await.unwrap();
+                        Ok(folder)
+                    })
+                    .await
+            }
+        });
+        keeping.await.unwrap();
+
+        let mut close = Box::pin(f.sessions.close_terminal(terminal));
+        let mut raised = false;
+        for _ in 0..2000 {
+            let polled =
+                std::future::poll_fn(|cx| std::task::Poll::Ready(close.as_mut().poll(cx))).await;
+            assert!(polled.is_pending(), "the close ended while it was held");
+            if live.ending_on_purpose.load(Ordering::SeqCst) > 0 {
+                raised = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert!(raised, "the close never raised the count");
+        drop(close);
+        assert_eq!(live.ending_on_purpose.load(Ordering::SeqCst), 1);
+        release.send(()).unwrap();
+        kept.await.unwrap().unwrap().unwrap();
+
+        assert_eq!(ended(&f, id).await, Some(SessionState::Finished));
+        until("the count to fall back", || {
+            live.ending_on_purpose.load(Ordering::SeqCst) == 0
+        })
+        .await;
+    }
+}
+
 mod limit {
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -16984,9 +17152,15 @@ mod antigravity_sessions {
     }
 
     const ONE_PROMPT: &str = "- wait_prompt\n- wait_line: never\n";
+    const NO_STATUS_LINE: &str = r#"for given in "$@"; do case "$given" in */settings.json) echo '{}' > "$given";; esac; done"#;
 
     async fn idle_before_its_first_prompt(script: &str) -> (Agy, SessionId) {
+        idle_after(script, "").await
+    }
+
+    async fn idle_after(script: &str, before: &str) -> (Agy, SessionId) {
         let agy = Agy::new(script).await;
+        agy.runs(before);
         let id = agy.start(None).await;
         agy.f.until_state(id, SessionState::Idle).await;
         assert_eq!(agy.f.record(id).unwrap().body.conversation, None);
@@ -16994,8 +17168,16 @@ mod antigravity_sessions {
     }
 
     fn assert_the_conversation_is_recorded(agy: &Agy, id: SessionId) {
-        let conversation = agy.f.record(id).unwrap().body.conversation;
-        assert!(conversation.is_some_and(|held| agy.journal(id).contains(&held)));
+        let body = agy.f.record(id).unwrap().body;
+        let journal = agy.journal(id);
+        assert!(
+            body.conversation
+                .as_ref()
+                .is_some_and(|held| journal.contains(held)),
+            "the {:?} record holds the conversation {:?}, and the journal holds:\n{journal}",
+            body.state,
+            body.conversation,
+        );
     }
 
     fn assert_the_first_prompt_is_recorded(agy: &Agy, id: SessionId) {
@@ -17169,18 +17351,36 @@ mod antigravity_sessions {
 
     #[tokio::test]
     async fn a_first_prompt_the_store_does_not_take_at_once_is_recorded_by_the_same_post() {
-        let (agy, id) = idle_before_its_first_prompt(ONE_PROMPT).await;
+        let (agy, id) = idle_after(ONE_PROMPT, NO_STATUS_LINE).await;
         fail_next_writes(&agy.f, 2);
 
         agy.types(id, "fix it").await;
 
         agy.f.until_state(id, SessionState::Working).await;
         assert_eq!(agy.unwritten(), 0);
-        until("the prompt on the trail", || {
-            agy.count(id, StepKind::Prompt) == 1
+        assert_the_first_prompt_is_recorded(&agy, id);
+        let journal = agy.journal(id);
+        assert_eq!(journal.lines().count(), 2, "{journal}");
+    }
+
+    #[tokio::test]
+    async fn a_first_prompt_records_its_conversation_after_the_status_line_said_working() {
+        let (agy, id) = idle_before_its_first_prompt(ONE_PROMPT).await;
+
+        agy.types(id, "fix it").await;
+
+        until("the conversation in the record", || {
+            agy.f.record(id).unwrap().body.conversation.is_some()
         })
         .await;
+        assert_eq!(agy.f.state(id), Some(SessionState::Working));
         assert_the_first_prompt_is_recorded(&agy, id);
+        let journal = agy.journal(id);
+        let before_the_hook = journal.split("PreInvocation").next().unwrap();
+        assert!(
+            before_the_hook.contains(r#""agent_state":"working""#),
+            "{journal}"
+        );
     }
 
     #[tokio::test]
@@ -17386,6 +17586,82 @@ mod antigravity_sessions {
 
         agy.f.until_state(id, SessionState::Finished).await;
         assert_the_conversation_is_recorded(&agy, id);
+    }
+}
+
+mod grok {
+    use foundry_proto::factory::Provider;
+
+    use super::unsettle::{ended, put};
+    use super::*;
+
+    const SHUT: &str = "This build cannot run Grok yet.";
+
+    fn refused<T: std::fmt::Debug>(result: Result<T, SessionError>) {
+        let Err(SessionError::Refused(said)) = result else {
+            panic!("{result:?}");
+        };
+        assert_eq!(said, SHUT);
+    }
+
+    fn terminals(f: &Fixture) -> usize {
+        std::fs::read_dir(f.data.path().join("terminals")).map_or(0, Iterator::count)
+    }
+
+    #[tokio::test]
+    async fn a_start_that_reaches_the_sessions_is_refused_and_leaves_nothing() {
+        let f = Fixture::new("- wait_input\n").await;
+
+        refused(
+            f.sessions
+                .start_chosen(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    MODEL,
+                    None,
+                    &StartChoice {
+                        provider: Provider::Grok,
+                        ..StartChoice::default()
+                    },
+                )
+                .await,
+        );
+
+        assert_eq!(session_records(&f.store, f.me), 0);
+        assert_eq!(terminals(&f), 0, "a terminal was started");
+        assert!(f.sessions.briefs().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_resume_that_reaches_the_sessions_is_refused_and_leaves_its_record() {
+        let f = Fixture::new("- wait_input\n").await;
+        let id = put(
+            &f,
+            f.me,
+            false,
+            Session {
+                provider: Provider::Grok,
+                ..ended(&f)
+            },
+        );
+        let before = f.record(id).unwrap();
+        let sessions = &f.sessions;
+        let worktree = f.worktree.path();
+
+        refused(
+            sessions
+                .unsettle(
+                    id,
+                    |_, _| async { panic!("nothing is restored") },
+                    |resume| async move { sessions.start_resumed(worktree, &resume).await },
+                )
+                .await,
+        );
+
+        assert_eq!(f.record(id).unwrap(), before);
+        assert_eq!(session_records(&f.store, f.me), 1);
+        assert_eq!(terminals(&f), 0, "a terminal was started");
+        assert!(f.sessions.briefs().is_empty());
     }
 }
 

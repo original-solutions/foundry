@@ -13,11 +13,11 @@
 //! Where it differs from the runner:
 //!
 //! - `worked_ms` counts the time in `triage` and `building`, less the time a gate ran (from its
-//!   `gate_checkout`) and the time the required checks were waited for (from the `gate-passed`
-//!   step, or an attempt gated in CI's `ci-waiting` step), through
-//!   [`elapsed_ms`](crate::factory::text::elapsed_ms), so a clock that stepped back adds nothing.
-//!   The runner stops counting once a pull request is reported; Foundry does not (spec,
-//!   `limits.minutes`), so a session that hangs on a gate failure sent back still counts.
+//!   `gate_checkout`), the time the run waited in the gate queue (from its `gate-queued` step) and
+//!   the time the required checks were waited for (from the `gate-passed` step, or an attempt
+//!   gated in CI's `ci-waiting` step), through [`elapsed_ms`](crate::factory::text::elapsed_ms),
+//!   so a clock that stepped back adds nothing. The runner stops counting once a pull request is
+//!   reported; Foundry does not, so a session that hangs on a gate failure sent back still counts.
 //! - A model is read as the launch line records it, `model_instance`, `model` and
 //!   `model_options`, with no T3 thread behind it.
 //! - [`run_names`] does not read a branch back from a worktree path: a Foundry launch line
@@ -46,6 +46,9 @@ use crate::factory::worker::{FleetView, Target};
 
 /// The cause reason of a re-gate's `gate-passed` step with nothing cut short before it to repair.
 pub const GATE_PASSED_CLEAN: &str = "gate-passed-clean";
+pub const SESSION_AT_WORK: &str = "session-at-work";
+pub const SESSION_ENDED: &str = "session-ended";
+pub const GATE_QUEUE_LEFT: &str = "gate-queue-left";
 /// The cause reason of the `checks_read` line written when the wait for the checks ran out.
 pub const CHECKS_TIMED_OUT: &str = "checks-timed-out";
 
@@ -349,14 +352,15 @@ pub struct Seen {
     /// Every branch a `branch_bound` line names: a branch the session made, whose pull request `advance` bound.
     pub bound_branches: Vec<String>,
     /// Milliseconds spent in `triage` and `building` in stints that have ended, less the time a
-    /// gate ran and the time the required checks were waited for.
+    /// gate ran, the time spent in the gate queue and the time the required checks were waited for.
     pub worked_ms: u64,
     /// The periods `worked_ms` is made of since the last time a pull request came back to
     /// building, as (start, end) in milliseconds.
     pub worked_periods: Vec<(u64, u64)>,
-    /// When the stint that is running began; `None` when the run is not working, or a gate or a
-    /// wait for checks is running.
+    /// When the stint that is running began; `None` when the run is not working, or a gate, a
+    /// wait in the gate queue or a wait for checks is running.
     pub working_since: Option<u64>,
+    pub gate_queue_holds: bool,
     /// The attempts that have a `gate_command` line.
     pub command_attempts: BTreeSet<u32>,
     /// The attempts that were sent back into the session.
@@ -437,6 +441,10 @@ pub struct Current {
 }
 
 impl Seen {
+    pub fn clock_runs(&self) -> bool {
+        self.working_since.is_some() && working(self.state)
+    }
+
     pub fn nothing_live(&self) -> Seen {
         Seen {
             current: None,
@@ -713,9 +721,9 @@ impl Waits {
     }
 }
 
-/// The time a run has worked, counted in stints. A gate running, or the required checks being
-/// waited for, `hold`s the clock: the stint so far is added and nothing counts until the hold
-/// ends. Every span goes through [`elapsed_ms`], so a clock that stepped back adds nothing.
+/// The time a run has worked, counted in stints. A gate, a wait in the gate queue or a wait for the
+/// checks `hold`s the clock: the stint so far is added and nothing counts until the hold ends.
+/// Every span goes through [`elapsed_ms`], so a clock that stepped back adds nothing.
 #[derive(Default)]
 struct Worked {
     ms: u64,
@@ -723,12 +731,16 @@ struct Worked {
     /// The periods `ms` was added from since the last reset, as (start, end).
     periods: Vec<(u64, u64)>,
     woken: bool,
+    queued: bool,
+    queue_stopped_it: bool,
 }
 
 impl Worked {
     /// Adds the stint that is running up to `at`, and stops counting.
     fn stop(&mut self, at: u64) {
         self.woken = false;
+        self.queued = false;
+        self.queue_stopped_it = false;
         if let Some(since) = self.since.take() {
             let spent = elapsed_ms(since, at);
             if spent > 0 {
@@ -743,6 +755,35 @@ impl Worked {
         self.stop(at);
     }
 
+    fn queue(&mut self, at: u64) {
+        let stopped_it = if self.queued {
+            self.queue_stopped_it
+        } else {
+            self.since.is_some()
+        };
+        self.hold(at);
+        self.queued = true;
+        self.queue_stopped_it = stopped_it;
+    }
+
+    fn leave_queue(&mut self, at: u64) {
+        if !self.queued {
+            return;
+        }
+        if self.queue_stopped_it {
+            self.since.get_or_insert(at);
+            self.woken = false;
+            self.queued = false;
+            self.queue_stopped_it = false;
+        } else {
+            self.stop(at);
+        }
+    }
+
+    fn queue_holds(&self) -> bool {
+        self.queued && self.since.is_none()
+    }
+
     fn resume(&mut self, at: u64) {
         if self.since.is_none() {
             self.since = Some(at);
@@ -752,7 +793,10 @@ impl Worked {
 
     fn turn_read(&mut self, at: u64) {
         if self.woken {
+            let (queued, stopped_it) = (self.queued, self.queue_stopped_it);
             self.stop(at);
+            self.queued = queued;
+            self.queue_stopped_it = stopped_it;
         }
     }
 }
@@ -1055,6 +1099,28 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     // An attempt gated in CI waits for its checks: the time is the factory's.
                     worked.hold(ms);
                 }
+                if matches!(typed, Step::GateQueued { .. }) && working(seen.state) {
+                    worked.queue(ms);
+                }
+                if typed == Step::MachineWaitOver && worked.queue_holds() {
+                    match cause_text(&event.cause, "reason") {
+                        Some(SESSION_AT_WORK | SESSION_ENDED) => worked.resume(ms),
+                        Some(GATE_QUEUE_LEFT) => worked.leave_queue(ms),
+                        _ => {}
+                    }
+                }
+                if matches!(
+                    typed,
+                    Step::GateRequested { .. }
+                        | Step::GateSessionRequested { .. }
+                        | Step::RulingGateRequested { .. }
+                        | Step::ReviewRequested { .. }
+                        | Step::ReviewSessionRequested { .. }
+                        | Step::CouncilRequested { .. }
+                        | Step::GateCreated { .. }
+                ) {
+                    worked.leave_queue(ms);
+                }
                 if let Some(waiting) = ci_waiting_of(&typed) {
                     ci_attempts.insert(waiting.attempt);
                 }
@@ -1307,8 +1373,8 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     seen.last_pr = Some(PullRequest { pr, url });
                     seen.pr_reported = true;
                     seen.pr_reported_ms = Some(ms);
-                    // The clock goes on: unlike the runner, a reported pull request does not
-                    // stop it. Only a gate that runs or checks that are waited for do.
+                    // The clock goes on: unlike the runner, a reported pull request does not stop
+                    // it. A gate that runs, a wait in the gate queue or a wait for the checks does.
                 }
             }
             names::PR_ADOPTED => seen.pr_adopted_ms = Some(ms),
@@ -1617,6 +1683,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
         (Some(k), Some(open)) if open.is_empty() => Some(k),
         _ => None,
     };
+    seen.gate_queue_holds = worked.queue_holds();
     seen.worked_ms = worked.ms;
     seen.worked_periods = worked.periods;
     seen.working_since = worked.since;
@@ -3220,6 +3287,326 @@ mod tests {
                 ])
                 .stop_requested
             );
+        }
+    }
+
+    mod gate_queue_hold {
+        use super::*;
+
+        const HEAD: &str = "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567";
+
+        fn queued(kind: &str) -> Line {
+            step(12 * MINUTE, &format!("gate-queued 1 {kind} 1000"))
+        }
+
+        fn over(ms: u64, reason: &str) -> Line {
+            with_cause(
+                step(ms, "machine-wait-over"),
+                json!({"step": "advance", "reason": reason}),
+            )
+        }
+
+        fn at_work(ms: u64) -> Line {
+            over(ms, "session-at-work")
+        }
+
+        fn queued_then(then: Vec<Line>) -> Seen {
+            let to_queue = vec![
+                line(0, "claimed", json!({})),
+                moved(0, "ready", "triage"),
+                moved(0, "triage", "building"),
+                line(
+                    10 * MINUTE,
+                    "pr_opened",
+                    json!({"pr": 12, "url": "https://github.com/rawphp/softfac/pull/12"}),
+                ),
+                queued("gate"),
+            ];
+            seen_of(&plus(&to_queue, then))
+        }
+
+        #[test]
+        fn time_in_the_gate_queue_is_not_worked_and_the_time_before_it_is() {
+            for kind in ["gate", "review", "council"] {
+                let seen = seen_of(&[
+                    line(0, "claimed", json!({})),
+                    moved(0, "ready", "triage"),
+                    moved(0, "triage", "building"),
+                    queued(kind),
+                ]);
+                assert_eq!(seen.worked_ms, 12 * MINUTE, "{kind}");
+                assert_eq!(seen.working_since, None, "{kind}");
+                assert_eq!(
+                    worked_ms_at(&seen, 5000 * MINUTE, &[]),
+                    12 * MINUTE,
+                    "{kind}"
+                );
+            }
+        }
+
+        #[test]
+        fn work_that_starts_again_after_the_queue_counts() {
+            for then in [
+                line(
+                    50 * MINUTE,
+                    "gate_sent_back",
+                    json!({"attempt": 1, "run_ordinal": 1}),
+                ),
+                step(50 * MINUTE, "gate-sending 1 1"),
+                step(50 * MINUTE, "send-typed forward-comment c1"),
+                launched(50 * MINUTE),
+            ] {
+                let seen = queued_then(vec![then]);
+                assert_eq!(seen.worked_ms, 12 * MINUTE);
+                assert_eq!(seen.working_since, Some(50 * MINUTE));
+                assert_eq!(worked_ms_at(&seen, 57 * MINUTE, &[]), 19 * MINUTE);
+            }
+        }
+
+        fn exits() -> [String; 7] {
+            let id = "00000000-0000-0000-0000-0000000006a7";
+            [
+                format!("gate-requested 1 1 {HEAD} {HEAD} target"),
+                format!("gate-session-requested 1 1 {HEAD} {HEAD} target"),
+                format!("ruling-gate-requested 2 1 {HEAD} target 1"),
+                format!("review-requested 1 1 {HEAD} target"),
+                format!("review-session-requested 1 1 {HEAD} target {id}"),
+                format!("council-requested 1 1 {HEAD} target {id} 1"),
+                format!("gate-created 1 {id}"),
+            ]
+        }
+
+        #[test]
+        fn a_slot_that_frees_ends_the_wait_and_the_time_after_it_counts() {
+            for exit in exits() {
+                for (before, worked) in [
+                    (vec![], 12),
+                    (
+                        vec![at_work(30 * MINUTE), step(35 * MINUTE, "turn-read 2")],
+                        17,
+                    ),
+                ] {
+                    let mut then = before;
+                    then.push(step(50 * MINUTE, &exit));
+                    then.push(step(51 * MINUTE, "turn-read 3"));
+                    let seen = queued_then(then);
+                    assert_eq!(seen.worked_ms, worked * MINUTE, "{exit}");
+                    assert_eq!(seen.working_since, Some(50 * MINUTE), "{exit}");
+                    assert!(!seen.gate_queue_holds, "{exit}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_slot_given_after_the_place_in_the_queue_is_written_again_still_counts() {
+            for exit in exits() {
+                let seen = queued_then(vec![
+                    step(20 * MINUTE, "gate-queued 1 gate 2000"),
+                    step(50 * MINUTE, &exit),
+                ]);
+                assert_eq!(seen.worked_ms, 12 * MINUTE, "{exit}");
+                assert_eq!(seen.working_since, Some(50 * MINUTE), "{exit}");
+            }
+        }
+
+        #[test]
+        fn a_slot_given_while_the_session_is_at_work_leaves_its_clock_running() {
+            for exit in exits() {
+                let seen = queued_then(vec![
+                    at_work(30 * MINUTE),
+                    step(50 * MINUTE, &exit),
+                    step(51 * MINUTE, "turn-read 2"),
+                ]);
+                assert_eq!(seen.worked_ms, 12 * MINUTE, "{exit}");
+                assert_eq!(seen.working_since, Some(30 * MINUTE), "{exit}");
+            }
+        }
+
+        #[test]
+        fn a_gate_that_moves_on_after_its_slot_is_given_keeps_the_clock_running() {
+            for (first, next) in exits().iter().flat_map(|a| exits().map(|b| (a.clone(), b))) {
+                let seen = queued_then(vec![step(50 * MINUTE, &first), step(55 * MINUTE, &next)]);
+                assert_eq!(seen.worked_ms, 12 * MINUTE, "{first}, {next}");
+                assert_eq!(seen.working_since, Some(50 * MINUTE), "{first}, {next}");
+            }
+        }
+
+        #[test]
+        fn a_gate_that_never_queued_leaves_the_clock_running() {
+            for exit in exits() {
+                let seen = seen_of(&[
+                    line(0, "claimed", json!({})),
+                    moved(0, "ready", "triage"),
+                    moved(0, "triage", "building"),
+                    step(12 * MINUTE, &exit),
+                ]);
+                assert_eq!(seen.worked_ms, 0, "{exit}");
+                assert_eq!(seen.working_since, Some(0), "{exit}");
+            }
+        }
+
+        #[test]
+        fn a_slot_that_frees_leaves_a_clock_held_before_the_queue_held() {
+            for exit in exits() {
+                for (before, worked) in [(vec![], 10), (vec![at_work(30 * MINUTE)], 30)] {
+                    let mut lines = vec![
+                        line(0, "claimed", json!({})),
+                        moved(0, "ready", "triage"),
+                        moved(0, "triage", "building"),
+                        step(10 * MINUTE, &format!("gate-passed {HEAD} 1")),
+                        queued("review"),
+                    ];
+                    lines.extend(before);
+                    lines.push(step(50 * MINUTE, &exit));
+                    let seen = seen_of(&lines);
+                    assert_eq!(seen.worked_ms, worked * MINUTE, "{exit}");
+                    assert_eq!(seen.working_since, None, "{exit}");
+                    assert!(!seen.gate_queue_holds, "{exit}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_session_seen_at_work_in_the_queue_counts_until_its_turn_is_read() {
+            for reason in ["session-at-work", "session-ended"] {
+                let back = queued_then(vec![over(50 * MINUTE, reason)]);
+                assert_eq!(back.working_since, Some(50 * MINUTE), "{reason}");
+            }
+
+            let read = queued_then(vec![at_work(50 * MINUTE), step(55 * MINUTE, "turn-read 2")]);
+            assert_eq!(read.worked_ms, 17 * MINUTE);
+            assert_eq!(read.working_since, None);
+
+            let again = queued_then(vec![
+                at_work(50 * MINUTE),
+                step(55 * MINUTE, "turn-read 2"),
+                at_work(80 * MINUTE),
+            ]);
+            assert_eq!(again.worked_ms, 17 * MINUTE);
+            assert_eq!(again.working_since, Some(80 * MINUTE));
+        }
+
+        #[test]
+        fn a_wait_for_a_machine_that_ends_in_the_queue_leaves_the_clock_held() {
+            for reason in ["machine-wait-over", "hears-again"] {
+                let seen = queued_then(vec![over(50 * MINUTE, reason)]);
+                assert_eq!(seen.worked_ms, 12 * MINUTE, "{reason}");
+                assert_eq!(seen.working_since, None, "{reason}");
+            }
+        }
+
+        #[test]
+        fn a_session_at_work_starts_only_the_clock_the_queue_holds() {
+            for hold in [
+                step(20 * MINUTE, &format!("ci-waiting 1 {HEAD} 1 0 main")),
+                line(
+                    20 * MINUTE,
+                    "gate_checkout",
+                    json!({"attempt": 1, "dir": "/d", "sha": HEAD, "base_sha": ""}),
+                ),
+                step(20 * MINUTE, &format!("gate-passed {HEAD} 1")),
+                moved(20 * MINUTE, "building", "pr-open"),
+            ] {
+                let seen = queued_then(vec![hold, at_work(50 * MINUTE)]);
+                assert_eq!(seen.worked_ms, 12 * MINUTE);
+                assert_eq!(seen.working_since, None);
+            }
+        }
+
+        #[test]
+        fn a_gate_that_left_the_queue_for_its_host_counts_until_it_is_queued_again() {
+            let left = || {
+                vec![
+                    step(
+                        20 * MINUTE,
+                        &format!("gate-requested 1 1 {HEAD} {HEAD} vims"),
+                    ),
+                    step(30 * MINUTE, "gate-queued 1 gate 1000"),
+                    over(50 * MINUTE, "gate-queue-left"),
+                    step(55 * MINUTE, "turn-read 2"),
+                ]
+            };
+            let seen = queued_then(left());
+            assert_eq!(seen.worked_ms, 22 * MINUTE);
+            assert_eq!(worked_ms_at(&seen, 60 * MINUTE, &[]), 32 * MINUTE);
+            assert!(seen.clock_runs() && !seen.gate_queue_holds);
+
+            let seen = queued_then(plus(
+                &left(),
+                vec![step(70 * MINUTE, "gate-queued 1 gate 1000")],
+            ));
+            assert_eq!(worked_ms_at(&seen, 900 * MINUTE, &[]), 42 * MINUTE);
+            assert!(!seen.clock_runs() && seen.gate_queue_holds);
+        }
+
+        #[test]
+        fn a_gate_queued_again_after_the_session_came_back_holds_the_clock_again() {
+            let again = || {
+                vec![
+                    at_work(50 * MINUTE),
+                    step(60 * MINUTE, "gate-queued 1 gate 1000"),
+                ]
+            };
+            let seen = queued_then(again());
+            assert_eq!(worked_ms_at(&seen, 900 * MINUTE, &[]), 22 * MINUTE);
+            assert!(!seen.clock_runs() && seen.gate_queue_holds);
+
+            let seen = queued_then(plus(&again(), vec![over(70 * MINUTE, "gate-queue-left")]));
+            assert_eq!(worked_ms_at(&seen, 75 * MINUTE, &[]), 27 * MINUTE);
+        }
+
+        #[test]
+        fn a_clock_held_before_the_queue_stays_held_when_the_gate_leaves_it() {
+            for between in [
+                vec![],
+                vec![
+                    at_work(50 * MINUTE),
+                    step(60 * MINUTE, "gate-queued 1 gate 1000"),
+                ],
+            ] {
+                let worked = 10 + 10 * u64::from(!between.is_empty());
+                let mut events = vec![
+                    line(0, "claimed", json!({})),
+                    moved(0, "ready", "triage"),
+                    moved(0, "triage", "building"),
+                    step(10 * MINUTE, &format!("ci-waiting 1 {HEAD} 1 0 main")),
+                    queued("gate"),
+                ];
+                events.extend(between);
+                events.push(over(70 * MINUTE, "gate-queue-left"));
+                let seen = seen_of(&events);
+                assert_eq!(worked_ms_at(&seen, 900 * MINUTE, &[]), worked * MINUTE);
+                assert!(!seen.clock_runs() && !seen.gate_queue_holds);
+            }
+        }
+
+        #[test]
+        fn the_clock_does_not_run_for_the_queue_once_the_run_is_not_building() {
+            let seen = queued_then(vec![
+                moved(15 * MINUTE, "building", "pr-open"),
+                step(
+                    18 * MINUTE,
+                    &format!("gate-session-requested 1 1 {HEAD} {HEAD} target"),
+                ),
+                step(20 * MINUTE, "gate-session-started 1 session"),
+            ]);
+            assert!(seen.working_since.is_some());
+            assert!(!seen.clock_runs());
+        }
+
+        #[test]
+        fn a_gate_queued_while_the_run_is_not_building_holds_no_clock() {
+            let seen = seen_of(&[
+                line(0, "claimed", json!({})),
+                moved(0, "ready", "triage"),
+                moved(0, "triage", "building"),
+                moved(10 * MINUTE, "building", "pr-open"),
+                queued("gate"),
+                at_work(50 * MINUTE),
+            ]);
+            assert_eq!(seen.worked_ms, 10 * MINUTE);
+            assert_eq!(seen.working_since, None);
+            assert!(!seen.gate_queue_holds);
         }
     }
 
