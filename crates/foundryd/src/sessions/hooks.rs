@@ -148,12 +148,7 @@ impl Following {
         let mut journal = lock(&self.0);
         match journal.reader.read() {
             Ok(followed) => {
-                journal.unreadable = false;
-                journal.unrecorded.take(&followed);
-                if std::mem::take(&mut journal.replayed) && followed.state == SessionState::Working
-                {
-                    journal.unrecorded.new_lines = false;
-                }
+                journal.take(live.id, &followed);
                 let secrets: Vec<&str> = secrets.iter().map(String::as_str).collect();
                 let at = crate::wall::system_ms();
                 let mut brief = lock(&live.brief);
@@ -161,11 +156,7 @@ impl Following {
                     note_for(&mut brief, live.provider, event, &secrets, at);
                 }
             }
-            Err(error) => {
-                if !std::mem::replace(&mut journal.unreadable, true) {
-                    tracing::warn!(session = %live.id, %error, "the session's journal cannot be read");
-                }
-            }
+            Err(error) => journal.failed(live.id, &error),
         }
         journal.unrecorded.clone()
     }
@@ -179,6 +170,22 @@ impl Following {
         unrecorded.new_lines = false;
         unrecorded.conversation = None;
         unrecorded.turn_ended = false;
+    }
+}
+
+impl Journal {
+    fn take(&mut self, _session: SessionId, followed: &Followed) {
+        self.unreadable = false;
+        self.unrecorded.take(followed);
+        if std::mem::take(&mut self.replayed) && followed.state == SessionState::Working {
+            self.unrecorded.new_lines = false;
+        }
+    }
+
+    fn failed(&mut self, session: SessionId, error: &dyn std::fmt::Display) {
+        if !std::mem::replace(&mut self.unreadable, true) {
+            tracing::warn!(%session, %error, "the session's journal cannot be read");
+        }
     }
 }
 
@@ -2047,6 +2054,46 @@ mod tests {
         assert!(!ct_eq(b"Bearer abc", b"Bearer ab"));
         assert!(!ct_eq(b"Bearer ab", b"Bearer abc"));
         assert!(!ct_eq(b"a", b""));
+    }
+}
+
+#[cfg(test)]
+mod antigravity_journal_cut_short {
+    use std::io::ErrorKind;
+
+    use super::*;
+
+    fn working(stopped: Option<ErrorKind>) -> Followed {
+        Followed {
+            state: SessionState::Working,
+            events: Vec::new(),
+            new_lines: true,
+            stopped,
+        }
+    }
+
+    #[test]
+    fn a_read_that_stopped_on_an_error_is_unreadable_until_one_reaches_the_end() {
+        let following = Following::new(FsPath::new("unused"));
+        let id = SessionId::random();
+
+        lock(&following.0).take(id, &working(Some(ErrorKind::Other)));
+        assert!(following.is_unreadable());
+        assert!(lock(&following.0).unrecorded.new_lines);
+
+        lock(&following.0).take(id, &working(None));
+        assert!(!following.is_unreadable());
+    }
+
+    #[test]
+    fn the_rest_of_a_replay_that_stopped_on_an_error_is_not_new_work() {
+        let following = Following::adopted(FsPath::new("unused"));
+        let id = SessionId::random();
+        for (stopped, new_lines) in [(Some(ErrorKind::Other), false), (None, false), (None, true)] {
+            let mut journal = lock(&following.0);
+            journal.take(id, &working(stopped));
+            assert_eq!(journal.unrecorded.new_lines, new_lines);
+        }
     }
 }
 
