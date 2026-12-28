@@ -25,7 +25,7 @@ import { OfflineLine, Stranded } from "./OfflineLine";
 import { ageText, attemptOf, type FlowCard as Placed, type FlowEnded, type FlowTerminal, issueOf, liveOf, newestGate } from "./place";
 import { needOf, TONE } from "./needText";
 import { idOf, lookAt } from "./changes";
-import { activityText, lastKnown, projectChip, rowLook, sessionLook, titleOf } from "./cardText";
+import { activityText, lastKnown, projectChip, rowLook, sessionLook, shadowLook, titleOf } from "./cardText";
 
 function Row({ dot, name, nameLook = "text-(--flow-text)", label, labelLook, model, age }: { dot: string; name: string; nameLook?: string; label: string; labelLook: string; model?: string; age?: string }) {
   return (
@@ -459,14 +459,17 @@ export function FlowCard({
           )}
           {card.column === "need" && <DirectorBlock card={card} />}
           {card.column === "need" && <DecisionPart card={card} />}
-          {card.kind !== "alert" && (card.terminals.length > 0 || card.ended) && (
+          {card.kind !== "alert" && (card.terminals.length > 0 || card.ended || card.shadows) && (
             <ul className="flex flex-col border-t border-(--flow-border) pt-1.5">
               {card.terminals
-                .filter((t) => t.kind === "session")
+                .filter((t) => t.kind === "session" && t.seat === undefined)
                 .map((t) => (
                   <TerminalRow key={t.terminal} terminal={t} card={card} now={now} />
                 ))}
               {card.ended && <EndedRow key={card.ended.workspace} ended={card.ended} card={card} now={now} />}
+              {card.shadows?.map((shadow) => (
+                <Row key={shadow.workspace} {...shadowLook(shadow, card, now)} />
+              ))}
               {card.terminals
                 .filter((t) => t.kind === "shell")
                 .map((t) => (

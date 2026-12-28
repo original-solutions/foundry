@@ -1,10 +1,10 @@
 import type { LiveRun, Project, SessionState, TerminalState } from "../api";
 import { letters } from "../face";
-import { gateWorkspace } from "../factory";
+import { gateWorkspace, shadowWorkspace } from "../factory";
 import { type MachineView, stuckBuildText } from "../fleet";
 import type { RunActivity } from "../generated/wire";
 import { needTitle } from "./needText";
-import { ageText, type FlowCard as Placed, type FlowTerminal } from "./place";
+import { ageText, type FlowCard as Placed, type FlowShadow, type FlowTerminal } from "./place";
 import type { Reach } from "./reach";
 
 const CHIPS = [
@@ -32,13 +32,17 @@ export const leadOf = (card: Placed) => card.lead?.terminal ?? card.terminals[0]
 
 export type RowLook = { dot: string; name: string; nameLook?: string; label: string; labelLook: string; model?: string; age?: string };
 
-export function sessionLook(session: { state: SessionState; since?: number; model?: string; workspace: string }, card: Placed, now: number): RowLook {
+export function sessionLook(session: { state: SessionState; since?: number; model?: string; workspace: string; seat?: string }, card: Placed, now: number): RowLook {
   const age = session.since === undefined ? undefined : ageText(now - session.since);
   const home = card.workspaces.find((w) => w.workspace.id === session.workspace)?.workspace.name;
-  const name = home !== undefined && gateWorkspace(home) ? "gate" : "claude";
+  const name = session.seat ?? (home !== undefined && gateWorkspace(home) ? "gate" : "claude");
   if (card.column === "merge" && card.kind === "run" && session.state === "idle") return { dot: "bg-(--flow-ok)", name, label: "Done", labelLook: "text-(--flow-ok)", model: session.model, age };
   const look = SESSION[session.state];
   return { dot: look.dot, name, label: look.label, labelLook: look.text, model: session.model, age };
+}
+
+export function shadowLook(shadow: FlowShadow, card: Placed, now: number): RowLook {
+  return { ...sessionLook(shadow.top, card, now), name: `shadow council ${shadow.number}`, model: undefined };
 }
 
 export function rowLook(terminal: FlowTerminal, card: Placed, now: number): RowLook {
@@ -78,6 +82,7 @@ export function activityText(live: LiveRun, machines: MachineView[]): string | n
 export const lastKnown = (text: string, reach: Reach | undefined): string => (reach?.offline ? `Last known: ${text}` : text);
 
 export function sessionTitle(card: Placed, terminal: FlowTerminal | undefined): string {
+  if (shadowWorkspace(card.workspaces[0]?.workspace.name ?? "")) return card.title;
   const session = terminal?.kind === "session" ? terminal.session : undefined;
   const title = card.workspaces.flatMap((w) => w.workspace.sessions).find((s) => s.id === session)?.title;
   return title || card.workspaces[0]?.workspace.name || card.title;
