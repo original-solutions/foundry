@@ -108,11 +108,12 @@ use std::fmt;
 use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, Workspace};
+use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 
 use crate::clock::Clock;
@@ -835,7 +836,11 @@ struct Inner {
     ahead_slots: tokio::sync::Semaphore,
     kept: Mutex<HashMap<ProjectId, Kept>>,
     left: Mutex<HashMap<WorkspaceId, String>>,
+    terminal_closer: OnceLock<TerminalCloser>,
 }
+
+pub type TerminalCloser =
+    Box<dyn Fn(TerminalId) -> BoxFuture<'static, Result<(), TerminalError>> + Send + Sync>;
 
 impl Workspaces {
     /// The workspaces of machine `me`, with clones and worktrees under `data_dir` and setup
@@ -891,8 +896,13 @@ impl Workspaces {
                 ahead_slots: tokio::sync::Semaphore::new(FETCH_AHEAD_AT_ONCE),
                 kept: Mutex::default(),
                 left: Mutex::default(),
+                terminal_closer: OnceLock::new(),
             }),
         }
+    }
+
+    pub fn close_terminals_with(&self, closer: TerminalCloser) {
+        let _ = self.inner.terminal_closer.set(closer);
     }
 
     pub fn with_gateway_url(mut self, url: Option<String>) -> Self {

@@ -258,6 +258,9 @@ impl Daemon {
                     "--script".into(),
                     script_path.to_string_lossy().into_owned(),
                 ]),
+                installers: Some(crate::cli_install::Installers::stand_in(
+                    &home.path().join("install.sh"),
+                )),
                 sign_in: Some(vec!["false".into()]),
                 dialer: Some(dials.clone()),
                 host_names: Some(names.iter().map(|n| (*n).to_owned()).collect()),
@@ -9428,6 +9431,287 @@ mod scheduled_start {
     }
 }
 
+mod clean_close_on_archive {
+    use foundry_proto::away::{TrailEvent, TrailState};
+    use foundry_proto::ids::ScheduleId;
+    use foundry_proto::record::Origin;
+    use foundry_proto::units::EpochMs;
+
+    use super::*;
+    use crate::sessions::STUCK_AFTER;
+
+    const CRASH: &str = "
+- sleep_ms: 500
+- hook: {event: UserPromptSubmit}
+- exit: 3
+";
+
+    const AT_WORK: &str = "
+- sleep_ms: 500
+- hook: {event: UserPromptSubmit}
+- wait_input
+";
+
+    async fn start(
+        daemon: &Daemon,
+        workspace: WorkspaceId,
+        origin: Option<Origin>,
+    ) -> (SessionId, TerminalId) {
+        let mut body = serde_json::json!({"model": MODEL, "prompt": "Tidy the backlog."});
+        if let Some(origin) = origin {
+            body["origin"] = serde_json::json!(origin);
+            body["limit_minutes"] = 45.into();
+            body["on_limit"] = "notify".into();
+        }
+        let reply = daemon
+            .call(
+                "POST",
+                &format!("/api/workspaces/{workspace}/sessions"),
+                Some(body),
+            )
+            .await;
+        assert_eq!(reply.status, 201, "{}", reply.body);
+        let session: SessionId = reply.id();
+        (session, daemon.session_record(session).terminal)
+    }
+
+    async fn archive(daemon: &Daemon, workspace: WorkspaceId, force: bool) {
+        let reply = daemon
+            .call(
+                "POST",
+                &format!("/api/workspaces/{workspace}/archive"),
+                Some(serde_json::json!({"force": force})),
+            )
+            .await;
+        assert_eq!(reply.status, 204, "{}", reply.body);
+        assert!(daemon.archived(workspace));
+    }
+
+    async fn close(daemon: &Daemon, terminal: TerminalId) {
+        let reply = daemon
+            .call("POST", &format!("/api/terminals/{terminal}/close"), None)
+            .await;
+        assert_eq!(reply.status, 204, "{}", reply.body);
+        assert!(!daemon.running(terminal));
+    }
+
+    async fn until_ended(daemon: &Daemon, session: SessionId) -> SessionState {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            let state = daemon.session_record(session).state;
+            if state.is_ended() {
+                return state;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "session {session} is {state:?}, never ended"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    async fn trail_to_its_end(daemon: &Daemon) -> Vec<TrailEvent> {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            let trail: Vec<TrailEvent> = daemon
+                .store
+                .lock()
+                .unwrap()
+                .schedule_events_since(EpochMs(0))
+                .unwrap()
+                .into_iter()
+                .map(|event| event.body.event)
+                .collect();
+            if trail
+                .iter()
+                .any(|event| matches!(event, TrailEvent::Ended { .. }))
+            {
+                return trail;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the trail has no end: {trail:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    fn scheduled() -> Origin {
+        Origin::Scheduled {
+            schedule: ScheduleId(uuid::Uuid::from_u128(7)),
+            slot: EpochMs(1_766_400_000_000),
+        }
+    }
+
+    async fn assert_trail_ends_cleanly(daemon: &Daemon) {
+        let trail = trail_to_its_end(daemon).await;
+        assert!(
+            !trail.iter().any(|event| matches!(
+                event,
+                TrailEvent::State {
+                    to: TrailState::Failed,
+                    ..
+                }
+            )),
+            "{trail:?}"
+        );
+        let codes: Vec<Option<i32>> = trail
+            .iter()
+            .filter_map(|event| match event {
+                TrailEvent::Ended { code, .. } => Some(*code),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(codes, [Some(0)], "{trail:?}");
+    }
+
+    async fn until_stuck(daemon: &Daemon, session: SessionId) {
+        daemon.until_session(session, SessionState::Working).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        tokio::time::pause();
+        tokio::time::advance(STUCK_AFTER + Duration::from_secs(1)).await;
+        let deadline = std::time::Instant::now() + WAIT;
+        while daemon.session_record(session).state != SessionState::Stuck {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "session {session} never got stuck"
+            );
+            tokio::task::yield_now().await;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        tokio::time::resume();
+    }
+
+    #[tokio::test]
+    async fn an_archive_ends_an_idle_scheduled_session_as_finished_and_its_trail_never_failed() {
+        let daemon = Daemon::new(TURN).await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "nightly").await;
+        let (session, terminal) = start(&daemon, workspace, Some(scheduled())).await;
+        daemon.until_session(session, SessionState::Idle).await;
+
+        archive(&daemon, workspace, false).await;
+
+        assert!(!daemon.running(terminal));
+        assert_eq!(until_ended(&daemon, session).await, SessionState::Finished);
+        assert_trail_ends_cleanly(&daemon).await;
+    }
+
+    #[tokio::test]
+    async fn a_close_of_an_idle_manual_sessions_terminal_ends_it_as_finished() {
+        let daemon = Daemon::new(TURN).await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "mine").await;
+        let (session, terminal) = start(&daemon, workspace, None).await;
+        daemon.until_session(session, SessionState::Idle).await;
+
+        close(&daemon, terminal).await;
+
+        assert_eq!(until_ended(&daemon, session).await, SessionState::Finished);
+    }
+
+    #[tokio::test]
+    async fn a_close_of_a_working_manual_sessions_terminal_ends_it_as_finished() {
+        let daemon = Daemon::new(AT_WORK).await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "mine").await;
+        let (session, terminal) = start(&daemon, workspace, None).await;
+        daemon.until_session(session, SessionState::Working).await;
+
+        close(&daemon, terminal).await;
+
+        assert_eq!(until_ended(&daemon, session).await, SessionState::Finished);
+    }
+
+    #[tokio::test]
+    async fn an_archive_ends_a_working_scheduled_session_as_finished_and_its_trail_never_failed() {
+        let daemon = Daemon::new(AT_WORK).await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "nightly").await;
+        let (session, terminal) = start(&daemon, workspace, Some(scheduled())).await;
+        daemon.until_session(session, SessionState::Working).await;
+
+        archive(&daemon, workspace, false).await;
+
+        assert!(!daemon.running(terminal));
+        assert_eq!(until_ended(&daemon, session).await, SessionState::Finished);
+        assert_trail_ends_cleanly(&daemon).await;
+    }
+
+    #[tokio::test]
+    async fn an_archive_ends_a_stuck_session_as_finished() {
+        let daemon = Daemon::new(AT_WORK).await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "mine").await;
+        let (session, _) = start(&daemon, workspace, None).await;
+        until_stuck(&daemon, session).await;
+
+        archive(&daemon, workspace, false).await;
+
+        assert_eq!(until_ended(&daemon, session).await, SessionState::Finished);
+    }
+
+    #[tokio::test]
+    async fn an_archive_ends_every_live_session_of_its_workspace_as_finished_and_no_other() {
+        let daemon = Daemon::new(TURN).await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "mine").await;
+        let elsewhere = daemon.create_workspace(project, "other").await;
+        let (first, _) = start(&daemon, workspace, None).await;
+        let (second, _) = start(&daemon, workspace, None).await;
+        let (other, other_terminal) = start(&daemon, elsewhere, None).await;
+        for session in [first, second, other] {
+            daemon.until_session(session, SessionState::Idle).await;
+        }
+
+        archive(&daemon, workspace, false).await;
+
+        assert_eq!(until_ended(&daemon, first).await, SessionState::Finished);
+        assert_eq!(until_ended(&daemon, second).await, SessionState::Finished);
+        assert!(daemon.running(other_terminal));
+        assert_eq!(daemon.session_record(other).state, SessionState::Idle);
+    }
+
+    #[tokio::test]
+    async fn a_factory_session_whose_terminal_is_closed_over_the_api_still_fails() {
+        let daemon = Daemon::new(TURN).await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "build").await;
+        let session = daemon.start_factory(project, workspace).await;
+        let idle = daemon.until_session(session, SessionState::Idle).await;
+
+        close(&daemon, idle.terminal).await;
+
+        assert_eq!(until_ended(&daemon, session).await, SessionState::Failed);
+    }
+
+    #[tokio::test]
+    async fn a_factory_session_archived_out_from_under_the_factory_still_fails() {
+        let daemon = Daemon::new(TURN).await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "build").await;
+        let session = daemon.start_factory(project, workspace).await;
+        daemon.until_session(session, SessionState::Idle).await;
+
+        archive(&daemon, workspace, true).await;
+
+        assert_eq!(until_ended(&daemon, session).await, SessionState::Failed);
+    }
+
+    #[tokio::test]
+    async fn a_session_whose_agent_crashed_stays_failed_when_its_workspace_is_archived() {
+        let daemon = Daemon::new(CRASH).await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "mine").await;
+        let (session, _) = start(&daemon, workspace, None).await;
+        assert_eq!(until_ended(&daemon, session).await, SessionState::Failed);
+
+        archive(&daemon, workspace, false).await;
+
+        assert_eq!(daemon.session_record(session).state, SessionState::Failed);
+    }
+}
+
 mod notify_webhook {
     use super::*;
 
@@ -9957,54 +10241,92 @@ mod antigravity {
 
     use super::*;
 
-    const SHUT: &str = "This build cannot run Antigravity yet.";
-
-    #[tokio::test]
-    async fn a_start_that_names_it_is_refused_and_no_session_is_recorded() {
+    async fn refused(more: serde_json::Value) -> (u16, String) {
         let daemon = Daemon::new(TURN).await;
         daemon.list_me("studio");
         let project = daemon.project();
         let workspace = daemon.create_workspace(project, "fix login").await;
-        for more in [
-            json!({}),
-            json!({ "effort": "high" }),
-            json!({ "try_again": true }),
-        ] {
-            let mut body = json!({ "model": "gemini-marker", "provider": "antigravity" });
-            for (field, value) in more.as_object().unwrap() {
-                body[field] = value.clone();
-            }
-            let reply = daemon
-                .call(
-                    "POST",
-                    &format!("/api/workspaces/{workspace}/sessions"),
-                    Some(body),
-                )
-                .await;
-            assert_eq!(reply.status, 422, "{}", reply.body);
-            assert_eq!(reply.json()["error"], SHUT);
+        let mut body = json!({ "model": "gemini-marker", "provider": "antigravity" });
+        for (field, value) in more.as_object().unwrap() {
+            body[field] = value.clone();
         }
+        let reply = daemon
+            .call(
+                "POST",
+                &format!("/api/workspaces/{workspace}/sessions"),
+                Some(body),
+            )
+            .await;
         let snapshot = daemon.call("GET", "/api/state", None).await;
         assert!(
             !snapshot.body.contains("gemini-marker"),
             "{}",
             snapshot.body
         );
+        let said = reply.json()["error"].as_str().unwrap().to_owned();
+        (reply.status, said)
     }
 
     #[tokio::test]
-    async fn a_sign_in_that_names_it_is_refused_and_makes_no_folder() {
+    async fn a_start_on_a_machine_that_is_not_signed_in_says_so_and_records_no_session() {
+        assert_eq!(
+            refused(json!({})).await,
+            (503, "Antigravity is not signed in on studio.".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_start_that_names_an_effort_or_another_try_is_refused() {
+        assert_eq!(
+            refused(json!({ "effort": "high" })).await,
+            (
+                422,
+                "An Antigravity session takes no effort: its model sets how much it thinks."
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            refused(json!({ "try_again": true })).await,
+            (
+                422,
+                "An Antigravity session takes no try_again: it has no other account to try."
+                    .to_owned()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn a_start_from_a_schedule_is_refused() {
+        let from_a_schedule = json!({
+            "origin": {
+                "kind": "scheduled",
+                "schedule": foundry_proto::ids::ScheduleId::random(),
+                "slot": 1_766_400_000_000_u64,
+            },
+            "limit_minutes": 30,
+            "on_limit": "stop",
+        });
+        assert_eq!(
+            refused(from_a_schedule).await,
+            (
+                422,
+                "An Antigravity session takes no origin: a schedule cannot start it.".to_owned()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_that_names_a_label_is_refused_and_makes_no_folder() {
         let daemon = Daemon::new(TURN).await;
         daemon.list_me("studio");
         let path = daemon.store_path("accounts/sign-in");
-        for body in [
-            r#"{"provider":"antigravity"}"#,
-            r#"{"provider":"antigravity","label":"work"}"#,
-        ] {
-            let reply = daemon.settings(&path, body, false).await;
-            assert_eq!(reply.status, 422, "{body}: {}", reply.body);
-            assert_eq!(reply.json()["error"], SHUT, "{body}");
-        }
+        let body = r#"{"provider":"antigravity","label":"work"}"#;
+        let reply = daemon.settings(&path, body, false).await;
+        assert_eq!(reply.status, 400, "{}", reply.body);
+        assert_eq!(
+            reply.json()["error"],
+            r#"the body must be exactly {"provider": "antigravity"}"#
+        );
         assert!(!daemon.data.path().join("accounts").exists());
     }
 }

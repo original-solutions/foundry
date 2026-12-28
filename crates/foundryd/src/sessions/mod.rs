@@ -65,6 +65,7 @@ pub mod codex;
 pub(crate) mod expiry;
 pub mod factory;
 pub mod grok;
+pub mod grok_events;
 mod hooks;
 mod limit;
 pub(crate) mod links;
@@ -179,6 +180,15 @@ fn refuse_scheduled_factory(
 ) -> Result<(), SessionError> {
     match (origin, factory) {
         (Some(Origin::Scheduled { .. }), Some(_)) => Err(SessionError::ScheduledFactory),
+        _ => Ok(()),
+    }
+}
+
+fn refuse_scheduled_codex(origin: Option<Origin>, provider: Provider) -> Result<(), SessionError> {
+    match (origin, provider) {
+        (Some(_), Provider::Codex) => Err(SessionError::Refused(
+            "A Codex session cannot start from a schedule.".into(),
+        )),
         _ => Ok(()),
     }
 }
@@ -319,6 +329,7 @@ struct Live {
     /// What the session was given and the store may since have let go of. Read back from the given
     /// file when a daemon takes the session up. Never logged.
     given: Vec<String>,
+    account_dir: Option<PathBuf>,
     /// The body of the session's newest record. Held across each write of the record, so one
     /// session's writes never cross.
     body: tokio::sync::Mutex<Session>,
@@ -605,6 +616,21 @@ impl Sessions {
         Some(trail)
     }
 
+    pub async fn close_terminal(&self, terminal: TerminalId) -> Result<(), TerminalError> {
+        let record = SharedStore::from(self.inner.store.clone())
+            .run(move |store| store.session_on(terminal))
+            .await?;
+        let own = record
+            .map(|record| record.body.id)
+            .filter(|id| !lock(&self.inner.factory).marks.contains_key(id))
+            .and_then(|id| self.inner.live(id));
+        let Some(live) = own else {
+            return self.inner.terminals.close(terminal).await;
+        };
+        let inner = self.inner.clone();
+        tokio::spawn(async move { inner.close_on_purpose(&live, terminal).await }).await?
+    }
+
     /// Names session `id` `name`, shown in place of its first prompt, in a new version of its
     /// record. The name is cut to one line as a brief's prompt is, with the gateway key, every
     /// live session's token, token-shaped words and the password of any URL hidden; one that
@@ -720,6 +746,7 @@ impl Inner {
             || factory.map_or(choice.provider, |f| f.provider),
             |resume| resume.provider,
         );
+        refuse_scheduled_codex(choice.origin, provider)?;
         let id = factory.map_or_else(SessionId::random, |f| f.id);
         let Prepared {
             token,
@@ -758,6 +785,7 @@ impl Inner {
             provider: agent.provider(),
             token,
             given: given_values.clone(),
+            account_dir: bound.as_ref().map(|bound| PathBuf::from(&bound.directory)),
             body: tokio::sync::Mutex::new(Session {
                 provider: agent.provider(),
                 id,
@@ -1357,6 +1385,37 @@ impl Inner {
         .await?
     }
 
+    async fn ready_antigravity(
+        &self,
+        machine: &str,
+    ) -> Result<crate::antigravity::AgyEnv, SessionError> {
+        let agy = self.config.agy.clone();
+        let missing = blocking(move || {
+            crate::accounts::lacks_program(&agy, std::env::var_os("PATH").as_deref())
+        })
+        .await?;
+        if missing {
+            return Err(SessionError::Refused(format!(
+                "Antigravity is not installed on {machine}."
+            )));
+        }
+        let version = crate::antigravity::agy_version(&self.config.agy).await;
+        if let Some(version) = version.filter(|v| !crate::antigravity::new_enough(v)) {
+            return Err(SessionError::Refused(format!(
+                "Antigravity CLI on {machine} is {version}. Foundry needs {} or later. \
+                 Run `agy update` there.",
+                crate::antigravity::OLDEST_VERSION
+            )));
+        }
+        let env = crate::antigravity::agy_env(&self.config.agy).await;
+        if env.signed_in == Some(false) {
+            return Err(SessionError::Refused(format!(
+                "Antigravity is not signed in on {machine}."
+            )));
+        }
+        Ok(env)
+    }
+
     async fn prepare_antigravity(
         &self,
         id: SessionId,
@@ -1365,8 +1424,11 @@ impl Inner {
         prompt: Option<&str>,
         parts: Parts<'_>,
     ) -> Result<Prepared, SessionError> {
-        let env = crate::antigravity::agy_env(&self.config.agy).await;
         let shared = self.on_store(|store| store.settings_shared()).await?;
+        let env = self
+            .ready_antigravity(&shared.machine_name(self.me))
+            .await?;
+        let resumed = parts.resume.is_some();
         let token = new_token();
         let (_, curl, given) = self.files(id);
         let written = {
@@ -1381,7 +1443,11 @@ impl Inner {
                 claude::write_curl_config(&curl, &url, &token)?;
                 let given_json = claude::given_json(None, None, &[]);
                 claude::write_new_private(&given, given_json.to_string().as_bytes())?;
-                let seen = claude::hub_seen(&data, crate::skills::hub::find(hub_home))?;
+                let seen = if resumed {
+                    None
+                } else {
+                    claude::hub_seen(&data, crate::skills::hub::find(hub_home))?
+                };
                 let lessons = match &seen {
                     Some(seen) => Some(prepare_lessons(&skills_folder, seen, &shared)?.1),
                     None => None,
@@ -1800,6 +1866,10 @@ impl Inner {
             provider: session.provider,
             token,
             given,
+            account_dir: session
+                .account
+                .as_ref()
+                .map(|bound| PathBuf::from(&bound.directory)),
             body: tokio::sync::Mutex::new(session),
             activity: watch::Sender::new(Instant::now()),
             started: watch::Sender::new(started),

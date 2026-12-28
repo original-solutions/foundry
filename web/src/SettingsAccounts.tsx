@@ -7,13 +7,18 @@ import { AddAccount, AddClaudeAccount, outlined, useAntigravitySignIn, Words, ty
 import { EffortPicker } from "./EffortPicker";
 import {
   antigravityOn,
+  installsClis,
   dots,
   fullOrder,
+  grokAccounts,
+  grokOn,
   groupAccounts,
   isKey,
   moved,
   olderForAntigravity,
+  olderForGrok,
   providerLabel,
+  removeAccount,
   saveDefaults,
   saveOrder,
   sendAction,
@@ -28,7 +33,7 @@ import {
   type SignIn,
 } from "./accounts";
 import type { AnyRecord } from "./api";
-import { ANTIGRAVITY_OPEN, CODEX_OPEN } from "./generated/limits";
+import { ANTIGRAVITY_OPEN, CODEX_OPEN, GROK_OPEN } from "./generated/limits";
 import type { AccountKind, AccountRecord, AccountSettings, AgentHeld, IdentityKey, SessionDefaults } from "./generated/wire";
 import { useLanding } from "./landing";
 import { lostFocus } from "./Modal";
@@ -191,7 +196,7 @@ const removeWords = (kind: AccountKind) =>
     ? "Foundry deletes this key on every machine that has it. An offline machine deletes it when it next joins. To stop the key now, revoke it with its vendor."
     : "Foundry stops using it on every machine. Its directories stay, with their sign-in and transcripts, and running sessions are untouched.";
 
-function RemoveButton({ email, kind, onConfirm, pending }: { email: string; kind: AccountKind; onConfirm: () => void; pending: boolean }) {
+function RemoveButton({ email, consequence, onConfirm, pending }: { email: string; consequence: string; onConfirm: () => void; pending: boolean }) {
   return (
     <AlertDialog.Root>
       <AlertDialog.Trigger asChild>
@@ -203,7 +208,7 @@ function RemoveButton({ email, kind, onConfirm, pending }: { email: string; kind
         <AlertDialog.Overlay className="fixed inset-0 z-50 bg-(--set-scrim)" />
         <AlertDialog.Content className={`fixed top-1/2 left-1/2 z-50 flex w-[min(400px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col gap-2 rounded-lg bg-(--set-card) p-5 font-flow leading-[normal] shadow-xl ${outlined}`}>
           <AlertDialog.Title className="text-[14px] font-semibold text-(--set-text)">{`Remove ${email}?`}</AlertDialog.Title>
-          <AlertDialog.Description className="text-[12px] leading-[17px] text-(--set-muted)">{removeWords(kind)}</AlertDialog.Description>
+          <AlertDialog.Description className="text-[12px] leading-[17px] text-(--set-muted)">{consequence}</AlertDialog.Description>
           <div className="mt-2 flex justify-end gap-2">
             <AlertDialog.Cancel asChild>
               <RowButton>Cancel</RowButton>
@@ -360,7 +365,7 @@ function AccountRow({ identity, provider, position, machines, records, reorder, 
         <RowButton pending={pending} data-landing={identity.identity} onClick={() => act("disable")}>
           Disable
         </RowButton>
-        <RemoveButton email={identity.email} kind={identity.kind} pending={pending} onConfirm={() => act("remove")} />
+        <RemoveButton email={identity.email} consequence={removeWords(identity.kind)} pending={pending} onConfirm={() => act("remove")} />
       </div>
     </li>
   );
@@ -381,7 +386,7 @@ function DisabledRow({ identity, act, pending, reason }: { identity: Identity; a
         <RowButton pending={pending} data-landing={identity.identity} onClick={() => act("enable")}>
           Enable
         </RowButton>
-        <RemoveButton email={identity.email} kind={identity.kind} pending={pending} onConfirm={() => act("remove")} />
+        <RemoveButton email={identity.email} consequence={removeWords(identity.kind)} pending={pending} onConfirm={() => act("remove")} />
       </div>
       <LockedReason reason={reason} className="w-full pl-[52px]" />
     </li>
@@ -524,13 +529,16 @@ function ProviderSection({ provider, accounts, nameOf, records, shown, fleet, ed
 
 const antigravityHelp = "Each machine uses the one Google account that Antigravity is signed in to there. To change it, run `/logout` in an Antigravity session, then sign in again.";
 
-function signedInWords({ signed_in }: AgentHeld) {
+function agyWords(agent: AgentHeld | "missing") {
+  if (agent === "missing") return { words: "Not installed", dot: "bg-(--set-dim)" };
+  const { signed_in } = agent;
   if (signed_in === undefined) return { words: "Not known yet", dot: "bg-(--set-dim)" };
   return signed_in ? { words: "Signed in", dot: "bg-(--set-ok)" } : { words: "Signed out", dot: "bg-(--set-err)" };
 }
 
-function AntigravityRow({ name, agent, older, onSignIn }: { name: string; agent: AgentHeld; older: boolean; onSignIn: () => void }) {
-  const { words, dot } = signedInWords(agent);
+function AntigravityRow({ name, agent, older, onSignIn }: { name: string; agent: AgentHeld | "missing"; older: boolean; onSignIn: () => void }) {
+  const { words, dot } = agyWords(agent);
+  const offered = agent === "missing" || agent.signed_in === false;
   return (
     <li className="flex w-full items-center gap-3 border-b border-(--set-border) p-3.5 last:border-b-0 max-md:flex-wrap">
       <div className="flex min-w-0 flex-1 items-center gap-2 max-md:flex-wrap">
@@ -540,7 +548,7 @@ function AntigravityRow({ name, agent, older, onSignIn }: { name: string; agent:
           <span className="text-[11px] whitespace-nowrap text-(--set-muted)">{words}</span>
         </span>
       </div>
-      {older ? <p className="text-[12px] leading-[17px] text-(--set-dim) max-md:w-full">{olderForAntigravity(name)}</p> : agent.signed_in === false && <RowButton onClick={onSignIn}>Sign in</RowButton>}
+      {older ? <p className="text-[12px] leading-[17px] text-(--set-dim) max-md:w-full">{olderForAntigravity(name)}</p> : offered && <RowButton onClick={onSignIn}>Sign in</RowButton>}
     </li>
   );
 }
@@ -548,8 +556,11 @@ function AntigravityRow({ name, agent, older, onSignIn }: { name: string; agent:
 function AntigravitySection({ state, machines, here }: Pick<PageProps, "state" | "machines" | "here">) {
   const { signIn, dialog } = useAntigravitySignIn({ here });
   const heading = useId();
-  const rows = machines.flatMap(({ id, name }) => {
-    const agent = state.held[id]?.agents?.find((held) => held.provider === "antigravity");
+  const rows = machines.flatMap(({ id, name, status }) => {
+    const on = antigravityOn(state, here, id);
+    const installs = status === "online" && on === "missing" && installsClis(state, here, id);
+    const unread = typeof on === "object" ? on : undefined;
+    const agent = state.held[id]?.agents?.find((held) => held.provider === "antigravity") ?? (installs ? ("missing" as const) : unread);
     return agent ? [{ id, name, agent }] : [];
   });
   return (
@@ -568,6 +579,72 @@ function AntigravitySection({ state, machines, here }: Pick<PageProps, "state" |
         </div>
       )}
       {dialog}
+    </section>
+  );
+}
+
+function GrokRow({ account, machine, older, onSignIn, onLeaving }: { account: AccountRecord; machine: string; older: boolean; onSignIn: () => void; onLeaving: (leaving: boolean) => void }) {
+  const remove = useMutation({
+    mutationFn: () => removeAccount(account.owner, account.id),
+    onMutate: () => onLeaving(true),
+    onError: () => onLeaving(false),
+  });
+  return (
+    <li className={`flex w-full items-center gap-3 border-b border-(--set-border) p-3.5 last:border-b-0 ${remove.error ? "flex-wrap" : "max-md:flex-wrap"}`}>
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+        <span className="min-w-0 text-[13px] font-semibold break-words text-(--set-text)">{account.email}</span>
+        <span className="font-flow-mono text-[11px] whitespace-nowrap text-(--set-muted)">{machine}</span>
+        <span className="flex items-center gap-1.5">
+          <span aria-hidden="true" className={`size-1.5 rounded-[3px] ${dots[account.status]}`} />
+          <span className={`text-[11px] whitespace-nowrap ${tones[account.status]}`}>{words[account.status]}</span>
+        </span>
+      </div>
+      {older ? (
+        <p className="text-[12px] leading-[17px] text-(--set-dim) max-md:w-full">{olderForGrok(machine)}</p>
+      ) : (
+        <div className="flex items-center gap-2">
+          <RowButton onClick={onSignIn}>Sign in again</RowButton>
+          <RemoveButton email={account.email} consequence={`Its folder on ${machine} stays, with its sign-in and conversations. Running sessions are not touched.`} pending={remove.isPending} onConfirm={() => remove.mutate()} />
+        </div>
+      )}
+      {remove.error && <Refusal message={remove.error.message} className="w-full" />}
+    </li>
+  );
+}
+
+function GrokSection({ state, machines, here, onAdd, onGone }: Pick<PageProps, "state" | "machines" | "here"> & { onAdd: (open: AddAccountOpen) => void; onGone: () => void }) {
+  const heading = useId();
+  const leaving = useRef(new Set<string>());
+  const rows = machines
+    .flatMap(({ id, name }) => grokAccounts(state.accounts, id).map((account) => ({ account, name })))
+    .sort((a, b) => a.account.email.localeCompare(b.account.email) || a.name.localeCompare(b.name));
+  const label = providerLabel("grok");
+  useEffect(() => {
+    const gone = [...leaving.current].filter((id) => !rows.some(({ account }) => account.id === id));
+    for (const id of gone) leaving.current.delete(id);
+    if (gone.length > 0 && lostFocus()) onGone();
+  });
+  return (
+    <section aria-labelledby={heading} className="flex w-full flex-col items-start">
+      <SectionHead id={heading} title={label} />
+      <div className="flex w-full flex-col items-start pt-3">
+        {rows.length === 0 ? (
+          <p className="text-[12px] leading-[17px] text-(--set-dim)">{`No ${label} accounts`}</p>
+        ) : (
+          <ul aria-label={`${label} accounts`} className={table}>
+            {rows.map(({ account, name }) => (
+              <GrokRow
+                key={account.id}
+                account={account}
+                machine={name}
+                older={grokOn(state, here, account.owner) === "older"}
+                onSignIn={() => onAdd({ provider: "grok", selected: account.owner, email: account.email })}
+                onLeaving={(on) => (on ? leaving.current.add(account.id) : leaving.current.delete(account.id))}
+              />
+            ))}
+          </ul>
+        )}
+      </div>
     </section>
   );
 }
@@ -663,6 +740,7 @@ export function SettingsAccounts(props: PageProps) {
         </ProviderSection>
         {CODEX_OPEN.sessions && <ProviderSection provider="codex" {...shared} onAct={land} />}
         {ANTIGRAVITY_OPEN && <AntigravitySection state={state} machines={machines} here={props.here} />}
+        {GROK_OPEN && <GrokSection state={state} machines={machines} here={props.here} onAdd={setAdding} onGone={() => add.current?.focus()} />}
       </div>
       <Add open={adding} onClose={() => setAdding(undefined)} machines={machines} here={props.here} fleet={state} />
     </div>

@@ -8169,8 +8169,8 @@ mod codex_sessions {
         assert_eq!(mode & 0o777, 0o600);
         let table = c.table(id);
         assert_eq!(table["model_reasoning_effort"].as_str(), Some("high"));
-        assert_eq!(table["approval_policy"].as_str(), Some("on-request"));
-        assert_eq!(table["sandbox_mode"].as_str(), Some("workspace-write"));
+        assert_eq!(table["approval_policy"].as_str(), Some("never"));
+        assert_eq!(table["sandbox_mode"].as_str(), Some("danger-full-access"));
         let stop = table["hooks"]["Stop"][0]["hooks"][0]["command"].as_str();
         assert!(
             stop.unwrap()
@@ -8527,6 +8527,85 @@ mod codex_sessions {
             Some("high")
         );
         assert!(!c.profile(old).exists());
+    }
+
+    mod unasked {
+        use foundry_proto::ids::ScheduleId;
+        use foundry_proto::units::EpochMs;
+
+        use super::*;
+
+        async fn assert_never_asks(c: &Codex, id: SessionId) {
+            let table = c.table(id);
+            assert_eq!(table["approval_policy"].as_str(), Some("never"));
+            assert_eq!(table["sandbox_mode"].as_str(), Some("danger-full-access"));
+            assert!(!table.contains_key("default_permissions"));
+            let seen = seen(&c.f, id).await;
+            assert!(
+                seen.contains("ARG=--dangerously-bypass-hook-trust"),
+                "{seen}"
+            );
+            assert!(!seen.contains("ARG=--sandbox"), "{seen}");
+            assert!(
+                !seen.contains("ARG=--dangerously-bypass-approvals-and-sandbox"),
+                "{seen}"
+            );
+        }
+
+        async fn assert_start_and_resume_never_ask(key: Option<codex::Key>) {
+            let c = Codex::new().await;
+            let old = c.settled(key).await;
+            assert_never_asks(&c, old).await;
+            c.rewrite(old, |body| body.transcript = None);
+
+            let outcome = c.resumed(old).await;
+
+            assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+            assert_never_asks(&c, c.replacement(old).id).await;
+        }
+
+        #[tokio::test]
+        async fn a_start_and_a_resume_on_a_subscription_never_ask() {
+            assert_start_and_resume_never_ask(None).await;
+        }
+
+        #[tokio::test]
+        async fn a_start_and_a_resume_on_a_key_never_ask() {
+            assert_start_and_resume_never_ask(Some(key(None))).await;
+        }
+
+        #[tokio::test]
+        async fn a_start_and_a_resume_on_an_endpoint_never_ask() {
+            assert_start_and_resume_never_ask(Some(key(Some("https://own.example/v1")))).await;
+        }
+
+        #[tokio::test]
+        async fn a_start_from_a_schedule_is_refused_before_it_writes_a_profile() {
+            let c = Codex::new().await;
+            let choice = StartChoice {
+                provider: Provider::Codex,
+                account: Some(c.account(None).identity),
+                origin: Some(Origin::Scheduled {
+                    schedule: ScheduleId(uuid::Uuid::from_u128(0xc0de_c5e6)),
+                    slot: EpochMs(1_766_400_000_000),
+                }),
+                ..StartChoice::default()
+            };
+
+            let refused =
+                c.f.sessions
+                    .start_chosen(c.workspace, c.f.worktree.path(), MODEL, None, &choice)
+                    .await;
+
+            match refused {
+                Err(SessionError::Refused(why)) => {
+                    assert_eq!(why, "A Codex session cannot start from a schedule.");
+                }
+                other => panic!("not refused: {other:?}"),
+            }
+            assert_eq!(c.profiles(), 0);
+            assert_eq!(session_records(&c.f.store, c.f.me), 0);
+        }
     }
 
     #[tokio::test]
@@ -14283,6 +14362,95 @@ pub(super) mod issued_keys {
     }
 }
 
+mod clean_close_on_archive {
+    use std::sync::atomic::Ordering;
+
+    use super::*;
+
+    async fn ended(f: &Fixture, id: SessionId) -> Option<SessionState> {
+        until("the session to end", || {
+            f.state(id).is_some_and(|state| state.is_ended())
+        })
+        .await;
+        f.state(id)
+    }
+
+    #[tokio::test]
+    async fn a_close_of_a_stuck_sessions_terminal_ends_it_as_finished() {
+        let f = Fixture::new(
+            "
+- hook: {event: SessionStart}
+- hook: {event: UserPromptSubmit}
+- wait_input
+",
+        )
+        .await;
+        let id = f.start().await;
+        f.until_state(id, SessionState::Working).await;
+        let terminal = f.record(id).unwrap().body.terminal;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        tokio::time::pause();
+        settle().await;
+        tokio::time::advance(STUCK_AFTER + Duration::from_secs(1)).await;
+        until_paused("the session to be stuck", || {
+            f.state(id) == Some(SessionState::Stuck)
+        })
+        .await;
+        tokio::time::resume();
+
+        f.sessions.close_terminal(terminal).await.unwrap();
+
+        assert_eq!(ended(&f, id).await, Some(SessionState::Finished));
+    }
+
+    #[tokio::test]
+    async fn a_close_dropped_midway_still_lowers_the_count_and_ends_the_session_as_finished() {
+        let f = Fixture::new("- wait_input\n").await;
+        let id = f.start().await;
+        let terminal = f.record(id).unwrap().body.terminal;
+        let live = f.sessions.inner.live(id).unwrap();
+        let (entered, keeping) = tokio::sync::oneshot::channel::<()>();
+        let (release, held) = tokio::sync::oneshot::channel::<()>();
+        let kept = tokio::spawn({
+            let terminals = f.terminals.clone();
+            async move {
+                terminals
+                    .keep_file(terminal, move |folder| async move {
+                        entered.send(()).unwrap();
+                        held.await.unwrap();
+                        Ok(folder)
+                    })
+                    .await
+            }
+        });
+        keeping.await.unwrap();
+
+        let mut close = Box::pin(f.sessions.close_terminal(terminal));
+        let mut raised = false;
+        for _ in 0..2000 {
+            let polled =
+                std::future::poll_fn(|cx| std::task::Poll::Ready(close.as_mut().poll(cx))).await;
+            assert!(polled.is_pending(), "the close ended while it was held");
+            if live.ending_on_purpose.load(Ordering::SeqCst) > 0 {
+                raised = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert!(raised, "the close never raised the count");
+        drop(close);
+        assert_eq!(live.ending_on_purpose.load(Ordering::SeqCst), 1);
+        release.send(()).unwrap();
+        kept.await.unwrap().unwrap().unwrap();
+
+        assert_eq!(ended(&f, id).await, Some(SessionState::Finished));
+        until("the count to fall back", || {
+            live.ending_on_purpose.load(Ordering::SeqCst) == 0
+        })
+        .await;
+    }
+}
+
 mod limit {
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -16498,6 +16666,179 @@ mod antigravity_sessions {
         }
         tokio::time::advance(Duration::from_secs(60)).await;
         agy.until_state(id, want).await;
+    }
+
+    mod refusals {
+        use super::*;
+
+        const MISSING: &str = "Antigravity is not installed on vps.";
+        const OLD: &str = "Antigravity CLI on vps is 1.6.3. Foundry needs 1.6.4 or later. \
+                           Run `agy update` there.";
+        const SIGNED_OUT: &str = "Antigravity is not signed in on vps.";
+
+        const PRINTS_OLD: &str = "[ \"$1\" = --version ] && echo 'agy 1.6.3' && exit 0";
+        const IS_SIGNED_OUT: &str = "[ \"$1\" = login ] && exit 1";
+
+        async fn named(script: &str) -> Agy {
+            let agy = Agy::new(script).await;
+            {
+                let mut store = agy.f.store.lock().unwrap();
+                let mut settings = store.settings().unwrap();
+                settings.seq += 1;
+                settings.machines = vec![Machine {
+                    id: agy.f.me,
+                    name: "vps".into(),
+                    address: "127.0.0.1:1".into(),
+                    key: Default::default(),
+                }];
+                store.apply_settings(settings).unwrap();
+            }
+            agy
+        }
+
+        fn with_no_agy(agy: &mut Agy) {
+            let config = Config {
+                agy: vec!["agy-that-is-nowhere".into()],
+                foundryd: built("foundryd"),
+                codex: Vec::new(),
+                claude: Vec::new(),
+                claude_json: agy.f.claude_json(),
+                hook_port: agy.f.port,
+                gateway_url: None,
+                sandbox: None,
+            };
+            agy.f.sessions = Sessions::new(
+                agy.f.me,
+                agy.f.store.clone(),
+                agy.f.terminals.clone(),
+                agy.f.data.path(),
+                config,
+            );
+        }
+
+        async fn start_refused(agy: &Agy, words: &str) {
+            let refused = agy.start_as(Some("fix it"), StartChoice::default()).await;
+
+            match refused {
+                Err(SessionError::Refused(said)) => assert_eq!(said, words),
+                other => panic!("not refused: {other:?}"),
+            }
+            assert_eq!(agy.folders(), 0);
+            assert_eq!(session_records(&agy.f.store, agy.f.me), 0);
+            assert!(lock(&agy.f.sessions.inner.live).is_empty());
+            let left = std::fs::read_dir(agy.f.data.path().join("sessions"));
+            assert_eq!(left.map_or(0, Iterator::count), 0);
+        }
+
+        async fn resume_refused(agy: &Agy, words: &str) {
+            let old = agy.ended();
+            let folder = agy.with_folder(old.id);
+            let old = put(&agy.f, agy.f.me, false, old);
+
+            let refused = super::super::resume_on_its_account::resumed(&agy.f, old).await;
+
+            match refused {
+                Err(SessionError::Refused(said)) => assert_eq!(said, words),
+                other => panic!("not refused: {other:?}"),
+            }
+            assert!(super::super::resume_on_its_account::replacement(&agy.f, old).is_none());
+            assert!(folder.join("settings.json").is_file());
+            assert_eq!(agy.folders(), 1);
+        }
+
+        #[tokio::test]
+        async fn a_machine_with_no_agy_refuses_a_start_and_a_resume() {
+            let mut agy = named(SHOWN).await;
+            with_no_agy(&mut agy);
+            start_refused(&agy, MISSING).await;
+            resume_refused(&agy, MISSING).await;
+        }
+
+        #[tokio::test]
+        async fn an_older_agy_refuses_a_start_and_a_resume_before_its_sign_in_is_looked_at() {
+            let agy = named(SHOWN).await;
+            agy.runs(&format!("{PRINTS_OLD}\n{IS_SIGNED_OUT}"));
+            start_refused(&agy, OLD).await;
+            resume_refused(&agy, OLD).await;
+        }
+
+        #[tokio::test]
+        async fn a_signed_out_agy_refuses_a_start_and_a_resume() {
+            let agy = named(SHOWN).await;
+            agy.runs(IS_SIGNED_OUT);
+            start_refused(&agy, SIGNED_OUT).await;
+            resume_refused(&agy, SIGNED_OUT).await;
+        }
+
+        #[tokio::test]
+        async fn each_start_asks_again() {
+            let agy = named(SHOWN).await;
+            agy.runs(IS_SIGNED_OUT);
+            start_refused(&agy, SIGNED_OUT).await;
+
+            agy.runs("");
+            let id = agy.start(Some("fix it")).await;
+
+            agy.printed(id, DONE).await;
+        }
+
+        #[tokio::test]
+        async fn a_version_or_a_sign_in_that_is_not_known_refuses_nothing() {
+            let unknown = [
+                "[ \"$1\" = --version ] && exit 3",
+                "[ \"$1\" = --version ] && echo 'agy, built today' && exit 0",
+                "[ \"$1\" = login ] && exit 3",
+            ];
+            for before in unknown {
+                let agy = named(SHOWN).await;
+                agy.runs(before);
+
+                let id = agy.start(Some("fix it")).await;
+
+                agy.printed(id, DONE).await;
+            }
+        }
+
+        #[tokio::test]
+        async fn a_start_goes_ahead_once_the_version_has_taken_its_ten_seconds() {
+            let agy = Agy::on_a_held_clock(SHOWN).await;
+            let asked = agy.f.data.path().join("asked");
+            agy.runs(&format!(
+                "[ \"$1\" = --version ] && touch '{}' && exec sleep 61.358",
+                asked.display()
+            ));
+            tokio::time::pause();
+            let ask = async {
+                until_paused("the version to be asked", || asked.exists()).await;
+                tokio::time::advance(crate::antigravity::VERSION_WITHIN).await;
+                tokio::time::resume();
+            };
+
+            let start = tokio::time::timeout(WAIT * 2, agy.start(Some("fix it")));
+            let (id, ()) = tokio::join!(start, ask);
+
+            agy.printed(id.expect("a start"), DONE).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_resume_gets_no_lessons_also_with_a_hub() {
+        let agy = Agy::new(SHOWN).await;
+        let skill = agy.f.home.path().join(".claude/skills/triage");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "# Triage").unwrap();
+        let home = agy.f.home.path().to_path_buf();
+        assert!(agy.f.sessions.inner.git_home.set(home).is_ok());
+        let old = put(&agy.f, agy.f.me, false, agy.ended());
+
+        let outcome = super::resume_on_its_account::resumed(&agy.f, old).await;
+
+        assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+        let new = super::resume_on_its_account::replacement(&agy.f, old).unwrap();
+        let folder = agy.folder(new.body.id);
+        assert!(folder.join("settings.json").is_file());
+        assert!(!folder.join("lessons.json").exists());
+        assert!(!crate::skills::folder(agy.f.data.path(), new.body.id).exists());
     }
 
     #[tokio::test]

@@ -1,4 +1,5 @@
 import { type APIRequestContext, expect, type Locator, type Page, test } from "@playwright/test";
+import type { MachineHeld, UiMessage } from "../src/generated/wire";
 
 const LAST = "claude-fable-5-1";
 
@@ -93,3 +94,44 @@ for (const [what, viewport] of [
     });
   });
 }
+
+async function withoutAgents(page: Page) {
+  const bare = (held: MachineHeld): MachineHeld => ({ ...held, agents: [], unread_agents: [] });
+  await page.routeWebSocket(/\/api\/events/, (ws) => {
+    ws.connectToServer().onMessage((data) => {
+      const message = JSON.parse(data.toString()) as UiMessage;
+      if (message.type === "state" && message.held) message.held = Object.fromEntries(Object.entries(message.held).map(([id, held]) => [id, bare(held)]));
+      if (message.type === "held") message.held = bare(message.held);
+      ws.send(JSON.stringify(message));
+    });
+  });
+}
+
+test.describe("the model picker's notes on a phone on its side", () => {
+  test.use({ viewport: { width: 667, height: 375 } });
+
+  test("are whole beside the provider, with three model rows, on a machine with neither Codex nor Antigravity", async ({ page, request }) => {
+    const name = "model-picker-notes";
+    const workspace = await addWorkspace(request, name);
+    try {
+      await withoutAgents(page);
+      await page.goto(`${process.env.FOUNDRY_E2E_URL}/`);
+      await page.keyboard.press("ControlOrMeta+k");
+      await page.getByRole("dialog", { name: "Jump to" }).waitFor();
+      await page.keyboard.type(name);
+      await page.keyboard.press("Tab");
+      await page.getByRole("option", { name: new RegExp(`^New session in ${name}`) }).click();
+      const popover = await openPicker(page, sessionTrigger(page));
+      await insideViewport(page, popover);
+      const provider = (await popover.getByTestId("provider").boundingBox())!;
+      for (const agent of ["Codex", "Antigravity"]) {
+        const note = popover.getByText(`${agent} is not installed on `);
+        await expect(note).toBeInViewport({ ratio: 1 });
+        expect((await note.boundingBox())!.x, `${agent}'s note beside the provider`).toBeGreaterThanOrEqual(provider.x + provider.width);
+      }
+      await expect(popover.getByRole("group", { name: "Models" }).getByRole("button").nth(2)).toBeInViewport({ ratio: 1 });
+    } finally {
+      await request.post(api(`/api/workspaces/${workspace}/archive`), { data: { force: true } });
+    }
+  });
+});

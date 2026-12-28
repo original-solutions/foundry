@@ -853,6 +853,17 @@ impl Start {
             on_limit,
         })
     }
+
+    fn chosen(&self) -> Result<StartChoice, ApiError> {
+        let choice = self.choice(CODEX_OPEN.sessions, ANTIGRAVITY_OPEN, GROK_OPEN)?;
+        if choice.provider == Provider::Codex && choice.origin.is_some() {
+            return Err(unprocessable_field(
+                "A Codex session cannot start from a schedule.".to_owned(),
+                "origin",
+            ));
+        }
+        Ok(choice)
+    }
 }
 
 const MOST_PROMPT: usize = 20_000;
@@ -875,7 +886,7 @@ pub(super) async fn start_session(
 ) -> Result<Response, ApiError> {
     let id = parse_id(&id, "workspace", WorkspaceId)?;
     check_prompt(start.prompt.as_deref())?;
-    let choice = start.choice(CODEX_OPEN.sessions, ANTIGRAVITY_OPEN, GROK_OPEN)?;
+    let choice = start.chosen()?;
     let session = start_here(&api, id, start.model, start.prompt, choice).await?;
     Ok(created(session))
 }
@@ -1025,7 +1036,7 @@ pub(super) async fn close_terminal(
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
     let id = parse_id(&id, "terminal", TerminalId)?;
-    api.terminals.close(id).await?;
+    api.sessions.close_terminal(id).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -1682,6 +1693,29 @@ mod scheduled {
         assert_eq!(choice.origin, None);
         assert_eq!(choice.limit_minutes, None);
         assert_eq!(choice.on_limit, None);
+    }
+
+    #[test]
+    fn a_codex_start_from_a_schedule_is_422_naming_origin() {
+        let scheduled = json!({"origin": origin(), "limit_minutes": 45, "on_limit": "stop"});
+        let mut on_codex = scheduled.clone();
+        on_codex["provider"] = json!("codex");
+        match ask(on_codex).chosen() {
+            Err(ApiError::Refused {
+                status,
+                message,
+                field,
+                ..
+            }) => {
+                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+                assert_eq!(message, "A Codex session cannot start from a schedule.");
+                assert_eq!(field.as_deref(), Some("origin"));
+            }
+            Err(_) => panic!("not a refusal with a field"),
+            Ok(choice) => panic!("taken: {choice:?}"),
+        }
+        assert!(ask(json!({"provider": "codex"})).chosen().is_ok());
+        assert!(ask(scheduled).chosen().is_ok());
     }
 
     #[test]

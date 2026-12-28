@@ -1330,7 +1330,7 @@ pub const CODEX_OPEN: CodexOpen = CodexOpen {
     builds: false,
 };
 
-pub const ANTIGRAVITY_OPEN: bool = false;
+pub const ANTIGRAVITY_OPEN: bool = true;
 
 pub const GROK_OPEN: bool = false;
 
@@ -7643,8 +7643,8 @@ pub(crate) mod tests {
         }
 
         #[test]
-        fn nobody_can_use_antigravity_yet() {
-            const { assert!(!ANTIGRAVITY_OPEN) };
+        fn a_person_can_use_antigravity() {
+            const { assert!(ANTIGRAVITY_OPEN) };
         }
     }
 

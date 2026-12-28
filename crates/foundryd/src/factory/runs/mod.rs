@@ -265,12 +265,25 @@ struct Kept {
     activity: Option<KeptRead<()>>,
     /// A `pr-open` run's pull request as it was last read and found open.
     pull_request: Option<KeptPull>,
+    last_merge: Option<MergeAnswer>,
     not_shown: Option<NotShown>,
     council_start: Option<Duration>,
     council_fault: Option<String>,
     merge_comment_tries: u32,
     merge_comment_tried: bool,
     merge_look: Option<MergeLook>,
+    gate_session_stalled: Option<(SessionId, Duration)>,
+}
+
+impl Kept {
+    fn read_pull_request_again(&mut self) {
+        if let Some(kept) = self.pull_request.take() {
+            self.last_merge = Some(MergeAnswer {
+                auto_resolve: false,
+                ..kept.merge
+            });
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -289,6 +302,7 @@ struct KeptPull {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct MergeAnswer {
     pub(super) conflicting: bool,
+    pub(super) auto_resolve: bool,
     pub(super) blocked: Option<&'static str>,
     pub(super) again_after: Duration,
 }
@@ -351,6 +365,27 @@ impl RunReads {
     pub(super) fn is_shown(&mut self, run: &RunId) {
         if let Some(kept) = self.runs.get_mut(run) {
             kept.not_shown = None;
+        }
+    }
+
+    pub(super) fn gate_session_stalled_for(
+        &mut self,
+        run: &RunId,
+        session: SessionId,
+        now: Duration,
+    ) -> Duration {
+        let kept = self.runs.entry(run.clone()).or_default();
+        let stalled = kept
+            .gate_session_stalled
+            .filter(|(held, _)| *held == session)
+            .unwrap_or((session, now));
+        kept.gate_session_stalled = Some(stalled);
+        now.saturating_sub(stalled.1)
+    }
+
+    pub(super) fn clear_gate_session_stalled(&mut self, run: &RunId) {
+        if let Some(kept) = self.runs.get_mut(run) {
+            kept.gate_session_stalled = None;
         }
     }
 
@@ -430,12 +465,27 @@ impl RunReads {
     }
 
     pub(super) fn keep_pull_request(&mut self, run: &RunId, now: Duration, merge: MergeAnswer) {
-        self.runs.entry(run.clone()).or_default().pull_request = Some(KeptPull { at: now, merge });
+        let kept = self.runs.entry(run.clone()).or_default();
+        kept.pull_request = Some(KeptPull { at: now, merge });
+        kept.last_merge = None;
     }
 
-    pub(super) fn forget_pull_request(&mut self, run: &RunId) {
+    pub(in crate::factory) fn forget_pull_request(&mut self, run: &RunId) {
         if let Some(kept) = self.runs.get_mut(run) {
             kept.pull_request = None;
+            kept.last_merge = None;
+        }
+    }
+
+    pub(super) fn read_pull_request_again(&mut self, run: &RunId) {
+        if let Some(kept) = self.runs.get_mut(run) {
+            kept.read_pull_request_again();
+        }
+    }
+
+    pub(in crate::factory) fn forget_all_pull_requests(&mut self) {
+        for kept in self.runs.values_mut() {
+            kept.read_pull_request_again();
         }
     }
 
@@ -444,7 +494,8 @@ impl RunReads {
     }
 
     pub(super) fn merge_answer(&self, run: &RunId) -> Option<MergeAnswer> {
-        self.kept_pull(run).map(|kept| kept.merge)
+        let kept = self.runs.get(run)?;
+        kept.pull_request.map(|kept| kept.merge).or(kept.last_merge)
     }
 
     pub(super) fn council_start_holds(&self, run: &RunId, now: Duration, every: Duration) -> bool {
@@ -508,6 +559,11 @@ impl RunReads {
     pub(crate) fn conflicting(&self, run: &RunId) -> bool {
         self.merge_answer(run)
             .is_some_and(|merge| merge.conflicting)
+    }
+
+    pub(in crate::factory) fn should_auto_resolve(&self, run: &RunId) -> bool {
+        self.merge_answer(run)
+            .is_some_and(|merge| merge.auto_resolve)
     }
 
     pub(crate) fn merge_blocked(&self, run: &RunId) -> Option<String> {

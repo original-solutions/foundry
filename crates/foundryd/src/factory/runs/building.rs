@@ -298,7 +298,7 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<BuildStep, RunError>
         ));
     }
     let Some(state) = ctx.view.session_state(session) else {
-        return Ok(BuildStep::Interrupted);
+        return interrupted(ctx, run, &seen);
     };
     let turn = ctx.view.session_turn(session).cloned();
     let read = seen.turn_read;
@@ -366,7 +366,7 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<BuildStep, RunError>
                 SessionResult::Done { pr, url } if !step.carried(&turn)?.holds_the_turn() => {
                     step.done(&mut at, &turn, pr, &url, &message)
                 }
-                _ => Ok(BuildStep::Interrupted),
+                _ => interrupted(ctx, run, &seen),
             }
         }
     }
@@ -607,6 +607,24 @@ pub(crate) fn end_machine_wait(
     write_machine_wait_over(ctx, run, &Cause::new(cause, "machine-wait-over"))
 }
 
+fn interrupted(ctx: &RunContext<'_>, run: &RunId, seen: &Seen) -> Result<BuildStep, RunError> {
+    end_waits(ctx, run, seen, CauseStep::Advance, progress::SESSION_ENDED)?;
+    Ok(BuildStep::Interrupted)
+}
+
+pub(super) fn end_waits(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    seen: &Seen,
+    step: CauseStep,
+    reason: &str,
+) -> Result<(), RunError> {
+    if seen.gate_queue_holds {
+        return write_machine_wait_over(ctx, run, &Cause::new(step, reason));
+    }
+    end_machine_wait(ctx, run, step)
+}
+
 pub(super) fn write_machine_wait_over(
     ctx: &RunContext<'_>,
     run: &RunId,
@@ -840,7 +858,14 @@ impl Step<'_, '_> {
     }
 
     fn at_work(&self) -> Result<BuildStep, RunError> {
-        end_machine_wait(self.ctx, self.run, CauseStep::Advance)?;
+        let step = CauseStep::Advance;
+        end_waits(
+            self.ctx,
+            self.run,
+            self.seen,
+            step,
+            progress::SESSION_AT_WORK,
+        )?;
         Ok(BuildStep::Running)
     }
 
@@ -1367,9 +1392,9 @@ fn advance_can_finish_questions(ctx: &RunContext<'_>, seen: &Seen) -> bool {
 /// finished run, a relaunch decided, a run that is not working, one stuck or asked to stop, one
 /// whose stuck path the advance step began, one whose questions comment it began while it can
 /// still finish it (an idle session with its newest turn unread since the launch; it finishes
-/// them with the words it decided on). A pull
-/// request that was reported does not skip the run (spec, `limits.minutes`): the time a gate ran
-/// and the checks were waited for are already left out of [`Seen::worked_ms`].
+/// them with the words it decided on). A pull request that was reported does not skip the run
+/// (spec, `limits.minutes`): the time a gate ran, the run waited in the gate queue and the checks
+/// were waited for are already left out of [`Seen::worked_ms`].
 fn time_limit_at(
     ctx: &RunContext<'_>,
     run: &RunId,
@@ -5224,6 +5249,193 @@ mod tests {
                 show(&mut rig, state, 1, 1);
                 assert!(
                     matches!(followed(&rig, &run), BuildStep::ReadyForGate { pr: 12, .. }),
+                    "{state:?}"
+                );
+                assert_eq!(times_over(&rig, &run), 0, "{state:?}");
+                assert_eq!(limit(&rig, &run, &cell), LimitStep::Within, "{state:?}");
+            }
+        }
+    }
+
+    mod gate_queued_time_limit {
+        use super::*;
+        use crate::factory::ledger::steps::{QueuedKind, Step};
+
+        const KINDS: [QueuedKind; 3] = [QueuedKind::Gate, QueuedKind::Review, QueuedKind::Council];
+        const WORKED: u64 = 10;
+
+        fn queued(kind: QueuedKind) -> (Rig, RunId, Arc<AtomicU64>) {
+            let (rig, run, cell) = timed_built();
+            rig.step(&run, "turn-read 1");
+            rig.write(
+                &run,
+                Event::PrOpened {
+                    pr: 12,
+                    url: "https://github.com/rawphp/softfac/pull/12".into(),
+                },
+            );
+            stamp(&cell, WORKED * MINUTE);
+            let ms = T0 + WORKED * MINUTE;
+            let step = Step::GateQueued {
+                attempt: 1,
+                kind,
+                ms,
+            };
+            rig.step(&run, &step.to_string());
+            (rig, run, cell)
+        }
+
+        fn times_over(rig: &Rig, run: &RunId) -> usize {
+            rig.events(run)
+                .iter()
+                .filter(|event| event.data["step"] == "machine-wait-over")
+                .count()
+        }
+
+        #[test]
+        fn a_run_that_waits_for_a_gate_slot_is_not_stuck() {
+            for kind in KINDS {
+                let (rig, run, cell) = queued(kind);
+                let minutes = rig.config.limits.minutes;
+                clock_to(&cell, 10 * minutes * MINUTE);
+                assert_eq!(limit(&rig, &run, &cell), LimitStep::Within, "{kind:?}");
+                let seen = rig.ctx().seen(&run).unwrap();
+                assert_eq!(seen.state, Some(State::Building), "{kind:?}");
+                assert!(
+                    seen.stuck.is_none() && seen.stuck_stop.is_none(),
+                    "{kind:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_gate_sent_back_after_the_queue_counts_on_from_the_time_worked_before_it() {
+            let (rig, run, cell) = queued(QueuedKind::Gate);
+            let minutes = rig.config.limits.minutes;
+            let back = 10 * minutes;
+            stamp(&cell, back * MINUTE);
+            rig.write(
+                &run,
+                Event::GateSentBack {
+                    attempt: 1,
+                    run_ordinal: 1,
+                },
+            );
+            clock_to(&cell, (back + minutes - WORKED - 1) * MINUTE);
+            assert_eq!(limit(&rig, &run, &cell), LimitStep::Within);
+            clock_to(&cell, (back + minutes - WORKED + 1) * MINUTE);
+            assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT));
+        }
+
+        #[test]
+        fn a_session_back_at_work_in_the_queue_brings_the_time_limit_back() {
+            for machine_wait in [false, true] {
+                for state in [
+                    SessionState::Working,
+                    SessionState::Starting,
+                    SessionState::Stuck,
+                    SessionState::Unreachable,
+                ] {
+                    let at = format!("{state:?}, machine wait {machine_wait}");
+                    let (mut rig, run, cell) = queued(QueuedKind::Gate);
+                    let minutes = rig.config.limits.minutes;
+                    if machine_wait {
+                        rig.step(&run, "machine-waiting");
+                    }
+                    let back = 10 * minutes;
+                    clock_to(&cell, back * MINUTE);
+                    show(&mut rig, state, 1, 2);
+                    for _ in 0..2 {
+                        let step = advance(&rig.ctx(), &run).unwrap();
+                        assert_eq!(step, BuildStep::Running, "{at}");
+                        assert_eq!(times_over(&rig, &run), 1, "{at}");
+                    }
+                    clock_to(&cell, (back + minutes - WORKED - 1) * MINUTE);
+                    assert_eq!(limit(&rig, &run, &cell), LimitStep::Within, "{at}");
+                    clock_to(&cell, (back + minutes - WORKED + 1) * MINUTE);
+                    assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT), "{at}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_session_that_ended_in_the_queue_brings_the_time_limit_back() {
+            for state in [
+                None,
+                Some(SessionState::Failed),
+                Some(SessionState::Finished),
+            ] {
+                let (mut rig, run, cell) = queued(QueuedKind::Gate);
+                let minutes = rig.config.limits.minutes;
+                let ended = 10 * minutes;
+                clock_to(&cell, ended * MINUTE);
+                match state {
+                    None => rig.view = StoreView::builder().online(rig.machine).build(),
+                    Some(state) => {
+                        show(&mut rig, state, 2, 2);
+                        say(&rig, "I stopped halfway.");
+                        say(&rig, "I stopped halfway.");
+                    }
+                }
+                for _ in 0..2 {
+                    let step = advance(&rig.ctx(), &run).unwrap();
+                    assert_eq!(step, BuildStep::Interrupted, "{state:?}");
+                    assert_eq!(times_over(&rig, &run), 1, "{state:?}");
+                }
+                clock_to(&cell, (ended + minutes - WORKED - 1) * MINUTE);
+                assert_eq!(limit(&rig, &run, &cell), LimitStep::Within, "{state:?}");
+                clock_to(&cell, (ended + minutes - WORKED + 1) * MINUTE);
+                assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT), "{state:?}");
+            }
+        }
+
+        #[test]
+        fn a_session_that_ended_after_it_came_back_ends_a_newer_wait_for_a_machine() {
+            let (mut rig, run, cell) = queued(QueuedKind::Gate);
+            let minutes = rig.config.limits.minutes;
+            let back = 10 * minutes;
+            clock_to(&cell, back * MINUTE);
+            show(&mut rig, SessionState::Working, 1, 2);
+            assert_eq!(advance(&rig.ctx(), &run).unwrap(), BuildStep::Running);
+            rig.step(&run, "machine-waiting");
+            clock_to(&cell, (back + 2) * MINUTE);
+            rig.view = StoreView::builder().online(rig.machine).build();
+            for _ in 0..2 {
+                let step = advance(&rig.ctx(), &run).unwrap();
+                assert_eq!(step, BuildStep::Interrupted);
+                assert_eq!(times_over(&rig, &run), 2);
+            }
+            clock_to(&cell, (back + 2 + minutes - WORKED - 1) * MINUTE);
+            assert_eq!(limit(&rig, &run, &cell), LimitStep::Within);
+            clock_to(&cell, (back + 2 + minutes - WORKED + 1) * MINUTE);
+            assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT));
+        }
+
+        #[test]
+        fn a_session_that_ended_with_its_turn_read_leaves_the_time_limit_held() {
+            for state in [SessionState::Failed, SessionState::Finished] {
+                let (mut rig, run, cell) = queued(QueuedKind::Gate);
+                clock_to(&cell, 10 * rig.config.limits.minutes * MINUTE);
+                show(&mut rig, state, 1, 1);
+                let step = advance(&rig.ctx(), &run).unwrap();
+                assert!(
+                    matches!(step, BuildStep::ReadyForGate { pr: 12, .. }),
+                    "{state:?}"
+                );
+                assert_eq!(times_over(&rig, &run), 0, "{state:?}");
+                assert_eq!(limit(&rig, &run, &cell), LimitStep::Within, "{state:?}");
+            }
+        }
+
+        #[test]
+        fn a_session_at_rest_in_the_queue_leaves_the_time_limit_held() {
+            for state in [SessionState::Idle, SessionState::Unreachable] {
+                let (mut rig, run, cell) = queued(QueuedKind::Gate);
+                clock_to(&cell, 10 * rig.config.limits.minutes * MINUTE);
+                show(&mut rig, state, 1, 1);
+                let step = advance(&rig.ctx(), &run).unwrap();
+                assert!(
+                    matches!(step, BuildStep::ReadyForGate { pr: 12, .. }),
                     "{state:?}"
                 );
                 assert_eq!(times_over(&rig, &run), 0, "{state:?}");

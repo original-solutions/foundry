@@ -258,9 +258,9 @@ fn the_route_free_modules_name_no_http() {
 #[test]
 fn only_the_listed_files_outside_the_api_import_it() {
     let found: BTreeSet<String> = production_files()
-        .into_iter()
+        .iter()
         .filter(|(_, file)| file.module != "api" && file.reaches.contains("api"))
-        .map(|(path, _)| path)
+        .map(|(path, _)| path.clone())
         .collect();
     let listed: BTreeSet<String> = API_IMPORTERS.iter().map(|(p, _)| p.to_string()).collect();
     assert_eq!(found, listed);
@@ -306,10 +306,7 @@ fn githubs_rest_transport_reaches_no_other_module() {
 
 #[test]
 fn only_git_auth_reads_a_github_token_from_the_store() {
-    let found: BTreeSet<String> = production_files()
-        .into_keys()
-        .filter(|path| names(path, "github_token"))
-        .collect();
+    let found = files_that_name("github_token");
     let listed: BTreeSet<String> = GITHUB_TOKEN_READERS
         .iter()
         .map(|(p, _)| p.to_string())
@@ -352,15 +349,12 @@ mod exec_owner {
 
     #[test]
     fn only_the_vims_module_builds_an_exec_or_touches_its_argv_and_stdin() {
-        let files = production_files();
-        assert!(files.contains_key(OWNER));
+        let files = production_paths();
+        assert!(files.contains(OWNER));
         let mut found = BTreeMap::new();
-        for path in files.keys().filter(|path| *path != OWNER) {
-            let source = fs::read_to_string(src().join(path)).unwrap();
-            if !tokens(&strip_test_items(&code_only(&source)))
-                .iter()
-                .any(|token| token == "Exec")
-            {
+        for path in files.iter().filter(|path| *path != OWNER) {
+            let source = source_of(path);
+            if !source_names(&source, "Exec") {
                 continue;
             }
             let hits = builds_an_exec(&code_only(&source));
@@ -446,16 +440,15 @@ mod machine_name_owner {
 
     #[test]
     fn a_machine_name_else_its_id_is_read_only_through_the_shared_settings() {
-        let files = production_files();
+        let files = production_paths();
         assert!(!files.is_empty());
-        let found: BTreeMap<String, usize> = files
-            .keys()
-            .filter_map(|path| {
-                let source = fs::read_to_string(src().join(path)).unwrap();
-                let hits = names_a_machine_by_hand(&code_only(&source));
-                (hits > 0).then(|| (path.clone(), hits))
-            })
-            .collect();
+        let found = counted_in_sources(|source| {
+            if source.contains("machines") {
+                names_a_machine_by_hand(&code_only(source))
+            } else {
+                0
+            }
+        });
         assert!(
             found.is_empty(),
             "name a machine with SharedSettings::machine_name: {found:?}"
@@ -489,8 +482,11 @@ mod machine_name_owner {
 }
 
 fn names(path: &str, name: &str) -> bool {
-    let source = fs::read_to_string(src().join(path)).unwrap();
-    tokens(&strip_test_items(&code_only(&source)))
+    source_names(&source_of(path), name)
+}
+
+fn source_names(source: &str, name: &str) -> bool {
+    code_tokens_if_holding(source, name)
         .iter()
         .any(|token| token == name)
 }
@@ -545,7 +541,7 @@ fn every_production_file_is_scanned_and_every_edge_names_a_module() {
         );
     }
     let modules: BTreeSet<String> = files.values().map(|f| f.module.clone()).collect();
-    for (path, file) in &files {
+    for (path, file) in files {
         for reach in &file.reaches {
             assert!(
                 modules.contains(reach),
@@ -801,7 +797,53 @@ fn src() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
 }
 
-fn production_files() -> BTreeMap<String, File> {
+fn source_of(path: &str) -> String {
+    fs::read_to_string(src().join(path)).unwrap()
+}
+
+static PRODUCTION_PATHS: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
+    let root = src();
+    let mut paths = BTreeSet::new();
+    for name in declared_modules(&code_only(&source_of("lib.rs"))) {
+        walk_paths(&root, &root, &[name], &mut paths);
+    }
+    for path in binary_only_files() {
+        assert!(paths.insert(path.clone()), "{path} is scanned twice");
+    }
+    assert!(!paths.is_empty(), "no production file was scanned");
+    paths
+});
+
+fn production_paths() -> &'static BTreeSet<String> {
+    &PRODUCTION_PATHS
+}
+
+fn walk_paths(root: &Path, dir: &Path, path: &[String], paths: &mut BTreeSet<String>) {
+    let file = module_file(dir, path);
+    let source = fs::read_to_string(&file).unwrap();
+    paths.insert(under(root, &file));
+    if !may_declare_a_module(&source) {
+        return;
+    }
+    for child in declared_modules(&code_only(&source)) {
+        let mut next = path.to_vec();
+        next.push(child);
+        walk_paths(root, &dir.join(path.last().unwrap()), &next, paths);
+    }
+}
+
+fn may_declare_a_module(source: &str) -> bool {
+    source.match_indices("mod").any(|(at, word)| {
+        let rest = &source[at + word.len()..];
+        let name = rest.trim_start();
+        let end = name
+            .trim_start_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$'))
+            .trim_start();
+        name.starts_with('/') || (name.len() < rest.len() && end.starts_with([';', '/']))
+    })
+}
+
+static PRODUCTION_FILES: LazyLock<BTreeMap<String, File>> = LazyLock::new(|| {
     let root = src();
     let mut files = BTreeMap::new();
     let lib = code_only(&fs::read_to_string(root.join("lib.rs")).unwrap());
@@ -824,13 +866,17 @@ fn production_files() -> BTreeMap<String, File> {
     }
     assert!(!files.is_empty(), "no production file was scanned");
     files
+});
+
+fn production_files() -> &'static BTreeMap<String, File> {
+    &PRODUCTION_FILES
 }
 
-fn walk(root: &Path, dir: &Path, path: &[String], files: &mut BTreeMap<String, File>) {
+fn module_file(dir: &Path, path: &[String]) -> PathBuf {
     let name = path.last().unwrap();
     let flat = dir.join(format!("{name}.rs"));
     let nested = dir.join(name).join("mod.rs");
-    let file = if flat.is_file() {
+    if flat.is_file() {
         flat
     } else if nested.is_file() {
         nested
@@ -840,18 +886,24 @@ fn walk(root: &Path, dir: &Path, path: &[String], files: &mut BTreeMap<String, F
             path.join("::"),
             dir.display()
         );
-    };
-    let source = fs::read_to_string(&file).unwrap();
-    let code = code_only(&source);
-    let relative = file
-        .strip_prefix(root)
+    }
+}
+
+fn under(root: &Path, file: &Path) -> String {
+    file.strip_prefix(root)
         .unwrap()
         .to_string_lossy()
-        .replace('\\', "/");
+        .replace('\\', "/")
+}
+
+fn walk(root: &Path, dir: &Path, path: &[String], files: &mut BTreeMap<String, File>) {
+    let file = module_file(dir, path);
+    let source = fs::read_to_string(&file).unwrap();
+    let code = code_only(&source);
     let module_path: Vec<&str> = path.iter().map(String::as_str).collect();
     let reaches = reaches_in(&strip_test_items(&code), &module_path);
     files.insert(
-        relative,
+        under(root, &file),
         File {
             module: path[0].clone(),
             reaches,
@@ -860,17 +912,17 @@ fn walk(root: &Path, dir: &Path, path: &[String], files: &mut BTreeMap<String, F
     for child in declared_modules(&code) {
         let mut next = path.to_vec();
         next.push(child);
-        walk(root, &dir.join(name), &next, files);
+        walk(root, &dir.join(path.last().unwrap()), &next, files);
     }
 }
 
 fn production_graph() -> BTreeMap<String, BTreeSet<String>> {
     let mut graph: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for file in production_files().into_values() {
+    for file in production_files().values() {
         graph
             .entry(file.module.clone())
             .or_default()
-            .extend(file.reaches.into_iter().filter(|m| *m != file.module));
+            .extend(file.reaches.iter().filter(|m| **m != file.module).cloned());
     }
     graph
 }
@@ -1039,13 +1091,18 @@ fn code_tokens(source: &str) -> Vec<String> {
     tokens(&strip_test_items(&code_only(source)))
 }
 
+fn code_tokens_if_holding(source: &str, literal: &str) -> Vec<String> {
+    if source.contains(literal) {
+        code_tokens(source)
+    } else {
+        Vec::new()
+    }
+}
+
 static TOKENS_PER_FILE: LazyLock<BTreeMap<String, Vec<String>>> = LazyLock::new(|| {
-    production_files()
-        .into_keys()
-        .map(|path| {
-            let tokens = code_tokens(&fs::read_to_string(src().join(&path)).unwrap());
-            (path, tokens)
-        })
+    production_paths()
+        .iter()
+        .map(|path| (path.clone(), code_tokens(&source_of(path))))
         .collect()
 });
 
@@ -1072,9 +1129,10 @@ fn pinned(files: &[(&str, usize)]) -> BTreeMap<String, usize> {
 }
 
 fn files_that_name(name: &str) -> BTreeSet<String> {
-    production_files()
-        .into_keys()
+    production_paths()
+        .iter()
         .filter(|path| names(path, name))
+        .cloned()
         .collect()
 }
 
@@ -1245,11 +1303,6 @@ mod one_rule_owners {
         "Unreachable",
     ];
 
-    fn production_tokens(path: &str) -> Vec<String> {
-        let source = fs::read_to_string(src().join(path)).unwrap();
-        tokens(&strip_test_items(&code_only(&source)))
-    }
-
     fn without_paths_to(tokens: &[String], names: &[&str], owner: &str) -> Vec<String> {
         let mut out: Vec<String> = Vec::with_capacity(tokens.len());
         for token in tokens {
@@ -1324,14 +1377,9 @@ mod one_rule_owners {
 
     #[test]
     fn only_session_state_decides_that_a_session_has_ended() {
-        let found: BTreeMap<String, usize> = production_files()
-            .into_keys()
-            .map(|path| {
-                let n = ended_copies(&production_tokens(&path));
-                (path, n)
-            })
-            .filter(|(_, n)| *n > 0)
-            .collect();
+        let found = counted_in_sources(|source| {
+            ended_copies(&code_tokens_if_holding(source, "SessionState"))
+        });
         assert!(
             found.is_empty(),
             "decide an ended session with SessionState::is_ended: {found:?}"
@@ -1402,33 +1450,8 @@ mod one_rule_owners {
         ),
     ];
 
-    fn production_strings(source: &str) -> Vec<String> {
-        let code = strip_test_items(&code_only(source));
-        let lines: Vec<&str> = code.lines().collect();
-        lex(source)
-            .into_iter()
-            .filter(|span| span.kind == Kind::Str)
-            .filter(|span| {
-                let line = source[..span.start].matches('\n').count();
-                lines.get(line).is_some_and(|l| l.contains("\"\""))
-            })
-            .map(|span| string_content(&source[span.start..span.end]).to_owned())
-            .collect()
-    }
-
-    fn strings_where(wanted: impl Fn(&str) -> bool) -> BTreeMap<String, usize> {
-        production_files()
-            .into_keys()
-            .map(|path| {
-                let source = fs::read_to_string(src().join(&path)).unwrap();
-                let n = production_strings(&source)
-                    .iter()
-                    .filter(|s| wanted(s))
-                    .count();
-                (path, n)
-            })
-            .filter(|(_, n)| *n > 0)
-            .collect()
+    fn strings_where(literal: &str, wanted: impl Fn(&str) -> bool) -> BTreeMap<String, usize> {
+        counted_in_sources(|source| strings_holding(source, literal, &wanted))
     }
 
     fn is_label(text: &str) -> bool {
@@ -1442,7 +1465,7 @@ mod one_rule_owners {
 
     #[test]
     fn only_the_factory_state_writes_a_factory_label() {
-        let found = strings_where(is_label);
+        let found = strings_where("factory:", is_label);
         let owner: BTreeMap<String, usize> = LABEL_TEXT
             .iter()
             .map(|(path, n, _)| (path.to_string(), *n))
@@ -1455,7 +1478,7 @@ mod one_rule_owners {
 
     #[test]
     fn only_run_progress_names_a_factory_workspace() {
-        let found = strings_where(|text| text.starts_with("fac/"));
+        let found = strings_where("fac/", |text| text.starts_with("fac/"));
         let owner = BTreeMap::from([("factory/runs/progress.rs".to_owned(), 1)]);
         assert_eq!(
             found, owner,
@@ -1533,25 +1556,168 @@ fn production_strings(source: &str) -> Vec<String> {
         .collect()
 }
 
+fn strings_holding(source: &str, literal: &str, wanted: impl Fn(&str) -> bool) -> usize {
+    if !source.contains(literal) {
+        return 0;
+    }
+    production_strings(source)
+        .iter()
+        .filter(|text| text.contains(literal) && wanted(text))
+        .count()
+}
+
 fn files_with_string(needle: &str) -> BTreeSet<String> {
-    strings_per_file(|text| text.contains(needle))
+    counted_in_sources(|source| strings_holding(source, needle, |_| true))
         .into_keys()
         .collect()
 }
 
 fn strings_per_file(wanted: impl Fn(&str) -> bool) -> BTreeMap<String, usize> {
-    production_files()
-        .into_keys()
-        .map(|path| {
-            let source = fs::read_to_string(src().join(&path)).unwrap();
-            let found = production_strings(&source)
-                .iter()
-                .filter(|text| wanted(text))
-                .count();
-            (path, found)
-        })
-        .filter(|(_, found)| *found > 0)
+    counted_in_sources(|source| {
+        production_strings(source)
+            .iter()
+            .filter(|text| wanted(text))
+            .count()
+    })
+}
+
+fn counted_in_sources(measure: impl Fn(&str) -> usize) -> BTreeMap<String, usize> {
+    production_paths()
+        .iter()
+        .map(|path| (path.clone(), measure(&source_of(path))))
+        .filter(|(_, n)| *n > 0)
         .collect()
+}
+
+mod scan_cost {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn production_paths_are_the_keys_of_production_files() {
+        let keys: BTreeSet<String> = production_files().keys().cloned().collect();
+        assert_eq!(*production_paths(), keys);
+    }
+
+    #[test]
+    fn a_file_is_lexed_for_submodules_only_when_it_may_declare_one() {
+        for source in [
+            "mod a;\n",
+            "pub(crate) mod a;\n",
+            "mod\n    a\n;\n",
+            "mod /* why */ a;\n",
+            "mod// why\na;\n",
+            "mod a // why\n;\n",
+            "mod tests {}\nmod a;\n",
+        ] {
+            assert_eq!(declared_modules(&code_only(source)), ["a"], "{source}");
+            assert!(may_declare_a_module(source), "{source}");
+        }
+        for source in [
+            "",
+            "fn f() { let model = module; }\n",
+            "#[cfg(test)]\nmod tests {\n    use super::*;\n}\n",
+            "mod inline { fn f() {} }\n",
+        ] {
+            assert!(declared_modules(&code_only(source)).is_empty(), "{source}");
+            assert!(!may_declare_a_module(source), "{source}");
+        }
+    }
+
+    const EVERY_KIND: &str = concat!(
+        "const A: &str = \"plain needle\";\n",
+        "let b = r#\"raw \"needle\" text\"#;\n",
+        "let c = \"first needle\n  second line\";\n",
+        "// \"needle in a line comment\"\n",
+        "/* \"needle in a\n block comment\" */ let d = \"after needle\";\n",
+        "#[cfg(test)]\nmod tests {\n    const E: &str = \"needle in a test\";\n}\n",
+        "#[cfg(test)]\nconst F: &str = \"needle in a test item\"; const G: &str = \"needle last\";\n",
+    );
+
+    #[test]
+    fn production_strings_reads_every_kind_of_string_once_and_no_test_or_comment() {
+        assert_eq!(
+            production_strings(EVERY_KIND),
+            [
+                "plain needle",
+                "raw \"needle\" text",
+                "first needle\n  second line",
+                "after needle",
+                "needle last",
+            ]
+        );
+    }
+
+    #[test]
+    fn five_thousand_strings_are_read_in_under_a_second() {
+        let literals = 5_000;
+        let mut source = String::new();
+        for n in 0..literals {
+            source.push_str(&match n % 4 {
+                0 => format!("const S{n}: &str = \"text {n}\";\n"),
+                1 => format!("const S{n}: &str = r#\"text {n}\"#;\n"),
+                2 => format!("// \"comment {n}\"\nconst S{n}: &str = \"text\n{n}\";\n"),
+                _ => format!(
+                    "#[cfg(test)]\nconst T{n}: &str = \"test\";\nconst S{n}: &str = \"text {n}\";\n"
+                ),
+            });
+        }
+        let started = Instant::now();
+        let found = production_strings(&source);
+        let took = started.elapsed();
+        assert_eq!(found.len(), literals);
+        assert!(found.iter().all(|text| text.starts_with("text")));
+        assert!(took < Duration::from_secs(1), "{took:?}");
+    }
+
+    #[test]
+    fn the_name_filter_keeps_raw_identifiers_and_drops_comments_strings_and_tests() {
+        for source in [
+            "fn f() { needle(); }\n",
+            "fn f() { r#needle(); }\n",
+            "#[serde(with = \"crate::needle\")]\nstruct A;\n",
+        ] {
+            assert!(source_names(source, "needle"), "{source}");
+        }
+        for source in [
+            "",
+            "fn f() { other(); }\n",
+            "fn f() { needles(); }\n",
+            "// needle()\nfn f() {}\n",
+            "/* needle() */ fn f() {}\n",
+            "fn f() { g(\"needle\"); }\n",
+            "#[cfg(test)]\nmod tests {\n    fn f() { needle(); }\n}\n",
+        ] {
+            assert!(!source_names(source, "needle"), "{source}");
+        }
+    }
+
+    #[test]
+    fn the_string_filter_keeps_raw_strings_and_drops_comments_code_and_tests() {
+        let holding = |source: &str| strings_holding(source, "needle", |_| true);
+        assert_eq!(holding(EVERY_KIND), 5);
+        for source in [
+            "const A: &str = \"a needle here\";\n",
+            "const A: &str = r#\"needle\"#;\n",
+            "const A: &str = r#\"say \"needle\"\"#;\n",
+        ] {
+            assert_eq!(holding(source), 1, "{source}");
+        }
+        for source in [
+            "",
+            "const A: &str = \"other\";\n",
+            "// \"needle\"\nconst A: &str = \"other\";\n",
+            "/* r#\"needle\"# */\n",
+            "fn needle() -> &'static str { \"other\" }\n",
+            "#[cfg(test)]\nmod tests {\n    const A: &str = \"needle\";\n}\n",
+        ] {
+            assert_eq!(holding(source), 0, "{source}");
+        }
+        assert_eq!(
+            strings_holding(EVERY_KIND, "needle", |text| text.starts_with("needle")),
+            1
+        );
+    }
 }
 
 mod session_credentials {
@@ -1650,19 +1816,12 @@ mod session_credentials {
 
     #[test]
     fn only_the_listed_files_name_the_gateway_key() {
-        let found: BTreeSet<String> = production_files()
-            .into_keys()
-            .filter(|path| names(path, "GATEWAY"))
-            .collect();
+        let found = files_that_name("GATEWAY");
         assert_eq!(found, listed(GATEWAY_KEY_NAMERS));
-        let named: BTreeSet<String> = production_files()
-            .into_keys()
-            .filter(|path| {
-                production_strings(&fs::read_to_string(src().join(path)).unwrap())
-                    .iter()
-                    .any(|text| text == "gateway")
-            })
-            .collect();
+        let named: BTreeSet<String> =
+            counted_in_sources(|source| strings_holding(source, "gateway", |s| s == "gateway"))
+                .into_keys()
+                .collect();
         assert_eq!(named, set(&["secrets.rs"]));
     }
 
@@ -1759,18 +1918,15 @@ mod one_owner_round {
     #[test]
     fn only_the_session_state_spells_a_hook_event_or_the_idle_notice() {
         let needles: Vec<&str> = HOOK_NAMES.iter().chain(&IDLE_NOTICE).copied().collect();
-        let found: BTreeMap<String, usize> = production_files()
-            .into_keys()
-            .map(|path| {
-                let source = fs::read_to_string(src().join(&path)).unwrap();
-                let n = production_strings(&source)
-                    .iter()
-                    .map(|text| spellings(text, &needles))
-                    .sum();
-                (path, n)
-            })
-            .filter(|(_, n)| *n > 0)
-            .collect();
+        let found = counted_in_sources(|source| {
+            if !needles.iter().any(|needle| source.contains(needle)) {
+                return 0;
+            }
+            production_strings(source)
+                .iter()
+                .map(|text| spellings(text, &needles))
+                .sum()
+        });
         let pinned: BTreeMap<String, usize> = HOOK_NAME_SPELLERS
             .iter()
             .map(|(path, n, _)| (path.to_string(), *n))
@@ -1823,18 +1979,7 @@ mod git_auth_owners {
 
     #[test]
     fn only_git_auth_names_the_gh_token_variable() {
-        let found: BTreeMap<String, usize> = production_files()
-            .into_keys()
-            .map(|path| {
-                let source = fs::read_to_string(src().join(&path)).unwrap();
-                let n = production_strings(&source)
-                    .iter()
-                    .filter(|text| text.contains("GH_TOKEN"))
-                    .count();
-                (path, n)
-            })
-            .filter(|(_, n)| *n > 0)
-            .collect();
+        let found = counted_in_sources(|source| strings_holding(source, "GH_TOKEN", |_| true));
         let pinned: BTreeMap<String, usize> = GH_TOKEN_SPELLERS
             .iter()
             .map(|(path, n, _)| (path.to_string(), *n))
@@ -1858,17 +2003,13 @@ mod git_auth_owners {
 
     #[test]
     fn only_the_factory_builds_an_issues_github_page() {
-        let found: BTreeSet<String> = production_files()
-            .into_keys()
-            .filter(|path| {
-                production_strings(&fs::read_to_string(src().join(path)).unwrap())
-                    .iter()
-                    .any(|text| {
-                        text.contains("/issues/")
-                            && (text.contains("github.com/") || text.contains("GITHUB_WEB"))
-                    })
+        let found: BTreeSet<String> = counted_in_sources(|source| {
+            strings_holding(source, "/issues/", |text| {
+                text.contains("github.com/") || text.contains("GITHUB_WEB")
             })
-            .collect();
+        })
+        .into_keys()
+        .collect();
         assert_eq!(
             found,
             set(&["factory/mod.rs"]),
@@ -1908,18 +2049,16 @@ mod vims_codes {
 
     #[test]
     fn only_the_vims_module_spells_a_code_vims_refuses_with() {
-        let found: BTreeMap<String, usize> = production_files()
-            .into_keys()
-            .map(|path| {
-                let source = fs::read_to_string(src().join(&path)).unwrap();
-                let n = production_strings(&source)
-                    .iter()
-                    .filter(|text| REFUSAL_CODES.iter().any(|code| text.contains(code)))
-                    .count();
-                (path, n)
-            })
-            .filter(|(_, n)| *n > 0)
-            .collect();
+        let holds_a_code = |text: &str| REFUSAL_CODES.iter().any(|code| text.contains(code));
+        let found = counted_in_sources(|source| {
+            if !holds_a_code(source) {
+                return 0;
+            }
+            production_strings(source)
+                .iter()
+                .filter(|text| holds_a_code(text))
+                .count()
+        });
         let pinned: BTreeMap<String, usize> = CODE_SPELLERS
             .iter()
             .map(|(path, n, _)| (path.to_string(), *n))
@@ -1979,16 +2118,9 @@ mod github_web {
 
     #[test]
     fn only_the_listed_files_read_githubs_web_origin() {
-        let found: BTreeSet<String> = production_files()
-            .into_keys()
-            .filter(|path| {
-                names(path, "GITHUB_WEB")
-                    || names(path, "github_web")
-                    || production_strings(&fs::read_to_string(src().join(path)).unwrap())
-                        .iter()
-                        .any(|text| text.contains("GITHUB_WEB"))
-            })
-            .collect();
+        let mut found = files_with_string("GITHUB_WEB");
+        found.extend(files_that_name("GITHUB_WEB"));
+        found.extend(files_that_name("github_web"));
         let listed: BTreeSet<String> = ORIGIN_READERS
             .iter()
             .map(|(path, _)| path.to_string())
@@ -2050,15 +2182,9 @@ mod wall_clock_owner {
 
     #[test]
     fn only_wall_reads_the_wall_clock_as_epoch_milliseconds() {
-        let found: BTreeMap<String, usize> = production_files()
-            .into_keys()
-            .map(|path| {
-                let source = fs::read_to_string(src().join(&path)).unwrap();
-                let n = epoch_counts(&tokens(&strip_test_items(&code_only(&source))));
-                (path, n)
-            })
-            .filter(|(_, n)| *n > 0)
-            .collect();
+        let found = counted_in_sources(|source| {
+            epoch_counts(&code_tokens_if_holding(source, "UNIX_EPOCH"))
+        });
         let pinned: BTreeMap<String, usize> = EPOCH_READERS
             .iter()
             .map(|(path, n, _)| (path.to_string(), *n))
@@ -2071,17 +2197,17 @@ mod wall_clock_owner {
 
     #[test]
     fn only_wall_defines_the_system_wall_clock() {
-        let found: BTreeSet<String> = production_files()
-            .into_keys()
-            .filter(|path| {
-                let source = fs::read_to_string(src().join(path)).unwrap();
-                let code = tokens(&strip_test_items(&code_only(&source)));
-                code.windows(2).any(|w| {
-                    (w[0] == "struct" && w[1] == "SystemWall")
-                        || (w[0] == "fn" && w[1] == "system_ms")
-                })
-            })
-            .collect();
+        let found: BTreeSet<String> = counted_in_sources(|source| {
+            count(
+                &code_tokens_if_holding(source, "SystemWall"),
+                &["struct", "SystemWall"],
+            ) + count(
+                &code_tokens_if_holding(source, "system_ms"),
+                &["fn", "system_ms"],
+            )
+        })
+        .into_keys()
+        .collect();
         assert_eq!(found, set(&["wall.rs"]));
     }
 
@@ -2142,10 +2268,14 @@ mod gateway_credential_owner {
     #[test]
     fn the_gateway_a_child_is_given_is_decided_only_in_the_gateway() {
         let mut found = BTreeMap::new();
-        for path in production_files().into_keys() {
-            let defined = defines(&code_only(&fs::read_to_string(src().join(&path)).unwrap()));
+        for path in production_paths() {
+            let source = source_of(path);
+            if !RULE.iter().any(|(_, name)| source.contains(name)) {
+                continue;
+            }
+            let defined = defines(&code_only(&source));
             if !defined.is_empty() {
-                found.insert(path, defined);
+                found.insert(path.clone(), defined);
             }
         }
         let all: BTreeSet<String> = RULE
@@ -2204,10 +2334,14 @@ mod claude_login_owner {
     #[test]
     fn claude_codes_login_check_lives_in_claude_auth_and_the_account_rules_in_accounts() {
         let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for path in production_files().into_keys() {
-            let defined = defines(&code_only(&fs::read_to_string(src().join(&path)).unwrap()));
+        for path in production_paths() {
+            let source = source_of(path);
+            if !RULE.iter().any(|(_, _, name)| source.contains(name)) {
+                continue;
+            }
+            let defined = defines(&code_only(&source));
             if !defined.is_empty() {
-                found.insert(path, defined);
+                found.insert(path.clone(), defined);
             }
         }
         let mut owners: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -2298,10 +2432,7 @@ mod fence_owner {
 
     #[test]
     fn only_the_factory_text_builds_a_fence_or_a_code_span() {
-        let found: BTreeSet<String> = production_files()
-            .into_keys()
-            .filter(|path| builds_a_fence(&fs::read_to_string(src().join(path)).unwrap()) > 0)
-            .collect();
+        let found: BTreeSet<String> = counted_in_sources(builds_a_fence).into_keys().collect();
         assert_eq!(
             found,
             set(&[OWNER]),
@@ -2402,10 +2533,8 @@ mod session_wrote_owner {
 
     #[test]
     fn only_the_receipt_decides_whether_a_read_only_session_wrote() {
-        let found: BTreeSet<String> = production_files()
-            .into_keys()
-            .filter(|path| names(path, RULE) || names(path, JOB_RULE))
-            .collect();
+        let mut found = files_that_name(RULE);
+        found.extend(files_that_name(JOB_RULE));
         let listed: BTreeSet<String> = CALLERS
             .iter()
             .map(|(path, _)| path.to_string())
@@ -2419,10 +2548,11 @@ mod session_wrote_owner {
             takes_no_head,
             "a job whose read may have no head asks receipt::{JOB_RULE}"
         );
-        let judges: BTreeSet<String> = production_files()
-            .into_keys()
-            .filter(|path| path != OWNER)
-            .filter(|path| judges_a_worktree_itself(&fs::read_to_string(src().join(path)).unwrap()))
+        let judges: BTreeSet<String> = production_paths()
+            .iter()
+            .filter(|path| *path != OWNER)
+            .filter(|path| judges_a_worktree_itself(&source_of(path)))
+            .cloned()
             .collect();
         let exempt: BTreeSet<String> = OTHER_STATUSES.iter().map(|(p, _)| p.to_string()).collect();
         assert_eq!(
@@ -2520,9 +2650,10 @@ mod hidden_answer_owner {
 
     #[test]
     fn an_api_answer_is_hidden_or_refused_only_through_the_hidden_module() {
-        let api: Vec<String> = production_files()
-            .into_keys()
+        let api: Vec<String> = production_paths()
+            .iter()
             .filter(|path| path.starts_with("api/"))
+            .cloned()
             .collect();
         assert!(api.len() > 1, "no api files were scanned");
         let one_text: BTreeMap<String, usize> = api
@@ -2598,15 +2729,14 @@ mod one_word_owner {
             BTreeMap::from([("api/factory.rs".to_owned(), 1)]),
             "check an option's value with api::factory::one_word, and word its refusal with one_word_rule"
         );
-        let defined: BTreeSet<String> = production_files()
-            .into_keys()
-            .filter(|path| {
-                let code = code_only(&fs::read_to_string(src().join(path)).unwrap());
-                tokens(&strip_test_items(&code))
-                    .windows(2)
-                    .any(|pair| pair[0] == "fn" && pair[1] == "one_word")
-            })
-            .collect();
+        let defined: BTreeSet<String> = counted_in_sources(|source| {
+            count(
+                &code_tokens_if_holding(source, "one_word"),
+                &["fn", "one_word"],
+            )
+        })
+        .into_keys()
+        .collect();
         assert_eq!(defined, set(&["api/factory.rs"]));
     }
 }
@@ -2615,7 +2745,7 @@ mod shared_rules {
     use super::*;
 
     fn defined(code: &str, name: &str) -> usize {
-        tokens(&strip_test_items(&code_only(code)))
+        code_tokens_if_holding(code, name)
             .windows(2)
             .filter(|pair| matches!(pair[0].as_str(), "fn" | "const") && pair[1] == name)
             .count()
@@ -2681,15 +2811,7 @@ mod shared_rules {
     }
 
     fn definers(name: &str) -> BTreeMap<String, usize> {
-        production_files()
-            .into_keys()
-            .map(|path| {
-                let source = fs::read_to_string(src().join(&path)).unwrap();
-                let n = defined(&source, name);
-                (path, n)
-            })
-            .filter(|(_, n)| *n > 0)
-            .collect()
+        counted_in_sources(|source| defined(source, name))
     }
 
     fn once_in(owner: &str) -> BTreeMap<String, usize> {
@@ -2706,14 +2828,14 @@ mod shared_rules {
         };
         assert_eq!(in_api("conflict"), once_in("api/actions.rs"));
         assert_eq!(in_api("unprocessable"), once_in("api/actions.rs"));
-        let inline: BTreeSet<String> = production_files()
-            .into_keys()
+        let inline: BTreeSet<String> = production_paths()
+            .iter()
             .filter(|path| {
-                let source = fs::read_to_string(src().join(path)).unwrap();
-                tokens(&strip_test_items(&code_only(&source)))
+                code_tokens_if_holding(&source_of(path), "CONFLICT")
                     .windows(5)
                     .any(|t| t.concat() == "Rejected(StatusCode::CONFLICT")
             })
+            .cloned()
             .collect();
         assert_eq!(
             inline,
@@ -2724,16 +2846,14 @@ mod shared_rules {
 
     #[test]
     fn a_rulings_words_and_a_run_names_numbers_are_read_in_one_place() {
-        let lists_the_verdicts = |path: &String| {
-            let source = fs::read_to_string(src().join(path)).unwrap();
-            tokens(&strip_test_items(&code_only(&source)))
-                .windows(3)
-                .any(|t| t[0] == "[" && t[1] == "Verdict" && t[2] == "::")
-        };
-        let found: BTreeSet<String> = production_files()
-            .into_keys()
-            .filter(lists_the_verdicts)
-            .collect();
+        let found: BTreeSet<String> = counted_in_sources(|source| {
+            count(
+                &code_tokens_if_holding(source, "Verdict"),
+                &["[", "Verdict", "::"],
+            )
+        })
+        .into_keys()
+        .collect();
         assert_eq!(
             found,
             set(&["factory/arbiter.rs"]),
@@ -2756,14 +2876,14 @@ mod shared_rules {
     #[test]
     fn one_place_says_an_issue_is_postponed_and_who_sent_the_directors_answer() {
         assert_eq!(definers("postponed"), once_in("factory/pass.rs"));
-        let compares: BTreeSet<String> = production_files()
-            .into_keys()
+        let compares: BTreeSet<String> = production_paths()
+            .iter()
             .filter(|path| {
-                let source = fs::read_to_string(src().join(path)).unwrap();
-                tokens(&strip_test_items(&code_only(&source)))
+                code_tokens_if_holding(&source_of(path), "POSTPONED")
                     .windows(3)
                     .any(|t| t[0] == "eq_ignore_ascii_case" && t[2] == "POSTPONED")
             })
+            .cloned()
             .collect();
         assert_eq!(
             compares,
@@ -2828,9 +2948,9 @@ mod session_file_owners {
             set(&["api/arbiter.rs", "api/session_job.rs"]),
             "read a result with session_job::json_result; the arbiter also takes a result with no run line"
         );
-        let jobs: Vec<String> = production_files()
-            .into_keys()
-            .filter(|path| path != "api/session_job.rs" && names(path, "RESULT_WRITING"))
+        let jobs: Vec<String> = files_that_name("RESULT_WRITING")
+            .into_iter()
+            .filter(|path| path != "api/session_job.rs")
             .collect();
         assert!(jobs.len() >= 3, "{jobs:?}");
         let readers = [
@@ -2889,10 +3009,7 @@ mod session_file_owners {
 
     #[test]
     fn only_plain_file_opens_a_worktrees_file_without_following_a_link() {
-        let namers: BTreeSet<String> = production_files()
-            .into_keys()
-            .filter(|path| names(path, "O_NOFOLLOW"))
-            .collect();
+        let namers = files_that_name("O_NOFOLLOW");
         assert_eq!(
             namers,
             set(&["plain_file.rs", "workspaces/writable.rs"]),
@@ -2907,20 +3024,14 @@ mod session_file_owners {
     #[test]
     fn only_private_folder_makes_a_folder_closed_to_other_users() {
         for name in ["DirBuilder", "DirBuilderExt"] {
-            let namers: BTreeSet<String> = production_files()
-                .into_keys()
-                .filter(|path| names(path, name))
-                .collect();
+            let namers = files_that_name(name);
             assert_eq!(
                 namers,
                 set(&["private_folder.rs"]),
                 "{name}: make the folder with private_folder"
             );
         }
-        let closed: BTreeSet<String> = production_files()
-            .into_keys()
-            .filter(|path| names(path, "0o700"))
-            .collect();
+        let closed = files_that_name("0o700");
         assert_eq!(
             closed,
             set(&["git_auth.rs", "private_folder.rs"]),
@@ -2930,10 +3041,7 @@ mod session_file_owners {
 
     #[test]
     fn no_file_steps_to_a_character_boundary_by_hand() {
-        let steps: BTreeSet<String> = production_files()
-            .into_keys()
-            .filter(|path| names(path, "is_char_boundary"))
-            .collect();
+        let steps = files_that_name("is_char_boundary");
         assert_eq!(
             steps,
             BTreeSet::new(),
@@ -2977,12 +3085,9 @@ mod rules_shared_by_modules {
     }
 
     fn strings_of_each_file() -> BTreeMap<String, Vec<String>> {
-        production_files()
-            .into_keys()
-            .map(|path| {
-                let source = fs::read_to_string(src().join(&path)).unwrap();
-                (path, production_strings(&source))
-            })
+        production_paths()
+            .iter()
+            .map(|path| (path.clone(), production_strings(&source_of(path))))
             .collect()
     }
 
@@ -3062,14 +3167,7 @@ mod rules_shared_by_modules {
                 "progress::is_lost; resume.rs gives a failing turn the same limit",
             ),
         ] {
-            assert_eq!(
-                production_files()
-                    .into_keys()
-                    .filter(|path| names(path, limit))
-                    .collect::<BTreeSet<_>>(),
-                set(namers),
-                "{limit}: ask {call}"
-            );
+            assert_eq!(files_that_name(limit), set(namers), "{limit}: ask {call}");
         }
         let resume = fs::read_to_string(src().join("factory/runs/resume.rs")).unwrap();
         assert_eq!(
@@ -3151,7 +3249,7 @@ mod rules_shared_by_modules {
     const CUT_AFTER: usize = 26;
 
     fn cuts_a_repos_owner(source: &str) -> usize {
-        let tokens = tokens(&strip_test_items(&code_only(source)));
+        let tokens = code_tokens_if_holding(source, "split_once");
         tokens
             .iter()
             .enumerate()
@@ -3166,14 +3264,7 @@ mod rules_shared_by_modules {
 
     #[test]
     fn a_repos_owner_is_cut_from_its_name_in_one_place() {
-        let cutters: BTreeMap<String, usize> = production_files()
-            .into_keys()
-            .map(|path| {
-                let source = fs::read_to_string(src().join(&path)).unwrap();
-                (path, cuts_a_repos_owner(&source))
-            })
-            .filter(|(_, cuts)| *cuts > 0)
-            .collect();
+        let cutters = counted_in_sources(cuts_a_repos_owner);
         assert_eq!(
             cutters,
             BTreeMap::from([
@@ -3205,10 +3296,7 @@ mod rules_shared_by_modules {
     #[test]
     fn only_plain_file_says_a_read_met_nothing_or_a_link() {
         assert_eq!(
-            production_files()
-                .into_keys()
-                .filter(|path| names(path, "ELOOP") || names(path, "FilesystemLoop"))
-                .collect::<BTreeSet<_>>(),
+            &files_that_name("ELOOP") | &files_that_name("FilesystemLoop"),
             set(&["plain_file.rs"]),
             "ask plain_file::is_missing_or_a_link"
         );

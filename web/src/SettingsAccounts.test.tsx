@@ -13,6 +13,10 @@ import { settingsToFind } from "./settingSpots";
 import { session, settings } from "./test-fixtures";
 import { fakeDaemon, FakeSocket, json, mockFetch, pageProps, renderApp, withFleet, type Routes } from "./test-utils";
 
+vi.mock("./generated/limits", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./generated/limits")>()),
+  ANTIGRAVITY_OPEN: false,
+}));
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     cols = 80;
