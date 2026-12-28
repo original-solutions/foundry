@@ -799,6 +799,10 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         let leases = leases.clone();
         Arc::new(move |repo| leases.issues(repo))
     };
+    let director_online: conversation::Online = {
+        let peers = peers.clone();
+        Arc::new(move || peers.online())
+    };
     let director_threads: Arc<dyn ThreadSessions> = Arc::new(FleetThreads::new(
         crate::api::factory::reach(&placing),
         tokio::runtime::Handle::current(),
@@ -1013,6 +1017,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 hide,
                 wall: Arc::new(crate::wall::system_ms),
                 issues: director_issues,
+                online: director_online,
                 clock: clock.clone(),
                 acts: coordinator.clone(),
                 sessions: director_threads,

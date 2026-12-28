@@ -9860,6 +9860,101 @@ mod machine_storage {
     }
 }
 
+mod grok {
+    use foundry_proto::factory::{IdentityKey, Provider};
+    use serde_json::json;
+
+    use super::*;
+
+    const SHUT: &str = "This build cannot run Grok yet.";
+
+    #[tokio::test]
+    async fn a_start_that_names_it_is_refused_and_no_session_is_recorded() {
+        let daemon = Daemon::new(TURN).await;
+        daemon.list_me("studio");
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "fix login").await;
+        for more in [
+            json!({}),
+            json!({ "account": IdentityKey::new("grok", "work") }),
+            json!({ "effort": "high" }),
+        ] {
+            let mut body = json!({ "model": "grok-marker", "provider": "grok" });
+            for (field, value) in more.as_object().unwrap() {
+                body[field] = value.clone();
+            }
+            let reply = daemon
+                .call(
+                    "POST",
+                    &format!("/api/workspaces/{workspace}/sessions"),
+                    Some(body),
+                )
+                .await;
+            assert_eq!(reply.status, 422, "{}", reply.body);
+            assert_eq!(reply.json()["error"], SHUT);
+        }
+        let snapshot = daemon.call("GET", "/api/state", None).await;
+        assert!(!snapshot.body.contains("grok-marker"), "{}", snapshot.body);
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_that_names_it_is_refused_and_makes_no_folder() {
+        let daemon = Daemon::new(TURN).await;
+        daemon.list_me("studio");
+        let path = daemon.store_path("accounts/sign-in");
+        for body in [
+            r#"{"provider":"grok","label":"work"}"#,
+            r#"{"provider":"grok","label":"work","device_auth":true}"#,
+        ] {
+            let reply = daemon.settings(&path, body, false).await;
+            assert_eq!(reply.status, 422, "{body}: {}", reply.body);
+            assert_eq!(reply.json()["error"], SHUT, "{body}");
+        }
+        assert!(!daemon.data.path().join("accounts").exists());
+    }
+
+    #[tokio::test]
+    async fn a_resume_of_its_session_is_refused_and_nothing_is_changed() {
+        let daemon = Daemon::new(TURN).await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "resumed").await;
+        let reply = daemon
+            .call(
+                "POST",
+                &format!("/api/workspaces/{workspace}/archive"),
+                None,
+            )
+            .await;
+        assert_eq!(reply.status, 204, "{}", reply.body);
+        let transcript = daemon.data.path().join("conv-a.jsonl");
+        std::fs::write(&transcript, "{}\n").unwrap();
+        let id = {
+            let mut store = daemon.store.lock().unwrap();
+            let version = store.own_next_version().unwrap();
+            let mut record = peer_session(daemon.me, version, SessionState::Finished);
+            let AnyRecord::Session(session) = &mut record else {
+                unreachable!()
+            };
+            session.body.provider = Provider::Grok;
+            session.body.workspace = workspace;
+            session.body.conversation = Some("conv-a".into());
+            session.body.transcript = Some(transcript.to_string_lossy().into_owned());
+            let id = session.body.id;
+            store.apply(&record, daemon.me).unwrap();
+            id
+        };
+        let before = daemon.records();
+
+        let reply = daemon
+            .call("POST", &format!("/api/sessions/{id}/unsettle"), None)
+            .await;
+
+        assert_eq!(reply.status, 422, "{}", reply.body);
+        assert_eq!(reply.json(), json!({ "error": SHUT }));
+        assert_eq!(daemon.records(), before);
+    }
+}
+
 mod antigravity {
     use serde_json::json;
 

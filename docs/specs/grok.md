@@ -2,7 +2,7 @@
 
 Product: Foundry, a dark software factory that also runs manual sessions.
 
-Status: draft. See [docs/specs/README.md](README.md) for build status. This is step 3 of [optional-gateway.md](optional-gateway.md). It fits Grok Build (`grok`) to the shape in [agent-providers.md](agent-providers.md). It rests on the user guide that ships with Grok Build 1.0.116, read on 2026-12-27. The contract tests below settled what the guide leaves open. They were run on 2026-12-28 with 1.0.116, on macOS and Linux, and [grok-contract.md](../grok-contract.md) has every result. Tom approves this spec by merging its pull request. On 2026-12-28 he decided that a Grok session starts without asking for permission (GK6).
+Status: building. See [docs/specs/README.md](README.md) for build status. This is step 3 of [optional-gateway.md](optional-gateway.md). It fits Grok Build (`grok`) to the shape in [agent-providers.md](agent-providers.md). It rests on the user guide that ships with Grok Build 1.0.116, read on 2026-12-27. The contract tests below settled what the guide leaves open. They were run on 2026-12-28 with 1.0.116, on macOS and Linux, and [grok-contract.md](../grok-contract.md) has every result. Tom approves this spec by merging its pull request. On 2026-12-28 he decided that a Grok session starts without asking for permission (GK6).
 
 ## Why
 

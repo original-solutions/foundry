@@ -113,7 +113,8 @@ pub const MERGE_QUEUE_SINCE: u16 = 64;
 pub const ANTIGRAVITY_SINCE: u16 = 65;
 pub const DISMISSED_SINCE: u16 = 66;
 pub const CODEX_SEATS_SINCE: u16 = 67;
-pub const INSTALL_CLI_SINCE: u16 = 68;
+pub const GROK_SINCE: u16 = 68;
+pub const INSTALL_CLI_SINCE: u16 = 69;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2260,9 +2261,20 @@ mod codex_seats {
     use super::*;
 
     #[test]
-    fn a_codex_council_seat_follows_a_dismissed_card() {
+    fn a_codex_council_seat_is_the_newest_thing_this_build_speaks() {
         assert_eq!(CODEX_SEATS_SINCE, DISMISSED_SINCE + 1);
         const { assert!(PROTOCOL >= CODEX_SEATS_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod grok_tests {
+    use super::*;
+
+    #[test]
+    fn running_grok_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(GROK_SINCE, CODEX_SEATS_SINCE + 1);
+        const { assert!(PROTOCOL >= GROK_SINCE) };
     }
 }
 
@@ -2272,7 +2284,7 @@ mod install_cli_tests {
 
     #[test]
     fn installing_a_missing_cli_is_the_newest_thing_this_build_does() {
-        assert_eq!(INSTALL_CLI_SINCE, CODEX_SEATS_SINCE + 1);
+        assert_eq!(INSTALL_CLI_SINCE, GROK_SINCE + 1);
         assert_eq!(PROTOCOL, INSTALL_CLI_SINCE);
     }
 }
