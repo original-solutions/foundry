@@ -305,11 +305,20 @@ Everything else that needs a person is a fleet alert. An alert about a terminal 
 
 ### Dismiss a card for good
 
-Every card in **Need you** has **Dismiss**, for what you know about and accept. It asks "Dismiss this permanently?", and nothing is hidden until you click **Dismiss** there. The card then stays away for as long as the same thing is wrong with the same project, machine, run or session, on every machine of your fleet and after a restart. The counts leave it out, and neither the digest nor the notification webhook tells of it. Anything else that comes up still shows, on the same card too.
+Every card in **Need you** has **Dismiss**, for what you know about and accept. It asks "Dismiss this permanently?", and nothing is hidden until you click **Dismiss** there. The card then stays away on every machine of your fleet and after a restart. The counts, the browser tab's title and the jump to the next terminal that needs you leave it out, and neither the digest nor the notification webhook tells of it.
+
+How long it stays away depends on what it tells of, and the dialog says which:
+
+- A session that waits, is stuck or failed, a held run and a scheduled start over its limit are dismissed for this one time. When the same session or run needs you again later, it shows again.
+- Any other alert, and a workspace with nothing left to do, is dismissed for good. That kind of alert stays hidden for that project, machine or workspace even if its cause clears and comes back, until you **Restore** it. An idle factory also stays hidden when it goes idle for another reason.
+
+An alert of another kind still shows, on the same card too, and so does the same kind on another project or machine.
+
+A dismissed run that waits on you still says so on its terminal's page, where a stuck one keeps **Retry**.
 
 A workspace or a run that still works, or has an open pull request to merge, moves to that column when you dismiss it. Otherwise it leaves the board.
 
-**Dismissed (n)**, under the column's cards, lists the dismissed cards whose cause still holds. **Restore** brings one back.
+**Dismissed (n)**, under the column's cards, lists the dismissed cards whose cause still holds. **Restore** brings one back. Foundry keeps the newest 256 dismissals of sessions, runs, workspaces and other things that come and go, and forgets those of a project or machine you remove.
 
 Dismissing needs the acting coordinator on this version of Foundry or a later one. Until it is updated, the dialog says so and the card stays.
 

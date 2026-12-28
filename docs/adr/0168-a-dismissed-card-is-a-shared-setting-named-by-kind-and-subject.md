@@ -10,12 +10,15 @@ A dismissal has to hold on every machine that shows the same coordinator, over a
 
 ## Decision
 
-- A dismissal is an entry in the shared settings, `SharedSettings::dismissed`: a set of keys, `<kind>:<subject>`. An attention item's key is its id. A card without an item has a key of the same form, such as `credential_login:<project id>` or `workspace_idle:<workspace id>`.
+- A dismissal is an entry in the shared settings, `SharedSettings::dismissed`: a set of keys, `<kind>:<subject>`. An attention item's key is its id, and `Item::card` adds the occurrence below. A card without an item has a key of the same form, such as `credential_login:<project id>` or `workspace_idle:<workspace id>`.
 - It is edited, stamped and merged as the other shared settings are, in a family of its own since `DISMISSED_SINCE`. While the acting coordinator is older than that, a dismissal is refused with a 503 and nothing is hidden.
+- A thing that happens at a time is dismissed for that occurrence. The key of a session's wait, a held run and a scheduled start over its limit ends `@<when it began, in milliseconds>`, the item's `raised_at`. The next wait of the session, or the next hold of the run, is another card. The time only names the occurrence and orders nothing. The wire carries the key as the item's `card`, left out where it is the id.
+- Any other key has no time, because its cause has no start that holds over a restart or a change of coordinator. It covers that kind of alert for that project, machine or workspace for good: it stays hidden when the cause clears and comes back, until **Restore**. The dialog says which of the two a dismissal is.
 - The key leaves out the reason. A factory that is idle has one key per project whatever it says, because the reason holds counts and times that change on each pass. So a dismissed idle factory stays hidden when it goes idle for another reason.
 - An overwritten setting's id carries the stamp of the edit that lost, so a later overwrite of the same setting is another card.
-- A dismissal is permanent. Nothing removes it when the condition ends. **Dismissed (n)** lists the dismissed cards whose condition holds now, each with **Restore**.
-- The daemon leaves dismissed items out of what it counts, so the webhook and the digest do not tell of them. `GET /api/attention` returns them apart, as `dismissed`.
+- Nothing removes a dismissal when its condition ends. The set is bounded instead: the acting coordinator keeps the newest 256 dismissals, by stamp, of subjects that are not a listed project or machine, and drops those of a project or machine with it. A dismissal of a listed project or machine is never dropped, and there are only as many of those as there are kinds.
+- **Dismissed (n)** lists the dismissed cards whose condition holds now, each with **Restore**.
+- The daemon leaves dismissed items out of what it counts, so the webhook and the digest, its wedged runs included, do not tell of them. The tab's title and the jump to the next terminal that needs you leave them out too. A dismissal hides and takes no action away: `Retry` and an item's other actions find a dismissed item. `GET /api/attention` returns them apart, as `dismissed`.
 - A card with several reasons is dismissed whole, and comes back with only the new reason when another one comes up. A session or a workspace whose reasons are all dismissed goes to the column its own state gives it, or off the board.
 - `Edit::Dismiss`, which deleted the record of an overwritten setting, stays on the wire for older machines. The web no longer asks for it.
 
@@ -23,7 +26,11 @@ A dismissal has to hold on every machine that shows the same coordinator, over a
 
 - `crates/foundry-proto/src/messages.rs`: `DISMISSED_SINCE`
 - `crates/foundry-proto/src/settings.rs`: `SetDismissed`, `dismissed_seen`
-- `crates/foundryd/src/attention.rs`: `set_dismissed`
+- `crates/foundryd/src/attention.rs`: `set_dismissed`, `standing`
+- `crates/foundryd/src/coordinator/merge.rs`: `forget_dismissed`, `DISMISSED_KEPT`
+- `crates/foundryd/src/raise.rs`: `card`
+- `web/src/cards.ts`: `cardKey`, `waitCard`, `heldCard`, `comesBack`
 - `web/src/Dismissal.tsx`: `DismissButton`, `Dismissed`
 - `web/src/factoryReadout.ts`: `readFactory`
+- `web/src/needing.ts`: `rowDismissed`
 - `web/src/flow/place.ts`: `reasonsOf`, `placeOf`
