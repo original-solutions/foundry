@@ -40,16 +40,40 @@ struct CancelledRuns {
     stopping: BTreeSet<u64>,
     rerunning: BTreeSet<u64>,
     failed: BTreeSet<String>,
-    ended: BTreeSet<u64>,
-}
-
-#[derive(Default)]
-struct Failures {
-    can_change: bool,
-    cancelled: BTreeSet<u64>,
 }
 
 type PassRead = (Vec<CheckStatus>, Event);
+
+pub(super) enum Held {
+    No,
+    Unread(TrackerError),
+    AtLimit(PassRead),
+    Now(PassRead),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Evidence {
+    Hidden,
+    StillGoing,
+    Cancelled,
+}
+
+fn evidence_of(check: &CheckStatus, run: &PullRun, rerun_from: u32) -> Evidence {
+    let ended = run.status == "completed";
+    let ours_ended = ended && run.run_attempt > rerun_from;
+    let unreported = check.state == CheckState::Missing && check.conclusion.is_empty();
+    if ended && run.conclusion.as_deref() != Some("cancelled") {
+        Evidence::Hidden
+    } else if check.state == CheckState::Pending {
+        Evidence::StillGoing
+    } else if ours_ended {
+        Evidence::Cancelled
+    } else if ended || unreported {
+        Evidence::StillGoing
+    } else {
+        Evidence::Hidden
+    }
+}
 
 impl CancelledRuns {
     fn explains_every_failure(&self, repo: &str, checks: &[CheckStatus]) -> bool {
@@ -404,19 +428,13 @@ impl Gate<'_, '_> {
                 if let Some(step) = self.ci_reread(seen, log, budget, wait)? {
                     return Ok(Err(step));
                 }
-                let failures = self.failures_can_change(log, wait, &checks)?;
+                let can_change = self.failures_can_change(log, wait, &checks)?;
                 let held = self.held_pass(seen, wait, &checks)?;
-                if !failures.can_change {
-                    let Some(held) = held else {
-                        let names = failed_names(&checks);
-                        return self
-                            .checks_failed(attempt, pull.clone(), state, turn, Some(read), &names)
-                            .map(Err);
-                    };
-                    if !still_going(self.ctx.repo(), &checks, &failures.cancelled) {
-                        return Ok(Ok(held));
-                    }
-                    return self.pending_or_held(budget, attempt, &checks, read, Some(held));
+                if !can_change && matches!(held, Held::No) {
+                    let names = failed_names(&checks);
+                    return self
+                        .checks_failed(attempt, pull.clone(), state, turn, Some(read), &names)
+                        .map(Err);
                 }
                 return self.pending_or_held(budget, attempt, &checks, read, held);
             }
@@ -439,23 +457,51 @@ impl Gate<'_, '_> {
         seen: &Seen,
         wait: &CiWaiting,
         checks: &[CheckStatus],
-    ) -> Result<Option<PassRead>, RunError> {
+    ) -> Result<Held, RunError> {
         let Some(passed) = passed_read(seen, wait) else {
-            return Ok(None);
+            return Ok(Held::No);
         };
         let (_, log) = self.fresh()?;
-        if !log.reruns.keys().any(|(from, _)| *from == wait.attempt) {
-            return Ok(None);
+        let repo = self.ctx.repo();
+        let mut reran = Vec::new();
+        for check in checks.iter().filter(|c| c.state != CheckState::Passed) {
+            if check.state == CheckState::Failed && check.conclusion != "cancelled" {
+                return Ok(Held::No);
+            }
+            let recorded = || passed.iter().find(|read| read.name == check.name);
+            let run = run_of(repo, check).or_else(|| run_of(repo, recorded()?));
+            let Some((id, &from)) =
+                run.and_then(|id| Some((id, log.reruns.get(&(wait.attempt, id))?)))
+            else {
+                return Ok(Held::No);
+            };
+            reran.push((check, id, from));
         }
-        let holds = checks
-            .iter()
-            .filter(|check| check.state != CheckState::Passed)
-            .all(|check| {
-                let ours = run_of(self.ctx.repo(), check)
-                    .is_none_or(|id| log.reruns.contains_key(&(wait.attempt, id)));
-                ours && (check.state != CheckState::Failed || check.conclusion == "cancelled")
-            });
-        Ok(holds.then(|| (passed.clone(), checks_read(&wait.sha, passed, true))))
+        let runs = match self.ctx.tracker()?.newest_pull_runs(repo, &wait.sha) {
+            Ok(runs) => runs,
+            Err(error) => {
+                self.warn_not_rerun(&wait.sha, &error);
+                return Ok(if is_refusal(&error) {
+                    Held::No
+                } else {
+                    Held::Unread(error)
+                });
+            }
+        };
+        let weakest = reran
+            .into_iter()
+            .map(|(check, id, from)| {
+                runs.iter()
+                    .find(|run| run.id == id)
+                    .map_or(Evidence::Hidden, |run| evidence_of(check, run, from))
+            })
+            .min();
+        let held = || (passed.clone(), checks_read(&wait.sha, passed, true));
+        Ok(match weakest {
+            Some(Evidence::Cancelled) => Held::Now(held()),
+            Some(Evidence::StillGoing) => Held::AtLimit(held()),
+            Some(Evidence::Hidden) | None => Held::No,
+        })
     }
 
     fn pending_or_held(
@@ -464,16 +510,19 @@ impl Gate<'_, '_> {
         attempt: u32,
         checks: &[CheckStatus],
         read: Event,
-        held: Option<PassRead>,
+        held: Held,
     ) -> Result<Result<PassRead, GateStep>, RunError> {
-        let Some(held) = held else {
-            return self.checks_pending(budget, attempt, checks, read).map(Err);
-        };
-        Ok(if self.wait_ran_out(budget, attempt)? {
-            Ok(held)
-        } else {
-            Err(GateStep::ChecksPending)
-        })
+        match held {
+            Held::Now(held) => Ok(Ok(held)),
+            Held::AtLimit(held) => Ok(if self.wait_ran_out(budget, attempt)? {
+                Ok(held)
+            } else {
+                Err(GateStep::ChecksPending)
+            }),
+            Held::No | Held::Unread(_) => {
+                self.checks_pending(budget, attempt, checks, read).map(Err)
+            }
+        }
     }
 
     fn failures_can_change(
@@ -481,26 +530,20 @@ impl Gate<'_, '_> {
         log: &Log,
         wait: &CiWaiting,
         checks: &[CheckStatus],
-    ) -> Result<Failures, RunError> {
+    ) -> Result<bool, RunError> {
         let mut cancelled = match self.cancelled_runs(log, wait.attempt, &wait.sha)? {
             Ok(Some(cancelled)) => cancelled,
-            Ok(None) => return Ok(Failures::default()),
+            Ok(None) => return Ok(false),
             Err(error) => {
                 self.warn_not_rerun(&wait.sha, &error);
-                return Ok(Failures {
-                    can_change: !is_refusal(&error),
-                    ..Failures::default()
-                });
+                return Ok(!is_refusal(&error));
             }
         };
         let repo = self.ctx.repo();
         if cancelled.explains_every_failure(repo, checks) {
             self.start_again(wait.attempt, &wait.sha, &mut cancelled)?;
         }
-        Ok(Failures {
-            can_change: cancelled.explains_every_failure(repo, checks),
-            cancelled: cancelled.ended,
-        })
+        Ok(cancelled.explains_every_failure(repo, checks))
     }
 
     pub(super) fn failures_were_cancelled(
@@ -583,12 +626,11 @@ impl Gate<'_, '_> {
                 if started.is_some() {
                     cancelled.rerunning.insert(run.id);
                 }
-            } else if run.conclusion.as_deref() == Some("cancelled") {
-                cancelled.ended.insert(run.id);
-                if started.is_none_or(|&of| of >= run.run_attempt) {
-                    let recorded = started == Some(&run.run_attempt);
-                    cancelled.restart.push((run, recorded));
-                }
+            } else if run.conclusion.as_deref() == Some("cancelled")
+                && started.is_none_or(|&of| of >= run.run_attempt)
+            {
+                let recorded = started == Some(&run.run_attempt);
+                cancelled.restart.push((run, recorded));
             }
         }
         Ok(Ok(Some(cancelled)))
@@ -1467,14 +1509,6 @@ pub fn read_required_checks(
 fn passed_read<'a>(seen: &'a Seen, wait: &CiWaiting) -> Option<&'a Vec<CheckStatus>> {
     let (sha, checks) = seen.attempt_reads.get(&wait.attempt)?;
     (sha.as_deref()? == wait.sha.to_lowercase()).then_some(checks)
-}
-
-fn still_going(repo: &str, checks: &[CheckStatus], cancelled: &BTreeSet<u64>) -> bool {
-    checks.iter().any(|check| match check.state {
-        CheckState::Pending => true,
-        CheckState::Missing => run_of(repo, check).is_none_or(|id| !cancelled.contains(&id)),
-        CheckState::Passed | CheckState::Failed => false,
-    })
 }
 
 fn checks_pending_after_move(checks: &[CheckStatus]) -> bool {

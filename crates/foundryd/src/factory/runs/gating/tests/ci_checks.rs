@@ -3269,13 +3269,149 @@ mod cancel_ci_on_send_back {
     }
 
     #[test]
-    fn a_rerun_cancelled_again_at_the_limit_keeps_the_pass_read_before_it() {
+    fn a_cancelled_or_skipped_check_in_a_rerun_still_going_keeps_no_pass() {
+        for check in ["cancelled", "skipped"] {
+            let (rig, run, hub) = rerun_after_its_checks_passed();
+            jobs(&hub, ("success", 71), (check, 71));
+            at_head(&hub, &[(71, "in_progress", None, 2)]);
+            assert_eq!(go(&rig, &run), GateStep::ChecksPending, "{check}");
+            rig.clock.advance(31 * MINUTE);
+            timed_out(&go(&rig, &run));
+            assert!(!has_step(&rig, &run, &format!("gate-passed {HEAD} ")));
+        }
+    }
+
+    fn timed_out(step: &GateStep) {
+        assert!(
+            matches!(step, GateStep::Stuck { reason } if reason.ends_with(" within 30 minutes")),
+            "{step:?}"
+        );
+    }
+
+    fn unreported(hub: &Hub, run: u64) {
+        let url = format!("https://github.com/{REPO}/actions/runs/{run}/job/{run}");
+        hub.set_run_pages(HEAD, &[("lint", "completed", Some("success"), &url)]);
+    }
+
+    fn reviewed_after_a_rerun() -> Flow {
+        let flow = ruled_before_its_commit_passed();
+        assert_eq!(reruns(&flow.hub), 1);
+        jobs(&flow.hub, ("success", 71), ("success", 71));
+        ended_at(&flow.hub, 2, "success");
+        assert_eq!(flow.go(), GateStep::Running);
+        assert_eq!(flow.go(), GateStep::Running);
+        flow
+    }
+
+    fn review_done(flow: &mut Flow) -> GateStep {
+        flow.finishes(ReviewState::Done, Some(result(0, "done", 2, (0, 0))))
+    }
+
+    #[test]
+    fn a_rerun_that_failed_beside_a_cancelled_check_is_sent_back() {
+        for conclusion in ["failure", "timed_out", "startup_failure"] {
+            let (rig, run, hub) = rerun_after_its_checks_passed();
+            jobs(&hub, ("success", 71), ("cancelled", 71));
+            at_head(&hub, &[(71, "completed", Some(conclusion), 2)]);
+            assert_eq!(
+                go(&rig, &run),
+                GateStep::SentBack { attempt: 2 },
+                "{conclusion}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_rerun_that_failed_beside_a_skipped_or_unreported_check_keeps_no_pass() {
+        for reported in [true, false] {
+            let (rig, run, hub) = rerun_after_its_checks_passed();
+            jobs(&hub, ("success", 71), ("skipped", 71));
+            if !reported {
+                unreported(&hub, 71);
+            }
+            at_head(&hub, &[(71, "completed", Some("failure"), 2)]);
+            assert_eq!(go(&rig, &run), GateStep::ChecksPending, "{reported}");
+            rig.clock.advance(31 * MINUTE);
+            timed_out(&go(&rig, &run));
+        }
+    }
+
+    #[test]
+    fn a_rerun_that_failed_after_a_review_beside_a_cancelled_or_skipped_check_keeps_no_pass() {
+        for check in ["cancelled", "skipped"] {
+            let mut flow = reviewed_after_a_rerun();
+            jobs(&flow.hub, ("success", 71), (check, 71));
+            ended_at(&flow.hub, 2, "failure");
+            flow.rig.worker.on_send(Ok(3));
+            let step = review_done(&mut flow);
+            if check == "cancelled" {
+                assert_eq!(step, GateStep::SentBack { attempt: 2 });
+            } else {
+                assert_eq!(step, GateStep::ChecksPending);
+                flow.rig.clock.advance(31 * MINUTE);
+                timed_out(&flow.go());
+            }
+        }
+    }
+
+    #[test]
+    fn a_rerun_that_ended_cancelled_after_a_review_keeps_the_pass_at_once() {
+        for check in ["cancelled", "skipped", ""] {
+            let mut flow = reviewed_after_a_rerun();
+            jobs(&flow.hub, ("success", 71), (check, 71));
+            if check.is_empty() {
+                unreported(&flow.hub, 71);
+            }
+            ended_at(&flow.hub, 2, "cancelled");
+            assert_eq!(
+                review_done(&mut flow),
+                GateStep::Passed { pr: 12 },
+                "{check}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_check_not_reported_yet_belongs_to_the_run_it_was_read_as_passed_in() {
+        for (recorded, kept) in [(71, true), (72, false)] {
+            let (rig, run, hub) = gated_again_after_a_cancel("success");
+            jobs(&hub, ("success", 71), ("success", recorded));
+            assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+            assert_eq!(reruns(&hub), 1);
+            at_head(
+                &hub,
+                &[(71, "in_progress", None, 2), (72, "in_progress", None, 1)],
+            );
+            unreported(&hub, 71);
+            assert_eq!(go(&rig, &run), GateStep::ChecksPending, "{recorded}");
+            rig.clock.advance(31 * MINUTE);
+            let step = go(&rig, &run);
+            if kept {
+                assert_eq!(step, GateStep::Passed { pr: 12 });
+            } else {
+                timed_out(&step);
+            }
+        }
+    }
+
+    #[test]
+    fn a_rerun_github_does_not_list_keeps_no_pass() {
         let (rig, run, hub) = rerun_after_its_checks_passed();
-        jobs(&hub, ("cancelled", 71), ("cancelled", 71));
-        at_head(&hub, &[(71, "in_progress", None, 2)]);
+        jobs(&hub, ("success", 71), ("skipped", 71));
+        at_head(&hub, &[(72, "completed", Some("cancelled"), 2)]);
         assert_eq!(go(&rig, &run), GateStep::ChecksPending);
         rig.clock.advance(31 * MINUTE);
-        assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+        timed_out(&go(&rig, &run));
+    }
+
+    #[test]
+    fn a_rerun_still_going_that_github_does_not_answer_for_keeps_no_pass() {
+        let (rig, run, hub) = rerun_after_its_checks_passed();
+        running(&hub);
+        hub.drop_answer("actions/runs?head_sha", 9);
+        assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+        rig.clock.advance(31 * MINUTE);
+        timed_out(&go(&rig, &run));
     }
 
     #[test]
@@ -3306,13 +3442,19 @@ mod cancel_ci_on_send_back {
     fn a_rerun_still_going_after_a_review_keeps_the_pass_and_a_check_with_no_rerun_is_stuck() {
         for rerun in [true, false] {
             let mut flow = Flow::ci();
-            running(&flow.hub);
-            checks(&flow.hub, HEAD, "completed", Some("success"));
             flow.started();
             if rerun {
                 flow.rig.step(&flow.run, "ci-rerunning 1 71 1");
             }
             running(&flow.hub);
+            let url = format!("https://github.com/{REPO}/actions/runs/71/job/71");
+            flow.hub.set_run_pages(
+                HEAD,
+                &[
+                    ("lint", "completed", Some("success"), &url),
+                    ("test", "in_progress", None, &url),
+                ],
+            );
             assert_eq!(
                 flow.finishes(ReviewState::Done, Some(result(0, "done", 1, (0, 0)))),
                 GateStep::ChecksPending
@@ -3435,7 +3577,11 @@ mod cancel_ci_on_send_back {
 
     #[test]
     fn a_rerun_that_ended_cancelled_keeps_the_pass_read_before_it_at_once() {
-        for (lint, test) in [("success", "cancelled"), ("cancelled", "skipped")] {
+        for (lint, test) in [
+            ("success", "cancelled"),
+            ("cancelled", "skipped"),
+            ("success", "skipped"),
+        ] {
             let (rig, run, hub) = rerun_after_its_checks_passed();
             jobs(&hub, (lint, 71), (test, 71));
             at_head(&hub, &[(71, "completed", Some("cancelled"), 2)]);
@@ -3470,21 +3616,28 @@ mod cancel_ci_on_send_back {
 
     #[test]
     fn a_check_still_going_beside_a_rerun_that_ended_cancelled_is_waited_for() {
-        type Row<'a> = (&'a str, &'a str, Option<&'a str>, &'a str);
-        for missing in [false, true] {
-            let (rig, run, hub) = rerun_after_its_checks_passed();
-            jobs(&hub, ("success", 71), ("cancelled", 71));
-            let url = format!("https://github.com/{REPO}/actions/runs/71/job/71");
-            let rows: [Row<'_>; 2] = [
+        let (rig, run, hub) = rerun_after_its_checks_passed();
+        jobs(&hub, ("success", 71), ("cancelled", 71));
+        let url = format!("https://github.com/{REPO}/actions/runs/71/job/71");
+        hub.set_run_pages(
+            HEAD,
+            &[
                 ("lint", "in_progress", None, &url),
                 ("test", "completed", Some("cancelled"), &url),
-            ];
-            hub.set_run_pages(HEAD, &rows[usize::from(missing)..]);
-            at_head(&hub, &[(71, "completed", Some("cancelled"), 2)]);
-            assert_eq!(go(&rig, &run), GateStep::ChecksPending, "{missing}");
-            rig.clock.advance(31 * MINUTE);
-            assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 }, "{missing}");
-        }
+            ],
+        );
+        at_head(&hub, &[(71, "completed", Some("cancelled"), 2)]);
+        assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+        rig.clock.advance(31 * MINUTE);
+        assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+    }
+
+    #[test]
+    fn a_check_not_reported_by_a_rerun_that_ended_cancelled_keeps_the_pass_at_once() {
+        let (rig, run, hub) = rerun_after_its_checks_passed();
+        unreported(&hub, 71);
+        at_head(&hub, &[(71, "completed", Some("cancelled"), 2)]);
+        assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
     }
 
     #[test]

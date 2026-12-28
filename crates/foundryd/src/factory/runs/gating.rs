@@ -328,6 +328,7 @@
 
 mod archive;
 mod ci;
+use ci::Held;
 pub use ci::read_required_checks;
 mod reviewing;
 pub(super) use reviewing::{COUNCIL_LOST, CouncilOf, SEAT_SILENT, reviewed_by_review_gate};
@@ -4443,7 +4444,12 @@ impl Gate<'_, '_> {
         let says = checks_say(&checks);
         let held = match log.ci_of(attempt) {
             Some(wait) if says != ChecksSay::Passed => self.held_pass(seen, wait, &checks)?,
-            _ => None,
+            _ => Held::No,
+        };
+        let held = match held {
+            Held::No => None,
+            Held::Unread(error) => return Err(error.into()),
+            Held::AtLimit((_, read)) | Held::Now((_, read)) => Some(read),
         };
         match says {
             ChecksSay::Failed => {
@@ -4454,7 +4460,7 @@ impl Gate<'_, '_> {
                 {
                     return Ok(step);
                 }
-                if let Some((_, read)) = held {
+                if let Some(read) = held {
                     self.record(read, "required-checks-read", attempt)?;
                     return self.reviewed_or_finished(pass, turn);
                 }
@@ -4466,7 +4472,7 @@ impl Gate<'_, '_> {
                 self.reviewed_or_finished(pass, turn)
             }
             ChecksSay::Waiting => {
-                if let Some((_, read)) = held {
+                if let Some(read) = held {
                     self.record(read, "required-checks-read", attempt)?;
                     return self.reviewed_or_finished(pass, turn);
                 }
