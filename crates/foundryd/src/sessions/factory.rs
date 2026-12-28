@@ -5716,12 +5716,16 @@ exec "$agent" "$@""#;
         assert!(args.contains(&"--model".to_string()), "{args:?}");
         let factory_flags: Vec<String> = claude::local_factory_args("high")
             .into_iter()
-            .filter(|a| a.starts_with("--"))
+            .filter(|a| a.starts_with("--") && a != "--dangerously-skip-permissions")
             .collect();
         assert!(!args.iter().any(|a| factory_flags.contains(a)), "{args:?}");
+        let unasked = args
+            .iter()
+            .filter(|a| *a == "--dangerously-skip-permissions");
+        assert_eq!(unasked.count(), 1, "{args:?}");
         let settings: serde_json::Value =
             serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap();
-        assert!(settings.get("skipDangerousModePermissionPrompt").is_none());
+        assert_eq!(settings["skipDangerousModePermissionPrompt"], true);
         assert_eq!(settings["enableAllProjectMcpServers"], true, "{settings}");
         assert_eq!(
             settings["attribution"],
