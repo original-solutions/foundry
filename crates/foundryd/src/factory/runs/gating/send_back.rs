@@ -1,6 +1,7 @@
 use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::state::{SessionState, TerminalState};
 
+use super::ci::is_refusal;
 use super::{
     Anchor, CONFIG_DIFFERS, Gate, GateStep, Kind, Log, SESSION_ENDED, attempts, can_take_a_message,
     gone, interrupted_since, resumed, sent_unrecorded,
@@ -8,7 +9,7 @@ use super::{
 use crate::factory::config;
 use crate::factory::gate::{self, GateResult};
 use crate::factory::gate_spend;
-use crate::factory::github::{CheckState, CheckStatus, OtherKind, PullRequest, TrackerError};
+use crate::factory::github::{CheckState, CheckStatus, PullRequest, TrackerError};
 use crate::factory::ledger::events::Event;
 use crate::factory::ledger::steps::Step;
 use crate::factory::lifecycle::{Event as LifecycleEvent, State, transition};
@@ -25,6 +26,12 @@ use crate::factory::text::sanitize;
 use crate::sessions::factory::BODY_PATH;
 
 const GATE_VERDICT: &str = "the gate's verdict";
+
+pub(super) enum Cancelled {
+    Nothing,
+    Runs,
+    Refused,
+}
 
 impl Gate<'_, '_> {
     pub(super) fn fail_attempt(
@@ -507,8 +514,13 @@ impl Gate<'_, '_> {
         let Some(wait) = waits.find(|wait| wait.attempt == attempt) else {
             return;
         };
-        if !self.cancel_ci_runs(&wait.sha) {
-            return;
+        let unsure = Step::CiCancelUnsure { attempt };
+        match self.cancel_ci_runs(&wait.sha) {
+            Cancelled::Nothing => return,
+            Cancelled::Refused => {
+                return self.record_cancel(&wait.sha, attempt, &unsure, "ci-cancel-unsure");
+            }
+            Cancelled::Runs => {}
         }
         let Ok(tracker) = self.ctx.tracker() else {
             return;
@@ -521,7 +533,7 @@ impl Gate<'_, '_> {
                     "the cancelled workflow runs could not be listed",
                     &error,
                 );
-                return;
+                return self.record_cancel(&wait.sha, attempt, &unsure, "ci-cancel-unsure");
             }
         };
         let stopped = listed.into_iter().filter(|run| {
@@ -533,38 +545,41 @@ impl Gate<'_, '_> {
                 run: run.id,
                 run_attempt: run.run_attempt,
             };
-            if let Err(error) = self.write(&step, "ci-cancelled", Some(attempt)) {
-                self.warn_of_runs(
-                    &wait.sha,
-                    "a cancelled workflow run could not be recorded",
-                    &error,
-                );
-            }
+            self.record_cancel(&wait.sha, attempt, &step, "ci-cancelled");
         }
     }
 
-    pub(super) fn cancel_ci_runs(&self, sha: &str) -> bool {
+    fn record_cancel(&self, sha: &str, attempt: u32, step: &Step, reason: &str) {
+        if let Err(error) = self.write(step, reason, Some(attempt)) {
+            self.warn_of_runs(
+                sha,
+                "a cancelled workflow run could not be recorded",
+                &error,
+            );
+        }
+    }
+
+    pub(super) fn cancel_ci_runs(&self, sha: &str) -> Cancelled {
         if !self.ctx.config.gate_in_ci {
-            return false;
+            return Cancelled::Nothing;
         }
         let Ok(tracker) = self.ctx.tracker() else {
-            return false;
+            return Cancelled::Nothing;
         };
         match tracker.cancel_pull_runs(self.ctx.repo(), sha) {
-            Ok(cancelled) => cancelled > 0,
+            Ok(0) => Cancelled::Nothing,
+            Ok(_) => Cancelled::Runs,
             Err(error) => {
                 self.warn_of_runs(
                     sha,
                     "the pull request's workflow runs could not be cancelled",
                     &error,
                 );
-                matches!(
-                    error,
-                    TrackerError::Other {
-                        kind: OtherKind::NoAnswer,
-                        ..
-                    }
-                )
+                if is_refusal(&error) {
+                    Cancelled::Refused
+                } else {
+                    Cancelled::Runs
+                }
             }
         }
     }

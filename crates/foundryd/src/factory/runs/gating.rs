@@ -1199,6 +1199,7 @@ struct Log {
     reread_since: Option<(u64, u64)>,
     reruns: BTreeMap<(u32, u64), u32>,
     cancelled: BTreeMap<u64, (u32, u32)>,
+    cancel_unsure: BTreeSet<u32>,
     failed_lines: BTreeSet<(u32, String)>,
     passed: BTreeMap<u32, (String, u32)>,
     kept_checks: BTreeMap<u32, Vec<String>>,
@@ -1736,6 +1737,9 @@ impl Log {
             } => {
                 self.cancelled.insert(run, (attempt, run_attempt));
             }
+            Step::CiCancelUnsure { attempt } => {
+                self.cancel_unsure.insert(attempt);
+            }
             Step::ChecksSpent { ms } => {
                 self.checks_spent = Duration::from_millis(ms);
             }
@@ -2225,6 +2229,18 @@ impl Log {
 
     /// The `ci-waiting` step of `attempt` when it was gated in CI: its newest gating is that
     /// step, with no gate requested for it since.
+    fn ci_of(&self, attempt: u32) -> Option<&CiWaiting> {
+        self.ci
+            .iter()
+            .find(|(wait, reqs_at)| {
+                wait.attempt == attempt
+                    && !self.gates.reqs[(*reqs_at).min(self.gates.reqs.len())..]
+                        .iter()
+                        .any(|req| req.attempt == attempt && !req.session)
+            })
+            .map(|(wait, _)| wait)
+    }
+
     fn failed_in_ci_before(
         &self,
         attempt: u32,
@@ -2242,18 +2258,6 @@ impl Log {
             .iter()
             .filter(move |(of, _)| *of == attempt)
             .map(|(_, command)| command.clone())
-    }
-
-    fn ci_of(&self, attempt: u32) -> Option<&CiWaiting> {
-        self.ci
-            .iter()
-            .find(|(wait, reqs_at)| {
-                wait.attempt == attempt
-                    && !self.gates.reqs[(*reqs_at).min(self.gates.reqs.len())..]
-                        .iter()
-                        .any(|req| req.attempt == attempt && !req.session)
-            })
-            .map(|(wait, _)| wait)
     }
 
     /// Whether `attempt` was gated in CI.
@@ -3453,13 +3457,20 @@ impl Gate<'_, '_> {
         if !self.gates_in_ci() {
             return None;
         }
-        let cancelled =
-            |wait: &&CiWaiting| log.cancelled.values().any(|&(of, _)| of == wait.attempt);
+        let cancelled = |wait: &&CiWaiting| {
+            log.cancel_unsure.contains(&wait.attempt)
+                || log.cancelled.values().any(|&(of, _)| of == wait.attempt)
+        };
         let mut waits = log.failed_in_ci_before(attempt, head).rev();
         waits.find(cancelled).map(|wait| wait.base.clone())
     }
 
-    fn wait_in_ci(&self, attempt: u32, head: String, base: String) -> Result<(), RunError> {
+    pub(super) fn wait_in_ci(
+        &self,
+        attempt: u32,
+        head: String,
+        base: String,
+    ) -> Result<(), RunError> {
         let (generation, ms) = self.reading()?;
         self.write(
             &Step::CiWaiting {

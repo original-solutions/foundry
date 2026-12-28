@@ -83,7 +83,7 @@ fn run_of(repo: &str, check: &CheckStatus) -> Option<u64> {
     actions_job(repo, url).map(|(run, _)| run)
 }
 
-fn is_refusal(error: &TrackerError) -> bool {
+pub(super) fn is_refusal(error: &TrackerError) -> bool {
     matches!(
         error,
         TrackerError::NotFound { .. }
@@ -124,18 +124,7 @@ impl Gate<'_, '_> {
         slots: &mut Slots,
     ) -> Result<GateStep, RunError> {
         let head = pull.head_sha.to_lowercase();
-        let (generation, now) = self.reading()?;
-        self.write(
-            &Step::CiWaiting {
-                attempt,
-                head,
-                generation,
-                ms: now,
-                base: pull.base_ref.to_string(),
-            },
-            "ci-waiting",
-            Some(attempt),
-        )?;
+        self.wait_in_ci(attempt, head, pull.base_ref.to_string())?;
         let (seen, log) = self.fresh()?;
         let wait = log
             .ci_wait()

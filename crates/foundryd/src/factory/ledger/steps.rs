@@ -647,6 +647,9 @@ pub enum Step {
         run: u64,
         run_attempt: u32,
     },
+    CiCancelUnsure {
+        attempt: u32,
+    },
     ChecksSpent {
         ms: u64,
     },
@@ -1627,6 +1630,9 @@ fn parse_gate(text: &str) -> Option<Step> {
                 run_attempt: canonical(run_attempt)?,
             })
         }
+        ("ci-cancel-unsure", Some(attempt)) => Some(Step::CiCancelUnsure {
+            attempt: canonical(attempt)?,
+        }),
         ("ci-cancelled", Some(rest)) => {
             let mut part = rest.split(' ');
             let (attempt, run, run_attempt) = (part.next()?, part.next()?, part.next()?);
@@ -2469,6 +2475,7 @@ impl fmt::Display for Step {
                 run,
                 run_attempt,
             } => write!(f, "ci-cancelled {attempt} {run} {run_attempt}"),
+            Step::CiCancelUnsure { attempt } => write!(f, "ci-cancel-unsure {attempt}"),
             Step::ChecksSpent { ms } => write!(f, "checks-spent {ms}"),
             Step::GateResultsCommenting { above: None } => f.write_str("gate-results-commenting"),
             Step::GateResultsCommenting { above: Some(above) } => {
@@ -3003,6 +3010,7 @@ mod tests {
                 Step::ChecksRereading { .. } => "ChecksRereading",
                 Step::CiRerunning { .. } => "CiRerunning",
                 Step::CiCancelled { .. } => "CiCancelled",
+                Step::CiCancelUnsure { .. } => "CiCancelUnsure",
                 Step::ChecksSpent { .. } => "ChecksSpent",
                 Step::GateResultsCommenting { .. } => "GateResultsCommenting",
                 Step::GateResultsPosted => "GateResultsPosted",
@@ -3155,7 +3163,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 138);
+            assert_eq!(distinct.len(), 139);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -3666,6 +3674,7 @@ mod tests {
                     run: 71,
                     run_attempt: 1,
                 },
+                Step::CiCancelUnsure { attempt: 1 },
                 Step::ChecksSpent { ms: 600000 },
                 Step::GateResultsCommenting { above: None },
                 Step::GateResultsCommenting { above: Some(9) },
@@ -3863,7 +3872,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 138);
+            assert_eq!(named.len(), 139);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -5078,6 +5087,8 @@ pub(crate) mod gate_forms {
         ("CiRerunning", "ci-rerunning 3 37123456789 2"),
         ("CiCancelled", "ci-cancelled 1 71 1"),
         ("CiCancelled", "ci-cancelled 2 37123456789 3"),
+        ("CiCancelUnsure", "ci-cancel-unsure 1"),
+        ("CiCancelUnsure", "ci-cancel-unsure 12"),
         ("ChecksSpent", "checks-spent 0"),
         ("ChecksSpent", "checks-spent 600000"),
         ("GateResultsCommenting", "gate-results-commenting"),
@@ -5440,6 +5451,9 @@ pub(crate) mod gate_forms {
         ("CiCancelled", "ci-cancelled 1 71 1 1"),
         ("CiCancelled", "ci-cancelled 01 71 1"),
         ("CiCancelled", "ci-cancelled 1 x 1"),
+        ("CiCancelUnsure", "ci-cancel-unsure"),
+        ("CiCancelUnsure", "ci-cancel-unsure 01"),
+        ("CiCancelUnsure", "ci-cancel-unsure 1 71"),
         ("ChecksSpent", "checks-spent"),
         ("ChecksSpent", "checks-spent "),
         ("ChecksSpent", "checks-spent 01"),

@@ -134,6 +134,7 @@ struct HubState {
     head_after_pull_reads: Option<(usize, String)>,
     failures: Vec<(String, usize)>,
     unanswered: Vec<(String, usize)>,
+    timed_out: Vec<String>,
     reads: Vec<String>,
     answers: BTreeMap<String, String>,
     workflow_runs: BTreeMap<String, Value>,
@@ -286,6 +287,10 @@ impl Hub {
         self.lock().unanswered.push((needle.into(), times));
     }
 
+    fn time_out_once(&self, needle: &str) {
+        self.lock().timed_out.push(needle.into());
+    }
+
     fn set_workflow_runs(&self, sha: &str, runs: Value) {
         self.lock().workflow_runs.insert(sha.into(), runs);
     }
@@ -347,6 +352,17 @@ impl crate::factory::github::Gh for Hub {
                 return Err(TrackerError::Other {
                     kind: OtherKind::NoAnswer,
                     message: format!("`gh {joined}` got no answer (HTTP 502)"),
+                });
+            }
+            if let Some(at) = state
+                .timed_out
+                .iter()
+                .position(|needle| joined.contains(needle.as_str()))
+            {
+                state.timed_out.remove(at);
+                return Err(TrackerError::Timeout {
+                    command: format!("gh {joined}"),
+                    seconds: 30,
                 });
             }
             if let Some((_, said)) = state

@@ -2496,6 +2496,19 @@ mod cancel_ci_on_send_back {
     }
 
     #[test]
+    fn a_cancelled_run_is_started_again_while_a_required_check_is_missing() {
+        let (rig, run, hub) = gated_again_after_a_cancel("cancelled");
+        hub.set_run_pages(HEAD, &[("lint", "completed", Some("success"), "")]);
+        assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+        assert_eq!(reruns(&hub), 1);
+        assert!(has_step(&rig, &run, "ci-rerunning 2 71 1"));
+        ended_at(&hub, 2, "success");
+        checks(&hub, HEAD, "completed", Some("success"));
+        assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+        assert_eq!(reruns(&hub), 1);
+    }
+
+    #[test]
     fn a_third_attempt_on_the_commit_starts_the_cancelled_run_again() {
         let (mut rig, run, hub) = gated_again_after_a_cancel("cancelled");
         assert_eq!(go(&rig, &run), GateStep::ChecksPending);
@@ -2947,16 +2960,86 @@ mod cancel_ci_on_send_back {
         view_at(&mut flow.rig, &flow.run, SessionState::Idle, None, None, 2);
     }
 
-    fn ruled_after_its_commit_passed() -> Flow {
+    fn found_after_its_commit_passed(github: impl FnOnce(&Hub)) -> Flow {
         let mut flow = Flow::ci();
         running(&flow.hub);
         checks(&flow.hub, HEAD, "completed", Some("success"));
         flow.started();
+        github(&flow.hub);
         let step = flow.finishes(ReviewState::Done, Some(result(10, "open", 1, (1, 0))));
         assert_eq!(step, GateStep::SentBack { attempt: 1 });
+        flow
+    }
+
+    fn ruled_after_its_commit_passed() -> Flow {
+        let mut flow = found_after_its_commit_passed(|_| {});
         assert_eq!(actions(&flow.hub), cancelled_at_head());
         ruled_wrong(&mut flow);
         flow
+    }
+
+    fn ruled_though_no_run_was_named(github: impl FnOnce(&Hub)) {
+        let mut flow = found_after_its_commit_passed(github);
+        assert_eq!(step_count(&flow.rig, &flow.run, "ci-cancelled "), 0);
+        assert_eq!(step_count(&flow.rig, &flow.run, "ci-cancel-unsure 1"), 1);
+        ruled_wrong(&mut flow);
+        assert_eq!(flow.go(), GateStep::Running);
+        assert!(has_step(&flow.rig, &flow.run, "ci-waiting 2 "));
+        assert_eq!(passes(&flow), 1);
+        flow.rig.worker.on_create(Ok(gate_ws(3)));
+        flow.go();
+        assert_eq!(reruns(&flow.hub), 1);
+        assert!(has_step(&flow.rig, &flow.run, "ci-rerunning 2 71 1"));
+        assert_eq!(passes(&flow), 2);
+    }
+
+    #[test]
+    fn a_ruled_attempt_reruns_runs_whose_listing_got_no_answer() {
+        ruled_though_no_run_was_named(|hub| hub.drop_answer("workflow_id", 1));
+        ruled_though_no_run_was_named(|hub| hub.time_out_once("workflow_id"));
+    }
+
+    #[test]
+    fn a_ruled_attempt_reruns_runs_whose_cancel_and_listing_got_no_answer() {
+        ruled_though_no_run_was_named(|hub| {
+            hub.time_out_once("/cancel");
+            hub.time_out_once("workflow_id");
+        });
+    }
+
+    #[test]
+    fn a_ruled_attempt_reruns_a_run_cancelled_beside_a_refused_one() {
+        ruled_though_no_run_was_named(|hub| {
+            at_head(
+                hub,
+                &[(71, "in_progress", None, 1), (72, "in_progress", None, 1)],
+            );
+            hub.refuse("72/cancel", "Not accessible (HTTP 403)");
+        });
+    }
+
+    #[test]
+    fn a_ruled_attempt_passes_when_the_refused_cancel_stopped_nothing() {
+        let mut flow = found_after_its_commit_passed(|hub| {
+            hub.refuse("/cancel", "Not accessible (HTTP 403)");
+        });
+        assert_eq!(actions(&flow.hub), stopped_at_head());
+        ruled_wrong(&mut flow);
+        running(&flow.hub);
+        checks(&flow.hub, HEAD, "completed", Some("success"));
+        assert_eq!(flow.go(), GateStep::Running);
+        assert_eq!(passes(&flow), 1);
+        flow.rig.worker.on_create(Ok(gate_ws(3)));
+        flow.go();
+        assert_eq!(passes(&flow), 2);
+        assert_eq!(reruns(&flow.hub), 0);
+    }
+
+    #[test]
+    fn a_cancel_that_timed_out_still_names_its_run() {
+        let flow = found_after_its_commit_passed(|hub| hub.time_out_once("/cancel"));
+        assert!(has_step(&flow.rig, &flow.run, "ci-cancelled 1 71 1"));
+        assert_eq!(step_count(&flow.rig, &flow.run, "ci-cancel-unsure "), 0);
     }
 
     fn passes(flow: &Flow) -> usize {
@@ -3028,8 +3111,10 @@ mod cancel_ci_on_send_back {
         let step = flow.finishes(ReviewState::Done, Some(result(10, "open", 1, (1, 0))));
         assert_eq!(step, GateStep::SentBack { attempt: 1 });
         assert_eq!(step_count(&flow.rig, &flow.run, "ci-cancelled "), 0);
+        assert_eq!(step_count(&flow.rig, &flow.run, "ci-cancel-unsure "), 0);
         if cancelled_by_another_attempt {
             flow.rig.step(&flow.run, "ci-cancelled 3 71 1");
+            flow.rig.step(&flow.run, "ci-cancel-unsure 3");
         }
         ruled_wrong(&mut flow);
         assert_eq!(flow.go(), GateStep::Running);
