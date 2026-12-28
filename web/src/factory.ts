@@ -101,6 +101,13 @@ export function gateWorkspace(name: string): { run: string; gate: number } | und
   return parts ? { run: parts[1], gate: Number(parts[2]) } : undefined;
 }
 
+const SHADOW_WORKSPACE = /^(fac\/(\d+)-\d+)-s(\d+)$/;
+
+export function shadowWorkspace(name: string): { run: string; issue: number; shadow: number } | undefined {
+  const parts = SHADOW_WORKSPACE.exec(name);
+  return parts ? { run: parts[1], issue: Number(parts[2]), shadow: Number(parts[3]) } : undefined;
+}
+
 export function issueUrl(of: Repo & { issue: number }): string {
   return `https://github.com/${of.owner}/${of.repo}/issues/${of.issue}`;
 }

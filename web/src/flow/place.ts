@@ -1,7 +1,7 @@
 import type { AnyRecord, FactoryStatus, FactoryWaiting, HeldUp, HostSession, LiveRun, ManualWorkspace, Priority, Project, ProjectFactory, SessionState, Shipping, TerminalState } from "../api";
 import { type AttentionItem, runOfItem } from "../attention/attention";
 import { cardKey, heldCard, itemCard, waitCard } from "../cards";
-import { atBuildingStep, branchIssue, gateWorkspace, issueUrl, readyBlocked, runParts, stepStage, type StepStage, upNext } from "../factory";
+import { atBuildingStep, branchIssue, gateWorkspace, issueUrl, readyBlocked, runParts, shadowWorkspace, stepStage, type StepStage, upNext } from "../factory";
 import { buildRecorded, type EndedSession, gateUnsaid, type MachineView, newestHostSessions, relayOwner, relayState, settledIn, type WorkspaceView } from "../fleet";
 import { githubRepo } from "../integrations";
 import type { IssueRef, RunQueueState } from "../generated/wire";
@@ -33,12 +33,21 @@ export interface FlowInput {
 export type FlowRun = { item: LiveRun; held?: undefined } | { item: HeldUp; held: HeldUp["kind"] };
 
 export type FlowTerminal =
-  | { kind: "session"; terminal: string; session: string; state: SessionState; since?: number; model?: string; machine?: MachineView; workspace: string; relay?: true; settled?: true }
+  | { kind: "session"; terminal: string; session: string; state: SessionState; since?: number; model?: string; machine?: MachineView; workspace: string; relay?: true; settled?: true; seat?: string }
   | { kind: "shell"; terminal: string; state: TerminalState; exitCode: number | null; machine?: MachineView; workspace: string };
 
 export interface FlowWorkspace {
   workspace: WorkspaceView;
   machine?: MachineView;
+}
+
+export type FlowSession = Extract<FlowTerminal, { kind: "session" }>;
+
+export interface FlowShadow {
+  number: number;
+  workspace: string;
+  seats: FlowSession[];
+  top: FlowSession;
 }
 
 export type FlowEnded = EndedSession & { workspace: string };
@@ -57,6 +66,7 @@ export interface FlowCard {
   resumable?: true;
   workspaces: FlowWorkspace[];
   terminals: FlowTerminal[];
+  shadows?: FlowShadow[];
   ended?: FlowEnded;
   lead?: FlowTerminal;
   items: AttentionItem[];
@@ -111,20 +121,52 @@ function byVersion<T>(list: T[], versions: Map<string, number>, id: (t: T) => st
     .map(({ t }) => t);
 }
 
-function leadOf(terminals: FlowTerminal[], versions: Map<string, number>): FlowTerminal | undefined {
-  const sessions = sessionsOf({ terminals });
-  if (sessions.length === 0) return terminals[0];
+function mostUrgent(sessions: FlowSession[], versions: Map<string, number>): FlowSession {
   return sessions.reduce((best, s) => {
     const rank = urgency.indexOf(glyphOf(s)) - urgency.indexOf(glyphOf(best));
     return rank < 0 || (rank === 0 && versionOf(versions, s.session) < versionOf(versions, best.session)) ? s : best;
   });
 }
 
+function leadOf(terminals: FlowTerminal[], versions: Map<string, number>): FlowTerminal | undefined {
+  const sessions = sessionsOf({ terminals });
+  return sessions.length === 0 ? terminals[0] : mostUrgent(sessions, versions);
+}
+
+const SEATS = ["correctness", "shipping risk", "intent"];
+
+function seatRank(seat: FlowSession): number {
+  const at = SEATS.indexOf(seat.seat ?? "");
+  return at < 0 ? SEATS.length : at;
+}
+
+function shadowsOf(workspaces: FlowWorkspace[], versions: Map<string, number>): { shadows?: FlowShadow[] } {
+  const shadows = workspaces.flatMap((at): FlowShadow[] => {
+    const number = shadowWorkspace(at.workspace.name)?.shadow;
+    const seats = sessionsOf({ terminals: terminalsOf([at], [], versions) });
+    if (number === undefined || seats.length === 0) return [];
+    return [{ number, workspace: at.workspace.id, seats: seats.sort((a, b) => seatRank(a) - seatRank(b)), top: mostUrgent(seats, versions) }];
+  });
+  return shadows.length === 0 ? {} : { shadows: shadows.sort((a, b) => a.number - b.number) };
+}
+
 function terminalsOf(workspaces: FlowWorkspace[], relays: FlowTerminal[], versions: Map<string, number>, settled: FlowTerminal[] = []): FlowTerminal[] {
   const sessions: FlowTerminal[] = [
     ...settled,
     ...workspaces.flatMap(({ workspace, machine }) =>
-      workspace.sessions.map((s): FlowTerminal => ({ kind: "session", terminal: s.terminal, session: s.id, state: s.state, ...(s.since !== undefined && { since: s.since }), model: s.model, machine, workspace: workspace.id })),
+      workspace.sessions.map(
+        (s): FlowTerminal => ({
+          kind: "session",
+          terminal: s.terminal,
+          session: s.id,
+          state: s.state,
+          ...(s.since !== undefined && { since: s.since }),
+          model: s.model,
+          machine,
+          workspace: workspace.id,
+          ...(shadowWorkspace(workspace.name) && { seat: s.named || "seat" }),
+        }),
+      ),
     ),
     ...relays,
   ];
@@ -166,7 +208,8 @@ function runCards(input: FlowInput, hosts: HostSession[]): Draft[] {
     return all.map((run): Draft => {
       const id = run.item.run;
       const parts = runParts(run.item);
-      const workspaces = machines.flatMap((machine) => machine.workspaces.filter((w) => w.factory?.run === id).map((workspace) => ({ workspace, machine })));
+      const joined = machines.flatMap((machine) => machine.workspaces.filter((w) => w.factory?.run === id).map((workspace) => ({ workspace, machine })));
+      const workspaces = joined.filter((w) => !shadowWorkspace(w.workspace.name));
       const relays = hosts.filter((h) => h.task.kind === "factory" && h.task.run === id).map((h) => relayTerminal(h, machines));
       const prUrl = run.item.pr_url ?? undefined;
       const live = run.held === undefined ? run.item : undefined;
@@ -183,6 +226,7 @@ function runCards(input: FlowInput, hosts: HostSession[]): Draft[] {
         ...(run.held === "stuck" && buildRecorded(input.records, id) && { resumable: true as const }),
         workspaces,
         terminals: terminalsOf(workspaces, relays, versions, run.held === "stuck" ? settledRows(machines, id) : []),
+        ...shadowsOf(joined, versions),
         ...endedGate(workspaces),
         dead: live !== undefined && runDead(live, input.records, input.synced, input.onHost[status.project] ?? false),
         feedbackWaiting: status.feedback_waiting.some((f) => (f.run === null ? parts !== undefined && f.issue === parts.issue : f.run === id)),
@@ -204,7 +248,9 @@ function manualCards(input: FlowInput, runs: Set<string>, hosts: HostSession[], 
       .filter((w) => w.factory === undefined || !runs.has(w.factory.run))
       .map((workspace): Draft => {
         const workspaces = [{ workspace, machine }];
-        return { ...blank(), key: workspace.id, kind: "manual", project: workspace.projectId, ...prUrl(workspace.id), title: workspace.name, workspaces, terminals: terminalsOf(workspaces, [], versions) };
+        const shadow = shadowWorkspace(workspace.name);
+        const title = shadow ? `Shadow council ${shadow.shadow} · #${shadow.issue}` : workspace.name;
+        return { ...blank(), key: workspace.id, kind: "manual", project: workspace.projectId, ...prUrl(workspace.id), title, workspaces, terminals: terminalsOf(workspaces, [], versions), ...shadowsOf(workspaces, versions) };
       }),
   );
   const relays = hosts.flatMap((session): Draft[] => {
@@ -322,8 +368,10 @@ function joinItems(cards: Draft[], attention: AttentionItem[], hosts: HostSessio
   const byTerminal = new Map(cards.flatMap((c) => c.terminals.map((t): [string, Draft] => [t.terminal, c])));
   const byKey = new Map(cards.map((c) => [c.key, c]));
   const byRun = new Map(cards.flatMap((c): [string, Draft][] => (c.kind === "run" ? [[c.key, c]] : [])));
+  const joinedSeats = new Set(cards.flatMap((c) => (c.kind === "run" ? (c.shadows ?? []) : [])).flatMap((s) => s.seats.map((seat) => seat.terminal)));
   const alerts: Draft[] = [];
   for (const item of attention) {
+    if (item.terminal !== null && joinedSeats.has(item.terminal)) continue;
     const colon = item.id.indexOf(":");
     const host = colon < 0 ? undefined : hosts.find((h) => h.session === item.id.slice(colon + 1));
     const run = RUN_ITEMS.includes(item.kind) ? runOfItem(item) : undefined;
