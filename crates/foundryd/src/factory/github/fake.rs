@@ -297,6 +297,8 @@ pub enum Op {
     MergeIntoQueueRef,
     CommitTree,
     SetPullLabel,
+    CancelPullRuns,
+    RerunCancelledPullRuns,
     CommitShape,
     CompareCommits,
     HasPullLabel,
@@ -334,7 +336,9 @@ impl Op {
             | Op::DeleteQueueRef
             | Op::MergeIntoQueueRef
             | Op::CommitTree
-            | Op::SetPullLabel => true,
+            | Op::SetPullLabel
+            | Op::CancelPullRuns
+            | Op::RerunCancelledPullRuns => true,
             Op::Snapshot
             | Op::ListIssues
             | Op::Issue
@@ -521,6 +525,7 @@ struct Repo {
     pr_comments: BTreeMap<u64, Vec<String>>,
     checks: BTreeMap<String, Vec<CheckStatus>>,
     actions_checks: BTreeMap<String, Vec<CheckStatus>>,
+    cancels_turn_checks: bool,
     branch_rules: BTreeMap<String, BranchRules>,
     rulesets: BTreeMap<u64, RulesetView>,
     workflow_runs: BTreeMap<String, WorkflowRun>,
@@ -560,7 +565,40 @@ fn person(login: &str) -> Actor {
     }
 }
 
+const CANCELLED: &str = "cancelled";
+
+fn cancelled(check: &mut CheckStatus) {
+    check.state = CheckState::Failed;
+    check.conclusion = CANCELLED.into();
+}
+
+fn pending_again(check: &mut CheckStatus) {
+    check.state = CheckState::Pending;
+    check.conclusion = "queued".into();
+}
+
 impl Repo {
+    fn turn_checks(
+        &mut self,
+        sha: &str,
+        of: fn(&CheckStatus) -> bool,
+        turn: fn(&mut CheckStatus),
+    ) -> usize {
+        if !self.cancels_turn_checks {
+            return 0;
+        }
+        let mut turned = 0;
+        for checks in [&mut self.checks, &mut self.actions_checks] {
+            for check in checks.get_mut(sha).into_iter().flatten() {
+                if of(check) {
+                    turn(check);
+                    turned += 1;
+                }
+            }
+        }
+        turned
+    }
+
     fn issue(&self, number: u64) -> Result<&FakeIssue, TrackerError> {
         self.issues.get(&number).ok_or_else(not_found)
     }
@@ -1496,6 +1534,10 @@ impl FakeGitHub {
         self.edit(repo, |at| {
             at.actions_checks.insert(sha.to_owned(), checks);
         });
+    }
+
+    pub fn cancels_turn_checks(&self, repo: &str) {
+        self.edit(repo, |at| at.cancels_turn_checks = true);
     }
 
     pub fn put_branch_rules(&self, repo: &str, branch: &str, rules: BranchRules) {
@@ -2808,6 +2850,20 @@ impl Tracker for FakeGitHub {
         })
     }
 
+    fn cancel_pull_runs(&self, repo: &str, sha: &str) -> Result<usize, TrackerError> {
+        full_id(sha)?;
+        self.write(Op::CancelPullRuns, sha.to_owned(), repo, |at| {
+            Ok(at.turn_checks(sha, |check| check.state == CheckState::Pending, cancelled))
+        })
+    }
+
+    fn rerun_cancelled_pull_runs(&self, repo: &str, sha: &str) -> Result<usize, TrackerError> {
+        full_id(sha)?;
+        self.write(Op::RerunCancelledPullRuns, sha.to_owned(), repo, |at| {
+            Ok(at.turn_checks(sha, |check| check.conclusion == CANCELLED, pending_again))
+        })
+    }
+
     fn delete_queue_ref(&self, repo: &str, branch: &str) -> Result<QueueRefGone, TrackerError> {
         queue_branch(branch)?;
         self.write(Op::DeleteQueueRef, branch.to_owned(), repo, |at| {
@@ -3808,6 +3864,86 @@ mod fake_github {
         assert_eq!(actions[1].state, CheckState::Failed);
     }
 
+    mod the_pull_request_runs_of_a_commit {
+        use super::*;
+
+        fn check(name: &str, state: CheckState, conclusion: &str) -> CheckStatus {
+            CheckStatus {
+                name: name.into(),
+                state,
+                conclusion: conclusion.into(),
+                url: None,
+            }
+        }
+
+        fn states(hub: &FakeGitHub) -> Vec<(CheckState, String)> {
+            let names = vec!["lint".to_string(), "test".to_string()];
+            hub.actions_checks(REPO, HEAD, &names)
+                .unwrap()
+                .into_iter()
+                .map(|check| (check.state, check.conclusion))
+                .collect()
+        }
+
+        fn running() -> FakeGitHub {
+            let hub = hub();
+            hub.put_actions_checks(
+                REPO,
+                HEAD,
+                vec![
+                    check("lint", CheckState::Passed, "success"),
+                    check("test", CheckState::Pending, "in_progress"),
+                ],
+            );
+            hub
+        }
+
+        #[test]
+        fn each_call_is_recorded_with_its_commit_and_leaves_the_checks_alone() {
+            let hub = running();
+            let before = states(&hub);
+            hub.cancel_pull_runs(REPO, HEAD).unwrap();
+            hub.rerun_cancelled_pull_runs(REPO, HEAD).unwrap();
+            assert_eq!(states(&hub), before);
+            let lines = hub.writes();
+            assert_eq!(
+                lines,
+                vec![
+                    (Op::CancelPullRuns, HEAD.to_string()),
+                    (Op::RerunCancelledPullRuns, HEAD.to_string())
+                ]
+            );
+        }
+
+        #[test]
+        fn a_cancel_turns_only_pending_checks_and_a_rerun_turns_them_back() {
+            let hub = running();
+            hub.cancels_turn_checks(REPO);
+            let passed = (CheckState::Passed, "success".to_string());
+            assert_eq!(hub.cancel_pull_runs(REPO, HEAD).unwrap(), 1);
+            assert_eq!(
+                states(&hub),
+                vec![passed.clone(), (CheckState::Failed, "cancelled".into())]
+            );
+            assert_eq!(hub.rerun_cancelled_pull_runs(REPO, HEAD).unwrap(), 1);
+            assert_eq!(
+                states(&hub),
+                vec![passed, (CheckState::Pending, "queued".into())]
+            );
+        }
+
+        #[test]
+        fn each_call_can_be_refused() {
+            let hub = running();
+            hub.fail(Op::CancelPullRuns, 1);
+            hub.fail(Op::RerunCancelledPullRuns, 1);
+            assert!(hub.cancel_pull_runs(REPO, HEAD).is_err());
+            assert!(hub.rerun_cancelled_pull_runs(REPO, HEAD).is_err());
+            assert!(hub.cancel_pull_runs(REPO, HEAD).is_ok());
+            assert!(hub.rerun_cancelled_pull_runs(REPO, HEAD).is_ok());
+        }
+    }
+
     #[test]
     fn pr_feedback_is_the_instructors_feedback_after_since() {
         let hub = hub();
@@ -4055,7 +4191,8 @@ mod fake_github_typed_calls {
                 EditIssueComment, CreateLabel, EnsureLabels, MarkPrReady, MarkPrDraft, MergePullRequest, SquashMerge, PutFile,
                 OpenPullRequest, PostComment, CommentOnPr, UpsertStatusComment, PostClaim,
                 DirectorPost, DirectorMoveLabel, CouncilPost,
-                CreateQueueRef, DeleteQueueRef, MergeIntoQueueRef, CommitTree, SetPullLabel;
+                CreateQueueRef, DeleteQueueRef, MergeIntoQueueRef, CommitTree, SetPullLabel,
+                CancelPullRuns, RerunCancelledPullRuns;
             reads:
                 Snapshot, ListIssues, Issue, IssueLabels, Approval, ClaimedApproval, TextCheck,
                 TextEditedSince, MergedHold, OpenBlockers, TextBlockers, ActivitySince, PrFeedback, PullRequest,
