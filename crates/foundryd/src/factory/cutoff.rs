@@ -348,6 +348,7 @@ mod tests {
                         effort: "xhigh".into(),
                         run: None,
                         suite_elsewhere: false,
+                        provider: foundry_proto::factory::Provider::Claude,
                     },
                     Message {
                         line: "/factory-build acme/widgets#7".into(),

@@ -2837,6 +2837,7 @@ chmod 755 "$HOME/.local/bin/codex"
                         effort: "low".into(),
                         run: None,
                         suite_elsewhere: false,
+                        provider: foundry_proto::factory::Provider::Claude,
                     },
                     crate::factory::messages::Message {
                         line: "/factory-build acme/widgets#7".into(),

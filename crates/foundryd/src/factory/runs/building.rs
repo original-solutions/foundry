@@ -1608,6 +1608,7 @@ mod tests {
                     effort: "high".into(),
                     run: None,
                     suite_elsewhere: false,
+                    provider: foundry_proto::factory::Provider::Claude,
                 },
                 reminder(),
             )
@@ -4948,6 +4949,8 @@ mod tests {
             }
         }
     }
+
+    mod codex_builds;
 
     mod director {
         use super::*;

@@ -9,6 +9,10 @@ use crate::factory::lifecycle::State;
 use crate::factory::messages::CUT_SHORT_COMMENT;
 use crate::factory::worker::Lost;
 
+fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError> {
+    super::advance(ctx, run, &SharedSettings::default())
+}
+
 fn settings(fleet_paused: bool, project_paused: bool) -> super::super::RunSettings {
     super::super::RunSettings {
         fleet: FactorySettings {
@@ -1488,6 +1492,7 @@ mod the_launch {
 
     use super::super::super::testing::*;
     use super::super::*;
+    use super::advance;
     use crate::factory::ledger::events::Event;
     use crate::factory::lifecycle::approval::Refusal;
     use crate::factory::messages::{
@@ -1705,6 +1710,8 @@ mod the_launch {
             assert_eq!(rig.worker.started_runs(), [None]);
         }
     }
+
+    mod codex_builds;
 
     mod whole_suite_elsewhere {
         use super::*;
@@ -10531,6 +10538,7 @@ mod guarding_a_resumed_run {
 
     use super::super::super::testing::*;
     use super::super::*;
+    use super::advance;
     use crate::factory::ledger::events::{Event, ResumedFrom};
     use crate::factory::ledger::testing::put_resume_ask;
     use crate::factory::lifecycle::State;

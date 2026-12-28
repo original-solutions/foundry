@@ -241,7 +241,7 @@ impl CouncilHost for LiveCouncil {
         let sessions = self.sessions.clone();
         Box::pin(async move {
             sessions
-                .codex_seat_ready()
+                .codex_factory_ready()
                 .await
                 .map_err(|error| refused(Failed::Session(error), Provider::Codex))
         })

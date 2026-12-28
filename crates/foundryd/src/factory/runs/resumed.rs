@@ -16,7 +16,7 @@ use super::progress::{
     Seen, is_lost, launched_workspace, read_progress, resumed_in_place, run_machine, step_text,
     text_stop, workspace_machine,
 };
-use super::round::model_of;
+use super::round::{agent_of, effort_of, model_of};
 use super::start::{approval, claims_paused};
 use super::{
     RunContext, RunError, STUCK_HEADER, TEXT_STOP_CODES, newest_own, own_comments, recorded_code,
@@ -660,7 +660,8 @@ pub fn advance(ctx: &RunContext<'_>, held: &StoredResumeAsk) -> Result<ResumedSt
                 project: ctx.project.id,
                 login: ctx.acting_login(&before).to_owned(),
                 model: model_of(ctx, &before),
-                effort: ctx.settings.fleet.effort.clone(),
+                effort: effort_of(ctx, &before),
+                provider: agent_of(&before),
                 run: Some(next.clone()),
                 suite_elsewhere: placed_on(&before)
                     .is_some_and(|target| ctx.suite_elsewhere(target)),
@@ -829,6 +830,21 @@ fn missing(
                 missing.push((Event::CommentForwarded { comment_id }, cause.clone()));
             }
         }
+        if at.launch_provider.is_none()
+            && let Some(on) = &before.launch_provider
+        {
+            missing.push((
+                Event::StepChanged {
+                    step: Step::LaunchProvider {
+                        provider: on.provider,
+                        model: on.model.clone(),
+                        effort: on.effort.clone(),
+                    }
+                    .to_string(),
+                },
+                cause.clone(),
+            ));
+        }
         let old = launched_of(ctx, &ask.run)?;
         missing.push((
             Event::SessionLaunched {
@@ -839,7 +855,7 @@ fn missing(
                 model: Some(model_of(ctx, before)),
                 model_options: Some(vec![ModelOption {
                     id: "effort".into(),
-                    value: OptionValue::Text(ctx.settings.fleet.effort.clone()),
+                    value: OptionValue::Text(effort_of(ctx, before)),
                 }]),
                 resumed_from: Some(ResumedFrom {
                     run: ask.run.to_string(),

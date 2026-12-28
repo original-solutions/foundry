@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
-use foundry_proto::factory::{Priority, RunId};
+use foundry_proto::factory::{Priority, Provider, RunId};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
 
@@ -47,6 +47,7 @@ pub(super) struct Queued {
     pub(super) need: placing::Need,
     pub(super) room: bool,
     pub(super) login: String,
+    pub(super) provider: Provider,
     pub(super) since: u64,
     pass: Option<u64>,
     seen: BTreeMap<ProjectId, u32>,
@@ -69,6 +70,7 @@ pub(super) struct Waited {
     pub(super) kind: QueuedKind,
     pub(super) ms: u64,
     pub(super) login: String,
+    pub(super) provider: Provider,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -296,6 +298,7 @@ impl placing::GateRoom for Queueing<'_> {
             need: wait.need,
             room: wait.room,
             login: wait.login.to_owned(),
+            provider: wait.provider,
             since,
             pass: Some(self.pass),
             seen: BTreeMap::new(),
@@ -537,7 +540,8 @@ impl BookState {
             }
             gates += 1;
             let who = placing::For::project(&entry.login, settings, entry.project)
-                .heard_in(entry.project);
+                .heard_in(entry.project)
+                .run_on(settings, entry.provider);
             machines.extend(placing::could_take(view, paused, who, entry.need));
         }
         placing::ForGates { machines, gates }
@@ -563,6 +567,7 @@ impl BookState {
                 },
                 room: true,
                 login: waited.login.clone(),
+                provider: waited.provider,
                 since: waited.ms,
                 pass: None,
                 seen: BTreeMap::new(),
@@ -1062,6 +1067,7 @@ mod council {
                 kind,
                 ms,
                 login: "tom".into(),
+                provider: Provider::Claude,
             }],
         );
         let entry = &state.queue[0];
@@ -1155,6 +1161,7 @@ mod codex_seats {
                 kind: QueuedKind::Council,
                 ms: 5,
                 login: "tom".into(),
+                provider: Provider::Claude,
             }],
         );
         let kept = |settings: &SharedSettings| {
@@ -1178,6 +1185,143 @@ mod codex_seats {
             effort: "high".into(),
         });
         assert_eq!(kept(&settings), BTreeSet::from([ready]));
+    }
+}
+
+#[cfg(test)]
+#[cfg(not(macos_check))]
+mod codex_builds {
+    use foundry_proto::factory::{ClaudeCode, MachineHeld};
+    use foundry_proto::messages::PROTOCOL;
+    use foundry_proto::record::{MachineSample, Record};
+    use foundry_proto::units::Bytes;
+
+    use super::*;
+    use crate::factory::ledger::events::Event;
+    use crate::factory::ledger::testing::{T0, ledger, open_store, run, step, test_cause, ticking};
+    use crate::factory::placing::GateRoom as _;
+    use crate::factory::runs::testing::ON_CODEX;
+    use crate::factory::worker::StoreView;
+
+    fn without_claude(machine: MachineId) -> StoreView {
+        StoreView::builder()
+            .sample(Record {
+                owner: machine,
+                version: 1,
+                deleted: false,
+                body: MachineSample {
+                    load_per_core: 0.1,
+                    free_memory: Bytes(8_000_000_000),
+                    free_data_volume: Bytes(100_000_000_000),
+                    sessions: 0,
+                    ..MachineSample::fixture()
+                },
+            })
+            .held(
+                machine,
+                MachineHeld {
+                    logins: vec!["tom".to_owned()],
+                    skill: true,
+                    sandbox: Some(true),
+                    claude: Some(ClaudeCode { version: None }),
+                    ..Default::default()
+                },
+            )
+            .online(machine)
+            .speaks(machine, PROTOCOL)
+            .build()
+    }
+
+    fn kept(state: &BookState, view: &StoreView) -> BTreeSet<MachineId> {
+        state
+            .for_gates(
+                view,
+                &SharedSettings::default(),
+                &BTreeSet::new(),
+                None,
+                None,
+                placing::Need::Gate,
+            )
+            .machines
+    }
+
+    #[test]
+    fn a_queued_gate_of_a_codex_run_keeps_a_machine_without_claude_code() {
+        let machine = MachineId::random();
+        let view = without_claude(machine);
+        for (provider, machines) in [
+            (Provider::Codex, BTreeSet::from([machine])),
+            (Provider::Claude, BTreeSet::new()),
+        ] {
+            let mut state = BookState::default();
+            state.enqueue(
+                ProjectId::random(),
+                &[Waited {
+                    run: RunId::new("o/r", 8, 1).unwrap(),
+                    attempt: 1,
+                    kind: QueuedKind::Gate,
+                    ms: 5,
+                    login: "tom".into(),
+                    provider,
+                }],
+            );
+            assert_eq!(kept(&state, &view), machines, "{provider:?}");
+        }
+    }
+
+    #[test]
+    fn a_gate_that_joins_the_queue_keeps_the_agent_of_its_run() {
+        let machine = MachineId::random();
+        let view = without_claude(machine);
+        for (provider, machines) in [
+            (Provider::Codex, BTreeSet::from([machine])),
+            (Provider::Claude, BTreeSet::new()),
+        ] {
+            let book = Book::default();
+            let ticket = book.ticket(ProjectId::random());
+            assert!(book.begin(ticket, Held::default()));
+            Queueing {
+                book: &book,
+                ticket,
+                pass: 1,
+            }
+            .wait(placing::GateWait {
+                run: &RunId::new("o/r", 8, 1).unwrap(),
+                attempt: 1,
+                need: placing::Need::Gate,
+                room: true,
+                login: "tom",
+                since: None,
+                now: 5,
+                provider,
+            });
+            assert_eq!(kept(&book.lock(), &view), machines, "{provider:?}");
+        }
+    }
+
+    #[test]
+    fn a_gate_queued_before_a_restart_keeps_the_agent_its_ledger_names() {
+        let machine = MachineId::random();
+        let view = without_claude(machine);
+        for (launch, machines) in [
+            (Some(ON_CODEX), BTreeSet::from([machine])),
+            (None, BTreeSet::new()),
+        ] {
+            let (_dir, store) = open_store();
+            let ledger = ledger(&store, machine, 1, ticking(T0, 1));
+            let id = run(8);
+            let write = |event: &Event| ledger.write(&id, event, &test_cause()).unwrap();
+            write(&Event::StateChanged {
+                from: State::Ready,
+                to: State::Building,
+            });
+            for name in launch.into_iter().chain(["gate-queued 1 gate 5"]) {
+                write(&step(name));
+            }
+            let book = Book::default();
+            super::super::seed(&book, &ledger, ProjectId::random(), id.repo(), "tom").unwrap();
+            assert_eq!(kept(&book.lock(), &view), machines, "{launch:?}");
+        }
     }
 }
 
@@ -1268,6 +1412,7 @@ mod director_thread {
             since: 1,
             pass: Some(1),
             seen: BTreeMap::new(),
+            provider: foundry_proto::factory::Provider::Claude,
         });
     }
 

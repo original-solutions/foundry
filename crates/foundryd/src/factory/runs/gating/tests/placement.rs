@@ -148,6 +148,7 @@ mod a_gate_that_waits_on_its_host {
             read: None,
             issue_body: std::cell::OnceCell::new(),
             slot_wait: std::cell::Cell::new(None),
+            provider: foundry_proto::factory::Provider::Claude,
         };
         let req = Log::read(&events).gates.reqs.last().cloned().unwrap();
         let mut slots = Slots {
@@ -182,6 +183,7 @@ mod a_gate_that_waits_on_its_host {
             read: None,
             issue_body: std::cell::OnceCell::new(),
             slot_wait: std::cell::Cell::new(None),
+            provider: foundry_proto::factory::Provider::Claude,
         };
         let req = Log::read(&events).gates.reqs.last().cloned().unwrap();
         let mut slots = Slots {
@@ -812,6 +814,86 @@ mod a_busy_fleet_makes_the_gate_wait {
             assert!(!has_step(&rig, &run, "gate-could-not-run "));
         }
     }
+
+    mod codex_builds {
+        use super::*;
+        use crate::factory::runs::testing::ON_CODEX;
+        use foundry_proto::factory::{ClaudeCode, Provider};
+
+        fn gated(on_codex: bool) -> (Rig, RunId, GateStep) {
+            let (mut rig, run, _hub) = built();
+            if on_codex {
+                rig.step(&run, ON_CODEX);
+            }
+            let held = MachineHeld {
+                claude: Some(ClaudeCode { version: None }),
+                ..gate_machine()
+            };
+            rig.view = fleet(held, 0, 0.1, ROOM, true).build();
+            rig.worker.on_create(Ok(gate_ws(1)));
+            let step = advance(
+                &rig.ctx(),
+                &run,
+                &shared(),
+                &mut open_slots(),
+                &crate::factory::placing::Alone,
+            )
+            .unwrap();
+            (rig, run, step)
+        }
+
+        #[derive(Default)]
+        struct Asked(std::sync::Mutex<Vec<Provider>>);
+
+        impl placing::GateRoom for Asked {
+            fn wait(&self, wait: placing::GateWait<'_>) -> placing::InLine {
+                self.0.lock().unwrap().push(wait.provider);
+                placing::Alone.wait(wait)
+            }
+
+            fn place(
+                &self,
+                view: &dyn crate::factory::worker::FleetView,
+                settings: &foundry_proto::settings::SharedSettings,
+                who: placing::For<'_>,
+                need: placing::Need,
+                run: &RunId,
+                name: &str,
+            ) -> Result<MachineId, placing::Refused> {
+                placing::Alone.place(view, settings, who, need, run, name)
+            }
+        }
+
+        #[test]
+        fn a_gate_with_no_room_joins_the_queue_for_the_agent_of_its_run() {
+            for (on_codex, agent) in [(true, Provider::Codex), (false, Provider::Claude)] {
+                let (mut rig, run, _hub) = built();
+                if on_codex {
+                    rig.step(&run, ON_CODEX);
+                }
+                busy(&mut rig);
+                let room = Asked::default();
+                let step = advance(&rig.ctx(), &run, &shared(), &mut open_slots(), &room).unwrap();
+                assert_eq!(*room.0.lock().unwrap(), [agent], "{step:?}");
+                assert_eq!(creates(&rig), 0);
+            }
+        }
+
+        #[test]
+        fn a_codex_builds_gate_placed_at_once_takes_a_machine_without_claude_code() {
+            let (rig, run, step) = gated(true);
+            assert!(has_step(&rig, &run, "gate-requested 1 1 "), "{step:?}");
+            assert_eq!(creates(&rig), 1);
+        }
+
+        #[test]
+        fn a_claude_builds_gate_is_still_refused_there() {
+            let (rig, run, step) = gated(false);
+            assert!(!has_step(&rig, &run, "gate-requested"), "{step:?}");
+            assert_eq!(creates(&rig), 0);
+        }
+    }
+
     mod allowed_machines {
         use super::*;
         use foundry_proto::factory::ProjectFactory;

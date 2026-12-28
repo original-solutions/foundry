@@ -69,6 +69,14 @@ describe("unattended work", () => {
     ]);
   });
 
+  it("says that a run does not ask and has no sandbox, only while repeating", async () => {
+    const { repeat } = await repeating();
+    const notice = "A run does not ask before it edits a file or runs a command, and it has no sandbox.";
+    expect(screen.queryByText(notice)).toBeNull();
+    fireEvent.change(repeat, { target: { value: "day" } });
+    expect(screen.getByText(notice)).toBeDefined();
+  });
+
   it("sends the limit and what happens at it once they differ from the defaults", async () => {
     const { calls, ref, repeat, change } = await repeating();
     fireEvent.change(repeat, { target: { value: "day" } });

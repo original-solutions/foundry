@@ -95,13 +95,15 @@ export interface AgentFleet {
 const protocolOf = (fleet: AgentFleet | undefined, here: string | undefined, machine: string) =>
   machine === here ? fleet?.protocol : fleet?.protocols?.[machine];
 
+const UNREAD_CODEX: AgentHeld = { provider: "codex" };
+
 export function codexOn(fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): AgentHeld | "missing" | undefined {
   if (!CODEX_OPEN.sessions || !fleet?.synced || machine === undefined) return undefined;
   const held = fleet.held[machine];
   const speaks = protocolOf(fleet, here, machine);
   if (held === undefined || speaks === undefined || speaks < AGENT_PROVIDERS_SINCE) return undefined;
   const codex = held.agents?.find((agent) => agent.provider === "codex");
-  return codex ?? (held.unread_agents?.includes("codex") ? undefined : "missing");
+  return codex ?? (held.unread_agents?.includes("codex") ? UNREAD_CODEX : "missing");
 }
 
 type ProviderOn = AgentHeld | "missing" | "older" | undefined;

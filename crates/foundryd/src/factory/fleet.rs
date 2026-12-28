@@ -401,6 +401,9 @@ fn start_request(workspace: WorkspaceId, start: &FactoryStart, first: &Message) 
     if start.suite_elsewhere {
         body["suite_elsewhere"] = true.into();
     }
+    if !start.provider.is_claude() {
+        body["provider"] = start.provider.as_str().into();
+    }
     Request {
         path: format!("/api/workspaces/{workspace}/factory/session"),
         body: Some(body),
@@ -1711,6 +1714,7 @@ mod tests {
                         effort: "high".into(),
                         run: None,
                         suite_elsewhere: false,
+                        provider: foundry_proto::factory::Provider::Claude,
                     };
                     let first = crate::factory::messages::resume_first(None);
                     worker
@@ -1890,6 +1894,7 @@ mod tests {
                 effort: "high".into(),
                 run: None,
                 suite_elsewhere: false,
+                provider: foundry_proto::factory::Provider::Claude,
             },
             &message,
         );
@@ -1951,6 +1956,7 @@ mod tests {
                     effort: "high".into(),
                     run,
                     suite_elsewhere: false,
+                    provider: foundry_proto::factory::Provider::Claude,
                 },
                 &message,
             )
@@ -1984,6 +1990,7 @@ mod tests {
                 effort: "high".into(),
                 run: None,
                 suite_elsewhere,
+                provider: foundry_proto::factory::Provider::Claude,
             };
             let first = Message {
                 line: "/factory-build o/r#5".into(),
@@ -2010,6 +2017,8 @@ mod tests {
             }
         }
     }
+
+    mod codex_builds;
 
     mod gate_session {
         use super::*;
@@ -3523,6 +3532,7 @@ mod tests {
                 effort: "high".into(),
                 run: Some(foundry_proto::factory::RunId::new("a/b", 7, 2).unwrap()),
                 suite_elsewhere: false,
+                provider: foundry_proto::factory::Provider::Claude,
             }
         }
 

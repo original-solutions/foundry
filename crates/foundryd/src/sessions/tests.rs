@@ -11375,7 +11375,7 @@ mod person_permissions {
     }
 
     #[tokio::test]
-    async fn a_scheduled_start_keeps_the_arguments_and_settings_it_had() {
+    async fn a_scheduled_start_skips_permissions_and_refuses_what_is_still_asked() {
         let mut f = Fixture::new(SCRIPT).await;
         with_no_hub(&mut f, None);
         account(&f, "a@example.com", AccountStatus::Ready);
@@ -11392,14 +11392,17 @@ mod person_permissions {
 
         assert_eq!(
             args(&f, id).await,
-            ["--settings", "SETTINGS", "--model", MODEL]
+            ["--settings", "SETTINGS", FLAG, "--model", MODEL]
         );
+        let mut settings = settings(&f, id);
+        assert_eq!(settings[KEY], true);
+        let hooks = settings["hooks"].as_object_mut().unwrap();
+        assert!(hooks.remove("PermissionRequest").is_some());
         assert_eq!(
-            settings(&f, id),
-            claude::settings_json(&f.curl_file(id)),
-            "a scheduled session's settings are the plain ones"
+            settings,
+            unasked(&f, id),
+            "the hook is all a scheduled session has that a person's does not"
         );
-        assert!(settings(&f, id).get(KEY).is_none());
     }
 
     #[tokio::test]
@@ -11421,7 +11424,8 @@ mod person_permissions {
         let again = replacement(&f, old).unwrap().body.id;
         let args = args(&f, again).await;
         assert_eq!(args.iter().filter(|a| *a == FLAG).count(), 1, "{args:?}");
-        assert_eq!(settings(&f, again)[KEY], true);
+        assert_eq!(settings(&f, again), unasked(&f, again));
+        assert_eq!(settings(&f, again)["hooks"].get("PermissionRequest"), None);
     }
 
     #[tokio::test]
@@ -11460,6 +11464,7 @@ mod person_permissions {
             settings["hooks"].get("PermissionRequest"),
             refusing["hooks"].get("PermissionRequest")
         );
+        assert_eq!(hooks.get("PermissionRequest"), None);
     }
 
     #[tokio::test]
@@ -11699,18 +11704,26 @@ mod scheduled {
     }
 
     #[tokio::test]
-    async fn a_scheduled_start_runs_as_a_plain_session_with_no_factory_flags() {
+    async fn a_scheduled_start_skips_permissions_with_no_factory_options() {
         let f = Fixture::new("- print_args\n- print: ARGS-DONE\n- wait_input\n").await;
         let plain = f.start().await;
         let id = start_scheduled(&f).await;
 
         let shown = Shown::until(&f, id, |s| s.text.contains("ARGS-DONE")).await;
         let args = shown.args();
-        assert!(
-            !args.iter().any(|a| a == "--dangerously-skip-permissions"),
-            "{args:?}"
-        );
-        assert!(!args.iter().any(|a| a == "--effort"), "{args:?}");
+        let flags = args
+            .iter()
+            .filter(|a| *a == "--dangerously-skip-permissions")
+            .count();
+        assert_eq!(flags, 1, "{args:?}");
+        for factory in [
+            "--effort",
+            "--setting-sources",
+            "--strict-mcp-config",
+            "--autocompact",
+        ] {
+            assert!(!args.iter().any(|a| a == factory), "{factory}: {args:?}");
+        }
         assert!(args.iter().any(|a| a == "--settings"), "{args:?}");
 
         let settings_of = |id: SessionId| {
@@ -11718,14 +11731,181 @@ mod scheduled {
             text.replace(&f.curl_file(id).display().to_string(), "CURL")
                 .replace(&id.to_string(), "ID")
         };
-        let settings: serde_json::Value = serde_json::from_str(&settings_of(id)).unwrap();
-        let mut persons: serde_json::Value = serde_json::from_str(&settings_of(plain)).unwrap();
-        let unasked = persons
-            .as_object_mut()
-            .unwrap()
-            .remove("skipDangerousModePermissionPrompt");
-        assert_eq!(unasked, Some(serde_json::Value::Bool(true)));
+        let mut settings: serde_json::Value = serde_json::from_str(&settings_of(id)).unwrap();
+        let persons: serde_json::Value = serde_json::from_str(&settings_of(plain)).unwrap();
+        assert_eq!(settings["skipDangerousModePermissionPrompt"], true);
+        assert_eq!(settings.get("sandbox"), None);
+        let hooks = settings["hooks"].as_object_mut().unwrap();
+        assert!(hooks.remove("PermissionRequest").is_some());
         assert_eq!(settings, persons);
+    }
+
+    mod permission_requests {
+        use std::process::{Command, Stdio};
+
+        use serde_json::{Value, json};
+
+        use super::*;
+
+        async fn fixture() -> Fixture {
+            Fixture::in_dir("- wait_input\n", &std::env::temp_dir()).await
+        }
+
+        async fn prepared(f: &Fixture, kind: Kind<'_>) -> (bool, Value) {
+            let id = SessionId::random();
+            let prepared = f
+                .sessions
+                .inner
+                .clone()
+                .prepare_claude(
+                    id,
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    None,
+                    kind.parts(),
+                )
+                .await
+                .unwrap_or_else(|e| panic!("{e}"));
+            let Agent::Claude(launch) = prepared.agent else {
+                panic!("the session is not a Claude one");
+            };
+            let settings = std::fs::read(f.settings_file(id)).unwrap();
+            (
+                launch.skips_permissions,
+                serde_json::from_slice(&settings).unwrap(),
+            )
+        }
+
+        async fn entry(f: &Fixture) -> Value {
+            let (_, settings) = prepared(f, Kind::Plain(&scheduled())).await;
+            let entries = settings["hooks"]["PermissionRequest"].as_array().cloned();
+            let mut entries = entries.expect("a scheduled session has a PermissionRequest hook");
+            assert_eq!(entries.len(), 1, "{entries:?}");
+            entries.remove(0)
+        }
+
+        #[tokio::test]
+        async fn a_scheduled_start_has_the_hook_and_one_a_person_starts_or_resumes_has_none() {
+            let f = fixture().await;
+            let resume = Resume {
+                workspace: WorkspaceId::random(),
+                model: MODEL.into(),
+                from: SessionId::random(),
+                name: None,
+                folder: None,
+                conversation: "conv-1".into(),
+                transcript: None,
+                account: None,
+                provider: Provider::Claude,
+            };
+
+            for (start, kind, refuses) in [
+                ("scheduled", Kind::Plain(&scheduled()), true),
+                ("a person's", Kind::Plain(&StartChoice::default()), false),
+                ("resumed", Kind::Resume(&resume), false),
+            ] {
+                let (skips, settings) = prepared(&f, kind).await;
+
+                assert!(skips, "{start}");
+                assert_eq!(settings["skipDangerousModePermissionPrompt"], true);
+                assert_eq!(settings.get("sandbox"), None, "{start}");
+                assert_eq!(
+                    settings["hooks"].get("PermissionRequest").is_some(),
+                    refuses,
+                    "{start}"
+                );
+            }
+        }
+
+        fn answered(entry: &Value, payload: &str, posted: bool) -> (String, Value) {
+            let dir = tempfile::tempdir().unwrap();
+            let body = dir.path().join("body");
+            let curl = dir.path().join("curl");
+            let exit = if posted { 0 } else { 22 };
+            let stub = format!("#!/bin/sh\ncat > '{}'\nexit {exit}\n", body.display());
+            std::fs::write(&curl, stub).unwrap();
+            std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let path = std::env::var("PATH").unwrap();
+            let mut child = Command::new("sh")
+                .arg("-c")
+                .arg(entry["hooks"][0]["command"].as_str().unwrap())
+                .env("PATH", format!("{}:{path}", dir.path().display()))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(payload.as_bytes()).unwrap();
+            drop(stdin);
+            let output = child.wait_with_output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            (
+                std::fs::read_to_string(body).unwrap(),
+                serde_json::from_slice(&output.stdout).unwrap(),
+            )
+        }
+
+        #[tokio::test]
+        async fn one_is_posted_and_refused_whatever_the_post_did() {
+            let f = fixture().await;
+            let entry = entry(&f).await;
+            let payload = r#"{"hook_event_name":"PermissionRequest","tool_name":"Bash"}"#;
+
+            for posted in [true, false] {
+                let (body, answer) = answered(&entry, payload, posted);
+
+                assert_eq!(body, payload);
+                let decision = &answer["hookSpecificOutput"]["decision"];
+                let message = &decision["message"];
+                assert!(message.is_string(), "{answer}");
+                assert_eq!(
+                    answer,
+                    json!({"hookSpecificOutput": {
+                        "hookEventName": "PermissionRequest",
+                        "decision": {"behavior": "deny", "message": message},
+                    }})
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn the_refusal_says_nobody_answers_and_what_to_do_instead() {
+            let f = fixture().await;
+            let (_, answer) = answered(&entry(&f).await, "{}", true);
+            let message = answer["hookSpecificOutput"]["decision"]["message"]
+                .as_str()
+                .unwrap();
+
+            for words in ["nobody", "did not run", "another way", "last message"] {
+                assert!(message.contains(words), "{words}: {message}");
+            }
+            assert!(!message.contains("FACTORY"), "{message}");
+        }
+
+        #[tokio::test]
+        async fn every_tool_but_the_agent_s_question_is_refused() {
+            let f = fixture().await;
+
+            assert_eq!(entry(&f).await["matcher"], "^(?!AskUserQuestion$)");
+        }
+
+        #[tokio::test]
+        async fn a_question_the_agent_asks_is_waiting_for_you() {
+            let f = Fixture::new("- wait_input\n").await;
+            let id = start_scheduled(&f).await;
+            let asks =
+                r#"{"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_input":{}}"#;
+
+            for body in [
+                prompt("conv-1", "go"),
+                asks,
+                question("Claude needs your attention"),
+            ] {
+                assert_eq!(loopback_hook(&f, id, body).await, StatusCode::NO_CONTENT);
+            }
+
+            f.until_state(id, SessionState::WaitingForYou).await;
+        }
     }
 
     #[tokio::test]

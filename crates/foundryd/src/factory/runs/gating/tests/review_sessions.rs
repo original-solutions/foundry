@@ -3040,6 +3040,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         effort: "high".into(),
                         run: None,
                         suite_elsewhere: false,
+                        provider: foundry_proto::factory::Provider::Claude,
                     },
                     messages::reminder(),
                 )
@@ -4315,6 +4316,8 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     assert_eq!(stuck_code(&flow.rig, &flow.run), "session-stuck");
                     assert_eq!(arbiter_calls(&flow), 0);
                 }
+
+                mod codex_builds;
 
                 mod the_arbiter_login_from_settings {
                     use super::*;

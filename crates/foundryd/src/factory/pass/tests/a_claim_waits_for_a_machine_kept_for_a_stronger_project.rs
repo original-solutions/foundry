@@ -245,6 +245,7 @@ fn a_machine_kept_for_a_waiting_gate_beside_a_full_kept_one_does_not_stop_the_ov
                 kind: QueuedKind::Gate,
                 ms: 1,
                 login: LOGIN.into(),
+                provider: foundry_proto::factory::Provider::Claude,
             }],
             ..Held::default()
         },

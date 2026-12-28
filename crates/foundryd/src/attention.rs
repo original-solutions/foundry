@@ -1638,6 +1638,10 @@ fn over_limit_item(
     let machine_name = fleet.name(owner);
     let outcome = match (action, ended) {
         (OnLimit::Stop, true) => match waiting_tool(events, over) {
+            Some("AskUserQuestion") => format!(
+                "stopped after {limit} minutes while waiting for an answer to a question; \
+                 Resume it to carry on"
+            ),
             Some(tool) => format!(
                 "stopped after {limit} minutes while waiting for permission to use {}; \
                  Resume it to carry on",
@@ -9839,6 +9843,19 @@ mod tests {
                 case.detail(),
                 "nightly-deps on this-mac: stopped after 120 minutes while waiting for \
                  permission to use Bash; Resume it to carry on"
+            );
+        }
+
+        #[test]
+        fn a_stopped_session_waiting_on_a_question_says_so() {
+            let mut case = Case::of(false, SessionState::WaitingForYou, OnLimit::Stop);
+            case.state(4_000, TrailState::WaitingForYou, Some("AskUserQuestion"));
+            case.over(OnLimit::Stop);
+            case.ended(SessionState::Finished);
+            assert_eq!(
+                case.detail(),
+                "nightly-deps on this-mac: stopped after 120 minutes while waiting for an \
+                 answer to a question; Resume it to carry on"
             );
         }
 
