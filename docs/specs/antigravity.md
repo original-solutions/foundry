@@ -136,7 +136,7 @@ Read on 2026-12-22, and quoted in agent-providers.md under "Google". They forbid
 | G9 | Is the state right after Escape during an answer, a tool, an approval and a question, and after No at an approval? Is it still right when the reporter is made to wait 2 seconds before it takes the lock for the status before? | The state table is fixed before H |
 | G10 | Does `agy` take AG5's and AG6's exact arguments and settings, `stack_with_default` included? | The setting it refuses is dropped |
 
-The answers are in [antigravity-contract.md](../antigravity-contract.md), from 2026-12-28. G3, G6 and the one-minute tool of G5 are a no, and AG10 and the state table above have their fallbacks. G7 has not been run. G8, row 9 and the second half of G9 were not produced. On Linux, neither was Escape during an answer (row 7 and the first half of G9). It passed on macOS, but G9's case on Linux still holds H, by the rule below.
+The answers are in [antigravity-contract.md](../antigravity-contract.md), from 2026-12-28. G3, G6 and the one-minute tool of G5 are a no, and AG10 and the state table above have their fallbacks. G7 passed. G8, row 9 and the second half of G9 were not produced.
 
 H builds the fallbacks of G3 and G6, each with a test:
 
