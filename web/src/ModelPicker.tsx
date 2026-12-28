@@ -21,12 +21,14 @@ function ProviderRail({ current, offered, missing, disabled, onPick }: ProviderC
   const choices = typeof offered === "boolean" ? (offered ? (["claude", "codex"] as const) : []) : offered;
   const notes = typeof missing === "string" ? [missing] : (missing ?? []);
   const besideNotes = notes.length > 0 ? "max-md:[@media(max-height:420px)]:w-28" : "";
+  const inOneRow = notes.length > 0 ? "" : "max-md:[@media(max-height:420px)]:flex-row";
+  const namesWidth = notes.length > 0 ? "" : "max-md:[@media(max-height:420px)]:w-auto";
   return (
     <>
       {choices.length > 0 ? (
-        <div role="group" aria-label="Provider" className={`flex w-full shrink-0 flex-col items-start gap-0.5 ${besideNotes}`}>
+        <div role="group" aria-label="Provider" className={`flex w-full shrink-0 flex-col items-start gap-0.5 ${besideNotes} ${inOneRow}`}>
           {choices.map((provider) => (
-            <button key={provider} type="button" aria-pressed={provider === current} disabled={disabled} onClick={() => onPick(provider)} className={`${row} text-left disabled:opacity-50 ${provider === current ? chosenRow : "text-(--set-muted)"}`}>
+            <button key={provider} type="button" aria-pressed={provider === current} disabled={disabled} onClick={() => onPick(provider)} className={`${row} ${namesWidth} text-left disabled:opacity-50 ${provider === current ? chosenRow : "text-(--set-muted)"}`}>
               {providerLabel(provider)}
             </button>
           ))}
