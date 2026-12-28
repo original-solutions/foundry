@@ -106,25 +106,23 @@ export function codexOn(fleet: AgentFleet | undefined, here: string | undefined,
 
 type ProviderOn = AgentHeld | "missing" | "older" | undefined;
 
-function agentSince(provider: Provider, since: number, fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): ProviderOn {
+function agentSince(provider: Provider, since: number, unread: AgentHeld | undefined, fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): ProviderOn {
   if (!fleet?.synced || machine === undefined) return undefined;
   const held = fleet.held[machine];
   const speaks = protocolOf(fleet, here, machine);
   if (speaks === undefined) return undefined;
   if (speaks < since) return "older";
   if (held === undefined) return undefined;
-  return held.agents?.find((agent) => agent.provider === provider) ?? "missing";
+  return held.agents?.find((agent) => agent.provider === provider) ?? (held.unread_agents?.includes(provider) ? unread : "missing");
 }
+
+const UNREAD_ANTIGRAVITY: AgentHeld = { provider: "antigravity" };
 
 export const antigravityOn = (fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): ProviderOn =>
-  ANTIGRAVITY_OPEN ? agentSince("antigravity", ANTIGRAVITY_SINCE, fleet, here, machine) : undefined;
+  ANTIGRAVITY_OPEN ? agentSince("antigravity", ANTIGRAVITY_SINCE, UNREAD_ANTIGRAVITY, fleet, here, machine) : undefined;
 
-export function grokOn(fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): ProviderOn {
-  if (!GROK_OPEN) return undefined;
-  const on = agentSince("grok", GROK_SINCE, fleet, here, machine);
-  const unread = machine !== undefined && fleet?.held[machine]?.unread_agents?.includes("grok");
-  return on === "missing" && unread ? undefined : on;
-}
+export const grokOn = (fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): ProviderOn =>
+  GROK_OPEN ? agentSince("grok", GROK_SINCE, undefined, fleet, here, machine) : undefined;
 
 export function installsClis(fleet: AgentFleet | undefined, here: string | undefined, machine: string): boolean {
   const speaks = protocolOf(fleet, here, machine);

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Composer, useCreateWorkspace } from "./Composer";
 import { emptyState } from "./fleet";
 import { ANTIGRAVITY_SINCE } from "./generated/limits";
-import type { AgentHeld } from "./generated/wire";
+import type { AgentHeld, Provider } from "./generated/wire";
 import { settings } from "./test-fixtures";
 import { fakeDaemon, FakeSocket, json, renderApp, withFleet } from "./test-utils";
 
@@ -39,7 +39,7 @@ const machines = [
 ];
 const choices = { machine_settings: true, hosts: true, start_choices: true };
 
-function Box({ here, there }: { here: AgentHeld[]; there: AgentHeld[] }) {
+function Box({ here, there, unread }: { here: AgentHeld[]; there: AgentHeld[]; unread?: Provider[] }) {
   const launch = useCreateWorkspace();
   const given = settings({ accounts: { defaults: { provider: "claude", model: "opus", effort: "medium" } } });
   return withFleet(<Composer id="task" projects={[demo]} workspaces={[]} launch={launch} onCreated={() => {}} doneLabel="Close" settings={given} held={holds(here, hub)} />, {
@@ -48,7 +48,7 @@ function Box({ here, there }: { here: AgentHeld[]; there: AgentHeld[] }) {
       synced: true,
       settings: given,
       capabilities: { m2: choices, m3: choices },
-      held: { m1: holds(here, hub), m2: holds(there), m3: holds([codex]) },
+      held: { m1: holds(here, hub), m2: { ...holds(there), unread_agents: unread }, m3: holds([codex]) },
       protocol: ANTIGRAVITY_SINCE,
       protocols: { m2: ANTIGRAVITY_SINCE, m3: ANTIGRAVITY_SINCE - 1 },
     },
@@ -64,7 +64,7 @@ const daemon = () =>
     "POST /api/machines/m2/accounts/sign-in": () => json(200, { sign_in: "s1", terminal: "t1" }),
     "POST /api/machines/m2/accounts/sign-in/s1": () => json(200, { state: "machine_signed_in" }),
   }).reads;
-const show = (here = [codex, agy], there = here) => renderApp(<Box here={here} there={there} />);
+const show = (here = [codex, agy], there = here, unread?: Provider[]) => renderApp(<Box here={here} there={there} unread={unread} />);
 const type = (value: string) => fireEvent.change(document.getElementById("task") as HTMLElement, { target: { value } });
 const modelButton = () => screen.getByRole("button", { name: /^Model/ });
 const on = async (id: string) => fireEvent.change(await screen.findByRole("combobox", { name: "Machine" }), { target: { value: id } });
@@ -116,6 +116,16 @@ describe("the composer on Antigravity", () => {
     fireEvent.change((await openPicker()).getByRole("textbox", { name: "Model" }), { target: { value: "gemini-next" } });
     fireEvent.click(start());
     await waitFor(() => expect(sessions(calls)).toEqual([{ model: "gemini-next", provider: "antigravity", prompt: "look" }]));
+  });
+
+  it("stays picked on a machine that has not read its agy yet, and never starts Claude instead", async () => {
+    const calls = daemon();
+    await show([codex, agy], [codex], ["antigravity"]);
+    type("look");
+    await pick("Antigravity", "gemini-4-neon-high");
+    await on("m2");
+    fireEvent.click(start());
+    await waitFor(() => expect(sessions(calls)).toEqual([{ model: "gemini-4-neon-high", provider: "antigravity", prompt: "look" }]));
   });
 
   it("says it reads its own skills folder where the machine has a hub", async () => {
