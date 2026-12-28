@@ -218,10 +218,8 @@ impl CouncilHost for LiveCouncil {
     ) -> BoxFuture<'static, Result<SessionId, Refused>> {
         let workspaces = self.workspaces.clone();
         let sessions = self.sessions.clone();
-        let named = self.sessions.clone();
-        let name = start.lens.as_str().replace('_', " ");
         Box::pin(async move {
-            let id = workspaces
+            workspaces
                 .start_in(workspace, move |worktree| async move {
                     sessions
                         .start_council_session(workspace, &worktree, start, first)
@@ -229,11 +227,7 @@ impl CouncilHost for LiveCouncil {
                         .map_err(Failed::Session)
                 })
                 .await
-                .map_err(refused)?;
-            if let Err(error) = named.rename(id, &name).await {
-                tracing::warn!(session = %id, error = %redact(&error.to_string()), "a council seat could not be named");
-            }
-            Ok(id)
+                .map_err(refused)
         })
     }
 

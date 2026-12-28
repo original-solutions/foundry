@@ -33,6 +33,7 @@ use super::{Inner, Live, SessionError, Sessions, blocking, claude, has_ended, lo
 use crate::git_auth::{self, GITHUB_WEB, GitAuth};
 use crate::github_http::{Http, Method, Request};
 use crate::sandbox::{SANDBOX_REASON, SandboxCheck};
+use crate::secrets::redact;
 use crate::terminals::TerminalError;
 
 /// The name of the mark file in a factory session's folder.
@@ -1425,6 +1426,7 @@ impl Sessions {
         start: CouncilStart,
         first: Message,
     ) -> Result<SessionId, SessionError> {
+        let name = start.lens.as_str().replace('_', " ");
         let start = GateStart {
             project: start.project,
             model: start.model,
@@ -1434,15 +1436,20 @@ impl Sessions {
             owner: MarkOwner::Project(start.project),
             kind: None,
         };
-        self.start_gate_kind(
-            workspace,
-            worktree,
-            start,
-            first,
-            mark,
-            FactoryArgs::Council,
-        )
-        .await
+        let seat = self
+            .start_gate_kind(
+                workspace,
+                worktree,
+                start,
+                first,
+                mark,
+                FactoryArgs::Council,
+            )
+            .await?;
+        if let Err(error) = self.rename(seat, &name).await {
+            tracing::warn!(session = %seat, error = %redact(&error.to_string()), "a council seat could not be named");
+        }
+        Ok(seat)
     }
 
     pub fn seat_reads_refused(&self, session: SessionId) -> u32 {
