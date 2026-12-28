@@ -97,7 +97,9 @@ use crate::store::{Store, StoreError};
 use crate::sync::{Coordinates, OFFLINE_AFTER, Peers, Unsent, on_store};
 use crate::wall::{SystemWall, WallClock};
 pub(crate) use crate::workspaces::fold;
-pub(crate) use edit_rules::{ANTIGRAVITY_HAS_NO_ACCOUNTS, codex_behind, fill_unnamed};
+pub(crate) use edit_rules::{
+    ANTIGRAVITY_HAS_NO_ACCOUNTS, GROK_ACCOUNT_IS_ONE_MACHINES, codex_behind, fill_unnamed,
+};
 use futures::future::BoxFuture;
 
 mod edit_rules;

@@ -113,7 +113,8 @@ pub const MERGE_QUEUE_SINCE: u16 = 64;
 pub const ANTIGRAVITY_SINCE: u16 = 65;
 pub const DISMISSED_SINCE: u16 = 66;
 pub const CODEX_SEATS_SINCE: u16 = 67;
-pub const CODEX_BUILDS_SINCE: u16 = 68;
+pub const GROK_SINCE: u16 = 68;
+pub const CODEX_BUILDS_SINCE: u16 = 69;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2267,12 +2268,22 @@ mod codex_seats {
 }
 
 #[cfg(test)]
+mod grok_tests {
+    use super::*;
+
+    #[test]
+    fn running_grok_is_newer_than_a_codex_seat() {
+        assert_eq!(GROK_SINCE, CODEX_SEATS_SINCE + 1);
+    }
+}
+
+#[cfg(test)]
 mod codex_builds {
     use super::*;
 
     #[test]
     fn a_build_on_codex_is_the_newest_thing_this_build_speaks() {
-        assert_eq!(CODEX_BUILDS_SINCE, CODEX_SEATS_SINCE + 1);
+        assert_eq!(CODEX_BUILDS_SINCE, GROK_SINCE + 1);
         assert_eq!(PROTOCOL, CODEX_BUILDS_SINCE);
     }
 }

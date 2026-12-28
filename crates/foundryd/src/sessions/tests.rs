@@ -11408,8 +11408,8 @@ mod person_permissions {
         ] {
             let id = SessionId::random();
             let launch = factory::FactoryLaunch {
-                id,
                 provider: Provider::Claude,
+                id,
                 mark: factory::Mark {
                     owner: factory::MarkOwner::Director,
                     kind: Some(factory::MarkKind::Conversation),
@@ -16984,9 +16984,15 @@ mod antigravity_sessions {
     }
 
     const ONE_PROMPT: &str = "- wait_prompt\n- wait_line: never\n";
+    const NO_STATUS_LINE: &str = r#"for given in "$@"; do case "$given" in */settings.json) echo '{}' > "$given";; esac; done"#;
 
     async fn idle_before_its_first_prompt(script: &str) -> (Agy, SessionId) {
+        idle_after(script, "").await
+    }
+
+    async fn idle_after(script: &str, before: &str) -> (Agy, SessionId) {
         let agy = Agy::new(script).await;
+        agy.runs(before);
         let id = agy.start(None).await;
         agy.f.until_state(id, SessionState::Idle).await;
         assert_eq!(agy.f.record(id).unwrap().body.conversation, None);
@@ -16994,8 +17000,16 @@ mod antigravity_sessions {
     }
 
     fn assert_the_conversation_is_recorded(agy: &Agy, id: SessionId) {
-        let conversation = agy.f.record(id).unwrap().body.conversation;
-        assert!(conversation.is_some_and(|held| agy.journal(id).contains(&held)));
+        let body = agy.f.record(id).unwrap().body;
+        let journal = agy.journal(id);
+        assert!(
+            body.conversation
+                .as_ref()
+                .is_some_and(|held| journal.contains(held)),
+            "the {:?} record holds the conversation {:?}, and the journal holds:\n{journal}",
+            body.state,
+            body.conversation,
+        );
     }
 
     fn assert_the_first_prompt_is_recorded(agy: &Agy, id: SessionId) {
@@ -17169,18 +17183,36 @@ mod antigravity_sessions {
 
     #[tokio::test]
     async fn a_first_prompt_the_store_does_not_take_at_once_is_recorded_by_the_same_post() {
-        let (agy, id) = idle_before_its_first_prompt(ONE_PROMPT).await;
+        let (agy, id) = idle_after(ONE_PROMPT, NO_STATUS_LINE).await;
         fail_next_writes(&agy.f, 2);
 
         agy.types(id, "fix it").await;
 
         agy.f.until_state(id, SessionState::Working).await;
         assert_eq!(agy.unwritten(), 0);
-        until("the prompt on the trail", || {
-            agy.count(id, StepKind::Prompt) == 1
+        assert_the_first_prompt_is_recorded(&agy, id);
+        let journal = agy.journal(id);
+        assert_eq!(journal.lines().count(), 2, "{journal}");
+    }
+
+    #[tokio::test]
+    async fn a_first_prompt_records_its_conversation_after_the_status_line_said_working() {
+        let (agy, id) = idle_before_its_first_prompt(ONE_PROMPT).await;
+
+        agy.types(id, "fix it").await;
+
+        until("the conversation in the record", || {
+            agy.f.record(id).unwrap().body.conversation.is_some()
         })
         .await;
+        assert_eq!(agy.f.state(id), Some(SessionState::Working));
         assert_the_first_prompt_is_recorded(&agy, id);
+        let journal = agy.journal(id);
+        let before_the_hook = journal.split("PreInvocation").next().unwrap();
+        assert!(
+            before_the_hook.contains(r#""agent_state":"working""#),
+            "{journal}"
+        );
     }
 
     #[tokio::test]
@@ -17386,6 +17418,82 @@ mod antigravity_sessions {
 
         agy.f.until_state(id, SessionState::Finished).await;
         assert_the_conversation_is_recorded(&agy, id);
+    }
+}
+
+mod grok {
+    use foundry_proto::factory::Provider;
+
+    use super::unsettle::{ended, put};
+    use super::*;
+
+    const SHUT: &str = "This build cannot run Grok yet.";
+
+    fn refused<T: std::fmt::Debug>(result: Result<T, SessionError>) {
+        let Err(SessionError::Refused(said)) = result else {
+            panic!("{result:?}");
+        };
+        assert_eq!(said, SHUT);
+    }
+
+    fn terminals(f: &Fixture) -> usize {
+        std::fs::read_dir(f.data.path().join("terminals")).map_or(0, Iterator::count)
+    }
+
+    #[tokio::test]
+    async fn a_start_that_reaches_the_sessions_is_refused_and_leaves_nothing() {
+        let f = Fixture::new("- wait_input\n").await;
+
+        refused(
+            f.sessions
+                .start_chosen(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    MODEL,
+                    None,
+                    &StartChoice {
+                        provider: Provider::Grok,
+                        ..StartChoice::default()
+                    },
+                )
+                .await,
+        );
+
+        assert_eq!(session_records(&f.store, f.me), 0);
+        assert_eq!(terminals(&f), 0, "a terminal was started");
+        assert!(f.sessions.briefs().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_resume_that_reaches_the_sessions_is_refused_and_leaves_its_record() {
+        let f = Fixture::new("- wait_input\n").await;
+        let id = put(
+            &f,
+            f.me,
+            false,
+            Session {
+                provider: Provider::Grok,
+                ..ended(&f)
+            },
+        );
+        let before = f.record(id).unwrap();
+        let sessions = &f.sessions;
+        let worktree = f.worktree.path();
+
+        refused(
+            sessions
+                .unsettle(
+                    id,
+                    |_, _| async { panic!("nothing is restored") },
+                    |resume| async move { sessions.start_resumed(worktree, &resume).await },
+                )
+                .await,
+        );
+
+        assert_eq!(f.record(id).unwrap(), before);
+        assert_eq!(session_records(&f.store, f.me), 1);
+        assert_eq!(terminals(&f), 0, "a terminal was started");
+        assert!(f.sessions.briefs().is_empty());
     }
 }
 

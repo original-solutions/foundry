@@ -64,6 +64,7 @@ pub mod claude;
 pub mod codex;
 pub(crate) mod expiry;
 pub mod factory;
+pub mod grok;
 mod hooks;
 mod limit;
 pub(crate) mod links;
@@ -738,6 +739,11 @@ impl Inner {
             Provider::Antigravity if factory.is_none() => {
                 self.prepare_antigravity(id, worktree, model, prompt, parts)
                     .await?
+            }
+            Provider::Grok => {
+                return Err(SessionError::Refused(
+                    "This build cannot run Grok yet.".into(),
+                ));
             }
             Provider::Codex | Provider::Antigravity | Provider::Unknown => {
                 return Err(SessionError::Refused(

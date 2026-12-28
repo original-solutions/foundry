@@ -405,7 +405,7 @@ pub(super) async fn answered(
         let hook = match live.provider {
             Provider::Codex if turn_failed => Hook::StopFailure,
             Provider::Codex => Hook::from_codex_payload(&payload).unwrap_or(Hook::Other),
-            Provider::Antigravity => Hook::Other,
+            Provider::Antigravity | Provider::Grok => Hook::Other,
             Provider::Claude | Provider::Unknown => hook,
         };
         let ends_the_turn = matches!(hook, Hook::Stop | Hook::StopFailure);
