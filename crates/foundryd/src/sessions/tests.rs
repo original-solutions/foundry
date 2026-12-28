@@ -16105,7 +16105,9 @@ mod antigravity_sessions {
     }
 
     async fn restarted_and_ended_again(agy: &mut Agy, id: SessionId) {
-        std::fs::write(agy.f.given_file(id), "").unwrap();
+        let left = agy.f.given_file(id);
+        std::fs::create_dir_all(left.parent().unwrap()).unwrap();
+        std::fs::write(left, "").unwrap();
         agy.restarted().await;
         until("the session's files to go", || agy.f.files_gone(id)).await;
     }
