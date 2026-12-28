@@ -65,6 +65,7 @@ export function apply(state: FleetState, message: UiMessage): FleetState {
         protocols: message.protocols,
         protocol: message.protocol,
         hostsWithheld: message.hosts_withheld,
+        ...(message.hosts_withheld && { hostSessions: state.hostSessions, hostWorkspaces: state.hostWorkspaces }),
       };
     case "held":
       return { ...state, held: { ...state.held, [message.machine]: message.held } };

@@ -1979,6 +1979,27 @@ describe("App", () => {
       }
     });
 
+    it("stays named and reconnects when the daemon withholds the relay records of an open page", async () => {
+      mockActions();
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        await open("/terminals/s9", live);
+        sendHosts([relay]);
+        const keys = within(screen.getByTestId("pane-s9")).getByRole("toolbar", { name: /^Keys for/ });
+        const label = keys.getAttribute("aria-label");
+        act(() => sockets("/api/events").at(-1)!.deliver(JSON.stringify(withheld)));
+        expect(within(screen.getByTestId("pane-s9")).getByRole("toolbar", { name: /^Keys for/ }).getAttribute("aria-label")).toBe(label);
+
+        const before = sockets("/api/terminals/s9").length;
+        act(() => sockets("/api/terminals/s9").at(-1)!.end(1006));
+        await act(() => vi.advanceTimersByTimeAsync(new Backoff().next() + 1));
+        expect(screen.queryByText(/no longer running/i)).toBeNull();
+        expect(sockets("/api/terminals/s9")).toHaveLength(before + 1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("leaves once the withheld relay records arrive without the session and the wait has passed", async () => {
       mockActions();
       vi.useFakeTimers({ shouldAdvanceTime: true });

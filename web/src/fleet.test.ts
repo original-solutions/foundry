@@ -1112,6 +1112,27 @@ describe("apply and the relay records", () => {
     expect(state.hostWorkspaces).toBeUndefined();
   });
 
+  it("keeps the relay records it had on a state that withholds them, until they are sent or a later state says nothing", () => {
+    const withheld = { ...full([workspace(ME, "w1", "a")]), hosts_withheld: true } as UiMessage;
+    const known = apply(apply(emptyState, full([])), hosts([relaySession("s1", 1)], [manual("w9")]));
+    const state = apply(apply(known, withheld), withheld);
+    expect(state.records).toHaveLength(1);
+    expect(state.hostsWithheld).toBe(true);
+    expect(state.hostSessions).toEqual([relaySession("s1", 1)]);
+    expect(state.hostWorkspaces).toEqual([manual("w9")]);
+    expect(terminalRunning(state, "s1")).toBe(true);
+
+    const sent = apply(state, hosts([], []));
+    expect([sent.hostSessions, sent.hostWorkspaces]).toEqual([[], []]);
+    const plain = apply(state, full([]));
+    expect([plain.hostSessions, plain.hostWorkspaces]).toEqual([undefined, undefined]);
+  });
+
+  it("drops the held statuses on a state that withholds relay records, which the daemon follows with each still believed", () => {
+    const known = apply(emptyState, said(status("p1", 1)));
+    expect(apply(known, { ...full([]), hosts_withheld: true } as UiMessage).factory).toEqual({});
+  });
+
   it("knows relay records are withheld from the state that says so, until they are sent or a later state says nothing", () => {
     const withheld = { ...full([]), hosts_withheld: true } as UiMessage;
     let state = apply(emptyState, withheld);

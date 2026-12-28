@@ -285,8 +285,14 @@ impl HideRetry {
 #[derive(Default)]
 struct Believed {
     read_at: Option<(BTreeMap<MachineId, u64>, u64, BTreeSet<MachineId>)>,
-    statuses: BTreeMap<ProjectId, foundry_proto::factory::FactoryStatus>,
+    statuses: BTreeMap<ProjectId, SentStatus>,
+    before: BTreeMap<ProjectId, SentStatus>,
     unreadable: HideRetry,
+}
+
+struct SentStatus {
+    status: foundry_proto::factory::FactoryStatus,
+    text: Utf8Bytes,
 }
 
 const UNREADABLE_WAIT: Duration = Duration::from_secs(1);
@@ -343,23 +349,36 @@ async fn send_factory(
         return Ok(Factory::Gone);
     }
     believed.read_at = Some(now);
+    let mut before = std::mem::take(&mut believed.before);
     let mut hidden_all = true;
     for (project, (_, status)) in read.iter() {
-        if believed.statuses.get(project) == Some(status) {
+        if believed.statuses.get(project).map(|sent| &sent.status) == Some(status) {
             continue;
         }
         let message = UiMessage::FactoryStatus {
             protocol: PROTOCOL,
             status: status.clone(),
         };
-        let Some(text) = hidden_text(api, &message).await else {
-            hidden_all = false;
-            continue;
+        let next = match hidden_text(api, &message).await {
+            Some(text) => SentStatus {
+                status: status.clone(),
+                text: text.into(),
+            },
+            None => {
+                let known = before.remove(project);
+                hidden_all &= known.as_ref().is_some_and(|known| known.status == *status);
+                let Some(known) = known else { continue };
+                known
+            }
         };
-        if socket.send(ws::Message::Text(text.into())).await.is_err() {
+        if socket
+            .send(ws::Message::Text(next.text.clone()))
+            .await
+            .is_err()
+        {
             return Ok(Factory::Closed);
         }
-        believed.statuses.insert(*project, status.clone());
+        believed.statuses.insert(*project, next);
     }
     if hidden_all {
         believed.unreadable.hidden("factory statuses");
@@ -705,7 +724,7 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
             return Ok(());
         }
         if sent.hosts.withheld && !already_withheld {
-            match send_state(api, &mut socket).await? {
+            match send_state_again(api, &mut socket, sent.factory.statuses).await? {
                 Some(again) => sent = again,
                 None => return Ok(()),
             }
@@ -714,6 +733,14 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
 }
 
 async fn send_state(api: &Api, socket: &mut WebSocket) -> Result<Option<Sent>, StoreError> {
+    send_state_again(api, socket, BTreeMap::new()).await
+}
+
+async fn send_state_again(
+    api: &Api,
+    socket: &mut WebSocket,
+    before: BTreeMap<ProjectId, SentStatus>,
+) -> Result<Option<Sent>, StoreError> {
     let online = api.peers.online();
     let cached = cached_state_for(api, &online).await?;
     let relay_at = on_store(&api.store, |store| store.relay_versions()).await?;
@@ -727,7 +754,10 @@ async fn send_state(api: &Api, socket: &mut WebSocket) -> Result<Option<Sent>, S
     if socket.send(ws::Message::Text(text)).await.is_err() {
         return Ok(None);
     }
-    let mut factory = Believed::default();
+    let mut factory = Believed {
+        before,
+        ..Believed::default()
+    };
     if send_factory(
         api,
         socket,
@@ -1586,6 +1616,88 @@ mod factory_events {
                     assert_eq!(sessions.len(), 1);
                     assert_eq!(sessions[0].generation, generation);
                 }
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_status_already_sent_follows_the_state_that_says_records_are_withheld() {
+                let served = serve().await;
+                served.write_host(
+                    served.me,
+                    FactoryBody::HostSession(relay_session(served.me, 1)),
+                );
+                let (mut socket, first) = opened(&served).await;
+                assert_eq!(withheld(&first), Some(false), "{first}");
+                next_hosts(&mut socket).await;
+                served.write_status(served.me, holding(1, Some(format!("gh said {TOKEN}"))));
+                let (known, _) = next_status(&mut socket).await;
+                assert!(!known.contains(TOKEN), "{known}");
+
+                served.secrets.readable(false);
+                served.write_host(
+                    served.me,
+                    FactoryBody::HostSession(relay_session(served.me, 2)),
+                );
+                let texts = texts_within(&mut socket, Duration::from_millis(500)).await;
+                assert_eq!(texts.len(), 2, "{texts:?}");
+                assert_eq!(withheld(&texts[0]), Some(true), "{texts:?}");
+                assert_eq!(texts[1], known);
+
+                served.secrets.readable(true);
+                let (_, sessions, _) = next_hosts(&mut socket).await;
+                assert_eq!(sessions[0].generation, 2);
+                let texts = texts_within(&mut socket, Duration::from_millis(1500)).await;
+                assert!(texts.is_empty(), "the status is not sent again: {texts:?}");
+
+                {
+                    let mut store = served.store.lock().unwrap();
+                    let mut settings = store.settings().unwrap();
+                    settings.seq += 1;
+                    settings.projects.clear();
+                    store.apply_settings(settings).unwrap();
+                }
+                let texts = texts_within(&mut socket, Duration::from_secs(1)).await;
+                let states = texts.iter().filter_map(|text| withheld(text)).count();
+                assert_eq!(states, 1, "a state clears it once unbelieved: {texts:?}");
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_status_that_changed_unhidden_follows_as_last_sent_and_then_as_it_is() {
+                let served = serve().await;
+                let (mut socket, _) = opened(&served).await;
+                served.write_status(served.me, holding(1, None));
+                let (known, _) = next_status(&mut socket).await;
+
+                served.secrets.readable(false);
+                {
+                    let mut store = served.store.lock().unwrap();
+                    for body in [
+                        FactoryBody::Status(holding(2, Some(format!("gh said {TOKEN}")))),
+                        FactoryBody::HostSession(relay_session(served.me, 1)),
+                    ] {
+                        let record = FactoryRecord {
+                            owner: served.me,
+                            version: store.own_next_factory_version().unwrap(),
+                            body,
+                        };
+                        store.apply_factory(&record, served.me).unwrap();
+                    }
+                }
+                let texts = texts_within(&mut socket, Duration::from_millis(1500)).await;
+                assert_eq!(texts.len(), 2, "{texts:?}");
+                assert_eq!(withheld(&texts[0]), Some(true), "{texts:?}");
+                assert_eq!(texts[1], known);
+
+                served.secrets.readable(true);
+                let texts = texts_within(&mut socket, Duration::from_secs(3)).await;
+                assert!(!texts.concat().contains(TOKEN), "{texts:?}");
+                let passes: Vec<u64> = texts
+                    .iter()
+                    .filter_map(|text| match serde_json::from_str(text).unwrap() {
+                        UiMessage::FactoryStatus { status, .. } => Some(status.pass),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(passes, [2], "{texts:?}");
             }
         }
 
