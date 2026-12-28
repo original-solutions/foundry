@@ -2780,6 +2780,7 @@ mod tests {
                     seams: Seams {
                         claude: Some(vec!["echo".into(), "2.1.300 (Claude Code)".into()]),
                         codex: Some(vec![stand_in.display().to_string()]),
+                        agy: Some(vec!["/nonexistent/agy".into()]),
                         ..Seams::default()
                     },
                     ..config(dir.path())
