@@ -3976,6 +3976,86 @@ mod tests {
         async fn multiple_viewers_share_one_holder_attach_and_tear_down_when_all_drop() {
             let setup = Setup::new();
             let (terminals, _) = setup.daemon();
+    mod exit_code {
+        use super::*;
+
+        async fn drained(terminals: &Terminals, id: TerminalId) {
+            let (_, mut output) = terminals.attach(id).await.unwrap();
+            while let Some(read) = tokio::time::timeout(WAIT, output.next()).await.unwrap() {
+                read.unwrap();
+            }
+        }
+
+        #[tokio::test]
+        async fn a_held_terminal_followed_to_its_end_has_its_childs_exit_code_until_it_is_closed() {
+            let setup = Setup::new();
+            let (terminals, _) = setup.daemon();
+            for code in [0, 3] {
+                let id = terminals
+                    .hold(&argv(&format!("read line; exit {code}")), &[])
+                    .await
+                    .unwrap();
+                assert_eq!(terminals.exit_code(id), None);
+
+                terminals
+                    .input(id, Bytes::from_static(b"go\n"))
+                    .await
+                    .unwrap();
+                drained(&terminals, id).await;
+
+                assert_eq!(terminals.exit_code(id), Some(code));
+                terminals.close(id).await.unwrap();
+                assert_eq!(terminals.exit_code(id), None);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_wire_keeps_the_code_its_holder_reports_and_none_the_holder_could_not_learn() {
+            use tokio::io::AsyncWriteExt as _;
+            for (reported, kept) in [(0, Some(0)), (3, Some(3)), (UNKNOWN_EXIT, None)] {
+                let id = TerminalId::random();
+                let wire = Arc::new(Wire::new(id, PathBuf::new()));
+                let hub = Arc::new(Hub::new(id, 0, Bytes::new(), Weak::new()));
+                let (mut holder, stream) = UnixStream::pair().unwrap();
+                let status = Reply::Status(ChildStatus::Exited(reported)).encode();
+                holder.write_all(&status).await.unwrap();
+
+                drive_hub(
+                    Arc::downgrade(&hub),
+                    Arc::downgrade(&wire),
+                    BufReader::with_capacity(STREAM_BUF_BYTES, stream),
+                )
+                .await;
+
+                assert_eq!(wire.exit.get().copied(), kept, "{reported}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_code_the_holder_could_not_learn_is_no_code() {
+            let setup = Setup::new();
+            let (terminals, _) = setup.daemon();
+            let (id, listener) = live_on_a_stand_in(&setup, &terminals);
+            tokio::spawn(async move {
+                use tokio::io::AsyncWriteExt as _;
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let _ = protocol::read_request(&mut stream).await;
+                let mut replies = Reply::Snapshot {
+                    start: 0,
+                    bytes: Bytes::new(),
+                }
+                .encode()
+                .to_vec();
+                replies.extend(Reply::Status(ChildStatus::Exited(UNKNOWN_EXIT)).encode());
+                stream.write_all(&replies).await.unwrap();
+            });
+
+            drained(&terminals, id).await;
+
+            assert_eq!(terminals.exit_code(id), None);
+        }
+    }
+
             let (id, listener) = live_on_a_stand_in(&setup, &terminals);
             let connections = Arc::new(AtomicUsize::new(0));
             let (push_tx, mut push_rx) = tokio::sync::mpsc::channel::<Bytes>(8);
