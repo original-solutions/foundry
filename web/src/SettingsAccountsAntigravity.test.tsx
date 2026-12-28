@@ -156,6 +156,26 @@ describe("the Antigravity sign-in", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("keeps the sign-in that is open when an earlier one starts late, and ends only the earlier one", async () => {
+    let answer: (response: Response) => void = () => undefined;
+    const { reads } = answering({
+      [START]: () => new Promise<Response>((done) => (answer = done)),
+      "POST /api/machines/w4/accounts/sign-in": () => json(200, { sign_in: "s2", terminal: "t2" }),
+      "POST /api/machines/w4/accounts/sign-in/s2": () => json(200, { state: "pending" }),
+      "POST /api/machines/w4/accounts/sign-in/s2/cancel": () => json(200, {}),
+    });
+    await page(undefined, false);
+    await signIn();
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(within(await rowOf("w4")).getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText("terminal t2 on w4")).toBeDefined();
+    answer(started());
+    await waitFor(() => expect(ends(reads)).toEqual([w5Cancel]));
+    expect(within(screen.getByTestId("sign-in-terminal-modal")).getByText("terminal t2 on w4")).toBeDefined();
+    expect(screen.queryByText(/terminal t1/)).toBeNull();
+  });
+
   it("ends the terminal when the page goes away under the dialog", async () => {
     const { reads } = answering();
     const view = await page();
