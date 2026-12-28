@@ -594,7 +594,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             claude: claude.clone(),
             codex: codex.clone(),
             agy: agy.clone(),
-            grok,
+            grok: grok.clone(),
             foundryd: service_path(&home, &exe),
             claude_json,
             hook_port: port,
