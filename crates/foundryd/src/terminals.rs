@@ -2,7 +2,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -255,6 +255,7 @@ struct Wire {
     /// The connection input and resize are sent on, so they reach the holder in order.
     control: tokio::sync::Mutex<Option<UnixStream>>,
     hub: Mutex<HubSlot>,
+    exit: OnceLock<i32>,
 }
 
 #[derive(Clone)]
@@ -477,7 +478,12 @@ async fn drive_hub(hub_weak: Weak<Hub>, wire_weak: Weak<Wire>, mut stream: BufRe
                 }
             }
             Ok(Some(Reply::Status(ChildStatus::Running) | Reply::Snapshot { .. })) => {}
-            Ok(Some(Reply::Status(ChildStatus::Exited(_)))) => {
+            Ok(Some(Reply::Status(ChildStatus::Exited(code)))) => {
+                if code != UNKNOWN_EXIT
+                    && let Some(wire) = wire_weak.upgrade()
+                {
+                    let _ = wire.exit.set(code);
+                }
                 finish_hub(&hub_weak, &wire_weak, HubEnd::Exited);
                 return;
             }
@@ -714,6 +720,10 @@ impl Terminals {
             Ok(write(inner.files(id)).await)
         })
         .await?
+    }
+
+    pub fn exit_code(&self, id: TerminalId) -> Option<i32> {
+        self.inner.wire(id).ok()?.exit.get().copied()
     }
 
     pub async fn close(&self, id: TerminalId) -> Result<(), TerminalError> {
@@ -1091,6 +1101,7 @@ impl Wire {
             socket,
             control: tokio::sync::Mutex::new(None),
             hub: Mutex::default(),
+            exit: OnceLock::new(),
         }
     }
 
@@ -3965,17 +3976,6 @@ mod tests {
         }
     }
 
-    mod shared_hub {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        use tokio::io::AsyncWriteExt as _;
-
-        use super::*;
-
-        #[tokio::test]
-        async fn multiple_viewers_share_one_holder_attach_and_tear_down_when_all_drop() {
-            let setup = Setup::new();
-            let (terminals, _) = setup.daemon();
     mod exit_code {
         use super::*;
 
@@ -4056,6 +4056,17 @@ mod tests {
         }
     }
 
+    mod shared_hub {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use tokio::io::AsyncWriteExt as _;
+
+        use super::*;
+
+        #[tokio::test]
+        async fn multiple_viewers_share_one_holder_attach_and_tear_down_when_all_drop() {
+            let setup = Setup::new();
+            let (terminals, _) = setup.daemon();
             let (id, listener) = live_on_a_stand_in(&setup, &terminals);
             let connections = Arc::new(AtomicUsize::new(0));
             let (push_tx, mut push_rx) = tokio::sync::mpsc::channel::<Bytes>(8);
