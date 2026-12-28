@@ -79,7 +79,9 @@ impl Gate<'_, '_> {
             .reqs
             .iter()
             .any(|req| req.attempt == attempt && req.held());
-        if !reviewing && !Self::session_open(log, attempt) {
+        let session_at_work = Self::open_sessions(log, attempt)
+            .any(|req| !self.review_passed(log, attempt, &req.sha));
+        if !reviewing && !session_at_work {
             return Ok(());
         }
         let spend = self.spend_for(&mut log.tally(attempt), Kind::Conflict);

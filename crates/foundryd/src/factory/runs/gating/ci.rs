@@ -1154,7 +1154,7 @@ impl Gate<'_, '_> {
         self.could_not_run(&log, req.attempt, req.k, reason)
     }
 
-    fn open_sessions(log: &Log, attempt: u32) -> impl Iterator<Item = &Req> {
+    pub(super) fn open_sessions(log: &Log, attempt: u32) -> impl Iterator<Item = &Req> {
         log.gates
             .reqs
             .iter()

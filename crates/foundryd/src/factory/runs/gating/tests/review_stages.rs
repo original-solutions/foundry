@@ -2791,21 +2791,63 @@ mod conflict_during_gating {
         flow
     }
 
-    #[test]
-    fn a_conflict_found_while_the_checks_are_read_again_is_sent_back_after_github_forgets_it() {
-        for state in [SessionState::Working, SessionState::Unreachable] {
-            let mut flow = reviewed_with_the_checks_read_again();
-            flow.hub.set_mergeable("CONFLICTING");
-            builder_is(&mut flow, state);
-            assert_eq!(flow.go(), GateStep::NotReady);
-            assert!(has_step(&flow.rig, &flow.run, "gate-failing 1 conflict"));
-            assert_eq!(sends(&flow.rig), vec![]);
+    fn reviewed_with_the_archive_to_be_tried_again() -> Flow {
+        let mut flow = started_after_the_pass();
+        flow.rig
+            .worker
+            .on_archive(Err(WorkerError::Unreachable("a blip".into())));
+        assert_eq!(
+            flow.finishes(ReviewState::Done, Some(result(0, "done", 1, (0, 0)))),
+            GateStep::NotReady
+        );
+        assert!(!has_step(&flow.rig, &flow.run, "gate-ready-marked"));
+        flow
+    }
 
-            flow.hub.set_mergeable("UNKNOWN");
-            green(&flow.hub);
-            builder_is(&mut flow, SessionState::Idle);
-            let step = flow.go();
-            sent_back_for_the_conflict(&flow.rig, &flow.run, &flow.hub, &step);
+    const REVIEWED: [fn() -> Flow; 2] = [
+        reviewed_with_the_checks_read_again,
+        reviewed_with_the_archive_to_be_tried_again,
+    ];
+
+    fn conflict_after_the_review_passed(start: fn() -> Flow, state: SessionState) -> Flow {
+        let mut flow = start();
+        assert!(has_step(&flow.rig, &flow.run, "review-passed "));
+        flow.hub.set_mergeable("CONFLICTING");
+        builder_is(&mut flow, state);
+        assert_eq!(flow.go(), GateStep::NotReady);
+        assert_eq!(merge_lines(&flow.rig, &flow.run), [1]);
+        assert_eq!(sends(&flow.rig), vec![]);
+        flow
+    }
+
+    #[test]
+    fn a_conflict_found_after_the_review_passed_is_sent_back_after_github_forgets_it() {
+        for state in [SessionState::Working, SessionState::Unreachable] {
+            for start in REVIEWED {
+                let mut flow = conflict_after_the_review_passed(start, state);
+                flow.hub.set_mergeable("UNKNOWN");
+                green(&flow.hub);
+                builder_is(&mut flow, SessionState::Idle);
+                let step = flow.go();
+                sent_back_for_the_conflict(&flow.rig, &flow.run, &flow.hub, &step);
+            }
+        }
+    }
+
+    #[test]
+    fn a_conflict_gone_after_the_review_passed_lets_the_attempt_finish() {
+        for state in [SessionState::Working, SessionState::Unreachable] {
+            for start in REVIEWED {
+                let mut flow = conflict_after_the_review_passed(start, state);
+                flow.hub.set_mergeable("MERGEABLE");
+                green(&flow.hub);
+                builder_is(&mut flow, SessionState::Idle);
+                assert_eq!(flow.go(), GateStep::Passed { pr: 12 });
+                assert!(!draft(&flow.hub));
+                assert_eq!(sends(&flow.rig), vec![]);
+                assert!(!has_step(&flow.rig, &flow.run, "gate-failing"));
+                assert_eq!(merge_lines(&flow.rig, &flow.run), [1, 0]);
+            }
         }
     }
 
