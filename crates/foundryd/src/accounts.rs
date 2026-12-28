@@ -7625,6 +7625,7 @@ pub(crate) mod grok_sign_in {
             std::fs::write(self.bin("go"), "").unwrap();
         }
 
+        #[cfg_attr(macos_check, allow(dead_code))]
         pub(crate) fn waits(&self) {
             std::fs::remove_file(self.bin("go")).unwrap();
         }

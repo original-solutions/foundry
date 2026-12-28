@@ -8753,7 +8753,6 @@ mod account_at_start {
 }
 
 #[cfg(test)]
-#[cfg(not(macos_check))]
 mod grok_accounts {
     use foundry_proto::factory::{
         AccountKind, AccountRecord, AccountStatus, AtLimit, FactoryBody, IdentityKey, Plan,
