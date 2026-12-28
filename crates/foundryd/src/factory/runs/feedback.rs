@@ -32,25 +32,25 @@
 //!    paged back only to the newest clean read's event time less a minute. An item the ledger names
 //!    (`feedback_sent`; `comment_forwarded` and `comment-dropped` for an issue comment), or an issue
 //!    comment whose forward may have typed, is never read as new, and an edit keeps its id.
-//! 4. **A round starts only when it can.** Feedback found, or a pending request to resolve
-//!    conflicts (a `resolve-conflicts-asked` step after the newest `feedback_relaunching` that
-//!    names it, which counts as feedback found with no read, and whose merge-the-base item is first
-//!    in the round), needs a free run slot (`slots.runs_free > 0`, which the round takes: two runs
-//!    in one pass do not both take the last) and a machine from `placing::place_claim` (reserved in
-//!    `reserved`). Otherwise the pass is [`FeedbackStep::Waiting`] with the reason ([`NO_SLOT`], the
-//!    placement's own, or [`NO_MACHINE`]), nothing is written on GitHub, and the one ledger line is
-//!    the read's step: ` found` (no clean read, so the floor does not move), or for a request alone
-//!    none, or ` clean` if a due read found nothing (the floor moves). The issue stays `pr-open`,
-//!    the wait adds nothing to `Seen::worked_ms`, and the items are not kept. Before a read is due,
-//!    each pass looks only at the slot and the placement, with no call to GitHub and nothing
-//!    written; on the first pass with room a found read is made again at once and a request alone
-//!    is decided with no read. A due read reads the feedback again and writes a found read again
-//!    if the round still cannot start. Then, as the runner does, the pull request is read (merged or closed ends the run with `end_run`), the
-//!    issue (closed: `abandon`), the issue text against the approval (a text a person who is not
-//!    an instructor changed, one that cannot be judged and a run with no recorded approval are
-//!    stuck, as `building`'s are) and the pull request's branch: one that is not a plain branch
-//!    name (`a..b`, a leading `-`, a space, a non-ASCII character) is stuck with
-//!    [`BRANCH_REFUSED`] before any machine is placed or workspace asked for (review focus 2).
+//! 4. **A round starts only when it can.** Feedback found, or a pending request to resolve conflicts (a `resolve-conflicts-asked` step
+//!    after the newest `feedback_relaunching` that names it, which counts as feedback found with no read, and whose merge-the-base
+//!    item is first in the round), needs a free run slot (`slots.runs_free > 0`, which the round takes: two runs in one pass do not
+//!    both take the last) and a machine from `placing::place_claim` (reserved in `reserved`). A request the pass itself wrote (cause
+//!    `pass`) also needs [`resolves_unasked`] to hold: the last answer read is a conflict to resolve unasked, the merge queue is off
+//!    and neither the project nor the fleet is paused. While it does not hold, the request is held as if it were not there: alone it
+//!    is [`FeedbackStep::None`], not a wait, and feedback found starts its round without the merge-the-base item. A request of a
+//!    person or of the queue is not held. A round with no slot or machine is [`FeedbackStep::Waiting`] with the reason ([`NO_SLOT`],
+//!    the placement's own, or [`NO_MACHINE`]), nothing is written on GitHub, and the one ledger line is the read's step: ` found` (no
+//!    clean read, so the floor does not move), or for a request alone none, or ` clean` if a due read found nothing (the floor moves).
+//!    The issue stays `pr-open`, the wait adds nothing to `Seen::worked_ms`, and the items are not kept. Before a read is due, each
+//!    pass looks only at the slot and the placement, with no call to GitHub and nothing written; on the first pass with room a found
+//!    read is made again at once and a request alone is decided with no read. A due read reads the feedback again and writes a found
+//!    read again if the round still cannot start. Then, as the runner does, the pull request is read (merged or closed ends the run
+//!    with `end_run`), the issue (closed: `abandon`), the issue text against the approval (a text a person who is not an instructor
+//!    changed, one that cannot be judged and a run with no recorded approval are stuck, as `building`'s are) and the pull request's
+//!    branch: one that is not a plain branch name (`a..b`, a leading `-`, a space, a non-ASCII character) is stuck with
+//!    [`BRANCH_REFUSED`] before any machine is placed or workspace asked for (review focus 2). A request the pass wrote is held here
+//!    too, before the issue is read, when that pull request no longer conflicts, is a draft or does not hold the gated commit.
 //! 5. **The decision.** `feedback_relaunching` (the number `n` of the round, one past the
 //!    highest, the branch, the ids of the items and the body of the first message), then the
 //!    step `feedback-machine <n> <id>`, then the move of the lifecycle's `pr-open` and
