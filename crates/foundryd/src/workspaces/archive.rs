@@ -70,7 +70,11 @@ impl Inner {
             self.refuse_used(id, last_change).await?;
         }
         for terminal in self.terminals_of(id).await? {
-            match self.terminals.close(terminal).await {
+            let closed = match self.terminal_closer.get() {
+                Some(close) => close(terminal).await,
+                None => self.terminals.close(terminal).await,
+            };
+            match closed {
                 Ok(()) | Err(TerminalError::Unknown(_)) => {}
                 Err(e) => return Err(e.into()),
             }
