@@ -2062,13 +2062,14 @@ describe("Dismiss on a Need you card", () => {
   });
 
   const FOR_GOOD = "It stays hidden until you restore it, even if it clears and comes back or gives another reason.";
+  const THIS_ONE = "This covers only what the card shows now. If it needs you again later, that is a new card, and it shows.";
 
   it.each<[string, string[], string, string[]]>([
     ["a condition with no time", ["factory_idle:p0"], "Dismiss this permanently?", ["It won't come back for this project.", FOR_GOOD]],
-    ["one wait of a session", ["session_waiting:s1@5"], "Dismiss this for now?", ["If it needs you again later, it shows again."]],
-    ["two things of one time each", ["session_waiting:s1@5", "run_stuck:o__r__42__1@7"], "Dismiss this for now?", ["If it needs you again later, it shows again."]],
+    ["one wait of a session", ["session_waiting:s1@5"], "Dismiss this permanently?", ["It won't come back for this project.", THIS_ONE]],
+    ["two things of one time each", ["session_waiting:s1@5", "run_stuck:o__r__42__1@7"], "Dismiss this permanently?", ["It won't come back for this project.", THIS_ONE]],
     ["one wait and a condition with no time", ["session_waiting:s1@5", "factory_idle:p0"], "Dismiss this permanently?", ["It won't come back for this project.", FOR_GOOD]],
-  ])("says what is covered for %s, and nothing that contradicts it", async (_, reasons, name, says) => {
+  ])("says what is covered for %s, under the same question", async (_, reasons, name, says) => {
     fakeDaemon({});
     const card = await showCard({ ...waiting(), reasons });
     fireEvent.click(within(card).getByRole("button", { name: "Dismiss" }));

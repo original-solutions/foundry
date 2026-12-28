@@ -305,12 +305,12 @@ Everything else that needs a person is a fleet alert. An alert about a terminal 
 
 ### Dismiss a card
 
-Every card in **Need you** has **Dismiss**, for what you know about and accept. It asks first, and nothing is hidden until you click **Dismiss** there. The card then stays away on every machine of your fleet and after a restart. The counts, the browser tab's title and the jump to the next terminal that needs you leave it out, and neither the digest nor the notification webhook tells of it.
+Every card in **Need you** has **Dismiss**, for what you know about and accept. It asks "Dismiss this permanently?", and nothing is hidden until you click **Dismiss** there. The card then stays away on every machine of your fleet and after a restart. The counts, the browser tab's title and the jump to the next terminal that needs you leave it out, and neither the digest nor the notification webhook tells of it.
 
-How long it stays away depends on what it tells of, and the question says which:
+What a dismissal covers depends on what the card tells of, and the dialog says which:
 
-- "Dismiss this for now?": a session that waits, is stuck or failed, on Vims too, a held run and a scheduled start over its limit are dismissed for this one time. When the same session or run needs you again later, it shows again.
-- "Dismiss this permanently?": any other alert, and a workspace with nothing left to do, is dismissed for good. That kind of alert stays hidden for that project, machine or workspace even if its cause clears and comes back, until you **Restore** it. An idle factory also stays hidden when it goes idle for another reason.
+- A session that waits, is stuck or failed, on Vims too, a held run and a scheduled start over its limit are dismissed for this one time. When the same session or run needs you again later, that is a new card, and it shows.
+- Any other alert, and a workspace with nothing left to do, is dismissed for good. That kind of alert stays hidden for that project, machine or workspace even if its cause clears and comes back, until you **Restore** it. An idle factory also stays hidden when it goes idle for another reason.
 
 An alert of another kind still shows, on the same card too, and so does the same kind on another project or machine.
 
