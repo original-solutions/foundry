@@ -72,7 +72,7 @@ Nothing on any command line carries the prompt, as #69 requires.
 
 ### Reading it without a prompt
 
-The body file is outside the worktree. A factory session runs with `--dangerously-skip-permissions`. A plain session does not, and its permission mode is the machine's (contract gap 4). If Claude Code asks before the read, a scheduled run sits at "waiting for you" with nobody there.
+The body file is outside the worktree. A factory session runs with `--dangerously-skip-permissions`. So does a plain session a person starts or resumes on a fleet machine ([session-permissions.md](session-permissions.md), SP10). A scheduled session does not, and its permission mode is the machine's (contract gap 4). If Claude Code asks before the read, a scheduled run sits at "waiting for you" with nobody there.
 
 The line names the Read tool, because P2 check 6 saw a session read its body file with `cat`, and a Read rule does not cover a shell command. A plain session that has a body file always gets one allow rule in its settings file, `Read(//<path>)`, added to `permissions.allow` beside any other entries there and beside the hooks the settings already hold. Other pieces add permissions of their own (P6 adds an `Edit` rule, P5 adds `permissions.additionalDirectories`), so this piece adds exactly its one rule and assumes nothing about the rest. The leading `//` is Claude Code's form for an absolute path. On every plain start that has a prompt, before the pure function runs (it needs the path to measure the line), `Inner::start` creates the sessions dir privately if it is absent (a fresh daemon has none until its first write), resolves its symlinks, and joins `<session id>.prompt.md`. The file does not exist yet when the path is made, so the dir is resolved, not the file. The line is checked against the limits before any per-session file is written. The line names that same path, so the rule matches what the session reads. Claude Code reads these paths as gitignore patterns, so any `*`, `?`, `[`, `]` or `\` in the path is escaped with `\`. The rule names that one file and nothing else.
 
@@ -141,6 +141,8 @@ A contract test in `tests/claude_contract.rs`, ignored unless `FOUNDRY_CONTRACT=
 - a `PostToolUse` for the built-in `Read` tool on the body file's path comes, so a shell read does not pass. Both paths are compared after resolving symlinks: the harness's data dir is under `/tmp`, which is `/private/tmp` on macOS;
 - no `Notification` of type `permission_prompt` comes before `Stop`;
 - the reply holds both markers.
+
+Since SP10, `start_with` also adds `--dangerously-skip-permissions`, so the third check no longer shows that a scheduled session reads the file unasked (`docs/claude-code-contract.md`, "The first prompt").
 
 The builder runs it with `FOUNDRY_CONTRACT=1` before opening the PR and pastes the result into the PR. If the builder cannot run it, the PR says the run is owed, and the issue is not done until it has passed once.
 
