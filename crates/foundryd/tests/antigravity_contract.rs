@@ -1003,7 +1003,10 @@ struct Asked {
 }
 
 fn asked_and_answered(rig: &Rig, rules: Rules, prompt: &str, tool: &str, sentence: &str) -> Asked {
-    let run = rig.idle(rules);
+    answered_in(rig.idle(rules), prompt, tool, sentence)
+}
+
+fn answered_in(run: Run, prompt: &str, tool: &str, sentence: &str) -> Asked {
     let ended = by_a_person(&run.session, sentence, |_| {
         let from = run.sent(prompt);
         let ended = |lines: &[Line]| lines.iter().skip(from).any(|l| l.event() == "Stop");
@@ -1973,6 +1976,39 @@ mod g11 {
     }
 }
 
+mod g12 {
+    use super::*;
+
+    const TURN_ON: &str = "Make agy ask before it runs a command again, with its own menu or \
+                           command. When that is done, send agy the word READY.";
+
+    fn turned_on(rig: &Rig) -> Asked {
+        let run = rig.idle(Rules::AskAll);
+        let from = run.count();
+        let ready = |lines: &[Line]| lines.iter().skip(from).any(|l| l.event() == "Stop");
+        let done = by_a_person(&run.session, TURN_ON, |_| run.folder.wait(PERSON, ready));
+        if done.is_none() {
+            not_produced("nobody turned asking on and sent READY in time");
+        }
+        answered_in(run, TOUCH, "run_command", SAY_YES)
+    }
+
+    pub fn asks_again(asked: &Asked) {
+        assert!(
+            asked.lines[asked.before..asked.after]
+                .iter()
+                .any(Line::pending),
+            "the command ran with no pending status: `agy` did not ask, or did not report it"
+        );
+        row2::only_between(asked);
+    }
+
+    by_hand! {
+        an_agy_started_with_the_flag_asks_again_when_a_person_turns_asking_on:
+            asks_again(&turned_on(&Rig::new()));
+    }
+}
+
 mod rig {
     use super::*;
 
@@ -2622,6 +2658,29 @@ mod rig {
                 "{said}"
             );
         }
+    }
+
+    #[test]
+    fn a_session_with_the_flag_that_asks_again_is_judged_by_its_pending_status() {
+        let asked = |during: bool, last: bool| Asked {
+            lines: vec![
+                status(1, "working", false),
+                tool(2, "PreToolUse", "run_command", "1"),
+                status(3, "working", during),
+                tool(4, "PostToolUse", "run_command", "1"),
+                status(5, "working", last),
+            ],
+            before: 1,
+            after: 3,
+            _run: None,
+        };
+        g12::asks_again(&asked(true, false));
+        fails("the command ran with no pending status", || {
+            g12::asks_again(&asked(false, false))
+        });
+        fails("pending after the answer", || {
+            g12::asks_again(&asked(true, true))
+        });
     }
 
     #[test]

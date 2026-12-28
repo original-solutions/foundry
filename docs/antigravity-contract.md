@@ -126,7 +126,7 @@ From macOS. `email`, `plan_tier` and `quota` are removed here.
 
 ## What a run of the tests needs
 
-`crates/foundryd/tests/antigravity_contract.rs` holds a test for rows 1 to 10 and 17 above, for each of the questions G1 to G10 in [antigravity.md](specs/antigravity.md), and for G11, a question of #2408 that is not in that spec's table. They are `#[ignore]` and run only by hand, by a person: they need `agy` signed in to a Google account, they spend model calls, and some of them ask you to press a key.
+`crates/foundryd/tests/antigravity_contract.rs` holds a test for rows 1 to 10 and 17 above, for each of the questions G1 to G10 and G12 in [antigravity.md](specs/antigravity.md), and for G11, a question of #2408 that is not in that spec's table. They are `#[ignore]` and run only by hand, by a person: they need `agy` signed in to a Google account, they spend model calls, and some of them ask you to press a key.
 
 On each machine, one Mac and one Linux machine:
 
@@ -145,6 +145,7 @@ On each machine, one Mac and one Linux machine:
 | `row3` | you, to choose an answer to a question |
 | `row7`, all of `g9` | you, to press Escape, or to answer No |
 | `g5`, the two with a sub-agent | you, to answer approvals |
+| `g12` | you, to make `agy` ask again and send it READY, and then to answer Yes at an approval. Foundry does not know which menu or command of `agy` does this. If you find none, the test says `not produced` after 3 minutes: record that, and say so in the pull request |
 | `row8`, `row9` | nothing more. The test runs a proxy on localhost and stops it. `row9` takes about 3 minutes |
 | `g7` | a Linux machine with no keyring, and you, to sign in once more. No model call |
 | `g8` | a Linux machine with a keyring, where `agy` is signed in. No model call |
@@ -173,7 +174,7 @@ Each test starts `agy` in a terminal with the exact arguments of the spec's AG5,
 Four things differ from a real session:
 
 - `row1`, `row2`, the sub-agent tests of `g5`, and `g9` at an approval start `agy` without `--dangerously-skip-permissions`, since with it `agy` does not ask.
-- Some tests add `permissions` to the settings, so that the case happens whatever your own rules are. `row1`, `row2`, the sub-agent tests of `g5`, and `g9` at an approval ask before every command. The one-minute tool of `g5`, and `g9` during a tool, allow every command. `g11` has the ask rules `command(*)` and `write_file(*)`, and keeps the flag. The other tests use the settings of AG6 as they are.
+- Some tests add `permissions` to the settings, so that the case happens whatever your own rules are. `row1`, `row2`, the sub-agent tests of `g5`, and `g9` at an approval ask before every command. The one-minute tool of `g5`, and `g9` during a tool, allow every command. `g11` and `g12` have the ask rules `command(*)` and `write_file(*)`, and keep the flag. The other tests use the settings of AG6 as they are.
 - `agy` does not inherit model keys, GitHub tokens, `FOUNDRY_*` or the variables of an SSH connection from your terminal, so that it runs as it would under the daemon.
 - `row8` and `row9` set the proxy variables.
 
@@ -183,7 +184,7 @@ Four things differ from a real session:
 
 Whoever records a run fills in the version and the system from the test's first line, the date and the result, in a pull request that changes only this page and, for a `failed`, writes the spec's fallback into [antigravity.md](specs/antigravity.md). A line that says `failed` is a result: do not change a test to make it pass. The results of 2026-12-27 above stay as they are.
 
-**Every result of 2026-12-28 below except G11 was made without `--dangerously-skip-permissions`.** The flag was not in AG5's command yet, so "exact arguments" in G10 means the arguments of that day. G11 had the flag, at a start only: no run has shown a resume with it. The tests now pass the flag, except those that need an approval prompt, and nobody has run them again since. A person still has to, on macOS and Linux, first `g10`, `row17`, `g2` and `g3`. A new result replaces the line's version, date and result.
+**Every result of 2026-12-28 below except G11 was made without `--dangerously-skip-permissions`.** The flag was not in AG5's command yet, so "exact arguments" in G10 means the arguments of that day. G11 had the flag, at a start only: no run has shown a resume with it. The tests now pass the flag, except those that need an approval prompt, and nobody has run them again since. A person still has to, on macOS and Linux, first `g10`, `row17`, `g2` and `g3`, and `g12` for the first time. A new result replaces the line's version, date and result.
 
 | # | What it proves | Test | System | `agy` version | Date | Result |
 |---|---|---|---|---|---|---|
@@ -253,6 +254,8 @@ Whoever records a run fills in the version and the system from the test's first 
 | G10 | `agy` takes the exact arguments and settings, `stack_with_default` included | `g10::agy_takes_the_exact_arguments_and_settings` | Linux | 1.6.4 | 2026-12-28 | passed |
 | G11 | Started with AG5's command and `--dangerously-skip-permissions`, `agy` edits a file and runs a command without asking, and the hooks and the status line command run | `g11::with_the_flag_agy_edits_and_runs_a_command_without_asking` | macOS | 1.6.4 | 2026-12-28 | passed |
 | G11 | Started with AG5's command and `--dangerously-skip-permissions`, `agy` edits a file and runs a command without asking, and the hooks and the status line command run | `g11::with_the_flag_agy_edits_and_runs_a_command_without_asking` | Linux | 1.6.4 | 2026-12-28 | passed |
+| G12 | An `agy` that was started with `--dangerously-skip-permissions` asks again after a person turns asking on, and a status is pending while it asks | `g12::an_agy_started_with_the_flag_asks_again_when_a_person_turns_asking_on` | macOS | | | not run yet |
+| G12 | An `agy` that was started with `--dangerously-skip-permissions` asks again after a person turns asking on, and a status is pending while it asks | `g12::an_agy_started_with_the_flag_asks_again_when_a_person_turns_asking_on` | Linux | | | not run yet |
 
 ### What the runs of 2026-12-28 found
 
@@ -271,7 +274,7 @@ The lines that say `not produced`:
 - **G9 with a slow reporter, all five cases.** Each was tried at least three times on macOS, with different delays before the key, and at least four times on Linux. No status was ever written after a newer `idle` or `Stop`. The start numbers of the statuses that were still waiting are missing from the journal, so it looks as if `agy` stops a status line command that still runs when it starts the next one. By [the spec's rule](specs/antigravity.md#tests), these cases do not hold #2360.
 - **G8.** The Linux machine has no keyring.
 
-**G11** passed on both systems. `agy` started with `--dangerously-skip-permissions` edited the file and ran the command, and `tool_confirmation_pending` was never true. The rules ask before every command, and rows 1 and 2 show that `agy` then asks when the flag is not there. For the edit, the runs show only that `agy` did not ask: no run without the flag has shown that `write_file(*)` makes it ask. The command is the part that matters, since `agy` makes edits without asking by default ([the spec's risks](specs/antigravity.md#risks)). This is what #2408 needs.
+**G11** passed on both systems. `agy` started with `--dangerously-skip-permissions` edited the file and ran the command, and `tool_confirmation_pending` was never true. The rules ask before every command, and rows 1 and 2 show that `agy` then asks when the flag is not there. For the edit, the runs show only that `agy` did not ask: no run without the flag has shown that `write_file(*)` makes it ask. The command is the part that matters, since `agy` makes edits without asking by default ([the spec's risks](specs/antigravity.md#risks)). This is what #2408 needs. Whether `agy` asks again when a person turns asking on in such a session is G12, which nobody has run.
 
 **G7** passed on Linux: the first try found no sign-in, and the second try read it.
 
