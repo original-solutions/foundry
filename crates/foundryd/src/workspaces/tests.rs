@@ -8164,12 +8164,20 @@ mod tidy_workspaces {
         }
 
         pub(super) fn tidy(&self, state: &str, head: &str) -> Tidy {
+            self.tidy_on(self.asking(state, head))
+        }
+
+        fn asking(&self, state: &str, head: &str) -> Workspaces {
             let (workspaces, _) = with_gh(
                 &self.setup,
                 &format!(
                     r#"[{{"number":7,"title":"Ship it","url":"https://github.com/o/r/pull/7","state":"{state}","isDraft":false,"reviewDecision":"APPROVED","statusCheckRollup":[],"headRefOid":"{head}"}}]"#
                 ),
             );
+            workspaces
+        }
+
+        fn tidy_on(&self, workspaces: Workspaces) -> Tidy {
             Tidy::new(
                 Arc::new(workspaces),
                 self.sessions.clone(),
@@ -8341,6 +8349,33 @@ mod tidy_workspaces {
 
         assert!(!t.live(id));
         assert!(t.setup.terminals_of(id).iter().all(|r| r.deleted));
+    }
+
+    #[tokio::test]
+    async fn a_quiet_archive_closes_its_terminals_through_the_closer_it_was_given() {
+        let t = Tidying::new();
+        let (id, worktree, head) = t.pushed("idle").await;
+        let terminal = t.setup.sleeper(id, &worktree).await;
+        t.session(id, terminal, SessionState::Idle);
+        let closed: Arc<Mutex<Vec<TerminalId>>> = Arc::default();
+        let workspaces = t.asking("MERGED", &head);
+        workspaces.close_terminals_with({
+            let closed = closed.clone();
+            let terminals = t.setup.terminals.clone();
+            Box::new(move |terminal| {
+                closed.lock().unwrap().push(terminal);
+                let terminals = terminals.clone();
+                Box::pin(async move { terminals.close(terminal).await })
+            })
+        });
+        let mut tidy = t.tidy_on(workspaces);
+
+        tidy.pass().await;
+        t.clock.advance(MERGED_QUIET_FOR);
+        tidy.pass().await;
+
+        assert!(!t.live(id), "the merged, quiet workspace was kept");
+        assert_eq!(*closed.lock().unwrap(), [terminal]);
     }
 
     #[tokio::test]

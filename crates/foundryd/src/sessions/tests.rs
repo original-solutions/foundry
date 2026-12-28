@@ -13339,6 +13339,95 @@ pub(super) mod issued_keys {
     }
 }
 
+mod clean_close_on_archive {
+    use std::sync::atomic::Ordering;
+
+    use super::*;
+
+    async fn ended(f: &Fixture, id: SessionId) -> Option<SessionState> {
+        until("the session to end", || {
+            f.state(id).is_some_and(|state| state.is_ended())
+        })
+        .await;
+        f.state(id)
+    }
+
+    #[tokio::test]
+    async fn a_close_of_a_stuck_sessions_terminal_ends_it_as_finished() {
+        let f = Fixture::new(
+            "
+- hook: {event: SessionStart}
+- hook: {event: UserPromptSubmit}
+- wait_input
+",
+        )
+        .await;
+        let id = f.start().await;
+        f.until_state(id, SessionState::Working).await;
+        let terminal = f.record(id).unwrap().body.terminal;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        tokio::time::pause();
+        settle().await;
+        tokio::time::advance(STUCK_AFTER + Duration::from_secs(1)).await;
+        until_paused("the session to be stuck", || {
+            f.state(id) == Some(SessionState::Stuck)
+        })
+        .await;
+        tokio::time::resume();
+
+        f.sessions.close_terminal(terminal).await.unwrap();
+
+        assert_eq!(ended(&f, id).await, Some(SessionState::Finished));
+    }
+
+    #[tokio::test]
+    async fn a_close_dropped_midway_still_lowers_the_count_and_ends_the_session_as_finished() {
+        let f = Fixture::new("- wait_input\n").await;
+        let id = f.start().await;
+        let terminal = f.record(id).unwrap().body.terminal;
+        let live = f.sessions.inner.live(id).unwrap();
+        let (entered, keeping) = tokio::sync::oneshot::channel::<()>();
+        let (release, held) = tokio::sync::oneshot::channel::<()>();
+        let kept = tokio::spawn({
+            let terminals = f.terminals.clone();
+            async move {
+                terminals
+                    .keep_file(terminal, move |folder| async move {
+                        entered.send(()).unwrap();
+                        held.await.unwrap();
+                        Ok(folder)
+                    })
+                    .await
+            }
+        });
+        keeping.await.unwrap();
+
+        let mut close = Box::pin(f.sessions.close_terminal(terminal));
+        let mut raised = false;
+        for _ in 0..2000 {
+            let polled =
+                std::future::poll_fn(|cx| std::task::Poll::Ready(close.as_mut().poll(cx))).await;
+            assert!(polled.is_pending(), "the close ended while it was held");
+            if live.ending_on_purpose.load(Ordering::SeqCst) > 0 {
+                raised = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert!(raised, "the close never raised the count");
+        drop(close);
+        assert_eq!(live.ending_on_purpose.load(Ordering::SeqCst), 1);
+        release.send(()).unwrap();
+        kept.await.unwrap().unwrap().unwrap();
+
+        assert_eq!(ended(&f, id).await, Some(SessionState::Finished));
+        until("the count to fall back", || {
+            live.ending_on_purpose.load(Ordering::SeqCst) == 0
+        })
+        .await;
+    }
+}
+
 mod limit {
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicU64, Ordering};

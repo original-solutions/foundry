@@ -9433,11 +9433,18 @@ mod clean_close_on_archive {
     use foundry_proto::units::EpochMs;
 
     use super::*;
+    use crate::sessions::STUCK_AFTER;
 
     const CRASH: &str = "
 - sleep_ms: 500
 - hook: {event: UserPromptSubmit}
 - exit: 3
+";
+
+    const AT_WORK: &str = "
+- sleep_ms: 500
+- hook: {event: UserPromptSubmit}
+- wait_input
 ";
 
     async fn start(
@@ -9524,23 +9531,15 @@ mod clean_close_on_archive {
         }
     }
 
-    #[tokio::test]
-    async fn an_archive_ends_an_idle_scheduled_session_as_finished_and_its_trail_never_failed() {
-        let daemon = Daemon::new(TURN).await;
-        let project = daemon.project();
-        let workspace = daemon.create_workspace(project, "nightly").await;
-        let origin = Origin::Scheduled {
+    fn scheduled() -> Origin {
+        Origin::Scheduled {
             schedule: ScheduleId(uuid::Uuid::from_u128(7)),
             slot: EpochMs(1_766_400_000_000),
-        };
-        let (session, terminal) = start(&daemon, workspace, Some(origin)).await;
-        daemon.until_session(session, SessionState::Idle).await;
+        }
+    }
 
-        archive(&daemon, workspace, false).await;
-
-        assert!(!daemon.running(terminal));
-        assert_eq!(until_ended(&daemon, session).await, SessionState::Finished);
-        let trail = trail_to_its_end(&daemon).await;
+    async fn assert_trail_ends_cleanly(daemon: &Daemon) {
+        let trail = trail_to_its_end(daemon).await;
         assert!(
             !trail.iter().any(|event| matches!(
                 event,
@@ -9561,6 +9560,38 @@ mod clean_close_on_archive {
         assert_eq!(codes, [Some(0)], "{trail:?}");
     }
 
+    async fn until_stuck(daemon: &Daemon, session: SessionId) {
+        daemon.until_session(session, SessionState::Working).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        tokio::time::pause();
+        tokio::time::advance(STUCK_AFTER + Duration::from_secs(1)).await;
+        let deadline = std::time::Instant::now() + WAIT;
+        while daemon.session_record(session).state != SessionState::Stuck {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "session {session} never got stuck"
+            );
+            tokio::task::yield_now().await;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        tokio::time::resume();
+    }
+
+    #[tokio::test]
+    async fn an_archive_ends_an_idle_scheduled_session_as_finished_and_its_trail_never_failed() {
+        let daemon = Daemon::new(TURN).await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "nightly").await;
+        let (session, terminal) = start(&daemon, workspace, Some(scheduled())).await;
+        daemon.until_session(session, SessionState::Idle).await;
+
+        archive(&daemon, workspace, false).await;
+
+        assert!(!daemon.running(terminal));
+        assert_eq!(until_ended(&daemon, session).await, SessionState::Finished);
+        assert_trail_ends_cleanly(&daemon).await;
+    }
+
     #[tokio::test]
     async fn a_close_of_an_idle_manual_sessions_terminal_ends_it_as_finished() {
         let daemon = Daemon::new(TURN).await;
@@ -9570,6 +9601,47 @@ mod clean_close_on_archive {
         daemon.until_session(session, SessionState::Idle).await;
 
         close(&daemon, terminal).await;
+
+        assert_eq!(until_ended(&daemon, session).await, SessionState::Finished);
+    }
+
+    #[tokio::test]
+    async fn a_close_of_a_working_manual_sessions_terminal_ends_it_as_finished() {
+        let daemon = Daemon::new(AT_WORK).await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "mine").await;
+        let (session, terminal) = start(&daemon, workspace, None).await;
+        daemon.until_session(session, SessionState::Working).await;
+
+        close(&daemon, terminal).await;
+
+        assert_eq!(until_ended(&daemon, session).await, SessionState::Finished);
+    }
+
+    #[tokio::test]
+    async fn an_archive_ends_a_working_scheduled_session_as_finished_and_its_trail_never_failed() {
+        let daemon = Daemon::new(AT_WORK).await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "nightly").await;
+        let (session, terminal) = start(&daemon, workspace, Some(scheduled())).await;
+        daemon.until_session(session, SessionState::Working).await;
+
+        archive(&daemon, workspace, false).await;
+
+        assert!(!daemon.running(terminal));
+        assert_eq!(until_ended(&daemon, session).await, SessionState::Finished);
+        assert_trail_ends_cleanly(&daemon).await;
+    }
+
+    #[tokio::test]
+    async fn an_archive_ends_a_stuck_session_as_finished() {
+        let daemon = Daemon::new(AT_WORK).await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "mine").await;
+        let (session, _) = start(&daemon, workspace, None).await;
+        until_stuck(&daemon, session).await;
+
+        archive(&daemon, workspace, false).await;
 
         assert_eq!(until_ended(&daemon, session).await, SessionState::Finished);
     }
