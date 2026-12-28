@@ -6066,6 +6066,22 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
         }
 
         #[test]
+        fn a_round_started_after_a_failed_label_write_drops_the_conflict_read_again_before_it() {
+            let (mut rig, run) = mergeable_run();
+            conflicting(&rig);
+            rig.hub.fail("--add-label factory:building", 1);
+            let report = pass_with(&mut rig, false);
+            assert!(!rounds(&rig, &run).is_empty(), "decided: {report:?}");
+            assert_eq!(rig.hub.labels(8), vec!["factory:pr-open"], "{report:?}");
+            let before = pr_views(&rig);
+
+            let report = quiet_pass(&mut rig);
+            started(&rig, &run, &report);
+            assert!(pr_views(&rig) > before, "read again before the round");
+            assert!(!lock(&rig.memo.reads).conflicting(&run));
+        }
+
+        #[test]
         fn a_moved_base_that_conflicts_starts_a_round_on_the_very_next_pass() {
             let (mut rig, run) = mergeable_run();
             quiet_pass(&mut rig);
