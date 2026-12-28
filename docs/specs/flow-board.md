@@ -128,7 +128,7 @@ A `feedback_waiting` entry is not a card. It marks its run's card wherever that 
 
 ### Placement
 
-Rules run in order and the first match wins. `run` is the card's run, if it has one.
+Rules run in order and the first match wins. `run` is the card's run, if it has one. A reason for Need you that was dismissed does not count for rule 1 (see Dismiss, under Need you).
 
 | # | Column | Predicate |
 |---|--------|-----------|
@@ -340,7 +340,7 @@ Every attention item shows in Need you. An item joins an existing card when it c
 - An item with no `terminal` that is about a Vims session (raised by `relay_items`) joins through its session. A session with `task: Factory { run }` joins its run's card. Any other session joins the card of that `HostSession`'s workspace. This covers `session_*`, `setup_failed` and `keyboard_held`.
 - A `scheduled_over_limit` item, whose id is `scheduled_over_limit:<session id>`, joins through its session when its `terminal` is null or is not on the board. It joins the card that holds that settled session's workspace.
 
-Otherwise it gets its own alert card. On a joined Vims relay card, `Open` opens what today's relay card opens. When there is nothing to open, the card shows only the actions today's `AttentionList` row gives the item, and no `Open`. Every card keeps exactly the actions today's `AttentionList` row gives that item, except that a `scheduled_over_limit` item also offers `Resume`, on a joined card and on its alert card.
+Otherwise it gets its own alert card. On a joined Vims relay card, `Open` opens what today's relay card opens. When there is nothing to open, the card shows only the actions today's `AttentionList` row gives the item, and no `Open`. Every card keeps exactly the actions today's `AttentionList` row gives that item, with two exceptions: a `scheduled_over_limit` item also offers `Resume`, on a joined card and on its alert card, and every card has `Dismiss` (below).
 
 `Resume` runs the act the jump palette's settled sessions offer. It shows when the session is settled, its machine is reachable, it is not a factory run's session, it ended less than 7 days ago and it is not already being resumed. It reads `Resume <session name>` when its card holds more than one item, and two such sessions with one name are numbered.
 
@@ -352,11 +352,11 @@ Otherwise it gets its own alert card. On a joined Vims relay card, `Open` opens 
 | `run_needs_info` | run | — | the held run's reason | warn | `Changes` (primary); the `#{issue}` link is where it is answered |
 | `setup_failed` | terminal | — | item detail | err | `Open` (primary), `Close terminal` when `closable` |
 | `keyboard_held` | terminal | — | item detail | warn | `Open` (primary) |
-| `factory_idle`, `foreign_claim` | own (project) | item title | item detail | err | `Open Settings` (primary) to Settings · Factory; `Dismiss` when dismissable |
-| `gate_infra` | run, else own (project) | item title | item detail | err | `Open` (primary) when the card has a terminal; `Dismiss` when dismissable |
-| `machine_offline`, `disk_low`, `update_refused`, `claude_logged_out`, `gateway_unhealthy`, `skill_missing` | own (machine) | item title | item detail | err (`disk_low`, `update_refused`: warn) | today's Settings link as `Open Settings` (primary); `Dismiss` when dismissable |
+| `factory_idle`, `foreign_claim` | own (project) | item title | item detail | err | `Open Settings` (primary) to Settings · Factory |
+| `gate_infra` | run, else own (project) | item title | item detail | err | `Open` (primary) when the card has a terminal |
+| `machine_offline`, `disk_low`, `update_refused`, `claude_logged_out`, `gateway_unhealthy`, `skill_missing` | own (machine) | item title | item detail | err (`disk_low`, `update_refused`: warn) | today's Settings link as `Open Settings` (primary) |
 | `placement_waiting` | own (fleet) | item title | item detail | warn | today's `/machines` link as `Open Machines` (primary) |
-| `setting_overwritten` | own (fleet) | item title | item detail | warn | today's link as `Open Settings` (primary); `Dismiss` |
+| `setting_overwritten` | own (fleet) | item title | item detail | warn | today's link as `Open Settings` (primary) |
 | `scheduled_over_limit` | terminal, else the settled session's workspace, else own | item title | item detail | warn | `Resume` (primary) when offered; `Open` when there is a terminal to open |
 
 An item's title is its `title` and its detail its `detail`, which the daemon sends apart. An alert card whose item has a title and no detail shows no reason, and a joined card shows the item's `what` as its reason. An item from an older daemon, with neither field, is split at the first ": " of its `what`, the whole `what` being both title and detail when it has none.
@@ -367,9 +367,19 @@ Two kinds of card land in Need you without an attention item:
 
 `Changes` is hidden on a card with no workspace on this fleet.
 
-`Open` opens the terminal. `Retry` posts `/api/attention/{id}/retry`. Once it answers, line `Retry sent. The factory takes the issue up on its next pass.` in `flow-muted` shows under the card's buttons, and in its peek, until another button on the card is pressed or the card leaves. `Dismiss` and `Close terminal` are today's calls. The reference's `foundry factory is idle` card is a `factory_idle` item.
+`Open` opens the terminal. `Retry` posts `/api/attention/{id}/retry`. Once it answers, line `Retry sent. The factory takes the issue up on its next pass.` in `flow-muted` shows under the card's buttons, and in its peek, until another button on the card is pressed or the card leaves. `Close terminal` is today's call. The reference's `foundry factory is idle` card is a `factory_idle` item.
 
-Unlike today's lanes, a held run always shows, whether or not one of its sessions needs you. That change is intended. So is the next one: a factory run whose keyboard you hold moves to Need you through `keyboard_held` while you work in it, and returns once you hand it back.
+### Dismiss
+
+Every card in Need you has `Dismiss`, the last of its buttons. It opens a dialog titled `Dismiss this permanently?`, with `It won't come back for this project.` (`It won't come back.` on a card with no project), `Cancel` and `Dismiss`. Nothing is hidden before that second `Dismiss`. A dismissal that fails shows its error in the dialog, which stays open, and `Dismiss` tries again.
+
+A dismissal covers each reason the card shows, by its key: an attention item's id, or `run_needs_info:<run id>` and `run_stuck:<run id>` for a held run, `session_waiting:<session id>`, `session_stuck:<session id>` and `session_failed:<session id>` for a session, and `workspace_idle:<workspace id>` for an idle or finished manual card. The keys are in the shared settings, so every machine of the fleet hides the same cards, after a restart too ([ADR 168](../adr/0168-a-dismissed-card-is-a-shared-setting-named-by-kind-and-subject.md)).
+
+A card with a reason that was not dismissed stays in Need you with that reason alone. With every reason dismissed, an alert card and a held run leave the board, and a manual card goes to Building, to Ready for merge or off the board, by its own state. The counts leave dismissed cards out.
+
+Under the column's cards, `Dismissed (<n>)` counts the dismissed cards whose reason still holds, and is left out at 0. It opens a list with the title and reason of each and `Restore`, which brings the card back.
+
+Unlike today's lanes, a held run always shows unless it was dismissed, whether or not one of its sessions needs you. That change is intended. So is the next one: a factory run whose keyboard you hold moves to Need you through `keyboard_held` while you work in it, and returns once you hand it back.
 
 ## One by one
 
@@ -427,7 +437,7 @@ The peek is a 540 px drawer on the right, over the page, with a `flow-border` le
    - Times come from `claimed_at`, `built_at` and `gate_at`. A missing value shows the dot with no time.
 3. **Need and merge**. First in the body, above `Workspace`:
    - The peek of a card whose column is `need` shows the card's reason: the same text `needOf(card)` gives the card, in the same tone colour (`flow-warn` or `flow-err`), wrapping, with no clamp. A held run shows it instead as the `## Run message` block in `flow-text`, whole, and shows no block when the Director part shows `THE RUN ASKED`, as `## Run message` says.
-   - Under the reason it shows the buttons `NeedActions` draws on that card (`Retry`, `Resume`, `Changes`, `Open`, `Close terminal`, `Dismiss`, `Open Settings`, as its kind allows). Each does what it does on the card, including the error line under them when a retry or dismiss fails. A card with no such button shows the reason alone. A run the Director asks a question about has its control between the reason and these buttons (`## The Director's question`).
+   - Under the reason it shows the buttons `NeedActions` draws on that card (`Retry`, `Resume`, `Changes`, `Open`, `Close terminal`, `Dismiss`, `Open Settings`, as its kind allows). Each does what it does on the card, including the error line under them when a retry fails, and the dialog of `Dismiss`. A card with no such button shows the reason alone. A run the Director asks a question about has its control between the reason and these buttons (`## The Director's question`).
    - The peek of a `run` card in the `merge` column that draws `Merge` on its card shows `Merge` and `Open PR`, from the card's own `MergeActions`, with the same `Merge PR #<n>?` confirm, the same disabled and `Merged` states and the same error line. A card that draws `Resolve conflicts` in place of `Merge` shows it in the peek too, with the same `Resolving…` and `Session asked` states and the same error line. A card that shows its `merge_blocked` sentence in place of `Merge` shows it in the peek too. A card whose run has `queue` shows its line and its buttons in the peek, and the peek of a `testing` or `waiting` one adds `Take out of the queue`.
    - Under those buttons it shows `Before you merge` (`## Before you merge`).
    - A held-up run with no workspace on the fleet still reads `No workspace on this fleet` under `Workspace`, below its reason.

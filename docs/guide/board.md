@@ -301,7 +301,17 @@ Everything else that needs a person is a fleet alert. An alert about a terminal 
 - **Placement waiting**, raised by a task that has waited more than five minutes for a machine, has **Open Machines**.
 - **Setting overwritten** has **Open Settings**.
 
-An alert that can be dismissed also has **Dismiss**. **Claude Code logged out** names a machine that has no gateway whose default login, the one `claude auth login` makes for the user `foundryd` runs as, is logged out or could not be checked, and the item says which. It is about that login only: sessions start on the account each start chose from **Settings → AI accounts**, so a machine whose accounts were all signed in there shows the item and still starts sessions, and you can leave it. To clear it, run `claude auth login` on that machine as the user `foundryd` runs as, or, when the login could not be checked, see the daemon log for why. Foundry checks the default login again within 5 minutes, and the item clears once it holds. The other alerts clear themselves when the cause is gone, except those with **Dismiss**.
+**Claude Code logged out** names a machine that has no gateway whose default login, the one `claude auth login` makes for the user `foundryd` runs as, is logged out or could not be checked, and the item says which. It is about that login only: sessions start on the account each start chose from **Settings → AI accounts**, so a machine whose accounts were all signed in there shows the item and still starts sessions, and you can leave it. To clear it, run `claude auth login` on that machine as the user `foundryd` runs as, or, when the login could not be checked, see the daemon log for why. Foundry checks the default login again within 5 minutes, and the item clears once it holds. The other alerts clear themselves when the cause is gone, except **Setting overwritten**, which stays until you dismiss it.
+
+### Dismiss a card for good
+
+Every card in **Need you** has **Dismiss**, for what you know about and accept. It asks "Dismiss this permanently?", and nothing is hidden until you click **Dismiss** there. The card then stays away for as long as the same thing is wrong with the same project, machine, run or session, on every machine of your fleet and after a restart. The counts leave it out, and neither the digest nor the notification webhook tells of it. Anything else that comes up still shows, on the same card too.
+
+A workspace or a run that still works, or has an open pull request to merge, moves to that column when you dismiss it. Otherwise it leaves the board.
+
+**Dismissed (n)**, under the column's cards, lists the dismissed cards whose cause still holds. **Restore** brings one back.
+
+Dismissing needs the acting coordinator on this version of Foundry or a later one. Until it is updated, the dialog says so and the card stays.
 
 On the Flow page, a card "N waiting for a machine" at the bottom right lists the tasks you asked Foundry to place that no machine can take yet, each with **Cancel**, or **Dismiss** once its start has failed. Click its heading to fold it. [Let Foundry choose a machine](machines.md#let-foundry-choose-a-machine) explains it.
 
