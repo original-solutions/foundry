@@ -91,6 +91,8 @@ pub const ANTIGRAVITY_NOT_SIGNED_IN: &str =
 
 pub const ANTIGRAVITY_TOO_LATE: &str = "The sign-in was not finished within 15 minutes, so it was ended and nothing changed. Start it again.";
 
+pub const ANTIGRAVITY_NOT_CHECKED: &str = "Antigravity's sign-in could not be checked, so this machine may or may not be signed in. Nothing changed in Foundry. Start it again; if it fails again, this machine's daemon log says why.";
+
 const SIGNING_IN: &str = ".signing-in";
 
 const ADDING: &str = ".adding";
@@ -718,9 +720,9 @@ impl Inner {
         self.agy_changed.store(true, Ordering::SeqCst);
         let reason = match (signed_in, watched) {
             (Some(true), _) => return Outcome::MachineSignedIn,
-            (_, Watch::Late) => ANTIGRAVITY_TOO_LATE,
+            (None, _) => ANTIGRAVITY_NOT_CHECKED,
+            (Some(false), Watch::Late) => ANTIGRAVITY_TOO_LATE,
             (Some(false), Watch::Ended) => ANTIGRAVITY_NOT_SIGNED_IN,
-            (None, Watch::Ended) => AGAIN_UNCHANGED_NOT_CHECKED,
         };
         Outcome::Failed {
             reason: reason.to_owned(),
@@ -5293,8 +5295,33 @@ pub(crate) mod antigravity_sign_in {
 
         rig.desk.types_exit(terminal).await;
 
-        assert_eq!(rig.outcome(id).await, failed(AGAIN_UNCHANGED_NOT_CHECKED));
+        assert_eq!(rig.outcome(id).await, failed(ANTIGRAVITY_NOT_CHECKED));
         rig.assert_nothing_kept();
+    }
+
+    #[tokio::test]
+    async fn a_status_never_read_is_not_known_however_the_terminal_ends() {
+        for in_time in [true, false] {
+            let rig = Rig::timed(Timing {
+                deadline: Duration::from_secs(if in_time { 600 } else { 2 }),
+                ..Timing::DAEMON
+            });
+            rig.agy.status_exits(7);
+            let (id, terminal) = rig.started().await;
+            if in_time {
+                rig.desk.types_exit(terminal).await;
+            }
+
+            assert_eq!(
+                rig.outcome(id).await,
+                failed(ANTIGRAVITY_NOT_CHECKED),
+                "in time: {in_time}"
+            );
+            assert!(!rig.desk.holds_open(terminal), "it is closed");
+            rig.assert_nothing_kept();
+        }
+        assert!(ANTIGRAVITY_NOT_CHECKED.contains("may or may not be signed in"));
+        assert!(ANTIGRAVITY_NOT_CHECKED.contains("Nothing changed in Foundry"));
     }
 
     #[tokio::test]
