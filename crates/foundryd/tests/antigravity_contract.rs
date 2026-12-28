@@ -3078,6 +3078,18 @@ mod rig {
     }
 
     #[test]
+    fn a_session_starts_from_a_background_job_of_a_terminal() {
+        let test = "rig::a_dropped_session_ends_its_process";
+        let job = "set -m; \"$0\" --exact \"$1\" & wait \"$!\"";
+        let mut argv = ["/bin/sh", "-c", job].map(OsString::from).to_vec();
+        argv.extend([std::env::current_exe().unwrap().into(), test.into()]);
+        let session = Session::spawned(&argv, Path::new("/"), &[]);
+        until(STARTUP, || session.over().then_some(())).expect("the job is stopped");
+        session.drained();
+        assert!(session.tail().contains("1 passed"), "{}", session.tail());
+    }
+
+    #[test]
     fn the_proxy_carries_bytes_until_it_stops() {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = server.local_addr().unwrap();
