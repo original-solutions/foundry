@@ -5,9 +5,9 @@ use foundry_proto::factory::{
 };
 use foundry_proto::messages::{
     ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, ANTIGRAVITY_SINCE, AWAY_SINCE, COUNCIL_SETTINGS_SINCE,
-    DIRECTOR_SETTINGS_SINCE, DISMISSED_SINCE, GROK_SINCE, HOSTS_SINCE, LEARNINGS_SINCE,
-    LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL, QUEUE_RECORD_SINCE, SCHEDULES_SINCE,
-    SKILLS_SINCE, STORAGE_SINCE,
+    DIRECTOR_SETTINGS_SINCE, DISMISSED_SINCE, GROK_SINCE, HOSTS_SINCE, INSTALL_CLI_SINCE,
+    LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL, QUEUE_RECORD_SINCE,
+    SCHEDULES_SINCE, SKILLS_SINCE, STORAGE_SINCE,
 };
 use foundry_proto::settings::{
     CouncilLens, DirectorSettings, EFFORTS, KNOWN_MODELS, Limits, Schedule,
@@ -95,6 +95,7 @@ fn build() -> String {
         ("AGENT_PROVIDERS_SINCE", None, json!(AGENT_PROVIDERS_SINCE)),
         ("QUEUE_RECORD_SINCE", None, json!(QUEUE_RECORD_SINCE)),
         ("DISMISSED_SINCE", None, json!(DISMISSED_SINCE)),
+        ("INSTALL_CLI_SINCE", None, json!(INSTALL_CLI_SINCE)),
         ("CODEX_OPEN", None, json!(CODEX_OPEN)),
         ("ANTIGRAVITY_SINCE", None, json!(ANTIGRAVITY_SINCE)),
         ("ANTIGRAVITY_OPEN", None, json!(ANTIGRAVITY_OPEN)),
@@ -469,6 +470,17 @@ fn the_web_reads_what_of_codex_is_open_and_the_protocol_it_needs() {
         "export const CODEX_OPEN = {\"builds\":false,\"seats\":false,\"sessions\":true};\n"
             .to_owned(),
     ] {
+        assert!(written.contains(&line), "{line} in {written}");
+    }
+}
+
+mod install_cli {
+    use super::*;
+
+    #[test]
+    fn the_web_reads_the_protocol_a_machine_needs_to_install_a_cli() {
+        let written = build();
+        let line = format!("export const INSTALL_CLI_SINCE = {INSTALL_CLI_SINCE};\n");
         assert!(written.contains(&line), "{line} in {written}");
     }
 }

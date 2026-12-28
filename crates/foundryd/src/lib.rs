@@ -8,6 +8,7 @@ pub mod api;
 pub mod attention;
 pub mod base64;
 pub mod claude_auth;
+pub mod cli_install;
 pub mod clock;
 pub mod codex_auth;
 mod codex_models;

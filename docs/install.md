@@ -6,8 +6,9 @@
 
 - Tailscale, signed in. The daemon listens on the Tailscale address and on localhost only.
 - `gh`, logged in to any GitHub account. `original-solutions/foundry` is public, and the daemon uses `gh` to find and download new releases.
-- Claude Code on the `PATH` of the user that runs the service.
-- To run Codex sessions on the machine: Codex CLI, installed on that machine and on the `PATH` of the same user. Foundry does not install it. A machine without it still runs Claude Code, and **New session** says `Codex is not installed on <machine>.` Sign in to Codex from **Settings → AI accounts** ([AI accounts](guide/settings.md#ai-accounts)), not with `codex login` in a shell: Foundry does not use the sign-in in `~/.codex`.
+- Claude Code on the `PATH` of the user that runs the service. On a machine without it, signing in to a Claude account installs it, as below.
+- To run Codex sessions on the machine: Codex CLI, on the `PATH` of the same user. A machine without it still runs Claude Code, and **New session** says `Codex is not installed on <machine>.` Sign in to Codex from **Settings → AI accounts** ([AI accounts](guide/settings.md#ai-accounts)), not with `codex login` in a shell: Foundry does not use the sign-in in `~/.codex`.
+- You need not install a provider's CLI by hand. When you sign in to an account from **Settings → AI accounts** on a machine that lacks its CLI, the sign-in terminal first downloads the vendor's own installer and runs it, then goes on to the sign-in. The installers are `https://claude.ai/install.sh` for Claude Code and `https://chatgpt.com/codex/install.sh` for Codex. Each puts the CLI in `~/.local/bin` of the user that runs the service, without `sudo`, and may add that folder to the user's shell profile. The machine needs `curl`. The daemon adds `~/.local/bin` to the end of its own `PATH` when it starts, so it finds the CLI with no change to the service and no restart.
 - On a Linux machine that takes factory runs: `bwrap`, `socat` and unprivileged user namespaces. See [Factory runs on Linux](#factory-runs-on-linux).
 
 ## Get the binary
