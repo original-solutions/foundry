@@ -11408,8 +11408,8 @@ mod person_permissions {
         ] {
             let id = SessionId::random();
             let launch = factory::FactoryLaunch {
-                id,
                 provider: Provider::Claude,
+                id,
                 mark: factory::Mark {
                     owner: factory::MarkOwner::Director,
                     kind: Some(factory::MarkKind::Conversation),
