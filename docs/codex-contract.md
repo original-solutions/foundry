@@ -73,9 +73,9 @@ Codex ignores an event name it does not know, and a `-p` whose file is missing, 
 Five things differ from a real session:
 
 - The home folder is a temporary one, with a file at every path the build's profile denies. The temporary folders are under Cargo's `target/tmp`, because `/tmp` is a folder a manual session may write to without asking, with approvals turned on or off.
-- Against the stand-in server every profile also sets an idle timeout of 5 seconds, so that a failure ends in seconds. A seat's profile keeps its own retry settings, both 0, so there only the idle timeout differs. The other profiles set one retry. The texts are recorded with those settings. The tests of "C4, one attempt" keep both retry settings at 0 for every profile. The test of a failed call of another kind also sets `model_auto_compact_token_limit = 1`, so that Codex makes such a call.
+- Against the stand-in server every profile also sets an idle timeout of 5 seconds, so that a failure ends in seconds. A seat's and a build's profile keep their own retry settings, both 0, so there only the idle timeout differs. A manual profile sets one retry. The build's texts below were recorded with one retry, before its profile had settings of its own. The tests of "C4, one attempt" keep both retry settings at 0 for every profile. The test of a failed call of another kind also sets `model_auto_compact_token_limit = 1`, so that Codex makes such a call.
 - A test that uses the signed-in folder leaves the provider table out of the profile, as the plan pays.
-- The build's profile has no check hook of session-permissions (SP3): the tests try what the profile itself refuses. A seat's profile does have its `apply_patch` refusal.
+- The place of the build's check hook of session-permissions (SP3) is taken by a hook that posts the call and answers nothing: the tests try what the profile itself refuses. A seat's profile does have its `apply_patch` refusal.
 - A manual session's profile has `approval_policy = "never"` and `sandbox_mode = "danger-full-access"`, so Codex asks for nothing. `c1::manual_asks_before_it_writes_outside_the_worktree` sets `on-request` and `workspace-write` itself, as a person can in the terminal, so it still tests an approval's hook. No other test of a manual session changes the two lines.
 
 ## Results
@@ -85,6 +85,8 @@ Five things differ from a real session:
 Whoever records a run fills in the version from the test's first line, the date and the result, in a pull request that changes only this page and `docs/claude-code-contract.md`. That page's rule for moving `OLDEST_PASSING` applies to its lines. A later run replaces a line here. When a test fails on a newer version than one it passed on, Codex changed: say under "What the other rows found" which version passed and which failed.
 
 **The seat's rows are owed again.** The runs below with a seat's profile were made before that profile turned Codex's own retries off, with `request_max_retries = 0` and `stream_max_retries = 0`. The profile that ships must be the profile that was run. So the seat's lines of C1, C2, C7, C9 and C11 are run again on both systems, together with "C4, one attempt". Until they pass, `CODEX_OPEN.seats` stays `false`.
+
+**The build's rows are owed again.** The runs below with a build's profile were made before that profile had `request_max_retries = 0`, `stream_max_retries = 0` and the check hook of session-permissions (SP3) on `PreToolUse`. The profile that ships must be the profile that was run. So the build's lines of C1, C2, C4, C7 and C10 are run again, together with its lines of "C4, one attempt". Run them on both systems, although a Mac takes no Codex build while its `failed` lines of C10 stand. Until they pass on Linux, `CODEX_OPEN.builds` stays `false`. While running them, look at what a real check hook does too. For a call it allows, the build's hook prints nothing, where a Claude build's prints `permissionDecision: "allow"`. No row tries either answer on Codex.
 
 **The manual rows are owed again.** The last runs with a manual profile were made while that profile had `approval_policy = "on-request"` and `sandbox_mode = "workspace-write"`. It now has `never` and `danger-full-access` (#2407). So every manual line of C1, C2, C3, C4, C5, C6, C7 and C11 below says `not run yet`, on both systems. The one exception is "Asks before it writes outside the worktree" in C1, whose test still runs with the two old settings. A person makes the runs (#2398).
 
@@ -241,6 +243,38 @@ Whoever records a run fills in the version from the test's first line, the date 
 | C4, one attempt | A sub-agent's failed call has a `thread_id` of its own, and the main turn goes on to its `Stop` | `c4_one_attempt::seat_failed_call_of_a_sub_agent_is_told_apart` | seat | Linux | - | - | not run yet |
 | C4, one attempt | A failed call whose `kind` is not `sampling` says so, and the turn goes on to its `Stop` | `c4_one_attempt::seat_failed_call_of_another_kind_is_told_apart` | seat | macOS | - | - | not run yet |
 | C4, one attempt | A failed call whose `kind` is not `sampling` says so, and the turn goes on to its `Stop` | `c4_one_attempt::seat_failed_call_of_another_kind_is_told_apart` | seat | Linux | - | - | not run yet |
+| C4, one attempt | A 401: one attempt, and it says `failed` | `c4_one_attempt::build_refused_key_is_one_failed_call` | build | macOS | - | - | not run yet |
+| C4, one attempt | A 401: one attempt, and it says `failed` | `c4_one_attempt::build_refused_key_is_one_failed_call` | build | Linux | - | - | not run yet |
+| C4, one attempt | A 402: one attempt, and it says `failed` | `c4_one_attempt::build_unpaid_key_is_one_failed_call` | build | macOS | - | - | not run yet |
+| C4, one attempt | A 402: one attempt, and it says `failed` | `c4_one_attempt::build_unpaid_key_is_one_failed_call` | build | Linux | - | - | not run yet |
+| C4, one attempt | A 429: one attempt, and it says `failed` | `c4_one_attempt::build_rate_limit_is_one_failed_call` | build | macOS | - | - | not run yet |
+| C4, one attempt | A 429: one attempt, and it says `failed` | `c4_one_attempt::build_rate_limit_is_one_failed_call` | build | Linux | - | - | not run yet |
+| C4, one attempt | A 5xx: one attempt, and it says `failed` | `c4_one_attempt::build_server_error_is_one_failed_call` | build | macOS | - | - | not run yet |
+| C4, one attempt | A 5xx: one attempt, and it says `failed` | `c4_one_attempt::build_server_error_is_one_failed_call` | build | Linux | - | - | not run yet |
+| C4, one attempt | A too-long conversation, as an event in the answer: one attempt, and it says `failed` | `c4_one_attempt::build_too_long_a_conversation_is_one_failed_call` | build | macOS | - | - | not run yet |
+| C4, one attempt | A too-long conversation, as an event in the answer: one attempt, and it says `failed` | `c4_one_attempt::build_too_long_a_conversation_is_one_failed_call` | build | Linux | - | - | not run yet |
+| C4, one attempt | A too-long conversation, as a 400: one attempt, and it says `failed` | `c4_one_attempt::build_too_long_a_conversation_as_a_400_is_one_failed_call` | build | macOS | - | - | not run yet |
+| C4, one attempt | A too-long conversation, as a 400: one attempt, and it says `failed` | `c4_one_attempt::build_too_long_a_conversation_as_a_400_is_one_failed_call` | build | Linux | - | - | not run yet |
+| C4, one attempt | A timeout: one attempt, and it says `failed` | `c4_one_attempt::build_timeout_is_one_failed_call` | build | macOS | - | - | not run yet |
+| C4, one attempt | A timeout: one attempt, and it says `failed` | `c4_one_attempt::build_timeout_is_one_failed_call` | build | Linux | - | - | not run yet |
+| C4, one attempt | A refused connection: one attempt, and it says `failed` | `c4_one_attempt::build_refused_connection_is_one_failed_call` | build | macOS | - | - | not run yet |
+| C4, one attempt | A refused connection: one attempt, and it says `failed` | `c4_one_attempt::build_refused_connection_is_one_failed_call` | build | Linux | - | - | not run yet |
+| C4, one attempt | A failed name lookup: one attempt, and it says `failed` | `c4_one_attempt::build_failed_name_lookup_is_one_failed_call` | build | macOS | - | - | not run yet |
+| C4, one attempt | A failed name lookup: one attempt, and it says `failed` | `c4_one_attempt::build_failed_name_lookup_is_one_failed_call` | build | Linux | - | - | not run yet |
+| C4, one attempt | A spent quota: one attempt, and it says `failed` | `c4_one_attempt::build_spent_quota_is_one_failed_call` | build | macOS | - | - | not run yet |
+| C4, one attempt | A spent quota: one attempt, and it says `failed` | `c4_one_attempt::build_spent_quota_is_one_failed_call` | build | Linux | - | - | not run yet |
+| C4, one attempt | An answer cut off partway: one attempt, and it says `failed` | `c4_one_attempt::build_answer_cut_off_is_one_failed_call` | build | macOS | - | - | not run yet |
+| C4, one attempt | An answer cut off partway: one attempt, and it says `failed` | `c4_one_attempt::build_answer_cut_off_is_one_failed_call` | build | Linux | - | - | not run yet |
+| C4, one attempt | A server error, as an event in the answer: one attempt, and it says `failed` | `c4_one_attempt::build_server_error_as_an_event_is_one_failed_call` | build | macOS | - | - | not run yet |
+| C4, one attempt | A server error, as an event in the answer: one attempt, and it says `failed` | `c4_one_attempt::build_server_error_as_an_event_is_one_failed_call` | build | Linux | - | - | not run yet |
+| C4, one attempt | The same server error with another message, with a request id in it: one attempt, and it says `failed` | `c4_one_attempt::build_server_error_as_an_event_with_an_id_is_one_failed_call` | build | macOS | - | - | not run yet |
+| C4, one attempt | The same server error with another message, with a request id in it: one attempt, and it says `failed` | `c4_one_attempt::build_server_error_as_an_event_with_an_id_is_one_failed_call` | build | Linux | - | - | not run yet |
+| C4, one attempt | A refused prompt, as an event in the answer: one attempt, and it says `failed` | `c4_one_attempt::build_refused_prompt_is_one_failed_call` | build | macOS | - | - | not run yet |
+| C4, one attempt | A refused prompt, as an event in the answer: one attempt, and it says `failed` | `c4_one_attempt::build_refused_prompt_is_one_failed_call` | build | Linux | - | - | not run yet |
+| C4, one attempt | A sub-agent's failed call has a `thread_id` of its own, and the main turn goes on to its `Stop` | `c4_one_attempt::build_failed_call_of_a_sub_agent_is_told_apart` | build | macOS | - | - | not run yet |
+| C4, one attempt | A sub-agent's failed call has a `thread_id` of its own, and the main turn goes on to its `Stop` | `c4_one_attempt::build_failed_call_of_a_sub_agent_is_told_apart` | build | Linux | - | - | not run yet |
+| C4, one attempt | A failed call whose `kind` is not `sampling` says so, and the turn goes on to its `Stop` | `c4_one_attempt::build_failed_call_of_another_kind_is_told_apart` | build | macOS | - | - | not run yet |
+| C4, one attempt | A failed call whose `kind` is not `sampling` says so, and the turn goes on to its `Stop` | `c4_one_attempt::build_failed_call_of_another_kind_is_told_apart` | build | Linux | - | - | not run yet |
 | C5 | A question that is not an approval fires `PermissionRequest` | `c5::manual_question_fires_permission_request` | manual | macOS | - | - | not run yet |
 | C5 | A question that is not an approval fires `PermissionRequest` | `c5::manual_question_fires_permission_request` | manual | Linux | - | - | not run yet |
 | C6 | A pasted message of several lines arrives as one prompt | `c6::manual_pasted_lines_arrive_as_one_prompt` | manual | macOS | - | - | not run yet |
@@ -529,7 +563,7 @@ Linux, Codex 0.180.0, 2026-12-25, manual, after `/quit`:
 | A plan's limit | manual | macOS | not produced |
 | A plan's limit | manual | Linux | not produced |
 
-The `seat` lines, and the failures from "An answer cut off partway" to "A refused prompt, as an event in the answer", belong to the spec's row "C4, one attempt". `c4_one_attempt` makes them with a seat's profile. No test makes them with a build's yet: the issue that writes the build's profile adds those. A test of that row prints the text on the line that starts `C4, one attempt`. With the texts, say which part of the server error's is Codex's own, the same with both messages and not in the refused prompt's: Foundry looks only for that part, since a vendor can word its message in any way.
+The `seat` lines, and the failures from "An answer cut off partway" to "A refused prompt, as an event in the answer", belong to the spec's row "C4, one attempt". `c4_one_attempt` makes them with a seat's profile and with a build's. A test of that row prints the text on the line that starts `C4, one attempt`. With the texts, say which part of the server error's is Codex's own, the same with both messages and not in the refused prompt's: Foundry looks only for that part, since a vendor can word its message in any way.
 
 The bodies the stand-in server sends for a 401, a 402, a 429, a 5xx and a too-long conversation are written in the test. They follow OpenAI's documented error shape, so the text around them is Codex's and the message inside is the test's. The 5xx is a 500. Its text is Codex's own: it shows neither the status nor the test's message. The text of a 429 shows the status and drops the test's message. Codex 0.180.0 gave the same texts on both systems on 2026-12-25 as 0.179.0 did on Linux on 2026-12-23.
 

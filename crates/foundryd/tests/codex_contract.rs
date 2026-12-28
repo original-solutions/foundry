@@ -1005,6 +1005,7 @@ impl Rig {
                 ("HUB_STAGE", path(&foundry.join("hub-stage"))),
                 ("CLONE", path(&clone)),
                 ("FLEET_ADDRESS", own_address()),
+                ("CHECK_HOOK", post.clone()),
                 ("POST_HOOK", post),
                 ("DENY_REQUEST", answering(&denied_request())),
                 ("REFUSE_PATCH", answering(&refused_patch())),
@@ -1889,19 +1890,41 @@ mod c4_one_attempt {
         seat_refused_prompt_is_one_failed_call: answered(Kind::Seat, Answer::Events(REFUSED_PROMPT_EVENT), "a refused prompt");
         seat_failed_call_of_a_sub_agent_is_told_apart: a_sub_agents_call_fails(Kind::Seat);
         seat_failed_call_of_another_kind_is_told_apart: a_call_of_another_kind_fails(Kind::Seat);
+        build_refused_key_is_one_failed_call: answered(Kind::Build, REFUSED_KEY, "a 401");
+        build_unpaid_key_is_one_failed_call: answered(Kind::Build, UNPAID, "a 402");
+        build_rate_limit_is_one_failed_call: answered(Kind::Build, RATE_LIMITED, "a 429");
+        build_server_error_is_one_failed_call: answered(Kind::Build, BROKEN, "a 5xx");
+        build_too_long_a_conversation_is_one_failed_call: answered(Kind::Build, Answer::TooLong, "a too-long conversation");
+        build_too_long_a_conversation_as_a_400_is_one_failed_call: answered(Kind::Build, TOO_LONG_STATUS, "a too-long conversation, as a 400");
+        build_timeout_is_one_failed_call: answered(Kind::Build, Answer::Silent, "a timeout");
+        build_refused_connection_is_one_failed_call: connection_refused(Kind::Build);
+        build_failed_name_lookup_is_one_failed_call: name_lookup_fails(Kind::Build);
+        build_spent_quota_is_one_failed_call: attempt_fails(Kind::Build, Pays::Key, "spent quota");
+        build_answer_cut_off_is_one_failed_call: answered(Kind::Build, Answer::CutOff, "an answer cut off partway");
+        build_server_error_as_an_event_is_one_failed_call: answered(Kind::Build, Answer::Events(SERVER_ERROR_EVENT), "a server error, as an event");
+        build_server_error_as_an_event_with_an_id_is_one_failed_call: answered(Kind::Build, Answer::Events(SERVER_ERROR_EVENT_WITH_AN_ID), "a server error, as an event with a request id");
+        build_refused_prompt_is_one_failed_call: answered(Kind::Build, Answer::Events(REFUSED_PROMPT_EVENT), "a refused prompt");
+        build_failed_call_of_a_sub_agent_is_told_apart: a_sub_agents_call_fails(Kind::Build);
+        build_failed_call_of_another_kind_is_told_apart: a_call_of_another_kind_fails(Kind::Build);
     }
 
     #[test]
-    fn a_seat_against_the_stand_in_differs_from_the_shipped_profile_in_the_idle_timeout_only() {
-        let shipped = Kind::Seat.fixture();
-        let tested = giving_up_soon(shipped);
-        assert_eq!(one_attempt(tested.clone()), tested);
-        assert!(tested.contains("stream_idle_timeout_ms = 5000\n"));
-        assert_eq!(
-            tested.replace("stream_idle_timeout_ms = 5000\n", ""),
-            shipped
-        );
-        assert_eq!(one_attempt(shipped.to_string()), shipped);
+    fn against_the_stand_in_a_seat_and_a_build_differ_from_what_ships_in_the_idle_timeout_only() {
+        for kind in [Kind::Seat, Kind::Build] {
+            let shipped = kind.fixture();
+            let tested = giving_up_soon(shipped);
+            assert_eq!(one_attempt(tested.clone()), tested, "{kind:?}");
+            assert!(
+                tested.contains("stream_idle_timeout_ms = 5000\n"),
+                "{kind:?}"
+            );
+            assert_eq!(
+                tested.replace("stream_idle_timeout_ms = 5000\n", ""),
+                shipped,
+                "{kind:?}"
+            );
+            assert_eq!(one_attempt(shipped.to_string()), shipped, "{kind:?}");
+        }
     }
 
     #[test]
@@ -2509,15 +2532,19 @@ mod rig {
                 "Interrupt",
                 "SessionEnd",
             ] {
+                let command = match (kind, event) {
+                    (Kind::Build, "PreToolUse") => "@CHECK_HOOK@",
+                    _ => "@POST_HOOK@",
+                };
                 let hook = format!(
                     "[[hooks.{event}]]\n\n[[hooks.{event}.hooks]]\ntype = \"command\"\n\
-                     command = \"@POST_HOOK@\"\n"
+                     command = \"{command}\"\n"
                 );
                 assert_eq!(text.matches(&hook).count(), 1, "{event} in {kind:?}");
             }
             assert_eq!(text.contains("sandbox_mode"), kind == Kind::Manual);
             let soon = giving_up_soon(text);
-            let retries = if kind == Kind::Seat { 0 } else { 1 };
+            let retries = if kind == Kind::Manual { 1 } else { 0 };
             for name in ["request_max_retries", "stream_max_retries"] {
                 let line = format!("{name} = {retries}\n");
                 assert_eq!(soon.matches(name).count(), 1, "{name} in {kind:?}");
@@ -2526,7 +2553,12 @@ mod rig {
         }
         assert!(Kind::Seat.fixture().contains("project_doc_max_bytes = 0\n"));
         for name in ["request_max_retries", "stream_max_retries"] {
-            assert!(Kind::Seat.fixture().contains(&format!("{name} = 0\n")));
+            for kind in [Kind::Seat, Kind::Build] {
+                assert!(
+                    kind.fixture().contains(&format!("{name} = 0\n")),
+                    "{kind:?}"
+                );
+            }
         }
     }
 

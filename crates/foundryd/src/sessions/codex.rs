@@ -495,6 +495,7 @@ pub(crate) mod tests {
             first: first.map(str::to_owned),
             account: account(Path::new("/accounts/one"), key),
             start_in: None,
+            build: false,
         }
     }
 
@@ -722,6 +723,657 @@ pub(crate) mod tests {
         .unwrap()
     }
 
+    mod build {
+        use super::seat::{filled, parsed};
+        use super::*;
+
+        const BUILD: &str = include_str!("../../tests/fixtures/codex/build.config.toml");
+        const FLEET: &str = "worker-one.tail.example";
+
+        struct Machinery {
+            _dir: tempfile::TempDir,
+            home: PathBuf,
+            data: PathBuf,
+            worktree: PathBuf,
+            clone: PathBuf,
+            folder: PathBuf,
+            stage: PathBuf,
+            program: PathBuf,
+        }
+
+        fn machinery() -> Machinery {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let home = root.join("home");
+            let data = root.join("data");
+            let clone = data.join("clones/p.git");
+            let own = clone.join("worktrees/tree");
+            let worktree = data.join("worktrees/p/w");
+            let folder = data.join("sessions/s");
+            let stage = data.join("hub-stage");
+            let program = root.join("usr/@openai");
+            for made in [
+                &home,
+                &own,
+                &worktree,
+                &clone.join("objects"),
+                &clone.join("refs"),
+                &folder.join("messages"),
+                &stage,
+                &program,
+            ] {
+                std::fs::create_dir_all(made).unwrap();
+            }
+            std::fs::write(
+                worktree.join(".git"),
+                format!("gitdir: {}\n", own.display()),
+            )
+            .unwrap();
+            std::fs::write(own.join("commondir"), "../..\n").unwrap();
+            std::fs::write(own.join("gitdir"), "x\n").unwrap();
+            Machinery {
+                _dir: dir,
+                home,
+                data,
+                worktree,
+                clone,
+                folder,
+                stage,
+                program,
+            }
+        }
+
+        impl Machinery {
+            fn given(&self) -> PathBuf {
+                self.data.join("sessions/s.given")
+            }
+
+            fn reach(&self) -> claude::Reach {
+                let seen = crate::skills::hub::Seen {
+                    stage: self.stage.clone(),
+                    folders: Vec::new(),
+                    sources: Vec::new(),
+                    skills: Vec::new(),
+                };
+                let credentials = claude::credential_paths(&self.home, &[]);
+                let bounds = claude::Bounds {
+                    worktree: &self.worktree,
+                    folder: &self.folder,
+                    data: &self.data,
+                    clone: &self.clone,
+                    credentials: &credentials,
+                    seen: Some(&seen),
+                    machines: &[],
+                    names: &[],
+                };
+                let sandbox = claude::sandbox(&bounds).unwrap();
+                claude::Reach {
+                    read: claude::reach(&bounds, Some(&sandbox))
+                        .read
+                        .into_iter()
+                        .chain([self.stage.clone()])
+                        .collect(),
+                    ..claude::reach(&bounds, Some(&sandbox))
+                }
+            }
+
+            fn places<'a>(&'a self, reach: &'a claude::Reach, given: &'a Path) -> BuildPlaces<'a> {
+                BuildPlaces {
+                    reach,
+                    data: &self.data,
+                    given,
+                    program: &self.program,
+                }
+            }
+
+            fn named(&self) -> Files {
+                let (reach, given) = (self.reach(), self.given());
+                named_files(&self.places(&reach, &given)).unwrap()
+            }
+
+            fn files(&self) -> Files {
+                let (reach, given) = (self.reach(), self.given());
+                build_files(&self.places(&reach, &given)).unwrap()
+            }
+        }
+
+        fn text(path: &Path) -> &str {
+            path.to_str().unwrap()
+        }
+
+        fn build<'a>(
+            worktree: &'a str,
+            messages: &'a str,
+            files: &'a Files,
+            hosts: &'a [String],
+            key: Option<&'a Key>,
+        ) -> Profile<'a> {
+            Profile {
+                worktree,
+                curl_config: Path::new(CURL),
+                effort: Some("high"),
+                bounds: Bounds::Build {
+                    messages,
+                    lessons: None,
+                    files,
+                    hosts,
+                },
+                key,
+            }
+        }
+
+        fn fixture(machinery: &Machinery, base_url: &str) -> toml::Table {
+            let mut shown = BUILD.to_owned();
+            if !cfg!(target_os = "macos") {
+                shown = shown
+                    .lines()
+                    .filter(|line| !line.starts_with("\"@HOME@/Library/"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+            }
+            let given = machinery.given();
+            for (name, value) in [
+                ("EFFORT", "high"),
+                ("WORKTREE", text(&machinery.worktree)),
+                ("WORKTREE_NAME", "tree"),
+                ("SESSION", text(&machinery.folder)),
+                ("CODEX_PROGRAM", text(&machinery.program)),
+                ("HOME", text(&machinery.home)),
+                ("FOUNDRY_HOME", text(&machinery.data)),
+                ("GIVEN_FILE", text(&given)),
+                ("HUB_STAGE", text(&machinery.stage)),
+                ("CLONE", text(&machinery.clone)),
+                ("FLEET_ADDRESS", FLEET),
+                ("BASE_URL", base_url),
+            ] {
+                shown = shown.replace(&format!("@{name}@"), value);
+            }
+            let mut table = filled(shown.parse().unwrap());
+            table["hooks"]["Interrupt"][0]["hooks"][0]["command"] = one_try(Path::new(CURL)).into();
+            if cfg!(target_os = "linux") {
+                let files = &mut table["permissions"][BUILD_PERMISSIONS]["filesystem"];
+                let named = files
+                    .as_table()
+                    .unwrap()
+                    .iter()
+                    .map(|(path, access)| {
+                        let access = match access.as_str().unwrap() {
+                            "deny" => "deny",
+                            "write" => "write",
+                            _ => "read",
+                        };
+                        (path.clone(), access)
+                    })
+                    .collect();
+                let opened = opened_around_the_denied(named).unwrap();
+                *files = opened
+                    .into_iter()
+                    .map(|(path, access)| (path, Value::from(access)))
+                    .collect::<Table>()
+                    .into();
+            }
+            table
+        }
+
+        #[test]
+        fn the_profile_that_ships_is_the_one_the_contract_runs() {
+            let machinery = machinery();
+            let messages = machinery.folder.join("messages");
+            let hosts = [FLEET.to_owned()];
+            for (url, wanted) in [
+                (None, "https://api.openai.com/v1"),
+                (Some("https://own.example/v1"), "https://own.example/v1"),
+            ] {
+                let files = machinery.files();
+                let key = key(url);
+                let shipped = build(
+                    text(&machinery.worktree),
+                    text(&messages),
+                    &files,
+                    &hosts,
+                    Some(&key),
+                );
+
+                assert_eq!(parsed(&shipped), fixture(&machinery, wanted));
+            }
+        }
+
+        #[test]
+        fn it_is_bounded_by_its_profile_and_asks_no_one() {
+            let files = Files::from([("/work".to_owned(), "write")]);
+            let hosts = [FLEET.to_owned(), "100.64.0.7".to_owned()];
+            let key = key(None);
+            let mut shipped = build(WORKTREE, "/data/s/messages", &files, &hosts, Some(&key));
+            shipped.bounds = Bounds::Build {
+                messages: "/data/s/messages",
+                lessons: Some("Lessons go in one file."),
+                files: &files,
+                hosts: &hosts,
+            };
+            let profile = parsed(&shipped);
+
+            assert_eq!(profile["approval_policy"].as_str(), Some("never"));
+            assert_eq!(profile["web_search"].as_str(), Some("disabled"));
+            assert_eq!(
+                profile["default_permissions"].as_str(),
+                Some("foundry-build")
+            );
+            assert_eq!(profile["tui"]["resume_cwd"].as_str(), Some("current"));
+            for absent in ["mcp_servers", "sandbox_mode", "project_doc_max_bytes"] {
+                assert!(!profile.contains_key(absent), "{absent}");
+            }
+            let trusted = profile["projects"].as_table().unwrap();
+            assert_eq!(trusted.keys().collect::<Vec<_>>(), ["/data/s/messages"]);
+            assert_eq!(
+                profile["developer_instructions"].as_str().unwrap(),
+                format!(
+                    "The code is in {WORKTREE}, not in the folder you start in. Give that folder \
+                     as the workdir of every command, and name files by their full path.\n\n\
+                     Lessons go in one file."
+                )
+            );
+            assert_eq!(profile["features"]["network_proxy"].as_bool(), Some(true));
+            let network = &profile["permissions"]["foundry-build"]["network"];
+            assert_eq!(network["enabled"].as_bool(), Some(true));
+            assert_eq!(network["allow_local_binding"].as_bool(), Some(true));
+            assert_eq!(network["domains"]["*"].as_str(), Some("allow"));
+            for host in &hosts {
+                assert_eq!(network["domains"][host.as_str()].as_str(), Some("deny"));
+            }
+            let provider = &profile["model_providers"]["foundry"];
+            assert_eq!(provider["request_max_retries"].as_integer(), Some(0));
+            assert_eq!(provider["stream_max_retries"].as_integer(), Some(0));
+            assert!(!shipped.text().unwrap().contains(SECRET));
+        }
+
+        #[test]
+        fn a_start_and_a_resume_name_the_profile_and_lose_the_agents_sockets() {
+            for conversation in [None, Some("conv-a")] {
+                for key in [key(None), key(Some("https://own.example/v1"))] {
+                    let argv = Launch {
+                        build: true,
+                        ..launch(Some(key), conversation, Some("go on"))
+                    }
+                    .argv(&command());
+
+                    for refused in ["--sandbox", "--dangerously-bypass-approvals-and-sandbox"] {
+                        assert!(!argv.iter().any(|arg| arg == refused), "{argv:?}");
+                    }
+                    let at = argv.iter().position(|arg| arg == "codex").unwrap();
+                    for name in ["SSH_AUTH_SOCK", "GPG_AGENT_INFO", "OPENAI_API_KEY"] {
+                        assert!(
+                            argv[..at].windows(2).any(|pair| pair == ["-u", name]),
+                            "{argv:?}"
+                        );
+                    }
+                    assert!(argv.contains(&"-p".to_owned()));
+                }
+            }
+            let person = launch(None, None, None).argv(&command());
+            assert!(!person.iter().any(|arg| arg == "SSH_AUTH_SOCK"));
+        }
+
+        #[test]
+        fn its_profile_is_told_from_a_seats_and_a_persons() {
+            let home = tempfile::tempdir().unwrap();
+            let path = |name: &str| home.path().join(name);
+            let files = Files::new();
+            build(WORKTREE, "/m", &files, &[], None)
+                .write(&path("build"))
+                .unwrap();
+            Profile {
+                bounds: Bounds::Person { lessons: None },
+                ..build(WORKTREE, "/m", &files, &[], None)
+            }
+            .write(&path("person"))
+            .unwrap();
+
+            assert!(is_a_builds(&path("build")));
+            assert!(!is_a_seats(&path("build")));
+            assert!(!is_a_builds(&path("person")));
+            assert!(!is_a_builds(&path("gone")));
+        }
+
+        fn closed(files: &Files, path: &Path) -> bool {
+            let under = |named: &str| path.starts_with(named);
+            let nearest = files
+                .iter()
+                .filter(|(named, _)| under(named))
+                .max_by_key(|(named, _)| named.len());
+            match nearest {
+                Some((_, access)) => *access == "deny",
+                None => !files.contains_key(":root"),
+            }
+        }
+
+        #[test]
+        fn it_closes_every_credential_and_every_folder_of_foundrys_but_its_own() {
+            let machinery = machinery();
+            let (home, data) = (&machinery.home, &machinery.data);
+            for shut in [".ssh", ".codex", ".claude/projects"] {
+                std::fs::create_dir_all(home.join(shut)).unwrap();
+            }
+            std::fs::create_dir_all(home.join("open")).unwrap();
+            for account in ["one", "two"] {
+                std::fs::create_dir_all(data.join("accounts").join(account)).unwrap();
+            }
+            for secret in ["secrets.json", "sessions/s.given", "sessions/other.given"] {
+                std::fs::write(data.join(secret), "{}").unwrap();
+            }
+
+            let mut shut = claude::credential_paths(home, &[]);
+            assert!(shut.contains(&home.join(".codex")));
+            shut.extend(
+                [
+                    "secrets.json",
+                    "sessions/s.given",
+                    "sessions/other.given",
+                    "sessions/other/tmp",
+                    "accounts",
+                    "accounts/one",
+                    "accounts/two/auth.json",
+                    "worktrees/p/other",
+                    "store",
+                ]
+                .map(|name| data.join(name)),
+            );
+            for files in [machinery.named(), machinery.files()] {
+                for path in &shut {
+                    assert!(closed(&files, path), "{} is open", path.display());
+                }
+                assert!(!closed(&files, &home.join("open")));
+                assert!(!files.keys().any(|path| path.starts_with("/proc")));
+            }
+            for path in ["accounts", "secrets.json", "sessions/s.given"] {
+                assert_eq!(machinery.named()[text(&data.join(path))], "deny");
+            }
+        }
+
+        #[test]
+        fn it_writes_the_builds_roots_and_reads_what_is_closed_inside_them() {
+            let machinery = machinery();
+            let files = machinery.files();
+            let at = |path: PathBuf| files.get(text(&path)).copied();
+            let Machinery {
+                worktree,
+                clone,
+                folder,
+                data,
+                stage,
+                ..
+            } = &machinery;
+            let own = clone.join("worktrees/tree");
+
+            let mut writes: Vec<&str> = files
+                .iter()
+                .filter(|(_, access)| **access == "write")
+                .map(|(path, _)| path.as_str())
+                .collect();
+            let mut wanted = [
+                worktree.clone(),
+                folder.join("gh"),
+                folder.join("tmp"),
+                data.join("cache"),
+                clone.join("objects"),
+                clone.join("refs"),
+                clone.join("logs"),
+                own.clone(),
+            ]
+            .map(|path| text(&path).to_owned());
+            writes.sort_unstable();
+            wanted.sort_unstable();
+            assert_eq!(writes, wanted);
+            for name in [".git", ".codex", ".agents", ".claude"] {
+                assert_eq!(at(worktree.join(name)), Some("read"), "{name}");
+                assert!(worktree.join(name).exists(), "{name}");
+            }
+            for read in [
+                clone.join("objects/info"),
+                clone.join("refs/replace"),
+                own.join("commondir"),
+                own.join("gitdir"),
+                own.join("config.worktree"),
+                clone.clone(),
+                folder.clone(),
+                stage.clone(),
+                data.join("git-askpass"),
+                machinery.program.clone(),
+            ] {
+                assert_eq!(at(read.clone()), Some("read"), "{}", read.display());
+            }
+            assert_eq!(at(clone.join("config")), None);
+            assert_eq!(at(worktree.join("AGENTS.md")), None);
+        }
+
+        #[test]
+        fn a_program_under_the_users_codex_folder_is_read_and_the_sign_in_beside_it_is_not() {
+            let mut machinery = machinery();
+            let codex = machinery.home.join(".codex");
+            machinery.program = codex.join("packages/standalone");
+            std::fs::create_dir_all(&machinery.program).unwrap();
+            for name in ["auth.json", "config.toml"] {
+                std::fs::write(codex.join(name), "{}").unwrap();
+            }
+
+            for files in [machinery.named(), machinery.files()] {
+                assert_eq!(files[text(&machinery.program)], "read");
+                assert_eq!(files[text(&codex.join("auth.json"))], "deny");
+                assert!(!closed(&files, &machinery.program.join("codex")));
+                assert_ne!(files.get(text(&codex)), Some(&"read"));
+            }
+            let listed = machinery.files();
+            if cfg!(target_os = "linux") {
+                assert!(closed(&listed, &codex.join("config.toml")));
+            }
+        }
+
+        #[test]
+        fn a_folder_it_would_open_onto_a_closed_path_is_refused() {
+            let mut machinery = machinery();
+            machinery.program = machinery.home.clone();
+            let (reach, given) = (machinery.reach(), machinery.given());
+
+            let refused = build_files(&machinery.places(&reach, &given)).unwrap_err();
+
+            assert!(
+                matches!(&refused, SessionError::Refused(why) if why.contains(".ssh")),
+                "{refused}"
+            );
+        }
+
+        struct Disk {
+            _dir: tempfile::TempDir,
+            root: PathBuf,
+        }
+
+        impl Disk {
+            fn new() -> Self {
+                let dir = tempfile::tempdir().unwrap();
+                let root = dir.path().canonicalize().unwrap();
+                let disk = Self { _dir: dir, root };
+                for file in [
+                    "shut/file",
+                    "home/secret",
+                    "home/open/file",
+                    "home/a[b",
+                    "elsewhere/kept",
+                    "dotfiles/secret",
+                    "dotfiles/other",
+                    "vault/other",
+                ] {
+                    disk.file(file);
+                }
+                for (link, target) in [
+                    ("home/link", "secret"),
+                    ("home/linked", "../elsewhere"),
+                    ("home/leads", "../dotfiles/secret"),
+                    ("home/later", "../dotfiles/hop"),
+                    ("dotfiles/hop", "../vault/absent"),
+                ] {
+                    std::os::unix::fs::symlink(target, disk.root.join(link)).unwrap();
+                }
+                disk
+            }
+
+            fn file(&self, name: &str) {
+                let path = self.root.join(name);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, "").unwrap();
+            }
+
+            fn named(&self, name: &str) -> String {
+                text(&self.root.join(name)).to_owned()
+            }
+
+            fn listed(&self) -> Files {
+                let mut files = Files::from([(":root".to_owned(), "read")]);
+                for denied in [
+                    "home/linked/absent",
+                    "shut",
+                    "shut/file",
+                    "home/secret",
+                    "home/leads",
+                    "home/later",
+                ] {
+                    files.insert(self.named(denied), "deny");
+                }
+                files.insert(self.named("shut/work"), "write");
+                opened_around_the_denied(files).unwrap()
+            }
+        }
+
+        #[test]
+        fn a_linux_build_reads_each_entry_beside_a_denied_path_and_no_folder_that_holds_one() {
+            let disk = Disk::new();
+            let files = disk.listed();
+            let at = |name: &str| files.get(&disk.named(name)).copied();
+
+            assert_eq!(files.get(":root"), None);
+            assert_eq!(files[":minimal"], "read");
+            for open in ["home/open", "elsewhere/kept", "dotfiles/other", "vault/other"] {
+                assert_eq!(at(open), Some("read"), "{open}");
+            }
+            for denied in ["shut/file", "home/secret", "home/leads", "home/later"] {
+                assert_eq!(at(denied), Some("deny"), "{denied}");
+            }
+            assert_eq!(at("shut/work"), Some("write"));
+            for unnamed in [
+                "",
+                "shut",
+                "home",
+                "home/link",
+                "home/linked",
+                "home/a[b",
+                "elsewhere",
+                "dotfiles",
+                "dotfiles/secret",
+                "dotfiles/hop",
+                "vault",
+            ] {
+                let path = disk.root.join(unnamed);
+                let path = text(&path).trim_end_matches('/');
+                assert_eq!(files.get(path), None, "{unnamed}");
+            }
+            for system in ["/proc", "/dev"] {
+                assert!(!files.keys().any(|path| path.starts_with(system)));
+            }
+        }
+
+        #[test]
+        fn each_start_lists_the_folders_anew() {
+            let disk = Disk::new();
+            assert!(disk.listed().contains_key(&disk.named("home/open")));
+
+            disk.file("home/new/file");
+            std::os::unix::fs::symlink("secret", disk.root.join("home/new-link")).unwrap();
+            std::fs::remove_dir_all(disk.root.join("home/open")).unwrap();
+            let files = disk.listed();
+
+            assert_eq!(files.get(&disk.named("home/new")), Some(&"read"));
+            assert_eq!(files.get(&disk.named("home/new-link")), None);
+            assert_eq!(files.get(&disk.named("home/open")), None);
+        }
+
+        #[test]
+        fn a_denied_link_that_leads_round_in_a_ring_is_refused() {
+            let disk = Disk::new();
+            for (link, target) in [("ring", "gnir"), ("gnir", "ring")] {
+                std::os::unix::fs::symlink(target, disk.root.join(link)).unwrap();
+            }
+            assert_eq!(
+                with_links_followed(&disk.root.join("ring")).unwrap(),
+                [disk.root.join("ring"), disk.root.join("gnir")]
+            );
+            for at in 0..=LINKS_AT_MOST {
+                let (link, target) = (format!("chain{at}"), format!("chain{}", at + 1));
+                std::os::unix::fs::symlink(target, disk.root.join(link)).unwrap();
+            }
+
+            let refused = with_links_followed(&disk.root.join("chain0")).unwrap_err();
+
+            assert!(matches!(refused, SessionError::Refused(_)), "{refused}");
+        }
+
+        #[test]
+        fn the_check_runs_the_profile_a_build_gets_and_leaves_nothing_of_it() {
+            let machinery = machinery();
+            let home = machinery.data.join("codex-home");
+            std::fs::create_dir_all(&home).unwrap();
+            let program = machinery.program.join("codex");
+            std::fs::write(&program, "").unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let codex = vec![text(&program).to_owned()];
+            let profile = home.join("foundry-build-check.config.toml");
+
+            let check = build_check(&codex, &home, &machinery.home).unwrap();
+
+            let place = home.join("build-check");
+            let messages = place.join("messages/s/messages");
+            let args: Vec<_> = check.command.get_args().collect();
+            assert_eq!(
+                args,
+                [
+                    "sandbox",
+                    "-P",
+                    "foundry-build",
+                    "-p",
+                    "foundry-build-check",
+                    "-C",
+                    text(&messages),
+                    "--",
+                    "true",
+                ]
+            );
+            assert_eq!(check.command.get_current_dir(), Some(messages.as_path()));
+            let shown: toml::Table = std::fs::read_to_string(&profile).unwrap().parse().unwrap();
+            let files = shown["permissions"]["foundry-build"]["filesystem"]
+                .as_table()
+                .unwrap();
+            assert_eq!(files[text(&place.join("worktree"))].as_str(), Some("write"));
+            assert_eq!(
+                files[text(&machinery.data.join("secrets.json"))].as_str(),
+                Some("deny")
+            );
+            assert_eq!(files.contains_key(":root"), !cfg!(target_os = "linux"));
+            assert!(is_a_builds(&profile));
+            drop(check);
+            assert!(!profile.exists());
+            assert!(build_check(&codex, &home, &machinery.home).is_ok());
+        }
+
+        #[test]
+        fn a_check_with_no_codex_says_so() {
+            let home = tempfile::tempdir().unwrap();
+
+            let refused = build_check(&["no-such-codex".to_owned()], home.path(), home.path());
+
+            assert_eq!(
+                refused.err().as_deref(),
+                Some("no-such-codex is not a program on this machine")
+            );
+        }
+    }
+
     mod seat {
         use super::*;
 
@@ -762,7 +1414,7 @@ pub(crate) mod tests {
             }
         }
 
-        fn parsed(profile: &Profile<'_>) -> toml::Table {
+        pub(super) fn parsed(profile: &Profile<'_>) -> toml::Table {
             profile.text().unwrap().parse().unwrap()
         }
 
@@ -800,14 +1452,14 @@ pub(crate) mod tests {
             }
         }
 
-        fn filled(table: toml::Table) -> toml::Table {
+        pub(super) fn filled(table: toml::Table) -> toml::Table {
             table
                 .into_iter()
                 .map(|(name, value)| (name, filled_value(value)))
                 .collect()
         }
 
-        fn filled_value(value: Value) -> Value {
+        pub(super) fn filled_value(value: Value) -> Value {
             match value {
                 Value::Table(table) => Value::Table(filled(table)),
                 Value::Array(entries) => {
@@ -815,6 +1467,10 @@ pub(crate) mod tests {
                 }
                 Value::String(text) => Value::String(
                     text.replace("@POST_HOOK@", &claude::post_command(Path::new(CURL)))
+                        .replace(
+                            "@CHECK_HOOK@",
+                            &claude::codex_check_command(Path::new(CURL)),
+                        )
                         .replace("@DENY_REQUEST@", DENY_REQUEST)
                         .replace("@REFUSE_PATCH@", REFUSE_PATCH),
                 ),
