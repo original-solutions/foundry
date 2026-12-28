@@ -50,12 +50,13 @@
 //! A project whose factory is off has no factory work: its sessions and workspaces raise P1's
 //! items again, as no factory row covers them.
 //!
-//! - `GET /api/attention`: `{"items": [...]}`, each an [`Item`].
-//! - `POST /api/attention/{id}/dismiss`: dismisses a "setting overwritten" item through the
-//!   coordinator, `204` once the dismissal is numbered. Any other item is `409`; an id that
-//!   names no item is `404`. A dismissal the acting coordinator refuses is `502`, and one it
-//!   does not answer in time `504`; a failed one answers with its error, which names no
-//!   setting's value.
+//! - `GET /api/attention`: `{"items": [...], "dismissed": [...]}`, each an [`Item`]. An item a
+//!   person dismissed stands only in `dismissed`.
+//! - `POST /api/attention/{id}/dismiss` and `/restore`: dismiss a card for good, or bring it
+//!   back, through the coordinator, `204` once the edit is numbered. The id need not name an item
+//!   that stands, as the UI has cards the daemon does not list; one that names no card is `409`.
+//!   An edit the acting coordinator refuses is `502`, and one it does not answer in time `504`; a
+//!   failed one answers with its error, which names no setting's value.
 //! - `POST /api/attention/{id}/retry`: retries a "run stuck" item through the acting
 //!   coordinator, which moves the run's issue from `factory:stuck` to `factory:ready` as the
 //!   project's login, `204` once both labels are edited. Any other item is `409`, as is a run
@@ -611,7 +612,10 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
         };
         items.push(fleet.item_detailed(
             Kind::SettingOverwritten,
-            key,
+            format!(
+                "{key}@{}.{}",
+                overwritten.lost_stamp.seq, overwritten.lost_stamp.by
+            ),
             machine,
             format!("Two sides of a split both edited {setting}"),
             format!(
@@ -1444,12 +1448,16 @@ impl Attention {
         })
     }
 
-    /// Every item that stands now, ordered by kind and then id. Only the records written since
+    /// Every item that stands now and no person dismissed, ordered by kind and then id. Only the records written since
     /// the last read are loaded, and the factory statuses of each project whose factory is on are
     /// read in full only when the store was written since. Records are shown as [`Peers::state`] shows them, so an offline
     /// machine's sessions and terminals are unreachable (an ended session with a `conversation`
     /// keeps its state) and raise nothing but its "machine offline" item.
     pub async fn items(&self) -> Result<Vec<Item>, StoreError> {
+        Ok(self.listed().await?.items)
+    }
+
+    pub async fn listed(&self) -> Result<Listed, StoreError> {
         let online = self.peers.online();
         let revision = store_revision(&self.store).await?;
         let hit = self.cached(&mut lock(&self.held), revision, &online);
@@ -1526,8 +1534,17 @@ impl Attention {
             items.extend(source.items(&fleet));
         }
         items.sort_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
-        Ok(items)
+        let (dismissed, items) = items
+            .into_iter()
+            .partition(|item| fleet.settings.dismissed.contains(&item.id));
+        Ok(Listed { items, dismissed })
     }
+}
+
+#[derive(serde::Serialize)]
+pub struct Listed {
+    pub items: Vec<Item>,
+    pub dismissed: Vec<Item>,
 }
 
 pub fn limit_items(fleet: &Fleet, trail: &[StoredScheduleEvent]) -> Vec<Item> {
@@ -1719,29 +1736,19 @@ pub enum Retry {
 
 impl Attention {
     pub async fn dismiss(&self, id: &str) -> Result<(), Refusal> {
-        let missing = || Refusal::Missing(format!("no attention item {id:?}"));
-        // A "setting overwritten" item stands while the settings hold its key, so the settings
-        // alone say whether it does. Only an id of another kind is looked up in the list.
-        let key = id
-            .strip_prefix("setting_overwritten:")
-            .and_then(|key| key.parse::<SettingKey>().ok());
-        let Some(setting) = key else {
-            return match self.items().await {
-                Ok(items) if items.iter().any(|item| item.id == id) => Err(Refusal::Conflict(
-                    "only a \"setting overwritten\" item can be dismissed; this one clears on its own"
-                        .to_owned(),
-                )),
-                Ok(_) => Err(missing()),
-                Err(e) => Err(Refusal::Failed(e.to_string())),
-            };
-        };
-        match on_store(&self.store, |store| store.settings()).await {
-            Ok(settings) if settings.overwritten.contains_key(&setting) => {}
-            Ok(_) => return Err(missing()),
-            Err(e) => return Err(Refusal::Failed(e.to_string())),
-        }
+        self.set_dismissed(id, true).await
+    }
+
+    pub async fn restore(&self, id: &str) -> Result<(), Refusal> {
+        self.set_dismissed(id, false).await
+    }
+
+    async fn set_dismissed(&self, id: &str, dismissed: bool) -> Result<(), Refusal> {
         self.coordinator
-            .edit(Edit::Dismiss { setting })
+            .edit(Edit::SetDismissed {
+                card: id.to_owned(),
+                dismissed,
+            })
             .await
             .map(|_| ())
             .map_err(Refusal::Edit)
@@ -2061,6 +2068,10 @@ mod tests {
         FactoryBody, FactoryRecord, FactoryStatus, ForeignClaim, HeldUp, HeldUpKind, HostKind,
         LiveRun, NotHolding, ProjectFactory, RunId, Target,
     };
+
+    fn setting_of(item: &Item) -> &str {
+        item.id.rsplit_once('@').unwrap().0
+    }
 
     #[test]
     fn only_a_timeout_or_no_answer_from_github_is_a_no_answer() {
@@ -2791,7 +2802,10 @@ mod tests {
             "{}",
             limits.what
         );
-        let order = items.iter().find(|i| i.id.ends_with("priority")).unwrap();
+        let order = items
+            .iter()
+            .find(|i| setting_of(i).ends_with("priority"))
+            .unwrap();
         assert!(
             order
                 .what
@@ -2889,7 +2903,10 @@ mod tests {
         );
         let items = world.of(Kind::SettingOverwritten);
         assert_eq!(items.len(), 1, "{items:?}");
-        assert!(items[0].id.ends_with(&format!(":{key}")), "{items:?}");
+        assert!(
+            setting_of(&items[0]).ends_with(&format!(":{key}")),
+            "{items:?}"
+        );
         let what = &items[0].what;
         assert!(
             what.contains(
@@ -2959,7 +2976,10 @@ mod tests {
         );
         let items = world.of(Kind::SettingOverwritten);
         assert_eq!(items.len(), 3, "{items:?}");
-        let fleet = items.iter().find(|i| i.id.ends_with(":factory")).unwrap();
+        let fleet = items
+            .iter()
+            .find(|i| setting_of(i).ends_with(":factory"))
+            .unwrap();
         assert!(
             fleet.what.contains(
                 "edited the factory settings: kept claims paused, 3 runs, 2 gates, a pass \
@@ -2971,7 +2991,7 @@ mod tests {
         );
         let one = items
             .iter()
-            .find(|i| i.id.ends_with(&format!("factory:{}", project.id)))
+            .find(|i| setting_of(i).ends_with(&format!("factory:{}", project.id)))
             .unwrap();
         assert!(
             one.what.contains(
@@ -2983,7 +3003,7 @@ mod tests {
         );
         let unknown = items
             .iter()
-            .find(|i| i.id.ends_with(&format!("factory:{gone}")))
+            .find(|i| setting_of(i).ends_with(&format!("factory:{gone}")))
             .unwrap();
         assert!(
             unknown
@@ -3062,7 +3082,7 @@ mod tests {
         assert_eq!(items.len(), 3, "{items:?}");
         let unknown = items
             .iter()
-            .find(|i| i.id.ends_with(&format!("host:{gone}")))
+            .find(|i| setting_of(i).ends_with(&format!("host:{gone}")))
             .unwrap();
         assert!(
             unknown
@@ -3071,7 +3091,10 @@ mod tests {
             "{}",
             unknown.what
         );
-        let fleet = items.iter().find(|i| i.id.ends_with(":host:vims")).unwrap();
+        let fleet = items
+            .iter()
+            .find(|i| setting_of(i).ends_with(":host:vims"))
+            .unwrap();
         assert!(
             fleet.what.contains(
                 "edited the vims host settings: kept as tomkaczocha, 8 vCPU; replaced 8 vCPU"
@@ -3081,7 +3104,7 @@ mod tests {
         );
         let one = items
             .iter()
-            .find(|i| i.id.ends_with(&format!("host:{}", project.id)))
+            .find(|i| setting_of(i).ends_with(&format!("host:{}", project.id)))
             .unwrap();
         assert!(
             one.what.contains(
@@ -3180,7 +3203,7 @@ mod tests {
         let find = |id: ScheduleId| {
             items
                 .iter()
-                .find(|i| i.id.ends_with(&format!("schedule:{id}")))
+                .find(|i| setting_of(i).ends_with(&format!("schedule:{id}")))
                 .unwrap()
         };
         assert!(
@@ -3268,7 +3291,7 @@ mod tests {
         let find = |id: SkillId| {
             items
                 .iter()
-                .find(|i| i.id.ends_with(&format!("skill:{id}")))
+                .find(|i| setting_of(i).ends_with(&format!("skill:{id}")))
                 .unwrap()
         };
         assert!(
@@ -3588,7 +3611,7 @@ mod tests {
             let find = |id: LessonId| {
                 items
                     .iter()
-                    .find(|i| i.id.ends_with(&format!("lesson:{id}")))
+                    .find(|i| setting_of(i).ends_with(&format!("lesson:{id}")))
                     .unwrap()
             };
             assert!(
@@ -3726,7 +3749,7 @@ mod tests {
             let find = |key: &str| {
                 items
                     .iter()
-                    .find(|item| item.id.ends_with(key))
+                    .find(|item| setting_of(item).ends_with(key))
                     .unwrap_or_else(|| panic!("{key} in {items:?}"))
                     .what
                     .clone()
@@ -3789,7 +3812,7 @@ mod tests {
             );
             let items = world.of(Kind::SettingOverwritten);
             assert_eq!(items.len(), 1, "{items:?}");
-            assert!(items[0].id.ends_with("council"), "{items:?}");
+            assert!(setting_of(&items[0]).ends_with("council"), "{items:?}");
             let what = &items[0].what;
             assert!(
                 what.contains(
@@ -3900,7 +3923,7 @@ mod tests {
             );
             let items = world.of(Kind::SettingOverwritten);
             assert_eq!(items.len(), 1, "{items:?}");
-            assert!(items[0].id.ends_with("director"), "{items:?}");
+            assert!(setting_of(&items[0]).ends_with("director"), "{items:?}");
             let what = &items[0].what;
             assert!(
                 what.contains(
@@ -6737,7 +6760,18 @@ mod tests {
                 protocol: speaks,
                 records: Vec::new(),
             };
-            for message in [hello, nothing] {
+            let copy = PeerMessage::Settings {
+                protocol: speaks,
+                settings: Box::new(
+                    self.store
+                        .lock()
+                        .unwrap()
+                        .settings()
+                        .unwrap()
+                        .for_protocol(speaks),
+                ),
+            };
+            for message in [hello, nothing, copy] {
                 send.send(serde_json::to_string(&message).unwrap())
                     .await
                     .unwrap();
@@ -6760,7 +6794,16 @@ mod tests {
                 }
             });
             let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-            while !self.peers.online().contains(&peer) {
+            let copied = || {
+                self.store
+                    .lock()
+                    .unwrap()
+                    .factory_catch_up(peer)
+                    .unwrap()
+                    .spoke
+                    == Some(speaks)
+            };
+            while !(self.peers.online().contains(&peer) && copied()) {
                 assert!(
                     tokio::time::Instant::now() < deadline,
                     "the peer was not heard"
@@ -7354,7 +7397,7 @@ mod tests {
             for does in ["dismiss", "restore"] {
                 for id in ["nonsense", "factory_idle:", "Factory:x"] {
                     let (status, body) = post(&served, id, does).await;
-                    assert_eq!(status, 422, "{does} {id}: {body}");
+                    assert_eq!(status, 409, "{does} {id}: {body}");
                 }
             }
             assert!(served.dismissed().is_empty());
