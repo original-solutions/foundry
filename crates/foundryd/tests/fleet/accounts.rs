@@ -178,6 +178,7 @@ impl Served {
             sessions::Config {
                 codex,
                 agy: agy.clone(),
+                grok: vec!["grok".into()],
                 foundryd: built("foundryd"),
                 claude: vec!["false".into()],
                 claude_json: data.path().join(".claude.json"),

@@ -190,7 +190,7 @@ fn tool(payload: &serde_json::Value) -> String {
         .get("tool_input")
         .and_then(|input| acts_on(name, input))
         .map(|on| match name {
-            "Bash" => format!("$ {on}"),
+            "Bash" | "run_terminal_command" => format!("$ {on}"),
             "Grep" | "Glob" => format!("{name} {on}"),
             "WebFetch" => format!("Fetch {on}"),
             "WebSearch" => format!("Search {on}"),
@@ -206,7 +206,7 @@ fn tool(payload: &serde_json::Value) -> String {
 pub(super) fn acts_on<'a>(name: &str, input: &'a serde_json::Value) -> Option<&'a str> {
     let field = |key: &str| input.get(key).and_then(|v| v.as_str());
     match name {
-        "Bash" => field("command"),
+        "Bash" | "run_terminal_command" => field("command"),
         "Grep" | "Glob" => field("pattern"),
         "WebFetch" => field("url"),
         "WebSearch" => field("query"),
@@ -323,6 +323,19 @@ mod tests {
         ]);
         assert_eq!(brief.title.as_deref(), Some("fix the login bug please"));
         assert_eq!(now(&brief), Some((StepKind::Prompt, "and add a test")));
+    }
+
+    #[test]
+    fn a_command_grok_runs_reads_as_one_bash_runs() {
+        let input = json!({"command": "cargo test", "description": "Runs them"});
+        for name in ["Bash", "run_terminal_command"] {
+            let brief = noted(&[tool_use(name, input.clone())]);
+            assert_eq!(
+                now(&brief),
+                Some((StepKind::Tool, "$ cargo test")),
+                "{name}"
+            );
+        }
     }
 
     #[test]

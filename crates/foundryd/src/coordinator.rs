@@ -12846,6 +12846,7 @@ mod tests {
                     ],
                     codex: vec!["codex".into()],
                     agy: vec!["agy".into()],
+                    grok: vec!["grok".into()],
                     foundryd: "foundryd".into(),
                     claude_json: data.path().join(".claude.json"),
                     hook_port: listener.local_addr().unwrap().port(),
