@@ -1,6 +1,8 @@
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use foundry_proto::factory::Provider;
 use foundry_proto::ids::SessionId;
@@ -17,6 +19,10 @@ const OPENAI_URL: &str = "https://api.openai.com/v1";
 const KEY_PROVIDER: &str = "foundry";
 const EFFORT: &str = "model_reasoning_effort";
 const SHORT_HOOK_SECONDS: i64 = 3;
+const PERMISSIONS: &str = "default_permissions";
+const SEAT_PERMISSIONS: &str = "foundry-seat";
+const SEAT_CHECK: &str = "seat-check";
+const SEAT_CHECK_EFFORT: &str = "high";
 
 pub(super) const REMOVED: [&str; 7] = [
     "OPENAI_API_KEY",
@@ -66,6 +72,7 @@ pub(super) struct Launch {
     pub(super) conversation: Option<String>,
     pub(super) first: Option<String>,
     pub(super) account: Account,
+    pub(super) start_in: Option<PathBuf>,
 }
 
 impl Launch {
@@ -97,6 +104,10 @@ impl Launch {
         env
     }
 
+    pub(super) fn folder<'a>(&'a self, worktree: &'a Path) -> &'a Path {
+        self.start_in.as_deref().unwrap_or(worktree)
+    }
+
     pub(super) fn profile(&self) -> PathBuf {
         profile_path(Path::new(&self.account.account.directory), self.id)
     }
@@ -106,8 +117,13 @@ pub(super) struct Profile<'a> {
     pub(super) worktree: &'a str,
     pub(super) curl_config: &'a Path,
     pub(super) effort: Option<&'a str>,
-    pub(super) lessons: Option<&'a str>,
+    pub(super) bounds: Bounds<'a>,
     pub(super) key: Option<&'a Key>,
+}
+
+pub(super) enum Bounds<'a> {
+    Person { lessons: Option<&'a str> },
+    Seat { messages: &'a str, program: &'a str },
 }
 
 impl Profile<'_> {
@@ -117,28 +133,63 @@ impl Profile<'_> {
             profile.insert(name.into(), value);
         };
         set("check_for_update_on_startup", false.into());
-        set("approval_policy", "on-request".into());
-        set("sandbox_mode", "workspace-write".into());
         if let Some(effort) = self.effort {
             set(EFFORT, effort.into());
         }
-        if let Some(lessons) = self.lessons {
-            set("developer_instructions", lessons.into());
-        }
+        let trusted = match self.bounds {
+            Bounds::Person { lessons } => {
+                set("approval_policy", "on-request".into());
+                set("sandbox_mode", "workspace-write".into());
+                if let Some(lessons) = lessons {
+                    set("developer_instructions", lessons.into());
+                }
+                self.worktree
+            }
+            Bounds::Seat { messages, program } => {
+                set("approval_policy", "never".into());
+                set("web_search", "disabled".into());
+                set(
+                    "developer_instructions",
+                    worktree_words(self.worktree).into(),
+                );
+                set("project_doc_max_bytes", 0.into());
+                set("tui", table([("resume_cwd", "current".into())]));
+                set(PERMISSIONS, SEAT_PERMISSIONS.into());
+                let files = [
+                    (":root", "deny"),
+                    (":minimal", "read"),
+                    (self.worktree, "read"),
+                    (messages, "read"),
+                    (program, "read"),
+                ];
+                let seat = table([
+                    (
+                        "filesystem",
+                        table(files.map(|(place, access)| (place, Value::from(access)))),
+                    ),
+                    ("network", table([("enabled", false.into())])),
+                ]);
+                set("permissions", table([(SEAT_PERMISSIONS, seat)]));
+                messages
+            }
+        };
         set(
             "projects",
-            table([(self.worktree, table([("trust_level", "trusted".into())]))]),
+            table([(trusted, table([("trust_level", "trusted".into())]))]),
         );
         set("hooks", self.hooks());
         if let Some(key) = self.key {
             set("model_provider", KEY_PROVIDER.into());
             let base_url = key.base_url.as_deref().unwrap_or(OPENAI_URL);
-            let provider = table([
-                ("name", "Foundry".into()),
-                ("base_url", base_url.into()),
-                ("env_key", KEY_VAR.into()),
-            ]);
-            set("model_providers", table([(KEY_PROVIDER, provider)]));
+            let mut provider = Table::new();
+            provider.insert("name".into(), "Foundry".into());
+            provider.insert("base_url".into(), base_url.into());
+            provider.insert("env_key".into(), KEY_VAR.into());
+            if let Bounds::Seat { .. } = self.bounds {
+                provider.insert("request_max_retries".into(), 0.into());
+                provider.insert("stream_max_retries".into(), 0.into());
+            }
+            set("model_providers", table([(KEY_PROVIDER, provider.into())]));
             let filters = table([(KEY_VAR, "exclude".into())]);
             set("shell_environment_policy", table([("filters", filters)]));
         }
@@ -171,6 +222,14 @@ impl Profile<'_> {
                 .name()
                 .map(|event| (event.to_owned(), short(post))),
         );
+        if let Bounds::Seat { .. } = self.bounds {
+            for (event, entry) in seat_refusals() {
+                let entries = event.name().and_then(|event| hooks.get_mut(event));
+                if let Some(Value::Array(entries)) = entries {
+                    entries.push(entry);
+                }
+            }
+        }
         hooks.into()
     }
 
@@ -193,6 +252,10 @@ fn table<const N: usize>(entries: [(&str, Value); N]) -> Value {
 }
 
 fn hook<const N: usize>(settings: [(&str, Value); N]) -> Value {
+    Value::Array(vec![hook_entry(settings)])
+}
+
+fn hook_entry<const N: usize>(settings: [(&str, Value); N]) -> Value {
     let mut command = Table::new();
     command.insert("type".into(), "command".into());
     command.extend(
@@ -200,8 +263,115 @@ fn hook<const N: usize>(settings: [(&str, Value); N]) -> Value {
             .into_iter()
             .map(|(name, value)| (name.to_owned(), value)),
     );
-    let entry = table([("hooks", Value::Array(vec![command.into()]))]);
-    Value::Array(vec![entry])
+    table([("hooks", Value::Array(vec![command.into()]))])
+}
+
+fn seat_refusals() -> [(Hook, Value); 2] {
+    let denied = serde_json::json!({
+        "hookSpecificOutput": {
+            "hookEventName": Hook::PermissionRequest.name(),
+            "decision": {"behavior": "deny", "message": "A seat has no approvals."},
+        }
+    });
+    let refused = serde_json::json!({
+        "hookSpecificOutput": {
+            "hookEventName": Hook::PreToolUse.name(),
+            "permissionDecision": "deny",
+            "permissionDecisionReason": "A seat changes no files.",
+        }
+    });
+    let mut patch = hook_entry([("command", printing(&refused).into())]);
+    if let Value::Table(patch) = &mut patch {
+        patch.insert("matcher".into(), "^apply_patch$".into());
+    }
+    [
+        (Hook::PreToolUse, patch),
+        (
+            Hook::PermissionRequest,
+            hook_entry([("command", printing(&denied).into())]),
+        ),
+    ]
+}
+
+fn printing(answer: &serde_json::Value) -> String {
+    let answer = claude::shell_quote(&answer.to_string());
+    format!("cat >/dev/null; printf '%s' {answer}")
+}
+
+fn worktree_words(worktree: &str) -> String {
+    format!(
+        "The code is in {worktree}, not in the folder you start in. Give that folder as the \
+         workdir of every command, and name files by their full path."
+    )
+}
+
+pub(super) fn program_folder(command: &[String], search: Option<&OsStr>) -> Option<PathBuf> {
+    let program = crate::process::program_file(command, search)?;
+    program
+        .ancestors()
+        .find(|folder| folder.file_name().is_some_and(|name| name == "@openai"))
+        .or_else(|| program.parent())
+        .map(Path::to_path_buf)
+}
+
+pub(crate) struct SeatCheck {
+    pub(crate) command: Command,
+    profile: PathBuf,
+}
+
+impl Drop for SeatCheck {
+    fn drop(&mut self) {
+        remove(&self.profile);
+    }
+}
+
+pub(crate) fn seat_check(codex: &[String], home: &Path) -> Result<SeatCheck, String> {
+    let (program, args) = codex.split_first().ok_or("no codex command is set")?;
+    let search = std::env::var_os("PATH");
+    let folder = program_folder(codex, search.as_deref())
+        .ok_or_else(|| format!("{program} is not a program on this machine"))?;
+    let place = home.join(SEAT_CHECK);
+    let made = |name: &str| {
+        let path = place.join(name);
+        std::fs::create_dir_all(&path)
+            .and_then(|()| path.canonicalize())
+            .map_err(|error| format!("cannot make {}: {error}", path.display()))
+    };
+    let (worktree, messages) = (made("workspace")?, made("messages")?);
+    let curl_config = messages.with_file_name("seat.curl");
+    let text = |path: &Path| {
+        path.to_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("the path {} is not text", path.display()))
+    };
+    let key = Key {
+        value: String::new(),
+        base_url: None,
+    };
+    let name = format!("foundry-{SEAT_CHECK}");
+    let profile = home.join(format!("{name}.config.toml"));
+    remove(&profile);
+    Profile {
+        worktree: &text(&worktree)?,
+        curl_config: &curl_config,
+        effort: Some(SEAT_CHECK_EFFORT),
+        bounds: Bounds::Seat {
+            messages: &text(&messages)?,
+            program: &text(&folder)?,
+        },
+        key: Some(&key),
+    }
+    .write(&profile)
+    .map_err(|error| error.to_string())?;
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .args(["sandbox", "-P", SEAT_PERMISSIONS, "-p", &name, "-C"])
+        .arg(&messages)
+        .args(["--", "true"])
+        .env(HOME_VAR, home)
+        .current_dir(&messages);
+    Ok(SeatCheck { command, profile })
 }
 
 pub(super) fn first_message(
@@ -235,9 +405,17 @@ pub(super) fn profile_path(home: &Path, id: SessionId) -> PathBuf {
     home.join(format!("{}.config.toml", profile_name(id)))
 }
 
-pub(super) fn effort_of(path: &Path) -> Option<String> {
+fn setting(path: &Path, name: &str) -> Option<String> {
     let profile: Table = std::fs::read_to_string(path).ok()?.parse().ok()?;
-    Some(profile.get(EFFORT)?.as_str()?.to_owned())
+    Some(profile.get(name)?.as_str()?.to_owned())
+}
+
+pub(super) fn effort_of(path: &Path) -> Option<String> {
+    setting(path, EFFORT)
+}
+
+pub(super) fn is_a_seats(path: &Path) -> bool {
+    setting(path, PERMISSIONS).is_some_and(|name| name == SEAT_PERMISSIONS)
 }
 
 pub(super) fn remove_profile(session: &Session) {
@@ -277,10 +455,10 @@ fn remove(profile: &Path) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::{Read, Write};
     use std::os::unix::fs::PermissionsExt;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::time::{Duration, Instant};
 
     use foundry_proto::factory::IdentityKey;
@@ -316,6 +494,7 @@ mod tests {
             conversation: conversation.map(str::to_owned),
             first: first.map(str::to_owned),
             account: account(Path::new("/accounts/one"), key),
+            start_in: None,
         }
     }
 
@@ -326,6 +505,24 @@ mod tests {
 
     fn command() -> Vec<String> {
         vec!["codex".into()]
+    }
+
+    #[test]
+    fn a_launch_starts_in_the_worktree_unless_it_names_its_own_folder() {
+        let worktree = Path::new("/trees/one");
+        let person = launch(None, None, None);
+        assert_eq!(person.folder(worktree), worktree);
+
+        for conversation in [None, Some("7d1a")] {
+            let seat = Launch {
+                start_in: Some("/data/sessions/one/messages".into()),
+                ..launch(None, conversation, None)
+            };
+            assert_eq!(
+                seat.folder(worktree),
+                Path::new("/data/sessions/one/messages")
+            );
+        }
     }
 
     #[test]
@@ -502,6 +699,206 @@ mod tests {
         }
     }
 
+    pub(crate) fn seat_profile(
+        worktree: &Path,
+        messages: &Path,
+        program: &Path,
+        curl_config: &Path,
+    ) -> String {
+        Profile {
+            worktree: worktree.to_str().unwrap(),
+            curl_config,
+            effort: Some("high"),
+            bounds: Bounds::Seat {
+                messages: messages.to_str().unwrap(),
+                program: program.to_str().unwrap(),
+            },
+            key: Some(&Key {
+                value: SECRET.into(),
+                base_url: None,
+            }),
+        }
+        .text()
+        .unwrap()
+    }
+
+    mod seat {
+        use super::*;
+
+        #[test]
+        fn its_profile_is_told_from_a_persons() {
+            let home = tempfile::tempdir().unwrap();
+            let path = |name: &str| home.path().join(name);
+            seat(None).write(&path("seat")).unwrap();
+            Profile {
+                bounds: Bounds::Person { lessons: None },
+                ..seat(None)
+            }
+            .write(&path("person"))
+            .unwrap();
+
+            assert!(is_a_seats(&path("seat")));
+            assert!(!is_a_seats(&path("person")));
+            assert!(!is_a_seats(&path("gone")));
+        }
+
+        const SEAT: &str = include_str!("../../tests/fixtures/codex/seat.config.toml");
+        const SESSION: &str = "/data/sessions/one";
+        const MESSAGES: &str = "/data/sessions/one/messages";
+        const PROGRAM: &str = "/usr/lib/node_modules/@openai";
+        const DENY_REQUEST: &str = r#"cat >/dev/null; printf '%s' '{"hookSpecificOutput":{"decision":{"behavior":"deny","message":"A seat has no approvals."},"hookEventName":"PermissionRequest"}}'"#;
+        const REFUSE_PATCH: &str = r#"cat >/dev/null; printf '%s' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"A seat changes no files."}}'"#;
+
+        fn seat(key: Option<&Key>) -> Profile<'_> {
+            Profile {
+                worktree: WORKTREE,
+                curl_config: Path::new(CURL),
+                effort: Some("high"),
+                bounds: Bounds::Seat {
+                    messages: MESSAGES,
+                    program: PROGRAM,
+                },
+                key,
+            }
+        }
+
+        fn parsed(profile: &Profile<'_>) -> toml::Table {
+            profile.text().unwrap().parse().unwrap()
+        }
+
+        #[test]
+        fn it_grants_no_credential_no_secret_of_foundrys_and_no_account_folder() {
+            let (home, data) = (Path::new("/home/me"), "/data");
+            let account = home.join(".codex-accounts/key");
+            let mut shut = claude::credential_paths(home, std::slice::from_ref(&account));
+            shut.extend([home.join(".codex"), account, home.to_path_buf()]);
+            shut.extend(claude::foundry_secrets().into_iter().map(|pattern| {
+                let (folder, _) = pattern.split_once('*').unwrap_or((&pattern, ""));
+                PathBuf::from(format!("{data}{folder}"))
+            }));
+
+            let profile = parsed(&seat(None));
+            let files = profile["permissions"][SEAT_PERMISSIONS]["filesystem"]
+                .as_table()
+                .unwrap();
+
+            assert_eq!(files[":root"].as_str(), Some("deny"));
+            let granted: Vec<&str> = files
+                .iter()
+                .filter(|(path, access)| path.starts_with('/') && access.as_str() != Some("deny"))
+                .map(|(path, _)| path.as_str())
+                .collect();
+            assert_eq!(granted.len(), 3, "{granted:?}");
+            for path in &shut {
+                for granted in &granted {
+                    assert!(
+                        !path.starts_with(granted),
+                        "{granted} opens {}",
+                        path.display()
+                    );
+                }
+            }
+        }
+
+        fn filled(table: toml::Table) -> toml::Table {
+            table
+                .into_iter()
+                .map(|(name, value)| (name, filled_value(value)))
+                .collect()
+        }
+
+        fn filled_value(value: Value) -> Value {
+            match value {
+                Value::Table(table) => Value::Table(filled(table)),
+                Value::Array(entries) => {
+                    Value::Array(entries.into_iter().map(filled_value).collect())
+                }
+                Value::String(text) => Value::String(
+                    text.replace("@POST_HOOK@", &claude::post_command(Path::new(CURL)))
+                        .replace("@DENY_REQUEST@", DENY_REQUEST)
+                        .replace("@REFUSE_PATCH@", REFUSE_PATCH),
+                ),
+                other => other,
+            }
+        }
+
+        fn fixture(base_url: &str) -> toml::Table {
+            let mut table = filled(
+                SEAT.replace("@EFFORT@", "high")
+                    .replace("@WORKTREE@", WORKTREE)
+                    .replace("@SESSION@", SESSION)
+                    .replace("@CODEX_PROGRAM@", PROGRAM)
+                    .replace("@BASE_URL@", base_url)
+                    .parse()
+                    .unwrap(),
+            );
+            table["hooks"]["Interrupt"][0]["hooks"][0]["command"] = one_try(Path::new(CURL)).into();
+            table
+        }
+
+        #[test]
+        fn the_profile_that_ships_is_the_one_the_contract_runs() {
+            for (url, wanted) in [
+                (None, "https://api.openai.com/v1"),
+                (Some("https://own.example/v1"), "https://own.example/v1"),
+            ] {
+                assert_eq!(parsed(&seat(Some(&key(url)))), fixture(wanted));
+            }
+        }
+
+        #[test]
+        fn it_reads_four_places_and_nothing_else_and_trusts_only_its_messages() {
+            let key = key(None);
+            let profile = parsed(&seat(Some(&key)));
+
+            let files = profile["permissions"]["foundry-seat"]["filesystem"]
+                .as_table()
+                .unwrap();
+            let read: Vec<&str> = files
+                .iter()
+                .filter(|(_, access)| access.as_str() == Some("read"))
+                .map(|(place, _)| place.as_str())
+                .collect();
+            assert_eq!(read, [MESSAGES, PROGRAM, WORKTREE, ":minimal"]);
+            assert_eq!(files.len(), 5);
+            assert_eq!(files[":root"].as_str(), Some("deny"));
+            let trusted = profile["projects"].as_table().unwrap();
+            assert_eq!(trusted.keys().collect::<Vec<_>>(), [MESSAGES]);
+            assert!(!profile.contains_key("mcp_servers"));
+            assert!(!profile.contains_key("sandbox_mode"));
+        }
+
+        #[test]
+        fn it_never_holds_the_key() {
+            let key = key(None);
+            let text = seat(Some(&key)).text().unwrap();
+
+            assert!(!text.contains(SECRET));
+        }
+
+        #[test]
+        fn the_program_folder_holds_every_part_of_the_npm_package() {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let (bin, alone) = (root.join("bin"), root.join("alone"));
+            let script = root.join("lib/node_modules/@openai/codex/bin/codex.js");
+            for folder in [&bin, &alone, &script.parent().unwrap().to_path_buf()] {
+                std::fs::create_dir_all(folder).unwrap();
+            }
+            for program in [&script, &alone.join("codex")] {
+                std::fs::write(program, "").unwrap();
+                std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            std::os::unix::fs::symlink(&script, bin.join("codex")).unwrap();
+            let on = |folder: &Path| program_folder(&command(), Some(folder.as_os_str()));
+
+            assert_eq!(on(&bin), Some(root.join("lib/node_modules/@openai")));
+            assert_eq!(on(&alone), Some(alone.clone()));
+            assert_eq!(on(&root), None);
+            assert_eq!(program_folder(&[], Some(bin.as_os_str())), None);
+        }
+    }
+
     mod profile {
         use super::*;
 
@@ -510,7 +907,7 @@ mod tests {
                 worktree: WORKTREE,
                 curl_config: Path::new(CURL),
                 effort: Some("high"),
-                lessons,
+                bounds: Bounds::Person { lessons },
                 key,
             }
         }
@@ -701,7 +1098,7 @@ mod tests {
                 worktree: WORKTREE,
                 curl_config: curl,
                 effort: None,
-                lessons: None,
+                bounds: Bounds::Person { lessons: None },
                 key: None,
             };
             let table: toml::Table = profile.text().unwrap().parse().unwrap();
