@@ -840,7 +840,12 @@ impl Step<'_, '_> {
     }
 
     fn at_work(&self) -> Result<BuildStep, RunError> {
-        end_machine_wait(self.ctx, self.run, CauseStep::Advance)?;
+        if self.seen.gate_queue_holds {
+            let cause = Cause::new(CauseStep::Advance, progress::SESSION_AT_WORK);
+            write_machine_wait_over(self.ctx, self.run, &cause)?;
+        } else {
+            end_machine_wait(self.ctx, self.run, CauseStep::Advance)?;
+        }
         Ok(BuildStep::Running)
     }
 
@@ -1368,8 +1373,9 @@ fn advance_can_finish_questions(ctx: &RunContext<'_>, seen: &Seen) -> bool {
 /// whose stuck path the advance step began, one whose questions comment it began while it can
 /// still finish it (an idle session with its newest turn unread since the launch; it finishes
 /// them with the words it decided on). A pull
-/// request that was reported does not skip the run (spec, `limits.minutes`): the time a gate ran
-/// and the checks were waited for are already left out of [`Seen::worked_ms`].
+/// request that was reported does not skip the run (spec, `limits.minutes`): the time a gate ran,
+/// the run waited in the gate queue and the checks were waited for are already left out of
+/// [`Seen::worked_ms`].
 fn time_limit_at(
     ctx: &RunContext<'_>,
     run: &RunId,

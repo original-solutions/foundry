@@ -13,9 +13,10 @@
 //! Where it differs from the runner:
 //!
 //! - `worked_ms` counts the time in `triage` and `building`, less the time a gate ran (from its
-//!   `gate_checkout`) and the time the required checks were waited for (from the `gate-passed`
-//!   step, or an attempt gated in CI's `ci-waiting` step), through
-//!   [`elapsed_ms`](crate::factory::text::elapsed_ms), so a clock that stepped back adds nothing.
+//!   `gate_checkout`), the time the run waited in the gate queue (from its `gate-queued` step) and
+//!   the time the required checks were waited for (from the `gate-passed` step, or an attempt
+//!   gated in CI's `ci-waiting` step), through [`elapsed_ms`](crate::factory::text::elapsed_ms),
+//!   so a clock that stepped back adds nothing.
 //!   The runner stops counting once a pull request is reported; Foundry does not (spec,
 //!   `limits.minutes`), so a session that hangs on a gate failure sent back still counts.
 //! - A model is read as the launch line records it, `model_instance`, `model` and
@@ -46,6 +47,7 @@ use crate::factory::worker::{FleetView, Target};
 
 /// The cause reason of a re-gate's `gate-passed` step with nothing cut short before it to repair.
 pub const GATE_PASSED_CLEAN: &str = "gate-passed-clean";
+pub const SESSION_AT_WORK: &str = "session-at-work";
 /// The cause reason of the `checks_read` line written when the wait for the checks ran out.
 pub const CHECKS_TIMED_OUT: &str = "checks-timed-out";
 
@@ -349,14 +351,15 @@ pub struct Seen {
     /// Every branch a `branch_bound` line names: a branch the session made, whose pull request `advance` bound.
     pub bound_branches: Vec<String>,
     /// Milliseconds spent in `triage` and `building` in stints that have ended, less the time a
-    /// gate ran and the time the required checks were waited for.
+    /// gate ran, the time spent in the gate queue and the time the required checks were waited for.
     pub worked_ms: u64,
     /// The periods `worked_ms` is made of since the last time a pull request came back to
     /// building, as (start, end) in milliseconds.
     pub worked_periods: Vec<(u64, u64)>,
-    /// When the stint that is running began; `None` when the run is not working, or a gate or a
-    /// wait for checks is running.
+    /// When the stint that is running began; `None` when the run is not working, or a gate, a
+    /// wait in the gate queue or a wait for checks is running.
     pub working_since: Option<u64>,
+    pub gate_queue_holds: bool,
     /// The attempts that have a `gate_command` line.
     pub command_attempts: BTreeSet<u32>,
     /// The attempts that were sent back into the session.
@@ -712,9 +715,10 @@ impl Waits {
     }
 }
 
-/// The time a run has worked, counted in stints. A gate running, or the required checks being
-/// waited for, `hold`s the clock: the stint so far is added and nothing counts until the hold
-/// ends. Every span goes through [`elapsed_ms`], so a clock that stepped back adds nothing.
+/// The time a run has worked, counted in stints. A gate running, a wait in the gate queue, or the
+/// required checks being waited for, `hold`s the clock: the stint so far is added and nothing
+/// counts until the hold ends. Every span goes through [`elapsed_ms`], so a clock that stepped
+/// back adds nothing.
 #[derive(Default)]
 struct Worked {
     ms: u64,
@@ -722,12 +726,14 @@ struct Worked {
     /// The periods `ms` was added from since the last reset, as (start, end).
     periods: Vec<(u64, u64)>,
     woken: bool,
+    queued: bool,
 }
 
 impl Worked {
     /// Adds the stint that is running up to `at`, and stops counting.
     fn stop(&mut self, at: u64) {
         self.woken = false;
+        self.queued = false;
         if let Some(since) = self.since.take() {
             let spent = elapsed_ms(since, at);
             if spent > 0 {
@@ -742,6 +748,15 @@ impl Worked {
         self.stop(at);
     }
 
+    fn queue(&mut self, at: u64) {
+        self.hold(at);
+        self.queued = true;
+    }
+
+    fn queue_holds(&self) -> bool {
+        self.queued && self.since.is_none()
+    }
+
     fn resume(&mut self, at: u64) {
         if self.since.is_none() {
             self.since = Some(at);
@@ -751,7 +766,9 @@ impl Worked {
 
     fn turn_read(&mut self, at: u64) {
         if self.woken {
+            let queued = self.queued;
             self.stop(at);
+            self.queued = queued;
         }
     }
 }
@@ -1054,6 +1071,16 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 if matches!(typed, Step::CiWaiting { .. }) {
                     // An attempt gated in CI waits for its checks: the time is the factory's.
                     worked.hold(ms);
+                }
+                if matches!(typed, Step::GateQueued { .. }) {
+                    worked.queue(ms);
+                }
+                if typed == Step::MachineWaitOver
+                    && worked.queue_holds()
+                    && working(seen.state)
+                    && cause_text(&event.cause, "reason") == Some(SESSION_AT_WORK)
+                {
+                    worked.resume(ms);
                 }
                 if let Some(waiting) = ci_waiting_of(&typed) {
                     ci_attempts.insert(waiting.attempt);
@@ -1616,6 +1643,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
         (Some(k), Some(open)) if open.is_empty() => Some(k),
         _ => None,
     };
+    seen.gate_queue_holds = worked.queue_holds() && working(seen.state);
     seen.worked_ms = worked.ms;
     seen.worked_periods = worked.periods;
     seen.working_since = worked.since;
