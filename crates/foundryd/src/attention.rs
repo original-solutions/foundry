@@ -1534,9 +1534,12 @@ impl Attention {
             items.extend(source.items(&fleet));
         }
         items.sort_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
+        for item in &mut items {
+            item.card = item.raised_at.map(|at| format!("{}@{}", item.id, at.0));
+        }
         let (dismissed, items) = items
             .into_iter()
-            .partition(|item| fleet.settings.dismissed.contains(&item.id));
+            .partition(|item| fleet.settings.dismissed.contains(item.card()));
         Ok(Listed { items, dismissed })
     }
 }
@@ -1754,14 +1757,20 @@ impl Attention {
             .map_err(Refusal::Edit)
     }
 
-    pub async fn retry(&self, id: &str, carried: bool) -> Result<Retry, Refusal> {
-        let items = self
-            .items()
+    async fn standing(&self, id: &str) -> Result<Item, Refusal> {
+        let Listed { items, dismissed } = self
+            .listed()
             .await
             .map_err(|e| Refusal::Failed(e.to_string()))?;
-        let Some(item) = items.iter().find(|item| item.id == id) else {
-            return Err(Refusal::Missing(format!("no attention item {id:?}")));
-        };
+        items
+            .into_iter()
+            .chain(dismissed)
+            .find(|item| item.id == id)
+            .ok_or_else(|| Refusal::Missing(format!("no attention item {id:?}")))
+    }
+
+    pub async fn retry(&self, id: &str, carried: bool) -> Result<Retry, Refusal> {
+        let item = self.standing(id).await?;
         let run = match id
             .strip_prefix("run_stuck:")
             .and_then(|run| run.parse::<RunId>().ok())
@@ -1835,13 +1844,7 @@ impl Attention {
         carried: bool,
         machine: MachineId,
     ) -> Result<Acted, Refusal> {
-        let items = self
-            .items()
-            .await
-            .map_err(|e| Refusal::Failed(e.to_string()))?;
-        let Some(item) = items.iter().find(|item| item.id == id) else {
-            return Err(Refusal::Missing(format!("no attention item {id:?}")));
-        };
+        let item = self.standing(id).await?;
         let stopped = [
             ("run_needs_info:", Kind::RunNeedsInfo),
             ("run_stuck:", Kind::RunStuck),
@@ -4051,6 +4054,29 @@ mod tests {
                     "{}: 1\r\nContent-Type: application/json\r\n",
                     crate::sync::call::CARRIED
                 )
+            }
+
+            #[tokio::test]
+            async fn a_dismissed_runs_draft_can_still_be_sent_or_left() {
+                for (act, does) in acts() {
+                    let desk = desk(None);
+                    let peer = MachineId::random();
+                    let (served, id) =
+                        at_desk(Some(desk.clone()), HeldUpKind::NeedsInfo, peer).await;
+                    let (status, body) = served.call("POST", &path(&id, "dismiss")).await;
+                    assert_eq!(status, 204, "{act}: {body}");
+                    assert_eq!(served.dismissed(), BTreeSet::from([id.clone()]));
+                    let (status, body) = served.call("POST", &path(&id, act)).await;
+                    assert_eq!(status, 204, "{act}: {body}");
+                    let done: Vec<Act> = desk
+                        .acts
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .map(|a| a.1.clone())
+                        .collect();
+                    assert_eq!(done, [does]);
+                }
             }
 
             mod director_held {
@@ -7382,6 +7408,81 @@ mod tests {
             let second = served.overwritten_id();
             assert_ne!(first, second);
             assert!(listed(&served, "items").await.contains(&second));
+        }
+
+        fn stopped_at(at: u64) -> HeldUp {
+            HeldUp {
+                held_since: Some(at),
+                ..held_up(12, HeldUpKind::Stuck, "no")
+            }
+        }
+
+        async fn cards_of(served: &Served, list: &str) -> Vec<String> {
+            let (status, body) = served.call("GET", "/api/attention").await;
+            assert_eq!(status, 200, "{body}");
+            let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let named = json[list].as_array().unwrap().iter();
+            named
+                .map(|item| item["card"].as_str().unwrap_or("none").to_owned())
+                .collect()
+        }
+
+        #[tokio::test]
+        async fn a_dismissed_stop_stays_gone_and_a_later_stop_of_the_same_run_shows() {
+            let (served, id) = served_holding(None, stopped_at(7), |_, _| {}).await;
+            let first = format!("{id}@7");
+            assert!(cards_of(&served, "items").await.contains(&first));
+            let (status, body) = post(&served, &first, "dismiss").await;
+            assert_eq!(status, 204, "{body}");
+            assert_eq!(cards_of(&served, "dismissed").await, [first]);
+            assert!(!listed(&served, "items").await.contains(&id));
+
+            let project = served.store.lock().unwrap().settings().unwrap().projects[0].id;
+            let mut status = holding(project, 1, 1);
+            status.held_up.push(stopped_at(8));
+            let record = FactoryRecord {
+                owner: served.me,
+                version: 2,
+                body: FactoryBody::Status(status),
+            };
+            let applied = served
+                .store
+                .lock()
+                .unwrap()
+                .apply_factory(&record, served.me);
+            applied.unwrap();
+            assert!(
+                cards_of(&served, "items")
+                    .await
+                    .contains(&format!("{id}@8"))
+            );
+            assert!(listed(&served, "dismissed").await.is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_card_with_no_time_is_named_by_its_id() {
+            let served = Served::new(with_overwritten).await;
+            assert_eq!(cards_of(&served, "items").await, ["none", "none"]);
+        }
+
+        #[tokio::test]
+        async fn a_dismissed_stuck_run_can_still_be_retried() {
+            use crate::factory::github::Answer;
+            let tracker = approving(crate::factory::github::FakeTracker::answering([
+                labels(&["factory:stuck"]),
+                Answer::ok(""),
+            ]));
+            let retrier = FakeRetrier::new(Some(tracker.clone()));
+            let (served, id) = served_holding(Some(retrier), stopped_at(7), |_, _| {}).await;
+            let (status, body) = post(&served, &format!("{id}@7"), "dismiss").await;
+            assert_eq!(status, 204, "{body}");
+            assert_eq!(
+                listed(&served, "dismissed").await,
+                std::slice::from_ref(&id)
+            );
+            let (status, body) = served.call("POST", &retry_path(&id)).await;
+            assert_eq!(status, 204, "{body}");
+            assert_eq!(tracker.fake.calls().len(), 2);
         }
 
         #[tokio::test]

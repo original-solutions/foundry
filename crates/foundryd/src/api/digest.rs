@@ -74,9 +74,10 @@ mod route {
 
     use foundry_proto::away::{ScheduleEvent, TrailEvent, TrailState};
     use foundry_proto::factory::{FactoryBody, FactoryRecord, RunId};
+    use foundry_proto::hex::Hex;
     use foundry_proto::ids::{MachineId, ProjectId, ScheduleId};
     use foundry_proto::record::{AnyRecord, Record};
-    use foundry_proto::settings::{Machine, Project};
+    use foundry_proto::settings::{Machine, Project, SharedSettings};
     use foundry_proto::units::EpochMs;
     use futures::future::BoxFuture;
     use serde_json::{Value, json};
@@ -235,6 +236,67 @@ mod route {
         assert_eq!(waiting.len(), 1, "{digest}");
         assert_eq!(waiting[0]["waiting_for"], "a permission");
         assert_eq!(read(T0).await["wedged_runs"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_dismissed_stuck_run_is_in_neither_list() {
+        let (_data, store) = open_store();
+        let (me, project) = (MachineId::random(), ProjectId::random());
+        let run = RunId::new("o/alpha", 7, 1).unwrap();
+        let settings = |change: &dyn Fn(&mut SharedSettings)| {
+            let mut store = store.lock().unwrap();
+            let mut held = store.settings().unwrap();
+            held.seq += 1;
+            change(&mut held);
+            store.apply_settings(held).unwrap();
+        };
+        settings(&|held| {
+            held.projects.push(Project {
+                id: project,
+                name: "alpha".into(),
+                repo: "https://github.com/o/alpha.git".into(),
+            });
+            held.machines.push(Machine {
+                id: me,
+                name: "forge-mac".into(),
+                address: "100.64.0.1".into(),
+                key: Hex::default(),
+            });
+            let on = json!({ "on": true, "logins": ["octocat"] });
+            let on = serde_json::from_value(on).unwrap();
+            held.project_factory.insert(project, on);
+        });
+        let reason = json!({ "reason": "the gate is red" });
+        put(&store, me, 1, &run, 1, T0, "stuck", reason, None);
+        let status = json!({
+            "project": project, "pass": 41, "holds": true, "generation": 3,
+            "not_holding": null, "idle": null, "owner_ignored": false,
+            "ready": [], "feedback_waiting": [], "runs": [], "held_up": [{
+                "run": run, "kind": "stuck", "reason": "the gate is red", "held_since": T0,
+            }],
+            "gate_infra": [], "finished": [], "foreign": [], "credential": null,
+        });
+        let record = FactoryRecord {
+            owner: me,
+            version: 2,
+            body: FactoryBody::Status(serde_json::from_value(status).unwrap()),
+        };
+        store.lock().unwrap().apply_factory(&record, me).unwrap();
+        let read = async || -> (usize, usize) {
+            let (status, body) = asked(me, &store, "/api/digest?since=0").await;
+            assert_eq!(status, 200, "{body}");
+            let digest: Value = serde_json::from_str(&body).unwrap();
+            let stuck = digest["needs_you"].as_array().unwrap().iter();
+            (
+                stuck.filter(|n| n["item"]["kind"] == "run_stuck").count(),
+                digest["wedged_runs"].as_array().unwrap().len(),
+            )
+        };
+        assert_eq!(read().await, (1, 1));
+        settings(&|held| {
+            held.dismissed.insert(format!("run_stuck:{run}@{T0}"));
+        });
+        assert_eq!(read().await, (0, 0));
     }
 
     #[tokio::test]

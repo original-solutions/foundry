@@ -14,6 +14,7 @@ use foundry_proto::settings::{
 use serde::Serialize;
 
 pub(super) const NUMBERED_KEPT: u64 = 128;
+pub(super) const DISMISSED_KEPT: usize = 256;
 
 pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSettings {
     let seq = held.seq.saturating_add(1);
@@ -67,6 +68,7 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
         *next.seen_mut(Family::Queue) = family_seen(held, Family::Queue);
         next.seen_mut(Family::Queue).insert(me, seq);
     }
+    forget_dismissed(held, &mut next, edit, me, seq);
     next.seen.insert(me, seq);
     if let Some(family) = key.setting().family().filter(|_| !queue_alone) {
         *next.seen_mut(family) = family_seen(held, family);
@@ -74,6 +76,79 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
     }
     next.seq = seq;
     next
+}
+
+fn forget_dismissed(
+    held: &SharedSettings,
+    next: &mut SharedSettings,
+    edit: &Edit,
+    me: MachineId,
+    seq: u64,
+) {
+    let forgotten = match edit {
+        Edit::RemoveMachine { id } => dismissed_about(next, &id.to_string()),
+        Edit::RemoveProject { id } => dismissed_about(next, &id.to_string()),
+        Edit::SetDismissed {
+            dismissed: true, ..
+        } => dismissed_beyond_kept(next),
+        _ => return,
+    };
+    if forgotten.is_empty() {
+        return;
+    }
+    for card in forgotten {
+        let key = StampKey::Setting(SettingKey::Dismissed(card));
+        put(next, &key, None, Stamp::NONE);
+    }
+    *next.seen_mut(Family::Dismissed) = family_seen(held, Family::Dismissed);
+    next.seen_mut(Family::Dismissed).insert(me, seq);
+}
+
+fn dismissed_cards(settings: &SharedSettings) -> BTreeSet<String> {
+    let stamped = settings.stamps.keys().filter_map(|key| match key {
+        StampKey::Setting(SettingKey::Dismissed(card)) => Some(card.clone()),
+        _ => None,
+    });
+    settings.dismissed.iter().cloned().chain(stamped).collect()
+}
+
+fn subject(card: &str) -> &str {
+    card.split_once(':').map_or(card, |(_, subject)| subject)
+}
+
+fn dismissed_about(settings: &SharedSettings, id: &str) -> Vec<String> {
+    dismissed_cards(settings)
+        .into_iter()
+        .filter(|card| {
+            subject(card).strip_prefix(id).is_some_and(|rest| {
+                rest.is_empty() || rest.starts_with("__") || rest.starts_with('@')
+            })
+        })
+        .collect()
+}
+
+fn dismissed_beyond_kept(settings: &SharedSettings) -> Vec<String> {
+    let lasting: BTreeSet<String> = settings
+        .machines
+        .iter()
+        .map(|machine| machine.id.to_string())
+        .chain(
+            settings
+                .projects
+                .iter()
+                .map(|project| project.id.to_string()),
+        )
+        .collect();
+    let stamp = |card: &String| {
+        let key = StampKey::Setting(SettingKey::Dismissed(card.clone()));
+        settings.stamps.get(&key).copied().unwrap_or(Stamp::NONE)
+    };
+    let mut once: Vec<String> = dismissed_cards(settings)
+        .into_iter()
+        .filter(|card| !lasting.contains(subject(card)))
+        .collect();
+    once.sort_by_cached_key(|card| std::cmp::Reverse(stamp(card)));
+    once.split_off(once.len().min(DISMISSED_KEPT))
 }
 
 fn queue_choice(held: &SharedSettings, edit: &Edit) -> Option<(ProjectId, ProjectQueue)> {
@@ -689,6 +764,13 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
                 learning_removed(a, *project, *n),
                 learning_removed(b, *project, *n),
             ),
+            StampKey::Setting(setting @ SettingKey::Dismissed(_)) => {
+                let (seen_a, seen_b) = seen(setting);
+                (
+                    sa == Stamp::NONE && sb != Stamp::NONE && covers(seen_a, sb),
+                    sb == Stamp::NONE && sa != Stamp::NONE && covers(seen_b, sa),
+                )
+            }
             _ => (false, false),
         };
         let a_holds = match (ra, rb, sa.cmp(&sb)) {

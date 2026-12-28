@@ -14754,6 +14754,7 @@ mod tests {
         use foundry_proto::messages::DISMISSED_SINCE;
 
         use super::super::edit_rules::DISMISSED_CARD_MAX;
+        use super::super::merge::DISMISSED_KEPT;
         use super::*;
 
         const BEFORE: u16 = DISMISSED_SINCE - 1;
@@ -14829,6 +14830,63 @@ mod tests {
             for out in [merge(&gone, &back), merge(&back, &gone)] {
                 assert!(out.dismissed.is_empty());
                 assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
+            }
+        }
+
+        #[test]
+        fn removing_a_machine_or_a_project_forgets_the_cards_about_it() {
+            let mut held = base();
+            held.projects.push(project(7, "seven"));
+            let (gone_machine, gone_project) = (id(B), held.projects[0].id);
+            let forgotten = [
+                (
+                    Edit::RemoveMachine { id: gone_machine },
+                    vec![format!("machine_offline:{gone_machine}")],
+                ),
+                (
+                    Edit::RemoveProject { id: gone_project },
+                    vec![
+                        format!("factory_idle:{gone_project}"),
+                        format!("foreign_claim:{gone_project}__12"),
+                    ],
+                ),
+            ];
+            let kept = format!("machine_offline:{}", id(A));
+            for (remove, about) in forgotten {
+                let mut before = numbered(&held, &dismiss(&kept, true), id(A));
+                for card in &about {
+                    before = numbered(&before, &dismiss(card, true), id(A));
+                }
+                let after = numbered(&before, &remove, id(B));
+                assert_eq!(after.dismissed, cards(&[&kept]), "{remove:?}");
+                for card in &about {
+                    assert!(!after.stamps.contains_key(&key(card)), "{card}");
+                }
+                for out in [merge(&before, &after), merge(&after, &before)] {
+                    assert_eq!(out.dismissed, cards(&[&kept]), "{remove:?}");
+                }
+            }
+        }
+
+        #[test]
+        fn only_the_newest_one_off_cards_are_held_and_a_forgotten_one_does_not_return() {
+            let standing = format!("machine_offline:{}", id(A));
+            let run = |n: usize| format!("run_stuck:o__alpha__{n}__1@{n}");
+            let mut held = numbered(&base(), &dismiss(&standing, true), id(A));
+            held = numbered(&held, &dismiss(&run(0), true), id(A));
+            held = numbered(&held, &dismiss(&run(0), false), id(A));
+            for n in 1..=DISMISSED_KEPT {
+                held = numbered(&held, &dismiss(&run(n), true), id(A));
+            }
+            assert_eq!(held.dismissed.len(), DISMISSED_KEPT + 1);
+            assert!(!held.stamps.contains_key(&key(&run(0))));
+            let next = numbered(&held, &dismiss(&run(DISMISSED_KEPT + 1), true), id(A));
+            assert_eq!(next.dismissed.len(), DISMISSED_KEPT + 1);
+            assert!(next.dismissed.contains(&standing));
+            assert!(!next.dismissed.contains(&run(1)));
+            assert!(next.dismissed.contains(&run(2)));
+            for out in [merge(&held, &next), merge(&next, &held)] {
+                assert_eq!(out.dismissed, next.dismissed);
             }
         }
 

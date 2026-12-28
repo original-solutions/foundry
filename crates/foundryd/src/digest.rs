@@ -187,7 +187,7 @@ fn add_runs(
             let events = store.read(|store| store.run_events_unquoted(run));
             if let Some(events) = readable(events, format_args!("run {run}"))? {
                 let replaced = run.attempt() < newest[&run.issue()];
-                add_run(project, run, &events, replaced, digest);
+                add_run(project, run, &events, replaced, &settings.dismissed, digest);
             }
         }
     }
@@ -211,6 +211,7 @@ fn add_run(
     run: &RunId,
     events: &[RunEvent],
     replaced: bool,
+    dismissed: &BTreeSet<String>,
     digest: &mut Digest,
 ) {
     let told: Vec<(&RunEvent, Event)> = events
@@ -233,14 +234,17 @@ fn add_run(
         reason: None,
         squash: None,
     };
-    let wedged = after().find_map(|(_, event)| match event {
-        Event::Stuck { reason, .. } => Some(DigestRun {
-            code: recorded_code(&progress::read_progress(events)),
-            reason: reason.lines().next().map(redact),
-            ..listed()
-        }),
-        _ => None,
-    });
+    let stands = |e: &RunEvent| !dismissed.contains(&format!("{}:{run}@{}", Kind::RunStuck, e.ms));
+    let wedged = after()
+        .find_map(|(e, event)| match event {
+            Event::Stuck { reason, .. } => Some(stands(e).then(|| DigestRun {
+                code: recorded_code(&progress::read_progress(events)),
+                reason: reason.lines().next().map(redact),
+                ..listed()
+            })),
+            _ => None,
+        })
+        .flatten();
     let finished = after().find_map(|(e, event)| match event {
         Event::Finished { pr_end, .. } => Some((e, *pr_end)),
         _ => None,
@@ -724,6 +728,7 @@ mod digest {
                 issue_url: None,
                 pr_url: None,
                 retryable: false,
+                card: None,
                 approved_at: None,
                 raised_at: None,
                 sentence: None,
@@ -1128,6 +1133,26 @@ mod digest {
         );
         assert_eq!(issues(&digest.wedged_runs), expected);
         assert_eq!(issues(&digest.ended), expected);
+    }
+
+    #[test]
+    fn a_dismissed_stop_is_left_out_and_a_later_stop_of_the_run_is_listed() {
+        let night = Night::new();
+        night.project("alpha");
+        let run = run_of("alpha", 7, 1);
+        let stuck = |at| night.run(&run, at, "stuck", json!({ "reason": "x" }));
+        let dismiss = |at: u64| {
+            night.settings(|s| {
+                s.dismissed.insert(format!("run_stuck:{run}@{at}"));
+            });
+        };
+        stuck(AFTER);
+        dismiss(AFTER + 1);
+        assert_eq!(issues(&night.digest(&[]).wedged_runs), [("alpha", 7, 1)]);
+        dismiss(AFTER);
+        assert_eq!(night.digest(&[]).wedged_runs, []);
+        stuck(AFTER + 2);
+        assert_eq!(issues(&night.digest(&[]).wedged_runs), [("alpha", 7, 1)]);
     }
 
     #[test]

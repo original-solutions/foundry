@@ -95,12 +95,21 @@ pub struct Item {
     pub issue_url: Option<String>,
     pub pr_url: Option<String>,
     pub retryable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub card: Option<String>,
     #[serde(skip)]
     pub approved_at: Option<String>,
     #[serde(skip)]
     pub raised_at: Option<EpochMs>,
     #[serde(skip)]
     pub sentence: Option<String>,
+}
+
+impl Item {
+    pub fn card(&self) -> &str {
+        self.card.as_deref().unwrap_or(&self.id)
+    }
 }
 
 pub struct Fleet {
@@ -137,6 +146,7 @@ impl Fleet {
             issue_url: None,
             pr_url: None,
             retryable: false,
+            card: None,
             approved_at: None,
             raised_at: None,
             sentence: None,
