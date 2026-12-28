@@ -1587,6 +1587,8 @@ impl Inner {
                             .iter()
                             .all(|path| !path.exists())
                             && !crate::skills::folder(&data, record.body.id).exists()
+                            && !(never_prompted(&record.body)
+                                && antigravity::folder(&data, record.body.id).exists())
                     }
                     _ => false,
                 };
@@ -2250,6 +2252,7 @@ impl Inner {
                     self.secrets.get().cloned(),
                     self.session_keys().map(|(_, keys)| keys),
                 );
+                let never_prompted = never_prompted(body);
                 tokio::spawn(async move {
                     end_keys(keys, id).await;
                     harvesting.ended(wait, id).await;
@@ -2261,6 +2264,9 @@ impl Inner {
                         tracing::warn!(session = %id, "lessons: the session-end harvest outlasted {wait:?}, so it is abandoned");
                     }
                     end_skills(&data, id).await;
+                    if never_prompted {
+                        let _ = blocking(move || antigravity::remove_folder(&data, id)).await;
+                    }
                     remove_files(&dir, secrets.as_deref(), id).await;
                 });
             }
@@ -2423,6 +2429,10 @@ impl Inner {
         *cursor = newest;
         Ok(exit)
     }
+}
+
+fn never_prompted(session: &Session) -> bool {
+    session.provider == Provider::Antigravity && session.conversation.is_none()
 }
 
 async fn end_skills(data: &Path, id: SessionId) {
