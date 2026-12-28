@@ -579,7 +579,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         sessions::Config {
             claude: claude.clone(),
             codex: codex.clone(),
-            agy,
+            agy: agy.clone(),
             foundryd: service_path(&home, &exe),
             claude_json,
             hook_port: port,
@@ -656,7 +656,9 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         terminals.clone(),
         coordinator.clone(),
     )
-    .with_codex(codex.clone());
+    .with_codex(codex.clone())
+    .with_agy(agy.clone());
+    let agy_watch = crate::factory::held::AntigravityWatch::new(agy, sign_ins.agy_changed());
     let sign_in_reconcile = sign_ins.clone().keep_order();
     #[cfg(test)]
     let held_sign_ins = sign_ins.clone();
@@ -905,6 +907,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 sessions.link_check(),
                 claude,
                 codex,
+                agy_watch,
                 home.clone(),
                 freshness.clone(),
             )),
@@ -2389,6 +2392,70 @@ mod tests {
             assert_runs_codex_as(&node, &named);
         }
 
+        mod the_antigravity_command {
+            use foundry_proto::factory::Provider;
+
+            use super::*;
+            use crate::accounts::antigravity_sign_in::{StandIn, until};
+
+            #[tokio::test]
+            async fn is_agy_unless_a_seam_names_another() {
+                let dir = tempfile::tempdir().unwrap();
+                make_home(&dir.path().join("data")).unwrap();
+                let node = built(dir.path()).await;
+                assert_eq!(node.sign_ins.agy(), Some(["agy".to_owned()].as_slice()));
+
+                let other = tempfile::tempdir().unwrap();
+                make_home(&other.path().join("data")).unwrap();
+                let named = vec!["fake-agy".to_owned(), "--script".to_owned()];
+                let seams = Seams {
+                    agy: Some(named.clone()),
+                    ..Seams::default()
+                };
+                let home = other.path();
+                let node = built_with(home, home.join("foundry-holder"), None, seams).await;
+                assert_eq!(node.sign_ins.agy(), Some(named.as_slice()));
+            }
+
+            #[tokio::test]
+            async fn is_read_again_at_once_when_a_built_nodes_sign_in_says_it_changed() {
+                let dir = tempfile::tempdir().unwrap();
+                let home = dir.path();
+                make_home(&home.join("data")).unwrap();
+                let agy = StandIn::new(home);
+                let seams = Seams {
+                    claude: Some(vec!["false".into()]),
+                    codex: Some(vec![home.join("no-codex").display().to_string()]),
+                    agy: Some(agy.command()),
+                    ..Seams::default()
+                };
+                let node = built_with(home, home.join("foundry-holder"), None, seams).await;
+                let (_, watch) = node
+                    .services
+                    .into_iter()
+                    .find(|(name, _)| *name == "the logins and skill this machine holds")
+                    .unwrap();
+                let watch = tokio::spawn(watch);
+                let says = |signed_in: bool| {
+                    let held = node.store.lock().unwrap().held(node.me).unwrap();
+                    held.is_some_and(|held| {
+                        matches!(held.agents.as_slice(), [agent]
+                            if agent.provider == Provider::Antigravity
+                                && agent.signed_in == Some(signed_in))
+                    })
+                };
+                until("signed out", || says(false)).await;
+
+                agy.signs_in();
+                node.sign_ins
+                    .agy_changed()
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+
+                until("signed in", || says(true)).await;
+                watch.abort();
+            }
+        }
+
         #[tokio::test]
         async fn the_agy_command_is_agy_unless_a_seam_names_another() {
             let dir = tempfile::tempdir_in("/tmp").unwrap();
@@ -2829,6 +2896,7 @@ mod tests {
                     seams: Seams {
                         claude: Some(vec!["echo".into(), "2.1.300 (Claude Code)".into()]),
                         codex: Some(vec![stand_in.display().to_string()]),
+                        agy: Some(vec!["/nonexistent/agy".into()]),
                         ..Seams::default()
                     },
                     ..config(dir.path())

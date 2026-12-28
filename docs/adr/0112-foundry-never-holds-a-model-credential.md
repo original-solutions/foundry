@@ -21,6 +21,7 @@ An API key is not a subscription. The vendor issues it to be put in a program, a
 
 - The vendor's CLI holds a subscription's credential (A2). Each sign-in is its own Claude Code configuration directory, `$FOUNDRY_HOME/accounts/<local id>`, made by the unmodified `claude auth login` in an ordinary terminal with `CLAUDE_CONFIG_DIR` set to it. The person finishes the sign-in in Anthropic's flow, in their browser. Foundry starts the sign-in and reads the status. It never reads, copies or sends a token.
 - Codex holds its own credential in the same way. Each sign-in is a folder with `CODEX_HOME` set to it, made by the unmodified `codex login`. Foundry reads only the exit code of `codex login status`, and never opens `auth.json`. When an account is signed in again, Foundry also compares the file's inode and time of change from before and after, because a sign-in the person cancelled leaves the old login, which still passes the status check. A cancel makes the same comparison once it has closed the terminal. When Codex had already replaced the login, the cancel is answered 409 and the sign-in goes on to its status check, because Foundry holds no copy of the old login to put back. A cancel after that check has failed is answered 200, and the failure keeps its reason (amended 2026-12-28).
+- Antigravity holds its own credential, and Foundry reads only the exit code of `agy login --status`. A machine has one sign-in, made by the unmodified `agy --no-server` in an ordinary terminal, and the person finishes it in Google's flow. Foundry never opens the file that holds the sign-in, and drops the text the status command prints, because it has the person's email address. It writes no `AccountRecord` for it: a machine says only whether it is signed in.
 - What Foundry reads from `claude auth status --json` is an allowlist: `loggedIn`, `email`, `orgId`, `subscriptionType` and `planTier`. The raw JSON is never stored or logged, and no field of an `AccountRecord` holds a secret.
 - A start uses one account, picked by one rule (A6): the account the person picked, if any. Otherwise the first identity in the preference order that is not Disabled and has a sign-in on the target machine. That sign-in must be Ready, or the start is refused with the reason. A sign-in that is Signed out, At limit or Failed is never skipped, so no start moves to a second account because the first cannot be used. The factory follows the same rule with no pick, and a refusal pauses its run.
 - At limit (A10) is set when a session on that sign-in sends `StopFailure` with `"error": "rate_limit"`, and cleared by the next completed model turn on that sign-in. "Try again" lets one start go ahead on the same account and leaves At limit in place until that turn completes. An `auth status` check never clears it. Nothing supplies a reset time, so there is no timed clear.
@@ -31,9 +32,10 @@ An API key is not a subscription. The vendor issues it to be put in a program, a
 ## Code
 
 - `crates/foundryd/src/secrets.rs`: `storable`, `is_hidden_name`
-- `crates/foundryd/src/accounts.rs`: `SignIns`, `start_codex`, `works_again`, `live_of`, `removed_of`, `sweep`
+- `crates/foundryd/src/accounts.rs`: `SignIns`, `start_codex`, `start_antigravity`, `works_again`, `live_of`, `removed_of`, `sweep`
 - `crates/foundry-proto/src/factory.rs`: `read_auth_status`, `RawAuthStatus`, `AuthStatus`, `SignIn`, `AccountRecord`, `AtLimit`, `AccountKind`
 - `crates/foundryd/src/claude_auth.rs`: `CONFIG_DIR_VAR`
+- `crates/foundryd/src/antigravity.rs`: `agy_env`, `AgyEnv`
 - `crates/foundryd/src/codex_auth.rs`: `HOME_VAR`, `CONFIG`, `login_argv`, `login_file`, `signed_in`
 - `crates/foundryd/src/sessions/claude.rs`: `rule`, `chosen`, `judged`, `barred`, `Refusal`, `Refusal::AtLimit`, `TurnEnd`, `after_turn`, `status_after`, `codex_answer`, `check_codex`
 - `crates/foundryd/src/sessions/hooks.rs`: `RATE_LIMIT`, `limit_by`

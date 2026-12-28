@@ -17,15 +17,17 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    AgentCan, AgentHeld, ClaudeCode, FactoryBody, GatewayKeys, GatewayUrlSource, HostKind,
-    KeysMode, MachineHeld, Provider, SessionKeys,
+    AgentCan, AgentHeld, AgentHeldModel, ClaudeCode, FactoryBody, GatewayKeys, GatewayUrlSource,
+    HostKind, KeysMode, MachineHeld, Provider, SessionKeys,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 
+use crate::antigravity::{AgyEnv, AgyRead, agy_env, agy_read};
 use crate::clock::Clock;
 use crate::codex_models::{self, CODEX_READ_HOME, CodexRead};
 use crate::factory::cutoff::CUT_OFF_AFTER;
@@ -329,6 +331,95 @@ impl CodexWatch {
     }
 }
 
+pub(crate) struct AntigravityWatch {
+    command: Vec<String>,
+    changed: Arc<AtomicBool>,
+    asked: bool,
+    read: CliRead<AgyRead>,
+    signed_in: Option<bool>,
+    running: Option<tokio::task::JoinHandle<(AgyEnv, Result<AgyRead, String>)>>,
+}
+
+impl AntigravityWatch {
+    pub(crate) fn new(command: Vec<String>, changed: Arc<AtomicBool>) -> Self {
+        Self {
+            command,
+            changed,
+            asked: false,
+            read: CliRead::default(),
+            signed_in: None,
+            running: None,
+        }
+    }
+
+    fn asked(&mut self) -> bool {
+        let asked = self.running.is_none() && self.changed.swap(false, Ordering::SeqCst);
+        self.asked |= asked;
+        asked
+    }
+
+    fn begin_when_due(&mut self, now: Duration, found: Option<Binary>) {
+        self.asked();
+        if found.is_none() {
+            self.asked = false;
+            self.read = CliRead::default();
+            self.signed_in = None;
+            self.running = None;
+            return;
+        }
+        if self.running.is_none() && (self.asked || self.read.due(now, &found)) {
+            self.asked = false;
+            self.read.begun(found);
+            let command = self.command.clone();
+            self.running = Some(tokio::spawn(async move {
+                let env = agy_env(&command).await;
+                (env, agy_read(&command, &env).await)
+            }));
+        }
+    }
+
+    fn finished(&self) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(tokio::task::JoinHandle::is_finished)
+    }
+
+    async fn read_finished(&mut self, now: Duration) {
+        if let Some(done) = self.running.take_if(|running| running.is_finished()) {
+            let done = done.await.map(|(env, read)| {
+                self.signed_in = env.signed_in.or(self.signed_in);
+                read
+            });
+            let read = joined("the read of agy", done);
+            let no_models = read.as_ref().is_ok_and(|read| read.models.is_empty());
+            self.read.read(read, now);
+            if no_models && self.signed_in == Some(true) {
+                self.read.next_at = Some(now + UNKNOWN_AFTER);
+            }
+        }
+    }
+
+    fn held(&self) -> Option<AgentHeld> {
+        let known = self.read.known.as_ref();
+        (known.is_some() || self.signed_in.is_some()).then(|| AgentHeld {
+            provider: Provider::Antigravity,
+            version: known.map(|read| read.version.clone()),
+            models: known
+                .map(|read| read.models.as_slice())
+                .unwrap_or_default()
+                .iter()
+                .map(|model| AgentHeldModel {
+                    model: model.clone(),
+                    efforts: Vec::new(),
+                })
+                .collect(),
+            seat: AgentCan::default(),
+            build: AgentCan::default(),
+            signed_in: self.signed_in,
+        })
+    }
+}
+
 /// Keeps this machine's [`MachineHeld`] record current, for ever.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run(
@@ -342,6 +433,7 @@ pub(crate) async fn run(
     links: LinkCheck,
     claude: Vec<String>,
     codex: Vec<String>,
+    agy: AntigravityWatch,
     data: PathBuf,
     freshness: Arc<Freshness>,
 ) {
@@ -364,6 +456,7 @@ pub(crate) async fn run(
         Some(links),
         claude,
         codex,
+        agy,
         Some(data),
         crate::clock::system(),
         Some(freshness),
@@ -390,6 +483,7 @@ pub(crate) async fn run_with(
     links: Option<LinkCheck>,
     claude: Vec<String>,
     codex: Vec<String>,
+    mut agy: AntigravityWatch,
     data: Option<PathBuf>,
     clock: Arc<dyn Clock>,
     freshness: Option<Arc<Freshness>>,
@@ -460,6 +554,7 @@ pub(crate) async fn run_with(
             probed_at = Some(checked);
         }
         codex.read_finished(checked).await;
+        agy.read_finished(checked).await;
         sandbox.read_finished().await;
         sandbox.begin_when_due(&clock);
         let able = sandbox.able.as_ref().copied().map_err(Unable::said);
@@ -476,8 +571,12 @@ pub(crate) async fn run_with(
         let (last, claude_code, agents, commands, path) = (
             written.clone().filter(|_| !rewrite),
             claude_read.held(),
-            codex.held(),
-            [claude.clone(), codex.command.clone()],
+            codex
+                .held()
+                .into_iter()
+                .chain(agy.held())
+                .collect::<Vec<_>>(),
+            [claude.clone(), codex.command.clone(), agy.command.clone()],
             search.clone(),
         );
         let epoch = reader.pool_epoch();
@@ -495,7 +594,7 @@ pub(crate) async fn run_with(
                         })
                 })
             });
-            let [_, codex_command] = &commands;
+            let [_, codex_command, _] = &commands;
             let unread = unread_agents(&agents, codex_command, path.as_deref());
             let held = check(
                 &store,
@@ -518,13 +617,14 @@ pub(crate) async fn run_with(
             (review, held, found)
         })
         .await
-        .map(|(review, held, [found, codex_found])| {
+        .map(|(review, held, [found, codex_found, agy_found])| {
             note_review(&mut unable, review);
             if reading.is_none() && claude_read.due(checked, &found) {
                 claude_read.begun(found);
                 reading = Some(read_in_background(&claude, &clock));
             }
             codex.begin_when_due(checked, codex_found, &clock);
+            agy.begin_when_due(checked, agy_found);
             held
         }) {
             Ok(Ok(held)) => {
@@ -556,6 +656,8 @@ pub(crate) async fn run_with(
                 .is_some_and(tokio::task::JoinHandle::is_finished)
             && !sandbox.finished()
             && !codex.finished()
+            && !agy.finished()
+            && !agy.asked()
         {
             let Some(read) = reading.as_mut() else {
                 tokio::time::sleep(POLL).await;
@@ -869,6 +971,14 @@ impl Kept for ClaudeVersion {
     }
 }
 
+impl Kept for AgyRead {
+    const WHAT: &'static str = "Antigravity's version";
+
+    fn version(&self) -> String {
+        self.version.clone()
+    }
+}
+
 impl Kept for CodexRead {
     const WHAT: &'static str = "Codex's version";
 
@@ -961,7 +1071,7 @@ fn python_can_review(version: &str) -> bool {
 
 #[cfg(test)]
 #[cfg(not(macos_check))]
-mod tests {
+pub(crate) mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -1124,6 +1234,7 @@ mod tests {
             links,
             claude,
             codex,
+            AntigravityWatch::new(Vec::new(), Arc::default()),
             Some(dir.path().to_path_buf()),
             clock.clone(),
             Some(freshness.clone()),
@@ -1873,6 +1984,7 @@ mod tests {
             None,
             Vec::new(),
             Vec::new(),
+            AntigravityWatch::new(Vec::new(), Arc::default()),
             None,
             clock.clone(),
             None,
@@ -2845,6 +2957,7 @@ mod tests {
                 None,
                 Vec::new(),
                 Vec::new(),
+                AntigravityWatch::new(Vec::new(), Arc::default()),
                 None,
                 clock.clone(),
                 None,
@@ -2887,6 +3000,7 @@ mod tests {
                 None,
                 Vec::new(),
                 Vec::new(),
+                AntigravityWatch::new(Vec::new(), Arc::default()),
                 None,
                 Arc::new(FakeClock::new()),
                 None,
@@ -3467,6 +3581,275 @@ mod tests {
         }
     }
 
+    pub(crate) mod antigravity_agent {
+        use super::*;
+        use crate::accounts::antigravity_sign_in::{EMAIL, StandIn, until};
+        use crate::test_log::Logged;
+
+        pub(crate) struct Machine {
+            store: Arc<Mutex<Store>>,
+            me: MachineId,
+            clock: Arc<FakeClock>,
+            task: tokio::task::JoinHandle<()>,
+        }
+
+        impl Drop for Machine {
+            fn drop(&mut self) {
+                self.task.abort();
+            }
+        }
+
+        impl Machine {
+            pub(crate) fn new(
+                store: Arc<Mutex<Store>>,
+                me: MachineId,
+                agy: Vec<String>,
+                changed: Arc<AtomicBool>,
+            ) -> Self {
+                let clock = Arc::new(FakeClock::new());
+                let task = tokio::spawn(run_with(
+                    store.clone(),
+                    me,
+                    Arc::new(crate::secrets::MemorySecrets::default()),
+                    None,
+                    keys_in(KeysMode::Static),
+                    unread(),
+                    None,
+                    None,
+                    None,
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                    AntigravityWatch::new(agy, changed),
+                    None,
+                    clock.clone(),
+                    None,
+                ));
+                Self {
+                    store,
+                    me,
+                    clock,
+                    task,
+                }
+            }
+
+            fn agents(&self) -> Option<Vec<AgentHeld>> {
+                let held = lock(&self.store).held(self.me).unwrap();
+                held.map(|held| held.agents)
+            }
+
+            pub(crate) fn record(&self) -> String {
+                serde_json::to_string(&lock(&self.store).held(self.me).unwrap()).unwrap()
+            }
+
+            pub(crate) async fn holds(&self, wanted: &[AgentHeld]) {
+                until(&format!("{wanted:?}"), || {
+                    self.agents().as_deref() == Some(wanted)
+                })
+                .await;
+            }
+
+            async fn still_holds(&self, wanted: &[AgentHeld]) {
+                tokio::time::sleep(POLL * 5).await;
+                assert_eq!(self.agents().as_deref(), Some(wanted));
+            }
+        }
+
+        struct Rig {
+            _dir: tempfile::TempDir,
+            agy: StandIn,
+            changed: Arc<AtomicBool>,
+            machine: Machine,
+        }
+
+        fn rig(prepare: impl FnOnce(&StandIn)) -> Rig {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Store::open(dir.path().join("foundry.db")).unwrap();
+            let agy = StandIn::new(dir.path());
+            prepare(&agy);
+            let changed = Arc::<AtomicBool>::default();
+            let machine = Machine::new(
+                Arc::new(Mutex::new(store)),
+                MachineId::random(),
+                agy.command(),
+                changed.clone(),
+            );
+            Rig {
+                _dir: dir,
+                agy,
+                changed,
+                machine,
+            }
+        }
+
+        pub(crate) fn entry(
+            version: Option<&str>,
+            models: &[&str],
+            signed_in: Option<bool>,
+        ) -> AgentHeld {
+            AgentHeld {
+                provider: Provider::Antigravity,
+                version: version.map(str::to_owned),
+                models: models
+                    .iter()
+                    .map(|model| AgentHeldModel {
+                        model: (*model).to_owned(),
+                        efforts: Vec::new(),
+                    })
+                    .collect(),
+                seat: AgentCan::default(),
+                build: AgentCan::default(),
+                signed_in,
+            }
+        }
+
+        pub(crate) fn signed_in() -> AgentHeld {
+            entry(Some("1.4.2"), &["gemini-a", "gemini-b"], Some(true))
+        }
+
+        pub(crate) fn signed_out() -> AgentHeld {
+            entry(Some("1.4.2"), &[], Some(false))
+        }
+
+        #[tokio::test]
+        async fn agy_is_one_entry_with_its_version_models_and_sign_in() {
+            let logged = Logged::everywhere();
+            let rig = rig(StandIn::signs_in);
+
+            rig.machine.holds(&[signed_in()]).await;
+
+            assert!(!rig.machine.record().contains(EMAIL));
+            assert!(!logged.text().contains(EMAIL));
+        }
+
+        #[tokio::test]
+        async fn a_machine_without_agy_has_no_entry() {
+            let rig = rig(StandIn::is_removed);
+
+            rig.machine.holds(&[]).await;
+            rig.changed.store(true, Ordering::SeqCst);
+
+            rig.machine.still_holds(&[]).await;
+            assert_eq!(rig.agy.asked(), 0);
+        }
+
+        #[tokio::test]
+        async fn a_sign_in_that_is_not_known_is_absent() {
+            let rig = rig(|agy| agy.status_exits(7));
+
+            rig.machine.holds(&[entry(Some("1.4.2"), &[], None)]).await;
+
+            assert!(!rig.machine.record().contains("signed_in"));
+        }
+
+        #[tokio::test]
+        async fn a_sign_in_made_elsewhere_is_seen_in_the_five_minute_round_with_its_models() {
+            let rig = rig(|_| ());
+            rig.machine.holds(&[signed_out()]).await;
+            rig.agy.signs_in();
+
+            rig.machine
+                .clock
+                .advance(CLAUDE_READ_EVERY - Duration::from_secs(1));
+            rig.machine.still_holds(&[signed_out()]).await;
+            rig.machine.clock.advance(CHECK_EVERY);
+
+            rig.machine.holds(&[signed_in()]).await;
+        }
+
+        #[tokio::test]
+        async fn a_change_that_is_said_is_read_with_the_models_at_once() {
+            let rig = rig(|_| ());
+            rig.machine.holds(&[signed_out()]).await;
+            rig.agy.signs_in();
+            rig.machine.still_holds(&[signed_out()]).await;
+
+            rig.changed.store(true, Ordering::SeqCst);
+
+            rig.machine.holds(&[signed_in()]).await;
+            let asked = rig.agy.asked();
+            rig.machine.still_holds(&[signed_in()]).await;
+            assert_eq!(rig.agy.asked(), asked, "it is read once");
+        }
+
+        #[tokio::test]
+        async fn a_change_said_during_a_read_is_read_after_it() {
+            let rig = rig(|agy| {
+                agy.signs_in();
+                agy.holds_its_answer();
+            });
+            until("the status is asked", || rig.agy.asked() == 1).await;
+            rig.agy.signs_out();
+            rig.changed.store(true, Ordering::SeqCst);
+            tokio::time::sleep(POLL * 3).await;
+
+            rig.agy.answers();
+
+            rig.machine.holds(&[signed_out()]).await;
+        }
+
+        #[tokio::test]
+        async fn a_failed_read_of_the_models_while_signed_in_is_tried_after_a_minute() {
+            let rig = rig(|agy| {
+                agy.signs_in();
+                agy.loses_its_models();
+            });
+            let without = entry(Some("1.4.2"), &[], Some(true));
+            rig.machine.holds(std::slice::from_ref(&without)).await;
+            rig.agy.finds_its_models();
+
+            rig.machine
+                .clock
+                .advance(UNKNOWN_AFTER - Duration::from_secs(1));
+            rig.machine.still_holds(&[without]).await;
+            rig.machine.clock.advance(CHECK_EVERY);
+
+            rig.machine.holds(&[signed_in()]).await;
+        }
+
+        #[tokio::test]
+        async fn a_status_that_cannot_be_read_keeps_the_last_known() {
+            let rig = rig(StandIn::signs_in);
+            rig.machine.holds(&[signed_in()]).await;
+            rig.agy.status_exits(7);
+            rig.agy.prints_version("agy 1.5.0");
+
+            rig.machine.clock.advance(CLAUDE_READ_EVERY);
+
+            let kept = entry(Some("1.5.0"), &["gemini-a", "gemini-b"], Some(true));
+            rig.machine.holds(&[kept]).await;
+        }
+
+        #[tokio::test]
+        async fn a_version_that_cannot_be_read_keeps_the_last_known_sign_in() {
+            let rig = rig(StandIn::signs_in);
+            rig.machine.holds(&[signed_in()]).await;
+            rig.agy.status_exits(7);
+            rig.agy.prints_version("no version here");
+            let asked = rig.agy.asked();
+            rig.machine.clock.advance(CLAUDE_READ_EVERY);
+            until("the status is asked", || rig.agy.asked() > asked).await;
+            rig.machine.still_holds(&[signed_in()]).await;
+
+            rig.machine.clock.advance(UNKNOWN_AFTER);
+
+            rig.machine.holds(&[entry(None, &[], Some(true))]).await;
+        }
+
+        #[tokio::test]
+        async fn an_agy_that_is_removed_takes_its_entry_with_it() {
+            let rig = rig(StandIn::signs_in);
+            rig.machine.holds(&[signed_in()]).await;
+            rig.agy.is_removed();
+
+            until("its entry is gone", || {
+                rig.machine.clock.advance(CHECK_EVERY);
+                rig.machine.agents().as_deref() == Some(&[])
+            })
+            .await;
+        }
+    }
+
     mod codex_agent {
         use foundry_proto::factory::{AgentCan, AgentHeld, AgentHeldModel, Provider};
 
@@ -3987,6 +4370,7 @@ mod tests {
                     None,
                     Vec::new(),
                     Vec::new(),
+                    AntigravityWatch::new(Vec::new(), Arc::default()),
                     None,
                     self.clock.clone(),
                     None,

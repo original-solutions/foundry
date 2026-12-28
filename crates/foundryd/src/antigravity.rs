@@ -164,6 +164,19 @@ fn command(agy: &[String], last: &[&str], ssh: bool) -> Option<Command> {
     Some(command)
 }
 
+pub fn in_folder(folder: String) -> Vec<String> {
+    in_folder_as(folder, cfg!(target_os = "linux"))
+}
+
+fn in_folder_as(folder: String, over_ssh: bool) -> Vec<String> {
+    let script = if over_ssh {
+        "cd \"$0\" && exec \"$@\""
+    } else {
+        "unset SSH_CONNECTION; cd \"$0\" && exec \"$@\""
+    };
+    vec!["sh".to_owned(), "-c".to_owned(), script.to_owned(), folder]
+}
+
 pub fn new_enough(version: &str) -> bool {
     numbers(version) >= numbers(OLDEST_VERSION)
 }
@@ -383,6 +396,49 @@ mod sign_in_status {
     #[test]
     fn each_try_has_ten_seconds() {
         assert_eq!(STATUS_WITHIN, Duration::from_secs(10));
+    }
+}
+
+#[cfg(test)]
+mod sign_in_folder {
+    use super::*;
+
+    fn seen(argv: &[String], folder: &std::path::Path) -> String {
+        let print = "printf '%s|%s|%s' \"$PWD\" \"${SSH_CONNECTION-unset}\" \"$*\"";
+        let output = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .args(["sh", "-c", print, "agy", "--first", "two words"])
+            .env(SSH_VAR, "inherited")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let printed = String::from_utf8(output.stdout).unwrap();
+        printed
+            .strip_prefix(&folder.display().to_string())
+            .unwrap_or_else(|| panic!("not in {}: {printed}", folder.display()))
+            .to_owned()
+    }
+
+    #[test]
+    fn a_command_runs_in_the_folder_and_only_over_ssh_keeps_the_ssh_variable() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap().join("it's a folder");
+        std::fs::create_dir(&folder).unwrap();
+        let name = folder.display().to_string();
+
+        for (over_ssh, wanted) in [
+            (true, "|inherited|--first two words"),
+            (false, "|unset|--first two words"),
+        ] {
+            let argv = in_folder_as(name.clone(), over_ssh);
+            assert_eq!(seen(&argv, &folder), wanted, "over ssh: {over_ssh}");
+        }
+        let here = if cfg!(target_os = "linux") {
+            "|inherited|--first two words"
+        } else {
+            "|unset|--first two words"
+        };
+        assert_eq!(seen(&in_folder(name), &folder), here);
     }
 }
 
