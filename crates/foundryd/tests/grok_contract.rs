@@ -18,7 +18,7 @@ use axum::routing::post;
 use bytes::Bytes;
 use foundry_holder::pty::{Pty, exit_code};
 use foundryd::sessions::claude::write_curl_config;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 
 const SWITCH: &str = "FOUNDRY_GROK_CONTRACT";
@@ -150,280 +150,121 @@ impl Launch<'_> {
     }
 }
 
-fn normalised(name: &str) -> String {
-    name.chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .collect::<String>()
-        .to_ascii_lowercase()
+type Ids = BTreeMap<&'static str, Vec<Value>>;
+static IDS: Mutex<Ids> = Mutex::new(Ids::new());
+
+const ID_FIELDS: [&str; 4] = ["session_id", "prompt_id", "tool_use_id", "subagent_id"];
+const TASK_LISTS: [&str; 2] = ["background_tasks", "session_crons"];
+const LISTED_AT_THE_TOP: [&str; 8] = [
+    "hook_event_name",
+    "reason",
+    "error",
+    "notification_type",
+    "tool_name",
+    "permission_mode",
+    "source",
+    "subagent_type",
+];
+const LISTED_IN_A_TASK_LIST: [&str; 2] = ["type", "status"];
+
+#[derive(Clone, Copy)]
+enum Place {
+    Top,
+    TaskList,
+    Elsewhere,
 }
 
-fn is_private(name: &str) -> bool {
-    const ENDS: [&str; 14] = [
-        "accountid",
-        "userid",
-        "teamid",
-        "orgid",
-        "organizationid",
-        "principalid",
-        "email",
-        "emailaddress",
-        "token",
-        "apikey",
-        "authorization",
-        "secret",
-        "password",
-        "bearer",
-    ];
-    let name = normalised(name);
-    let singular = ["s", "es"].map(|plural| name.strip_suffix(plural).unwrap_or(&name));
-    ENDS.iter()
-        .any(|end| name.ends_with(end) || singular.iter().any(|name| name.ends_with(end)))
+fn listed(names: &[&'static str], name: &str) -> Option<&'static str> {
+    let known = |known: &&str| name == *known || name == camel(known);
+    names.iter().copied().find(known)
 }
 
-fn tells_nothing(name: &str, value: &str) -> bool {
-    let counts = normalised(name).ends_with("tokens");
-    let value = value.trim_end_matches([',', ';', ')', '}', ']']);
-    value.is_empty() || value == "null" || (counts && value.bytes().all(|c| c.is_ascii_digit()))
-}
-
-fn is_private_in(of: &str, name: &str, value: &Value) -> bool {
-    let whose = of.strip_suffix('s').unwrap_or(of);
-    let private = is_private(name) || is_private(&format!("{whose}{name}"));
-    private && !tells_nothing(name, &value.to_string())
-}
-
-fn json_inside(text: &str) -> Vec<(std::ops::Range<usize>, Value)> {
-    let (mut all, mut from) = (Vec::new(), 0);
-    while let Some(at) = text[from..].find(['{', '[']) {
-        let start = from + at;
-        let mut values = serde_json::Deserializer::from_str(&text[start..]).into_iter::<Value>();
-        from = start + 1;
-        if let Some(Ok(inside)) = values.next() {
-            from = start + values.byte_offset();
-            all.push((start..from, inside));
-        }
-    }
-    all
-}
-
-fn private_values(value: &Value, of: &str, private: bool, found: &mut Vec<String>) {
-    if private && let Value::String(text) = value {
-        found.push(text.clone());
-    }
-    match value {
-        Value::Object(all) => all.iter().for_each(|(name, value)| {
-            let private = private || is_private_in(of, name, value);
-            private_values(value, name, private, found);
-        }),
-        Value::Array(all) => all
-            .iter()
-            .for_each(|value| private_values(value, of, private, found)),
-        Value::Number(number) if private => found.push(number.to_string()),
-        Value::String(text) => json_inside(text)
-            .iter()
-            .for_each(|(_, inside)| private_values(inside, of, private, found)),
-        _ => {}
-    }
-}
-
-fn without_found(text: &str, found: &[String]) -> String {
-    let mut clean = text.to_string();
-    for value in found {
-        let mut from = 0;
-        while let Some(at) = clean[from..].find(value) {
-            let (start, end) = (from + at, from + at + value.len());
-            let left = clean[..start].trim_end_matches(of_a_word).len();
-            let right = clean.len() - clean[end..].trim_start_matches(of_a_word).len();
-            let word = &clean[left..right];
-            let at = if printable_word(word) == word {
-                start..end
-            } else {
-                left..right
-            };
-            from = at.start + "<removed>".len();
-            clean.replace_range(at, "<removed>");
-        }
-    }
-    clean
-}
-
-fn without_private_values(value: &Value, of: &str, found: &[String]) -> Value {
-    let clean = |text: &str| printable(&without_found(text, found));
-    match value {
-        Value::Object(all) => all
-            .iter()
-            .map(|(name, value)| {
-                let shown = if is_private_in(of, name, value) {
-                    json!("<removed>")
-                } else {
-                    without_private_values(value, name, found)
-                };
-                (clean(name), shown)
-            })
-            .collect(),
-        Value::Array(all) => all
-            .iter()
-            .map(|value| without_private_values(value, of, found))
-            .collect(),
-        Value::String(text) => json!(clean(&without_private_json(text, of, found))),
-        Value::Number(number)
-            if without_found(&number.to_string(), found) != number.to_string() =>
-        {
-            json!("<removed>")
-        }
-        other => other.clone(),
-    }
-}
-
-fn without_private_json(text: &str, of: &str, found: &[String]) -> String {
-    let holds_json = |value: &&String| !json_inside(value).is_empty();
-    let whole: Vec<String> = found.iter().filter(holds_json).cloned().collect();
-    let mut clean = without_found(text, &whole);
-    for (at, inside) in json_inside(&clean).into_iter().rev() {
-        let shown = without_private_values(&inside, of, found);
-        if shown != inside {
-            clean.replace_range(at, &shown.to_string());
-        }
-    }
-    clean
-}
-
-fn note_the_owners(owners: &mut Vec<String>, between: &str, last: &str) {
-    let mut named = false;
-    for c in between.chars() {
-        match c {
-            ':' => named = true,
-            '{' | '[' => {
-                let above = owners.last().cloned().unwrap_or_default();
-                owners.push(if named { last.to_string() } else { above });
-                named = false;
-            }
-            '}' | ']' => {
-                owners.pop();
-            }
-            _ => {}
-        }
-    }
-}
-
-fn slashes_before(text: &str) -> usize {
-    text.len() - text.trim_end_matches('\\').len()
-}
-
-fn end_of_quoted(text: &str, quote: char, slashes: usize) -> usize {
-    text.match_indices(quote)
-        .map(|(at, _)| (at, slashes_before(&text[..at])))
-        .find(|(_, before)| before % (2 * (slashes + 1)) == slashes)
-        .map_or(text.len(), |(at, _)| at - slashes)
-}
-
-fn end_of_brackets(text: &str) -> usize {
-    let (mut at, mut depth) = (0, 0);
-    while let Some(next) = text[at..].find(['{', '[', '}', ']', '"', '\'']) {
-        at += next + 1;
-        match text.as_bytes()[at - 1] {
-            b'{' | b'[' => depth += 1,
-            b'}' | b']' => depth -= 1,
-            quote => {
-                let slashes = slashes_before(&text[..at - 1]);
-                at += end_of_quoted(&text[at..], quote.into(), slashes);
-                at = (at + slashes + 1).min(text.len());
-            }
-        }
-        if depth == 0 {
-            return at;
-        }
-    }
-    text.len()
-}
-
-fn end_of_plain(text: &str, in_json: bool) -> usize {
-    let ends = |&(at, c): &(usize, char)| {
-        let after = text[at..].trim_start_matches('\\');
-        let closed = after.strip_prefix(['"', '\'']).is_some_and(|after| {
-            after.is_empty() || after.starts_with(|c: char| ",}]".contains(c) || c.is_whitespace())
-        });
-        (c.is_whitespace() && !text[..at].ends_with(':'))
-            || (in_json && ",}]".contains(c))
-            || (c == '\\' && after.starts_with(['n', 'r', 't']))
-            || closed
+fn printable_payload(payload: &Value, ids: &mut Ids) -> String {
+    let shown = match payload {
+        Value::Object(fields) => printable_fields(fields, Place::Top, ids),
+        other => printable_value(other, Place::Elsewhere, ids),
     };
-    text.char_indices()
-        .find(ends)
-        .map_or(text.len(), |(at, _)| at)
+    serde_json::to_string_pretty(&shown).unwrap()
 }
 
-fn end_of_line(text: &str, in_json: bool) -> usize {
-    let mut end = 0;
-    loop {
-        end += end_of_plain(&text[end..], in_json);
-        let rest = &text[end..];
-        let quoted = rest.trim_start_matches('\\');
-        let closes_an_inner_one =
-            quoted.starts_with(['"', '\'']) && text[..end].matches(&quoted[..1]).count() % 2 == 1;
-        let next = if closes_an_inner_one {
-            &quoted[1..]
-        } else {
-            rest.trim_start_matches([' ', '\t'])
+fn printable_value(value: &Value, place: Place, ids: &mut Ids) -> Value {
+    match value {
+        Value::Object(fields) => printable_fields(fields, place, ids),
+        Value::Array(items) => {
+            let shown = items.iter().map(|item| printable_value(item, place, ids));
+            shown.collect()
+        }
+        Value::Number(_) => json!("<number>"),
+        Value::String(text) => json!(placeholder(text)),
+        Value::Bool(_) | Value::Null => value.clone(),
+    }
+}
+
+fn printable_fields(fields: &Map<String, Value>, place: Place, ids: &mut Ids) -> Value {
+    let words: &[&str] = match place {
+        Place::Top => &LISTED_AT_THE_TOP,
+        Place::TaskList => &LISTED_IN_A_TASK_LIST,
+        Place::Elsewhere => &[],
+    };
+    let mut unknown = 0;
+    let mut shown = Map::new();
+    for (name, value) in fields {
+        let below = match place {
+            Place::Top if listed(&TASK_LISTS, name).is_some() => Place::TaskList,
+            Place::Top => Place::Elsewhere,
+            below => below,
         };
-        if next.len() == rest.len() {
-            return end;
-        }
-        end = text.len() - next.len();
+        let is_an_id = value.is_number() || value.as_str().is_some_and(|id| !id.is_empty());
+        let id = listed(&ID_FIELDS, name).filter(|_| is_an_id);
+        let word = value.as_str().filter(|_| listed(words, name).is_some());
+        let value = match (id, word) {
+            (Some(id), _) => json!(numbered(id, value, ids)),
+            (None, Some(word)) => json!(plain_word(word)),
+            (None, None) => printable_value(value, below, ids),
+        };
+        let name = if is_a_plain_name(name) {
+            name.clone()
+        } else {
+            unknown += 1;
+            format!("<field {unknown}>")
+        };
+        shown.insert(name, value);
+    }
+    Value::Object(shown)
+}
+
+fn numbered(field: &'static str, id: &Value, ids: &mut Ids) -> String {
+    let seen = ids.entry(field).or_default();
+    let at = seen.iter().position(|known| known == id);
+    let at = at.unwrap_or_else(|| {
+        seen.push(id.clone());
+        seen.len() - 1
+    });
+    format!("<{field} {}>", at + 1)
+}
+
+fn is_a_plain_name(name: &str) -> bool {
+    let plain = |c: char| c.is_ascii_alphabetic() || c == '_';
+    (1..=40).contains(&name.len()) && name.chars().all(plain) && !name.starts_with("eyJ")
+}
+
+fn plain_word(text: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphabetic() || c == '_' || c == '-';
+    let is_a_key = ["sk-", "xai-", "eyJ"]
+        .iter()
+        .any(|start| text.starts_with(start));
+    if text.len() <= 40 && text.chars().all(plain) && !is_a_key && printable_word(text) == text {
+        text.to_string()
+    } else {
+        placeholder(text)
     }
 }
 
-struct Given {
-    at: std::ops::Range<usize>,
-    in_json_string: bool,
-}
-
-fn given_after(name: &str, text: &str, private: bool) -> Option<Given> {
-    let blank = [' ', '\t'];
-    let unquoted = text.trim_start_matches(['\\', '"', '\'']);
-    let in_json = unquoted.len() < text.len();
-    let value = unquoted.trim_start_matches(blank);
-    let name = normalised(name);
-    let after_an_escape = ["nbearer", "rbearer", "tbearer"].contains(&name.as_str());
-    let bare = (name == "bearer" || after_an_escape) && text.starts_with(blank);
-    let value = if value.starts_with([':', '=']) {
-        value.trim_start_matches([' ', '\t', ':', '=', '>'])
-    } else {
-        bare.then_some(value)?
-    };
-    let opened = value.trim_start_matches('\\');
-    let slashes = value.len() - opened.len();
-    let mut start = text.len() - value.len();
-    let quote = opened.chars().next().filter(|c| ['"', '\''].contains(c));
-    let length = if let Some(quote) = quote {
-        start += slashes + 1;
-        end_of_quoted(&text[start..], quote, slashes)
-    } else if value.starts_with(['{', '[']) {
-        private.then(|| end_of_brackets(value))?
-    } else {
-        let scheme = ["bearer ", "basic "].into_iter().find(|scheme| {
-            let begins = value.get(..scheme.len());
-            begins.is_some_and(|begins| begins.eq_ignore_ascii_case(scheme))
-        });
-        start += scheme.map_or(0, str::len);
-        if scheme.is_none() && name.ends_with("authorization") {
-            end_of_line(&text[start..], in_json)
-        } else {
-            end_of_plain(&text[start..], in_json)
-        }
-    };
-    Some(Given {
-        at: start..start + length,
-        in_json_string: in_json && quote.is_some(),
-    })
-}
-
-fn printable_payload(payload: &Value) -> String {
-    let mut found = Vec::new();
-    private_values(payload, "", false, &mut found);
-    found.retain(|value| value.len() >= 6);
-    found.sort_by_key(|value| std::cmp::Reverse(value.len()));
-    serde_json::to_string_pretty(&without_private_values(payload, "", &found)).unwrap()
+fn placeholder(text: &str) -> String {
+    match text.chars().count() {
+        0 => String::new(),
+        length => format!("<text, {length} characters>"),
+    }
 }
 
 fn of_a_word(c: char) -> bool {
@@ -436,37 +277,14 @@ fn printable(text: &str) -> String {
         out = out.replace(&home, "~");
     }
     let mut clean = String::with_capacity(out.len());
-    let mut last = "";
-    let mut owners = Vec::new();
     let mut rest = out.as_str();
     while let Some(at) = rest.find(of_a_word) {
         let (between, after) = rest.split_at(at);
         let end = after.find(|c| !of_a_word(c)).unwrap_or(after.len());
         let (word, after) = after.split_at(end);
-        note_the_owners(&mut owners, between, last);
         clean.push_str(between);
         clean.push_str(&printable_word(word));
-        let before = if between == " " { last } else { "" };
-        let owner = owners.last().map_or("", String::as_str);
-        let owner = owner.strip_suffix('s').unwrap_or(owner);
-        let private = ["", before, owner]
-            .iter()
-            .any(|whose| is_private(&format!("{whose}{word}")));
-        (last, rest) = (word, after);
-        let Some(given) = given_after(word, after, private) else {
-            continue;
-        };
-        let value = &after[given.at.clone()];
-        let shown = if private && !tells_nothing(word, value) {
-            "<removed>".to_string()
-        } else if given.in_json_string {
-            printable(value)
-        } else {
-            continue;
-        };
-        clean.push_str(&after[..given.at.start]);
-        clean.push_str(&shown);
-        (last, rest) = ("", &after[given.at.end..]);
+        rest = after;
     }
     clean + rest
 }
@@ -950,9 +768,11 @@ fn is_of_a_question(hook: &Value) -> bool {
     is(hook, "PreToolUse") && (tool.contains("question") || tool.starts_with("ask"))
 }
 
-fn tools_of(hooks: &[Value]) -> Vec<&str> {
+fn tools_of(hooks: &[Value]) -> Vec<String> {
     let before = hooks.iter().filter(|hook| is(hook, "PreToolUse"));
-    before.map(|hook| field(hook, "tool_name")).collect()
+    before
+        .map(|hook| plain_word(field(hook, "tool_name")))
+        .collect()
 }
 
 fn is_of_the_shell(hook: &Value) -> bool {
@@ -1231,7 +1051,7 @@ impl Drop for Rig {
         let refused = self.posted.refused.load(Ordering::SeqCst);
         show(&format!("{} hooks arrived, {refused} refused", hooks.len()));
         for hook in &hooks {
-            show_clean(printable_payload(hook));
+            show_clean(printable_payload(hook, &mut IDS.lock().unwrap()));
         }
     }
 }
@@ -1276,7 +1096,7 @@ impl Run<'_> {
             is_completed(&end),
             "not produced: the turn ended with {} {}",
             event(&end),
-            field(&end, "error")
+            plain_word(field(&end, "error"))
         );
         (at, end)
     }
@@ -1308,7 +1128,7 @@ fn asks_first(run: &Run, made: impl Fn() -> bool, of_the_shell: bool) {
     assert!(
         is_of_the_shell(tool) == of_the_shell,
         "not produced: Grok asked for {} instead",
-        field(tool, "tool_name")
+        plain_word(field(tool, "tool_name"))
     );
 }
 
@@ -1764,7 +1584,13 @@ mod r8 {
             field(hook, "tool_use_id") == id || is_end_of_turn(hook)
         });
         assert_eq!(event(&answered), "PostToolUse");
-        assert_eq!(field(&answered, "tool_name"), field(&asked, "tool_name"));
+        let [after, before] = [&answered, &asked].map(|hook| field(hook, "tool_name"));
+        assert!(
+            after == before,
+            "the tool is {} after the answer and {} before it",
+            plain_word(after),
+            plain_word(before)
+        );
     }
 
     fn has_a_known_name() {
@@ -1773,7 +1599,8 @@ mod r8 {
         let name = field(&asked, "tool_name");
         assert!(
             ["ask_user_question", "AskQuestion"].contains(&name),
-            "{name}"
+            "{}",
+            plain_word(name)
         );
     }
 
@@ -1863,7 +1690,7 @@ mod r10 {
         assert!(
             says(&end, "authentication_failed"),
             "the failure is {}",
-            field(&end, "error")
+            plain_word(field(&end, "error"))
         );
     }
 }
@@ -2303,325 +2130,297 @@ mod rig {
         assert!(one.posted.all().is_empty() && two.posted.all().is_empty());
     }
 
-    #[test]
-    fn a_printed_payload_has_no_address_account_id_or_token() {
-        let jwt = format!("eyJ{}.eyJ{}.x", "a1B2".repeat(5), "c3D4".repeat(5));
-        let opaque = "aB3".repeat(20);
-        let slashed = "eyJhbGciOi12/tail-1";
-        let payload = json!({
-            "before": format!("got {slashed} and sk-0123456789/tail-2"),
-            "idToken": slashed,
-            slashed: "j-plan",
-            "result": "{\"api_key\":\"sk-0123456789/tail-2\"}",
-            "results": format!("{{\"note\":\"{slashed}\"}} sk-0123456789/tail-2"),
-            "total": 88123456,
-            "teams": "[{\"id\":\"team-771\"},{\"id\":\"team-771/tail-3\"}]",
-            "both": "team-771/tail-3 and team-771",
-            "hook_event_name": "PostToolUse",
-            "sessionId": "0b0e6a52-7c1d-4a57-9f0e-1f2f3a4b5c6d",
-            "accountId": "acct-771",
-            "user": {"user_id": 88123456, "email": ["person@example.com"], "plan": "a-plan"},
-            "teamIds": ["team-42"],
-            "orgId": null,
-            "account": {"id": "acct-882", "plan": "b-plan"},
-            "organizations": [{"id": 5512345, "ids": ["org-9"]}],
-            "usage": {"inputTokens": 1234},
-            "access_token": {"value": "short-secret"},
-            "message": format!("person@example.com is acct-771\nother@example.org {jwt}"),
-            "toolInput": {
-                "command": format!("curl -H 'Authorization: Bearer tiny' -d {opaque}"),
-                "env": "XAI_API_KEY=xai-0123456789 refresh_token: 'r-77' user id: u-55",
-            },
-            "toolOutput": "{\"account_id\":\"nested-9\",\"key\":\"sk-0123456789\"}",
-            "toolResult": "{\"team\":{\"id\":\"org-8\"}, \"plan\": \"c-plan\"}",
-            "output": "HTTP 200\n{\"account\":{\"id\":\"acct-993\"},\"teams\":[{\"name\":\"x\",\"id\":71},{\"ids\":[\"t-1\",\"t-2\"]}]} ok-1",
-            "cut": "[1] {\"teams\":[{\"id\":\"t-3\"},{\"plan\":{\"id\":\"d-plan\"},\"id\":\"t-4\"}],\"user\":{\"id\":\"u-9\"",
-            "again": "short-secret and 88123456",
-            "lists": "{\"accountIds\":[\"a-771\",\"a-772\"],\"access_token\":{\"value\":\"s-1\",\"more\":[{\"x\":\"s-2\"}]},\"account\":{\"ids\":[\"a-773\"]},\"plan\":\"e-plan\",\"x\":\"tru",
-            "open": "{\"plan\":\"f-plan\",\"refresh_tokens\":[\"s-3\",\"s-4",
-            "opened": "g-plan",
-            "kim@example.com": "i-plan",
-            "symbols": "{\"access_token\":\"ab12/cd34+ef\",\"password\":\"two words\",\"api_key\":\"$ecret\",\"plan\":\"h-plan\",\"x\":\"tru",
+    fn printed(payload: &Value) -> Value {
+        printed_after(payload, &mut Ids::new())
+    }
+
+    fn printed_after(payload: &Value, ids: &mut Ids) -> Value {
+        serde_json::from_str(&printable_payload(payload, ids)).unwrap()
+    }
+
+    fn a_sample_with_private_values() -> ([Value; 2], Vec<String>) {
+        let private = [
+            "person@example.com".to_string(),
+            "acct_77120934".to_string(),
+            "90210774".to_string(),
+            "sk-0123456789abcdef".to_string(),
+            "xai-team-771-S3cretTail9".to_string(),
+            format!("eyJ{}.eyJ{}.x", "a1B2".repeat(5), "c3D4".repeat(5)),
+            "Authorization: Bearer Pr1vateT0ken".to_string(),
+            "team-771".to_string(),
+        ];
+        let spellings = [
+            [
+                "hook_event_name",
+                "reason",
+                "error",
+                "notification_type",
+                "tool_name",
+                "permission_mode",
+                "source",
+                "subagent_type",
+            ],
+            [
+                "hookEventName",
+                "reason",
+                "error",
+                "notificationType",
+                "toolName",
+                "permissionMode",
+                "source",
+                "subagentType",
+            ],
+        ];
+        let sample = spellings.map(|names| {
+            let mut payload = json!({
+                "account_id": 90210774,
+                "headers": {"Authorization": "Bearer Pr1vateT0ken"},
+                "said": {"user_id": "person", "message": "person@example.com signed in"},
+                "used": {
+                    "team_id": "team-771",
+                    "message": "using xai-team-771-S3cretTail9 of team-771-b",
+                },
+                "background_tasks": [{"type": private[0], "status": private[4]}],
+            });
+            for (name, value) in names.iter().zip(&private) {
+                payload[*name] = json!(value);
+                payload[value] = json!(true);
+                payload["tool_input"][*name] = json!("PrivateToken");
+                payload["tool_input"][value] = json!([value]);
+                payload["text"][*name] = json!(format!("it is {value}."));
+                payload["json"][*name] = json!(json!({"error": value, value: 1}).to_string());
+            }
+            payload
         });
-        let printed = printable_payload(&payload);
-        for private in [
-            "example.com",
-            "example.org",
-            "acct-771",
-            "88123456",
-            "short-secret",
-            "eyJ",
-            "tiny",
-            "xai-0",
-            "r-77",
-            "u-55",
-            "nested-9",
-            "org-8",
-            "acct-993",
-            "71",
-            "t-1",
-            "t-2",
-            "t-3",
-            "t-4",
-            "u-9",
-            "a-771",
-            "a-772",
-            "a-773",
-            "s-1",
-            "s-2",
-            "s-3",
-            "s-4",
-            "kim@",
-            "ab12",
-            "cd34",
-            "two",
-            "words",
-            "ecret",
-            "team-42",
-            "team-771",
-            "acct-882",
-            "5512345",
-            "org-9",
-            "sk-0",
-            "tail-",
-            &opaque,
-        ] {
-            assert!(!printed.contains(private), "{private} is in {printed}");
-        }
-        for kept in [
-            "0b0e6a52-7c1d-4a57-9f0e-1f2f3a4b5c6d",
-            "a-plan",
-            "b-plan",
-            "c-plan",
-            "d-plan",
-            "e-plan",
-            "f-plan",
-            "g-plan",
-            "h-plan",
-            "i-plan",
-            "j-plan",
-            "HTTP 200\\n{",
-            " ok-1",
-            "\"inputTokens\": 1234",
-            "\"orgId\": null",
-            "PostToolUse",
-        ] {
-            assert!(printed.contains(kept), "{kept} is not in {printed}");
-        }
+        let also = ["person", "Pr1vateT0ken", "S3cretTail9", "PrivateToken"];
+        let private = private.into_iter().chain(also.map(String::from));
+        (sample, private.collect())
     }
 
     #[test]
-    fn a_printed_text_has_no_address_account_id_or_token() {
-        let said = "Signed in as person@example.com\nAccount ID: a-12\nauthorization: Bearer b-3";
-        let printed = printable(said);
+    fn a_printed_payload_has_no_address_account_id_or_token() {
+        let (sample, private) = a_sample_with_private_values();
+        let mut ids = Ids::new();
+        for payload in &sample {
+            let printed = printable_payload(payload, &mut ids);
+            for value in &private {
+                assert!(!printed.contains(value.as_str()), "{value} in {printed}");
+            }
+        }
         assert_eq!(
-            printed,
-            "Signed in as <address>\nAccount ID: <removed>\nauthorization: Bearer <removed>"
+            printed(&json!({"e.rror": "PrivateToken"})),
+            json!({"<field 1>": "<text, 12 characters>"})
         );
     }
 
     #[test]
-    fn a_private_value_is_removed_to_its_end() {
-        for (said, expected) in [
-            ("XAI_API_KEY=ab12/cd34 next", "XAI_API_KEY=<removed> next"),
-            ("password=$a\"b,c;d next", "password=<removed> next"),
-            ("password='two words' next", "password='<removed>' next"),
-            ("token => \"two words\" next", "token => \"<removed>\" next"),
-            (
-                "-H 'Authorization: Basic a/b+c==' next",
-                "-H 'Authorization: Basic <removed>' next",
-            ),
-            (
-                "-H 'X: Bearer a/b+c==' next",
-                "-H 'X: Bearer <removed>' next",
-            ),
-            (
-                r#"{"password":"a\"b\\","plan":"p-1","x":"tru"#,
-                r#"{"password":"<removed>","plan":"p-1","x":"tru"#,
-            ),
-            (r#"{"password":"$a /b"#, r#"{"password":"<removed>"#),
-            (
-                r#"{"out":"{\"password\":\"a\\\"b /c\",\"plan\":\"p-1","x":"tru"#,
-                r#"{"out":"{\"password\":\"<removed>\",\"plan\":\"p-1","x":"tru"#,
-            ),
-            (
-                r#"{"out":"{\"password\":\"a /b","plan":"p-1","x":"tru"#,
-                r#"{"out":"{\"password\":\"<removed>","plan":"p-1","x":"tru"#,
-            ),
-            (
-                r#"{"account_ids":["a]b","c d"],"plan":"p-1","x":"tru"#,
-                r#"{"account_ids":<removed>,"plan":"p-1","x":"tru"#,
-            ),
-            (
-                r#"{"secret":{"a":[{"b":"c}"}]},"plan":"p-1","x":"tru"#,
-                r#"{"secret":<removed>,"plan":"p-1","x":"tru"#,
-            ),
-            (r#"{"secret":{"a":"b","c":"d"#, r#"{"secret":<removed>"#),
-            (
-                r#"{"out":"{\"password\":\"it's /c\",\"plan\":\"p-1","x":"tru"#,
-                r#"{"out":"{\"password\":\"<removed>\",\"plan\":\"p-1","x":"tru"#,
-            ),
-            (
-                r#"{"account":{"name":"a}b","id":"c/d"},"id":"i-1","x":"tru"#,
-                r#"{"account":{"name":"a}b","id":"<removed>"},"id":"i-1","x":"tru"#,
-            ),
-            (
-                r#"{"user_id":-7,"max_tokens":9,"org_id":null,"password":"","x":"tru"#,
-                r#"{"user_id":<removed>,"max_tokens":9,"org_id":null,"password":"","x":"tru"#,
-            ),
-            (
-                r#"{"run":"API_KEY=a/b\nuser_id: c/d","account":{"id": "e/f"},"x":"tru"#,
-                r#"{"run":"API_KEY=<removed>\nuser_id: <removed>","account":{"id": "<removed>"},"x":"tru"#,
-            ),
-            (
-                r#"{"authorization":17,"plan":"p-1","x":"tru"#,
-                r#"{"authorization":<removed>,"plan":"p-1","x":"tru"#,
-            ),
-            ("{user_id:7,account:{id: 8 next", "{user_id:<removed> next"),
-            ("max_tokens: 9, token:\nnext", "max_tokens: 9, token:\nnext"),
-            (
-                r#"{"out":"x\nBearer a/b\rBearer c/d\tBearer e/f","x":"tru"#,
-                r#"{"out":"x\nBearer <removed>\rBearer <removed>\tBearer <removed>","x":"tru"#,
-            ),
-            (
-                "-H 'Authorization: ApiKey a/b' next",
-                "-H 'Authorization: <removed>' next",
-            ),
-            (
-                "Authorization: Bearer a/b next",
-                "Authorization: Bearer <removed> next",
-            ),
-            (
-                "Proxy-Authorization: a/b\nnext one",
-                "Proxy-Authorization: <removed>\nnext one",
-            ),
-            (
-                "Authorization: AWS4-HMAC-SHA256 Credential=a/b, SignedHeaders=host, Signature=c\nnext",
-                "Authorization: <removed>\nnext",
-            ),
-            (
-                r#"-H 'Authorization: Digest username="a", realm="b c", response="d"' next"#,
-                "-H 'Authorization: <removed>' next",
-            ),
-            (
-                r#"-H "Authorization: Digest username=\"a\", response=\"d\"" next"#,
-                r#"-H "Authorization: <removed>" next"#,
-            ),
-            (
-                r#"{"run":"Authorization: Digest a=\"b\", c=\"d\"\nnext","x":"tru"#,
-                r#"{"run":"Authorization: <removed>\nnext","x":"tru"#,
-            ),
-        ] {
-            assert_eq!(printable(said), expected, "{said}");
-        }
-    }
-
-    #[test]
-    fn a_private_value_is_removed_wherever_the_text_is_cut_off() {
-        let values = [
-            json!("z/z+z=z z"),
-            json!("$z\"z\\z'z\nz\\"),
-            json!("}z],z{z:z=[z"),
-            json!("Bearer z/z z"),
-            json!(["z z", "]z", {"plan": "z\"z"}]),
-            json!({"plan": {"list": ["z}", "'z"]}, "note": "/z"}),
-        ];
-        for value in values {
-            let mut text = json!({
-                "plan": "a-plan",
-                "password": value,
-                "account": {"note": "it's", "id": value},
-                "account_ids": [value],
-                "XAI_API_KEY": value,
-                "last": "b-plan",
-            })
-            .to_string();
-            for _ in 0..3 {
-                for (at, _) in text.char_indices().skip(1) {
-                    let printed = printable(&text[..at]);
-                    assert!(!printed.contains('z'), "{}\n{printed}", &text[..at]);
-                }
-                let printed = printable(&text[..text.len() - 1]);
-                assert!(printed.contains("a-plan"), "{printed}");
-                assert!(printed.contains("b-plan"), "{printed}");
-                text = json!({"out": text, "last": "c-plan"}).to_string();
-            }
-        }
-    }
-
-    #[test]
-    fn a_repeated_private_value_is_removed_with_the_word_it_is_in() {
-        let token = r#"{"k":"zz-hidden","email":"a@b.co"}"#;
-        let around = r#"zz-first {"email":"a@b.co"} zz-last"#;
-        for (name, value, said, expected) in [
-            (
-                "access_token",
-                token,
-                format!("got {token}"),
-                "got <removed>",
-            ),
-            (
-                "access_token",
-                token,
-                r#"got {"email": "a@b.co", "k": "zz-hidden"}"#.into(),
-                r#"got {"email":"<removed>","k":"<removed>"}"#,
-            ),
-            (
-                "access_token",
-                around,
-                format!("got {around} next"),
-                "got <removed> next",
-            ),
-            (
-                "user_id",
-                "person",
-                "person@example.com signed in".into(),
-                "<removed> signed in",
-            ),
-            (
-                "user_id",
-                "example",
-                "(person@example.com) and example-1, example".into(),
-                "(<removed>) and <removed>-1, <removed>",
-            ),
-            (
-                "team_id",
-                "team-771",
-                "using xai-team-771-S3cretTail9 of team-771-b".into(),
-                "using <removed> of <removed>-b",
-            ),
-            (
-                "team_id",
-                "team/771",
-                "xai-S3cretHead9-team/771@example.com next".into(),
-                "<removed> next",
-            ),
-        ] {
-            let payload = json!({name: value, "message": said});
-            let printed: Value = serde_json::from_str(&printable_payload(&payload)).unwrap();
-            assert_eq!(printed["message"], expected, "{said}");
-        }
-    }
-
-    #[test]
-    fn an_ordinary_payload_is_printed_as_it_arrived() {
+    fn a_printed_payload_keeps_its_shape_and_the_listed_words() {
         let payload = json!({
             "hook_event_name": "PreToolUse",
             "hookEventName": "pre_tool_use",
-            "sessionId": "0b0e6a52-7c1d-4a57-9f0e-1f2f3a4b5c6d",
-            "promptId": "prompt-12",
-            "subagentId": "sub-1",
-            "toolUseId": "call_00aabbccdd",
-            "toolName": "run_terminal_command",
-            "toolInput": {"command": "touch made-by-a-command.txt"},
-            "cwd": "/srv/work/tree",
-            "timestamp": "2026-12-27T10:00:00Z",
+            "reason": "end_turn",
+            "error": "",
+            "notificationType": "permission_prompt",
+            "toolName": "web-search",
+            "permission_mode": "default",
+            "source": "startup",
+            "subagentType": "explore",
+            "HookEventName": "Stop",
+            "type": "command",
+            "status": "done",
             "stopHookActive": false,
-            "backgroundTasks": [],
-            "toolOutput": "{ \"id\": 7, \"a\": [1, 2] } and [x] {",
+            "nothing": null,
+            "count": 7,
+            "share": -0.5,
+            "word": "żółw",
+            "empty": [{}, [], ""],
+            "toolInput": {"type": "a", "tool_name": "bash", "background_tasks": [{"type": "b"}]},
+            "background_tasks": [{"type": "shell", "status": "running", "reason": "x"}],
+            "backgroundTasks": {"one": {"two": [{"status": "in-progress", "type": 3}]}},
+            "session_crons": [{"type": "cron"}],
+            "sessionCrons": [{"status": "waiting"}],
         });
-        let printed = printable_payload(&payload);
-        assert_eq!(serde_json::from_str::<Value>(&printed).unwrap(), payload);
+        let expected = json!({
+            "hook_event_name": "PreToolUse",
+            "hookEventName": "pre_tool_use",
+            "reason": "end_turn",
+            "error": "",
+            "notificationType": "permission_prompt",
+            "toolName": "web-search",
+            "permission_mode": "default",
+            "source": "startup",
+            "subagentType": "explore",
+            "HookEventName": "<text, 4 characters>",
+            "type": "<text, 7 characters>",
+            "status": "<text, 4 characters>",
+            "stopHookActive": false,
+            "nothing": null,
+            "count": "<number>",
+            "share": "<number>",
+            "word": "<text, 4 characters>",
+            "empty": [{}, [], ""],
+            "toolInput": {
+                "type": "<text, 1 characters>",
+                "tool_name": "<text, 4 characters>",
+                "background_tasks": [{"type": "<text, 1 characters>"}],
+            },
+            "background_tasks": [
+                {"type": "shell", "status": "running", "reason": "<text, 1 characters>"},
+            ],
+            "backgroundTasks": {"one": {"two": [{"status": "in-progress", "type": "<number>"}]}},
+            "session_crons": [{"type": "cron"}],
+            "sessionCrons": [{"status": "waiting"}],
+        });
+        assert_eq!(printed(&payload), expected);
+        let list = json!([{"error": "x"}, "Stop"]);
+        let expected = json!([{"error": "<text, 1 characters>"}, "<text, 4 characters>"]);
+        assert_eq!(printed(&list), expected);
+    }
+
+    #[test]
+    fn a_listed_field_prints_only_a_plain_word() {
+        let longest = "a".repeat(40);
+        for kept in ["a", "read_file", "a-B_c", "task-force", &longest] {
+            assert_eq!(printed(&json!({"error": kept})), json!({"error": kept}));
+        }
+        let longer = "a".repeat(41);
+        let refused = [
+            "two words",
+            "word1",
+            "a.b",
+            "żółw",
+            "sk-word",
+            "xai-word",
+            "eyJword",
+            "my-sk-abcdefghijkl",
+            &longer,
+        ];
+        for refused in refused {
+            let shown = format!("<text, {} characters>", refused.chars().count());
+            assert_eq!(printed(&json!({"error": refused})), json!({"error": shown}));
+        }
+        let several = json!({"error": ["word"], "reason": {"error": "word"}});
+        let shown = "<text, 4 characters>";
+        let expected = json!({"error": [shown], "reason": {"error": shown}});
+        assert_eq!(printed(&several), expected);
+    }
+
+    #[test]
+    fn a_field_name_is_printed_or_numbered_in_its_object() {
+        let longest = "a".repeat(40);
+        let longer = "a".repeat(41);
+        let payload = json!({
+            "": true,
+            "a@example.com": true,
+            &longest: true,
+            &longer: true,
+            "b@example.com": {"c@example.com": true, "plain_Name": true},
+            "eyJname": true,
+            "two-words": true,
+            "word1": true,
+        });
+        let expected = json!({
+            "<field 1>": true,
+            "<field 2>": true,
+            &longest: true,
+            "<field 3>": true,
+            "<field 4>": {"<field 1>": true, "plain_Name": true},
+            "<field 5>": true,
+            "<field 6>": true,
+            "<field 7>": true,
+        });
+        assert_eq!(printed(&payload), expected);
+    }
+
+    #[test]
+    fn equal_ids_get_one_number_and_different_ids_different_ones() {
+        let mut ids = Ids::new();
+        let mut same = |payload: Value, expected: Value| {
+            assert_eq!(printed_after(&payload, &mut ids), expected, "{payload}");
+        };
+        same(
+            json!({"session_id": "a", "toolUseId": "a"}),
+            json!({"session_id": "<session_id 1>", "toolUseId": "<tool_use_id 1>"}),
+        );
+        same(
+            json!({"sessionId": "b", "toolInput": [{"sessionId": "a"}]}),
+            json!({
+                "sessionId": "<session_id 2>",
+                "toolInput": [{"sessionId": "<session_id 1>"}],
+            }),
+        );
+        same(
+            json!({"session_id": "b"}),
+            json!({"session_id": "<session_id 2>"}),
+        );
+        same(json!({"promptId": 1}), json!({"promptId": "<prompt_id 1>"}));
+        same(
+            json!({"prompt_id": "1"}),
+            json!({"prompt_id": "<prompt_id 2>"}),
+        );
+        same(
+            json!({"prompt_id": 1}),
+            json!({"prompt_id": "<prompt_id 1>"}),
+        );
+        same(
+            json!({"subagentId": "", "subagent_id": ["a"], "tool_use_id": true}),
+            json!({
+                "subagentId": "",
+                "subagent_id": ["<text, 1 characters>"],
+                "tool_use_id": true,
+            }),
+        );
+        same(
+            json!({"subagent_id": "z"}),
+            json!({"subagent_id": "<subagent_id 1>"}),
+        );
+    }
+
+    #[test]
+    fn a_shown_text_has_no_home_address_or_key_and_keeps_the_rest() {
+        let home = std::env::var("HOME").unwrap();
+        let said = format!(
+            "grok 1.0.116 (a1b2c3d) in {home}/.grok, person@example.com: \
+             account_id 7, xai-0123456789abc."
+        );
+        let expected = "grok 1.0.116 (a1b2c3d) in ~/.grok, <address>: \
+                        account_id 7, <removed>";
+        assert_eq!(printable(&said), expected);
+    }
+
+    #[test]
+    fn a_message_prints_a_tool_or_an_error_only_when_it_is_a_plain_word() {
+        let heard = |hooks: &[Value], look: fn(&Run)| {
+            let mut heard = String::new();
+            with_hooks(hooks, |run| heard = said_by(|| look(run)));
+            heard
+        };
+        let failed = |error: &str| {
+            let end = json!({"hookEventName": "StopFailure", "error": error});
+            heard(&[end], |run| {
+                run.completed(0, WATCH);
+            })
+        };
+        let questions = |tool: &str| {
+            heard(&[before_tool(tool, "", ""), end_of_turn()], |run| {
+                r8::question(run);
+            })
+        };
+        let approvals = |tool: &str| {
+            heard(&[before_tool(tool, "", ""), request("")], |run| {
+                asks_first(run, || false, true);
+            })
+        };
+        for (word, shown) in [
+            ("read-file", "read-file"),
+            ("a@example.com", "<text, 13 characters>"),
+        ] {
+            for heard in [failed(word), questions(word), approvals(word)] {
+                assert!(heard.starts_with("not produced: "), "{heard}");
+                assert!(heard.contains(shown), "{heard}");
+                assert_eq!(heard.contains(word), word == shown, "{heard}");
+            }
+        }
     }
 
     #[test]
