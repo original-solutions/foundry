@@ -6487,6 +6487,7 @@ mod council_seat {
                 WorkspaceId::random(),
                 &h.worktree,
                 CouncilStart {
+                    provider: foundry_proto::factory::Provider::Claude,
                     project: ProjectId::random(),
                     lens: CouncilLens::Correctness,
                     model: model(),
@@ -7081,6 +7082,7 @@ mod council_review_seats {
                     workspace,
                     &h.worktree,
                     CouncilStart {
+                        provider: foundry_proto::factory::Provider::Claude,
                         project,
                         lens,
                         model: model(),

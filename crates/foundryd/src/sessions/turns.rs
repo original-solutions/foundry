@@ -216,8 +216,8 @@ pub(super) fn write_text(path: &Path, text: &str) -> Result<(), SessionError> {
 /// what [`crate::secrets::hide_known`] hides. It reads the secret store, so it runs on the
 /// blocking pool.
 pub(super) struct Hider {
-    memory: Vec<String>,
-    secrets: Option<Arc<dyn Secrets>>,
+    pub(super) memory: Vec<String>,
+    pub(super) secrets: Option<Arc<dyn Secrets>>,
 }
 
 impl Hider {

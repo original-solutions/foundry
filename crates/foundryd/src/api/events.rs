@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,6 +14,7 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{Capabilities, PROTOCOL, UiMessage};
+use foundry_proto::record::AnyRecord;
 use foundry_proto::settings::SharedSettings;
 use serde::Serialize;
 
@@ -107,6 +108,46 @@ pub(super) fn read_helds(store: &mut Store) -> Result<HeldRead, StoreError> {
     Ok((versions, store.helds()?))
 }
 
+fn snapshot_records(mut records: Vec<AnyRecord>) -> Vec<AnyRecord> {
+    let mut live_workspaces = HashSet::new();
+    let mut live_terminals = HashSet::new();
+    for record in &records {
+        match record {
+            AnyRecord::Workspace(r) if !r.deleted => {
+                live_workspaces.insert(r.body.id);
+            }
+            AnyRecord::Terminal(r) if !r.deleted => {
+                live_terminals.insert(r.body.id);
+            }
+            _ => {}
+        }
+    }
+    records.retain(|record| match record {
+        AnyRecord::Session(r) => {
+            let left_behind = r.body.state.is_ended()
+                && r.body.conversation.is_none()
+                && !live_workspaces.contains(&r.body.workspace)
+                && !live_terminals.contains(&r.body.terminal);
+            !r.deleted && !left_behind
+        }
+        _ => true,
+    });
+    let mut named_workspaces = HashSet::new();
+    let mut named_terminals = HashSet::new();
+    for record in &records {
+        if let AnyRecord::Session(r) = record {
+            named_workspaces.insert(r.body.workspace);
+            named_terminals.insert(r.body.terminal);
+        }
+    }
+    records.retain(|record| match record {
+        AnyRecord::Workspace(r) => !r.deleted || named_workspaces.contains(&r.body.id),
+        AnyRecord::Terminal(r) => !r.deleted || named_terminals.contains(&r.body.id),
+        AnyRecord::Session(_) | AnyRecord::MachineSample(_) => true,
+    });
+    records
+}
+
 async fn full_state_for(
     api: &Api,
     online: &BTreeSet<MachineId>,
@@ -131,7 +172,7 @@ async fn full_state_for(
     let acting = Some(crate::coordinator::acting(&settings.priority, online));
     let state = UiMessage::State {
         protocol: PROTOCOL,
-        records,
+        records: snapshot_records(records),
         settings: shown(settings),
         online: Some(heard),
         held,
@@ -140,6 +181,7 @@ async fn full_state_for(
         status,
         acting,
         accounts,
+        hosts_withheld: false,
     };
     Ok((state, versions, held_at))
 }
@@ -211,6 +253,7 @@ struct HostsSent {
     read_at: Option<BTreeMap<MachineId, u64>>,
     sessions: Vec<HostSession>,
     workspaces: Vec<ManualWorkspace>,
+    withheld: bool,
     unreadable: HideRetry,
 }
 
@@ -242,8 +285,14 @@ impl HideRetry {
 #[derive(Default)]
 struct Believed {
     read_at: Option<(BTreeMap<MachineId, u64>, u64, BTreeSet<MachineId>)>,
-    statuses: BTreeMap<ProjectId, foundry_proto::factory::FactoryStatus>,
+    statuses: BTreeMap<ProjectId, SentStatus>,
+    before: BTreeMap<ProjectId, SentStatus>,
     unreadable: HideRetry,
+}
+
+struct SentStatus {
+    status: foundry_proto::factory::FactoryStatus,
+    text: Utf8Bytes,
 }
 
 const UNREADABLE_WAIT: Duration = Duration::from_secs(1);
@@ -300,23 +349,36 @@ async fn send_factory(
         return Ok(Factory::Gone);
     }
     believed.read_at = Some(now);
+    let mut before = std::mem::take(&mut believed.before);
     let mut hidden_all = true;
     for (project, (_, status)) in read.iter() {
-        if believed.statuses.get(project) == Some(status) {
+        if believed.statuses.get(project).map(|sent| &sent.status) == Some(status) {
             continue;
         }
         let message = UiMessage::FactoryStatus {
             protocol: PROTOCOL,
             status: status.clone(),
         };
-        let Some(text) = hidden_text(api, &message).await else {
-            hidden_all = false;
-            continue;
+        let next = match hidden_text(api, &message).await {
+            Some(text) => SentStatus {
+                status: status.clone(),
+                text: text.into(),
+            },
+            None => {
+                let known = before.remove(project);
+                hidden_all &= known.as_ref().is_some_and(|known| known.status == *status);
+                let Some(known) = known else { continue };
+                known
+            }
         };
-        if socket.send(ws::Message::Text(text.into())).await.is_err() {
+        if socket
+            .send(ws::Message::Text(next.text.clone()))
+            .await
+            .is_err()
+        {
             return Ok(Factory::Closed);
         }
-        believed.statuses.insert(*project, status.clone());
+        believed.statuses.insert(*project, next);
     }
     if hidden_all {
         believed.unreadable.hidden("factory statuses");
@@ -327,17 +389,13 @@ async fn send_factory(
     Ok(Factory::Sent)
 }
 
-async fn send_hosts(
+async fn hosts_text(
     api: &Api,
-    socket: &mut WebSocket,
     hosts: &mut HostsSent,
     versions: &BTreeMap<MachineId, u64>,
-) -> Result<bool, StoreError> {
-    if hosts.unreadable.waiting() {
-        return Ok(true);
-    }
-    if hosts.read_at.as_ref() == Some(versions) {
-        return Ok(true);
+) -> Result<Option<String>, StoreError> {
+    if hosts.unreadable.waiting() || hosts.read_at.as_ref() == Some(versions) {
+        return Ok(None);
     }
     let read = on_store(&api.store, |store| {
         Ok((
@@ -347,12 +405,13 @@ async fn send_hosts(
     })
     .await?;
     let (Some(sessions), Some(workspaces)) = read else {
+        hosts.withheld = true;
         hosts.read_at = Some(versions.clone());
-        return Ok(true);
+        return Ok(None);
     };
-    if sessions == hosts.sessions && workspaces == hosts.workspaces {
+    if !hosts.withheld && sessions == hosts.sessions && workspaces == hosts.workspaces {
         hosts.read_at = Some(versions.clone());
-        return Ok(true);
+        return Ok(None);
     }
     let message = UiMessage::HostRecords {
         protocol: PROTOCOL,
@@ -360,13 +419,11 @@ async fn send_hosts(
         workspaces,
     };
     let Some(text) = hidden_text(api, &message).await else {
+        hosts.withheld = true;
         hosts.unreadable.failed("relay sessions");
-        return Ok(true);
+        return Ok(None);
     };
     hosts.unreadable.hidden("relay sessions");
-    if socket.send(ws::Message::Text(text.into())).await.is_err() {
-        return Ok(false);
-    }
     if let UiMessage::HostRecords {
         sessions,
         workspaces,
@@ -376,8 +433,15 @@ async fn send_hosts(
         hosts.sessions = sessions;
         hosts.workspaces = workspaces;
     }
+    hosts.withheld = false;
     hosts.read_at = Some(versions.clone());
-    Ok(true)
+    Ok(Some(text))
+}
+
+fn saying_hosts_are_withheld(state: &[u8]) -> Result<String, StoreError> {
+    let mut state: serde_json::Value = serde_json::from_slice(state)?;
+    state["hosts_withheld"] = true.into();
+    Ok(state.to_string())
 }
 
 fn next_wait(last: Option<Duration>) -> Duration {
@@ -653,20 +717,47 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
                 None => return Ok(()),
             },
         }
-        if !send_hosts(api, &mut socket, &mut sent.hosts, &meta.relay_at).await? {
+        let already_withheld = sent.hosts.withheld;
+        if let Some(text) = hosts_text(api, &mut sent.hosts, &meta.relay_at).await?
+            && socket.send(ws::Message::Text(text.into())).await.is_err()
+        {
             return Ok(());
+        }
+        if sent.hosts.withheld && !already_withheld {
+            match send_state_again(api, &mut socket, sent.factory.statuses).await? {
+                Some(again) => sent = again,
+                None => return Ok(()),
+            }
         }
     }
 }
 
 async fn send_state(api: &Api, socket: &mut WebSocket) -> Result<Option<Sent>, StoreError> {
+    send_state_again(api, socket, BTreeMap::new()).await
+}
+
+async fn send_state_again(
+    api: &Api,
+    socket: &mut WebSocket,
+    before: BTreeMap<ProjectId, SentStatus>,
+) -> Result<Option<Sent>, StoreError> {
     let online = api.peers.online();
     let cached = cached_state_for(api, &online).await?;
-    let text = Utf8Bytes::try_from(cached.json.clone()).expect("serde_json emits valid utf-8");
+    let relay_at = on_store(&api.store, |store| store.relay_versions()).await?;
+    let mut hosts = HostsSent::default();
+    let hosts_after = hosts_text(api, &mut hosts, &relay_at).await?;
+    let text = if hosts.withheld {
+        saying_hosts_are_withheld(&cached.json)?.into()
+    } else {
+        Utf8Bytes::try_from(cached.json.clone()).expect("serde_json emits valid utf-8")
+    };
     if socket.send(ws::Message::Text(text)).await.is_err() {
         return Ok(None);
     }
-    let mut factory = Believed::default();
+    let mut factory = Believed {
+        before,
+        ..Believed::default()
+    };
     if send_factory(
         api,
         socket,
@@ -681,6 +772,11 @@ async fn send_state(api: &Api, socket: &mut WebSocket) -> Result<Option<Sent>, S
     {
         return Ok(None);
     }
+    if let Some(text) = hosts_after
+        && socket.send(ws::Message::Text(text.into())).await.is_err()
+    {
+        return Ok(None);
+    }
     Ok(Some(Sent {
         versions: cached.versions.clone(),
         seq: cached.seq,
@@ -690,7 +786,7 @@ async fn send_state(api: &Api, socket: &mut WebSocket) -> Result<Option<Sent>, S
         held_at: cached.held_at.clone(),
         accounts: Arc::clone(&cached.accounts),
         factory,
-        hosts: HostsSent::default(),
+        hosts,
     }))
 }
 
@@ -1286,7 +1382,7 @@ mod factory_events {
                 FactoryBody::HostSession(relay_session(served.me, 1)),
             );
             let texts = texts_within(&mut socket, Duration::from_millis(2500)).await;
-            assert!(texts.is_empty(), "{texts:?}");
+            withheld::only_says_so(&texts);
             let reads = served.secrets.reads() - before;
             assert!((1..=3).contains(&reads), "the store was read {reads} times");
         }
@@ -1323,11 +1419,286 @@ mod factory_events {
                 FactoryBody::HostSession(relay_session(served.me, 1)),
             );
             let texts = texts_within(&mut socket, Duration::from_secs(2)).await;
-            assert!(texts.is_empty(), "nothing is sent unhidden: {texts:?}");
+            withheld::only_says_so(&texts);
             served.secrets.readable(true);
             let (text, sessions, _) = next_hosts(&mut socket).await;
             assert!(!text.contains(TOKEN), "{text}");
             assert_eq!(sessions.len(), 1);
+        }
+
+        mod withheld {
+            use super::*;
+
+            async fn opened(served: &Served) -> (Socket, String) {
+                let url = format!("ws://{}/api/events", served.addr);
+                let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+                let first = next_text(&mut socket).await;
+                (socket, first)
+            }
+
+            fn withheld(text: &str) -> Option<bool> {
+                match serde_json::from_str::<UiMessage>(text).unwrap() {
+                    UiMessage::State { hosts_withheld, .. } => {
+                        assert_eq!(text.contains("hosts_withheld"), hosts_withheld, "{text}");
+                        Some(hosts_withheld)
+                    }
+                    _ => None,
+                }
+            }
+
+            pub(super) fn only_says_so(texts: &[String]) {
+                let said: Vec<_> = texts.iter().map(|text| withheld(text)).collect();
+                assert_eq!(said, [Some(true)], "{texts:?}");
+                assert!(!texts[0].contains(TOKEN), "{texts:?}");
+            }
+
+            fn unread_relay_row(served: &Served) {
+                let conn =
+                    rusqlite::Connection::open(served._dir.path().join("foundry.db")).unwrap();
+                conn.execute(
+                    "UPDATE factory_records SET record = '{}' WHERE kind = 'host_session'",
+                    [],
+                )
+                .unwrap();
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_state_sent_while_relay_records_cannot_be_hidden_says_they_are_withheld() {
+                let served = serve().await;
+                served.write_host(
+                    served.me,
+                    FactoryBody::HostSession(relay_session(served.me, 1)),
+                );
+                served.secrets.readable(false);
+                let (mut socket, first) = opened(&served).await;
+                assert_eq!(withheld(&first), Some(true), "{first}");
+                assert!(!first.contains(TOKEN), "{first}");
+                served.secrets.readable(true);
+                let (text, sessions, _) = next_hosts(&mut socket).await;
+                assert!(!text.contains(TOKEN), "{text}");
+                assert_eq!(sessions.len(), 1);
+
+                let (mut socket, first) = opened(&served).await;
+                assert_eq!(withheld(&first), Some(false), "{first}");
+                assert_eq!(next_hosts(&mut socket).await.1, sessions);
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_state_with_no_relay_records_says_none_are_withheld() {
+                let served = serve().await;
+                served.secrets.readable(false);
+                let (_socket, first) = opened(&served).await;
+                assert_eq!(withheld(&first), Some(false), "{first}");
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_relay_row_this_build_cannot_read_is_withheld_until_every_row_reads() {
+                let served = serve().await;
+                served.write_host(
+                    served.me,
+                    FactoryBody::HostSession(relay_session(served.me, 1)),
+                );
+                unread_relay_row(&served);
+                let (mut socket, first) = opened(&served).await;
+                assert_eq!(withheld(&first), Some(true), "{first}");
+                rusqlite::Connection::open(served._dir.path().join("foundry.db"))
+                    .unwrap()
+                    .execute(
+                        "DELETE FROM factory_records WHERE kind = 'host_session'",
+                        [],
+                    )
+                    .unwrap();
+                served.write_host(served.me, FactoryBody::ManualWorkspace(manual(served.me)));
+                let (_, sessions, workspaces) = next_hosts(&mut socket).await;
+                assert_eq!(sessions, []);
+                assert_eq!(workspaces, [manual(served.me)]);
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn withheld_relay_records_that_are_gone_are_followed_by_an_empty_message_once() {
+                let served = serve().await;
+                served.write_host(
+                    served.me,
+                    FactoryBody::HostSession(relay_session(served.me, 1)),
+                );
+                served.secrets.readable(false);
+                let (mut socket, first) = opened(&served).await;
+                assert_eq!(withheld(&first), Some(true), "{first}");
+                rusqlite::Connection::open(served._dir.path().join("foundry.db"))
+                    .unwrap()
+                    .execute(
+                        "DELETE FROM factory_records WHERE kind = 'host_session'",
+                        [],
+                    )
+                    .unwrap();
+                served.secrets.readable(true);
+                let (_, sessions, workspaces) = next_hosts(&mut socket).await;
+                assert_eq!((sessions, workspaces), (vec![], vec![]));
+                let texts = texts_within(&mut socket, Duration::from_secs(1)).await;
+                assert!(texts.is_empty(), "{texts:?}");
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_state_sent_again_mid_stream_says_relay_records_are_withheld_since() {
+                let served = serve().await;
+                served.write_host(
+                    served.me,
+                    FactoryBody::HostSession(relay_session(served.me, 1)),
+                );
+                let (mut socket, first) = opened(&served).await;
+                assert_eq!(withheld(&first), Some(false), "{first}");
+                next_hosts(&mut socket).await;
+                served.write_status(served.me, holding(1, None));
+                next_status(&mut socket).await;
+                served.secrets.readable(false);
+                {
+                    let mut store = served.store.lock().unwrap();
+                    let mut settings = store.settings().unwrap();
+                    settings.seq += 1;
+                    settings.projects.clear();
+                    store.apply_settings(settings).unwrap();
+                }
+                let texts = texts_within(&mut socket, Duration::from_secs(1)).await;
+                let said: Vec<bool> = texts.iter().filter_map(|text| withheld(text)).collect();
+                assert_eq!(said, [true], "{texts:?}");
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_relay_row_that_stops_reading_on_an_open_socket_is_told_of_once() {
+                let served = serve().await;
+                let (mut socket, first) = opened(&served).await;
+                assert_eq!(withheld(&first), Some(false), "{first}");
+                {
+                    let mut store = served.store.lock().unwrap();
+                    let record = FactoryRecord {
+                        owner: served.me,
+                        version: store.own_next_factory_version().unwrap(),
+                        body: FactoryBody::HostSession(relay_session(served.me, 1)),
+                    };
+                    store.apply_factory(&record, served.me).unwrap();
+                    unread_relay_row(&served);
+                }
+                only_says_so(&texts_within(&mut socket, Duration::from_secs(1)).await);
+                served.write_host(served.me, FactoryBody::ManualWorkspace(manual(served.me)));
+                let texts = texts_within(&mut socket, Duration::from_secs(1)).await;
+                assert!(texts.is_empty(), "{texts:?}");
+                served.write_host(
+                    served.me,
+                    FactoryBody::HostSession(relay_session(served.me, 2)),
+                );
+                let (text, sessions, workspaces) = next_hosts(&mut socket).await;
+                assert!(!text.contains(TOKEN), "{text}");
+                assert_eq!(sessions.len(), 1);
+                assert_eq!(sessions[0].generation, 2);
+                assert_eq!(workspaces, [manual(served.me)]);
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn relay_records_that_can_no_longer_be_hidden_are_told_of_once_each_time() {
+                let served = serve().await;
+                served.write_host(
+                    served.me,
+                    FactoryBody::HostSession(relay_session(served.me, 1)),
+                );
+                let (mut socket, first) = opened(&served).await;
+                assert_eq!(withheld(&first), Some(false), "{first}");
+                next_hosts(&mut socket).await;
+                for generation in [2, 3] {
+                    served.secrets.readable(false);
+                    served.write_host(
+                        served.me,
+                        FactoryBody::HostSession(relay_session(served.me, generation)),
+                    );
+                    only_says_so(&texts_within(&mut socket, Duration::from_millis(1500)).await);
+                    served.secrets.readable(true);
+                    let (text, sessions, _) = next_hosts(&mut socket).await;
+                    assert!(!text.contains(TOKEN), "{text}");
+                    assert_eq!(sessions.len(), 1);
+                    assert_eq!(sessions[0].generation, generation);
+                }
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_status_already_sent_follows_the_state_that_says_records_are_withheld() {
+                let served = serve().await;
+                served.write_host(
+                    served.me,
+                    FactoryBody::HostSession(relay_session(served.me, 1)),
+                );
+                let (mut socket, first) = opened(&served).await;
+                assert_eq!(withheld(&first), Some(false), "{first}");
+                next_hosts(&mut socket).await;
+                served.write_status(served.me, holding(1, Some(format!("gh said {TOKEN}"))));
+                let (known, _) = next_status(&mut socket).await;
+                assert!(!known.contains(TOKEN), "{known}");
+
+                served.secrets.readable(false);
+                served.write_host(
+                    served.me,
+                    FactoryBody::HostSession(relay_session(served.me, 2)),
+                );
+                let texts = texts_within(&mut socket, Duration::from_millis(500)).await;
+                assert_eq!(texts.len(), 2, "{texts:?}");
+                assert_eq!(withheld(&texts[0]), Some(true), "{texts:?}");
+                assert_eq!(texts[1], known);
+
+                served.secrets.readable(true);
+                let (_, sessions, _) = next_hosts(&mut socket).await;
+                assert_eq!(sessions[0].generation, 2);
+                let texts = texts_within(&mut socket, Duration::from_millis(1500)).await;
+                assert!(texts.is_empty(), "the status is not sent again: {texts:?}");
+
+                {
+                    let mut store = served.store.lock().unwrap();
+                    let mut settings = store.settings().unwrap();
+                    settings.seq += 1;
+                    settings.projects.clear();
+                    store.apply_settings(settings).unwrap();
+                }
+                let texts = texts_within(&mut socket, Duration::from_secs(1)).await;
+                let states = texts.iter().filter_map(|text| withheld(text)).count();
+                assert_eq!(states, 1, "a state clears it once unbelieved: {texts:?}");
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_status_that_changed_unhidden_follows_as_last_sent_and_then_as_it_is() {
+                let served = serve().await;
+                let (mut socket, _) = opened(&served).await;
+                served.write_status(served.me, holding(1, None));
+                let (known, _) = next_status(&mut socket).await;
+
+                served.secrets.readable(false);
+                {
+                    let mut store = served.store.lock().unwrap();
+                    for body in [
+                        FactoryBody::Status(holding(2, Some(format!("gh said {TOKEN}")))),
+                        FactoryBody::HostSession(relay_session(served.me, 1)),
+                    ] {
+                        let record = FactoryRecord {
+                            owner: served.me,
+                            version: store.own_next_factory_version().unwrap(),
+                            body,
+                        };
+                        store.apply_factory(&record, served.me).unwrap();
+                    }
+                }
+                let texts = texts_within(&mut socket, Duration::from_millis(1500)).await;
+                assert_eq!(texts.len(), 2, "{texts:?}");
+                assert_eq!(withheld(&texts[0]), Some(true), "{texts:?}");
+                assert_eq!(texts[1], known);
+
+                served.secrets.readable(true);
+                let texts = texts_within(&mut socket, Duration::from_secs(3)).await;
+                assert!(!texts.concat().contains(TOKEN), "{texts:?}");
+                let passes: Vec<u64> = texts
+                    .iter()
+                    .filter_map(|text| match serde_json::from_str(text).unwrap() {
+                        UiMessage::FactoryStatus { status, .. } => Some(status.pass),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(passes, [2], "{texts:?}");
+            }
         }
 
         mod relay_reads_on_a_relay_change {
@@ -1802,7 +2173,7 @@ mod factory_events {
                 store.apply_factory(&record, owner).unwrap();
             }
 
-            async fn state_over_http(&self) -> UiMessage {
+            pub(super) async fn state_over_http(&self) -> UiMessage {
                 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
                 let mut stream = tokio::net::TcpStream::connect(self.addr).await.unwrap();
                 let request = format!(
@@ -1955,6 +2326,252 @@ mod factory_events {
             let third = load_events_meta(&served.api).await.unwrap();
             assert!(!Arc::ptr_eq(&second.accounts, &third.accounts));
             assert_eq!(*third.accounts, vec![newer]);
+        }
+    }
+
+    mod state_snapshot_filter {
+        use foundry_proto::record::{AnyRecord, Record};
+
+        use super::*;
+
+        #[derive(serde::Deserialize)]
+        struct Case {
+            about: String,
+            kept: bool,
+            record: AnyRecord,
+        }
+
+        fn cases() -> Vec<Case> {
+            #[derive(serde::Deserialize)]
+            struct Shared {
+                cases: Vec<Case>,
+            }
+            let shared: Shared = serde_json::from_str(include_str!(
+                "../../../../web/src/state_snapshot_cases.json"
+            ))
+            .unwrap();
+            shared.cases
+        }
+
+        fn records(cases: &[Case]) -> Vec<AnyRecord> {
+            cases.iter().map(|case| case.record.clone()).collect()
+        }
+
+        fn first_machine() -> MachineId {
+            cases()[0].record.owner()
+        }
+
+        fn owned_by(record: AnyRecord, owner: MachineId) -> AnyRecord {
+            match record {
+                AnyRecord::Workspace(r) => AnyRecord::Workspace(Record { owner, ..r }),
+                AnyRecord::Terminal(r) => AnyRecord::Terminal(Record { owner, ..r }),
+                AnyRecord::Session(r) => AnyRecord::Session(Record { owner, ..r }),
+                AnyRecord::MachineSample(r) => AnyRecord::MachineSample(Record { owner, ..r }),
+            }
+        }
+
+        fn abouts(cases: &[Case], sent: &[AnyRecord]) -> Vec<String> {
+            let sent: BTreeSet<_> = sent.iter().map(|r| (r.owner(), r.version())).collect();
+            cases
+                .iter()
+                .filter(|case| sent.contains(&(case.record.owner(), case.record.version())))
+                .map(|case| case.about.clone())
+                .collect()
+        }
+
+        fn kept_abouts(cases: &[Case]) -> Vec<String> {
+            cases
+                .iter()
+                .filter(|case| case.kept)
+                .map(|case| case.about.clone())
+                .collect()
+        }
+
+        impl Served {
+            fn seed(&self) -> Vec<Case> {
+                let mut cases = cases();
+                let mut store = self.store.lock().unwrap();
+                for case in &mut cases {
+                    if case.record.owner() == first_machine() {
+                        case.record = owned_by(case.record.clone(), self.me);
+                    }
+                    store.apply(&case.record, case.record.owner()).unwrap();
+                }
+                cases
+            }
+
+            async fn first_frame(&self) -> UiMessage {
+                let url = format!("ws://{}/api/events", self.addr);
+                let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+                serde_json::from_str(&next_text(&mut socket).await).unwrap()
+            }
+        }
+
+        type Sent = (
+            Vec<AnyRecord>,
+            SharedSettings,
+            Option<Vec<MachineId>>,
+            BTreeMap<MachineId, foundry_proto::messages::MachineStatus>,
+        );
+
+        fn state(message: UiMessage) -> Sent {
+            match message {
+                UiMessage::State {
+                    records,
+                    settings,
+                    online,
+                    status,
+                    ..
+                } => (records, settings, online, status),
+                other => panic!("not a state: {other:?}"),
+            }
+        }
+
+        #[test]
+        fn keeps_exactly_the_records_the_cases_mark_kept_in_their_order() {
+            let cases = cases();
+            let kept = snapshot_records(records(&cases));
+            assert_eq!(abouts(&cases, &kept), kept_abouts(&cases));
+            let expected: Vec<AnyRecord> = cases
+                .iter()
+                .filter(|case| case.kept)
+                .map(|case| case.record.clone())
+                .collect();
+            assert_eq!(kept, expected);
+        }
+
+        #[test]
+        fn the_order_the_records_arrive_in_changes_nothing() {
+            let cases = cases();
+            let mut backwards = records(&cases);
+            backwards.reverse();
+            assert_eq!(
+                abouts(&cases, &snapshot_records(backwards)),
+                kept_abouts(&cases)
+            );
+        }
+
+        #[test]
+        fn the_machines_statuses_read_the_same_from_the_filtered_records() {
+            let all = records(&cases());
+            let kept = snapshot_records(all.clone());
+            assert!(kept.len() < all.len());
+            let settings = SharedSettings::default();
+            for online in [None, Some(vec![]), Some(vec![first_machine()])] {
+                assert_eq!(
+                    crate::status::statuses(&kept, &settings, online.as_deref()),
+                    crate::status::statuses(&all, &settings, online.as_deref()),
+                    "{online:?}"
+                );
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn the_state_and_the_first_frame_carry_only_the_kept_records() {
+            let served = serve().await;
+            let cases = served.seed();
+            for message in [served.state_over_http().await, served.first_frame().await] {
+                let (sent, settings, online, status) = state(message);
+                assert_eq!(abouts(&cases, &sent), kept_abouts(&cases));
+                assert_eq!(sent.len(), kept_abouts(&cases).len());
+
+                let held = served.peers.state().await.unwrap();
+                assert_eq!(held.len(), cases.len());
+                assert_eq!(
+                    status,
+                    crate::status::statuses(&held, &settings, online.as_deref())
+                );
+                assert_eq!(
+                    crate::status::render(&sent, &settings, online.as_deref()),
+                    crate::status::render(&held, &settings, online.as_deref())
+                );
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_machine_with_only_dropped_records_keeps_its_status() {
+            let served = serve().await;
+            let gone = MachineId::random();
+            let dropped = cases()
+                .into_iter()
+                .find(|case| !case.kept && matches!(case.record, AnyRecord::Workspace(_)))
+                .unwrap();
+            served
+                .store
+                .lock()
+                .unwrap()
+                .apply(&owned_by(dropped.record, gone), gone)
+                .unwrap();
+            let (sent, _, _, status) = state(served.state_over_http().await);
+            assert_eq!(sent, vec![]);
+            assert_eq!(
+                status.get(&gone),
+                Some(&foundry_proto::messages::MachineStatus::Offline)
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_machine_out_of_contact_keeps_its_ended_session_and_this_one_does_not() {
+            let served = serve().await;
+            let peer = MachineId::random();
+            let left_behind = |owner: MachineId| {
+                let workspace = foundry_proto::ids::WorkspaceId::random();
+                let terminal = foundry_proto::ids::TerminalId::random();
+                let session = foundry_proto::ids::SessionId::random();
+                let at = |version: u64, deleted: bool, kind: &str, body: serde_json::Value| {
+                    serde_json::from_value::<AnyRecord>(serde_json::json!({
+                        "kind": kind, "owner": owner, "version": version, "deleted": deleted, "body": body,
+                    }))
+                    .unwrap()
+                };
+                [
+                    at(
+                        1,
+                        true,
+                        "workspace",
+                        serde_json::json!({
+                            "id": workspace, "project": foundry_proto::ids::ProjectId::random(), "name": "fix login",
+                            "branch": "fix-login", "base": "main", "setup": null,
+                        }),
+                    ),
+                    at(
+                        2,
+                        true,
+                        "terminal",
+                        serde_json::json!({
+                            "id": terminal, "workspace": workspace, "state": "exited", "exit_code": 0,
+                        }),
+                    ),
+                    at(
+                        3,
+                        false,
+                        "session",
+                        serde_json::json!({
+                            "id": session, "workspace": workspace, "terminal": terminal, "model": "opus",
+                            "state": "finished", "name": null, "since": null,
+                        }),
+                    ),
+                ]
+            };
+            {
+                let mut store = served.store.lock().unwrap();
+                for owner in [peer, served.me] {
+                    for record in left_behind(owner) {
+                        store.apply(&record, owner).unwrap();
+                    }
+                }
+            }
+            let (sent, ..) = state(served.state_over_http().await);
+            let sent_as: Vec<_> = sent.iter().map(|r| (r.owner(), r.version())).collect();
+            assert_eq!(sent_as, [(peer, 1), (peer, 2), (peer, 3)]);
+            let states: Vec<_> = sent
+                .iter()
+                .filter_map(|record| match record {
+                    AnyRecord::Session(r) => Some(r.body.state),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(states, [foundry_proto::state::SessionState::Unreachable]);
         }
     }
 }

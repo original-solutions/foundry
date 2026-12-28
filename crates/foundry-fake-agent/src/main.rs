@@ -110,6 +110,7 @@ enum Step {
     Print(String),
     PrintEnv(String),
     PrintArgs,
+    PrintCwd,
     KeyHelper,
     Exit(u8),
 }
@@ -317,6 +318,10 @@ fn act(agent: &Agent, steps: Vec<Step>) -> Result<u8, String> {
                 for arg in std::env::args().skip(1) {
                     say(&format!("ARG={arg}"));
                 }
+            }
+            Step::PrintCwd => {
+                let cwd = std::env::current_dir().unwrap_or_default();
+                say(&format!("CWD={}", cwd.display()));
             }
             Step::KeyHelper => say(&format!("KEY_LENGTH={}", helper_key_length(&agent.config))),
             Step::Exit(code) => return Ok(code),
