@@ -1961,7 +1961,7 @@ impl Inner {
                     env,
                 )
             }
-            Agent::Antigravity(launch) => (launch.argv(&self.config.agy), Vec::new()),
+            Agent::Antigravity(launch) => (worktree, launch.argv(&self.config.agy), Vec::new()),
         };
         let terminal = self.terminals.start(workspace, folder, &argv, &env).await?;
         Ok((terminal, floor))
