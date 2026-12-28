@@ -34,7 +34,7 @@ All runs were on 2026-12-27 with `agy` 1.6.4, on macOS 27.2.1 (arm64) and Ubuntu
 - **It takes the person's status line.** One command holds the place, so the person's own does not show in a Foundry session unless Foundry's prints it.
 - **Its input names the person.** It has `email`, `plan_tier` and `quota`. Foundry must drop them before anything is logged, recorded or sent.
 - **The last message is only in the transcript.** S6 of the spec's shape says that Foundry never parses another agent's transcript. [antigravity.md](specs/antigravity.md), AG9, settles this: it makes an exception for the last line.
-- **Turns with no `Stop`.** A cancelled turn, and a turn that fails at the start, show only as `agent_state` going to `idle`. Nothing in that input says that the turn failed. A turn that fails after its retries does send `Stop` with `ERROR`, but looks like work for minutes first.
+- **Turns with no `Stop`.** A cancelled turn, and a turn that fails at the start, show only as `agent_state` going to `idle`. Nothing in that input says that the turn failed. A turn that fails after its retries does send `Stop` with `ERROR`, but looks like work for minutes first. The runs of 2026-12-28 saw `Stop` with `ERROR` for a turn that fails at the start too (Row 8, under [What the runs of 2026-12-28 found](#what-the-runs-of-2026-12-28-found)).
 - **The folder with the hooks joins the workspace.** `--add-dir` puts it in `workspacePaths`, so the agent can read it and may write to it. A session must not be able to change its own hooks.
 - **Trust.** The runs passed `trustedWorkspaces` in `--settings` for the worktree and the hooks folder, and saw no trust question. A start without it was not tested.
 - **A folder per account means a `HOME` per account.** There is no setting for `agy` alone, so Git, SSH and every tool the session runs see the other `HOME` too.
@@ -168,7 +168,7 @@ To run one question, put its name before `--ignored`, as `g5::`. For a row, use 
 
 ## How the tests start Antigravity
 
-Each test starts `agy` in a terminal with the exact arguments of the spec's AG5, in a new git worktree. The settings and hooks of AG6 are in `crates/foundryd/tests/fixtures/antigravity/`, and the test fills in the paths and commands. The hooks and the status line command run `reporter.sh` from that folder, not `foundryd`: it writes each payload to a file, with the order in which the reports started. For the second half of G9 it waits 2 seconds before it writes a status that is not `idle`, so that an older status is written after a newer one. The tests read the state from that file with the spec's state table.
+Each test starts `agy` in a terminal with the exact arguments of the spec's AG5, in a new git worktree. The settings and hooks of AG6 are in `crates/foundryd/tests/fixtures/antigravity/`, and the test fills in the paths and commands. The hooks and the status line command run `reporter.sh` from that folder, not `foundryd`: it writes each payload to a file, with the order in which the reports started. For the second half of G9 it waits 2 seconds before it writes a status that is not `idle`, so that an older status is written after a newer one. The tests read the state from that file with the spec's state table, except that `reviewing` still changes nothing there. #2360 brings that row in, with the fallback of G6.
 
 Three things differ from a real session:
 
@@ -251,7 +251,7 @@ Whoever records a run fills in the version and the system from the test's first 
 
 ### What the runs of 2026-12-28 found
 
-macOS 27.2.1 (arm64) and Ubuntu 26.04.1 (x86_64, no keyring), both with `agy` 1.6.4 and `gemini-4-neon-low`. The two systems gave the same answers.
+macOS 27.2.1 (arm64) and Ubuntu 26.04.1 (x86_64, no keyring), both with `agy` 1.6.4 and `gemini-4-neon-low`. Where both systems produced a result, it was the same.
 
 The answers that are a no:
 
@@ -263,8 +263,8 @@ The answers that are a no:
 The lines that say `not produced`:
 
 - **Row 9.** Typing the prompt makes `agy` send one more status `idle`. The test counts from before it types, so it takes that status for the end of the turn and stops there, in every run. Row 8 shows the `Stop` with `ERROR` that this row asks about.
-- **G9 with a slow reporter, all five cases.** Each was tried at least three times on macOS, with different delays before the key, and once on Linux. No status was ever written after a newer `idle` or `Stop`. The start numbers of the statuses that were still waiting are missing from the journal, so it looks as if `agy` stops a status line command that still runs when it starts the next one.
-- **Row 7 and G9, Escape during an answer, on Linux.** The model refused to write the long answer, so there was nothing to stop. Both passed on macOS.
+- **G9 with a slow reporter, all five cases.** Each was tried at least three times on macOS, with different delays before the key, and once on Linux. No status was ever written after a newer `idle` or `Stop`. The start numbers of the statuses that were still waiting are missing from the journal, so it looks as if `agy` stops a status line command that still runs when it starts the next one. By [the spec's rule](specs/antigravity.md#tests), these cases do not hold #2360.
+- **Row 7 and G9, Escape during an answer, on Linux.** The model refused to write the long answer, so there was nothing to stop. Both passed on macOS, but that does not stand in for Linux: G9, Escape during an answer, needs another run there with another prompt before #2360 can open Antigravity ([the rule](specs/antigravity.md#tests)).
 - **G8.** The Linux machine has no keyring.
 
 G7 needs a person to sign in once more, and has not been run.
