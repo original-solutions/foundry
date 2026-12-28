@@ -1421,6 +1421,21 @@ describe("dismissed for good", () => {
     expect(headers(board, now).need).toEqual({ count: 1, qualifier: "oldest 10m" });
   });
 
+  it("leads a card whose first session is dismissed with the session that still needs you", () => {
+    const records = [workspace(ME, "w1", "task"), session(ME, "s1", "w1", "t1", "stuck", { version: 1 }), session(ME, "s2", "w1", "t2", "stuck", { version: 2 })];
+    expect(card(build({ records }), "w1").lead?.terminal).toBe("t1");
+    const shown = card(build({ records, dismissed: ["session_stuck:s1"] }), "w1");
+    expect(shown.reasons).toEqual(["session_stuck:s2"]);
+    expect(shown.lead?.terminal).toBe("t2");
+  });
+
+  it("does not count a dismissed session's wait on a card that still needs you as the oldest one", () => {
+    const now = 100 * MIN;
+    const records = [workspace(ME, "w1", "task"), session(ME, "s1", "w1", "t1", "stuck", { version: 1, since: 0 }), session(ME, "s2", "w1", "t2", "stuck", { version: 2, since: 90 * MIN })];
+    expect(headers(build({ records }), now).need).toEqual({ count: 1, qualifier: "oldest 1 h" });
+    expect(headers(build({ records, dismissed: ["session_stuck:s1"] }), now).need).toEqual({ count: 1, qualifier: "oldest 10m" });
+  });
+
   it("gives a card that needs nothing no reason", () => {
     const board = build({ statuses: runs(liveRun({ run: RUN })) });
     expect(reasons(board, RUN)).toEqual([]);
