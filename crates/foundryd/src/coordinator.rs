@@ -13599,6 +13599,8 @@ mod tests {
                 assert!(lists(&coordinator, Some(BELOW)).await);
             }
         }
+
+        mod codex_builds;
     }
 
     mod relay_listing {

@@ -280,6 +280,7 @@ fn place(
             login: LOGIN,
             since: None,
             now: issue,
+            provider: foundry_proto::factory::Provider::Claude,
         });
     }
     placed
