@@ -7772,6 +7772,20 @@ mod codex_sessions {
         }
 
         #[tokio::test]
+        async fn a_seat_is_resumed_after_its_workspaces_factory_sessions_were_ended() {
+            let c = Codex::new().await;
+            let project = stand(&c);
+            let old = ended_seat(&c).await;
+            c.f.sessions.end_factory(c.workspace).await.unwrap();
+            assert_eq!(c.f.sessions.factory_ends(c.workspace), 1);
+
+            let outcome = c.resumed(old).await;
+
+            assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+            assert_is_a_seat(&c, c.replacement(old).id, project);
+        }
+
+        #[tokio::test]
         async fn a_seat_whose_old_folder_is_swept_is_resumed_as_a_seat() {
             let c = Codex::new().await;
             let project = stand(&c);
