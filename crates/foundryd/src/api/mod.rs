@@ -1,6 +1,6 @@
 //! The HTTP and WebSocket API the UI talks to.
 //!
-//! - `GET /api/state`: the synced state less the records `events::snapshot_records` drops, as is every state on `GET /api/events`, in a [`UiMessage::State`](foundry_proto::messages::UiMessage::State).
+//! - `GET /api/state`: the full synced state, as a [`UiMessage::State`](foundry_proto::messages::UiMessage::State).
 //! - `GET /api/events`, a WebSocket: a [`UiMessage::State`](foundry_proto::messages::UiMessage::State) first, then a
 //!   [`UiMessage::Record`](foundry_proto::messages::UiMessage::Record) for each record that changes, deleted ones included, and a
 //!   [`UiMessage::Settings`](foundry_proto::messages::UiMessage::Settings) when the shared settings change. The state carries what each
