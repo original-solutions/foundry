@@ -571,7 +571,11 @@ pub(crate) async fn run_with(
         let (last, claude_code, agents, commands, path) = (
             written.clone().filter(|_| !rewrite),
             claude_read.held(),
-            codex.held().into_iter().chain(agy.held()).collect(),
+            codex
+                .held()
+                .into_iter()
+                .chain(agy.held())
+                .collect::<Vec<_>>(),
             [claude.clone(), codex.command.clone(), agy.command.clone()],
             search.clone(),
         );
@@ -590,6 +594,8 @@ pub(crate) async fn run_with(
                         })
                 })
             });
+            let [_, codex_command, _] = &commands;
+            let unread = unread_agents(&agents, codex_command, path.as_deref());
             let held = check(
                 &store,
                 me,
@@ -604,6 +610,7 @@ pub(crate) async fn run_with(
                 last,
                 Some(claude_code),
                 agents,
+                unread,
                 freshness.as_deref(),
             );
             let found = commands.map(|command| binary_of(&command, path.as_deref()));
@@ -697,6 +704,14 @@ fn note_failure(failing: &mut Option<String>, error: String) {
     }
 }
 
+fn unread_agents(agents: &[AgentHeld], codex: &[String], search: Option<&OsStr>) -> Vec<Provider> {
+    let read = agents.iter().any(|agent| agent.provider == Provider::Codex);
+    if read || codex.is_empty() || crate::accounts::lacks_program(codex, search) {
+        return Vec::new();
+    }
+    vec![Provider::Codex]
+}
+
 /// One check: what is held now, written when it is not what `last` says was written. Gives
 /// what the record holds.
 #[allow(clippy::too_many_arguments)]
@@ -714,6 +729,7 @@ fn check(
     last: Option<MachineHeld>,
     claude: Option<ClaudeCode>,
     agents: Vec<AgentHeld>,
+    unread_agents: Vec<Provider>,
     freshness: Option<&Freshness>,
 ) -> Result<MachineHeld, HeldError> {
     let logins = secrets::github_logins(secrets)?;
@@ -749,6 +765,7 @@ fn check(
     };
     let held = MachineHeld {
         agents,
+        unread_agents,
         logins,
         skill,
         writes_lessons,
@@ -1282,6 +1299,7 @@ pub(crate) mod tests {
             held(&rig),
             Some(MachineHeld {
                 agents: Vec::new(),
+                unread_agents: Vec::new(),
                 writes_lessons: false,
                 vims: Some(false),
                 logins: vec![],
@@ -1599,6 +1617,7 @@ pub(crate) mod tests {
             None,
             None,
             Vec::new(),
+            Vec::new(),
             None,
         )
         .unwrap();
@@ -1617,6 +1636,7 @@ pub(crate) mod tests {
             None,
             Some(first.clone()),
             None,
+            Vec::new(),
             Vec::new(),
             None,
         )
@@ -1675,6 +1695,7 @@ pub(crate) mod tests {
             None,
             None,
             Vec::new(),
+            Vec::new(),
             None,
         )
         .unwrap();
@@ -1730,6 +1751,7 @@ pub(crate) mod tests {
             None,
             None,
             Vec::new(),
+            Vec::new(),
             None,
         )
         .unwrap();
@@ -1757,6 +1779,7 @@ pub(crate) mod tests {
             None,
             None,
             Vec::new(),
+            Vec::new(),
             None,
         )
         .unwrap();
@@ -1780,6 +1803,7 @@ pub(crate) mod tests {
                 None,
                 Some(first.clone()),
                 None,
+                Vec::new(),
                 Vec::new(),
                 None,
             )
@@ -1812,6 +1836,7 @@ pub(crate) mod tests {
                 None,
                 None,
                 Vec::new(),
+                Vec::new(),
                 None,
             )
             .is_err()
@@ -1837,6 +1862,7 @@ pub(crate) mod tests {
             None,
             None,
             Vec::new(),
+            Vec::new(),
             None,
         )
         .unwrap();
@@ -1858,6 +1884,7 @@ pub(crate) mod tests {
             None,
             Some(first),
             None,
+            Vec::new(),
             Vec::new(),
             None,
         )
@@ -2050,6 +2077,7 @@ pub(crate) mod tests {
             None,
             None,
             None,
+            Vec::new(),
             Vec::new(),
             None,
         );
@@ -2526,6 +2554,7 @@ pub(crate) mod tests {
                     last,
                     None,
                     Vec::new(),
+                    Vec::new(),
                     Some(&self.freshness),
                 )
                 .unwrap();
@@ -2676,6 +2705,7 @@ pub(crate) mod tests {
                 None,
                 None,
                 Vec::new(),
+                Vec::new(),
                 None,
             )
             .unwrap()
@@ -2728,6 +2758,7 @@ pub(crate) mod tests {
                     None,
                     None,
                     None,
+                    Vec::new(),
                     Vec::new(),
                     None,
                 )
@@ -2786,6 +2817,7 @@ pub(crate) mod tests {
                 None,
                 None,
                 None,
+                Vec::new(),
                 Vec::new(),
                 None,
             )
@@ -4027,6 +4059,79 @@ pub(crate) mod tests {
             assert!(now.skill);
             assert_eq!(now.agents, []);
         }
+
+        mod unread {
+            use std::os::unix::fs::PermissionsExt;
+
+            use super::*;
+
+            fn unread(rig: &Rig) -> Option<Vec<Provider>> {
+                held(rig).map(|held| held.unread_agents)
+            }
+
+            #[tokio::test(start_paused = true)]
+            async fn a_codex_not_yet_read_is_said_in_the_first_record_and_no_more_once_read() {
+                let rig = rig_of(VERSION);
+                version_after(&rig, None).await.expect("a record at once");
+                assert_eq!(unread(&rig), Some(vec![Provider::Codex]));
+                assert_eq!(agents(&rig), []);
+                agents_become(&rig, &[codex("0.179.0", listed())]).await;
+                assert_eq!(unread(&rig), Some(Vec::new()));
+            }
+
+            #[tokio::test(start_paused = true)]
+            async fn a_codex_that_names_no_version_fails_or_hangs_is_said_to_be_unread() {
+                for version in ["echo 'codex-cli'", "exit 3", "exec sleep 47"] {
+                    let rig = rig_of(version);
+                    polled(|| !calls(rig.dir.path()).is_empty()).await;
+                    checks(&rig, 2).await;
+                    assert_eq!(unread(&rig), Some(vec![Provider::Codex]), "{version}");
+                    assert_eq!(agents(&rig), [], "{version}");
+                }
+            }
+
+            #[tokio::test(start_paused = true)]
+            async fn a_codex_that_may_not_be_run_is_there_and_unread() {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("codex-under-test");
+                std::fs::write(&path, "").unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+                let rig = rig_running(dir);
+                version_after(&rig, None).await.expect("a record at once");
+                assert_eq!(unread(&rig), Some(vec![Provider::Codex]));
+            }
+
+            #[tokio::test(start_paused = true)]
+            async fn a_machine_with_no_codex_or_whose_codex_is_removed_says_nothing_is_unread() {
+                let none = rig_running(tempfile::tempdir().unwrap());
+                version_after(&none, None).await.expect("a record at once");
+                assert_eq!(unread(&none), Some(Vec::new()));
+
+                let rig = rig_of("exit 3");
+                version_after(&rig, None).await.expect("a record at once");
+                assert_eq!(unread(&rig), Some(vec![Provider::Codex]));
+                std::fs::remove_file(rig.dir.path().join("codex-under-test")).unwrap();
+                checks(&rig, 2).await;
+                assert_eq!(unread(&rig), Some(Vec::new()));
+            }
+
+            #[tokio::test(start_paused = true)]
+            async fn a_bare_name_is_looked_up_on_the_daemons_path() {
+                for (name, wanted) in [
+                    ("a-codex-nobody-installed", Vec::new()),
+                    ("false", vec![Provider::Codex]),
+                ] {
+                    let dir = tempfile::tempdir().unwrap();
+                    let claude = fake_claude(dir.path()).display().to_string();
+                    let (rig, _) =
+                        rig_checking(dir, None, None, vec![claude], vec![name.to_owned()]);
+                    version_after(&rig, None).await.expect("a record at once");
+                    assert_eq!(unread(&rig), Some(wanted.clone()), "{name} at first");
+                    checks(&rig, 2).await;
+                    assert_eq!(unread(&rig), Some(wanted), "{name} once tried");
+                }
+            }
+        }
     }
 
     mod pool_epoch {
@@ -4111,6 +4216,7 @@ pub(crate) mod tests {
                 epoch.map(|epoch| (URL.to_owned(), epoch)),
                 None,
                 None,
+                Vec::new(),
                 Vec::new(),
                 None,
             )
@@ -4351,6 +4457,7 @@ pub(crate) mod tests {
                 None,
                 None,
                 Vec::new(),
+                Vec::new(),
                 None,
             )
             .unwrap()
@@ -4428,6 +4535,7 @@ pub(crate) mod tests {
                     None,
                     None,
                     None,
+                    Vec::new(),
                     Vec::new(),
                     None,
                 )
@@ -5033,6 +5141,7 @@ pub(crate) mod tests {
                 None,
                 None,
                 None,
+                Vec::new(),
                 Vec::new(),
                 None,
             )

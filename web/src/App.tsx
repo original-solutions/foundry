@@ -79,7 +79,7 @@ function Layout() {
   }, [setTaskWarning]);
 
   const show = useCallback((id: string) => void navigate({ to: "/terminals/$terminalId", params: { terminalId: id } }), [navigate]);
-  const { spoken, news, notify: notifyPrefs, desktop: notifyDesktop, onChoose: notifyOnChoose } = useAlerts(machines, sent.synced, show);
+  const { spoken, news, notify: notifyPrefs, desktop: notifyDesktop, onChoose: notifyOnChoose } = useAlerts(machines, sent.synced, show, state.settings.dismissed);
   const notify = useMemo(
     () => ({
       notify: notifyPrefs,
@@ -120,7 +120,7 @@ function Layout() {
   useSettingsKey(() => void navigate({ to: "/settings" }));
   useShortcut("f", terminalId ? () => setFinding((n) => n + 1) : undefined);
   useShortcut("\\", terminalId ? () => (split ? closeSplit() : setJump("beside")) : undefined);
-  const next = upNext(machines, terminalId);
+  const next = upNext(machines, terminalId, state.settings.dismissed);
   const board = useFlowBoard();
   const needs = useFlowNeeds(board);
   const onFlow = useOnFlow();

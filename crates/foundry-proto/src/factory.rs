@@ -1100,6 +1100,9 @@ pub struct HostSession {
     pub project: ProjectId,
     pub task: SessionTask,
     pub state: SessionState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub since: Option<u64>,
     pub offset: u64,
     pub prompts: u64,
     #[serde(default)]
@@ -2393,6 +2396,9 @@ pub struct MachineHeld {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<AgentHeld>>"))]
     pub agents: Vec<AgentHeld>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<Provider>>"))]
+    pub unread_agents: Vec<Provider>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub sandbox: Option<bool>,
@@ -3529,6 +3535,7 @@ pub(crate) mod tests {
     pub(crate) fn held() -> MachineHeld {
         MachineHeld {
             agents: Vec::new(),
+            unread_agents: Vec::new(),
             writes_lessons: false,
             sandbox: None,
             sandbox_reason: None,
@@ -4349,6 +4356,7 @@ pub(crate) mod tests {
             held,
             MachineHeld {
                 agents: Vec::new(),
+                unread_agents: Vec::new(),
                 writes_lessons: false,
                 sandbox: None,
                 sandbox_reason: None,
@@ -6532,6 +6540,7 @@ pub(crate) mod tests {
                     run: new_run("original-solutions/foundry", 784, 1),
                 },
                 state: SessionState::Working,
+                since: Some(1_796_000_000_123),
                 offset: 4096,
                 prompts: 6,
                 steps: SessionSteps {
@@ -6575,6 +6584,7 @@ pub(crate) mod tests {
         pub(crate) fn bare_session(owner: MachineId) -> HostSession {
             HostSession {
                 task: SessionTask::Manual,
+                since: None,
                 state: SessionState::Starting,
                 offset: 0,
                 prompts: 0,
@@ -6642,6 +6652,7 @@ pub(crate) mod tests {
                 serde_json::json!({"kind": "factory", "run": "original-solutions__foundry__784__1"})
             );
             assert_eq!(json["state"], "working");
+            assert_eq!(json["since"], 1_796_000_000_123u64);
             assert_eq!(json["offset"], 4096);
             assert_eq!(json["prompts"], 6);
             assert_eq!(
@@ -6679,6 +6690,7 @@ pub(crate) mod tests {
             let json = serde_json::to_value(&bare).unwrap();
             let written = json.as_object().unwrap();
             for key in [
+                "since",
                 "sent",
                 "acted",
                 "open",
@@ -7690,6 +7702,24 @@ pub(crate) mod tests {
                     "build": { "why": "no sandbox" },
                 }])
             );
+        }
+
+        #[test]
+        fn a_held_record_names_the_agents_it_could_not_read_only_when_there_are_some() {
+            let bare = held();
+            assert!(bare.unread_agents.is_empty());
+            let json = serde_json::to_value(&bare).unwrap();
+            assert!(json.get("unread_agents").is_none(), "{json}");
+            let with = MachineHeld {
+                unread_agents: vec![Provider::Codex],
+                ..held()
+            };
+            assert_round_trip(&with);
+            let mut json = serde_json::to_value(&with).unwrap();
+            assert_eq!(json["unread_agents"], serde_json::json!(["codex"]));
+            json["unread_agents"] = serde_json::json!(["gemini", "codex"]);
+            let later: MachineHeld = serde_json::from_value(json).unwrap();
+            assert_eq!(later.unread_agents, [Provider::Unknown, Provider::Codex]);
         }
 
         #[test]

@@ -11,7 +11,10 @@ use serde::Serialize;
 use serde_yaml_ng::Value;
 use uuid::Uuid;
 
-use crate::accounts::{GITHUB_SIGN_INS, SAY_FIRST, TOO_LATE, Watch, private_folder, remove, watch};
+use crate::accounts::{
+    Cancelled, GITHUB_SIGN_INS, Holds, SAY_FIRST, TOO_LATE, Watch, close, private_folder, remove,
+    watch,
+};
 use crate::factory::github_repo;
 use crate::git_auth::{GH_TOKEN_VAR, gh_without_prompts, github_page};
 use crate::github_http::{Http, Method, Reply, Request};
@@ -90,13 +93,6 @@ pub enum Outcome {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Cancelled {
-    Unknown,
-    Ended,
-    TooLate,
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum SignInError {
     #[error("{NO_GH}")]
@@ -121,7 +117,7 @@ struct Inner {
     dir: PathBuf,
     gh: PathBuf,
     store: Arc<Mutex<Store>>,
-    terminals: Arc<Terminals>,
+    terminals: Arc<dyn Holds>,
     secrets: Arc<dyn Secrets>,
     http: Arc<dyn Http>,
     timing: Timing,
@@ -201,13 +197,7 @@ impl SignIns {
                 entry.terminal
             }
         };
-        match self.inner.terminals.close(terminal).await {
-            Ok(()) | Err(TerminalError::Unknown(_)) => {}
-            Err(error) => {
-                tracing::warn!(%terminal, %error, "the GitHub sign-in's terminal could not be closed");
-            }
-        }
-        Cancelled::Ended
+        close(self.inner.terminals.as_ref(), terminal).await
     }
 }
 
@@ -528,6 +518,159 @@ impl Inner {
         field(&reply.body, |body| {
             body.get("permissions")?.get("push")?.as_bool()
         })
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod a_terminal_that_sticks {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use bytes::Bytes;
+    use futures::future::BoxFuture;
+    use futures::stream;
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::accounts::Watched;
+    use crate::secrets::MemorySecrets;
+    use crate::terminals::Output;
+
+    struct NobodyAsks;
+
+    impl Http for NobodyAsks {
+        fn send(&self, request: &Request) -> Result<Reply, String> {
+            panic!("a cancelled sign-in asked GitHub for {}", request.path)
+        }
+
+        fn api(&self) -> &str {
+            "http://github.test"
+        }
+    }
+
+    pub(crate) struct Terminal {
+        ended: tokio::sync::watch::Sender<bool>,
+        stuck: AtomicBool,
+    }
+
+    impl Terminal {
+        pub(crate) fn sticks(&self, stuck: bool) {
+            self.stuck.store(stuck, Ordering::SeqCst);
+        }
+
+        pub(crate) fn is_open(&self) -> bool {
+            !*self.ended.borrow()
+        }
+    }
+
+    impl Holds for Terminal {
+        fn hold<'a>(
+            &'a self,
+            _argv: &'a [String],
+            _env: &'a [(String, String)],
+        ) -> BoxFuture<'a, Result<TerminalId, TerminalError>> {
+            Box::pin(async { Ok(TerminalId::random()) })
+        }
+    }
+
+    impl Watched for Terminal {
+        fn attach(&self, _id: TerminalId) -> BoxFuture<'_, Result<Output, TerminalError>> {
+            let mut ended = self.ended.subscribe();
+            Box::pin(async move {
+                let output: Output = stream::once(async move {
+                    let _ = ended.wait_for(|ended| *ended).await;
+                    Ok(Bytes::new())
+                })
+                .boxed();
+                Ok(output)
+            })
+        }
+
+        fn close(&self, id: TerminalId) -> BoxFuture<'_, Result<(), TerminalError>> {
+            Box::pin(async move {
+                if self.stuck.load(Ordering::SeqCst) {
+                    return Err(TerminalError::Refused {
+                        id,
+                        reason: "its holder does not answer".into(),
+                    });
+                }
+                self.ended.send_replace(true);
+                Ok(())
+            })
+        }
+    }
+
+    pub(crate) struct Rig {
+        _data: TempDir,
+        pub(crate) terminal: Arc<Terminal>,
+        pub(crate) sign_ins: SignIns,
+    }
+
+    impl Rig {
+        pub(crate) fn new() -> Self {
+            let data = tempfile::tempdir().unwrap();
+            let me = MachineId::random();
+            let store = Store::open(data.path().join("foundry.db")).unwrap();
+            let store = Arc::new(Mutex::new(store));
+            let gh = data.path().join("gh");
+            std::fs::write(&gh, "#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let terminal = Arc::new(Terminal {
+                ended: tokio::sync::watch::Sender::new(false),
+                stuck: false.into(),
+            });
+            let mut sign_ins = SignIns::new(
+                me,
+                &data.path().join("home"),
+                gh,
+                store.clone(),
+                Arc::new(Terminals::new(
+                    me,
+                    store,
+                    data.path(),
+                    "a-holder-nobody-runs-here".into(),
+                )),
+                Arc::new(MemorySecrets::default()),
+                Arc::new(NobodyAsks),
+            );
+            Arc::get_mut(&mut sign_ins.inner).unwrap().terminals = terminal.clone();
+            Self {
+                _data: data,
+                terminal,
+                sign_ins,
+            }
+        }
+
+        pub(crate) async fn ended(&self, id: Uuid) -> Outcome {
+            tokio::time::timeout(Duration::from_secs(20), async {
+                loop {
+                    match self.sign_ins.outcome(id).expect("the sign-in is known") {
+                        Outcome::Pending => tokio::time::sleep(Duration::from_millis(10)).await,
+                        outcome => return outcome,
+                    }
+                }
+            })
+            .await
+            .expect("the sign-in ends within the wait")
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cancel_says_it_is_still_open_and_the_next_one_ends_it() {
+        let rig = Rig::new();
+        let (id, _) = rig.sign_ins.start().await.unwrap();
+        rig.terminal.sticks(true);
+
+        for _ in 0..2 {
+            assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::StillOpen);
+            assert!(rig.terminal.is_open());
+            assert_eq!(rig.sign_ins.outcome(id), Some(Outcome::Pending));
+        }
+        rig.terminal.sticks(false);
+
+        assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
+        assert!(!rig.terminal.is_open());
+        assert_eq!(rig.ended(id).await, failed(NOT_FINISHED));
     }
 }
 

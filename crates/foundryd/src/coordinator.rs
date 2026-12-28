@@ -233,6 +233,7 @@ fn older_noun(family: Family) -> &'static str {
         Family::Away => "a notification setting",
         Family::Codex => "a Codex account setting",
         Family::Queue => "a merge queue setting",
+        Family::Dismissed => "a dismissed card",
     }
 }
 
@@ -263,7 +264,8 @@ fn passed_on_refusal(setting: &SettingKey, acting: MachineId, speaks: u16) -> St
         | Family::Pause
         | Family::Away
         | Family::Codex
-        | Family::Queue => "a",
+        | Family::Queue
+        | Family::Dismissed => "a",
     };
     format!(
         "cannot pass {article} {what} setting on to {acting}, the acting coordinator, which \
@@ -2782,167 +2784,180 @@ mod tests {
         fn an_acting_machine_too_old_for_some_families_names_each_and_the_protocol_it_needs() {
             use foundry_proto::messages::{
                 ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, AWAY_SINCE, COUNCIL_SETTINGS_SINCE,
-                DIRECTOR_SETTINGS_SINCE, LEARNINGS_SINCE, MACHINE_PAUSE_SINCE, QUEUE_RECORD_SINCE,
+                DIRECTOR_SETTINGS_SINCE, DISMISSED_SINCE, LEARNINGS_SINCE, MACHINE_PAUSE_SINCE,
+                QUEUE_RECORD_SINCE,
             };
             assert_eq!(
                 older(MIN_PROTOCOL),
                 format!(
                     "which does not carry host, schedule, skill, lesson, account, director, \
-                     learning, machine pause, council, away, Codex account or merge queue settings, \
-                     so the edit was not sent; a host setting can be edited once the acting \
-                     coordinator speaks protocol {HOSTS_SINCE}, a schedule once it speaks protocol \
-                     {SCHEDULES_SINCE}, a skill once it speaks protocol {SKILLS_SINCE}, a lesson \
-                     once it speaks protocol {LESSONS_SINCE}, an account setting once it speaks \
-                     protocol {ACCOUNTS_SINCE}, a Director setting once it speaks protocol \
-                     {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
-                     {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
-                     {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
-                     {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks protocol \
-                     {AWAY_SINCE}, a Codex account setting once it speaks protocol \
-                     {AGENT_PROVIDERS_SINCE} and a merge queue setting once it speaks protocol \
-                     {QUEUE_RECORD_SINCE}"
+                    learning, machine pause, council, away, Codex account, merge queue or \
+                    dismissed card settings, so the edit was not sent; a host setting can be \
+                    edited once the acting coordinator speaks protocol {HOSTS_SINCE}, a schedule \
+                    once it speaks protocol {SCHEDULES_SINCE}, a skill once it speaks protocol \
+                    {SKILLS_SINCE}, a lesson once it speaks protocol {LESSONS_SINCE}, an account \
+                    setting once it speaks protocol {ACCOUNTS_SINCE}, a Director setting once it \
+                    speaks protocol {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
+                    {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
+                    {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
+                    {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks protocol \
+                    {AWAY_SINCE}, a Codex account setting once it speaks protocol \
+                    {AGENT_PROVIDERS_SINCE}, a merge queue setting once it speaks protocol \
+                    {QUEUE_RECORD_SINCE} and a dismissed card once it speaks protocol \
+                    {DISMISSED_SINCE}"
                 )
             );
             assert_eq!(
                 older(HOSTS_SINCE),
                 format!(
                     "which does not carry schedule, skill, lesson, account, director, learning, \
-                     machine pause, council, away, Codex account or merge queue settings, so the \
-                     edit was not sent; a schedule can be edited once the acting coordinator speaks \
-                     protocol {SCHEDULES_SINCE}, a skill once it speaks protocol {SKILLS_SINCE}, a \
-                     lesson once it speaks protocol {LESSONS_SINCE}, an account setting once it \
-                     speaks protocol {ACCOUNTS_SINCE}, a Director setting once it speaks protocol \
-                     {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
-                     {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
-                     {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
-                     {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks protocol \
-                     {AWAY_SINCE}, a Codex account setting once it speaks protocol \
-                     {AGENT_PROVIDERS_SINCE} and a merge queue setting once it speaks protocol \
-                     {QUEUE_RECORD_SINCE}"
+                    machine pause, council, away, Codex account, merge queue or dismissed card \
+                    settings, so the edit was not sent; a schedule can be edited once the acting \
+                    coordinator speaks protocol {SCHEDULES_SINCE}, a skill once it speaks protocol \
+                    {SKILLS_SINCE}, a lesson once it speaks protocol {LESSONS_SINCE}, an account \
+                    setting once it speaks protocol {ACCOUNTS_SINCE}, a Director setting once it \
+                    speaks protocol {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
+                    {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
+                    {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
+                    {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks protocol \
+                    {AWAY_SINCE}, a Codex account setting once it speaks protocol \
+                    {AGENT_PROVIDERS_SINCE}, a merge queue setting once it speaks protocol \
+                    {QUEUE_RECORD_SINCE} and a dismissed card once it speaks protocol \
+                    {DISMISSED_SINCE}"
                 )
             );
             assert_eq!(
                 older(SCHEDULES_SINCE),
                 format!(
                     "which does not carry skill, lesson, account, director, learning, machine \
-                     pause, council, away, Codex account or merge queue settings, so the edit was \
-                     not sent; a skill can be edited once the acting coordinator speaks protocol \
-                     {SKILLS_SINCE}, a lesson once it speaks protocol {LESSONS_SINCE}, an account \
-                     setting once it speaks protocol {ACCOUNTS_SINCE}, a Director setting once it \
-                     speaks protocol {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
-                     {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
-                     {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
-                     {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks protocol \
-                     {AWAY_SINCE}, a Codex account setting once it speaks protocol \
-                     {AGENT_PROVIDERS_SINCE} and a merge queue setting once it speaks protocol \
-                     {QUEUE_RECORD_SINCE}"
+                    pause, council, away, Codex account, merge queue or dismissed card settings, \
+                    so the edit was not sent; a skill can be edited once the acting coordinator \
+                    speaks protocol {SKILLS_SINCE}, a lesson once it speaks protocol \
+                    {LESSONS_SINCE}, an account setting once it speaks protocol {ACCOUNTS_SINCE}, \
+                    a Director setting once it speaks protocol {DIRECTOR_SETTINGS_SINCE}, a \
+                    learning once it speaks protocol {LEARNINGS_SINCE}, a machine pause once it \
+                    speaks protocol {MACHINE_PAUSE_SINCE}, a council setting once it speaks \
+                    protocol {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks \
+                    protocol {AWAY_SINCE}, a Codex account setting once it speaks protocol \
+                    {AGENT_PROVIDERS_SINCE}, a merge queue setting once it speaks protocol \
+                    {QUEUE_RECORD_SINCE} and a dismissed card once it speaks protocol \
+                    {DISMISSED_SINCE}"
                 )
             );
             assert_eq!(
                 older(SKILLS_SINCE),
                 format!(
                     "which does not carry lesson, account, director, learning, machine pause, \
-                     council, away, Codex account or merge queue settings, so the edit was not \
-                     sent; a lesson can be edited once the acting coordinator speaks protocol \
-                     {LESSONS_SINCE}, an account setting once it speaks protocol {ACCOUNTS_SINCE}, \
-                     a Director setting once it speaks protocol {DIRECTOR_SETTINGS_SINCE}, a \
-                     learning once it speaks protocol {LEARNINGS_SINCE}, a machine pause once it \
-                     speaks protocol {MACHINE_PAUSE_SINCE}, a council setting once it speaks \
-                     protocol {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks \
-                     protocol {AWAY_SINCE}, a Codex account setting once it speaks protocol \
-                     {AGENT_PROVIDERS_SINCE} and a merge queue setting once it speaks protocol \
-                     {QUEUE_RECORD_SINCE}"
+                    council, away, Codex account, merge queue or dismissed card settings, so the \
+                    edit was not sent; a lesson can be edited once the acting coordinator speaks \
+                    protocol {LESSONS_SINCE}, an account setting once it speaks protocol \
+                    {ACCOUNTS_SINCE}, a Director setting once it speaks protocol \
+                    {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
+                    {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
+                    {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
+                    {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks protocol \
+                    {AWAY_SINCE}, a Codex account setting once it speaks protocol \
+                    {AGENT_PROVIDERS_SINCE}, a merge queue setting once it speaks protocol \
+                    {QUEUE_RECORD_SINCE} and a dismissed card once it speaks protocol \
+                    {DISMISSED_SINCE}"
                 )
             );
             assert_eq!(
                 older(LESSONS_SINCE),
                 format!(
                     "which does not carry account, director, learning, machine pause, council, \
-                     away, Codex account or merge queue settings, so the edit was not sent; an \
-                     account setting can be edited once the acting coordinator speaks protocol \
-                     {ACCOUNTS_SINCE}, a Director setting once it speaks protocol \
-                     {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
-                     {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
-                     {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
-                     {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks protocol \
-                     {AWAY_SINCE}, a Codex account setting once it speaks protocol \
-                     {AGENT_PROVIDERS_SINCE} and a merge queue setting once it speaks protocol \
-                     {QUEUE_RECORD_SINCE}"
+                    away, Codex account, merge queue or dismissed card settings, so the edit was \
+                    not sent; an account setting can be edited once the acting coordinator speaks \
+                    protocol {ACCOUNTS_SINCE}, a Director setting once it speaks protocol \
+                    {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
+                    {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
+                    {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
+                    {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks protocol \
+                    {AWAY_SINCE}, a Codex account setting once it speaks protocol \
+                    {AGENT_PROVIDERS_SINCE}, a merge queue setting once it speaks protocol \
+                    {QUEUE_RECORD_SINCE} and a dismissed card once it speaks protocol \
+                    {DISMISSED_SINCE}"
                 )
             );
             assert_eq!(
                 older(ACCOUNTS_SINCE),
                 format!(
                     "which does not carry director, learning, machine pause, council, away, Codex \
-                     account or merge queue settings, so the edit was not sent; a Director setting \
-                     can be edited once the acting coordinator speaks protocol \
-                     {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
-                     {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
-                     {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
-                     {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks protocol \
-                     {AWAY_SINCE}, a Codex account setting once it speaks protocol \
-                     {AGENT_PROVIDERS_SINCE} and a merge queue setting once it speaks protocol \
-                     {QUEUE_RECORD_SINCE}"
+                    account, merge queue or dismissed card settings, so the edit was not sent; a \
+                    Director setting can be edited once the acting coordinator speaks protocol \
+                    {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
+                    {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
+                    {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
+                    {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks protocol \
+                    {AWAY_SINCE}, a Codex account setting once it speaks protocol \
+                    {AGENT_PROVIDERS_SINCE}, a merge queue setting once it speaks protocol \
+                    {QUEUE_RECORD_SINCE} and a dismissed card once it speaks protocol \
+                    {DISMISSED_SINCE}"
                 )
             );
             assert_eq!(
                 older(DIRECTOR_SETTINGS_SINCE),
                 format!(
-                    "which does not carry learning, machine pause, council, away, Codex account or \
-                     merge queue settings, so the edit was not sent; a learning can be edited once \
-                     the acting coordinator speaks protocol {LEARNINGS_SINCE}, a machine pause once \
-                     it speaks protocol {MACHINE_PAUSE_SINCE}, a council setting once it speaks \
-                     protocol {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks \
-                     protocol {AWAY_SINCE}, a Codex account setting once it speaks protocol \
-                     {AGENT_PROVIDERS_SINCE} and a merge queue setting once it speaks protocol \
-                     {QUEUE_RECORD_SINCE}"
+                    "which does not carry learning, machine pause, council, away, Codex account, \
+                    merge queue or dismissed card settings, so the edit was not sent; a learning \
+                    can be edited once the acting coordinator speaks protocol {LEARNINGS_SINCE}, a \
+                    machine pause once it speaks protocol {MACHINE_PAUSE_SINCE}, a council setting \
+                    once it speaks protocol {COUNCIL_SETTINGS_SINCE}, a notification setting once \
+                    it speaks protocol {AWAY_SINCE}, a Codex account setting once it speaks \
+                    protocol {AGENT_PROVIDERS_SINCE}, a merge queue setting once it speaks \
+                    protocol {QUEUE_RECORD_SINCE} and a dismissed card once it speaks protocol \
+                    {DISMISSED_SINCE}"
                 )
             );
             assert_eq!(
                 older(LEARNINGS_SINCE),
                 format!(
-                    "which does not carry machine pause, council, away, Codex account or merge \
-                     queue settings, so the edit was not sent; a machine pause can be edited once \
-                     the acting coordinator speaks protocol {MACHINE_PAUSE_SINCE}, a council \
-                     setting once it speaks protocol {COUNCIL_SETTINGS_SINCE}, a notification \
-                     setting once it speaks protocol {AWAY_SINCE}, a Codex account setting once it \
-                     speaks protocol {AGENT_PROVIDERS_SINCE} and a merge queue setting once it \
-                     speaks protocol {QUEUE_RECORD_SINCE}"
+                    "which does not carry machine pause, council, away, Codex account, merge queue \
+                    or dismissed card settings, so the edit was not sent; a machine pause can be \
+                    edited once the acting coordinator speaks protocol {MACHINE_PAUSE_SINCE}, a \
+                    council setting once it speaks protocol {COUNCIL_SETTINGS_SINCE}, a \
+                    notification setting once it speaks protocol {AWAY_SINCE}, a Codex account \
+                    setting once it speaks protocol {AGENT_PROVIDERS_SINCE}, a merge queue setting \
+                    once it speaks protocol {QUEUE_RECORD_SINCE} and a dismissed card once it \
+                    speaks protocol {DISMISSED_SINCE}"
                 )
             );
             assert_eq!(
                 older(MACHINE_PAUSE_SINCE),
                 format!(
-                    "which does not carry council, away, Codex account or merge queue settings, so \
-                     the edit was not sent; a council setting can be edited once the acting \
-                     coordinator speaks protocol {COUNCIL_SETTINGS_SINCE}, a notification setting \
-                     once it speaks protocol {AWAY_SINCE}, a Codex account setting once it speaks \
-                     protocol {AGENT_PROVIDERS_SINCE} and a merge queue setting once it speaks \
-                     protocol {QUEUE_RECORD_SINCE}"
+                    "which does not carry council, away, Codex account, merge queue or dismissed \
+                    card settings, so the edit was not sent; a council setting can be edited once \
+                    the acting coordinator speaks protocol {COUNCIL_SETTINGS_SINCE}, a \
+                    notification setting once it speaks protocol {AWAY_SINCE}, a Codex account \
+                    setting once it speaks protocol {AGENT_PROVIDERS_SINCE}, a merge queue setting \
+                    once it speaks protocol {QUEUE_RECORD_SINCE} and a dismissed card once it \
+                    speaks protocol {DISMISSED_SINCE}"
                 )
             );
             assert_eq!(
                 older(COUNCIL_SETTINGS_SINCE),
                 format!(
-                    "which does not carry away, Codex account or merge queue settings, so the edit \
-                     was not sent; a notification setting can be edited once the acting coordinator \
-                     speaks protocol {AWAY_SINCE}, a Codex account setting once it speaks protocol \
-                     {AGENT_PROVIDERS_SINCE} and a merge queue setting once it speaks protocol \
-                     {QUEUE_RECORD_SINCE}"
+                    "which does not carry away, Codex account, merge queue or dismissed card \
+                    settings, so the edit was not sent; a notification setting can be edited once \
+                    the acting coordinator speaks protocol {AWAY_SINCE}, a Codex account setting \
+                    once it speaks protocol {AGENT_PROVIDERS_SINCE}, a merge queue setting once it \
+                    speaks protocol {QUEUE_RECORD_SINCE} and a dismissed card once it speaks \
+                    protocol {DISMISSED_SINCE}"
                 )
             );
             assert_eq!(
                 older(AGENT_PROVIDERS_SINCE - 1),
                 format!(
-                    "which does not carry Codex account or merge queue settings, so the edit was \
-                     not sent; a Codex account setting can be edited once the acting coordinator \
-                     speaks protocol {AGENT_PROVIDERS_SINCE} and a merge queue setting once it \
-                     speaks protocol {QUEUE_RECORD_SINCE}"
+                    "which does not carry Codex account, merge queue or dismissed card settings, \
+                    so the edit was not sent; a Codex account setting can be edited once the \
+                    acting coordinator speaks protocol {AGENT_PROVIDERS_SINCE}, a merge queue \
+                    setting once it speaks protocol {QUEUE_RECORD_SINCE} and a dismissed card once \
+                    it speaks protocol {DISMISSED_SINCE}"
                 )
             );
             assert_eq!(
                 older(foundry_proto::messages::PROTOCOL),
-                older(QUEUE_RECORD_SINCE - 1)
+                older(DISMISSED_SINCE - 1)
             );
         }
 
@@ -2981,6 +2996,10 @@ mod tests {
                     SettingKey::AccountOrder(foundry_proto::factory::Provider::Codex),
                 ),
                 (Family::Queue, SettingKey::ProjectQueue(ProjectId::random())),
+                (
+                    Family::Dismissed,
+                    SettingKey::Dismissed("factory_idle:one".into()),
+                ),
             ];
             for (family, key) in keys {
                 let mut copy = SharedSettings::default();
@@ -4468,6 +4487,7 @@ mod tests {
                     version,
                     body: FactoryBody::Held(MachineHeld {
                         agents: Vec::new(),
+                        unread_agents: Vec::new(),
                         writes_lessons: false,
                         sandbox: None,
                         sandbox_reason: None,
@@ -14731,6 +14751,241 @@ mod tests {
         }
     }
 
+    mod dismissed_cards {
+        use foundry_proto::messages::DISMISSED_SINCE;
+
+        use super::super::edit_rules::DISMISSED_CARD_MAX;
+        use super::super::merge::DISMISSED_KEPT;
+        use super::*;
+
+        const BEFORE: u16 = DISMISSED_SINCE - 1;
+        const IDLE: &str = "factory_idle:one";
+        const LOGIN: &str = "credential:one";
+
+        fn dismiss(card: &str, dismissed: bool) -> Edit {
+            Edit::SetDismissed {
+                card: card.into(),
+                dismissed,
+            }
+        }
+
+        fn key(card: &str) -> StampKey {
+            StampKey::Setting(SettingKey::Dismissed(card.into()))
+        }
+
+        fn cards(of: &[&str]) -> std::collections::BTreeSet<String> {
+            of.iter().map(|card| (*card).to_owned()).collect()
+        }
+
+        fn judged(edit: &Edit) -> Result<Edit, Refusal> {
+            let (_dir, coordinator) = alone();
+            let store = lock(&coordinator.store);
+            let facts = Facts {
+                me: id(A),
+                protocols: [(id(A), DISMISSED_SINCE)].into(),
+                now: 0,
+                vims: None,
+                sender_speaks: None,
+            };
+            match breaks(&store, &base(), edit, &facts).unwrap() {
+                Verdict::Holds(edit) => Ok(edit),
+                Verdict::Breaks(refusal) => Err(refusal),
+                Verdict::Ask(_) => panic!("asked Vims about a dismissed card"),
+                Verdict::Removes { .. } => panic!("took an account out of disabled"),
+            }
+        }
+
+        #[test]
+        fn a_dismissal_and_a_restore_change_only_that_card() {
+            let held = numbered(&base(), &dismiss(LOGIN, true), id(A));
+            let gone = numbered(&held, &dismiss(IDLE, true), id(A));
+            assert_eq!(gone.dismissed, cards(&[IDLE, LOGIN]));
+            assert_eq!(gone.machines, held.machines);
+            assert_eq!(gone.projects, held.projects);
+            assert_eq!(
+                gone.stamps[&key(IDLE)],
+                Stamp {
+                    seq: held.seq + 1,
+                    by: id(A)
+                }
+            );
+            assert_eq!(gone.dismissed_seen.get(&id(A)), Some(&(held.seq + 1)));
+            let back = numbered(&gone, &dismiss(IDLE, false), id(A));
+            assert_eq!(back.dismissed, cards(&[LOGIN]));
+        }
+
+        #[test]
+        fn dismissals_made_on_two_sides_of_a_split_are_all_held() {
+            let a = numbered(&base(), &dismiss(IDLE, true), id(A));
+            let b = numbered(&base(), &dismiss(LOGIN, true), id(B));
+            for out in [merge(&a, &b), merge(&b, &a)] {
+                assert_eq!(out.dismissed, cards(&[IDLE, LOGIN]));
+                assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
+            }
+        }
+
+        #[test]
+        fn a_later_restore_wins_over_the_dismissal_it_saw() {
+            let gone = numbered(&base(), &dismiss(IDLE, true), id(A));
+            let back = numbered(&gone, &dismiss(IDLE, false), id(B));
+            for out in [merge(&gone, &back), merge(&back, &gone)] {
+                assert!(out.dismissed.is_empty());
+                assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
+            }
+        }
+
+        #[test]
+        fn removing_a_machine_or_a_project_forgets_the_cards_about_it() {
+            let mut held = base();
+            held.projects.push(project(7, "seven"));
+            let (gone_machine, gone_project) = (id(B), held.projects[0].id);
+            let forgotten = [
+                (
+                    Edit::RemoveMachine { id: gone_machine },
+                    vec![format!("machine_offline:{gone_machine}")],
+                ),
+                (
+                    Edit::RemoveProject { id: gone_project },
+                    vec![
+                        format!("factory_idle:{gone_project}"),
+                        format!("foreign_claim:{gone_project}__12"),
+                    ],
+                ),
+            ];
+            let kept = format!("machine_offline:{}", id(A));
+            for (remove, about) in forgotten {
+                let mut before = numbered(&held, &dismiss(&kept, true), id(A));
+                for card in &about {
+                    before = numbered(&before, &dismiss(card, true), id(A));
+                }
+                let after = numbered(&before, &remove, id(B));
+                assert_eq!(after.dismissed, cards(&[&kept]), "{remove:?}");
+                for card in &about {
+                    assert!(!after.stamps.contains_key(&key(card)), "{card}");
+                }
+                for out in [merge(&before, &after), merge(&after, &before)] {
+                    assert_eq!(out.dismissed, cards(&[&kept]), "{remove:?}");
+                }
+            }
+        }
+
+        #[test]
+        fn only_the_newest_one_off_cards_are_held_and_a_forgotten_one_does_not_return() {
+            let standing = format!("machine_offline:{}", id(A));
+            let run = |n: usize| format!("run_stuck:o__alpha__{n}__1@{n}");
+            let mut held = numbered(&base(), &dismiss(&standing, true), id(A));
+            held = numbered(&held, &dismiss(&run(0), true), id(A));
+            held = numbered(&held, &dismiss(&run(0), false), id(A));
+            for n in 1..=DISMISSED_KEPT {
+                held = numbered(&held, &dismiss(&run(n), true), id(A));
+            }
+            assert_eq!(held.dismissed.len(), DISMISSED_KEPT + 1);
+            assert!(!held.stamps.contains_key(&key(&run(0))));
+            let next = numbered(&held, &dismiss(&run(DISMISSED_KEPT + 1), true), id(A));
+            assert_eq!(next.dismissed.len(), DISMISSED_KEPT + 1);
+            assert!(next.dismissed.contains(&standing));
+            assert!(!next.dismissed.contains(&run(1)));
+            assert!(next.dismissed.contains(&run(2)));
+            for out in [merge(&held, &next), merge(&next, &held)] {
+                assert_eq!(out.dismissed, next.dismissed);
+            }
+        }
+
+        #[test]
+        fn a_copy_from_a_peer_below_dismissed_since_keeps_the_held_dismissals() {
+            let held = numbered(&base(), &dismiss(IDLE, true), id(A));
+            let out = with_copy(&held, BEFORE, held.for_protocol(BEFORE));
+            assert_eq!(out, held);
+            let mut newer = base();
+            newer.seq = held.seq + 5;
+            let out = with_copy(&held, BEFORE, newer);
+            assert_eq!(out.dismissed, held.dismissed);
+            assert_eq!(out.dismissed_seen, held.dismissed_seen);
+            assert_eq!(out.stamps.get(&key(IDLE)), held.stamps.get(&key(IDLE)));
+        }
+
+        #[test]
+        fn copies_that_differ_only_in_dismissed_cards_or_their_seen_are_not_the_same_settings() {
+            let held = base();
+            let mut other = held.clone();
+            other.dismissed.insert(IDLE.into());
+            assert!(!same_settings(&held, &other));
+            assert!(!same_settings(&other, &held));
+            let mut seen = held.clone();
+            seen.dismissed_seen.insert(id(A), 3);
+            assert!(!same_settings(&held, &seen));
+            assert!(!same_settings(&seen, &held));
+        }
+
+        #[test]
+        fn a_dismissal_is_not_sent_to_an_acting_machine_below_dismissed_since() {
+            let (_dir, coordinator) = alone();
+            for (speaks, blocked) in [(BEFORE, Some(BEFORE)), (DISMISSED_SINCE, None)] {
+                lock(&coordinator.speaks).insert(id(B), speaks);
+                for edit in [dismiss(IDLE, true), dismiss(IDLE, false)] {
+                    assert_eq!(
+                        coordinator.uncarried(id(B), &edit, Held::default()),
+                        blocked,
+                        "{edit:?}"
+                    );
+                }
+            }
+            let acting = id(B);
+            assert_eq!(
+                passed_on_refusal(&SettingKey::Dismissed(IDLE.into()), acting, BEFORE),
+                format!(
+                    "cannot pass a dismissed card setting on to {acting}, the acting coordinator, \
+                     which speaks protocol {BEFORE}: dismissed card settings need protocol \
+                     {DISMISSED_SINCE}"
+                )
+            );
+        }
+
+        #[test]
+        fn only_a_card_key_of_a_kind_and_what_it_is_about_is_dismissed() {
+            for card in [IDLE, "setting_overwritten:dismissed:factory_idle:one@4.x"] {
+                for dismissed in [true, false] {
+                    let edit = dismiss(card, dismissed);
+                    assert_eq!(judged(&edit), Ok(edit.clone()), "{card}");
+                }
+            }
+            let longest = format!("run_stuck:{}", "x".repeat(DISMISSED_CARD_MAX - 10));
+            assert!(judged(&dismiss(&longest, true)).is_ok());
+            for bad in [
+                "".to_owned(),
+                "factory_idle".to_owned(),
+                "factory_idle:".to_owned(),
+                ":one".to_owned(),
+                "Factory Idle:one".to_owned(),
+                "factory_idle:one\ntwo".to_owned(),
+                format!("{longest}x"),
+            ] {
+                let refusal = judged(&dismiss(&bad, true)).unwrap_err();
+                assert_eq!(refusal.field, Some("card"), "{bad:?} {refusal:?}");
+                assert_eq!(
+                    refusal.why,
+                    format!(
+                        "takes no card by that key: a key is a kind, a colon and what the card is \
+                         about, at most {DISMISSED_CARD_MAX} bytes"
+                    )
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_dismissed_card_is_still_held_when_the_store_is_opened_again() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("foundry.db");
+            let settings = numbered(&base(), &dismiss(IDLE, true), id(A));
+            Store::open(&path)
+                .unwrap()
+                .apply_settings(settings.clone())
+                .unwrap();
+            let held = Store::open(&path).unwrap().settings().unwrap();
+            assert_eq!(held.dismissed, cards(&[IDLE]));
+        }
+    }
+
     mod lesson_setting {
         use foundry_proto::ids::{LessonId, SessionId, SkillId};
         use foundry_proto::messages::LESSONS_SINCE;
@@ -17843,12 +18098,14 @@ mod tests {
             assert_eq!(
                 older(BEFORE_AWAY),
                 format!(
-                    "which does not carry away, Codex account or merge queue settings, so the \
-                     edit was not sent; a notification setting can be edited once the acting \
-                     coordinator speaks protocol {AWAY_SINCE}, a Codex account setting once it \
-                     speaks protocol {} and a merge queue setting once it speaks protocol {}",
+                    "which does not carry away, Codex account, merge queue or dismissed card \
+                    settings, so the edit was not sent; a notification setting can be edited once \
+                    the acting coordinator speaks protocol {AWAY_SINCE}, a Codex account setting \
+                    once it speaks protocol {}, a merge queue setting once it speaks protocol {} \
+                    and a dismissed card once it speaks protocol {}",
                     foundry_proto::messages::AGENT_PROVIDERS_SINCE,
-                    foundry_proto::messages::QUEUE_RECORD_SINCE
+                    foundry_proto::messages::QUEUE_RECORD_SINCE,
+                    foundry_proto::messages::DISMISSED_SINCE
                 )
             );
         }

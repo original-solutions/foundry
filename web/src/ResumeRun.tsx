@@ -3,9 +3,10 @@ import { Link } from "@tanstack/react-router";
 import { useEffect, useId, useRef, useState } from "react";
 import { type HeldUp, resumeRun } from "./api";
 import { RETRY_SENT, retryable, retryItem, runOfItem } from "./attention/attention";
+import { heldCard } from "./cards";
 import { useFleetView } from "./FleetView";
 import { buildRecorded, canResume } from "./fleet";
-import { flowAttentionKey, useFlowAttention } from "./flow/attention";
+import { flowAttentionKey, useAllAttention } from "./flow/attention";
 import { questionOf } from "./flow/DecisionPart";
 import { refused, useForgetRefused } from "./flow/forgetRefused";
 import { look as flowButton } from "./flow/look";
@@ -188,8 +189,9 @@ export function StuckRun({ held }: { held: HeldUp }) {
   const client = useQueryClient();
   const { state } = useFleetView();
   const resume = useRunResume(held, buildRecorded(state.records, held.run));
-  const item = useFlowAttention().items?.find((i) => retryable(i) && runOfItem(i) === held.run);
+  const item = useAllAttention()?.find((i) => retryable(i) && runOfItem(i) === held.run);
   const asked = questionOf(held);
+  const dismissed = state.settings.dismissed?.includes(heldCard(held)) === true;
   const retry = useMutation({
     mutationFn: (id: string) => retryItem(id),
     onSettled: () => client.invalidateQueries({ queryKey: flowAttentionKey }),
@@ -199,11 +201,11 @@ export function StuckRun({ held }: { held: HeldUp }) {
       <p className="max-w-full text-sm break-words whitespace-pre-line text-neutral-300">{held.reason}</p>
       {asked && (
         <p className="max-w-full text-sm break-words text-neutral-300">
-          {"The Director asks a question. Answer it on the run's card on the "}
-          <Link to="/" search={{ card: held.run }} className="text-sky-300 hover:underline">
+          {`The Director asks a question. ${dismissed ? "The run's card is dismissed: restore it in Need you on the " : "Answer it on the run's card on the "}`}
+          <Link to="/" search={dismissed ? {} : { card: held.run }} className="text-sky-300 hover:underline">
             Flow board
           </Link>
-          {", or on the "}
+          {dismissed ? " to answer it there, or answer on the " : ", or on the "}
           <a href={asked.pr_url} target="_blank" rel="noreferrer" className="text-sky-300 hover:underline">
             pull request
           </a>

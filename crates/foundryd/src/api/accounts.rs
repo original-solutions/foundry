@@ -16,7 +16,9 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::{Api, ApiError, Body, carry, error, on_store, parse_id, unprocessable};
-use crate::accounts::{Hidden, KeyError, Keys, NewKey, NotOrdered, SignInError, SignIns};
+use crate::accounts::{
+    Cancelled, Hidden, KeyError, Keys, NewKey, NotOrdered, SignInError, SignIns,
+};
 use crate::coordinator::{ANTIGRAVITY_HAS_NO_ACCOUNTS, Coordinator, codex_behind};
 use crate::secrets::{Secrets, check_value, is_web_url};
 use crate::store::Store;
@@ -203,6 +205,10 @@ pub(crate) fn sign_in_bare(sign_ins: SignIns) -> Router {
             "/api/machines/{id}/accounts/sign-in/{sign_in}",
             post(outcome),
         )
+        .route(
+            "/api/machines/{id}/accounts/sign-in/{sign_in}/cancel",
+            post(cancel),
+        )
         .with_state(Arc::new(sign_ins))
 }
 
@@ -304,6 +310,9 @@ async fn started(
             "terminal": terminal,
         }))
         .into_response(),
+        Err(cause @ SignInError::NoCodex) => {
+            error(StatusCode::SERVICE_UNAVAILABLE, cause.to_string())
+        }
         Err(cause @ SignInError::Order(NotOrdered::Refused(_))) => {
             error(StatusCode::BAD_GATEWAY, cause.to_string())
         }
@@ -336,11 +345,44 @@ async fn outcome(
     };
     match sign_ins.outcome(sign_in) {
         Some(outcome) => Json(outcome).into_response(),
-        None => error(
-            StatusCode::NOT_FOUND,
-            format!("no sign-in {sign_in} was started on this machine"),
+        None => unknown_sign_in(sign_in),
+    }
+}
+
+async fn cancel(
+    State(sign_ins): State<Arc<SignIns>>,
+    Path((id, sign_in)): Path<(String, String)>,
+) -> Response {
+    if let Some(answer) = refused(sign_ins.me(), &id) {
+        return answer;
+    }
+    let sign_in = match parse_id(&sign_in, "sign-in", AccountId) {
+        Ok(sign_in) => sign_in,
+        Err(not_found) => return not_found.into_response(),
+    };
+    match sign_ins.cancel(sign_in).await {
+        Cancelled::Unknown => unknown_sign_in(sign_in),
+        Cancelled::Ended => StatusCode::OK.into_response(),
+        Cancelled::StillOpen => still_open(),
+        Cancelled::TooLate => error(
+            StatusCode::CONFLICT,
+            "it is too late to cancel this sign-in: its account signed in, and this machine is adding it or has added it".to_owned(),
         ),
     }
+}
+
+pub(super) fn still_open() -> Response {
+    error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "the sign-in's terminal could not be closed; cancel it again".to_owned(),
+    )
+}
+
+fn unknown_sign_in(sign_in: AccountId) -> Response {
+    error(
+        StatusCode::NOT_FOUND,
+        format!("no sign-in {sign_in} was started on this machine"),
+    )
 }
 
 pub fn provider_keys(
@@ -1598,14 +1640,22 @@ mod agent_providers {
             rig.assert_nothing_kept();
         }
 
+        async fn cancelled(rig: &Rig, sign_in: AccountId) -> StatusCode {
+            let path = Path((rig.me.to_string(), sign_in.to_string()));
+            cancel(State(Arc::new(rig.sign_ins.clone())), path)
+                .await
+                .status()
+        }
+
         #[tokio::test]
         async fn a_person_who_cancels_changes_nothing() {
             let rig = Rig::new();
             let machine = machine(&rig);
             let (sign_in, terminal, _) = opened(&rig).await;
 
-            rig.desk.ends(terminal);
+            assert_eq!(cancelled(&rig, sign_in).await, StatusCode::OK);
 
+            assert!(!rig.desk.holds_open(terminal));
             assert_eq!(
                 rig.outcome(sign_in).await,
                 Outcome::Failed {
@@ -1613,6 +1663,22 @@ mod agent_providers {
                 }
             );
             machine.holds(&[signed_out()]).await;
+            rig.assert_nothing_kept();
+        }
+
+        #[tokio::test]
+        async fn a_person_who_closes_the_dialog_after_signing_in_is_signed_in() {
+            let rig = Rig::new();
+            let machine = machine(&rig);
+            let (sign_in, terminal, _) = opened(&rig).await;
+            rig.agy.signs_in();
+
+            assert_eq!(cancelled(&rig, sign_in).await, StatusCode::OK);
+
+            assert!(!rig.desk.holds_open(terminal));
+            assert_eq!(rig.outcome(sign_in).await, Outcome::MachineSignedIn);
+            assert_eq!(cancelled(&rig, sign_in).await, StatusCode::OK);
+            machine.holds(&[signed_in()]).await;
             rig.assert_nothing_kept();
         }
 
@@ -1649,6 +1715,112 @@ mod agent_providers {
                 assert!(rig.desk.opened_nothing());
                 rig.assert_nothing_kept();
             }
+        }
+    }
+
+    mod cancel_route {
+        use super::*;
+        use crate::accounts::Outcome;
+        use crate::accounts::codex_sign_in::Rig;
+
+        async fn cancelled(
+            rig: &Rig,
+            machine: MachineId,
+            sign_in: &str,
+        ) -> (StatusCode, axum::body::Bytes) {
+            let path = Path((machine.to_string(), sign_in.to_owned()));
+            let response = cancel(State(Arc::new(rig.sign_ins.clone())), path).await;
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            (status, body)
+        }
+
+        fn said(body: &[u8]) -> String {
+            let body: serde_json::Value = serde_json::from_slice(body).unwrap();
+            body["error"].as_str().unwrap().to_owned()
+        }
+
+        #[tokio::test]
+        async fn a_running_sign_in_is_ended_with_an_empty_200_as_often_as_it_is_asked() {
+            let rig = Rig::new();
+            let me = rig.sign_ins.me();
+            let (id, _) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+
+            for _ in 0..2 {
+                let (status, body) = cancelled(&rig, me, &id.to_string()).await;
+                assert_eq!((status, body.len()), (StatusCode::OK, 0));
+            }
+            let outcome = rig.outcome(id).await;
+            assert!(matches!(outcome, Outcome::Failed { .. }), "{outcome:?}");
+            let (status, body) = cancelled(&rig, me, &id.to_string()).await;
+            assert_eq!((status, body.len()), (StatusCode::OK, 0));
+        }
+
+        #[tokio::test]
+        async fn a_finished_sign_in_is_409_and_stays_signed_in() {
+            let rig = Rig::new();
+            rig.finishes();
+            let (id, _) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+            let signed_in = rig.outcome(id).await;
+            assert!(
+                matches!(signed_in, Outcome::SignedIn { .. }),
+                "{signed_in:?}"
+            );
+            let records = rig.records();
+
+            let (status, body) = cancelled(&rig, rig.sign_ins.me(), &id.to_string()).await;
+
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert_eq!(
+                said(&body),
+                "it is too late to cancel this sign-in: its account signed in, and this machine is adding it or has added it"
+            );
+            assert_eq!(rig.sign_ins.outcome(id), Some(signed_in));
+            assert_eq!(rig.records(), records);
+        }
+
+        #[tokio::test]
+        async fn a_terminal_that_stays_open_is_a_500_and_the_next_cancel_ends_it() {
+            let rig = Rig::new();
+            let me = rig.sign_ins.me();
+            let (id, terminal) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+            rig.plain.sticks(true);
+
+            let (status, body) = cancelled(&rig, me, &id.to_string()).await;
+
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(
+                said(&body),
+                "the sign-in's terminal could not be closed; cancel it again"
+            );
+            assert!(rig.plain.holds_open(terminal));
+            rig.plain.sticks(false);
+
+            let (status, body) = cancelled(&rig, me, &id.to_string()).await;
+            assert_eq!((status, body.len()), (StatusCode::OK, 0));
+            assert!(!rig.plain.holds_open(terminal));
+        }
+
+        #[tokio::test]
+        async fn another_machines_sign_in_is_421_and_an_unknown_one_404() {
+            let rig = Rig::new();
+            let (id, _) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+
+            let (status, _) = cancelled(&rig, MachineId::random(), &id.to_string()).await;
+            assert_eq!(status, StatusCode::MISDIRECTED_REQUEST);
+            let unknown = AccountId::random().to_string();
+            let (status, body) = cancelled(&rig, rig.sign_ins.me(), &unknown).await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+            assert_eq!(
+                said(&body),
+                format!("no sign-in {unknown} was started on this machine")
+            );
+            let (status, _) = cancelled(&rig, rig.sign_ins.me(), "not-an-id").await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+
+            assert_eq!(rig.sign_ins.outcome(id), Some(Outcome::Pending));
         }
     }
 
@@ -1725,6 +1897,61 @@ mod agent_providers {
                 assert_eq!((status, body["error"].as_str()), (code, Some(said)));
                 assert!(opened(&rig).is_empty());
                 assert!(rig.records().is_empty());
+            }
+        }
+
+        mod not_installed {
+            use super::*;
+            use crate::test_log::Logged;
+
+            async fn asked(rig: &Rig, body: &[u8]) -> (StatusCode, serde_json::Value) {
+                let response = started(&rig.sign_ins, body, true, false).await;
+                let status = response.status();
+                let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                (status, serde_json::from_slice(&body).unwrap())
+            }
+
+            #[tokio::test]
+            async fn both_kinds_of_sign_in_answer_503_and_say_to_install_codex() {
+                for body in [
+                    br#"{"provider":"codex","label":"Work"}"#.as_slice(),
+                    br#"{"provider":"codex","label":"Work","device_auth":true}"#,
+                ] {
+                    let rig = Rig::new();
+                    rig.uninstalls_codex();
+
+                    let (status, said) = asked(&rig, body).await;
+
+                    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+                    assert_eq!(
+                        said,
+                        serde_json::json!({ "error": "Codex is not installed on this machine. Install it there, then start the sign-in again." })
+                    );
+                    assert!(opened(&rig).is_empty());
+                    assert!(rig.records().is_empty());
+                }
+            }
+
+            #[tokio::test]
+            async fn any_other_failure_to_open_the_terminal_is_500_and_is_logged() {
+                let rig = Rig::new();
+                rig.opens_no_terminal();
+                let logged = Logged::default();
+                let guard = logged.capture();
+
+                let (status, said) = asked(&rig, WORK).await;
+
+                drop(guard);
+                assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+                assert_eq!(
+                    said,
+                    serde_json::json!({ "error": "the sign-in could not start; see the daemon log" })
+                );
+                let text = logged.text();
+                assert!(text.contains("a sign-in could not start"), "{text}");
+                assert!(text.contains("no room"), "{text}");
             }
         }
 

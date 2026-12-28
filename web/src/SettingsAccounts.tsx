@@ -3,14 +3,16 @@ import { Link } from "@tanstack/react-router";
 import { AlertDialog, DropdownMenu } from "radix-ui";
 import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode, type SyntheticEvent } from "react";
 import { CheckIcon, ChevronIcon, GripIcon, InfoIcon, PlusIcon } from "./accountIcons";
-import { AddAccount, AddClaudeAccount, outlined, type AddAccountOpen, type AddProvider } from "./AddAccount";
+import { AddAccount, AddClaudeAccount, outlined, useAntigravitySignIn, Words, type AddAccountOpen, type AddProvider } from "./AddAccount";
 import { EffortPicker } from "./EffortPicker";
 import {
+  antigravityOn,
   dots,
   fullOrder,
   groupAccounts,
   isKey,
   moved,
+  olderForAntigravity,
   providerLabel,
   saveDefaults,
   saveOrder,
@@ -26,8 +28,8 @@ import {
   type SignIn,
 } from "./accounts";
 import type { AnyRecord } from "./api";
-import { CODEX_OPEN } from "./generated/limits";
-import type { AccountKind, AccountRecord, AccountSettings, IdentityKey, SessionDefaults } from "./generated/wire";
+import { ANTIGRAVITY_OPEN, CODEX_OPEN } from "./generated/limits";
+import type { AccountKind, AccountRecord, AccountSettings, AgentHeld, IdentityKey, SessionDefaults } from "./generated/wire";
 import { useLanding } from "./landing";
 import { lostFocus } from "./Modal";
 import { ModelPicker } from "./ModelPicker";
@@ -51,11 +53,11 @@ function terminalOf(records: AnyRecord[], signin: SignIn): string | undefined {
   return undefined;
 }
 
-function SectionHead({ title, sub, children }: { title: string; sub?: string; children?: ReactNode }) {
+function SectionHead({ id, title, sub, children }: { id?: string; title: string; sub?: string; children?: ReactNode }) {
   return (
     <div className="mb-[-0.5px] box-content flex w-[calc(100%-28px)] items-end gap-4 border-b border-(--set-border) pb-2 max-md:h-auto! max-md:flex-wrap" style={{ height: sub ? 40.5 : 23.5 }}>
       <div className="flex flex-1 flex-col items-start gap-0.5">
-        <h3 className="text-[13px] font-semibold whitespace-nowrap text-(--set-text)">{title}</h3>
+        <h3 id={id} className="text-[13px] font-semibold whitespace-nowrap text-(--set-text)">{title}</h3>
         {sub && <p className="text-[12px] whitespace-nowrap text-(--set-dim)">{sub}</p>}
       </div>
       {children}
@@ -520,6 +522,56 @@ function ProviderSection({ provider, accounts, nameOf, records, shown, fleet, ed
   );
 }
 
+const antigravityHelp = "Each machine uses the one Google account that Antigravity is signed in to there. To change it, run `/logout` in an Antigravity session, then sign in again.";
+
+function signedInWords({ signed_in }: AgentHeld) {
+  if (signed_in === undefined) return { words: "Not known yet", dot: "bg-(--set-dim)" };
+  return signed_in ? { words: "Signed in", dot: "bg-(--set-ok)" } : { words: "Signed out", dot: "bg-(--set-err)" };
+}
+
+function AntigravityRow({ name, agent, older, onSignIn }: { name: string; agent: AgentHeld; older: boolean; onSignIn: () => void }) {
+  const { words, dot } = signedInWords(agent);
+  return (
+    <li className="flex w-full items-center gap-3 border-b border-(--set-border) p-3.5 last:border-b-0 max-md:flex-wrap">
+      <div className="flex min-w-0 flex-1 items-center gap-2 max-md:flex-wrap">
+        <span className="font-flow-mono text-[13px] font-semibold text-(--set-text) max-md:break-all">{name}</span>
+        <span className="flex items-center gap-1.5">
+          <span aria-hidden="true" className={`size-1.5 rounded-[3px] ${dot}`} />
+          <span className="text-[11px] whitespace-nowrap text-(--set-muted)">{words}</span>
+        </span>
+      </div>
+      {older ? <p className="text-[12px] leading-[17px] text-(--set-dim) max-md:w-full">{olderForAntigravity(name)}</p> : agent.signed_in === false && <RowButton onClick={onSignIn}>Sign in</RowButton>}
+    </li>
+  );
+}
+
+function AntigravitySection({ state, machines, here }: Pick<PageProps, "state" | "machines" | "here">) {
+  const { signIn, dialog } = useAntigravitySignIn({ here });
+  const heading = useId();
+  const rows = machines.flatMap(({ id, name }) => {
+    const agent = state.held[id]?.agents?.find((held) => held.provider === "antigravity");
+    return agent ? [{ id, name, agent }] : [];
+  });
+  return (
+    <section aria-labelledby={heading} className="flex w-full flex-col items-start">
+      <SectionHead id={heading} title={providerLabel("antigravity")} />
+      <p className="w-full pt-2 text-[12px] leading-[17px] text-(--set-dim)">
+        <Words>{antigravityHelp}</Words>
+      </p>
+      {rows.length > 0 && (
+        <div className="flex w-full flex-col items-start pt-3">
+          <ul aria-label={`${providerLabel("antigravity")} machines`} className={table}>
+            {rows.map(({ id, name, agent }) => (
+              <AntigravityRow key={id} name={name} agent={agent} older={antigravityOn(state, here, id) === "older"} onSignIn={() => signIn({ id, name })} />
+            ))}
+          </ul>
+        </div>
+      )}
+      {dialog}
+    </section>
+  );
+}
+
 export function SettingsAccounts(props: PageProps) {
   const { state, machines } = props;
   const nameOf = (id: string) => machines.find((m) => m.id === id)?.name ?? id;
@@ -610,8 +662,9 @@ export function SettingsAccounts(props: PageProps) {
           </div>
         </ProviderSection>
         {CODEX_OPEN.sessions && <ProviderSection provider="codex" {...shared} onAct={land} />}
+        {ANTIGRAVITY_OPEN && <AntigravitySection state={state} machines={machines} here={props.here} />}
       </div>
-      <Add open={adding} onClose={() => setAdding(undefined)} machines={machines} here={props.here} />
+      <Add open={adding} onClose={() => setAdding(undefined)} machines={machines} here={props.here} fleet={state} />
     </div>
   );
 }

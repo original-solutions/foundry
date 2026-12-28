@@ -1,8 +1,9 @@
 import { Link } from "@tanstack/react-router";
 import { type ReactNode, useRef } from "react";
 import type { AnyRecord, FactoryOverview, PoolLine, PoolMode, ToRemove as ToRemoveItem } from "./api";
+import { Dismissed, DismissButton, type DismissedRow } from "./Dismissal";
 import { workspaceName } from "./factory";
-import { poolLine, readFactory, type Shown, type Standing, type Todo } from "./factoryReadout";
+import { poolLine, readFactory, type Problem, type Shown, type Standing, type Todo } from "./factoryReadout";
 import { liveMachines, machineName, shortId, type FleetState, type LiveMachine, type MachineView } from "./fleet";
 import { useTelemetry } from "./FleetView";
 import { projectSpot, readStatusSpot, STATUS_SPOT, useLanding } from "./landing";
@@ -103,7 +104,7 @@ function Lines({ shown, name, known }: { shown: Shown; name: (id: string) => str
           {problem.list === "to_remove" && status && <ToRemove items={status.to_remove ?? []} level={6} />}
           {problem.list === "foreign" && (
             <List label="Foreign claims" level={6}>
-              {(status?.foreign ?? []).map((claim) => (
+              {(problem.claims ?? []).map((claim) => (
                 <li key={claim.issue}>{`#${claim.issue} ${claim.title} · ${claim.state}`}</li>
               ))}
             </List>
@@ -125,10 +126,22 @@ function Card({ shown, name, known }: { shown: Shown } & Names) {
       <div className="flex items-baseline gap-2">
         <h5 className="min-w-0 truncate font-medium text-(--set-text)">{shown.entry.name}</h5>
         <span className={`ml-auto shrink-0 text-xs ${todo > 0 ? "font-medium text-(--set-warn)" : "text-(--set-dim)"}`}>{todo > 0 ? `${todo} to do` : "Nothing to do"}</span>
+        <DismissButton cards={shown.facts.problems.flatMap((problem) => problem.cards)} />
       </div>
       <Lines shown={shown} name={name} known={known} />
     </section>
   );
+}
+
+function problemWords(problem: Problem, shown: Shown): string {
+  if (problem.line) return problem.line;
+  if (problem.claims) return `Foreign claims: ${problem.claims.map((claim) => `#${claim.issue}`).join(", ")}`;
+  return `Workspaces still to be removed: ${(shown.status?.to_remove ?? []).map((w) => w.name).join(", ")}`;
+}
+
+function dismissedRow(shown: Shown): DismissedRow {
+  const { dismissed } = shown.facts;
+  return { key: shown.entry.id, name: shown.entry.name, lines: dismissed.map((problem) => problemWords(problem, shown)), cards: dismissed.flatMap((problem) => problem.cards) };
 }
 
 function Fleet({ line, todo, name, known }: { line: string; todo: Todo | undefined } & Names) {
@@ -197,6 +210,7 @@ export function SettingsFactoryStatus({ state, machines, overview }: { state: Fl
             <OffNames off={off} />
           </Group>
         )}
+        <Dismissed rows={shown.filter((s) => s.facts.dismissed.length > 0).map(dismissedRow)} look="settings" className="mt-5" />
         {refused.length > 0 && (
           <div className="mt-5">
             <List label="Workspaces the tidy will not archive" level={4}>

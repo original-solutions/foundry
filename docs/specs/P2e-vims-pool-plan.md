@@ -142,7 +142,7 @@ Dependencies are in brackets. Tasks with no dependency between them can build at
 - **Files:** `crates/foundry-proto/src/factory.rs`, `crates/foundry-proto/src/messages.rs`, `crates/foundry-proto/src/wire_ts.rs` (a `HostRecords` sample in `sent()`), `web/src/generated/wire.ts`, `crates/foundryd/src/store/factory.rs` (its match over every `FactoryBody`), `crates/foundryd/src/api/tests.rs` (its three matches over every `UiMessage`, which ignore `HostRecords` as they ignore `Held`).
 - **Produces:**
   - `HOST_SESSIONS_SINCE`.
-  - `FactoryBody::HostSession(HostSession)`, kind `host_session`, keyed by session id, generation and owner machine. It holds every field the spec's `host_session` lists, and what the card must show: `stop_pending`, `prompt_unconfirmed`, `fresh_resume`, and `failure: Option<String>`, a failed launch's hidden output.
+  - `FactoryBody::HostSession(HostSession)`, kind `host_session`, keyed by session id, generation and owner machine. It holds every field the spec's `host_session` lists, and what the card must show: `since`, when it entered its state, `stop_pending`, `prompt_unconfirmed`, `fresh_resume`, and `failure: Option<String>`, a failed launch's hidden output.
   - `FactoryBody::ManualWorkspace(ManualWorkspace)`, kind `host_workspace`, keyed by workspace id and owner machine. It holds its Vims id and name, project, branch, source key, vCPU, power, `created`, `setup_failed`, `removal_asked` and `removed`.
   - `Keyboard::{Factory, Person, HandingBack { target: u64 }}`. Both kinds' `since()` is `HOST_SESSIONS_SINCE`.
   - `UiMessage::HostRecords { protocol, sessions: Vec<HostSession>, workspaces: Vec<ManualWorkspace> }`, with both types exported to TypeScript.

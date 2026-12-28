@@ -275,6 +275,7 @@ fn target(path: &str) -> Option<Target> {
         | ["machines", id, "github", "default"]
         | ["machines", id, "accounts", "sign-in"]
         | ["machines", id, "accounts", "sign-in", _]
+        | ["machines", id, "accounts", "sign-in", _, "cancel"]
         | ["machines", id, "accounts", "key"]
         | ["machines", id, "github", "sign-in"]
         | ["machines", id, "github", "sign-in", _]
@@ -1510,6 +1511,21 @@ mod tests {
         use super::*;
 
         #[test]
+        fn a_cancel_is_carried_to_the_machine_that_runs_the_sign_in() {
+            let id = uuid::Uuid::new_v4();
+            let path = format!(
+                "/api/machines/{id}/accounts/sign-in/{}/cancel",
+                uuid::Uuid::new_v4()
+            );
+            assert!(carries(&path), "{path}");
+            assert!(matches!(target(&path), Some(Target::Machine(m)) if m.0 == id));
+            assert!(worker(&path).is_none());
+            assert_eq!(body_limit(&path), BODY_LIMIT);
+            assert!(!carries(&format!("{path}/more")));
+            assert!(!carries(&path.replace("cancel", "stop")));
+        }
+
+        #[test]
         fn a_machines_sign_in_and_its_outcome_are_carried_to_the_machine_they_name() {
             let id = uuid::Uuid::new_v4();
             let sign_in = uuid::Uuid::new_v4();
@@ -1959,6 +1975,7 @@ mod tests {
                 project: ProjectId::random(),
                 task: SessionTask::Manual,
                 state: SessionState::WaitingForYou,
+                since: None,
                 offset: 0,
                 prompts: 1,
                 steps: SessionSteps::default(),

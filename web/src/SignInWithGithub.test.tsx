@@ -64,13 +64,20 @@ describe("Sign in with GitHub", () => {
     );
   });
 
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
 
-  function daemon(outcome: () => Response | Promise<Response> = () => json(200, signedIn), start: () => Response | Promise<Response> = () => json(200, started)) {
+  function daemon(
+    outcome: () => Response | Promise<Response> = () => json(200, signedIn),
+    start: () => Response | Promise<Response> = () => json(200, started),
+    cancelled: () => Response = () => new Response(null, { status: 200 }),
+  ) {
     return fakeDaemon({
       "POST /api/machines/:id/github/sign-in": () => start(),
       "GET /api/machines/:id/github/sign-in/:id": () => outcome(),
-      "POST /api/machines/:id/github/sign-in/:id/cancel": () => new Response(null, { status: 200 }),
+      "POST /api/machines/:id/github/sign-in/:id/cancel": () => cancelled(),
     });
   }
 
@@ -222,6 +229,61 @@ describe("Sign in with GitHub", () => {
     expect(cancels(fake)).toBe(0);
     await act(async () => answer(json(200, started)));
     await waitFor(() => expect(cancels(fake)).toBe(1));
+  });
+
+  describe("a cancel that is refused", () => {
+    const stuck = () => json(500, { error: "the sign-in's terminal could not be closed; cancel it again" });
+
+    async function closed(cancelled: () => Response) {
+      const fake = daemon(pending, undefined, cancelled);
+      await show();
+      fireEvent.click(signIn());
+      const dialog = await terminal();
+      vi.useFakeTimers();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      return fake;
+    }
+
+    it("is sent again until the terminal closes", async () => {
+      const answers = [stuck()];
+      const fake = await closed(() => answers.shift() ?? new Response(null, { status: 200 }));
+      expect(cancels(fake)).toBe(2);
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("is sent again after the page went away", async () => {
+      const answers = [stuck()];
+      const fake = daemon(pending, undefined, () => answers.shift() ?? new Response(null, { status: 200 }));
+      const { unmount } = await show();
+      fireEvent.click(signIn());
+      await terminal();
+      vi.useFakeTimers();
+      unmount();
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(cancels(fake)).toBe(2);
+    });
+
+    it("is given up after three tries, and says why", async () => {
+      expect(cancels(await closed(stuck))).toBe(3);
+      expect(screen.getByRole("alert").textContent).toBe("the sign-in's terminal could not be closed; cancel it again");
+    });
+
+    it("is no longer shown once another sign-in starts", async () => {
+      await closed(stuck);
+      vi.useRealTimers();
+      fireEvent.click(signIn());
+      await terminal();
+      expect(screen.queryByRole("alert", { hidden: true })).toBeNull();
+    });
+
+    it.each([
+      [404, "no such sign-in"],
+      [409, "it is too late to cancel this sign-in: its account signed in, and this machine is storing its token or has stored it"],
+    ])("is not sent again when there is nothing left to cancel: %s", async (status, error) => {
+      expect(cancels(await closed(() => json(status, { error })))).toBe(1);
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
   });
 
   it("scrolls a long list of repos between a title and a Done button that stay in view", async () => {

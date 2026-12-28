@@ -18,6 +18,7 @@ import { forgetColumn } from "./columnInView";
 import { setFlowFilter, toggleMachine } from "./filter";
 import { FlowRoute } from "./FlowPage";
 import { FlowTopBar, useFlowNeeds } from "./FlowTopBar";
+import { look } from "./look";
 import { useFlowBoard } from "./useFlowBoard";
 
 function Bar() {
@@ -3623,5 +3624,55 @@ describe("the merge queue at the head of Ready for merge", () => {
     const stage = within(screen.getByRole("navigation", { name: "Stages" })).getByRole<HTMLButtonElement>("button", { name: "Merge, 0" });
     expect(stage.disabled).toBe(false);
     expect(stage.children[0].textContent).toBe("0");
+  });
+});
+
+describe("dismissed Need you cards", () => {
+  const alert = (id: string, project: string | null, what: string): AttentionItem => ({ id, kind: "factory_idle", project, machine: "m1", machine_name: "studio", what, todo: "Set a login", terminal: null, issue_url: null, pr_url: null, retryable: false });
+  const DEMO = alert("factory_idle:p1", "p1", "demo factory is idle: no login to act as");
+  const OTHER_ONE = alert("foreign_claim:p1__7", "p1", "Issue 7 is claimed elsewhere: release it");
+  const none = () => new Response(null, { status: 204 });
+  const showDismissed = (dismissed: string[], answer: object) =>
+    showFlow(fleet({ factory: busy, settings: settings({ dismissed }) }), undefined, {}, { "/api/attention": () => json(200, answer), "POST /api/attention/:id/restore": none });
+  const need = () => screen.getByRole("region", { name: "Need you" });
+
+  it("leaves a dismissed card out of the column and its count, and keeps the other alert", async () => {
+    await showDismissed([DEMO.id], { items: [OTHER_ONE], dismissed: [DEMO] });
+    expect(await within(need()).findByRole("heading", { name: "Issue 7 is claimed elsewhere" })).toBeDefined();
+    expect(within(need()).getAllByRole("article").length).toBe(1);
+    expect(within(need()).getByRole("button", { name: "Dismissed (1)" }).getAttribute("aria-expanded")).toBe("false");
+    expect(within(need()).queryByText("demo factory is idle")).toBeNull();
+  });
+
+  it("lists the dismissed cards behind the toggle, and Restore posts the card's restore", async () => {
+    const { daemon } = await showDismissed([DEMO.id], { items: [], dismissed: [DEMO] });
+    fireEvent.click(await within(need()).findByRole("button", { name: "Dismissed (1)" }));
+    const list = within(need()).getByRole("list", { name: "Dismissed" });
+    expect(within(list).getByText("demo factory is idle")).toBeDefined();
+    expect(within(list).getByText("no login to act as")).toBeDefined();
+    fireEvent.click(within(list).getByRole("button", { name: "Restore demo factory is idle" }));
+    await waitFor(() => expect(daemon.reads.filter((c) => c.method === "POST").map((c) => decodeURIComponent(c.url))).toEqual([`/api/attention/${DEMO.id}/restore`]));
+  });
+
+  it("draws Restore as the board draws its other buttons", async () => {
+    await showDismissed([DEMO.id], { items: [], dismissed: [DEMO] });
+    fireEvent.click(await within(need()).findByRole("button", { name: "Dismissed (1)" }));
+    const classes = within(need()).getByRole("button", { name: "Restore demo factory is idle" }).className.split(" ");
+    expect(classes).toEqual(expect.arrayContaining(look(false).split(" ")));
+    expect(within(need()).getByRole("list", { name: "Dismissed" }).outerHTML).not.toMatch(/neutral-|--set-/);
+  });
+
+  it("keeps Need you on a phone while its only card is dismissed, so it can be restored", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    await showDismissed([DEMO.id], { items: [], dismissed: [DEMO] });
+    expect(await within(await screen.findByRole("region", { name: "Need you" })).findByRole("button", { name: "Dismissed (1)" })).toBeDefined();
+    const stage = within(screen.getByRole("navigation", { name: "Stages" })).getByRole<HTMLButtonElement>("button", { name: /^Need you/ });
+    expect(stage.disabled).toBe(false);
+  });
+
+  it("shows no toggle when nothing is dismissed", async () => {
+    await showDismissed([], { items: [DEMO], dismissed: [] });
+    expect(await within(need()).findByRole("heading", { name: "demo factory is idle" })).toBeDefined();
+    expect(within(need()).queryByRole("button", { name: /^Dismissed/ })).toBeNull();
   });
 });

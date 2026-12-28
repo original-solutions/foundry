@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -73,12 +73,18 @@ pub const NOT_CHECKED: &str = "The sign-in could not be checked, so no account w
 
 pub const NOT_KEPT: &str = "The login worked, but the account could not be kept on this machine, so it was not added. Start the sign-in again; if it fails again, this machine's daemon log says why.";
 
+pub const NO_CODEX: &str =
+    "Codex is not installed on this machine. Install it there, then start the sign-in again.";
 pub const CODEX_NOT_SIGNED_IN: &str = "The sign-in ended before Codex was signed in, so no account was added. Start it again and finish the sign-in in its terminal.";
 
 pub const AGAIN_NOT_SIGNED_IN: &str =
     "The sign-in ended before Codex was signed in, so nothing changed.";
 
-pub const AGAIN_NOT_CHECKED: &str = "The sign-in could not be checked, so nothing changed. Start it again; if it fails again, this machine's daemon log says why.";
+pub const AGAIN_UNCHANGED_NOT_CHECKED: &str = "The sign-in could not be checked, so nothing changed. Start it again; if it fails again, this machine's daemon log says why.";
+
+pub const AGAIN_NOT_ACCEPTED: &str = "Codex wrote a new login for this account, but reports that it is not signed in. Start the sign-in again and finish it in its terminal.";
+
+pub const AGAIN_NOT_CHECKED: &str = "Codex wrote a new login for this account, but the login could not be checked, so the account's status did not change. Start the sign-in again; if it fails again, this machine's daemon log says why.";
 
 pub const ANTIGRAVITY_NOT_SIGNED_IN: &str =
     "The sign-in ended before Antigravity was signed in, so nothing changed.";
@@ -179,6 +185,14 @@ pub(crate) enum Watch {
     Late,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cancelled {
+    Unknown,
+    Ended,
+    StillOpen,
+    TooLate,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Outcome {
@@ -201,6 +215,22 @@ pub enum SignInError {
     Order(#[from] NotOrdered),
     #[error("Foundry could not reach the rest of the fleet. Try again.")]
     Unreached,
+    #[error("{NO_CODEX}")]
+    NoCodex,
+}
+
+pub(crate) fn lacks_program(command: &[String], search: Option<&OsStr>) -> bool {
+    let there = |path: &Path| match std::fs::metadata(path) {
+        Ok(found) => found.is_file(),
+        Err(error) => error.kind() == io::ErrorKind::PermissionDenied,
+    };
+    match (command.first(), search) {
+        (Some(program), _) if program.contains('/') => !there(Path::new(program)),
+        (Some(program), Some(search)) => !std::env::split_paths(search)
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .any(|dir| there(&dir.join(program))),
+        (None, _) | (_, None) => false,
+    }
 }
 
 #[derive(Clone)]
@@ -219,11 +249,46 @@ struct Inner {
     terminals: Arc<dyn Holds>,
     orders: Arc<dyn Orders>,
     timing: Timing,
-    outcomes: Mutex<HashMap<AccountId, Outcome>>,
+    entries: Mutex<HashMap<AccountId, Entry>>,
     finishing: tokio::sync::Mutex<()>,
     codex_finishing: Mutex<HashMap<IdentityKey, Arc<tokio::sync::Mutex<()>>>>,
     re_adding: Mutex<BTreeSet<IdentityKey>>,
     re_removing: tokio::sync::Mutex<()>,
+}
+
+struct Entry {
+    terminal: TerminalId,
+    outcome: Outcome,
+    cancelled: bool,
+    keeping: bool,
+    standing_login: Option<StandingLogin>,
+}
+
+#[derive(Clone)]
+struct StandingLogin {
+    dir: PathBuf,
+    before: Option<LoginFile>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoginNow {
+    Unchanged,
+    New,
+    Missing,
+}
+
+impl StandingLogin {
+    async fn now(&self) -> LoginNow {
+        let dir = self.dir.clone();
+        let now = tokio::task::spawn_blocking(move || codex_auth::login_file(&dir))
+            .await
+            .unwrap_or_default();
+        match now {
+            None => LoginNow::Missing,
+            Some(_) if now == self.before => LoginNow::Unchanged,
+            Some(_) => LoginNow::New,
+        }
+    }
 }
 
 struct ReAdding<'a> {
@@ -240,7 +305,24 @@ impl Drop for ReAdding<'_> {
 enum Signing {
     Claude,
     Codex(SignIn),
-    Again(AccountRecord, Option<LoginFile>),
+    Again(AccountRecord, StandingLogin),
+}
+
+impl Signing {
+    fn not_signed_in(&self) -> Outcome {
+        let reason = match self {
+            Self::Claude => NOT_SIGNED_IN,
+            Self::Codex(_) => CODEX_NOT_SIGNED_IN,
+            Self::Again(..) => AGAIN_NOT_SIGNED_IN,
+        };
+        failed(reason)
+    }
+}
+
+fn failed(reason: &str) -> Outcome {
+    Outcome::Failed {
+        reason: reason.to_owned(),
+    }
 }
 
 enum Held {
@@ -282,7 +364,7 @@ impl SignIns {
                 terminals,
                 orders,
                 timing,
-                outcomes: Mutex::new(HashMap::new()),
+                entries: Mutex::new(HashMap::new()),
                 finishing: tokio::sync::Mutex::new(()),
                 codex_finishing: Mutex::new(HashMap::new()),
                 re_adding: Mutex::new(BTreeSet::new()),
@@ -347,6 +429,15 @@ impl SignIns {
         device_auth: bool,
     ) -> Result<(AccountId, TerminalId), SignInError> {
         let inner = &self.inner;
+        let command = inner.codex().to_vec();
+        let lacking = tokio::task::spawn_blocking(move || {
+            lacks_program(&command, std::env::var_os("PATH").as_deref())
+        })
+        .await
+        .unwrap_or(false);
+        if lacking {
+            return Err(SignInError::NoCodex);
+        }
         let id = AccountId::random();
         let sign_in = SignIn {
             identity: IdentityKey::new("chatgpt", label),
@@ -372,7 +463,10 @@ impl SignIns {
         .map_err(|_| SignInError::Folder(io::ErrorKind::Other))?
         .map_err(|error| SignInError::Folder(error.kind()))?;
         let signing = match again {
-            Some(record) => Signing::Again(record, before),
+            Some(record) => {
+                let dir = dir.clone();
+                Signing::Again(record, StandingLogin { dir, before })
+            }
             None => Signing::Codex(sign_in),
         };
         let argv = codex_auth::login_argv(inner.codex(), device_auth);
@@ -403,14 +497,14 @@ impl SignIns {
                 return Err(error.into());
             }
         };
-        self.inner.say(id, Outcome::Pending);
+        self.inner.opened(id, terminal, None);
         let inner = self.inner.clone();
         tokio::spawn(async move {
             let outcome = inner.follow_antigravity(terminal).await;
             remove(dir).await;
             inner.say(id, outcome);
             tokio::time::sleep(inner.timing.kept).await;
-            lock(&inner.outcomes).remove(&id);
+            lock(&inner.entries).remove(&id);
         });
         Ok((id, terminal))
     }
@@ -424,7 +518,11 @@ impl SignIns {
         signing: Signing,
     ) -> Result<(AccountId, TerminalId), SignInError> {
         let env = [(home_var.to_owned(), dir.display().to_string())];
-        let made_here = !matches!(signing, Signing::Again(..));
+        let standing_login = match &signing {
+            Signing::Again(_, login) => Some(login.clone()),
+            Signing::Claude | Signing::Codex(_) => None,
+        };
+        let made_here = standing_login.is_none();
         let terminal = match self.inner.terminals.hold(argv, &env).await {
             Ok(terminal) => terminal,
             Err(error) => {
@@ -434,12 +532,16 @@ impl SignIns {
                 return Err(error.into());
             }
         };
-        self.inner.say(id, Outcome::Pending);
+        self.inner.opened(id, terminal, standing_login);
         let inner = self.inner.clone();
         tokio::spawn(async move {
             let terminals: &dyn Holds = inner.terminals.as_ref();
             let watched = watch(terminals, terminal, inner.timing.deadline).await;
             let outcome = match watched {
+                Watch::Ended if made_here && inner.cancelled(id) => {
+                    remove(dir).await;
+                    signing.not_signed_in()
+                }
                 Watch::Ended => inner.finish(id, dir, signing).await,
                 Watch::Late => {
                     if made_here {
@@ -452,13 +554,38 @@ impl SignIns {
             };
             inner.say(id, outcome);
             tokio::time::sleep(inner.timing.kept).await;
-            lock(&inner.outcomes).remove(&id);
+            lock(&inner.entries).remove(&id);
         });
         Ok((id, terminal))
     }
 
+    pub async fn cancel(&self, id: AccountId) -> Cancelled {
+        let (terminal, standing_login) = {
+            let mut entries = lock(&self.inner.entries);
+            let Some(entry) = entries.get_mut(&id) else {
+                return Cancelled::Unknown;
+            };
+            match entry.outcome {
+                Outcome::Failed { .. } | Outcome::MachineSignedIn => return Cancelled::Ended,
+                Outcome::Pending if !entry.keeping => {}
+                _ => return Cancelled::TooLate,
+            }
+            entry.cancelled = true;
+            (entry.terminal, entry.standing_login.clone())
+        };
+        let closed = close(self.inner.terminals.as_ref(), terminal).await;
+        match standing_login {
+            Some(login) if closed == Cancelled::Ended && login.now().await == LoginNow::New => {
+                Cancelled::TooLate
+            }
+            _ => closed,
+        }
+    }
+
     pub fn outcome(&self, id: AccountId) -> Option<Outcome> {
-        lock(&self.inner.outcomes).get(&id).cloned()
+        lock(&self.inner.entries)
+            .get(&id)
+            .map(|entry| entry.outcome.clone())
     }
 
     pub async fn keep_order(self) {
@@ -478,13 +605,18 @@ pub(crate) async fn watch(
         Ok(()) => Watch::Ended,
         Err(_) => Watch::Late,
     };
+    close(terminals, terminal).await;
+    watched
+}
+
+pub(crate) async fn close(terminals: &dyn Watched, terminal: TerminalId) -> Cancelled {
     match terminals.close(terminal).await {
-        Ok(()) | Err(TerminalError::Unknown(_)) => {}
+        Ok(()) | Err(TerminalError::Unknown(_)) => Cancelled::Ended,
         Err(error) => {
             tracing::warn!(%terminal, %error, "the sign-in terminal could not be closed");
+            Cancelled::StillOpen
         }
     }
-    watched
 }
 
 async fn follow(terminals: &dyn Watched, terminal: TerminalId) {
@@ -517,8 +649,37 @@ async fn follow(terminals: &dyn Watched, terminal: TerminalId) {
 }
 
 impl Inner {
+    fn opened(&self, id: AccountId, terminal: TerminalId, standing_login: Option<StandingLogin>) {
+        let entry = Entry {
+            terminal,
+            outcome: Outcome::Pending,
+            cancelled: false,
+            keeping: false,
+            standing_login,
+        };
+        lock(&self.entries).insert(id, entry);
+    }
+
     fn say(&self, id: AccountId, outcome: Outcome) {
-        lock(&self.outcomes).insert(id, outcome);
+        if let Some(entry) = lock(&self.entries).get_mut(&id) {
+            entry.outcome = outcome;
+        }
+    }
+
+    fn cancelled(&self, id: AccountId) -> bool {
+        lock(&self.entries)
+            .get(&id)
+            .is_none_or(|entry| entry.cancelled)
+    }
+
+    fn begins_keeping(&self, id: AccountId) -> bool {
+        match lock(&self.entries).get_mut(&id) {
+            Some(entry) if !entry.cancelled => {
+                entry.keeping = true;
+                true
+            }
+            _ => false,
+        }
     }
 
     fn codex(&self) -> &[String] {
@@ -559,7 +720,7 @@ impl Inner {
             (Some(true), _) => return Outcome::MachineSignedIn,
             (_, Watch::Late) => ANTIGRAVITY_TOO_LATE,
             (Some(false), Watch::Ended) => ANTIGRAVITY_NOT_SIGNED_IN,
-            (None, Watch::Ended) => AGAIN_NOT_CHECKED,
+            (None, Watch::Ended) => AGAIN_UNCHANGED_NOT_CHECKED,
         };
         Outcome::Failed {
             reason: reason.to_owned(),
@@ -570,7 +731,7 @@ impl Inner {
         match signing {
             Signing::Claude => self.finish_claude(id, dir).await,
             Signing::Codex(sign_in) => self.finish_codex(id, dir, sign_in).await,
-            Signing::Again(record, before) => self.finish_again(id, dir, record, before).await,
+            Signing::Again(record, login) => self.finish_again(id, record, login).await,
         }
     }
 
@@ -584,6 +745,10 @@ impl Inner {
                 }
                 .to_owned(),
             };
+        }
+        if !self.begins_keeping(id) {
+            remove(dir).await;
+            return failed(CODEX_NOT_SIGNED_IN);
         }
         let one = self.finishing_codex(&sign_in.identity);
         let _one = one.lock().await;
@@ -599,28 +764,20 @@ impl Inner {
     async fn finish_again(
         &self,
         id: AccountId,
-        dir: PathBuf,
         record: AccountRecord,
-        before: Option<LoginFile>,
+        login: StandingLogin,
     ) -> Outcome {
-        let home = dir.clone();
-        let after = tokio::task::spawn_blocking(move || codex_auth::login_file(&home))
-            .await
-            .unwrap_or_default();
-        if before.is_some() && before == after {
-            return Outcome::Failed {
-                reason: AGAIN_NOT_SIGNED_IN.to_owned(),
-            };
+        let now = login.now().await;
+        if now == LoginNow::Unchanged {
+            return failed(AGAIN_NOT_SIGNED_IN);
         }
-        match codex_auth::signed_in(self.codex(), &dir).await {
-            Ok(()) => self.signed_in_again(id, record).await,
-            Err(logged_out) => Outcome::Failed {
-                reason: match logged_out {
-                    LoggedOut::NotLoggedIn => AGAIN_NOT_SIGNED_IN,
-                    LoggedOut::Unchecked => AGAIN_NOT_CHECKED,
-                }
-                .to_owned(),
-            },
+        let is_new = now == LoginNow::New;
+        match codex_auth::signed_in(self.codex(), &login.dir).await {
+            Ok(()) if self.begins_keeping(id) || is_new => self.signed_in_again(id, record).await,
+            Err(LoggedOut::NotLoggedIn) if is_new => failed(AGAIN_NOT_ACCEPTED),
+            Err(LoggedOut::Unchecked) if is_new => failed(AGAIN_NOT_CHECKED),
+            Err(LoggedOut::Unchecked) => failed(AGAIN_UNCHANGED_NOT_CHECKED),
+            Ok(()) | Err(LoggedOut::NotLoggedIn) => failed(AGAIN_NOT_SIGNED_IN),
         }
     }
 
@@ -705,7 +862,13 @@ impl Inner {
                     reason: NOT_CHECKED.to_owned(),
                 }
             }
-            Ok(Ok(sign_in)) => self.signed_in(id, dir, Provider::Claude, sign_in).await,
+            Ok(Ok(sign_in)) if self.begins_keeping(id) => {
+                self.signed_in(id, dir, Provider::Claude, sign_in).await
+            }
+            Ok(Ok(_)) => {
+                remove(dir).await;
+                failed(NOT_SIGNED_IN)
+            }
         }
     }
 
@@ -1719,6 +1882,8 @@ mod tests {
                        if [ -f \"$here/answer\" ]; then cp \"$here/answer\" \"$CLAUDE_CONFIG_DIR/status.json\"; fi\n\
                        exit 0 ;;\n\
                      \"auth status\")\n\
+                       touch \"$here/checked\"\n\
+                       while [ -f \"$here/checking\" ]; do sleep 0.02; done\n\
                        if [ -f \"$CLAUDE_CONFIG_DIR/status.json\" ]; then cat \"$CLAUDE_CONFIG_DIR/status.json\"; exit 0; fi\n\
                        printf '{{\"loggedIn\": false}}'\n\
                        exit 1 ;;\n\
@@ -2170,6 +2335,111 @@ mod tests {
         let log = logged.text();
         assert!(!log.contains(CODE), "the log holds the code");
         assert!(!log.contains(TOKEN), "the log holds the token");
+    }
+
+    mod cancelled_sign_in {
+        use super::*;
+
+        fn not_signed_in() -> Outcome {
+            Outcome::Failed {
+                reason: NOT_SIGNED_IN.into(),
+            }
+        }
+
+        #[tokio::test]
+        async fn a_cancel_ends_the_terminal_and_leaves_no_folder_and_no_account() {
+            let rig = Rig::new();
+            rig.answer(&signed_in("me@example.com"));
+            let (id, terminal) = rig.sign_ins.start().await.unwrap();
+            rig.shown(terminal, "login started").await;
+
+            assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
+            assert!(rig.terminals.tail(terminal, 1024).await.is_err());
+            assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
+
+            assert_eq!(rig.ended(id).await, not_signed_in());
+            assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
+            assert!(!rig.accounts().join(id.to_string()).exists());
+            assert!(rig.records().is_empty());
+            assert!(rig.order().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_cancel_while_the_login_is_checked_adds_no_account() {
+            let rig = Rig::new();
+            rig.answer(&signed_in("me@example.com"));
+            std::fs::write(rig.bin().join("checking"), "").unwrap();
+            rig.go();
+            let (id, _) = rig.sign_ins.start().await.unwrap();
+            until("the login is checked", || {
+                rig.bin().join("checked").exists()
+            })
+            .await;
+
+            assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
+            std::fs::remove_file(rig.bin().join("checking")).unwrap();
+
+            assert_eq!(rig.ended(id).await, not_signed_in());
+            assert!(!rig.accounts().join(id.to_string()).exists());
+            assert!(rig.records().is_empty());
+            assert!(rig.order().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_cancel_of_a_finished_sign_in_changes_nothing() {
+            let rig = Rig::new();
+            let (first, signed) = rig.signed_in_as("me@example.com").await;
+            let (second, duplicate) = rig.signed_in_as("me@example.com").await;
+            assert!(matches!(signed, Outcome::SignedIn { .. }), "{signed:?}");
+            assert!(
+                matches!(duplicate, Outcome::Duplicate { .. }),
+                "{duplicate:?}"
+            );
+            let (records, order) = (rig.records(), rig.order());
+            assert_eq!(records.len(), 1, "{records:?}");
+
+            assert_eq!(rig.sign_ins.cancel(first).await, Cancelled::TooLate);
+            assert_eq!(rig.sign_ins.cancel(second).await, Cancelled::TooLate);
+
+            assert_eq!(rig.sign_ins.outcome(first), Some(signed));
+            assert_eq!(rig.sign_ins.outcome(second), Some(duplicate));
+            assert_eq!(rig.records(), records);
+            assert_eq!(rig.order(), order);
+            assert!(rig.accounts().join(first.to_string()).is_dir());
+        }
+
+        #[tokio::test]
+        async fn a_cancel_of_a_failed_sign_in_keeps_its_reason() {
+            let rig = Rig::new();
+            let (id, failed) = {
+                rig.answer("not json");
+                rig.go();
+                let (id, _) = rig.sign_ins.start().await.unwrap();
+                (id, rig.ended(id).await)
+            };
+            assert_eq!(
+                failed,
+                Outcome::Failed {
+                    reason: NOT_CHECKED.into()
+                }
+            );
+
+            assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
+            assert_eq!(rig.sign_ins.outcome(id), Some(failed));
+        }
+
+        #[tokio::test]
+        async fn a_cancel_of_an_unknown_sign_in_leaves_the_running_one_alone() {
+            let rig = Rig::new();
+            let (id, terminal) = rig.sign_ins.start().await.unwrap();
+            rig.shown(terminal, "login started").await;
+
+            let unknown = rig.sign_ins.cancel(AccountId::random()).await;
+
+            assert_eq!(unknown, Cancelled::Unknown);
+            assert_eq!(rig.sign_ins.outcome(id), Some(Outcome::Pending));
+            assert!(rig.terminals.tail(terminal, 1024).await.is_ok());
+        }
     }
 
     mod sign_in_hardening {
@@ -4717,6 +4987,10 @@ pub(crate) mod antigravity_sign_in {
             lock(&self.envs).is_empty()
         }
 
+        pub(crate) fn holds_open(&self, terminal: TerminalId) -> bool {
+            lock(&self.seats).contains_key(&terminal)
+        }
+
         pub(crate) fn ends(&self, terminal: TerminalId) {
             let group = lock(&self.seats)[&terminal].group;
             killpg(Pid::from_raw(group), Signal::SIGKILL).unwrap();
@@ -4969,14 +5243,31 @@ pub(crate) mod antigravity_sign_in {
     }
 
     #[tokio::test]
+    async fn a_cancel_ends_the_terminal_and_says_that_nothing_changed() {
+        let rig = Rig::new();
+        let (id, terminal) = rig.started().await;
+        assert!(rig.desk.holds_open(terminal));
+
+        assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
+
+        assert!(!rig.desk.holds_open(terminal));
+        assert_eq!(rig.outcome(id).await, failed(ANTIGRAVITY_NOT_SIGNED_IN));
+        assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
+        rig.assert_nothing_kept();
+    }
+
+    #[tokio::test]
     async fn a_cancelled_sign_in_that_had_signed_in_is_signed_in() {
         let rig = Rig::new();
         let (id, terminal) = rig.started().await;
         rig.agy.signs_in();
 
-        rig.desk.ends(terminal);
+        assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
 
+        assert!(!rig.desk.holds_open(terminal));
         assert_eq!(rig.outcome(id).await, Outcome::MachineSignedIn);
+        assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
+        assert_eq!(rig.sign_ins.outcome(id), Some(Outcome::MachineSignedIn));
         rig.assert_nothing_kept();
     }
 
@@ -5002,7 +5293,7 @@ pub(crate) mod antigravity_sign_in {
 
         rig.desk.types_exit(terminal).await;
 
-        assert_eq!(rig.outcome(id).await, failed(AGAIN_NOT_CHECKED));
+        assert_eq!(rig.outcome(id).await, failed(AGAIN_UNCHANGED_NOT_CHECKED));
         rig.assert_nothing_kept();
     }
 
@@ -5022,10 +5313,7 @@ pub(crate) mod antigravity_sign_in {
             let (id, terminal) = rig.started().await;
 
             assert_eq!(rig.outcome(id).await, wanted);
-            assert!(
-                !lock(&rig.desk.seats).contains_key(&terminal),
-                "it is closed"
-            );
+            assert!(!rig.desk.holds_open(terminal), "it is closed");
             rig.assert_nothing_kept();
         }
     }
@@ -5107,6 +5395,8 @@ pub(crate) mod codex_sign_in {
 
     const SAID: &str = "a-status-text-nobody-keeps";
 
+    const STUCK: &str = "a-reason-only-the-log-gives";
+
     pub(crate) const REFUSAL: &str = "vps runs an older Foundry, which cannot run Codex. Update it, or remove it from the fleet, then try again.";
 
     pub(crate) struct Opened {
@@ -5124,12 +5414,21 @@ pub(crate) mod codex_sign_in {
         running: Mutex<HashMap<TerminalId, tokio::process::Child>>,
         groups: Mutex<HashMap<TerminalId, i32>>,
         refuses: AtomicBool,
+        stuck: AtomicBool,
     }
 
     impl Plain {
         fn shut(&self, terminal: TerminalId) {
             let group = lock(&self.groups)[&terminal];
             killpg(Pid::from_raw(group), Signal::SIGKILL).unwrap();
+        }
+
+        pub(crate) fn sticks(&self, stuck: bool) {
+            self.stuck.store(stuck, Ordering::SeqCst);
+        }
+
+        pub(crate) fn holds_open(&self, terminal: TerminalId) -> bool {
+            lock(&self.groups).contains_key(&terminal)
         }
     }
 
@@ -5192,6 +5491,12 @@ pub(crate) mod codex_sign_in {
 
         fn close(&self, terminal: TerminalId) -> BoxFuture<'_, Result<(), TerminalError>> {
             Box::pin(async move {
+                if self.stuck.load(Ordering::SeqCst) {
+                    return Err(TerminalError::Refused {
+                        id: terminal,
+                        reason: STUCK.into(),
+                    });
+                }
                 if let Some(group) = lock(&self.groups).remove(&terminal) {
                     let _ = killpg(Pid::from_raw(group), Signal::SIGKILL);
                 }
@@ -5332,6 +5637,7 @@ pub(crate) mod codex_sign_in {
                      printf '%s|%s\\n' \"$*\" \"$CODEX_HOME\" >> \"$here/ran\"\n\
                      case \"$*\" in\n\
                      'login status')\n\
+                       while [ -f \"$here/checking\" ]; do sleep 0.02; done\n\
                        echo '{SAID}'\n\
                        if [ -f \"$here/exit\" ]; then exit \"$(cat \"$here/exit\")\"; fi\n\
                        [ -f \"$CODEX_HOME/auth.json\" ] && exit 0\n\
@@ -5343,6 +5649,7 @@ pub(crate) mod codex_sign_in {
                          printf '{SECRET}' > \"$CODEX_HOME/auth.json\"\n\
                          chmod 000 \"$CODEX_HOME/auth.json\"\n\
                        fi\n\
+                       while [ -f \"$here/lingers\" ]; do sleep 0.02; done\n\
                        exit 0 ;;\n\
                      esac\n\
                      exit 9\n"
@@ -5403,6 +5710,27 @@ pub(crate) mod codex_sign_in {
 
         pub(crate) fn go(&self) {
             std::fs::write(self.bin("go"), "").unwrap();
+        }
+
+        pub(crate) fn uninstalls_codex(&self) {
+            std::fs::remove_file(self.bin("codex")).unwrap();
+        }
+
+        pub(crate) fn opens_no_terminal(&self) {
+            self.plain.refuses.store(true, Ordering::SeqCst);
+        }
+
+        fn running(&self, codex: &str) -> SignIns {
+            SignIns::build(
+                self.me,
+                &self.data.path().join("home"),
+                vec!["a-claude-nobody-runs-here".to_owned()],
+                self.store.clone(),
+                self.plain.clone(),
+                self.fleet.clone(),
+                quick(),
+            )
+            .with_codex(vec![codex.to_owned()])
         }
 
         fn exits(&self, code: i32) {
@@ -5525,6 +5853,140 @@ pub(crate) mod codex_sign_in {
         }
     }
 
+    mod not_installed {
+        use super::*;
+
+        const SAYS: &str = "Codex is not installed on this machine. Install it there, then start the sign-in again.";
+
+        #[tokio::test]
+        async fn a_first_sign_in_says_so_and_leaves_no_folder_no_record_and_no_place_in_the_order()
+        {
+            for device_auth in [false, true] {
+                let rig = Rig::new();
+                rig.uninstalls_codex();
+
+                let error = rig
+                    .sign_ins
+                    .start_codex("Work", device_auth)
+                    .await
+                    .unwrap_err();
+
+                assert_eq!(error.to_string(), SAYS);
+                assert!(rig.folders().is_empty());
+                assert!(rig.records().is_empty());
+                assert!(lock(&rig.fleet.asked).is_empty());
+                assert!(rig.codex_settings().order.is_empty());
+                assert!(lock(&rig.plain.opened).is_empty());
+            }
+        }
+
+        #[tokio::test]
+        async fn an_account_already_on_the_machine_is_untouched() {
+            let rig = Rig::new();
+            let record = rig.has(AccountStatus::SignedOut, true);
+            let folder = PathBuf::from(&record.directory);
+            let (before, version) = (contents(&folder), rig.version());
+            rig.uninstalls_codex();
+
+            let error = rig.sign_ins.start_codex("Work", false).await.unwrap_err();
+
+            assert_eq!(error.to_string(), SAYS);
+            assert_eq!(contents(&folder), before);
+            assert_eq!(rig.folders(), [folder]);
+            assert_eq!(rig.records(), [record]);
+            assert_eq!(rig.version(), version);
+            assert!(lock(&rig.fleet.asked).is_empty());
+        }
+
+        #[tokio::test]
+        async fn an_account_removed_from_the_machine_stays_removed() {
+            let rig = Rig::new();
+            let record = rig.had(AccountStatus::Ready);
+            let folders = rig.folders();
+            rig.uninstalls_codex();
+
+            let error = rig.sign_ins.start_codex("Work", false).await.unwrap_err();
+
+            assert_eq!(error.to_string(), SAYS);
+            assert_eq!(rig.folders(), folders);
+            assert_eq!(rig.records(), [record]);
+            assert!(rig.codex_settings().removed.contains(&work()));
+            assert!(rig.codex_settings().order.is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_bare_name_is_looked_up_on_the_daemons_path() {
+            let rig = Rig::new();
+
+            let error = rig
+                .running("a-codex-nobody-installed")
+                .start_codex("Work", false)
+                .await
+                .unwrap_err();
+
+            assert_eq!(error.to_string(), SAYS);
+            assert!(lock(&rig.plain.opened).is_empty());
+
+            rig.running("true")
+                .start_codex("Work", false)
+                .await
+                .unwrap();
+
+            assert_eq!(lock(&rig.plain.opened)[0].argv, ["true", "login"]);
+        }
+
+        #[tokio::test]
+        async fn a_program_that_is_there_but_does_not_start_is_not_called_missing() {
+            let rig = Rig::new();
+            rig.opens_no_terminal();
+            std::fs::set_permissions(rig.bin("codex"), std::fs::Permissions::from_mode(0o644))
+                .unwrap();
+
+            let error = rig.sign_ins.start_codex("Work", false).await.unwrap_err();
+
+            assert!(matches!(error, SignInError::Terminal(_)), "{error}");
+        }
+
+        #[test]
+        fn a_program_is_looked_for_in_every_folder_of_the_search_path() {
+            let root = tempfile::tempdir().unwrap();
+            let [empty, folder, dangling, holds] =
+                ["empty", "folder", "dangling", "holds"].map(|name| root.path().join(name));
+            for dir in [&empty, &folder, &dangling, &holds] {
+                std::fs::create_dir(dir).unwrap();
+            }
+            std::fs::create_dir(folder.join("codex")).unwrap();
+            std::os::unix::fs::symlink(root.path().join("gone"), dangling.join("codex")).unwrap();
+            std::fs::write(holds.join("codex"), "").unwrap();
+            let lacks = |dirs: &[&Path]| {
+                let search = std::env::join_paths(dirs).unwrap();
+                lacks_program(&["codex".to_owned()], Some(&search))
+            };
+
+            assert!(lacks(&[&empty, &folder, &dangling]));
+            assert!(!lacks(&[&empty, &folder, &dangling, &holds]));
+            assert!(!lacks_program(&["codex".to_owned()], None));
+            assert!(!lacks_program(&[], Some(holds.as_os_str())));
+        }
+
+        #[test]
+        fn a_program_in_a_folder_the_daemon_may_not_read_is_not_called_missing() {
+            let root = tempfile::tempdir().unwrap();
+            let shut = root.path().join("shut");
+            std::fs::create_dir(&shut).unwrap();
+            std::fs::write(shut.join("codex"), "").unwrap();
+            let mode = |bits| {
+                std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(bits)).unwrap();
+            };
+
+            mode(0o000);
+            let lacks = lacks_program(&["codex".to_owned()], Some(shut.as_os_str()));
+            mode(0o700);
+
+            assert!(!lacks);
+        }
+    }
+
     fn contents(dir: &Path) -> Vec<(String, u64)> {
         let mut found = Vec::new();
         for entry in std::fs::read_dir(dir).unwrap() {
@@ -5557,10 +6019,297 @@ pub(crate) mod codex_sign_in {
         }
     }
 
+    mod cancelled_codex_sign_in {
+        use super::*;
+
+        impl Rig {
+            fn holds_the_check(&self) {
+                std::fs::write(self.bin("checking"), "").unwrap();
+            }
+
+            fn lets_the_check_go(&self) {
+                std::fs::remove_file(self.bin("checking")).unwrap();
+            }
+
+            async fn until(&self, what: &str, done: impl Fn(&Self) -> bool) {
+                tokio::time::timeout(WAIT, async {
+                    while !done(self) {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| panic!("{what} within the wait"));
+            }
+
+            async fn stands(&self, id: AccountId, was: AccountRecord) {
+                assert_eq!(self.outcome(id).await, signed_in());
+                let [now] = <[_; 1]>::try_from(self.records()).unwrap();
+                assert_eq!(now.status, AccountStatus::Ready);
+                assert_eq!((now.id, now.directory), (was.id, was.directory));
+            }
+
+            fn checks(&self) -> usize {
+                let ran = self.ran();
+                ran.iter()
+                    .filter(|(argv, _)| argv == "login status")
+                    .count()
+            }
+        }
+
+        #[tokio::test]
+        async fn a_cancelled_first_sign_in_leaves_no_folder_and_no_record() {
+            let rig = Rig::new();
+            let (id, terminal) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+
+            assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
+
+            assert!(!rig.plain.holds_open(terminal));
+            assert_eq!(rig.outcome(id).await, failed(CODEX_NOT_SIGNED_IN));
+            assert_eq!(rig.checks(), 0);
+            assert!(rig.folders().is_empty());
+            assert!(rig.records().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_first_sign_in_cancelled_while_its_login_is_checked_leaves_nothing() {
+            let rig = Rig::new();
+            rig.holds_the_check();
+            rig.finishes();
+            let (id, _) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+            rig.until("the login is checked", |rig| rig.checks() == 1)
+                .await;
+
+            assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
+            rig.lets_the_check_go();
+
+            assert_eq!(rig.outcome(id).await, failed(CODEX_NOT_SIGNED_IN));
+            assert!(rig.folders().is_empty());
+            assert!(rig.records().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_cancelled_sign_in_again_keeps_the_account_its_folder_and_its_status() {
+            for status in [AccountStatus::SignedOut, AccountStatus::Ready] {
+                let rig = Rig::new();
+                let record = rig.has(status, true);
+                let folder = PathBuf::from(&record.directory);
+                let (before, version) = (contents(&folder), rig.version());
+                let (id, _) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+
+                assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
+
+                assert_eq!(rig.outcome(id).await, failed(AGAIN_NOT_SIGNED_IN));
+                assert_eq!(rig.records(), [record]);
+                assert_eq!(rig.version(), version);
+                assert_eq!(contents(&folder), before);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_sign_in_again_cancelled_while_its_new_login_is_checked_stands() {
+            for signed_in_before in [false, true] {
+                let rig = Rig::new();
+                let record = rig.has(AccountStatus::SignedOut, signed_in_before);
+                rig.holds_the_check();
+                rig.finishes();
+                let (id, _) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+                rig.until("the login is checked", |rig| rig.checks() == 1)
+                    .await;
+
+                assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::TooLate);
+                rig.lets_the_check_go();
+
+                rig.stands(id, record).await;
+            }
+        }
+
+        #[tokio::test]
+        async fn a_sign_in_again_cancelled_once_codex_wrote_its_new_login_stands() {
+            for signed_in_before in [false, true] {
+                let rig = Rig::new();
+                let record = rig.has(AccountStatus::SignedOut, signed_in_before);
+                let folder = PathBuf::from(&record.directory);
+                let before = codex_auth::login_file(&folder);
+                assert_eq!(before.is_some(), signed_in_before);
+                std::fs::write(rig.bin("lingers"), "").unwrap();
+                rig.finishes();
+                let (id, terminal) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+                rig.until("the new login is written", |_| {
+                    let now = codex_auth::login_file(&folder);
+                    now.is_some() && now != before
+                })
+                .await;
+                assert!(rig.plain.holds_open(terminal));
+
+                assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::TooLate);
+
+                assert!(!rig.plain.holds_open(terminal));
+                rig.stands(id, record).await;
+            }
+        }
+
+        #[tokio::test]
+        async fn a_cancel_whose_terminal_stays_open_says_so_and_the_next_one_ends_it() {
+            let rig = Rig::new();
+            let (id, terminal) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+            rig.plain.sticks(true);
+
+            for _ in 0..2 {
+                assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::StillOpen);
+                assert!(rig.plain.holds_open(terminal));
+                assert_eq!(rig.sign_ins.outcome(id), Some(Outcome::Pending));
+            }
+            rig.plain.sticks(false);
+
+            assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
+            assert!(!rig.plain.holds_open(terminal));
+            assert_eq!(rig.outcome(id).await, failed(CODEX_NOT_SIGNED_IN));
+            assert!(rig.folders().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_terminal_that_stays_open_after_the_new_login_is_told_before_the_login_is() {
+            let rig = Rig::new();
+            let record = rig.has(AccountStatus::SignedOut, false);
+            let folder = PathBuf::from(&record.directory);
+            std::fs::write(rig.bin("lingers"), "").unwrap();
+            rig.finishes();
+            let (id, _) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+            rig.until("the new login is written", |_| {
+                codex_auth::login_file(&folder).is_some()
+            })
+            .await;
+            rig.plain.sticks(true);
+
+            assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::StillOpen);
+            rig.plain.sticks(false);
+
+            assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::TooLate);
+            rig.stands(id, record).await;
+        }
+
+        #[tokio::test]
+        async fn a_sign_in_again_cancelled_with_no_login_in_its_folder_is_ended() {
+            let rig = Rig::new();
+            let record = rig.has(AccountStatus::Ready, true);
+            let folder = PathBuf::from(&record.directory);
+            let (id, _) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+            std::fs::remove_file(folder.join("auth.json")).unwrap();
+            assert_eq!(codex_auth::login_file(&folder), None);
+
+            assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
+
+            assert_eq!(rig.outcome(id).await, failed(AGAIN_NOT_SIGNED_IN));
+            assert!(folder.is_dir());
+            assert_eq!(rig.records(), [record]);
+        }
+
+        #[tokio::test]
+        async fn a_cancel_with_no_login_file_holds_when_the_check_passes() {
+            let rig = Rig::new();
+            let record = rig.has(AccountStatus::SignedOut, false);
+            let folder = PathBuf::from(&record.directory);
+            rig.exits(0);
+            let (id, _) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+
+            assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
+
+            assert_eq!(rig.outcome(id).await, failed(AGAIN_NOT_SIGNED_IN));
+            assert_eq!(rig.checks(), 1);
+            assert_eq!(codex_auth::login_file(&folder), None);
+            assert_eq!(rig.records(), [record]);
+        }
+
+        #[tokio::test]
+        async fn a_new_login_that_fails_its_check_is_never_told_as_nothing_changed() {
+            for (exit, reason) in [(1, NEW_LOGIN_REFUSED), (2, NEW_LOGIN_UNCHECKED)] {
+                for signed_in_before in [false, true] {
+                    for cancels in [false, true] {
+                        let rig = Rig::new();
+                        let record = rig.has(AccountStatus::SignedOut, signed_in_before);
+                        rig.exits(exit);
+                        rig.holds_the_check();
+                        rig.finishes();
+                        let (id, _) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+                        rig.until("the login is checked", |rig| rig.checks() == 1)
+                            .await;
+
+                        if cancels {
+                            assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::TooLate);
+                        }
+                        rig.lets_the_check_go();
+
+                        assert_eq!(
+                            rig.outcome(id).await,
+                            failed(reason),
+                            "{exit} {signed_in_before} {cancels}"
+                        );
+                        assert_eq!(rig.records(), [record]);
+                    }
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_check_that_fails_with_no_new_login_says_nothing_changed() {
+            for (exit, reason) in [(1, NOTHING_CHANGED), (2, UNCHECKED_AND_UNCHANGED)] {
+                let rig = Rig::new();
+                let record = rig.has(AccountStatus::SignedOut, false);
+                rig.exits(exit);
+                rig.go();
+
+                assert_eq!(rig.signed().await.1, failed(reason), "{exit}");
+                assert_eq!(rig.records(), [record]);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_terminal_another_close_ended_first_counts_as_closed() {
+            struct Gone;
+
+            impl Watched for Gone {
+                fn attach(&self, id: TerminalId) -> BoxFuture<'_, Result<Output, TerminalError>> {
+                    Box::pin(async move { Err(TerminalError::Unknown(id)) })
+                }
+
+                fn close(&self, id: TerminalId) -> BoxFuture<'_, Result<(), TerminalError>> {
+                    Box::pin(async move { Err(TerminalError::Unknown(id)) })
+                }
+            }
+
+            assert_eq!(close(&Gone, TerminalId::random()).await, Cancelled::Ended);
+        }
+
+        #[tokio::test]
+        async fn a_cancel_once_the_account_is_being_added_is_too_late() {
+            let rig = Rig::new();
+            rig.had(AccountStatus::Ready);
+            rig.answers(Answer::HoldsReAdds);
+            rig.finishes();
+            let (id, _) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+            rig.re_adds().await;
+            assert_eq!(rig.sign_ins.outcome(id), Some(Outcome::Pending));
+
+            assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::TooLate);
+            rig.answers(Answer::Takes);
+
+            assert_eq!(rig.outcome(id).await, signed_in());
+            let records = rig.records();
+            assert_eq!(records.len(), 1, "{records:?}");
+            assert!(!records[0].removed);
+        }
+    }
+
     const NOT_FINISHED: &str = "The sign-in ended before Codex was signed in, so no account was added. Start it again and finish the sign-in in its terminal.";
 
     const NOTHING_CHANGED: &str =
         "The sign-in ended before Codex was signed in, so nothing changed.";
+
+    const UNCHECKED_AND_UNCHANGED: &str = "The sign-in could not be checked, so nothing changed. Start it again; if it fails again, this machine's daemon log says why.";
+
+    const NEW_LOGIN_REFUSED: &str = "Codex wrote a new login for this account, but reports that it is not signed in. Start the sign-in again and finish it in its terminal.";
+
+    const NEW_LOGIN_UNCHECKED: &str = "Codex wrote a new login for this account, but the login could not be checked, so the account's status did not change. Start the sign-in again; if it fails again, this machine's daemon log says why.";
 
     #[tokio::test]
     async fn a_first_sign_in_keeps_a_private_folder_a_record_and_a_place_in_the_order() {

@@ -3,6 +3,7 @@ import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
 import { type MouseEvent, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FactoryOverview, FactoryStatus, MachineHeld, ManualWorkspace, PoolMode, SharedSettings } from "../api";
 import { showsLaunchpad, useCreateWorkspace } from "../Composer";
+import { Dismissed, type DismissedRow } from "../Dismissal";
 import { useFactoryOverview } from "../factory";
 import { IN_CONTACT } from "../contact";
 import type { MachineView } from "../fleet";
@@ -28,7 +29,8 @@ import { FlowColumn } from "./FlowColumn";
 import { FlowPeek } from "./FlowPeek";
 import { bringCard, pageInView } from "./PhoneColumns";
 import { NeedView, WalkButton } from "./NeedView";
-import { type Column, COLUMN_NAMES, COLUMNS, type FlowCard as Placed, headers, upNextGroups } from "./place";
+import { needOf, needTitle } from "./needText";
+import { type Column, COLUMN_NAMES, COLUMNS, type FlowBoard, type FlowCard as Placed, headers, upNextGroups } from "./place";
 import { type QueueGroup, showGroup, UpNext, upNextOrder, useShownGroups } from "./UpNext";
 import { useNow } from "../StepsPanel";
 import { NO_RUN_SLOT } from "../generated/limits";
@@ -182,6 +184,7 @@ export function FlowPage({
   const reachOf = useMemo(() => reachIn(machines, contact), [machines, contact]);
   const now = useNow(30_000);
   const ahead = useMemo(() => aheadOf(all, factory, now, (card) => reachOf(card) !== undefined), [all, factory, now, reachOf]);
+  const dismissed = dismissedRows(board);
   const lines = queueLines(factory, settings.projects, lift ? {} : filter);
   const header = headers(board, now, overview.data?.settings.max_gates);
   const navigate = useNavigate();
@@ -464,7 +467,16 @@ export function FlowPage({
         more={look.shown === undefined ? undefined : moreText(id, cards.slice(look.shown))}
         open={opened.has(id)}
         onOpen={() => setOpened((was) => new Set(was).add(id))}
-        notice={id === "merge" ? <QueueLines lines={lines} /> : <Notice text={(id === "next" && overview.isError && "Could not read the factory") || (id === "need" && attentionError !== null && "Could not read what needs you") || undefined} />}
+        notice={
+          id === "merge" ? (
+            <QueueLines lines={lines} />
+          ) : (
+            <>
+              <Notice text={(id === "next" && overview.isError && "Could not read the factory") || (id === "need" && attentionError !== null && "Could not read what needs you") || undefined} />
+              {id === "need" && <Dismissed rows={dismissed} look="flow" className="px-0.5 pt-3" />}
+            </>
+          )
+        }
       >
         {id === "next"
           ? (cards.length > 0 ? [<UpNext key="queue" cards={board.columns.next} projects={settings.projects} machines={machines} phone={phone} open={opened.has(id)} onOpen={() => setOpened((was) => new Set(was).add(id))} selected={selected?.key} starts={ahead.starts} onPick={pick} />] : [])
@@ -557,7 +569,7 @@ export function FlowPage({
             drawn={drawn}
             opens={{ whole: !stale && statusesIn && (attention !== undefined || attentionError !== null), reading: all.reading === true, remembering, full: slotsOpen, room: changes.length > 0 }}
             notices={{ need: attentionError !== null, next: overview.isError }}
-            kept={{ merge: lines.length > 0 }}
+            kept={{ merge: lines.length > 0, need: dismissed.length > 0 }}
             counts={{ need: header.need.count, next: header.next.count, building: header.building.count, gate: header.gate.count, merge: header.merge.count }}
             blockedList={<HoldsList {...holds} />}
           />
@@ -617,6 +629,12 @@ export function FlowRoute() {
     />
   );
 }
+
+const dismissedRows = (board: FlowBoard): DismissedRow[] =>
+  (board.dismissed ?? []).map((card) => {
+    const need = needOf(card);
+    return { key: card.key, name: needTitle(card), lines: need ? [need.reason] : [], cards: card.reasons ?? [] };
+  });
 
 function Notice({ text }: { text: string | undefined }) {
   return text === undefined ? null : <p className="px-0.5 pt-3 text-xs text-(--flow-err)">{text}</p>;

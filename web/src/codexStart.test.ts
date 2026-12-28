@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { codexOn, codexPick, type AgentFleet } from "./accounts";
 import { startSession } from "./api";
 import { AGENT_PROVIDERS_SINCE, EFFORTS } from "./generated/limits";
-import type { AgentHeld } from "./generated/wire";
+import type { AgentHeld, Provider } from "./generated/wire";
 import { makeWorkspace, whereOf } from "./launch";
 import { json, mockFetch } from "./test-utils";
 
@@ -50,6 +50,14 @@ describe("codexOn", () => {
     expect(codexOn(fleet({ protocols: {} }), "m1", "m3")).toBeUndefined();
     expect(codexOn(fleet({ held: { m1: held() }, protocol: AGENT_PROVIDERS_SINCE - 1 }), "m1", "m1")).toBeUndefined();
     expect(codexOn(fleet({ held: {} }), "m1", "m1")).toBeUndefined();
+  });
+
+  it("is unknown, not missing, on a machine that has Codex but could not read it", () => {
+    const m3 = (unread_agents: Provider[], agents: AgentHeld[] = []) => fleet({ held: { m3: { ...held(agents), unread_agents } } });
+    expect(codexOn(m3(["codex"]), "m1", "m3")).toBeUndefined();
+    expect(codexOn(m3(["antigravity"]), "m1", "m3")).toBe("missing");
+    expect(codexOn(m3([]), "m1", "m3")).toBe("missing");
+    expect(codexOn(m3(["codex"], [codex]), "m1", "m3")).toEqual(codex);
   });
 
   it("is never known while Codex is closed", () => {
