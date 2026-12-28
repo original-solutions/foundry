@@ -16599,7 +16599,6 @@ mod antigravity_sessions {
 
         const PRINTS_OLD: &str = "[ \"$1\" = --version ] && echo 'agy 1.6.3' && exit 0";
         const IS_SIGNED_OUT: &str = "[ \"$1\" = login ] && exit 1";
-        const LIMIT: Duration = Duration::from_millis(300);
 
         async fn named(script: &str) -> Agy {
             let agy = Agy::new(script).await;
@@ -16722,19 +16721,6 @@ mod antigravity_sessions {
         }
 
         #[tokio::test]
-        async fn a_version_that_never_comes_is_given_up_at_its_limit() {
-            let agy = Agy::new(SHOWN).await;
-            agy.runs("[ \"$1\" = --version ] && exec sleep 61.357");
-            let asked = Instant::now();
-
-            let version = agy_version(&agy.f.sessions.inner.config.agy, LIMIT).await;
-
-            assert_eq!(version, None);
-            assert!(asked.elapsed() >= LIMIT);
-            assert!(asked.elapsed() < WAIT);
-        }
-
-        #[tokio::test]
         async fn a_start_goes_ahead_once_the_version_has_taken_its_ten_seconds() {
             let agy = Agy::on_a_held_clock(SHOWN).await;
             let asked = agy.f.data.path().join("asked");
@@ -16745,7 +16731,7 @@ mod antigravity_sessions {
             tokio::time::pause();
             let ask = async {
                 until_paused("the version to be asked", || asked.exists()).await;
-                tokio::time::advance(VERSION_WITHIN).await;
+                tokio::time::advance(crate::antigravity::VERSION_WITHIN).await;
                 tokio::time::resume();
             };
 

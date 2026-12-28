@@ -1389,7 +1389,7 @@ impl Inner {
                 "Antigravity is not installed on {machine}."
             )));
         }
-        let version = agy_version(&self.config.agy, VERSION_WITHIN).await;
+        let version = crate::antigravity::agy_version(&self.config.agy).await;
         if let Some(version) = version.filter(|v| !crate::antigravity::new_enough(v)) {
             return Err(SessionError::Refused(format!(
                 "Antigravity CLI on {machine} is {version}. Foundry needs {} or later. \
@@ -3419,24 +3419,6 @@ fn is_busy(error: &StoreError) -> bool {
         StoreError::Sqlite(rusqlite::Error::SqliteFailure(e, _))
             if matches!(e.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
     )
-}
-
-const VERSION_WITHIN: Duration = Duration::from_secs(10);
-
-async fn agy_version(agy: &[String], within: Duration) -> Option<String> {
-    let (program, args) = agy.split_first()?;
-    let mut command = tokio::process::Command::new(program);
-    command
-        .args(args)
-        .arg("--version")
-        .stdin(std::process::Stdio::null());
-    let output = crate::process::output_within(&mut command, within)
-        .await?
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    crate::antigravity::version_in(&String::from_utf8_lossy(&output.stdout)).map(str::to_owned)
 }
 
 /// Runs `work` on the blocking pool, so file and store work never stalls an async worker.

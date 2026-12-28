@@ -103,21 +103,23 @@ export function codexOn(fleet: AgentFleet | undefined, here: string | undefined,
 
 type ProviderOn = AgentHeld | "missing" | "older" | undefined;
 
-function agentSince(provider: Provider, since: number, fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): ProviderOn {
+function agentSince(provider: Provider, since: number, unread: AgentHeld | undefined, fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): ProviderOn {
   if (!fleet?.synced || machine === undefined) return undefined;
   const held = fleet.held[machine];
   const speaks = machine === here ? fleet.protocol : fleet.protocols?.[machine];
   if (speaks === undefined) return undefined;
   if (speaks < since) return "older";
   if (held === undefined) return undefined;
-  return held.agents?.find((agent) => agent.provider === provider) ?? (held.unread_agents?.includes(provider) ? undefined : "missing");
+  return held.agents?.find((agent) => agent.provider === provider) ?? (held.unread_agents?.includes(provider) ? unread : "missing");
 }
 
+const UNREAD_ANTIGRAVITY: AgentHeld = { provider: "antigravity" };
+
 export const antigravityOn = (fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): ProviderOn =>
-  ANTIGRAVITY_OPEN ? agentSince("antigravity", ANTIGRAVITY_SINCE, fleet, here, machine) : undefined;
+  ANTIGRAVITY_OPEN ? agentSince("antigravity", ANTIGRAVITY_SINCE, UNREAD_ANTIGRAVITY, fleet, here, machine) : undefined;
 
 export const grokOn = (fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): ProviderOn =>
-  GROK_OPEN ? agentSince("grok", GROK_SINCE, fleet, here, machine) : undefined;
+  GROK_OPEN ? agentSince("grok", GROK_SINCE, undefined, fleet, here, machine) : undefined;
 
 export interface CodexPick {
   models: string[];

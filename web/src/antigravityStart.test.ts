@@ -53,9 +53,9 @@ describe("antigravityOn", () => {
     expect(antigravityOn(fleet({ held: {} }), "m1", "m1")).toBeUndefined();
   });
 
-  it("is unknown, not missing, on a machine that has agy but has not read it", () => {
+  it("is there with nothing known, not missing, on a machine that has agy but has not read it", () => {
     const m1 = (unread: Provider[], agents: AgentHeld[] = []) => fleet({ held: { m1: holds(agents, unread) } });
-    expect(antigravityOn(m1(["antigravity"]), "m1", "m1")).toBeUndefined();
+    expect(antigravityOn(m1(["antigravity"]), "m1", "m1")).toEqual({ provider: "antigravity" });
     expect(antigravityOn(m1(["codex"]), "m1", "m1")).toBe("missing");
     expect(antigravityOn(m1([]), "m1", "m1")).toBe("missing");
     expect(antigravityOn(m1(["antigravity"], [agy]), "m1", "m1")).toBe(agy);
@@ -72,6 +72,14 @@ describe("antigravityOn", () => {
 describe("agentsOn", () => {
   it("offers Claude first, then each agent the machine reports", () => {
     expect(agentsOn(fleet(), "m1", "m1", "studio")).toEqual({ agents: { codex, antigravity: agy }, offered: ["claude", "codex", "antigravity"], missing: [] });
+  });
+
+  it("offers an agy that has not been read yet, and calls it nothing else", () => {
+    expect(agentsOn(fleet({ held: { m1: holds([codex], ["antigravity"]) } }), "m1", "m1", "studio")).toEqual({
+      agents: { codex, antigravity: { provider: "antigravity" } },
+      offered: ["claude", "codex", "antigravity"],
+      missing: [],
+    });
   });
 
   it("offers nothing to pick between, and says why, where no agent is installed", () => {

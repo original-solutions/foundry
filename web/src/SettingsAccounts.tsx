@@ -553,7 +553,8 @@ function AntigravitySection({ state, machines, here }: Pick<PageProps, "state" |
   const { signIn, dialog } = useAntigravitySignIn({ here });
   const heading = useId();
   const rows = machines.flatMap(({ id, name }) => {
-    const agent = state.held[id]?.agents?.find((held) => held.provider === "antigravity");
+    const on = antigravityOn(state, here, id);
+    const agent = state.held[id]?.agents?.find((held) => held.provider === "antigravity") ?? (typeof on === "object" ? on : undefined);
     return agent ? [{ id, name, agent }] : [];
   });
   return (
