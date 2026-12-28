@@ -2259,8 +2259,19 @@ mod codex_seats {
     use super::*;
 
     #[test]
-    fn a_codex_council_seat_is_the_newest_thing_this_build_speaks() {
+    fn a_codex_council_seat_follows_a_dismissed_card() {
         assert_eq!(CODEX_SEATS_SINCE, DISMISSED_SINCE + 1);
-        assert_eq!(PROTOCOL, CODEX_SEATS_SINCE);
+        const { assert!(PROTOCOL >= CODEX_SEATS_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod codex_builds {
+    use super::*;
+
+    #[test]
+    fn a_build_on_codex_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(CODEX_BUILDS_SINCE, CODEX_SEATS_SINCE + 1);
+        assert_eq!(PROTOCOL, CODEX_BUILDS_SINCE);
     }
 }
