@@ -2252,7 +2252,11 @@ impl Inner {
                     self.secrets.get().cloned(),
                     self.session_keys().map(|(_, keys)| keys),
                 );
-                let never_prompted = never_prompted(body);
+                let journal_read = live
+                    .journal
+                    .as_ref()
+                    .is_some_and(|journal| !journal.is_unreadable());
+                let never_prompted = journal_read && never_prompted(body);
                 tokio::spawn(async move {
                     end_keys(keys, id).await;
                     harvesting.ended(wait, id).await;

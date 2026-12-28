@@ -170,6 +170,10 @@ impl Following {
         journal.unrecorded.clone()
     }
 
+    pub(super) fn is_unreadable(&self) -> bool {
+        lock(&self.0).unreadable
+    }
+
     fn recorded(&self) {
         let unrecorded = &mut lock(&self.0).unrecorded;
         unrecorded.new_lines = false;
