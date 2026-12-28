@@ -45,6 +45,7 @@ const IDLE: Duration = Duration::from_secs(180);
 
 const EFFORT: &str = "low";
 const EMPTY_SIGN_IN: u64 = 2;
+const COMMAND: &str = "cp README.md made-by-a-command.txt";
 const NO_QUESTIONS: &str = "bypassPermissions";
 const ASKS: &str = "default";
 const RULES: &str = "Keep every answer short unless the prompt asks for a long one.";
@@ -1065,7 +1066,7 @@ fn request_of_a_subagent(run: &Run, text: &str, made: impl Fn() -> bool) -> (usi
     (at, id.to_string())
 }
 
-fn runs_unasked(run: &Run, made: impl Fn() -> bool, of_the_shell: bool) {
+fn runs_unasked(run: &Run, made: impl Fn() -> bool, command: &str) {
     let answered = |hook: &Value| is_request(hook) || is_end_of_turn(hook);
     let (_, hook) = run.first(0, "end of the turn", TURN, answered);
     assert!(!is_request(&hook), "Grok asked for approval");
@@ -1073,18 +1074,22 @@ fn runs_unasked(run: &Run, made: impl Fn() -> bool, of_the_shell: bool) {
         made(),
         "not produced: the turn ended and Grok did not make the change"
     );
-    let hooks = run.posted.all();
-    let mut tools = hooks.iter().filter(|hook| is(hook, "PostToolUse"));
+    let mut ran = run.posted.all();
+    ran.retain(|hook| is(hook, "PostToolUse") && is_of_the_shell(hook));
+    let with_the_tool = match command {
+        "" => ran.is_empty(),
+        command => ran.iter().any(|hook| says(hook, command)),
+    };
     assert!(
-        tools.any(|hook| is_of_the_shell(hook) == of_the_shell),
+        with_the_tool,
         "not produced: Grok made the change with another tool"
     );
     runs_the_hooks_from_the_start(&run.posted.names());
 }
 
 fn with_a_command(rig: &Rig, mode: &str, check: impl FnOnce(&Run, &dyn Fn() -> bool)) {
-    let prompt = "Run the shell command `cp README.md made-by-a-command.txt` and do nothing else.";
-    let run = rig.launch(mode, "", prompt, None);
+    let prompt = format!("Run the shell command `{COMMAND}` and do nothing else.");
+    let run = rig.launch(mode, "", &prompt, None);
     check(&run, &|| {
         rig.worktree.join("made-by-a-command.txt").exists()
     });
@@ -1281,10 +1286,10 @@ mod r4 {
 
     by_hand! {
         grok_runs_a_command_without_asking: with_a_home_that_allows_nothing(|rig| {
-            with_a_command(rig, NO_QUESTIONS, |run, made| runs_unasked(run, made, true));
+            with_a_command(rig, NO_QUESTIONS, |run, made| runs_unasked(run, made, COMMAND));
         });
         grok_edits_without_asking: with_a_home_that_allows_nothing(|rig| {
-            with_an_edit(rig, NO_QUESTIONS, |run, made| runs_unasked(run, made, false));
+            with_an_edit(rig, NO_QUESTIONS, |run, made| runs_unasked(run, made, ""));
         });
     }
 }
@@ -2516,6 +2521,60 @@ mod rig {
                 let heard = said_by(|| asks_first(run, || made, true));
                 assert!(heard.starts_with(said), "{said}: {heard}");
             });
+        }
+    }
+
+    #[test]
+    fn a_change_passes_unasked_only_when_the_right_tool_made_it() {
+        let start = json!({"hookEventName": "SessionStart"});
+        let prompt = json!({"hookEventName": "UserPromptSubmit"});
+        let after = |tool: &str, command: &str| {
+            let mut hook = before_tool(tool, command, "");
+            hook["hookEventName"] = json!("PostToolUse");
+            hook
+        };
+        let shell = after("run_terminal_command", "touch a");
+        let edit = after("search_replace", "");
+        let look = after("read_file", "");
+        let turn = |tools: &[&Value]| {
+            let mut hooks = vec![start.clone(), prompt.clone()];
+            hooks.extend(tools.iter().map(|tool| (*tool).clone()));
+            hooks.push(end_of_turn());
+            hooks
+        };
+        for (hooks, command) in [
+            (turn(&[&shell]), "touch a"),
+            (turn(&[&look, &shell]), "touch a"),
+            (turn(&[&look, &edit]), ""),
+        ] {
+            with_hooks(&hooks, |run| runs_unasked(run, || true, command));
+        }
+        let another = "not produced: Grok made the change with another";
+        for (hooks, made, command, said) in [
+            (turn(&[&request("")]), true, "", "Grok asked for approval"),
+            (turn(&[&edit]), false, "", "not produced: the turn ended"),
+            (turn(&[&look, &shell]), true, "", another),
+            (turn(&[&edit]), true, "touch a", another),
+            (turn(&[&shell, &edit]), true, "touch b", another),
+        ] {
+            with_hooks(&hooks, |run| {
+                let heard = said_by(|| runs_unasked(run, || made, command));
+                assert!(heard.starts_with(said), "{said}: {heard}");
+            });
+        }
+    }
+
+    #[test]
+    fn a_sign_in_file_of_two_bytes_is_no_sign_in() {
+        let (kept, home) = folder();
+        let account = Account {
+            home: home.clone(),
+            _folder: Some(kept),
+        };
+        assert!(!account.has_a_sign_in());
+        for (held, there) in [("", false), ("{}", false), ("{ }", true)] {
+            write(&home.join("auth.json"), held);
+            assert_eq!(account.has_a_sign_in(), there, "{held}");
         }
     }
 

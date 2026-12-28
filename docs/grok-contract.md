@@ -195,6 +195,7 @@ macOS 27.2.1 (arm64) and Ubuntu 26.04.1 (x86_64), both with Grok Build 1.0.116 a
 - **R5, a cancelled sign-in** ended with 130. On macOS `grok login --oauth` left an `auth.json` of 2 bytes in the folder when it was cancelled, so the tests count a file of that size as no sign-in. In the first run on each system the test said `not produced`, because a sign-in was there at the end. The lines have the result of a later run.
 - **R5 on Linux:** `~/.grok` had no sign-in of a person there, so those lines show only that the tests put none in it.
 - **A question** also sends a `Notification` with `elicitation_dialog`, beside its `PreToolUse`.
+- **`SessionStart` on Linux** came without `transcriptPath` and `transcript_path`. On macOS it had both, and the later events have both on each system.
 - **Escape does not cancel a turn.** Grok then says to press Ctrl+C, which does.
 
 **R4 asked something else before.** Until 2026-12-28 the spec started Grok with `--permission-mode default`, and R4 asked whether Grok then asks before an edit and a command when `~/.claude/settings.json` says `bypassPermissions`. It was run on macOS only, with 1.0.116:
@@ -204,6 +205,8 @@ macOS 27.2.1 (arm64) and Ubuntu 26.04.1 (x86_64), both with Grok Build 1.0.116 a
 - **The second try, `--permission-mode ask`:** no. 1.0.116 refuses that value.
 
 Tom then decided that sessions on Foundry do not ask, so GK6 starts Grok with `--permission-mode bypassPermissions`, and R4 asks whether that works.
+
+**What R4's results prove.** Grok changed a file and ran a command without asking. The runs did not tell an edit made with Grok's own edit tool from one made through the shell. The test was made stricter after them: it now passes an edit only when no shell command ran, and a command only when the shell ran that command. Nobody has run the stricter test.
 
 ## What `grok --version` and `grok models` print
 
