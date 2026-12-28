@@ -7364,7 +7364,10 @@ mod tests {
             let (status, body) = post(&served, &first, "dismiss").await;
             assert_eq!(status, 204, "{body}");
             assert_eq!(kinds(&served).await, ["gateway_unhealthy"]);
-            assert_eq!(listed(&served, "dismissed").await, [first.clone()]);
+            assert_eq!(
+                listed(&served, "dismissed").await,
+                std::slice::from_ref(&first)
+            );
             assert_eq!(served.overwritten().len(), 1);
 
             {
