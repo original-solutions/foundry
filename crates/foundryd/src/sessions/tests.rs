@@ -7452,6 +7452,23 @@ mod codex_sessions {
         use crate::factory::messages::Message;
         use crate::sessions::factory::CouncilStart;
 
+        const TOKENS_SCRIPT: &str = "
+- hook: {event: SessionStart}
+- print_env: GH_TOKEN
+- print_env: GITHUB_TOKEN
+- first_prompt
+- print_args
+- print_env: DONE_PRINTING
+- wait_input
+- exit: 0
+";
+
+        fn assert_blank_github_tokens(seen: &str) {
+            for line in ["GH_TOKEN=", "GITHUB_TOKEN="] {
+                assert!(seen.lines().any(|l| l.trim_end() == line), "{line} {seen}");
+            }
+        }
+
         async fn start_seat(c: &Codex, first: Message) -> Result<SessionId, SessionError> {
             let start = CouncilStart {
                 provider: Provider::Codex,
@@ -7490,7 +7507,7 @@ mod codex_sessions {
 
         #[tokio::test]
         async fn a_seat_starts_codex_on_its_model_with_the_path_of_its_brief() {
-            let c = Codex::new().await;
+            let c = Codex::acting(TOKENS_SCRIPT).await;
             c.hold(Some(&key(None)));
 
             let id = start_seat(&c, brief()).await.unwrap();
@@ -7514,9 +7531,7 @@ mod codex_sessions {
             assert!(args[7].contains(&*folder.to_string_lossy()), "{args:?}");
             assert_eq!(bodies(&folder), ["the brief"]);
             assert_eq!(c.f.record(id).unwrap().body.provider, Provider::Codex);
-            for name in ["GH_TOKEN", "GITHUB_TOKEN"] {
-                assert!(!c.command(id).contains(&format!("{name}=g")));
-            }
+            assert_blank_github_tokens(&seen);
         }
 
         #[tokio::test]
@@ -7724,7 +7739,7 @@ mod codex_sessions {
 
         #[tokio::test]
         async fn a_resumed_seat_is_a_seat_again_in_its_new_sessions_own_folder() {
-            let c = Codex::new().await;
+            let c = Codex::acting(TOKENS_SCRIPT).await;
             let project = stand(&c);
             let old = ended_seat(&c).await;
             let before = c.f.record(old).unwrap().body;
@@ -7753,9 +7768,7 @@ mod codex_sessions {
             );
             assert_ne!(messages(&c, new.id), messages(&c, old));
             assert_is_a_seat(&c, new.id, project);
-            for name in ["GH_TOKEN", "GITHUB_TOKEN"] {
-                assert!(!c.command(new.id).contains(&format!("{name}=g")));
-            }
+            assert_blank_github_tokens(&seen);
         }
 
         #[tokio::test]
@@ -7815,6 +7828,35 @@ mod codex_sessions {
                 matches!(refused, Err(SessionError::Refused(_))),
                 "{refused:?}"
             );
+            c.assert_left_alone(&old);
+        }
+
+        #[tokio::test]
+        async fn a_seat_is_not_resumed_when_a_netrc_entry_holds_a_github_login() {
+            let c = Codex::new().await;
+            stand(&c);
+            let (old, resume) = c.ended_with_profile(|_| ());
+            mark(&c, old.id);
+            let home = c.f.home.path().to_path_buf();
+            std::fs::write(
+                home.join(".netrc"),
+                format!("machine github.com login x password {SECRET}\n"),
+            )
+            .unwrap();
+            c.f.sessions.inner.git_home.set(home).unwrap();
+
+            let refused =
+                c.f.sessions
+                    .start_resumed(c.f.worktree.path(), &resume)
+                    .await;
+
+            assert!(
+                matches!(refused, Err(SessionError::GitSetup(_))),
+                "{refused:?}"
+            );
+            let said = format!("{refused:?}");
+            assert!(said.contains(".netrc"), "{said}");
+            assert!(!said.contains(SECRET), "{said}");
             c.assert_left_alone(&old);
         }
 
