@@ -680,6 +680,14 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     )
     .with_codex(codex.clone())
     .with_agy(agy.clone())
+    .with_grok(
+        grok.clone(),
+        crate::accounts::GrokHome {
+            env: sessions::grok::env,
+            wrapped: sessions::grok::wrapped,
+            write_hooks: |home| sessions::grok::write_hooks(home).map_err(std::io::Error::other),
+        },
+    )
     .with_installers(seams.installers.unwrap_or(INSTALLERS));
     let agy_watch = crate::factory::held::AntigravityWatch::new(agy, sign_ins.agy_changed());
     let sign_in_reconcile = sign_ins.clone().keep_order();
@@ -935,6 +943,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 claude,
                 codex,
                 agy_watch,
+                grok,
                 home.clone(),
                 freshness.clone(),
             )),
@@ -2646,6 +2655,70 @@ chmod 755 "$HOME/.local/bin/codex"
             assert_runs_codex_as(&node, &named);
         }
 
+        mod the_grok_command {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            use foundry_proto::factory::Provider;
+
+            use super::*;
+            use crate::accounts::antigravity_sign_in::until;
+
+            #[tokio::test]
+            async fn is_grok_unless_a_seam_names_another() {
+                let dir = tempfile::tempdir().unwrap();
+                make_home(&dir.path().join("data")).unwrap();
+                let node = built(dir.path()).await;
+                assert_eq!(node.sign_ins.grok(), Some(["grok".to_owned()].as_slice()));
+
+                let other = tempfile::tempdir().unwrap();
+                make_home(&other.path().join("data")).unwrap();
+                let named = vec!["fake-grok".to_owned(), "--script".to_owned()];
+                let seams = Seams {
+                    grok: Some(named.clone()),
+                    ..Seams::default()
+                };
+                let home = other.path();
+                let node = built_with(home, home.join("foundry-holder"), None, seams).await;
+                assert_eq!(node.sign_ins.grok(), Some(named.as_slice()));
+            }
+
+            #[tokio::test]
+            async fn reaches_the_record_of_what_a_built_node_holds() {
+                let dir = tempfile::tempdir().unwrap();
+                let home = dir.path();
+                make_home(&home.join("data")).unwrap();
+                let grok = home.join("grok");
+                std::fs::write(&grok, "#!/bin/sh\necho 'grok 1.0.116 (d45bc0d81417)'\n").unwrap();
+                std::fs::set_permissions(&grok, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let none = |name: &str| Some(vec![home.join(name).display().to_string()]);
+                let seams = Seams {
+                    claude: Some(vec!["false".into()]),
+                    codex: none("no-codex"),
+                    agy: none("no-agy"),
+                    grok: none("grok"),
+                    ..Seams::default()
+                };
+                let node = built_with(home, home.join("foundry-holder"), None, seams).await;
+                let (_, watch) = node
+                    .services
+                    .into_iter()
+                    .find(|(name, _)| *name == "the logins and skill this machine holds")
+                    .unwrap();
+                let watch = tokio::spawn(watch);
+
+                until("the machine holds grok", || {
+                    let held = node.store.lock().unwrap().held(node.me).unwrap();
+                    held.is_some_and(|held| {
+                        matches!(held.agents.as_slice(), [agent]
+                            if agent.provider == Provider::Grok
+                                && agent.version.as_deref() == Some("1.0.116"))
+                    })
+                })
+                .await;
+                watch.abort();
+            }
+        }
+
         mod the_installers {
             use super::*;
 
@@ -2704,6 +2777,7 @@ chmod 755 "$HOME/.local/bin/codex"
                     claude: Some(vec!["false".into()]),
                     codex: Some(vec![home.join("no-codex").display().to_string()]),
                     agy: Some(agy.command()),
+                    grok: Some(vec![home.join("no-grok").display().to_string()]),
                     ..Seams::default()
                 };
                 let node = built_with(home, home.join("foundry-holder"), None, seams).await;
@@ -3194,6 +3268,7 @@ chmod 755 "$HOME/.local/bin/codex"
                         claude: Some(vec!["echo".into(), "2.1.300 (Claude Code)".into()]),
                         codex: Some(vec![stand_in.display().to_string()]),
                         agy: Some(vec!["/nonexistent/agy".into()]),
+                        grok: Some(vec!["/nonexistent/grok".into()]),
                         ..Seams::default()
                     },
                     ..config(dir.path())
