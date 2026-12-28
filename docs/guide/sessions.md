@@ -41,6 +41,17 @@ Press **+**, then choose:
 
 ![The New session dialog with a workspace, a prompt, the model and effort, and the account](images/sessions-new-dialog.png)
 
+### What a Claude session does without asking
+
+A Claude session you start or resume on one of your machines does not ask before it edits a file or runs a command. This is Claude Code's bypass permissions mode.
+
+- **What it can reach.** It has no sandbox, so it can read, change and delete every file that the user Foundry runs as can, not only the workspace. That includes the keys and tokens on that machine, and it can use the network. A wrong command, or an instruction hidden in a repo, runs without anyone checking it first. Start one only in a repo you trust.
+- **What still holds.** The deny rules in your own Claude Code settings still apply. Claude Code still asks about a few things, such as a removal it cannot check, and Claude can still ask you a question. The session then shows **Needs you**.
+- **To change the mode**, press Shift+Tab in the terminal. It moves to the next mode, and the line under Claude's prompt box names the one you are in. The change is for that session only.
+- **A scheduled task is different.** Its session follows the machine's own Claude Code settings and asks where they say to. If you resume that session yourself, it stops asking, like any other you start.
+- **A task you start on Vims is different too.** Its session follows the mode set for Claude Code on Vims, not this one. Today that is auto mode, which runs a low-risk call without asking and asks about or blocks the rest, so the task can stop and wait for you.
+- **Codex** still asks as it does today. See [Start Codex](#start-codex).
+
 ### Start Codex
 
 Codex runs on a machine you name, and only when you pick it. Codex must be installed there ([What you need](../install.md#what-you-need)), and its account must be signed in or its key added under [Settings → AI accounts](settings.md#ai-accounts).
@@ -237,7 +248,9 @@ A session that has been sent at least one prompt can be resumed for 7 days after
 
 If its workspace was archived, Foundry makes the worktree again from the branch. Uncommitted files lost with the worktree do not come back. **Resume** is off while the session's machine is unreachable. If Foundry refuses, the page says why. When the workspace cannot be made again, for example because its branch is gone, the page also shows **Forget**, which takes the session off the list. The agent keeps its own transcript.
 
-A factory run's session does not resume this way. It resumes through its run: see [Retry or Resume](factory.md#retry-or-resume).
+A factory run's build session does not resume this way. It resumes through its run: see [Retry or Resume](factory.md#retry-or-resume).
+
+Council seats run on Claude today, and an ended one cannot be resumed. Foundry also records the conversation of a seat that runs on Codex, so once seats can run there, an ended one is listed like your own sessions and you resume it here. It comes back as a read-only seat.
 
 ### Archive a workspace
 

@@ -1,13 +1,13 @@
 import { useNavigate, useParams, useRouterState } from "@tanstack/react-router";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
-import { useMemo, useState } from "react";
-import { describe, expect, it, vi } from "vitest";
-import type { AnyRecord, FactoryStatus } from "./generated/wire";
-import { locate, type MachineView } from "./fleet";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { useEffect, useMemo, useState } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AnyRecord, FactoryStatus, HostSession } from "./generated/wire";
+import { fleet, locate, type MachineView } from "./fleet";
 import { useSettledNow } from "./FleetView";
-import { focusHolders, holdTerminalFocus, refocusTerminal, releaseTerminalFocus, usePanes } from "./panes";
+import { ABSENT_AFTER, focusHolders, holdTerminalFocus, refocusTerminal, releaseTerminalFocus, usePanes } from "./panes";
 import { ATTACHED_MAX } from "./tabs";
-import { factoryStatus, workspace } from "./test-fixtures";
+import { factoryStatus, ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { renderApp } from "./test-utils";
 
 const IDS = ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"];
@@ -467,6 +467,204 @@ describe("usePanes and a settled session", () => {
     click("close t1");
     await waitFor(() => expect(read().pathname).not.toBe("/terminals/t1"));
     expect(read().split).toBeNull();
+  });
+});
+
+describe("usePanes and a terminal the state has no record of", () => {
+  interface Sent {
+    records: AnyRecord[];
+    current?: boolean;
+    hostSessions?: HostSession[];
+  }
+  let send: (next: Sent) => void;
+
+  function AbsentProbe({ initial }: { initial: Sent }) {
+    const { terminalId } = useParams({ strict: false });
+    const pathname = useRouterState({ select: (s) => s.location.pathname });
+    const navigate = useNavigate();
+    const [{ records, current, hostSessions }, setSent] = useState(initial);
+    useEffect(() => {
+      send = (next) => act(() => setSent(next));
+    }, []);
+    const [paths, setPaths] = useState<string[]>([]);
+    if (paths[paths.length - 1] !== pathname) setPaths([...paths, pathname]);
+    const now = useSettledNow(records);
+    const machines = useMemo(() => fleet(records, settings(), {}, [ME], ME, { now }), [records, now]);
+    const located = terminalId ? locate(machines, terminalId, hostSessions, undefined, records) : undefined;
+    const panes = usePanes({ terminalId, machines, records, located, now, current, hostSessions });
+    return (
+      <div>
+        {IDS.map((id) => (
+          <span key={id}>
+            <button onClick={() => void navigate({ to: "/terminals/$terminalId", params: { terminalId: id } })}>go {id}</button>
+            <button onClick={() => panes.openBeside(id)}>beside {id}</button>
+          </span>
+        ))}
+        <output aria-label="panes">{JSON.stringify({ attached: panes.attached, split: panes.split ?? null, pair: panes.pair ?? null, changed: [...panes.changed], pathname })}</output>
+        <output aria-label="paths">{JSON.stringify(paths)}</output>
+      </div>
+    );
+  }
+
+  const paths = () => JSON.parse(screen.getByLabelText("paths").textContent!) as string[];
+  const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+  const w1 = [sample(ME, 1), workspace(ME, "w1", "fix login")];
+  const holding = (...ids: string[]) => [...w1, ...ids.map((id) => terminal(ME, id, "w1"))];
+  const relay = (id: string): HostSession => ({
+    session: id,
+    generation: 1,
+    owner: ME,
+    workspace: "w9",
+    project: "p1",
+    task: { kind: "manual" },
+    state: "idle",
+    offset: 0,
+    prompts: 0,
+    steps: { launch: 0, capture: 0, kill: 0, wake: 0 },
+    keyboard: { holder: "person" },
+    power: "running",
+  });
+
+  beforeEach(() => void vi.useFakeTimers({ shouldAdvanceTime: true }));
+  afterEach(() => void vi.useRealTimers());
+
+  it("leaves a terminal the state stopped holding, for the tab beside it", async () => {
+    await renderApp(<AbsentProbe initial={{ records: holding("t1", "t2"), current: true }} />, "/terminals/t1");
+    send({ records: holding("t2"), current: true });
+    await wait(ABSENT_AFTER);
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t2"));
+    expect(read().attached).toEqual(["t2"]);
+  });
+
+  it("leaves for the board, past no other terminal, when its workspace's tabs all went with it", async () => {
+    await renderApp(<AbsentProbe initial={{ records: holding("t1", "t2", "t3"), current: true }} />, "/terminals/t2");
+    send({ records: [sample(ME, 1)], current: true });
+    await wait(ABSENT_AFTER);
+    await waitFor(() => expect(read().pathname).toBe("/"));
+    expect(paths()).toEqual(["/terminals/t2", "/"]);
+    expect(read().attached).toEqual([]);
+  });
+
+  it("leaves on a load of the URL of a terminal the state does not hold", async () => {
+    await renderApp(<AbsentProbe initial={{ records: holding("t2"), current: true }} />, "/terminals/t1");
+    await wait(ABSENT_AFTER);
+    await waitFor(() => expect(read().pathname).toBe("/"));
+  });
+
+  it("closes a split and detaches its other side once the state stops holding it", async () => {
+    await renderApp(<AbsentProbe initial={{ records: holding("t1", "t2"), current: true }} />, "/terminals/t1");
+    click("beside t2");
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t2"));
+    send({ records: holding("t2"), current: true });
+    await wait(ABSENT_AFTER);
+    await waitFor(() => expect(read().split).toBeNull());
+    expect(read().attached).toEqual(["t2"]);
+    expect(read().pathname).toBe("/terminals/t2");
+  });
+
+  it("leaves a settled session's terminal the state stopped holding with it", async () => {
+    const settled = session(ME, "s1", "w1", "t1", "finished", { since: Date.now() - 1000 });
+    if (settled.kind !== "session") throw new Error("not a session");
+    const talked: AnyRecord = { ...settled, body: { ...settled.body, conversation: "c1" } };
+    const archived = [sample(ME, 1), workspace(ME, "w1", "fix login", { deleted: true }), terminal(ME, "t1", "w1", "exited", { deleted: true }), talked];
+    await renderApp(<AbsentProbe initial={{ records: archived, current: true }} />, "/terminals/t1");
+    await wait(ABSENT_AFTER * 2);
+    expect(read().pathname).toBe("/terminals/t1");
+    send({ records: [sample(ME, 1)], current: true });
+    await wait(ABSENT_AFTER);
+    await waitFor(() => expect(read().pathname).toBe("/"));
+  });
+
+  it("never leaves for a tab the state has no record of either", async () => {
+    await renderApp(<AbsentProbe initial={{ records: holding("t1", "t2", "t3"), current: true }} />, "/terminals/t2");
+    const rest = [...w1, terminal(ME, "t2", "w1", "exited", { deleted: true, version: 2 })];
+    send({ records: rest, current: true });
+    await waitFor(() => expect(read().pathname).toBe("/"));
+    expect(paths()).toEqual(["/terminals/t2", "/"]);
+  });
+
+  it("detaches a terminal in the background once the state stops holding it", async () => {
+    const other = [workspace(ME, "w2", "add search"), terminal(ME, "t2", "w2")];
+    await renderApp(<AbsentProbe initial={{ records: [...holding("t1"), ...other], current: true }} />, "/terminals/t1");
+    click("go t2");
+    await waitFor(() => expect(read().attached).toEqual(["t2", "t1"]));
+    send({ records: [...w1, ...other], current: true });
+    await wait(ABSENT_AFTER);
+    await waitFor(() => expect(read().attached).toEqual(["t2"]));
+    expect(read().pathname).toBe("/terminals/t2");
+  });
+
+  it("stays on the terminal of a live or ended session whose terminal record is missing", async () => {
+    const plain = session(ME, "s1", "w1", "t1", "idle");
+    await renderApp(<AbsentProbe initial={{ records: [...w1, plain], current: true }} />, "/terminals/t1");
+    await wait(ABSENT_AFTER * 2);
+    expect(read().pathname).toBe("/terminals/t1");
+    const settled = session(ME, "s1", "w1", "t1", "finished", { since: Date.now(), version: 2 });
+    if (settled.kind !== "session") throw new Error("not a session");
+    send({ records: [...w1, { ...settled, body: { ...settled.body, conversation: "c1" } }], current: true });
+    await wait(ABSENT_AFTER * 2);
+    expect(read().pathname).toBe("/terminals/t1");
+  });
+
+  it("starts the wait again when the state stops being current part way through it", async () => {
+    await renderApp(<AbsentProbe initial={{ records: holding("t2"), current: true }} />, "/terminals/t1");
+    await wait(ABSENT_AFTER / 2);
+    send({ records: holding("t2"), current: false });
+    await wait(ABSENT_AFTER);
+    send({ records: holding("t2"), current: true });
+    await wait(ABSENT_AFTER / 2);
+    expect(read().pathname).toBe("/terminals/t1");
+    await wait(ABSENT_AFTER / 2);
+    await waitFor(() => expect(read().pathname).toBe("/"));
+  });
+
+  it("waits for the record of a terminal just created", async () => {
+    await renderApp(<AbsentProbe initial={{ records: holding("t1"), current: true }} />, "/terminals/t1");
+    click("go t2");
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t2"));
+    await wait(ABSENT_AFTER / 2);
+    expect(read().pathname).toBe("/terminals/t2");
+    send({ records: holding("t1", "t2"), current: true });
+    await wait(ABSENT_AFTER * 2);
+    expect(read().pathname).toBe("/terminals/t2");
+    expect(read().attached).toEqual(["t2", "t1"]);
+  });
+
+  it("gives a terminal just created its whole wait while another one's is under way", async () => {
+    await renderApp(<AbsentProbe initial={{ records: holding("t3"), current: true }} />, "/terminals/t1");
+    await wait(ABSENT_AFTER - 1000);
+    click("go t2");
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t2"));
+    await wait(ABSENT_AFTER - 1000);
+    expect(read().pathname).toBe("/terminals/t2");
+    await wait(1000);
+    await waitFor(() => expect(read().pathname).not.toBe("/terminals/t2"));
+  });
+
+  it("leaves nothing on a state that is not current", async () => {
+    await renderApp(<AbsentProbe initial={{ records: holding("t2"), current: false }} />, "/terminals/t1");
+    await wait(ABSENT_AFTER * 2);
+    expect(read().pathname).toBe("/terminals/t1");
+    expect(read().attached).toEqual(["t1"]);
+  });
+
+  it("stays on a relay session's terminal, also while a state sent again has yet to bring its record back", async () => {
+    await renderApp(<AbsentProbe initial={{ records: holding("t2"), current: true, hostSessions: [relay("t1")] }} />, "/terminals/t1");
+    await wait(ABSENT_AFTER * 2);
+    expect(read().pathname).toBe("/terminals/t1");
+    send({ records: holding("t2"), current: true });
+    await wait(ABSENT_AFTER * 2);
+    expect(read().pathname).toBe("/terminals/t1");
+    expect(read().attached).toEqual(["t1"]);
+  });
+
+  it("stays on a director session's terminal, which has no terminal record", async () => {
+    const plain = session(ME, "s1", "w8", "t1", "idle");
+    if (plain.kind !== "session") throw new Error("not a session");
+    const director: AnyRecord = { ...plain, body: { ...plain.body, director_thread: true } };
+    await renderApp(<AbsentProbe initial={{ records: [...holding("t2"), director], current: true }} />, "/terminals/t1");
+    await wait(ABSENT_AFTER * 2);
+    expect(read().pathname).toBe("/terminals/t1");
   });
 });
 

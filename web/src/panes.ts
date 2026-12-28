@@ -1,10 +1,12 @@
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
-import { buildSessionLetGo, rows, settledSessions, type Located, type MachineView } from "./fleet";
-import type { AnyRecord, FactoryStatus } from "./generated/wire";
+import { buildSessionLetGo, locate, rows, settledSessions, type Located, type MachineView } from "./fleet";
+import type { AnyRecord, FactoryStatus, HostSession } from "./generated/wire";
 import { lostFocus } from "./Modal";
 import { beside, follow, type Split } from "./split";
 import { touched, withoutTab } from "./tabs";
+
+export const ABSENT_AFTER = 5_000;
 
 interface PanesIn {
   terminalId: string | undefined;
@@ -13,17 +15,23 @@ interface PanesIn {
   located: Located | undefined;
   now: number;
   factory?: Record<string, FactoryStatus>;
+  current?: boolean;
+  hostSessions?: HostSession[];
 }
 
-export function usePanes({ terminalId, machines, records, located, now, factory }: PanesIn) {
+export function usePanes({ terminalId, machines, records, located, now, factory, current, hostSessions }: PanesIn) {
   const navigate = useNavigate();
   const router = useRouter();
   const [split, setSplit] = useState<Split>();
   const [landing, setLanding] = useState<string>();
-  const gone = useMemo(() => {
+  const { deleted, held } = useMemo(() => {
     const letGo = buildSessionLetGo(factory);
     const kept = new Set(settledSessions(records, now).flatMap((s) => (letGo(s) ? [] : [s.terminal])));
-    return new Set(records.flatMap((r) => (r.kind === "terminal" && r.deleted && !kept.has(r.body.id) ? [r.body.id] : [])));
+    const terminals = records.flatMap((r) => (r.kind === "terminal" ? [{ id: r.body.id, deleted: r.deleted }] : []));
+    return {
+      deleted: terminals.flatMap((t) => (t.deleted && !kept.has(t.id) ? [t.id] : [])),
+      held: new Set(terminals.map((t) => t.id)),
+    };
   }, [records, now, factory]);
   const [attached, setAttached] = useState<string[]>([]);
   const [seen, setSeen] = useState<Record<string, string>>({});
@@ -39,9 +47,24 @@ export function usePanes({ terminalId, machines, records, located, now, factory 
   const tabs = located ? rows(located.workspace) : [];
   const [lastTabs, setLastTabs] = useState<string[]>([]);
   if (located && tabs.map((t) => t.terminal).join() !== lastTabs.join()) setLastTabs(tabs.map((t) => t.terminal));
+  const watched = [...new Set([...keep, ...lastTabs])];
+  const [relayed, setRelayed] = useState<string[]>([]);
+  const unheld = watched.filter((id) => !held.has(id) && !relayed.includes(id)).map((id) => ({ id, at: locate(machines, id, hostSessions, undefined, records) }));
+  const relays = unheld.flatMap(({ id, at }) => (at?.relay ? [id] : []));
+  if (relays.length > 0) setRelayed([...relayed, ...relays]);
+  const missing = current ? unheld.flatMap(({ id, at }) => (at ? [] : [id])) : [];
+  const waiting = JSON.stringify(missing);
+  const [absent, setAbsent] = useState<string[]>([]);
+  useEffect(() => {
+    const ids = JSON.parse(waiting) as string[];
+    if (ids.length === 0) return;
+    const timer = setTimeout(() => setAbsent(ids), ABSENT_AFTER);
+    return () => clearTimeout(timer);
+  }, [waiting]);
+  const gone = new Set([...deleted, ...missing.filter((id) => absent.includes(id))]);
   const [left, setLeft] = useState<{ from: string; to?: string }>();
   if (terminalId && gone.has(terminalId) && left?.from !== terminalId) {
-    setLeft({ from: terminalId, to: withoutTab(lastTabs.filter((id) => id === terminalId || !gone.has(id)), terminalId).next });
+    setLeft({ from: terminalId, to: withoutTab(lastTabs.filter((id) => id === terminalId || !(gone.has(id) || missing.includes(id))), terminalId).next });
   }
   useEffect(() => {
     if (!left) return;
