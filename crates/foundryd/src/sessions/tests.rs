@@ -16094,6 +16094,72 @@ mod antigravity_sessions {
         assert!(left.is_dir());
     }
 
+    fn makes_the_journal_unreadable(agy: &Agy, id: SessionId) -> PathBuf {
+        let journal = agy.folder(id).join("events.jsonl");
+        let aside = agy.folder(id).join("events.aside");
+        if journal.exists() {
+            std::fs::rename(&journal, &aside).unwrap();
+        }
+        std::fs::create_dir(&journal).unwrap();
+        aside
+    }
+
+    async fn restarted_and_ended_again(agy: &mut Agy, id: SessionId) {
+        std::fs::write(agy.f.given_file(id), "").unwrap();
+        agy.restarted().await;
+        until("the session's files to go", || agy.f.files_gone(id)).await;
+    }
+
+    #[tokio::test]
+    async fn an_exit_whose_journal_cannot_be_read_keeps_the_folder_until_a_restart_reads_it() {
+        let mut agy = Agy::new(
+            "- wait_prompt\n- stop: {last_assistant_message: Done.}\n- wait_line: go\n- exit: 0\n",
+        )
+        .await;
+        agy.loses_posts().await;
+        let id = agy.start(Some("fix it")).await;
+        agy.journaled(id, r#""hook_event_name":"Stop""#).await;
+        assert_eq!(agy.f.record(id).unwrap().body.conversation, None);
+        let aside = makes_the_journal_unreadable(&agy, id);
+
+        agy.types(id, "go").await;
+
+        agy.f.until_state(id, SessionState::Finished).await;
+        until("the session's files to go", || agy.f.files_gone(id)).await;
+        assert_eq!(agy.f.record(id).unwrap().body.conversation, None);
+        assert!(aside.is_file());
+
+        let journal = agy.folder(id).join("events.jsonl");
+        std::fs::remove_dir(&journal).unwrap();
+        std::fs::rename(&aside, &journal).unwrap();
+        restarted_and_ended_again(&mut agy, id).await;
+
+        assert_eq!(agy.f.state(id), Some(SessionState::Finished));
+        assert_the_conversation_is_recorded(&agy, id);
+        assert!(agy.folder(id).is_dir());
+    }
+
+    #[tokio::test]
+    async fn a_restarted_daemon_keeps_the_folder_of_an_ended_session_whose_journal_it_cannot_read()
+    {
+        let mut agy = Agy::new(SHOWN).await;
+        let body = Session {
+            conversation: None,
+            ..agy.ended()
+        };
+        let id = body.id;
+        let folder = agy.with_folder(id);
+        makes_the_journal_unreadable(&agy, id);
+        put(&agy.f, agy.f.me, false, body);
+
+        restarted_and_ended_again(&mut agy, id).await;
+
+        assert!(folder.is_dir());
+        std::fs::remove_dir(folder.join("events.jsonl")).unwrap();
+        restarted_and_ended_again(&mut agy, id).await;
+        assert!(!folder.exists());
+    }
+
     async fn stuck(agy: &mut Agy) -> SessionId {
         let id = agy.start(Some("fix it")).await;
         agy.until_state(id, SessionState::Working).await;
@@ -16123,6 +16189,23 @@ mod antigravity_sessions {
         agy.types(id, "y").await;
         agy.journaled(id, r#""hook_event_name":"Stop""#).await;
         a_minute_passes(&agy, id, SessionState::Idle).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_left_stuck_by_a_restart_works_again_on_a_new_line_of_work() {
+        let mut agy = Agy::on_a_held_clock(APPROVAL).await;
+        let id = stuck(&mut agy).await;
+        agy.restarted().await;
+        assert_eq!(agy.f.state(id), Some(SessionState::Stuck));
+        let mut journal = std::fs::OpenOptions::new()
+            .append(true)
+            .open(agy.folder(id).join("events.jsonl"))
+            .unwrap();
+        let line = json!({"hook_event_name": "PostToolUse", "tool_name": "run_command"});
+
+        std::io::Write::write_all(&mut journal, format!("{line}\n").as_bytes()).unwrap();
+
+        a_minute_passes(&agy, id, SessionState::Working).await;
     }
 
     #[tokio::test(start_paused = true)]
