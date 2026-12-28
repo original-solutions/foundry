@@ -520,10 +520,11 @@ mod recorded_session {
         let script = "
 - wait_prompt
 - run: ls
+- approval: cp a b
 - failed_tool: missing-tool
 - question: {question: 'Red or blue?', options: [Red, Blue]}
 - spawn_subagent: explore
-- subagent: {subagent_type: explore, tools: [run: ls]}
+- subagent: {subagent_type: explore, tools: [run: ls, approval: cp c d]}
 - stop: {last_assistant_message: DONE}
 - idle_prompt
 - wait_prompt
@@ -539,8 +540,12 @@ mod recorded_session {
 - wait_prompt
 - stop: {last_assistant_message: FRESH}
 ";
-        let flags = [&BYPASS[..], &["Do the work."]].concat();
-        assert_ok(&grok.session(script, &flags, "Red\ntwo\nthree\nfour\nfive\nsix\n"));
+        let flags = [&ASKS[..], &["Do the work."]].concat();
+        assert_ok(&grok.session(
+            script,
+            &flags,
+            "y\nRed\ny\ny\ntwo\nthree\nfour\nfive\nsix\n",
+        ));
         assert_eq!(
             grok.names(),
             [
@@ -548,14 +553,21 @@ mod recorded_session {
                 "UserPromptSubmit",
                 "PreToolUse run_terminal_command",
                 "PostToolUse run_terminal_command",
+                "PreToolUse run_terminal_command",
+                "Notification permission_prompt",
+                "PostToolUse run_terminal_command",
                 "PreToolUse missing-tool",
                 "PostToolUseFailure missing-tool",
                 "PreToolUse ask_user_question",
                 "Notification elicitation_dialog",
                 "PostToolUse ask_user_question",
                 "PreToolUse spawn_subagent",
+                "Notification permission_prompt",
                 "PostToolUse spawn_subagent",
                 "PreToolUse run_terminal_command",
+                "PostToolUse run_terminal_command",
+                "PreToolUse run_terminal_command",
+                "Notification permission_prompt",
                 "PostToolUse run_terminal_command",
                 "Stop",
                 "Notification idle_prompt",
@@ -584,6 +596,7 @@ mod recorded_session {
                 "UserPromptSubmit",
                 "PreToolUse run_terminal_command",
                 "PostToolUse run_terminal_command",
+                "Notification permission_prompt",
                 "Notification idle_prompt",
                 "Stop",
                 "StopCancelled",
@@ -592,31 +605,31 @@ mod recorded_session {
             .contains(&name.as_str());
             let is_last_stop = at == payloads.len() - 2;
             if is_recorded && !is_last_stop && payload.get("subagentType").is_none() {
-                assert_shape(&page_payload(name), payload, name);
+                let mut recorded = page_payload(name);
+                for mode in ["permissionMode", "permission_mode"] {
+                    recorded[mode] = json!("default");
+                }
+                assert_shape(&recorded, payload, name);
             }
         }
-    }
-
-    #[test]
-    fn a_request_for_approval_has_the_payload_of_the_contract_page() {
-        let grok = Grok::new("recorded-approval").sign_in();
-        let script = "[wait_prompt, {approval: cp a b}, {stop: {last_assistant_message: DONE}}]";
-        assert_ok(&grok.session(script, &ASKS, "go\ny\n"));
-        assert_eq!(
-            grok.names(),
-            [
-                "SessionStart",
-                "UserPromptSubmit",
-                "PreToolUse run_terminal_command",
-                "Notification permission_prompt",
-                "PostToolUse run_terminal_command",
-                "Stop",
-                "Stop",
-                "SessionEnd",
-            ]
-        );
-        let name = "Notification permission_prompt";
-        assert_shape(&page_payload(name), &grok.only(name), name);
+        let (own, main): (Vec<&Value>, Vec<&Value>) = payloads
+            .iter()
+            .partition(|payload| payload.get("subagentType").is_some());
+        assert_eq!(own.len(), 4);
+        for payload in &own {
+            assert_eq!(payload["subagentType"], "explore");
+            assert_eq!(payload["session_id"], own[0]["session_id"]);
+            assert_ne!(payload["session_id"], main[0]["session_id"]);
+        }
+        let prompts = grok.all("UserPromptSubmit");
+        let (new, old) = prompts.split_last().unwrap();
+        for payload in old {
+            assert_eq!(payload["session_id"], main[0]["session_id"]);
+        }
+        assert_ne!(new["session_id"], main[0]["session_id"]);
+        for payload in grok.all("Notification permission_prompt") {
+            assert_eq!(payload["session_id"], main[0]["session_id"]);
+        }
     }
 
     #[test]
