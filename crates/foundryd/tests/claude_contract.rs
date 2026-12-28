@@ -967,6 +967,8 @@ impl Harness {
         let port = listener.local_addr().unwrap().port();
         let config = Config {
             codex: vec!["codex".into()],
+            agy: vec!["agy".into()],
+            foundryd: "foundryd".into(),
             claude: claude_command,
             claude_json,
             hook_port: port,

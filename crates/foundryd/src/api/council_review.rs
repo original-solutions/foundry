@@ -1181,6 +1181,8 @@ pub(crate) mod review_base_fetch {
                 &data,
                 crate::sessions::Config {
                     codex: vec!["codex".into()],
+                    agy: vec!["agy".into()],
+                    foundryd: "foundryd".into(),
                     claude: vec!["claude".into()],
                     claude_json: root.join(".claude.json"),
                     hook_port: 9,

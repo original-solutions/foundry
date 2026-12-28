@@ -1663,6 +1663,8 @@ mod tests {
                     dir,
                     sessions::Config {
                         codex: vec!["codex".into()],
+                        agy: vec!["agy".into()],
+                        foundryd: "foundryd".into(),
                         claude: vec!["claude".into()],
                         claude_json: dir.join(".claude.json"),
                         hook_port: 9,
@@ -3020,6 +3022,8 @@ mod tests {
                     sessions::Config {
                         claude: vec!["claude".into()],
                         codex: vec!["codex".into()],
+                        agy: vec!["agy".into()],
+                        foundryd: "foundryd".into(),
                         claude_json: path.join(".claude.json"),
                         hook_port: 9,
                         gateway_url: None,
