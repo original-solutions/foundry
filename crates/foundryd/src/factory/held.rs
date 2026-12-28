@@ -697,8 +697,16 @@ pub(crate) async fn run_with(
                         })
                 })
             });
-            let [_, codex_command, agy_command, _] = &commands;
-            let unread = unread_agents(&agents, codex_command, agy_command, path.as_deref());
+            let [_, codex_command, agy_command, grok_command] = &commands;
+            let unread = unread_agents(
+                &agents,
+                [
+                    (Provider::Codex, codex_command),
+                    (Provider::Antigravity, agy_command),
+                    (Provider::Grok, grok_command),
+                ],
+                path.as_deref(),
+            );
             let held = check(
                 &store,
                 me,
@@ -813,11 +821,10 @@ fn note_failure(failing: &mut Option<String>, error: String) {
 
 fn unread_agents(
     agents: &[AgentHeld],
-    codex: &[String],
-    agy: &[String],
+    commands: [(Provider, &Vec<String>); 3],
     search: Option<&OsStr>,
 ) -> Vec<Provider> {
-    [(Provider::Codex, codex), (Provider::Antigravity, agy)]
+    commands
         .into_iter()
         .filter(|(provider, command)| {
             let read = agents.iter().any(|agent| agent.provider == *provider);
@@ -4088,6 +4095,11 @@ pub(crate) mod tests {
                 .await;
             }
 
+            fn unread(&self) -> Option<Vec<Provider>> {
+                let held = lock(&self.store).held(self.me).unwrap();
+                held.map(|held| held.unread_agents)
+            }
+
             fn home(&self) -> PathBuf {
                 self.dir.path().join("data").join(GROK_READ_HOME)
             }
@@ -4177,6 +4189,57 @@ pub(crate) mod tests {
                 machine.agents().as_deref() == Some(&[])
             })
             .await;
+        }
+
+        mod unread {
+            use super::*;
+
+            #[tokio::test]
+            async fn a_grok_that_tells_no_version_is_said_in_the_record_and_no_more_once_read() {
+                let machine = Machine::new(|dir| stand_in(dir, "no version here"));
+                until("grok is asked", || !machine.asked().is_empty()).await;
+                until("it is said to be there", || {
+                    machine.unread() == Some(vec![Provider::Grok])
+                })
+                .await;
+                assert_eq!(machine.agents().as_deref(), Some(&[][..]));
+                stand_in(machine.dir.path(), PRINTED);
+
+                until("it is read", || {
+                    machine.clock.advance(CHECK_EVERY);
+                    machine.agents().as_deref() == Some(&[entry("1.0.116")])
+                })
+                .await;
+
+                assert_eq!(machine.unread(), Some(Vec::new()));
+            }
+
+            #[tokio::test]
+            async fn a_grok_that_tells_no_version_is_unread_until_it_is_removed() {
+                let machine = Machine::new(|dir| stand_in(dir, "no version here"));
+                until("it is said to be there", || {
+                    machine.unread() == Some(vec![Provider::Grok])
+                })
+                .await;
+
+                std::fs::remove_file(machine.dir.path().join("grok")).unwrap();
+
+                until("it is not said to be there", || {
+                    machine.clock.advance(CHECK_EVERY);
+                    machine.unread() == Some(Vec::new())
+                })
+                .await;
+            }
+
+            #[tokio::test]
+            async fn a_machine_without_grok_says_nothing_is_unread() {
+                let machine = Machine::new(|_| ());
+
+                machine.holds(&[]).await;
+                tokio::time::sleep(POLL * 5).await;
+
+                assert_eq!(machine.unread(), Some(Vec::new()));
+            }
         }
     }
 
