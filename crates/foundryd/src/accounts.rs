@@ -4555,6 +4555,7 @@ mod agent_providers {
 mod key_accounts;
 
 #[cfg(test)]
+#[cfg_attr(macos_check, allow(dead_code))]
 pub(crate) mod antigravity_sign_in {
     use std::os::unix::fs::PermissionsExt as _;
     use std::process::Stdio;

@@ -2383,9 +2383,10 @@ mod tests {
         }
 
         mod the_antigravity_command {
+            use foundry_proto::factory::Provider;
+
             use super::*;
             use crate::accounts::antigravity_sign_in::{StandIn, until};
-            use crate::factory::held::tests::antigravity_agent::{signed_in, signed_out};
 
             #[tokio::test]
             async fn is_agy_unless_a_seam_names_another() {
@@ -2425,18 +2426,22 @@ mod tests {
                     .find(|(name, _)| *name == "the logins and skill this machine holds")
                     .unwrap();
                 let watch = tokio::spawn(watch);
-                let agents = || {
+                let says = |signed_in: bool| {
                     let held = node.store.lock().unwrap().held(node.me).unwrap();
-                    held.map(|held| held.agents)
+                    held.is_some_and(|held| {
+                        matches!(held.agents.as_slice(), [agent]
+                            if agent.provider == Provider::Antigravity
+                                && agent.signed_in == Some(signed_in))
+                    })
                 };
-                until("signed out", || agents() == Some(vec![signed_out()])).await;
+                until("signed out", || says(false)).await;
 
                 agy.signs_in();
                 node.sign_ins
                     .agy_changed()
                     .store(true, std::sync::atomic::Ordering::SeqCst);
 
-                until("signed in", || agents() == Some(vec![signed_in()])).await;
+                until("signed in", || says(true)).await;
                 watch.abort();
             }
         }
