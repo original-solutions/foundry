@@ -138,8 +138,8 @@ impl Profile<'_> {
         }
         let trusted = match self.bounds {
             Bounds::Person { lessons } => {
-                set("approval_policy", "on-request".into());
-                set("sandbox_mode", "workspace-write".into());
+                set("approval_policy", "never".into());
+                set("sandbox_mode", "danger-full-access".into());
                 if let Some(lessons) = lessons {
                     set("developer_instructions", lessons.into());
                 }
