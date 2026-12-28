@@ -2312,7 +2312,7 @@ mod grok_accounts {
             ("work", AccountStatus::Ready, false)
         );
         let folder = std::path::PathBuf::from(&added.directory);
-        assert_eq!(served.rig.folders(), [folder.clone()]);
+        assert_eq!(served.rig.folders(), std::slice::from_ref(&folder));
         assert!(folder.join("auth.json").exists());
 
         served.rig.waits();
@@ -2330,7 +2330,7 @@ mod grok_accounts {
                 ..added.clone()
             }
         );
-        assert_eq!(served.rig.folders(), [folder.clone()]);
+        assert_eq!(served.rig.folders(), std::slice::from_ref(&folder));
         assert!(folder.join("auth.json").exists());
         assert_eq!(served.removes(added.id).await.0, 200);
         assert_eq!(served.only(), removed);

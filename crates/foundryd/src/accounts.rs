@@ -255,10 +255,12 @@ pub enum GrokRemoval {
 
 type Set = Vec<(String, String)>;
 
+type Wrap = fn(Vec<String>, &[(String, String)]) -> Vec<String>;
+
 #[derive(Clone, Copy)]
 pub struct GrokHome {
     pub env: fn(&Path) -> Set,
-    pub wrapped: fn(Vec<String>, &[(String, String)]) -> Vec<String>,
+    pub wrapped: Wrap,
     pub write_hooks: fn(&Path) -> io::Result<()>,
 }
 
@@ -7502,6 +7504,8 @@ pub(crate) mod grok_sign_in {
         }
     }
 
+    type Case = (&'static str, fn(&Rig));
+
     pub(crate) struct Rig {
         data: tempfile::TempDir,
         pub(crate) me: MachineId,
@@ -7736,7 +7740,7 @@ pub(crate) mod grok_sign_in {
             let (id, _) = rig.sign_ins.start_grok("Work", device_auth).await.unwrap();
 
             let folder = rig.accounts().join(id.to_string());
-            assert_eq!(rig.folders(), [folder.clone()]);
+            assert_eq!(rig.folders(), std::slice::from_ref(&folder));
             let opened = lock(&rig.screens.opened);
             assert_eq!(opened.len(), 1);
             let terminal = &opened[0];
@@ -7799,7 +7803,7 @@ pub(crate) mod grok_sign_in {
 
     #[tokio::test]
     async fn a_new_sign_in_that_is_not_ready_leaves_no_folder_and_no_record() {
-        let cases: [(&str, fn(&Rig)); 5] = [
+        let cases: [Case; 5] = [
             ("another code than 0 with a new file", |rig| {
                 rig.writes(SECRET);
                 rig.exits(3);
@@ -7880,7 +7884,7 @@ pub(crate) mod grok_sign_in {
             let (_, outcome) = rig.signs().await;
 
             assert_eq!(outcome, signed_in());
-            assert_eq!(rig.folders(), [folder.clone()]);
+            assert_eq!(rig.folders(), std::slice::from_ref(&folder));
             assert_eq!(
                 rig.records(),
                 [AccountRecord {
@@ -7902,7 +7906,7 @@ pub(crate) mod grok_sign_in {
 
     #[tokio::test]
     async fn a_sign_in_again_that_is_not_ready_changes_nothing() {
-        let cases: [(&str, fn(&Rig)); 3] = [
+        let cases: [Case; 3] = [
             ("the file that was there", |_| {}),
             ("another code than 0 with a new file", |rig| {
                 rig.writes(SECRET);
