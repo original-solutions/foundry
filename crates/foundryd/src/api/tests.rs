@@ -9860,7 +9860,7 @@ mod antigravity {
 
     use super::*;
 
-    async fn refused(more: serde_json::Value) -> String {
+    async fn refused(more: serde_json::Value) -> (u16, String) {
         let daemon = Daemon::new(TURN).await;
         daemon.list_me("studio");
         let project = daemon.project();
@@ -9876,21 +9876,21 @@ mod antigravity {
                 Some(body),
             )
             .await;
-        assert_eq!(reply.status, 422, "{}", reply.body);
         let snapshot = daemon.call("GET", "/api/state", None).await;
         assert!(
             !snapshot.body.contains("gemini-marker"),
             "{}",
             snapshot.body
         );
-        reply.json()["error"].as_str().unwrap().to_owned()
+        let said = reply.json()["error"].as_str().unwrap().to_owned();
+        (reply.status, said)
     }
 
     #[tokio::test]
     async fn a_start_on_a_machine_that_is_not_signed_in_says_so_and_records_no_session() {
         assert_eq!(
             refused(json!({})).await,
-            "Antigravity is not signed in on studio."
+            (503, "Antigravity is not signed in on studio.".to_owned())
         );
     }
 
@@ -9898,11 +9898,19 @@ mod antigravity {
     async fn a_start_that_names_an_effort_or_another_try_is_refused() {
         assert_eq!(
             refused(json!({ "effort": "high" })).await,
-            "An Antigravity session takes no effort: its model sets how much it thinks."
+            (
+                422,
+                "An Antigravity session takes no effort: its model sets how much it thinks."
+                    .to_owned()
+            )
         );
         assert_eq!(
             refused(json!({ "try_again": true })).await,
-            "An Antigravity session takes no try_again: it has no other account to try."
+            (
+                422,
+                "An Antigravity session takes no try_again: it has no other account to try."
+                    .to_owned()
+            )
         );
     }
 
@@ -9919,7 +9927,10 @@ mod antigravity {
         });
         assert_eq!(
             refused(from_a_schedule).await,
-            "An Antigravity session takes no origin: a schedule cannot start it."
+            (
+                422,
+                "An Antigravity session takes no origin: a schedule cannot start it.".to_owned()
+            )
         );
     }
 

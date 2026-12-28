@@ -9,6 +9,7 @@ import { fakeDaemon, json, mockFetch, renderApp, withFleet } from "./test-utils"
 const codexOpen = vi.hoisted(() => ({ sessions: true }));
 vi.mock("./generated/limits", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./generated/limits")>()),
+  ANTIGRAVITY_OPEN: false,
   CODEX_OPEN: {
     builds: false,
     seats: false,
