@@ -352,6 +352,25 @@ async fn an_added_key_and_its_url_are_in_no_log_line_record_or_answer() {
     }
 }
 
+mod grok {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_key_for_grok_is_refused_as_a_plan_only_and_nothing_is_kept() {
+        let on = Serving::new(true).await;
+        for body in [claude(), codex()] {
+            let body = with(body, "provider", json!("grok"));
+            let (status, answer) = on.add(&body).await;
+            assert_eq!(status, 422, "{answer}");
+            assert_eq!(
+                serde_json::from_str::<Value>(&answer).unwrap(),
+                json!({ "error": "Foundry runs Grok on a plan only." })
+            );
+            on.holds_nothing();
+        }
+    }
+}
+
 mod antigravity {
     use super::*;
 

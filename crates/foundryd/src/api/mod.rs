@@ -139,6 +139,8 @@ use axum::http::StatusCode;
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use foundry_proto::factory::Provider;
+use foundry_proto::ids::SessionId;
 use foundry_proto::settings::{SettingValue, SharedSettings};
 
 use crate::factory::vims::relay::Relay;
@@ -495,6 +497,13 @@ fn parse_id<T>(text: &str, what: &str, make: fn(uuid::Uuid) -> T) -> Result<T, A
     text.parse()
         .map(make)
         .map_err(|_| ApiError::NotFound(format!("no {what} {text:?} here")))
+}
+
+async fn provider_of(api: &Api, id: SessionId) -> Result<Option<Provider>, StoreError> {
+    on_store(&api.store, move |store| {
+        Ok(store.session(id)?.map(|record| record.body.provider))
+    })
+    .await
 }
 
 /// Runs `work` with the store on the blocking pool, so a busy store never stalls an async
