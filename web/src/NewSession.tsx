@@ -167,54 +167,55 @@ function refusalOf(error: unknown): { reason: Refusal; message: string } | undef
 
 const action = "text-[12px] font-semibold whitespace-nowrap disabled:opacity-50";
 
+function Notice({ testId, icon: Icon, warn = false, layout, message, children }: { testId?: string; icon: typeof LogOutIcon; warn?: boolean; layout: string; message: ReactNode; children: ReactNode }) {
+  return (
+    <div data-testid={testId} className={`flex w-full shrink-0 items-start gap-2.5 rounded-lg bg-(--set-raised) px-3 py-2.5 outline-1 outline-offset-[-0.5px] outline-solid ${warn ? "outline-(--set-warn)" : "outline-(--set-err)"}`}>
+      <Icon className={warn ? "text-(--set-warn)" : "text-(--set-err)"} />
+      <div className={`flex min-w-0 flex-1 ${layout}`}>
+        <p role="alert" className="text-[13px] leading-[19px] text-(--set-text)">
+          {message}
+        </p>
+        {children}
+      </div>
+    </div>
+  );
+}
+
 function RefusedNotice({ reason, message, onTryAgain, onSignIn, onPick }: { reason: Refusal; message: string; onTryAgain: () => void; onSignIn?: () => void; onPick?: () => void }) {
   const atLimit = reason === "account_at_limit";
   const signedOut = reason === "account_signed_out";
   const testId = atLimit ? "usage-limit-notice" : signedOut ? "signed-out-notice" : "account-refused-notice";
   const tone = atLimit ? "text-(--set-warn)" : "text-(--set-err)";
   return (
-    <div data-testid={testId} className={`flex w-full shrink-0 items-start gap-2.5 rounded-lg bg-(--set-raised) px-3 py-2.5 outline-1 outline-offset-[-0.5px] outline-solid ${atLimit ? "outline-(--set-warn)" : "outline-(--set-err)"}`}>
-      {signedOut ? <LogOutIcon className={tone} /> : <TriangleAlertIcon className={tone} />}
-      <div className="flex min-w-0 flex-1 flex-col items-start gap-2">
-        <p role="alert" className="w-full text-[13px] leading-[19px] text-(--set-text)">
-          {message}
-        </p>
-        <div className="flex w-fit shrink-0 items-start gap-3.5">
-          {(atLimit || reason === "account_turn_failed") && (
-            <button type="button" onClick={onTryAgain} className={`${action} ${tone}`}>
-              Try again
-            </button>
-          )}
-          {signedOut && (
-            <button type="button" onClick={onSignIn} disabled={onSignIn === undefined} className={`${action} ${tone}`}>
-              Sign in again
-            </button>
-          )}
-          <button type="button" onClick={onPick} disabled={onPick === undefined} className={`${action} text-(--set-muted)`}>
-            Pick another account
+    <Notice testId={testId} icon={signedOut ? LogOutIcon : TriangleAlertIcon} warn={atLimit} layout="flex-col items-start gap-2" message={message}>
+      <div className="flex w-fit shrink-0 items-start gap-3.5">
+        {(atLimit || reason === "account_turn_failed") && (
+          <button type="button" onClick={onTryAgain} className={`${action} ${tone}`}>
+            Try again
           </button>
-        </div>
+        )}
+        {signedOut && (
+          <button type="button" onClick={onSignIn} disabled={onSignIn === undefined} className={`${action} ${tone}`}>
+            Sign in again
+          </button>
+        )}
+        <button type="button" onClick={onPick} disabled={onPick === undefined} className={`${action} text-(--set-muted)`}>
+          Pick another account
+        </button>
       </div>
-    </div>
+    </Notice>
   );
 }
 
 function AntigravityNotice({ refusal, onSignIn }: { refusal: AntigravityRefusal; onSignIn: () => void }) {
-  const Icon = refusal.signIn ? LogOutIcon : TriangleAlertIcon;
   return (
-    <div className="flex w-full shrink-0 items-start gap-2.5 rounded-lg bg-(--set-raised) px-3 py-2.5 outline-1 outline-offset-[-0.5px] outline-(--set-err) outline-solid">
-      <Icon className="text-(--set-err)" />
-      <div className="flex min-w-0 flex-1 flex-wrap items-baseline justify-between gap-x-3.5 gap-y-2">
-        <p role="alert" className="text-[13px] leading-[19px] text-(--set-text)">
-          <Words>{refusal.words}</Words>
-        </p>
-        {refusal.signIn && (
-          <button type="button" onClick={onSignIn} className={`${action} text-(--set-err)`}>
-            Sign in
-          </button>
-        )}
-      </div>
-    </div>
+    <Notice icon={refusal.signIn ? LogOutIcon : TriangleAlertIcon} layout="flex-wrap items-baseline justify-between gap-x-3.5 gap-y-2" message={<Words surface="bg-(--set-card)">{refusal.words}</Words>}>
+      {refusal.signIn && (
+        <button type="button" onClick={onSignIn} className={`${action} text-(--set-err)`}>
+          Sign in
+        </button>
+      )}
+    </Notice>
   );
 }
 
