@@ -1554,6 +1554,137 @@ fn strings_per_file(wanted: impl Fn(&str) -> bool) -> BTreeMap<String, usize> {
         .collect()
 }
 
+mod scan_cost {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn production_paths_are_the_keys_of_production_files() {
+        let keys: BTreeSet<String> = production_files().keys().cloned().collect();
+        assert_eq!(*production_paths(), keys);
+    }
+
+    #[test]
+    fn a_file_is_lexed_for_submodules_only_when_it_may_declare_one() {
+        for source in [
+            "mod a;\n",
+            "pub(crate) mod a;\n",
+            "mod\n    a\n;\n",
+            "mod /* why */ a;\n",
+            "mod/* why */a;\n",
+            "mod a // why\n;\n",
+            "mod tests {}\nmod a;\n",
+        ] {
+            assert_eq!(declared_modules(&code_only(source)), ["a"], "{source}");
+            assert!(may_declare_a_module(source), "{source}");
+        }
+        for source in [
+            "",
+            "fn f() { let model = module; }\n",
+            "#[cfg(test)]\nmod tests {\n    use super::*;\n}\n",
+            "mod inline { fn f() {} }\n",
+        ] {
+            assert!(declared_modules(&code_only(source)).is_empty(), "{source}");
+            assert!(!may_declare_a_module(source), "{source}");
+        }
+    }
+
+    const EVERY_KIND: &str = concat!(
+        "const A: &str = \"plain needle\";\n",
+        "let b = r#\"raw \"needle\" text\"#;\n",
+        "let c = \"first needle\n  second line\";\n",
+        "// \"needle in a line comment\"\n",
+        "/* \"needle in a\n block comment\" */ let d = \"after needle\";\n",
+        "#[cfg(test)]\nmod tests {\n    const E: &str = \"needle in a test\";\n}\n",
+        "#[cfg(test)]\nconst F: &str = \"needle in a test item\"; const G: &str = \"needle last\";\n",
+    );
+
+    #[test]
+    fn production_strings_reads_every_kind_of_string_once_and_no_test_or_comment() {
+        assert_eq!(
+            production_strings(EVERY_KIND),
+            [
+                "plain needle",
+                "raw \"needle\" text",
+                "first needle\n  second line",
+                "after needle",
+                "needle last",
+            ]
+        );
+    }
+
+    #[test]
+    fn five_thousand_strings_are_read_in_under_a_second() {
+        let literals = 5_000;
+        let mut source = String::new();
+        for n in 0..literals {
+            source.push_str(&match n % 4 {
+                0 => format!("const S{n}: &str = \"text {n}\";\n"),
+                1 => format!("const S{n}: &str = r#\"text {n}\"#;\n"),
+                2 => format!("// \"comment {n}\"\nconst S{n}: &str = \"text\n{n}\";\n"),
+                _ => format!(
+                    "#[cfg(test)]\nconst T{n}: &str = \"test\";\nconst S{n}: &str = \"text {n}\";\n"
+                ),
+            });
+        }
+        let started = Instant::now();
+        let found = production_strings(&source);
+        let took = started.elapsed();
+        assert_eq!(found.len(), literals);
+        assert!(found.iter().all(|text| text.starts_with("text")));
+        assert!(took < Duration::from_secs(1), "{took:?}");
+    }
+
+    #[test]
+    fn the_name_filter_keeps_raw_identifiers_and_drops_comments_strings_and_tests() {
+        for source in [
+            "fn f() { needle(); }\n",
+            "fn f() { r#needle(); }\n",
+            "#[serde(with = \"crate::needle\")]\nstruct A;\n",
+        ] {
+            assert!(source_names(source, "needle"), "{source}");
+        }
+        for source in [
+            "",
+            "fn f() { other(); }\n",
+            "fn f() { needles(); }\n",
+            "// needle()\nfn f() {}\n",
+            "/* needle() */ fn f() {}\n",
+            "fn f() { g(\"needle\"); }\n",
+            "#[cfg(test)]\nmod tests {\n    fn f() { needle(); }\n}\n",
+        ] {
+            assert!(!source_names(source, "needle"), "{source}");
+        }
+    }
+
+    #[test]
+    fn the_string_filter_keeps_raw_strings_and_drops_comments_code_and_tests() {
+        let holding = |source: &str| strings_holding(source, "needle", |_| true);
+        assert_eq!(holding(EVERY_KIND), 5);
+        for source in [
+            "const A: &str = \"a needle here\";\n",
+            "const A: &str = r#\"needle\"#;\n",
+            "const A: &str = r#\"say \"needle\"\"#;\n",
+        ] {
+            assert_eq!(holding(source), 1, "{source}");
+        }
+        for source in [
+            "",
+            "const A: &str = \"other\";\n",
+            "// \"needle\"\nconst A: &str = \"other\";\n",
+            "/* r#\"needle\"# */\n",
+            "fn needle() -> &'static str { \"other\" }\n",
+            "#[cfg(test)]\nmod tests {\n    const A: &str = \"needle\";\n}\n",
+        ] {
+            assert_eq!(holding(source), 0, "{source}");
+        }
+        assert_eq!(
+            strings_holding(EVERY_KIND, "needle", |text| text.starts_with("needle")),
+            1
+        );
+    }
+}
+
 mod session_credentials {
     use super::*;
 
