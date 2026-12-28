@@ -1,11 +1,11 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read as _, Write as _};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::os::fd::OwnedFd;
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::fd::{AsRawFd as _, OwnedFd};
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -286,16 +286,26 @@ fn terminal() -> Option<File> {
     opened.ok()
 }
 
-fn size_said(said: &str) -> Option<(u16, u16)> {
-    let (rows, cols) = said.split_once(' ')?;
-    let size = (cols.parse().ok()?, rows.parse().ok()?);
-    (size.0 >= 20 && size.1 >= 10).then_some(size)
+fn size_of(tty: &File) -> Option<(u16, u16)> {
+    let mut size = libc::winsize {
+        ws_row: 0,
+        ws_col: 0,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: TIOCGWINSZ writes one `winsize` through the pointer, which points at a live local.
+    let rc = unsafe { libc::ioctl(tty.as_raw_fd(), libc::TIOCGWINSZ, &mut size) };
+    (rc == 0 && size.ws_col >= 20 && size.ws_row >= 10).then_some((size.ws_col, size.ws_row))
 }
 
 fn terminal_size() -> (u16, u16) {
-    terminal()
-        .and_then(|tty| stty(&tty, &["size"]))
-        .and_then(|said| size_said(&said))
+    let opened = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open("/dev/tty");
+    opened
+        .ok()
+        .and_then(|tty| size_of(&tty))
         .unwrap_or((120, 40))
 }
 
