@@ -194,9 +194,7 @@ fn session_of(name: &str) -> Option<SessionId> {
 }
 
 fn remove(folder: &Path) {
-    if let Err(error) = std::fs::remove_dir_all(folder)
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
+    if let Err(error) = crate::removal::gone(std::fs::remove_dir_all(folder)) {
         tracing::warn!(folder = %folder.display(), %error, "the session's Antigravity folder was not removed");
     }
 }
