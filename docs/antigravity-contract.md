@@ -145,7 +145,7 @@ On each machine, one Mac and one Linux machine:
 | `row3` | you, to choose an answer to a question |
 | `row7`, all of `g9` | you, to press Escape, or to answer No |
 | `g5`, the two with a sub-agent | you, to answer approvals |
-| `g12` | you, to make `agy` ask again and send it READY, and then to answer Yes at an approval. Foundry does not know which menu or command of `agy` does this. If you find none, the test says `not produced` after 3 minutes: run it once more, then record that, and say so in the pull request. Before you start, take any rule of your own that asks for or allows a command out of `agy`'s settings, since it could decide the result. If the test fails, say in the pull request whether `agy` showed a prompt |
+| `g12` | you, to make `agy` ask again and send it READY, and then to answer Yes at an approval. In 1.6.4, open `/config`, set Tool Permission to `request-review`, and press shift+tab until the line at the bottom does not say `auto`, `plan` or `accept-edits`. If no prompt comes, the test says `not produced` after 3 minutes: run it once more, then record that, and say so in the pull request. Before you start, take any rule of your own that asks for or allows a command out of `agy`'s settings, since it could decide the result. If the test fails, say in the pull request whether `agy` showed a prompt |
 | `row8`, `row9` | nothing more. The test runs a proxy on localhost and stops it. `row9` takes about 3 minutes |
 | `g7` | a Linux machine with no keyring, and you, to sign in once more. No model call |
 | `g8` | a Linux machine with a keyring, where `agy` is signed in. No model call |
@@ -184,9 +184,9 @@ Four things differ from a real session:
 
 Whoever records a run fills in the version and the system from the test's first line, the date and the result, in a pull request that changes only this page and, for a `failed` or a G12 that is `not produced`, writes the spec's fallback into [antigravity.md](specs/antigravity.md). A line that says `failed` is a result: do not change a test to make it pass. The results of 2026-12-27 above stay as they are.
 
-**Every result of 2026-12-28 below except G11 was made without `--dangerously-skip-permissions`.** The flag was not in AG5's command yet, so "exact arguments" in G10 means the arguments of that day. G11 had the flag, at a start only: no run has shown a resume with it. The tests now pass the flag, except `row1`, `row2`, the sub-agent tests of `g5`, and `g9` at an approval, and nobody has run them again since. A person still has to, on macOS and Linux, first `g10`, `row17`, `g2` and `g3`, and `g12` for the first time. A new result replaces the line's version, date and result.
+**These lines are from runs with `--dangerously-skip-permissions` in the command:** G1, G2, G3, G10, G11, G12, row 17, and G9 during an answer, during a tool and at a question. Except for G11, they were run on macOS late on 2026-12-28 and on Linux on 2026-12-29, and replace results made without the flag. G2, G3 and row 17 are resumes with it. Every other line was made without the flag: rows 1 and 2, the sub-agent tests of G5, and G9 at an approval need an approval prompt, and nobody has run the rest again since the tests began to pass it.
 
-**#2360 does not open Antigravity on the results made without the flag.** By [the spec's gate](specs/antigravity.md#tests), only a result from a run with `--dangerously-skip-permissions` in the command counts, except `g9` at an approval, which needs a prompt. So #2360 waits for new results of `g10`, `row17`, `g2` and `g3`, and then of `g1` and the other cases of `g9`, on macOS and Linux. It also waits for a result of `g12` on both systems. That one need not be a pass: `failed` takes the spec's fallback, and so does `not produced` after a second run.
+**What #2360 waited for is here.** By [the spec's gate](specs/antigravity.md#tests), only a result from a run with `--dangerously-skip-permissions` in the command counts, except `g9` at an approval, which needs a prompt. `g10`, `row17`, `g2`, `g1` and the cases of `g9` passed on both systems with it, apart from the slow-reporter cases, which were not produced and do not hold #2360. `g3` found again that a resume sends no `SessionStart`, so #2360 builds that fallback. `g12` passed on both.
 
 | # | What it proves | Test | System | `agy` version | Date | Result |
 |---|---|---|---|---|---|---|
@@ -211,15 +211,15 @@ Whoever records a run fills in the version and the system from the test's first 
 | Row 10 | Of two sessions in one worktree, only the one with the folder has its hooks | `row10::two_sessions_in_one_worktree_have_hooks_only_where_the_folder_was_added` | macOS | 1.6.4 | 2026-12-28 | passed |
 | Row 10 | Of two sessions in one worktree, only the one with the folder has its hooks | `row10::two_sessions_in_one_worktree_have_hooks_only_where_the_folder_was_added` | Linux | 1.6.4 | 2026-12-28 | passed |
 | Row 17 | A resumed session runs the `Stop` hook of its new folder | `row17::a_resumed_session_runs_the_stop_hook_of_its_new_folder` | macOS | 1.6.4 | 2026-12-28 | passed |
-| Row 17 | A resumed session runs the `Stop` hook of its new folder | `row17::a_resumed_session_runs_the_stop_hook_of_its_new_folder` | Linux | 1.6.4 | 2026-12-28 | passed |
+| Row 17 | A resumed session runs the `Stop` hook of its new folder | `row17::a_resumed_session_runs_the_stop_hook_of_its_new_folder` | Linux | 1.6.4 | 2026-12-29 | passed |
 | G1 | Each later prompt sends `PreInvocation` before any other hook | `g1::each_later_prompt_sends_a_pre_invocation_before_any_other_hook` | macOS | 1.6.4 | 2026-12-28 | passed |
-| G1 | Each later prompt sends `PreInvocation` before any other hook | `g1::each_later_prompt_sends_a_pre_invocation_before_any_other_hook` | Linux | 1.6.4 | 2026-12-28 | passed |
+| G1 | Each later prompt sends `PreInvocation` before any other hook | `g1::each_later_prompt_sends_a_pre_invocation_before_any_other_hook` | Linux | 1.6.4 | 2026-12-29 | passed |
 | G2 | A resumed session runs its hooks and status line command, and keeps its `conversationId` | `g2::a_resumed_session_runs_its_hooks_and_status_line_and_keeps_its_id` | macOS | 1.6.4 | 2026-12-28 | passed |
-| G2 | A resumed session runs its hooks and status line command, and keeps its `conversationId` | `g2::a_resumed_session_runs_its_hooks_and_status_line_and_keeps_its_id` | Linux | 1.6.4 | 2026-12-28 | passed |
+| G2 | A resumed session runs its hooks and status line command, and keeps its `conversationId` | `g2::a_resumed_session_runs_its_hooks_and_status_line_and_keeps_its_id` | Linux | 1.6.4 | 2026-12-29 | passed |
 | G3 | `SessionStart` fires on a resume | `g3::a_resume_sends_session_start` | macOS | 1.6.4 | 2026-12-28 | failed |
-| G3 | `SessionStart` fires on a resume | `g3::a_resume_sends_session_start` | Linux | 1.6.4 | 2026-12-28 | failed |
+| G3 | `SessionStart` fires on a resume | `g3::a_resume_sends_session_start` | Linux | 1.6.4 | 2026-12-29 | failed |
 | G3 | A resume does not give the lessons twice | `g3::a_resume_does_not_give_the_lessons_twice` | macOS | 1.6.4 | 2026-12-28 | passed |
-| G3 | A resume does not give the lessons twice | `g3::a_resume_does_not_give_the_lessons_twice` | Linux | 1.6.4 | 2026-12-28 | passed |
+| G3 | A resume does not give the lessons twice | `g3::a_resume_does_not_give_the_lessons_twice` | Linux | 1.6.4 | 2026-12-29 | passed |
 | G4 | `/clear` keeps the hooks and the status line command, with a new `conversationId` | `g4::clear_keeps_the_hooks_and_the_status_line_with_a_new_id` | macOS | 1.6.4 | 2026-12-28 | passed |
 | G4 | `/clear` keeps the hooks and the status line command, with a new `conversationId` | `g4::clear_keeps_the_hooks_and_the_status_line_with_a_new_id` | Linux | 1.6.4 | 2026-12-28 | passed |
 | G5 | A tool that takes a minute is shown as `working` | `g5::a_tool_that_takes_a_minute_is_shown_as_working` | macOS | 1.6.4 | 2026-12-28 | failed |
@@ -233,33 +233,33 @@ Whoever records a run fills in the version and the system from the test's first 
 | G7 | With no keyring, a sign-in made with `SSH_CONNECTION=1` and no real SSH connection is read by the second try | `g7::a_sign_in_with_no_real_ssh_connection_is_read_by_the_second_try` | Linux | 1.6.4 | 2026-12-28 | passed |
 | G8 | With a keyring, the first try finds the sign-in | `g8::with_a_keyring_the_first_try_finds_the_sign_in` | Linux | 1.6.4 | 2026-12-28 | not produced |
 | G9 | The state is right after Escape during an answer | `g9::escape_during_an_answer` | macOS | 1.6.4 | 2026-12-28 | passed |
-| G9 | The state is right after Escape during an answer | `g9::escape_during_an_answer` | Linux | 1.6.4 | 2026-12-28 | passed |
+| G9 | The state is right after Escape during an answer | `g9::escape_during_an_answer` | Linux | 1.6.4 | 2026-12-29 | passed |
 | G9 | The state is right after Escape during a tool | `g9::escape_during_a_tool` | macOS | 1.6.4 | 2026-12-28 | passed |
-| G9 | The state is right after Escape during a tool | `g9::escape_during_a_tool` | Linux | 1.6.4 | 2026-12-28 | passed |
+| G9 | The state is right after Escape during a tool | `g9::escape_during_a_tool` | Linux | 1.6.4 | 2026-12-29 | passed |
 | G9 | The state is right after Escape at an approval | `g9::escape_at_an_approval` | macOS | 1.6.4 | 2026-12-28 | passed |
 | G9 | The state is right after Escape at an approval | `g9::escape_at_an_approval` | Linux | 1.6.4 | 2026-12-28 | passed |
 | G9 | The state is right after Escape at a question | `g9::escape_at_a_question` | macOS | 1.6.4 | 2026-12-28 | passed |
-| G9 | The state is right after Escape at a question | `g9::escape_at_a_question` | Linux | 1.6.4 | 2026-12-28 | passed |
+| G9 | The state is right after Escape at a question | `g9::escape_at_a_question` | Linux | 1.6.4 | 2026-12-29 | passed |
 | G9 | The state is right after No at an approval | `g9::no_at_an_approval` | macOS | 1.6.4 | 2026-12-28 | passed |
 | G9 | The state is right after No at an approval | `g9::no_at_an_approval` | Linux | 1.6.4 | 2026-12-28 | passed |
 | G9 | The same after Escape during an answer, when the status before is written 2 seconds late | `g9::escape_during_an_answer_with_a_slow_reporter` | macOS | 1.6.4 | 2026-12-28 | not produced |
-| G9 | The same after Escape during an answer, when the status before is written 2 seconds late | `g9::escape_during_an_answer_with_a_slow_reporter` | Linux | 1.6.4 | 2026-12-28 | not produced |
+| G9 | The same after Escape during an answer, when the status before is written 2 seconds late | `g9::escape_during_an_answer_with_a_slow_reporter` | Linux | 1.6.4 | 2026-12-29 | not produced |
 | G9 | The same after Escape during a tool, when the status before is written 2 seconds late | `g9::escape_during_a_tool_with_a_slow_reporter` | macOS | 1.6.4 | 2026-12-28 | not produced |
-| G9 | The same after Escape during a tool, when the status before is written 2 seconds late | `g9::escape_during_a_tool_with_a_slow_reporter` | Linux | 1.6.4 | 2026-12-28 | not produced |
+| G9 | The same after Escape during a tool, when the status before is written 2 seconds late | `g9::escape_during_a_tool_with_a_slow_reporter` | Linux | 1.6.4 | 2026-12-29 | not produced |
 | G9 | The same after Escape at an approval, when the status before is written 2 seconds late | `g9::escape_at_an_approval_with_a_slow_reporter` | macOS | 1.6.4 | 2026-12-28 | not produced |
 | G9 | The same after Escape at an approval, when the status before is written 2 seconds late | `g9::escape_at_an_approval_with_a_slow_reporter` | Linux | 1.6.4 | 2026-12-28 | not produced |
 | G9 | The same after Escape at a question, when the status before is written 2 seconds late | `g9::escape_at_a_question_with_a_slow_reporter` | macOS | 1.6.4 | 2026-12-28 | not produced |
-| G9 | The same after Escape at a question, when the status before is written 2 seconds late | `g9::escape_at_a_question_with_a_slow_reporter` | Linux | 1.6.4 | 2026-12-28 | not produced |
+| G9 | The same after Escape at a question, when the status before is written 2 seconds late | `g9::escape_at_a_question_with_a_slow_reporter` | Linux | 1.6.4 | 2026-12-29 | not produced |
 | G9 | The same after No at an approval, when the status before is written 2 seconds late | `g9::no_at_an_approval_with_a_slow_reporter` | macOS | 1.6.4 | 2026-12-28 | not produced |
 | G9 | The same after No at an approval, when the status before is written 2 seconds late | `g9::no_at_an_approval_with_a_slow_reporter` | Linux | 1.6.4 | 2026-12-28 | not produced |
 | G10 | `agy` takes the exact arguments and settings, `stack_with_default` included | `g10::agy_takes_the_exact_arguments_and_settings` | macOS | 1.6.4 | 2026-12-28 | passed |
-| G10 | `agy` takes the exact arguments and settings, `stack_with_default` included | `g10::agy_takes_the_exact_arguments_and_settings` | Linux | 1.6.4 | 2026-12-28 | passed |
+| G10 | `agy` takes the exact arguments and settings, `stack_with_default` included | `g10::agy_takes_the_exact_arguments_and_settings` | Linux | 1.6.4 | 2026-12-29 | passed |
 | G11 | Started with AG5's command and `--dangerously-skip-permissions`, `agy` edits a file and runs a command without asking, and the hooks and the status line command run | `g11::with_the_flag_agy_edits_and_runs_a_command_without_asking` | macOS | 1.6.4 | 2026-12-28 | passed |
 | G11 | Started with AG5's command and `--dangerously-skip-permissions`, `agy` edits a file and runs a command without asking, and the hooks and the status line command run | `g11::with_the_flag_agy_edits_and_runs_a_command_without_asking` | Linux | 1.6.4 | 2026-12-28 | passed |
-| G12 | An `agy` that was started with `--dangerously-skip-permissions` asks again after a person turns asking on, with no ask rule in its settings, and a status is pending while it asks | `g12::an_agy_started_with_the_flag_asks_again_when_a_person_turns_asking_on` | macOS | | | not run yet |
-| G12 | An `agy` that was started with `--dangerously-skip-permissions` asks again after a person turns asking on, with no ask rule in its settings, and a status is pending while it asks | `g12::an_agy_started_with_the_flag_asks_again_when_a_person_turns_asking_on` | Linux | | | not run yet |
+| G12 | An `agy` that was started with `--dangerously-skip-permissions` asks again after a person turns asking on, with no ask rule in its settings, and a status is pending while it asks | `g12::an_agy_started_with_the_flag_asks_again_when_a_person_turns_asking_on` | macOS | 1.6.4 | 2026-12-28 | passed |
+| G12 | An `agy` that was started with `--dangerously-skip-permissions` asks again after a person turns asking on, with no ask rule in its settings, and a status is pending while it asks | `g12::an_agy_started_with_the_flag_asks_again_when_a_person_turns_asking_on` | Linux | 1.6.4 | 2026-12-29 | passed |
 
-### What the runs of 2026-12-28 found
+### What the runs of 2026-12-28 and 2026-12-29 found
 
 macOS 27.2.1 (arm64) and Ubuntu 26.04.1 (x86_64, no keyring), both with `agy` 1.6.4 and `gemini-4-neon-low`. Where both systems produced a result, it was the same.
 
@@ -273,10 +273,19 @@ The answers that are a no:
 The lines that say `not produced`:
 
 - **Row 9.** Typing the prompt makes `agy` send one more status `idle`. The test counts from before it types, so it takes that status for the end of the turn and stops there, in every run. Row 8 shows the `Stop` with `ERROR` that this row asks about.
-- **G9 with a slow reporter, all five cases.** Each was tried at least three times on macOS, with different delays before the key, and at least four times on Linux. No status was ever written after a newer `idle` or `Stop`. The start numbers of the statuses that were still waiting are missing from the journal, so it looks as if `agy` stops a status line command that still runs when it starts the next one. By [the spec's rule](specs/antigravity.md#tests), these cases do not hold #2360.
+- **G9 with a slow reporter, all five cases.** Each was tried at least three times on macOS, with different delays before the key, and at least four times on Linux. The three that need no approval were tried once more on each system with the flag. No status was ever written after a newer `idle` or `Stop`. The start numbers of the statuses that were still waiting are missing from the journal, so it looks as if `agy` stops a status line command that still runs when it starts the next one. By [the spec's rule](specs/antigravity.md#tests), these cases do not hold #2360.
 - **G8.** The Linux machine has no keyring.
 
-**G11** passed on both systems. `agy` started with `--dangerously-skip-permissions` edited the file and ran the command, and `tool_confirmation_pending` was never true. The rules ask before every command, and rows 1 and 2 show that `agy` then asks when the flag is not there. For the edit, the runs show only that `agy` did not ask: no run without the flag has shown that `write_file(*)` makes it ask. The command is the part that matters, since `agy` makes edits without asking by default ([the spec's risks](specs/antigravity.md#risks)). This is what #2408 needs. Whether `agy` asks again when a person turns asking on in such a session is G12, which nobody has run.
+**G11** passed on both systems. `agy` started with `--dangerously-skip-permissions` edited the file and ran the command, and `tool_confirmation_pending` was never true. The rules ask before every command, and rows 1 and 2 show that `agy` then asks when the flag is not there. For the edit, the runs show only that `agy` did not ask: no run without the flag has shown that `write_file(*)` makes it ask. The command is the part that matters, since `agy` makes edits without asking by default ([the spec's risks](specs/antigravity.md#risks)). This is what #2408 needs. Whether `agy` asks again when a person turns asking on in such a session is G12, below.
+
+**G12** passed on both systems: `agy` asked before the command, and the status was pending only while it asked. **It can take two steps to turn asking on:**
+
+1. In `/config`, set Tool Permission to `request-review`. In a session with the flag it first says `always-proceed (overridden by dangerously-skip-permissions)`.
+2. Press shift+tab until the line at the bottom does not say `auto`. `agy` started in auto mode on the Mac, and that mode runs commands it finds safe without asking.
+
+In one trial of each on the Mac, `agy` ran `touch` without asking after only the first step, and after only the second. The Linux machine has no auto mode, since AppArmor there restricts user namespaces, so the first step was enough. On Linux the first run of G12 was not produced: `agy` asked, with Tool Permission at `strict`, and nobody answered in time. The second run, at `request-review`, passed.
+
+**The first start of `agy` in a new home** shows setup screens, for colours and for Google's terms and data use, also after `agy login`. No turn runs until a person has gone through them. A first run on Linux stopped there, and its results are not recorded.
 
 **G7** passed on Linux: the first try found no sign-in, and the second try read it.
 
