@@ -123,11 +123,11 @@ impl GrokEvents {
     }
 
     fn used_a_tool(&mut self, hook: Hook, payload: &Value) -> Option<(Hook, Value)> {
-        self.turn = Turn::Runs;
         self.waits.remove(&Asker::Main);
         if !self.waits.is_empty() {
             return None;
         }
+        self.turn = Turn::Runs;
         let mut given = common(hook, payload);
         copy_text(&mut given, payload, "tool_name");
         if let Some(input) = payload.get("tool_input").filter(|input| input.is_object()) {
@@ -1252,6 +1252,55 @@ mod tests {
                 let mut session = restarted(state);
                 assert_eq!(session.hook(question()), Some(Hook::GrokQuestion));
                 assert_eq!(session.state, WaitingForYou, "{state:?}");
+            }
+        }
+
+        #[test]
+        fn a_question_of_the_main_agent_waits_after_a_tool_event_that_was_dropped() {
+            for dropped in [run_command(), command_ran()] {
+                let mut session = restarted(Idle);
+                assert_eq!(session.take(of_subagent(A, question())), Idle);
+                assert_eq!(session.translate(dropped), None);
+                assert_eq!(session.state, Idle);
+                assert_eq!(session.take(question()), WaitingForYou);
+            }
+        }
+
+        #[test]
+        fn a_question_of_the_main_agent_waits_after_any_three_events_made_up_failures_included() {
+            let events = [
+                session_start(),
+                of_conversation(OTHER, session_start()),
+                prompt("p1"),
+                run_command(),
+                command_ran(),
+                question(),
+                approval(),
+                idle_prompt(),
+                stop("p1"),
+                stop_cancelled("p0"),
+                made_up_stop_failure("p1", json!("server_error")),
+                of_subagent(A, question()),
+                of_subagent(A, answered()),
+                of_subagent(B, question()),
+                of_subagent(B, session_end()),
+            ];
+            for state in [Starting, Working, WaitingForYou, Idle, Stuck] {
+                for first in &events {
+                    for second in &events {
+                        for third in &events {
+                            let mut session = restarted(state);
+                            for before in [first, second, third] {
+                                session.take(before.clone());
+                            }
+                            assert_eq!(
+                                session.take(question()),
+                                WaitingForYou,
+                                "{state:?}, {first}, {second}, {third}"
+                            );
+                        }
+                    }
+                }
             }
         }
     }
