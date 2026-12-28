@@ -1015,6 +1015,15 @@ pub fn cannot_run(
     Some(format!("{}: {why}", settings.machine_name(machine)))
 }
 
+pub fn cannot_run_claude_code(
+    view: &dyn FleetView,
+    settings: &SharedSettings,
+    machine: MachineId,
+) -> Option<String> {
+    let why = claude_code_reason(view.held(Target::Machine(machine))?)?;
+    Some(format!("{}: {why}", settings.machine_name(machine)))
+}
+
 pub fn codex_seats_wait(view: &dyn FleetView, who: &For<'_>, machine: MachineId) -> Option<String> {
     let held = view.held(Target::Machine(machine))?;
     who.codex_seat_reason(view, machine, held, Need::Council)

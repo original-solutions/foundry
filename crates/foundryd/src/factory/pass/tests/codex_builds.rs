@@ -385,3 +385,41 @@ fn a_claim_held_for_codex_waits_once_in_its_ledger_until_its_machine_can_build()
     assert_eq!(count(&rig, &run, ON_CODEX), 1);
     assert_eq!(targets(&rig), [Target::Machine(builder_machine())]);
 }
+
+#[test]
+fn a_claim_let_go_while_its_only_machine_was_away_is_held_again_when_it_returns_unable() {
+    let mut rig = Rig::new();
+    first_codex_key(&mut rig.shared);
+    rig.fleet_settings(|f| f.codex = Some(codex_choice()));
+    let run = claimed_before_its_launch(&rig);
+    rig.view = StoreView::builder()
+        .online(me())
+        .unreachable(builder_machine(), UNREACHABLE_FOR)
+        .sample(sample(builder_machine(), 0))
+        .held(builder_machine(), holds_codex(AgentCan::default()))
+        .account(codex_key(builder_machine(), AccountStatus::Ready))
+        .build();
+    rig.worker
+        .inner
+        .on_create(Err(WorkerError::Unreachable("gone".into())));
+    rig.pass();
+    assert_eq!(count(&rig, &run, ON_CODEX), 1);
+    let asked = targets(&rig);
+    assert_eq!(asked, [Target::Machine(builder_machine())]);
+
+    rig.view = builder_that_can_build(false);
+    let waits = count(&rig, &run, "machine-waiting");
+    for _ in 0..3 {
+        let report = rig.pass();
+        assert!(format!("{report:?}").contains(CANNOT_BUILD), "{report:?}");
+    }
+    assert_eq!(targets(&rig), asked);
+    assert_eq!(count(&rig, &run, "machine-waiting"), waits + 1);
+    assert_eq!(rig.worker.inner.started_providers(), []);
+
+    rig.view = builder_that_can_build(true);
+    rig.worker.inner.on_create(Ok(made()));
+    rig.pass();
+    assert_eq!(targets(&rig).len(), 2);
+    assert_eq!(count(&rig, &run, ON_CODEX), 1);
+}

@@ -203,8 +203,8 @@ use std::time::Duration;
 use foundry_proto::factory::{
     ActingAs, DirectorState, DirectorStop, FactoryBody, FactoryStatus, FinishedRun, ForeignClaim,
     GateInfraDetail, HeldResume, HeldResumeState, HeldUp, HeldUpKind, HostKind, IssueRef, LiveRun,
-    NotHolding, Provider, ResumeState, RunEvent, RunId, RunOnHost, RunOutcome, StuckCode, TurnMode,
-    Waiting, WaitingDirector,
+    NotHolding, ResumeState, RunEvent, RunId, RunOnHost, RunOutcome, StuckCode, TurnMode, Waiting,
+    WaitingDirector,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::{NeedsInfoMode, SharedSettings, StuckRetryMode};
@@ -2457,10 +2457,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         // which may have left a step waiting.
         let host_kind = world.project.claims_on();
         let mut host_state = host_kind.and(world.worker.host().and_then(|host| host.host_state()));
-        let on = match self.settings.fleet.codex {
-            Some(_) => Provider::Codex,
-            None => Provider::Claude,
-        };
+        let on = start::new_build_agent(self.settings);
         let overflow_kind = world.project.overflow.filter(|_| on.is_claude());
         let overflow_to = |state: Option<&HostState>| {
             overflow_kind.map(|kind| vims_out(world, kind, state).map_or(Ok(kind), Err))

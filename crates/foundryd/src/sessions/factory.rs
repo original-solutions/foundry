@@ -13150,4 +13150,52 @@ exec "$agent" "$@""#;
             }
         }
     }
+
+    mod the_starts_provider {
+        use super::*;
+        use foundry_proto::factory::Provider;
+
+        #[tokio::test]
+        async fn a_launch_carries_the_agent_its_start_named() {
+            let dir = tempfile::tempdir().unwrap();
+            let at = |name: &str| dir.path().join(name);
+            let skill = at("home/.claude/skills/factory-build");
+            std::fs::create_dir_all(&skill).unwrap();
+            std::fs::create_dir_all(at("work")).unwrap();
+            std::fs::write(skill.join("SKILL.md"), "# Factory build").unwrap();
+            let me = MachineId::random();
+            let store = Arc::new(Mutex::new(Store::open(at("foundry.db")).unwrap()));
+            let terminals = Terminals::new(me, store.clone(), dir.path(), "no-holder".into());
+            let config = Config {
+                codex: vec!["codex".into()],
+                agy: vec!["agy".into()],
+                foundryd: "foundryd".into(),
+                claude: vec!["claude".into()],
+                claude_json: at("home/.claude.json"),
+                hook_port: 0,
+                gateway_url: None,
+                sandbox: None,
+            };
+            let secrets = Arc::new(Kept::new(MemorySecrets::default()));
+            secrets.set(&format!("github:{LOGIN}"), TOKEN).unwrap();
+            let sessions = Sessions::new(me, store, Arc::new(terminals), dir.path(), config)
+                .with_git_home(at("home"))
+                .with_secrets(secrets);
+            for provider in [Provider::Codex, Provider::Claude] {
+                let start = FactoryStart {
+                    project: ProjectId::random(),
+                    login: LOGIN.into(),
+                    model: MODEL.into(),
+                    effort: EFFORT.into(),
+                    run: None,
+                    suite_elsewhere: false,
+                    provider,
+                };
+                let launch = local_launch(&sessions.inner, &at("work"), start, 0, None)
+                    .await
+                    .unwrap();
+                assert_eq!(launch.provider, provider);
+            }
+        }
+    }
 }

@@ -2,7 +2,7 @@ use super::*;
 use crate::factory::runs::building::waits_for_a_machine;
 use crate::factory::runs::recorded_decision;
 use crate::factory::runs::stuck::StuckCode;
-use foundry_proto::factory::{AccountStatus, AgentCan, AgentModel, Provider};
+use foundry_proto::factory::{AccountStatus, AgentCan, AgentModel, ClaudeCode, Provider};
 use foundry_proto::settings::SharedSettings;
 
 fn able() -> AgentCan {
@@ -235,6 +235,76 @@ fn the_next_build_after_codex_is_cleared_starts_on_the_claude_model_stored_besid
     assert!(matches!(on_pass(&rig, &run), StartStep::Started { .. }));
     assert_eq!(started_with(&rig), ("sonnet".into(), "low".into()));
     assert_eq!(rig.worker.started_providers(), [Provider::Claude]);
+}
+
+fn machine_with_claude_code(rig: &mut Rig, version: Option<&str>) {
+    let held = foundry_proto::factory::MachineHeld {
+        claude: Some(ClaudeCode {
+            version: version.map(str::to_owned),
+        }),
+        ..holds_codex(able())
+    };
+    rig.view = StoreView::builder()
+        .online(rig.machine)
+        .sample(sample(rig.machine, 0))
+        .held(rig.machine, held)
+        .account(codex_key(rig.machine, AccountStatus::Ready))
+        .build();
+}
+
+#[test]
+fn a_claim_made_for_codex_waits_when_settings_turn_to_claude_its_machine_cannot_run() {
+    let (mut rig, run) = claimed_on_codex();
+    rig.settings.fleet.codex = None;
+    for (version, says) in [
+        (None, "mac: Claude Code version unknown"),
+        (Some("1.0.0"), "mac: Claude Code 1.0.0 is older than "),
+    ] {
+        machine_with_claude_code(&mut rig, version);
+        let StartStep::NeedsMachine { reason } = on_pass(&rig, &run) else {
+            panic!("{version:?} is not held");
+        };
+        assert!(reason.starts_with(says), "{reason}");
+        assert_eq!(launch_steps(&rig, &run), Vec::<String>::new());
+        assert!(creates(&rig).is_empty());
+    }
+    machine_with_claude_code(&mut rig, Some("99.0.0"));
+    assert_eq!(on_pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
+    assert!(!rig.steps(&run).contains(&ON_CODEX.to_owned()));
+}
+
+#[test]
+fn a_codex_run_starts_where_claude_code_is_too_old() {
+    let (mut rig, run) = claimed_on_codex();
+    machine_with_claude_code(&mut rig, Some("1.0.0"));
+    assert_eq!(on_pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
+    assert_eq!(launch_steps(&rig, &run)[1], ON_CODEX);
+}
+
+#[test]
+fn a_build_decided_on_claude_waits_for_a_machine_whose_claude_code_it_can_run() {
+    let (mut rig, run) = claimed_on_codex();
+    rig.settings.fleet.codex = None;
+    rig.step(&run, "launch-model opus");
+    rig.step(&run, "workspace-requested fac/8-1");
+    rig.settings.fleet.codex = Some(codex_choice());
+    machine_with_claude_code(&mut rig, None);
+    assert_eq!(
+        on_pass(&rig, &run),
+        StartStep::NeedsMachine {
+            reason: "mac: Claude Code version unknown".into()
+        }
+    );
+    assert!(creates(&rig).is_empty());
+}
+
+#[test]
+fn a_build_whose_workspace_is_made_is_not_held_for_its_agent_again() {
+    let (mut rig, run) = claimed_on_codex();
+    assert_eq!(on_pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
+    machine_takes_codex(&mut rig, AgentCan::default());
+    assert_eq!(on_pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
+    assert!(!waits_for_a_machine(&rig.ledger.read(&run).unwrap()));
 }
 
 #[test]

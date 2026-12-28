@@ -46,7 +46,7 @@ use super::round::{
 };
 use super::stuck::StuckCode;
 use super::{
-    Closing, Progress, RunContext, RunError, Stop, abandon, as_posted, end_own_merge,
+    Closing, Progress, RunContext, RunError, RunSettings, Stop, abandon, as_posted, end_own_merge,
     finish_building, finish_decision, finish_reason, go_stuck, machine_gone, moved_on_by_closing,
     newest_own, orphaned, progress_from, session_id, stop_session, stopped_for_sandbox,
     wind_up_orphaned, workspace_id,
@@ -83,7 +83,7 @@ use foundry_proto::factory::{
     AgentModel, DirectorDecision, DirectorDraft, DirectorRecord, DirectorState, DirectorStateName,
     DirectorStop, Provider, RunEvent, RunId, TurnMode,
 };
-use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
+use foundry_proto::ids::{SessionId, WorkspaceId};
 use foundry_proto::record::{Record, Workspace};
 use foundry_proto::settings::{SharedSettings, machine_name};
 
@@ -1883,32 +1883,40 @@ pub(crate) fn start_waits_for_its_machine(
 ) -> bool {
     build_target(seen).is_some_and(|target| {
         (seen.workspace.is_some() && ctx.not_heard(target).is_some())
-            || cannot_start_codex(ctx, seen, shared, target).is_some()
+            || cannot_start(ctx, seen, shared, target).is_some()
     })
 }
 
-fn codex_for<'c>(ctx: &'c RunContext<'_>, target: Target) -> Option<(&'c AgentModel, MachineId)> {
-    match target {
-        Target::Machine(machine) => Some((ctx.settings.fleet.codex.as_ref()?, machine)),
-        Target::Host(_) => None,
-    }
+fn new_build_choice(settings: &RunSettings) -> Option<(Provider, &AgentModel)> {
+    let codex = settings.fleet.codex.as_ref()?;
+    Some((Provider::Codex, codex))
 }
 
-fn cannot_start_codex(
+pub(crate) fn new_build_agent(settings: &RunSettings) -> Provider {
+    new_build_choice(settings).map_or(Provider::Claude, |(on, _)| on)
+}
+
+fn cannot_start(
     ctx: &RunContext<'_>,
     seen: &Seen,
     shared: &SharedSettings,
     target: Target,
 ) -> Option<String> {
-    if seen.workspace_requested.is_some() {
+    let Target::Machine(machine) = target else {
+        return None;
+    };
+    if seen.workspace.is_some() || super::round::unreachable_long(ctx, machine) {
         return None;
     }
-    let (_, machine) = codex_for(ctx, target)?;
-    if super::round::unreachable_long(ctx, machine) {
-        return None;
+    let on = match seen.workspace_requested {
+        Some(_) => agent_of(seen),
+        None => new_build_agent(ctx.settings),
+    };
+    if on.is_claude() {
+        return placing::cannot_run_claude_code(ctx.view, shared, machine);
     }
-    let who = placing::For::project(&ctx.project.fleet_login, shared, ctx.project.id)
-        .run_on(shared, Provider::Codex);
+    let who =
+        placing::For::project(&ctx.project.fleet_login, shared, ctx.project.id).run_on(shared, on);
     placing::cannot_run(ctx.view, shared, &who, machine)
 }
 
@@ -1930,7 +1938,7 @@ fn build(
     })?;
     let name = build_name(run);
     let found = find_build(ctx, run, seen, target)?;
-    if let Some(reason) = cannot_start_codex(ctx, seen, shared, target) {
+    if let Some(reason) = cannot_start(ctx, seen, shared, target) {
         open_machine_wait(ctx, run, CauseStep::Start)?;
         return Ok(StartStep::NeedsMachine { reason });
     }
@@ -2140,13 +2148,17 @@ fn record_decision(
         },
         cause,
     )?;
-    if let Some((codex, _)) = codex_for(ctx, target) {
+    let choice = match target {
+        Target::Machine(_) => new_build_choice(ctx.settings),
+        Target::Host(_) => None,
+    };
+    if let Some((provider, choice)) = choice {
         ctx.write_step(
             run,
             &Step::LaunchProvider {
-                provider: Provider::Codex,
-                model: codex.model.clone(),
-                effort: codex.effort.clone(),
+                provider,
+                model: choice.model.clone(),
+                effort: choice.effort.clone(),
             },
             cause,
         )?;
