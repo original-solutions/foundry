@@ -360,6 +360,8 @@ mod tests {
         use super::*;
         use crate::store::Op;
 
+        const A_PASS: usize = 50;
+
         fn expire_at_since(held: &mut Held) -> (Vec<SessionId>, Option<StoreError>) {
             expire(&mut held.store, held.me, SINCE, &HashSet::new())
         }
@@ -384,6 +386,7 @@ mod tests {
             let closed = held.closed_terminal();
             let dated = held.unsettled(closed, Some(SINCE));
             let undated = held.unsettled(closed, None);
+            held.rewrite(undated, |body| body.state = SessionState::Failed);
 
             let (deleted, failure) = expire_at_since(&mut held);
 
@@ -498,6 +501,40 @@ mod tests {
             assert!(failure.is_some_and(|error| is_busy(&error)));
             assert_eq!(held.kept(), vec![id]);
             assert_eq!(expire_at_since(&mut held).0, vec![id]);
+        }
+
+        #[test]
+        fn a_backlog_goes_fifty_a_pass_with_the_oldest_records_first() {
+            let mut held = Held::new();
+            held.in_a_workspace(true);
+            let closed = held.closed_terminal();
+            let ids: Vec<_> = (0..A_PASS + 1)
+                .map(|_| held.unsettled(closed, None))
+                .collect();
+
+            let (deleted, failure) = expire_at_since(&mut held);
+
+            assert_eq!(deleted, ids[..A_PASS]);
+            assert!(failure.is_none());
+            assert_eq!(held.kept(), ids[A_PASS..]);
+            assert_eq!(expire_at_since(&mut held).0, ids[A_PASS..]);
+        }
+
+        #[test]
+        fn sessions_that_are_kept_do_not_use_up_a_pass() {
+            let mut held = Held::new();
+            let closed = held.closed_terminal();
+            held.in_a_workspace(false);
+            for _ in 0..A_PASS {
+                held.unsettled(closed, None);
+            }
+            held.in_a_workspace(true);
+            let last = held.unsettled(closed, None);
+
+            let (deleted, failure) = expire_at_since(&mut held);
+
+            assert_eq!(deleted, vec![last]);
+            assert!(failure.is_none());
         }
 
         #[test]
