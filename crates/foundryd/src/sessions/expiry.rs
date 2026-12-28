@@ -39,6 +39,21 @@ fn terminal_kept(store: &Store, body: &Session) -> Result<bool, StoreError> {
     }
 }
 
+fn workspace_kept(store: &Store, body: &Session) -> Result<bool, StoreError> {
+    match store.workspace(body.workspace) {
+        Ok(workspace) => Ok(matches!(workspace, Some(w) if !w.deleted)),
+        Err(error) if is_busy(&error) => Err(error),
+        Err(error) => {
+            tracing::warn!(session = %body.id, %error, "the session's workspace cannot be read, so the session is not expired");
+            Ok(true)
+        }
+    }
+}
+
+fn kept(store: &Store, body: &Session) -> Result<bool, StoreError> {
+    Ok(terminal_kept(store, body)? || (!settled(body) && workspace_kept(store, body)?))
+}
+
 fn expire(
     store: &mut Store,
     me: MachineId,
@@ -52,10 +67,13 @@ fn expire(
     };
     for record in records {
         let body = record.body;
-        if !settled(&body) || !past_window(body.since, now) || live.contains(&body.id) {
+        if !body.state.is_ended() || live.contains(&body.id) {
             continue;
         }
-        match terminal_kept(store, &body) {
+        if settled(&body) && !past_window(body.since, now) {
+            continue;
+        }
+        match kept(store, &body) {
             Ok(true) => continue,
             Ok(false) => {}
             Err(error) => return (deleted, Some(error)),
@@ -98,7 +116,7 @@ impl Inner {
             Err(error) => (Vec::new(), Some(error.to_string())),
         };
         for id in &deleted {
-            tracing::info!(session = %id, "a settled session expired and its record was deleted");
+            tracing::info!(session = %id, "an ended session expired and its record was deleted");
         }
         let (data, gone) = (self.data.clone(), deleted);
         let _ = super::blocking(move || {
@@ -107,7 +125,7 @@ impl Inner {
         })
         .await;
         if let Some(error) = failure {
-            tracing::warn!(%error, "the rest of the settled sessions could not be expired this pass");
+            tracing::warn!(%error, "the rest of the ended sessions could not be expired this pass");
         }
     }
 }
