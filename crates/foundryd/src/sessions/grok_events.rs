@@ -1177,7 +1177,7 @@ mod tests {
         }
 
         #[test]
-        fn it_is_a_notification_so_a_factory_session_keeps_it_as_one_of_claudes() {
+        fn it_is_a_notification_as_a_question_of_claude_is() {
             is_a_notification(&mut Session::working());
         }
 
