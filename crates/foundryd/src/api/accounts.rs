@@ -370,7 +370,7 @@ async fn started(
         }))
         .into_response(),
         Err(SignInError::GrokUnset) => grok_shut().into_response(),
-        Err(cause @ (SignInError::NoCodex | SignInError::NoAntigravity | SignInError::NoGrok)) => {
+        Err(cause @ SignInError::NoGrok) => {
             error(StatusCode::SERVICE_UNAVAILABLE, cause.to_string())
         }
         Err(cause @ SignInError::Order(NotOrdered::Refused(_))) => {
@@ -1896,19 +1896,14 @@ mod agent_providers {
         }
 
         #[tokio::test]
-        async fn a_machine_without_agy_answers_503_and_says_to_install_it() {
+        async fn a_machine_without_agy_opens_the_terminal_that_installs_it() {
             let rig = Rig::new();
             rig.agy.is_removed();
 
             let (status, answer) = answered(&rig, br#"{"provider":"antigravity"}"#).await;
 
-            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-            assert_eq!(
-                answer,
-                serde_json::json!({ "error": "Antigravity is not installed on this machine. Install it there, then start the sign-in again." })
-            );
-            assert!(rig.desk.opened_nothing());
-            rig.assert_nothing_kept();
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            assert!(!rig.desk.opened_nothing());
         }
 
         #[tokio::test]
@@ -2125,7 +2120,7 @@ mod agent_providers {
             }
 
             #[tokio::test]
-            async fn both_kinds_of_sign_in_answer_503_and_say_to_install_codex() {
+            async fn both_kinds_of_sign_in_open_a_terminal_when_codex_is_missing() {
                 for body in [
                     br#"{"provider":"codex","label":"Work"}"#.as_slice(),
                     br#"{"provider":"codex","label":"Work","device_auth":true}"#,
@@ -2135,12 +2130,8 @@ mod agent_providers {
 
                     let (status, said) = asked(&rig, body).await;
 
-                    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-                    assert_eq!(
-                        said,
-                        serde_json::json!({ "error": "Codex is not installed on this machine. Install it there, then start the sign-in again." })
-                    );
-                    assert!(opened(&rig).is_empty());
+                    assert_eq!(status, StatusCode::OK, "{said}");
+                    assert_eq!(opened(&rig).len(), 1);
                     assert!(rig.records().is_empty());
                 }
             }

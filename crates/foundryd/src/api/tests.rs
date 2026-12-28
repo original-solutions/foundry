@@ -259,6 +259,9 @@ impl Daemon {
                     "--script".into(),
                     script_path.to_string_lossy().into_owned(),
                 ]),
+                installers: Some(crate::cli_install::Installers::stand_in(
+                    &home.path().join("install.sh"),
+                )),
                 sign_in: Some(vec!["false".into()]),
                 dialer: Some(dials.clone()),
                 host_names: Some(names.iter().map(|n| (*n).to_owned()).collect()),
