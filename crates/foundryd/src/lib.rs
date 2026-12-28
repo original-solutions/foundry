@@ -3,6 +3,7 @@
 use std::process::ExitCode;
 
 pub mod accounts;
+pub mod antigravity;
 pub mod api;
 pub mod attention;
 pub mod base64;
