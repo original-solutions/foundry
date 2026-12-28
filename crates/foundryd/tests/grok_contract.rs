@@ -21,6 +21,16 @@ use foundryd::sessions::claude::write_curl_config;
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 
+#[expect(
+    dead_code,
+    reason = "the Codex and Antigravity contract tests use the rest"
+)]
+mod contract_support;
+
+use contract_support::{
+    git, on_path, plain, printable, printable_word, send_all, terminal_replies, write,
+};
+
 const SWITCH: &str = "FOUNDRY_GROK_CONTRACT";
 const SIGNED_IN: &str = "FOUNDRY_GROK_CONTRACT_HOME";
 const MODEL: &str = "FOUNDRY_GROK_CONTRACT_MODEL";
@@ -267,66 +277,11 @@ fn placeholder(text: &str) -> String {
     }
 }
 
-fn of_a_word(c: char) -> bool {
-    c.is_ascii_alphanumeric() || "-_.+@%".contains(c)
-}
-
-fn printable(text: &str) -> String {
-    let mut out = text.to_string();
-    if let Some(home) = std::env::var("HOME").ok().filter(|home| home.len() > 1) {
-        out = out.replace(&home, "~");
-    }
-    let mut clean = String::with_capacity(out.len());
-    let mut rest = out.as_str();
-    while let Some(at) = rest.find(of_a_word) {
-        let (between, after) = rest.split_at(at);
-        let end = after.find(|c| !of_a_word(c)).unwrap_or(after.len());
-        let (word, after) = after.split_at(end);
-        clean.push_str(between);
-        clean.push_str(&printable_word(word));
-        rest = after;
-    }
-    clean + rest
-}
-
-fn printable_word(word: &str) -> String {
-    if let Some((name, host)) = word.split_once('@')
-        && !name.is_empty()
-        && host.contains('.')
-    {
-        return "<address>".to_string();
-    }
-    let begins = |at: &usize| {
-        let before = &word[..*at];
-        !before.ends_with(|c: char| c.is_ascii_alphanumeric()) || ["n", "r", "t"].contains(&before)
-    };
-    let key = ["sk-", "xai-", "eyJ"]
-        .iter()
-        .flat_map(|start| word.match_indices(start).map(|(at, _)| at))
-        .filter(begins)
-        .min();
-    if let Some(at) = key.filter(|at| word.len() - at >= 12) {
-        return format!("{}<removed>", &word[..at]);
-    }
-    let opaque = word
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .any(|run| {
-            run.len() >= 40
-                && run.contains(|c: char| c.is_ascii_digit())
-                && run.contains(|c: char| c.is_ascii_uppercase())
-                && run.contains(|c: char| c.is_ascii_lowercase())
-        });
-    if opaque {
-        return "<removed>".to_string();
-    }
-    word.to_string()
-}
-
 static TAKEN: AtomicBool = AtomicBool::new(false);
 static HELD: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn show(text: &str) {
-    show_clean(printable(text));
+    show_clean(printable(text, &[]));
 }
 
 fn show_clean(text: String) {
@@ -335,99 +290,6 @@ fn show_clean(text: String) {
     } else {
         println!("{text}");
     }
-}
-
-fn write(path: &Path, text: &str) {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, text).unwrap();
-}
-
-fn git(folder: &Path, args: &[&str]) -> String {
-    let done = Command::new("git")
-        .args(["-c", "user.name=foundry"])
-        .args(["-c", "user.email=foundry@example.invalid"])
-        .args(["-c", "commit.gpgsign=false"])
-        .args(args)
-        .current_dir(folder)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .output()
-        .unwrap();
-    let said = String::from_utf8_lossy(&done.stderr);
-    assert!(done.status.success(), "git {args:?}: {said}");
-    String::from_utf8_lossy(&done.stdout).trim().to_string()
-}
-
-fn on_path(name: &str) -> PathBuf {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path)
-        .map(|folder| folder.join(name))
-        .find(|file| file.is_file())
-        .unwrap_or_else(|| panic!("the contract needs `{name}` on PATH"))
-}
-
-fn plain(bytes: &[u8]) -> String {
-    let text = String::from_utf8_lossy(bytes);
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '\x1b' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('[') => {
-                if chars.by_ref().any(|c| ('@'..='~').contains(&c)) {
-                    out.push(' ');
-                }
-            }
-            Some(']') => {
-                while let Some(c) = chars.next() {
-                    if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
-                        break;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    out
-}
-
-fn terminal_replies(kept: &mut Vec<u8>, chunk: &[u8]) -> Vec<u8> {
-    const QUERIES: [(&[u8], &[u8]); 2] = [(b"\x1b[6n", b"\x1b[1;1R"), (b"\x1b[c", b"\x1b[?62c")];
-    let old = kept.len();
-    kept.extend_from_slice(chunk);
-    let mut replies = Vec::new();
-    for start in 0..kept.len() {
-        for (query, reply) in QUERIES {
-            if kept[start..].starts_with(query) && start + query.len() > old {
-                replies.extend_from_slice(reply);
-            }
-        }
-    }
-    kept.drain(..kept.len().saturating_sub(3));
-    replies
-}
-
-fn send_all(mut master: &File, bytes: &[u8]) -> io::Result<()> {
-    let until = Instant::now() + Duration::from_secs(10);
-    let mut sent = 0;
-    while sent < bytes.len() {
-        match master.write(&bytes[sent..]) {
-            Ok(n) => sent += n,
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                if Instant::now() >= until {
-                    return Err(io::ErrorKind::TimedOut.into());
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(())
 }
 
 struct Terminal {
@@ -2385,7 +2247,7 @@ mod rig {
         );
         let expected = "grok 1.0.116 (a1b2c3d) in ~/.grok, <address>: \
                         account_id 7, <removed>";
-        assert_eq!(printable(&said), expected);
+        assert_eq!(printable(&said, &[]), expected);
     }
 
     #[test]
@@ -2405,7 +2267,7 @@ mod rig {
         ];
         for (word, expected) in cases {
             assert_eq!(
-                printable(&format!("it said {word} twice")),
+                printable(&format!("it said {word} twice"), &[]),
                 format!("it said {expected} twice")
             );
         }
@@ -2869,7 +2731,7 @@ mod shared_helpers {
             let key = format!("{start}abcdefghijkl");
             assert!(key.len() < 40);
             assert_eq!(
-                printable(&format!("key={key}, and {start}")),
+                printable(&format!("key={key}, and {start}"), &[]),
                 format!("key=<removed>, and {start}")
             );
         }
@@ -2878,7 +2740,10 @@ mod shared_helpers {
     #[test]
     fn a_key_with_a_percent_code_or_stars_is_removed_whole() {
         for key in ["xai-0123456789ab%2Ftail", "sk-proj-********tail"] {
-            assert_eq!(printable(&format!("it said {key}")), "it said <removed>");
+            assert_eq!(
+                printable(&format!("it said {key}"), &[]),
+                "it said <removed>"
+            );
         }
     }
 
