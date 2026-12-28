@@ -275,6 +275,7 @@ fn target(path: &str) -> Option<Target> {
         | ["machines", id, "github", "default"]
         | ["machines", id, "accounts", "sign-in"]
         | ["machines", id, "accounts", "sign-in", _]
+        | ["machines", id, "accounts", "sign-in", _, "cancel"]
         | ["machines", id, "accounts", "key"]
         | ["machines", id, "github", "sign-in"]
         | ["machines", id, "github", "sign-in", _]

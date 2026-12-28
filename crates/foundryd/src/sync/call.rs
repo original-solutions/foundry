@@ -121,6 +121,7 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         ["", "api", "machines", _, "storage" | "cleanups"] => STORAGE_SINCE,
         ["", "api", "machines", _, "accounts", "sign-in"]
         | ["", "api", "machines", _, "accounts", "sign-in", _]
+        | ["", "api", "machines", _, "accounts", "sign-in", _, "cancel"]
         | ["", "api", "machines", _, "secrets", "clear"] => ACCOUNTS_SINCE,
         ["", "api", "machines", _, "accounts", "key"] => AGENT_PROVIDERS_SINCE,
         // A project's host setting, which only a build at the hosts' protocol serves.
