@@ -296,7 +296,7 @@ async fn started(
     let started = match asked {
         Asked::Claude => sign_ins.start().await,
         Asked::Codex { label, device_auth } => sign_ins.start_codex(&label, device_auth).await,
-        Asked::Antigravity => return antigravity_shut().into_response(),
+        Asked::Antigravity => sign_ins.start_antigravity().await,
     };
     match started {
         Ok((sign_in, terminal)) => Json(serde_json::json!({
@@ -1538,6 +1538,120 @@ mod agent_providers {
         }
     }
 
+    mod antigravity_route {
+        use foundry_proto::ids::TerminalId;
+
+        use super::*;
+        use crate::accounts::antigravity_sign_in::{EMAIL, Rig};
+        use crate::accounts::{ANTIGRAVITY_NOT_SIGNED_IN, Outcome};
+        use crate::factory::held::tests::antigravity_agent::{Machine, signed_in, signed_out};
+        use crate::test_log::Logged;
+
+        async fn answered(rig: &Rig, body: &[u8]) -> (StatusCode, serde_json::Value) {
+            let response = started(&rig.sign_ins, body, false, true).await;
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            (status, serde_json::from_slice(&body).unwrap())
+        }
+
+        async fn opened(rig: &Rig) -> (AccountId, TerminalId, String) {
+            let (status, body) = answered(rig, br#"{"provider":"antigravity"}"#).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body.as_object().unwrap().len(), 2, "{body}");
+            let id = |name: &str| body[name].as_str().unwrap().parse().unwrap();
+            rig.agy.is_up().await;
+            (
+                AccountId(id("sign_in")),
+                TerminalId(id("terminal")),
+                body.to_string(),
+            )
+        }
+
+        fn machine(rig: &Rig) -> Machine {
+            Machine::new(
+                rig.store.clone(),
+                rig.me,
+                rig.agy.command(),
+                rig.sign_ins.agy_changed(),
+            )
+        }
+
+        #[tokio::test]
+        async fn a_person_signs_in_and_the_machine_says_so() {
+            let rig = Rig::new();
+            let machine = machine(&rig);
+            machine.holds(&[signed_out()]).await;
+            let (sign_in, terminal, _) = opened(&rig).await;
+
+            rig.agy.signs_in();
+            machine.holds(&[signed_in()]).await;
+            assert_eq!(rig.sign_ins.outcome(sign_in), Some(Outcome::Pending));
+            rig.desk.types_exit(terminal).await;
+
+            assert_eq!(
+                serde_json::to_value(rig.outcome(sign_in).await).unwrap(),
+                serde_json::json!({ "state": "machine_signed_in" })
+            );
+            machine.holds(&[signed_in()]).await;
+            rig.assert_nothing_kept();
+        }
+
+        #[tokio::test]
+        async fn a_person_who_cancels_changes_nothing() {
+            let rig = Rig::new();
+            let machine = machine(&rig);
+            let (sign_in, terminal, _) = opened(&rig).await;
+
+            rig.desk.ends(terminal);
+
+            assert_eq!(
+                rig.outcome(sign_in).await,
+                Outcome::Failed {
+                    reason: ANTIGRAVITY_NOT_SIGNED_IN.to_owned()
+                }
+            );
+            machine.holds(&[signed_out()]).await;
+            rig.assert_nothing_kept();
+        }
+
+        #[tokio::test]
+        async fn no_email_address_is_in_a_record_an_answer_or_a_log_line() {
+            let logged = Logged::everywhere();
+            let rig = Rig::new();
+            let machine = machine(&rig);
+            let (sign_in, terminal, answer) = opened(&rig).await;
+            rig.agy.signs_in();
+            rig.agy.is_asked_again().await;
+            rig.desk.types_exit(terminal).await;
+            let outcome = serde_json::to_string(&rig.outcome(sign_in).await).unwrap();
+            machine.holds(&[signed_in()]).await;
+
+            for said in [answer, outcome, machine.record(), logged.text()] {
+                assert!(!said.contains(EMAIL), "{said}");
+            }
+            rig.assert_nothing_kept();
+        }
+
+        #[tokio::test]
+        async fn a_label_or_a_device_auth_is_refused_and_opens_nothing() {
+            for body in [
+                br#"{"provider":"antigravity","label":"Work"}"#.as_slice(),
+                br#"{"provider":"antigravity","device_auth":true}"#,
+            ] {
+                let rig = Rig::new();
+
+                let (status, answer) = answered(&rig, body).await;
+
+                assert!(status.is_client_error(), "{status} {answer}");
+                assert!(answer["error"].is_string(), "{answer}");
+                assert!(rig.desk.opened_nothing());
+                rig.assert_nothing_kept();
+            }
+        }
+    }
+
     mod codex_route {
         use super::*;
         use crate::accounts::Outcome;
@@ -1724,21 +1838,19 @@ mod antigravity {
     }
 
     #[tokio::test]
-    async fn neither_a_shut_nor_an_open_route_starts_a_terminal_yet() {
+    async fn a_shut_route_starts_no_terminal() {
         use crate::accounts::codex_sign_in::Rig;
 
-        for open in [false, true] {
-            let rig = Rig::new();
-            let response = started(&rig.sign_ins, BARE, true, open).await;
-            assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-                .await
-                .unwrap();
-            assert_eq!(
-                serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-                serde_json::json!({ "error": SHUT })
-            );
-            assert!(rig.plain.opened.lock().unwrap().is_empty());
-        }
+        let rig = Rig::new();
+        let response = started(&rig.sign_ins, BARE, true, false).await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({ "error": SHUT })
+        );
+        assert!(rig.plain.opened.lock().unwrap().is_empty());
     }
 }

@@ -338,6 +338,7 @@ pub(crate) struct NodeConfig {
 pub(crate) struct Seams {
     pub claude: Option<Vec<String>>,
     pub codex: Option<Vec<String>>,
+    pub agy: Option<Vec<String>>,
     pub sign_in: Option<Vec<String>>,
     pub dialer: Option<Arc<dyn crate::sync::Dialer>>,
     pub host_names: Option<Vec<String>>,
@@ -561,6 +562,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     let factory_lessons = lessons.sender();
     let claude = seams.claude.unwrap_or_else(|| vec!["claude".into()]);
     let codex = seams.codex.unwrap_or_else(|| vec!["codex".into()]);
+    let agy = seams.agy.unwrap_or_else(|| vec!["agy".into()]);
     let sessions = Sessions::new(
         me,
         store.clone(),
@@ -644,7 +646,9 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         terminals.clone(),
         coordinator.clone(),
     )
-    .with_codex(codex.clone());
+    .with_codex(codex.clone())
+    .with_agy(agy.clone());
+    let agy_watch = crate::factory::held::AntigravityWatch::new(agy, sign_ins.agy_changed());
     let sign_in_reconcile = sign_ins.clone().keep_order();
     #[cfg(test)]
     let held_sign_ins = sign_ins.clone();
@@ -893,6 +897,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 sessions.link_check(),
                 claude,
                 codex,
+                agy_watch,
                 home.clone(),
                 freshness.clone(),
             )),
@@ -2375,6 +2380,65 @@ mod tests {
             let home = other.path();
             let node = built_with(home, home.join("foundry-holder"), None, seams).await;
             assert_runs_codex_as(&node, &named);
+        }
+
+        mod the_antigravity_command {
+            use super::*;
+            use crate::accounts::antigravity_sign_in::{StandIn, until};
+            use crate::factory::held::tests::antigravity_agent::{signed_in, signed_out};
+
+            #[tokio::test]
+            async fn is_agy_unless_a_seam_names_another() {
+                let dir = tempfile::tempdir().unwrap();
+                make_home(&dir.path().join("data")).unwrap();
+                let node = built(dir.path()).await;
+                assert_eq!(node.sign_ins.agy(), Some(["agy".to_owned()].as_slice()));
+
+                let other = tempfile::tempdir().unwrap();
+                make_home(&other.path().join("data")).unwrap();
+                let named = vec!["fake-agy".to_owned(), "--script".to_owned()];
+                let seams = Seams {
+                    agy: Some(named.clone()),
+                    ..Seams::default()
+                };
+                let home = other.path();
+                let node = built_with(home, home.join("foundry-holder"), None, seams).await;
+                assert_eq!(node.sign_ins.agy(), Some(named.as_slice()));
+            }
+
+            #[tokio::test]
+            async fn is_read_again_at_once_when_a_built_nodes_sign_in_says_it_changed() {
+                let dir = tempfile::tempdir().unwrap();
+                let home = dir.path();
+                make_home(&home.join("data")).unwrap();
+                let agy = StandIn::new(home);
+                let seams = Seams {
+                    claude: Some(vec!["false".into()]),
+                    codex: Some(vec![home.join("no-codex").display().to_string()]),
+                    agy: Some(agy.command()),
+                    ..Seams::default()
+                };
+                let node = built_with(home, home.join("foundry-holder"), None, seams).await;
+                let (_, watch) = node
+                    .services
+                    .into_iter()
+                    .find(|(name, _)| *name == "the logins and skill this machine holds")
+                    .unwrap();
+                let watch = tokio::spawn(watch);
+                let agents = || {
+                    let held = node.store.lock().unwrap().held(node.me).unwrap();
+                    held.map(|held| held.agents)
+                };
+                until("signed out", || agents() == Some(vec![signed_out()])).await;
+
+                agy.signs_in();
+                node.sign_ins
+                    .agy_changed()
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+
+                until("signed in", || agents() == Some(vec![signed_in()])).await;
+                watch.abort();
+            }
         }
 
         #[tokio::test]
