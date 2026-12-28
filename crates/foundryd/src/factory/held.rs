@@ -249,6 +249,7 @@ struct CodexWatch {
     read: CodexKept,
     running: Option<tokio::task::JoinHandle<Result<CodexRead, String>>>,
     models_unable: Option<String>,
+    seat_unable: Option<String>,
 }
 
 impl CodexWatch {
@@ -259,6 +260,7 @@ impl CodexWatch {
             read: CodexKept::default(),
             running: None,
             models_unable: None,
+            seat_unable: None,
         }
     }
 
@@ -267,6 +269,7 @@ impl CodexWatch {
             self.read = CodexKept::default();
             self.running = None;
             self.models_unable = None;
+            self.seat_unable = None;
             return;
         };
         if self.running.is_none() && self.read.due(now, &found) {
@@ -287,13 +290,14 @@ impl CodexWatch {
     async fn read_finished(&mut self, now: Duration) {
         if let Some(done) = self.running.take_if(|running| running.is_finished()) {
             let read = joined("the read of codex", done.await);
-            let mut models_failed = false;
+            let mut partly_failed = false;
             if let Ok(read) = &read {
                 self.note_models(read.models.as_ref().err());
-                models_failed = read.models.is_err();
+                self.note_seat(&read.seat);
+                partly_failed = read.models.is_err() || !read.seat.can;
             }
             self.read.read(read, now);
-            if models_failed {
+            if partly_failed {
                 self.read.next_at = Some(now + UNKNOWN_AFTER);
             }
         }
@@ -309,6 +313,20 @@ impl CodexWatch {
                 tracing::info!("the models Codex offers can be read again");
             }
             _ => {}
+        }
+    }
+
+    fn note_seat(&mut self, seat: &AgentCan) {
+        if seat.can {
+            if self.seat_unable.take().is_some() {
+                tracing::info!("Codex can hold a council seat on this machine again");
+            }
+            return;
+        }
+        let why = seat.why.clone().unwrap_or_default();
+        if self.seat_unable.as_ref() != Some(&why) {
+            tracing::warn!(%why, "Codex cannot hold a council seat on this machine");
+            self.seat_unable = Some(why);
         }
     }
 
@@ -3549,6 +3567,33 @@ mod tests {
             };
 
             agents_become(&rig, &[wanted]).await;
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_failed_seat_check_is_warned_once_and_tried_again_after_a_minute() {
+            let logged = crate::test_log::Logged::everywhere();
+            let dir = tempfile::tempdir().unwrap();
+            let check = dir.path().join("seat-check");
+            std::fs::write(&check, "echo 'no namespace 2158' >&2; exit 1").unwrap();
+            let models = printing(dir.path(), PRINTED);
+            stand_in(dir.path(), VERSION, &models);
+            let rig = rig_running(dir);
+            polled(|| agents(&rig).len() == 1).await;
+            assert!(!agents(&rig)[0].seat.can);
+            checks(&rig, 1).await;
+            assert_eq!(calls(rig.dir.path()).len(), 2, "not tried at each check");
+            read_after(&rig, UNKNOWN_AFTER, 4).await;
+            assert!(!agents(&rig)[0].seat.can);
+            let warnings: Vec<String> = logged
+                .warnings()
+                .into_iter()
+                .filter(|line| line.contains("no namespace 2158"))
+                .collect();
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+
+            std::fs::remove_file(&check).unwrap();
+            read_after(&rig, UNKNOWN_AFTER, 6).await;
+            assert_eq!(agents(&rig), [codex("0.179.0", listed())]);
         }
 
         #[tokio::test(start_paused = true)]
