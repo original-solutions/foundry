@@ -158,7 +158,7 @@ describe("the composer on Grok", () => {
     daemon();
     await show();
     await screen.findByRole("combobox", { name: "Machine" });
-    fireEvent.change(screen.getByRole("combobox", { name: "Machine" }), { target: { value: "" } });
+    fireEvent.change(screen.getByRole("combobox", { name: "Machine" }), { target: { value: "choose" } });
     const popover = await openPicker();
     expect(popover.queryByRole("button", { name: "Grok" })).toBeNull();
   });

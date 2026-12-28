@@ -114,10 +114,9 @@ describe("New Session on Grok", () => {
     const { dialog, popover } = await onGrok();
     fireEvent.change(popover.getByRole("textbox", { name: "Model" }), { target: { value: " grok-next " } });
     const effort = popover.getByRole("combobox", { name: "Effort" });
-    fireEvent.click(effort);
-    const offered = (await screen.findAllByRole("option")).map((option) => option.textContent?.toLowerCase());
-    expect(offered).toEqual([...EFFORTS]);
-    fireEvent.click(screen.getByRole("option", { name: /^max$/i }));
+    const offered = within(effort).getAllByRole("option").map((option) => option.textContent?.toLowerCase());
+    expect(offered).toEqual(["auto", ...EFFORTS]);
+    fireEvent.change(effort, { target: { value: "max" } });
     expect(await sent(dialog, calls)).toEqual({ model: "grok-next", provider: "grok", effort: "max", account: "grok/home" });
   });
 
