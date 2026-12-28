@@ -494,11 +494,11 @@ async fn decided(
     if !matches!(hook, Hook::PreToolUse | Hook::PreSkillShellCommand) {
         return None;
     }
-    if live.provider == Provider::Codex {
-        return None;
-    }
     let payload = payload.clone();
     if let Some((worktree, folder)) = inner.seat_roots(live.id) {
+        if live.provider == Provider::Codex {
+            return None;
+        }
         let config = live
             .account_dir
             .clone()
@@ -599,7 +599,23 @@ pub(super) fn seat_decision(
     }
 }
 
-const PATH_FREE: [&str; 13] = [
+const PATCHED: [&str; 4] = [
+    "*** Add File: ",
+    "*** Update File: ",
+    "*** Delete File: ",
+    "*** Move to: ",
+];
+
+fn patched(patch: &str) -> impl Iterator<Item = &str> {
+    patch.lines().filter_map(|line| {
+        let named = PATCHED
+            .iter()
+            .find_map(|header| line.strip_prefix(header))?;
+        Some(named.trim_end())
+    })
+}
+
+const PATH_FREE: [&str; 15] = [
     "TodoWrite",
     "WebSearch",
     "Agent",
@@ -613,6 +629,8 @@ const PATH_FREE: [&str; 13] = [
     "TaskOutput",
     "TaskStop",
     "BashOutput",
+    "update_plan",
+    "write_stdin",
 ];
 
 fn stuck_naming(what: &str) -> String {
@@ -665,14 +683,30 @@ fn tool_decision(
             })
     };
     match tool {
-        "Bash" | "Edit" | "Write" | "NotebookEdit" if !reach.sandboxed => Err(format!(
-            "This session only reads: it runs no command and writes no file, so {tool} was refused. \
+        "Bash" | "Edit" | "Write" | "NotebookEdit" | "apply_patch" if !reach.sandboxed => {
+            Err(format!(
+                "This session only reads: it runs no command and writes no file, so {tool} was refused. \
              Read instead: {}",
-            stuck_naming("tool")
-        )),
+                stuck_naming("tool")
+            ))
+        }
         "Edit" | "Write" => paths.written(named("file_path")?).map(|()| None),
         "NotebookEdit" => paths.written(named("notebook_path")?).map(|()| None),
+        "apply_patch" => {
+            let mut files = patched(named("command")?).peekable();
+            if files.peek().is_none() {
+                return Err(format!(
+                    "This apply_patch call names no file, so it was refused. Name each file in its \
+                     own header line: {}",
+                    stuck_naming("path")
+                ));
+            }
+            files
+                .try_for_each(|file| paths.written(file))
+                .map(|()| None)
+        }
         "Read" => paths.read(named("file_path")?).map(|()| None),
+        "view_image" => paths.read(named("path")?).map(|()| None),
         "Grep" => {
             named("pattern")?;
             paths.searched(input.get("path")).map(|_| None)
