@@ -1,8 +1,44 @@
+use std::collections::BTreeSet;
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
-use super::SessionError;
+use serde_json::{Map, Value, json};
+
+use super::state::Hook;
+use super::{SessionError, claude, codex};
 
 pub const HOOK_CONFIG: &str = "FOUNDRY_HOOK_CONFIG";
+
+const HOME: &str = "GROK_HOME";
+const SET: [(&str, &str); 6] = [
+    ("GROK_SHARED_DAEMON", "0"),
+    ("GROK_DISABLE_AUTOUPDATER", "1"),
+    ("GROK_RESUME_CUT_OFF_TURN", "0"),
+    ("GROK_ASK_USER_QUESTION_TIMEOUT_ENABLED", "0"),
+    ("GROK_CLAUDE_HOOKS_ENABLED", "0"),
+    ("GROK_CURSOR_HOOKS_ENABLED", "0"),
+];
+const PREFIXES: [&str; 3] = ["GROK_", "XAI_", "CURSOR_"];
+
+const EVENTS: [Hook; 8] = [
+    Hook::SessionStart,
+    Hook::UserPromptSubmit,
+    Hook::PreToolUse,
+    Hook::PostToolUse,
+    Hook::Notification,
+    Hook::Stop,
+    Hook::StopFailure,
+    Hook::SessionEnd,
+];
+const EVENTS_OF_GROK: [&str; 2] = ["PostToolUseFailure", "StopCancelled"];
+const ENTRY_SECONDS: u32 = 3;
+const SCRIPT: &str = r#"#!/bin/sh
+p=$(cat)
+[ -n "$FOUNDRY_HOOK_CONFIG" ] || exit 0
+printf '%s' "$p" | curl -q -sS -m 2 -K "$FOUNDRY_HOOK_CONFIG" -X POST --data-binary @- >/dev/null 2>&1
+exit 0
+"#;
 
 #[derive(Default)]
 pub struct Launch {
@@ -15,31 +51,105 @@ pub struct Launch {
 
 impl Launch {
     pub fn argv(&self, command: &[String]) -> Vec<String> {
-        command.to_vec()
+        let mut argv = command.to_vec();
+        argv.extend(["--trust", "--permission-mode", "bypassPermissions"].map(String::from));
+        for (flag, value) in [
+            ("-m", &self.model),
+            ("--effort", &self.effort),
+            ("--rules", &self.lessons),
+            ("--resume", &self.conversation),
+        ] {
+            argv.extend(value.iter().flat_map(|value| [flag.into(), value.clone()]));
+        }
+        argv.extend(self.first.clone());
+        argv
     }
 }
 
-pub fn first_message(prompt: &str, _path: &Path) -> Result<String, SessionError> {
-    Ok(prompt.to_owned())
+pub fn first_message(prompt: &str, path: &Path) -> Result<String, SessionError> {
+    let is_an_argument = !prompt.contains(['\n', '\r'])
+        && prompt.chars().count() <= claude::LINE_AT_MOST
+        && prompt.contains(' ')
+        && !prompt.starts_with('-');
+    if is_an_argument {
+        return Ok(prompt.to_owned());
+    }
+    let name = path.to_string_lossy();
+    if name.contains(['\n', '\r']) {
+        return Err(SessionError::PromptLine);
+    }
+    claude::write_new_private(path, prompt.as_bytes())?;
+    Ok(format!("Read the file {name} and follow it."))
 }
 
-pub fn env(_home: &Path) -> Vec<(String, String)> {
-    Vec::new()
+pub fn env(home: &Path) -> Vec<(String, String)> {
+    let mut set = vec![(HOME.to_owned(), home.to_string_lossy().into_owned())];
+    set.extend(SET.map(|(name, value)| (name.to_owned(), value.to_owned())));
+    set
 }
 
-pub fn wrapped(argv: Vec<String>, _set: &[(String, String)]) -> Vec<String> {
-    argv
+pub fn wrapped(argv: Vec<String>, set: &[(String, String)]) -> Vec<String> {
+    let inherited: Vec<String> = std::env::vars_os()
+        .map(|(name, _)| name.to_string_lossy().into_owned())
+        .filter(|name| {
+            name == HOOK_CONFIG || PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+        })
+        .collect();
+    let removed: BTreeSet<&str> = codex::REMOVED
+        .into_iter()
+        .chain(inherited.iter().map(String::as_str))
+        .filter(|name| set.iter().all(|(set, _)| set != name))
+        .collect();
+    claude::without(&Vec::from_iter(removed), argv)
 }
 
-pub fn write_hooks(_home: &Path) -> Result<(), SessionError> {
-    Ok(())
+pub fn write_hooks(home: &Path) -> Result<(), SessionError> {
+    let folder = home.join("hooks");
+    keep(&folder, "foundry.sh", SCRIPT.as_bytes(), 0o755)?;
+    let hooks = format!("{:#}\n", hooks());
+    keep(&folder, "foundry.json", hooks.as_bytes(), 0o600)
+}
+
+fn hooks() -> Value {
+    let entry = json!([{"hooks": [
+        {"type": "command", "command": "./foundry.sh", "timeout": ENTRY_SECONDS},
+    ]}]);
+    let events: Map<String, Value> = EVENTS
+        .into_iter()
+        .filter_map(Hook::name)
+        .chain(EVENTS_OF_GROK)
+        .map(|event| (event.to_owned(), entry.clone()))
+        .collect();
+    json!({"hooks": events})
+}
+
+fn keep(folder: &Path, name: &str, bytes: &[u8], mode: u32) -> Result<(), SessionError> {
+    let path = folder.join(name);
+    let is_kept = std::fs::read(&path).is_ok_and(|kept| kept == bytes)
+        && std::fs::metadata(&path).is_ok_and(|kept| kept.permissions().mode() & 0o777 == mode);
+    if is_kept {
+        return Ok(());
+    }
+    let new = folder.join(format!(".foundry-{}.tmp", uuid::Uuid::new_v4()));
+    let written = claude::write_new_private(&new, bytes).and_then(|()| {
+        std::fs::set_permissions(&new, Permissions::from_mode(mode))
+            .and_then(|()| std::fs::rename(&new, &path))
+            .map_err(|source| SessionError::Io {
+                what: format!("{}: put the file in place", path.display()),
+                source,
+            })
+    });
+    if written.is_err() {
+        let _ = std::fs::remove_file(&new);
+    }
+    written
 }
 
 #[cfg(test)]
 mod tests {
     use std::io::{Read as _, Write as _};
     use std::net::{TcpListener, TcpStream};
-    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    use std::os::unix::fs::MetadataExt as _;
     use std::path::PathBuf;
     use std::process::{Command, Output, Stdio};
     use std::sync::{Arc, Mutex};
@@ -382,7 +492,7 @@ mod tests {
             let script = std::fs::read_to_string(hooks.join("foundry.sh")).unwrap();
             assert_eq!(script, RAN_SH);
             assert_eq!(mode(&hooks.join("foundry.json")), 0o600);
-            assert_eq!(mode(&hooks.join("foundry.sh")), 0o700);
+            assert_eq!(mode(&hooks.join("foundry.sh")), 0o755);
             assert_eq!(names(hooks), ["foundry.json", "foundry.sh"]);
         }
 
@@ -414,7 +524,7 @@ mod tests {
             let own = ["auth.json", "config.toml"].map(|name| home.join(name));
             for path in &own {
                 std::fs::write(path, "the person's").unwrap();
-                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0)).unwrap();
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
             }
             let before = own.each_ref().map(|path| seen(path));
             write_hooks(&home).unwrap();
