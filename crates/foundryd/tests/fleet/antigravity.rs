@@ -111,11 +111,29 @@ async fn a_session_on_another_machine_asks_twice_ends_a_turn_is_cancelled_and_is
     let ended = shows(a, &id, SessionState::Finished).await;
     let conversation = ended.conversation.expect("the conversation it had");
 
-    let next = made(&on_a, &format!("/api/sessions/{id}/resume"), json!({})).await;
+    let (status, text) = on_a
+        .post(&format!("/api/terminals/{}/close", ended.terminal), "")
+        .await;
+    assert_eq!(status, 204, "{text}");
+    let (status, text) = on_a.post(&format!("/api/sessions/{id}/unsettle"), "").await;
+    assert_eq!(status, 200, "{text}");
+    let answer: Value = serde_json::from_str(&text).unwrap();
 
+    let next = b
+        .store
+        .lock()
+        .unwrap()
+        .sessions_of(b.id)
+        .unwrap()
+        .into_iter()
+        .find(|held| held.body.resumed_from == Some(ended.id))
+        .expect("the session that goes on from it")
+        .body
+        .id
+        .to_string();
     let resumed = shows(a, &next, SessionState::Idle).await;
     assert_ne!(next, id);
-    assert_eq!(resumed.resumed_from, Some(ended.id));
+    assert_eq!(answer["terminal"], resumed.terminal.to_string());
     assert_eq!(resumed.conversation, Some(conversation));
     assert_eq!(resumed.provider, Provider::Antigravity);
     assert_eq!(resumed.workspace, ended.workspace);
