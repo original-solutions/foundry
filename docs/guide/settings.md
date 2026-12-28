@@ -353,7 +353,7 @@ A removal cannot be undone, and for now a removed machine cannot rejoin.
 
 Which model new sessions start with, and which accounts they run on. Council seats and factory builds run on Claude.
 
-Under **Manual sessions and schedules start with**, **Provider**, **Model** and **Effort** set what a session you start from **New session** starts with. **Provider** offers only **Claude**; you pick Codex for one session at a time, when you [start it](sessions.md#start-codex). Pick the model from the list, or type another under **Custom model…**, and the effort from `low`, `medium`, `high`, `xhigh` and `max`. The list has the aliases `opus`, `sonnet`, `haiku` and `fable`, then the two newest versions of each by full id, such as `claude-opus-5-5`. An alias follows the newest version; an id stays on that version. With none set, it starts on `opus` at `high`, and an effort saved before that is not one of the five also starts at `high`. A pick is saved the moment you make it. You can change the model and effort in **New session** for that one session. A new task in the Composer takes its model and effort from here, unless you pick others, and so does a schedule you save from it. A schedule then keeps the model and effort it was saved with. The factory does not use them: its build, review and gate sessions start with **Model** and **Effort** in [Factory](#factory).
+Under **Manual sessions and schedules start with**, **Provider**, **Model** and **Effort** set what a session you start from **New session** starts with. **Provider** offers only **Claude**; you pick [Codex](sessions.md#start-codex) or [Antigravity](sessions.md#start-antigravity) for one session at a time, when you start it. Pick the model from the list, or type another under **Custom model…**, and the effort from `low`, `medium`, `high`, `xhigh` and `max`. The list has the aliases `opus`, `sonnet`, `haiku` and `fable`, then the two newest versions of each by full id, such as `claude-opus-5-5`. An alias follows the newest version; an id stays on that version. With none set, it starts on `opus` at `high`, and an effort saved before that is not one of the five also starts at `high`. A pick is saved the moment you make it. You can change the model and effort in **New session** for that one session. A new task in the Composer takes its model and effort from here, unless you pick others, and so does a schedule you save from it. A schedule then keeps the model and effort it was saved with. The factory does not use them: its build, review and gate sessions start with **Model** and **Effort** in [Factory](#factory).
 
 Under **Claude** and under **Codex**, each account of that provider has its row, preferred top to bottom where it is signed in. Drag a row to change the order. **Disable** stops new sessions on an account on every machine and moves its row under **Disabled**, where **Enable** brings it back.
 
@@ -383,6 +383,25 @@ To put an account on one more machine, press **Sign in on another machine** on a
 An Anthropic Console account signs in the same way, by choosing Claude Code's Console login in that terminal; its row shows no plan, and Foundry stores no key for it. This has not yet been checked against a real Console login ([A Console login](../claude-code-contract.md#a-console-login)): if Claude Code reports no email or organisation for it, the dialog says `The sign-in could not be checked, so no account was added.` and no row appears.
 
 The only model provider keys Foundry stores for accounts are the ones you add here, each on the machines you ticked. A machine's gateway key and gateway management key are not accounts: they are under **Kept on this machine** on that machine's page ([What a machine keeps](#what-a-machine-keeps)).
+
+### Antigravity
+
+Antigravity has no accounts in Foundry. Each machine uses the one Google account that `agy`, its command, is signed in to there, for the user Foundry runs as. If you already use `agy` as that user, that sign-in works and there is nothing to add. There is no order, no **Disable** and no **Remove**, and Foundry never opens the sign-in itself: it only asks `agy` whether it is signed in.
+
+**One plan is for one person.** Google's terms do not let people share a plan. Every Antigravity session on a machine uses the account signed in there, whoever starts it. So a fleet that several people share must not run Antigravity on one person's plan. [Google's terms](../specs/antigravity.md#googles-terms) says what this rests on.
+
+Under **Antigravity**, each machine has a row:
+
+- **Signed in**: a session can start there.
+- **Signed out**: press **Sign in**.
+- **Not installed**: press **Sign in**. The terminal installs `agy` first, with Google's own installer from `https://antigravity.google/cli/install.sh`, into `~/.local/bin` on that machine, then goes on to the sign-in. A machine without `agy` that is offline, or whose Foundry is too old to install it, has no row.
+- **Not known yet**: Foundry has no answer from `agy` yet. A start is not refused for this, and `agy` asks for the sign-in itself if it needs one.
+
+**To sign in**, press **Sign in** and work in the terminal that opens. On a Linux machine `agy` prints a link that you can open in any browser. Then finish its first-run setup: a colour scheme, Google's Terms of Service and a choice about data use. Foundry answers none of it for you. Type `/exit` when it is done, and the dialog says `Antigravity is signed in on <machine>.` Closing the dialog ends the terminal, and so do 15 minutes without a finished sign-in. A signed-out machine has the same **Sign in** button in **New session** and **New task**.
+
+**To change the account**, type `/logout` in an Antigravity session on that machine, then sign in again. This also changes the account that you use `agy` with there outside Foundry, and an ended session you resume later runs on the new one. Foundry checks each machine every five minutes, so a sign-in or a sign-out outside its dialog can take that long to show here.
+
+[Start Antigravity](sessions.md#start-antigravity) says how to start a session and what it can reach.
 
 ## Integrations
 
