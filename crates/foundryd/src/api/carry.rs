@@ -2504,6 +2504,150 @@ mod tests {
                 }
             }
 
+            mod grok {
+                use foundry_proto::messages::{ANTIGRAVITY_SINCE, GROK_SINCE};
+                use foundry_proto::record::{AnyRecord, Session};
+                use serde_json::{Value, json};
+
+                use super::agent_providers::sent;
+                use super::*;
+
+                const START: &str = r#"{"model":"m","prompt":"go","provider":"grok"}"#;
+                const SIGN_IN: &str = r#"{"provider":"grok","label":"work"}"#;
+
+                fn older(name: &str) -> (u16, Value) {
+                    let sentence = format!(
+                        "vps runs an older Foundry, which cannot run {name}. Update it first."
+                    );
+                    (503, json!({ "error": sentence }))
+                }
+
+                async fn session_calls(
+                    protocol: u16,
+                    provider: Provider,
+                    action: &str,
+                ) -> ((u16, Value), usize) {
+                    let (calling, owner, heard) = pair_speaking(protocol).await;
+                    let id = SessionId::random();
+                    let record = AnyRecord::Session(foundry_proto::record::Record {
+                        owner,
+                        version: 1,
+                        deleted: false,
+                        body: Session {
+                            id,
+                            workspace: WorkspaceId::random(),
+                            terminal: TerminalId::random(),
+                            model: "m".into(),
+                            ran_model: None,
+                            state: SessionState::Finished,
+                            name: None,
+                            since: None,
+                            folder: None,
+                            conversation: Some("conv-a".into()),
+                            transcript: None,
+                            resumed_from: None,
+                            account: None,
+                            run: None,
+                            origin: None,
+                            provider,
+                            director_thread: false,
+                            cut_off: false,
+                        },
+                    });
+                    calling.store.lock().unwrap().apply(&record, owner).unwrap();
+                    let path = format!("/api/sessions/{id}/{action}");
+                    let answer = start_on(&calling, &path, "").await;
+                    assert_eq!(calling.ran.load(Ordering::SeqCst), 0);
+                    let heard = heard.lock().unwrap().len();
+                    (answer, heard)
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_start_and_a_sign_in_are_refused_for_an_older_owner_and_never_sent() {
+                    for protocol in [ACCOUNTS_SINCE - 1, ANTIGRAVITY_SINCE, GROK_SINCE - 1] {
+                        let (answers, heard) =
+                            sent(protocol, &[(true, START), (false, SIGN_IN)]).await;
+                        assert_eq!(
+                            answers,
+                            [older("Grok"), older("Grok")],
+                            "protocol {protocol}"
+                        );
+                        assert_eq!(heard, Vec::<Value>::new(), "protocol {protocol}");
+                    }
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_start_and_a_sign_in_are_sent_to_an_owner_at_the_constant() {
+                    let (answers, heard) =
+                        sent(GROK_SINCE, &[(true, START), (false, SIGN_IN)]).await;
+                    assert!(answers.iter().all(|(status, _)| *status == 202));
+                    assert_eq!(
+                        heard,
+                        [START, SIGN_IN].map(|body| serde_json::from_str::<Value>(body).unwrap())
+                    );
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_resume_is_refused_for_an_older_owner_and_never_sent() {
+                    for protocol in [ANTIGRAVITY_SINCE, GROK_SINCE - 1] {
+                        assert_eq!(
+                            session_calls(protocol, Provider::Grok, "unsettle").await,
+                            (older("Grok"), 0),
+                            "protocol {protocol}"
+                        );
+                    }
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_resume_is_sent_to_an_owner_at_the_constant() {
+                    let ((status, _), heard) =
+                        session_calls(GROK_SINCE, Provider::Grok, "unsettle").await;
+                    assert_eq!((status, heard), (202, 1));
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn only_a_resume_of_a_grok_session_is_held_back() {
+                    for (provider, action) in [
+                        (Provider::Claude, "unsettle"),
+                        (Provider::Codex, "unsettle"),
+                        (Provider::Grok, "stop"),
+                    ] {
+                        let ((status, _), heard) =
+                            session_calls(GROK_SINCE - 1, provider, action).await;
+                        assert_eq!((status, heard), (202, 1), "{provider:?} {action}");
+                    }
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn codex_and_antigravity_keep_their_own_sentence_and_protocol() {
+                    let calls = [
+                        (true, r#"{"prompt":"go","provider":"codex"}"#),
+                        (true, r#"{"prompt":"go","provider":"antigravity"}"#),
+                    ];
+                    let (answers, heard) = sent(GROK_SINCE - 1, &calls).await;
+                    assert!(
+                        answers.iter().all(|(status, _)| *status == 202),
+                        "{answers:?}"
+                    );
+                    assert_eq!(heard.len(), 2);
+
+                    let (answers, heard) = sent(ACCOUNTS_SINCE - 1, &calls).await;
+                    assert_eq!(answers, [older("Codex"), older("Antigravity")]);
+                    assert_eq!(heard, Vec::<Value>::new());
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_call_that_only_mentions_it_is_sent_to_an_older_owner() {
+                    let calls = [
+                        (true, r#"{"prompt":"grok","model":"grok"}"#),
+                        (false, r#"{"provider":"claude"}"#),
+                    ];
+                    let (answers, heard) = sent(GROK_SINCE - 1, &calls).await;
+                    assert!(answers.iter().all(|(status, _)| *status == 202));
+                    assert_eq!(heard.len(), 2);
+                }
+            }
+
             mod antigravity {
                 use foundry_proto::messages::{AGENT_PROVIDERS_SINCE, ANTIGRAVITY_SINCE};
                 use serde_json::{Value, json};

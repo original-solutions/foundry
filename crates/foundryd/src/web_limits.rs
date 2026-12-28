@@ -471,6 +471,21 @@ fn the_web_reads_what_of_codex_is_open_and_the_protocol_it_needs() {
     }
 }
 
+mod grok {
+    use super::*;
+
+    #[test]
+    fn the_web_reads_whether_grok_is_open_and_the_protocol_it_needs() {
+        let written = build();
+        for line in [
+            format!("export const GROK_SINCE = {GROK_SINCE};\n"),
+            "export const GROK_OPEN = false;\n".to_owned(),
+        ] {
+            assert!(written.contains(&line), "{line} in {written}");
+        }
+    }
+}
+
 mod antigravity {
     use super::*;
 

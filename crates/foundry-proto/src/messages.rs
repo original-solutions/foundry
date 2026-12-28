@@ -2203,6 +2203,17 @@ mod dismissed_tests {
     #[test]
     fn a_dismissed_card_is_the_newest_thing_this_build_speaks() {
         assert_eq!(DISMISSED_SINCE, ANTIGRAVITY_SINCE + 1);
-        assert_eq!(PROTOCOL, DISMISSED_SINCE);
+        const { assert!(PROTOCOL >= DISMISSED_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod grok_tests {
+    use super::*;
+
+    #[test]
+    fn running_grok_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(GROK_SINCE, DISMISSED_SINCE + 1);
+        assert_eq!(PROTOCOL, GROK_SINCE);
     }
 }

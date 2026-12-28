@@ -6656,6 +6656,103 @@ mod account_checks {
 
         use super::*;
 
+        mod grok {
+            use super::*;
+
+            fn grok(codex: &Codex) -> AccountRecord {
+                let record = AccountRecord {
+                    provider: Provider::Grok,
+                    identity: IdentityKey::new("grok", "work"),
+                    ..codex.rig.account("work", AccountStatus::Ready)
+                };
+                codex.exits(&record, 1);
+                codex.rig.write(&record);
+                record
+            }
+
+            fn claude(codex: &Codex) -> AccountRecord {
+                let record = codex.rig.account("a@example.com", AccountStatus::Ready);
+                codex.rig.answer(
+                    Path::new(&record.directory),
+                    Some(&signed_in("a@example.com")),
+                );
+                codex.rig.write(&record);
+                record
+            }
+
+            async fn picked(codex: &Codex, pick: Option<&IdentityKey>) -> [Option<String>; 2] {
+                let login = &codex.rig.login;
+                let claude = login.choose(pick, false).await;
+                let bound = login.choose_codex(pick, false).await;
+                [
+                    claude.map(|bound| bound.map(|bound| bound.account.directory)),
+                    bound.map(|bound| Some(bound.account.directory)),
+                ]
+                .map(|chosen| match chosen {
+                    Ok(directory) => directory,
+                    Err(error) => Some(reason(error).to_owned()),
+                })
+            }
+
+            #[test]
+            fn grok_is_not_one_of_the_providers_the_factory_chooses_from() {
+                assert!(!crate::accounts::PROVIDERS.contains(&Provider::Grok));
+            }
+
+            #[tokio::test]
+            async fn a_ready_grok_account_is_asked_nothing_and_never_written_by_a_round() {
+                let codex = Codex::new();
+                let grok = grok(&codex);
+                let claude = claude(&codex);
+                let work = codex.account("Work", AccountStatus::SignedOut, 0);
+
+                codex.rig.login.round().await;
+
+                assert_eq!(codex.rig.record(grok.id), grok);
+                assert_eq!(codex.status(&claude), AccountStatus::Ready);
+                assert_eq!(codex.status(&work), AccountStatus::Ready);
+                assert_eq!(codex.asked(), [format!("login status {}", work.directory)]);
+                let asked = codex.rig.asked();
+                assert!(
+                    asked.iter().any(|line| line.contains(&claude.directory)),
+                    "{asked:?}"
+                );
+                assert!(
+                    !asked.iter().any(|line| line.contains(&grok.directory)),
+                    "{asked:?}"
+                );
+            }
+
+            #[tokio::test]
+            async fn a_ready_grok_account_changes_no_choice_for_claude_or_codex() {
+                let codex = Codex::new();
+                grok(&codex);
+                let claude = claude(&codex);
+                let work = codex.account("Work", AccountStatus::Ready, 0);
+
+                assert_eq!(
+                    picked(&codex, None).await,
+                    [Some(claude.directory), Some(work.directory)]
+                );
+            }
+
+            #[tokio::test]
+            async fn a_machine_with_only_a_grok_account_has_none_for_claude_or_codex() {
+                let codex = Codex::new();
+                let grok = grok(&codex);
+                let none = |provider| Some(Refusal::NoAccount(provider).reason().to_owned());
+
+                for pick in [None, Some(&grok.identity)] {
+                    assert_eq!(
+                        picked(&codex, pick).await,
+                        [none(Provider::Claude), none(Provider::Codex)],
+                        "{pick:?}"
+                    );
+                }
+                assert_eq!(codex.rig.records(), [grok]);
+            }
+        }
+
         struct Codex {
             rig: Rig,
         }
