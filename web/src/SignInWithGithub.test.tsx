@@ -249,10 +249,32 @@ describe("Sign in with GitHub", () => {
       const answers = [stuck()];
       const fake = await closed(() => answers.shift() ?? new Response(null, { status: 200 }));
       expect(cancels(fake)).toBe(2);
+      expect(screen.queryByRole("alert")).toBeNull();
     });
 
-    it("is given up after three tries", async () => {
+    it("is sent again after the page went away", async () => {
+      const answers = [stuck()];
+      const fake = daemon(pending, undefined, () => answers.shift() ?? new Response(null, { status: 200 }));
+      const { unmount } = await show();
+      fireEvent.click(signIn());
+      await terminal();
+      vi.useFakeTimers();
+      unmount();
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(cancels(fake)).toBe(2);
+    });
+
+    it("is given up after three tries, and says why", async () => {
       expect(cancels(await closed(stuck))).toBe(3);
+      expect(screen.getByRole("alert").textContent).toBe("the sign-in's terminal could not be closed; cancel it again");
+    });
+
+    it("is no longer shown once another sign-in starts", async () => {
+      await closed(stuck);
+      vi.useRealTimers();
+      fireEvent.click(signIn());
+      await terminal();
+      expect(screen.queryByRole("alert", { hidden: true })).toBeNull();
     });
 
     it.each([
@@ -260,6 +282,7 @@ describe("Sign in with GitHub", () => {
       [409, "it is too late to cancel this sign-in: its account signed in, and this machine is storing its token or has stored it"],
     ])("is not sent again when there is nothing left to cancel: %s", async (status, error) => {
       expect(cancels(await closed(() => json(status, { error })))).toBe(1);
+      expect(screen.queryByRole("alert")).toBeNull();
     });
   });
 
