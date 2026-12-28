@@ -10,8 +10,8 @@ use foundry_proto::record::{AnyRecord, Record, Session, SessionAccount};
 
 use super::expiry::{cleared, past_window, settled};
 use super::{
-    Inner, SessionError, Sessions, blocking, codex, factory, lock, read_resume_marker,
-    record_marker, resumed_file, terminal_exit,
+    Inner, SessionError, Sessions, blocking, factory, lock, read_resume_marker, record_marker,
+    resumed_file, terminal_exit,
 };
 use crate::store::{Store, StoreError};
 use crate::terminals::TerminalError;
@@ -484,8 +484,7 @@ impl Sessions {
             })
             .await?;
         if deleted {
-            let gone = cleared.clone();
-            let _ = blocking(move || codex::remove_profile(&gone)).await;
+            self.inner.remove_agent_files(cleared.clone()).await;
         }
         if let Some(body) = held.as_deref_mut() {
             *body = cleared;
@@ -586,6 +585,8 @@ mod forget {
             let terminals = Arc::new(Terminals::new(me, store.clone(), data.path(), holder()));
             let config = Config {
                 codex: vec!["codex".into()],
+                agy: vec!["agy".into()],
+                foundryd: "foundryd".into(),
                 claude: vec!["claude".into()],
                 claude_json: data.path().join(".claude.json"),
                 hook_port: 9,
@@ -925,6 +926,8 @@ mod forget {
         fn restarted(held: &Held) -> Sessions {
             let config = Config {
                 codex: vec!["codex".into()],
+                agy: vec!["agy".into()],
+                foundryd: "foundryd".into(),
                 claude: vec!["claude".into()],
                 claude_json: held.data.path().join(".claude.json"),
                 hook_port: 9,

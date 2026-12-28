@@ -12843,6 +12843,8 @@ mod tests {
                         script.to_string_lossy().into_owned(),
                     ],
                     codex: vec!["codex".into()],
+                    agy: vec!["agy".into()],
+                    foundryd: "foundryd".into(),
                     claude_json: data.path().join(".claude.json"),
                     hook_port: listener.local_addr().unwrap().port(),
                     gateway_url: Some("http://127.0.0.1:9/gateway".into()),

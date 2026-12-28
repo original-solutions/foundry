@@ -7,18 +7,23 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, Path, State};
+use axum::extract::{ConnectInfo, FromRequest as _, Path, Request, State};
 use axum::http::{HeaderMap, StatusCode, header::AUTHORIZATION};
 use axum::response::{IntoResponse as _, Response};
+use foundry_proto::away::TrailEvent;
 use foundry_proto::factory::{AtLimit, Provider};
 use foundry_proto::ids::SessionId;
+use foundry_proto::record::Session;
+use foundry_proto::state::SessionState;
+use foundry_proto::units::EpochMs;
 use tokio::time::Instant;
 
+use super::antigravity_events::{Followed, Reader};
 use super::brief::{Brief, acts_on};
 use super::claude::{self, TurnEnd};
-use super::state::{Hook, at_rest_after};
+use super::state::{Event, Hook, at_rest_after};
 use super::whole_suite;
-use super::{Backoff, Inner, Live, lock};
+use super::{Backoff, Inner, Live, SessionError, lock};
 
 /// How long a hook whose record cannot be written is tried again for, with a growing wait. No
 /// try starts after it, so the answer usually reaches the hook command within the 5 seconds it
@@ -48,6 +53,257 @@ pub(super) async fn hook(
         return StatusCode::BAD_REQUEST.into_response();
     };
     answered(inner, live, hook, payload, std::time::Instant::now()).await
+}
+
+pub(super) async fn received(
+    State(inner): State<Arc<Inner>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(session): Path<String>,
+    headers: HeaderMap,
+    request: Request,
+) -> Response {
+    match caller(&inner, peer, &session, &headers, "hook") {
+        Ok(live) if live.journal.is_some() => return announced(inner, live).await.into_response(),
+        Ok(_) => {}
+        Err(refused) => return refused.into_response(),
+    }
+    match Bytes::from_request(request, &()).await {
+        Ok(body) => {
+            hook(
+                State(inner),
+                ConnectInfo(peer),
+                Path(session),
+                headers,
+                body,
+            )
+            .await
+        }
+        Err(refused) => refused.into_response(),
+    }
+}
+
+async fn announced(inner: Arc<Inner>, live: Arc<Live>) -> StatusCode {
+    let session = live.id;
+    let read = tokio::spawn(async move {
+        let give_up_at = Instant::now() + KEEP_TRYING_FOR;
+        let mut backoff = Backoff::new();
+        while let Err(error) = inner.read_journal(&live).await {
+            if !again(&mut backoff, give_up_at, live.id, &error).await {
+                return StatusCode::INTERNAL_SERVER_ERROR;
+            }
+        }
+        StatusCode::NO_CONTENT
+    });
+    read.await.unwrap_or_else(|error| {
+        tracing::error!(session = %session, %error, "journal not read");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })
+}
+
+const JOURNAL_EVERY: Duration = Duration::from_secs(60);
+
+pub(super) struct Following(std::sync::Mutex<Journal>);
+
+struct Journal {
+    reader: Reader,
+    unreadable: bool,
+    replayed: bool,
+    unrecorded: Unrecorded,
+}
+
+#[derive(Clone)]
+struct Unrecorded {
+    state: SessionState,
+    new_lines: bool,
+    prompts: usize,
+    conversation: Option<String>,
+    turn_ended: bool,
+}
+
+impl Following {
+    pub(super) fn new(folder: &FsPath) -> Self {
+        Self::from_the_start(folder, false)
+    }
+
+    pub(super) fn adopted(folder: &FsPath) -> Self {
+        Self::from_the_start(folder, true)
+    }
+
+    fn from_the_start(folder: &FsPath, replayed: bool) -> Self {
+        Self(std::sync::Mutex::new(Journal {
+            reader: Reader::new(folder),
+            unreadable: false,
+            replayed,
+            unrecorded: Unrecorded {
+                state: SessionState::Starting,
+                new_lines: false,
+                prompts: 0,
+                conversation: None,
+                turn_ended: false,
+            },
+        }))
+    }
+
+    fn read(&self, live: &Live, secrets: &[String]) -> Unrecorded {
+        let mut journal = lock(&self.0);
+        match journal.reader.read() {
+            Ok(followed) => {
+                journal.take(live.id, &followed);
+                let secrets: Vec<&str> = secrets.iter().map(String::as_str).collect();
+                let at = crate::wall::system_ms();
+                let mut brief = lock(&live.brief);
+                for event in &followed.events {
+                    note_for(&mut brief, live.provider, event, &secrets, at);
+                }
+            }
+            Err(error) => journal.failed(live.id, &error),
+        }
+        journal.unrecorded.clone()
+    }
+
+    pub(super) fn is_unreadable(&self) -> bool {
+        lock(&self.0).unreadable
+    }
+
+    fn recorded(&self) {
+        let unrecorded = &mut lock(&self.0).unrecorded;
+        unrecorded.new_lines = false;
+        unrecorded.conversation = None;
+        unrecorded.turn_ended = false;
+    }
+}
+
+impl Journal {
+    fn take(&mut self, session: SessionId, followed: &Followed) {
+        self.unrecorded.take(followed);
+        if self.replayed && followed.state == SessionState::Working {
+            self.unrecorded.new_lines = false;
+        }
+        match &followed.stopped {
+            Some(error) => self.failed(session, error),
+            None => {
+                self.unreadable = false;
+                self.replayed = false;
+            }
+        }
+    }
+
+    fn failed(&mut self, session: SessionId, error: &dyn std::fmt::Display) {
+        if !std::mem::replace(&mut self.unreadable, true) {
+            tracing::warn!(%session, %error, "the session's journal cannot be read");
+        }
+    }
+}
+
+impl Unrecorded {
+    fn take(&mut self, followed: &Followed) {
+        self.state = followed.state;
+        self.new_lines |= followed.new_lines;
+        for event in &followed.events {
+            let hook = Hook::from_payload(event).unwrap_or(Hook::Other);
+            self.turn_ended |= hook == Hook::Stop;
+            if let Some(prompted) = prompted_of(hook, event) {
+                self.prompts += 1;
+                self.conversation = Some(prompted.conversation);
+            }
+        }
+    }
+}
+
+impl Inner {
+    pub(super) async fn read_journal(&self, live: &Arc<Live>) -> Result<(), SessionError> {
+        if live.journal.is_none() {
+            return Ok(());
+        }
+        let mut body = live.body.lock().await;
+        if !self.is_live(live) {
+            return Ok(());
+        }
+        let (of, secrets) = (live.clone(), self.live_secrets());
+        let read = move || {
+            of.journal
+                .as_ref()
+                .map(|journal| journal.read(&of, &secrets))
+        };
+        let Some(unrecorded) = super::blocking(read).await? else {
+            return Ok(());
+        };
+        self.record_journal(live, &mut body, &unrecorded).await?;
+        if let Some(journal) = &live.journal {
+            journal.recorded();
+        }
+        Ok(())
+    }
+
+    async fn record_journal(
+        &self,
+        live: &Arc<Live>,
+        body: &mut Session,
+        read: &Unrecorded,
+    ) -> Result<(), SessionError> {
+        let at = super::now();
+        let kept = body.clone();
+        if let Some(conversation) = &read.conversation {
+            self.take_prompt(body, conversation, None).await;
+        }
+        let event = Event::Journal {
+            state: read.state,
+            new_lines: read.new_lines,
+        };
+        let unwritten = *body != kept;
+        if let Err(error) = self.apply(live, body, event, unwritten, at).await {
+            *body = kept;
+            return Err(error);
+        }
+        if read.conversation.is_some() {
+            self.trail_prompts(body, read.prompts, at).await?;
+        }
+        if read.turn_ended
+            && let Some(job) = self.harvest(live.id, body.workspace, self.hider())
+        {
+            live.harvesting.turn_ended(job);
+        }
+        Ok(())
+    }
+
+    async fn trail_prompts(
+        &self,
+        body: &Session,
+        prompts: usize,
+        at: EpochMs,
+    ) -> Result<(), SessionError> {
+        let held = self
+            .slot_count(body.origin, |event| {
+                matches!(event, TrailEvent::FirstPrompt { .. } | TrailEvent::Prompted)
+            })
+            .await?;
+        for nth in held..prompts {
+            let event = match nth {
+                0 => TrailEvent::FirstPrompt {
+                    transcript: body.transcript.clone(),
+                },
+                _ => TrailEvent::Prompted,
+            };
+            self.trail(body.origin, at, event).await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn read_journal_or_warn(&self, live: &Arc<Live>) {
+        if let Err(error) = self.read_journal(live).await {
+            tracing::warn!(session = %live.id, %error, "what the session's journal says is not recorded; it is read again within a minute");
+        }
+    }
+}
+
+pub(super) async fn read_each_minute(inner: Arc<Inner>, live: Arc<Live>) {
+    loop {
+        tokio::time::sleep(JOURNAL_EVERY).await;
+        if !inner.is_live(&live) {
+            return;
+        }
+        inner.read_journal_or_warn(&live).await;
+    }
 }
 
 pub(super) async fn key(
@@ -1807,6 +2063,46 @@ mod tests {
         assert!(!ct_eq(b"Bearer abc", b"Bearer ab"));
         assert!(!ct_eq(b"Bearer ab", b"Bearer abc"));
         assert!(!ct_eq(b"a", b""));
+    }
+}
+
+#[cfg(test)]
+mod antigravity_journal_cut_short {
+    use std::io::ErrorKind;
+
+    use super::*;
+
+    fn working(stopped: Option<ErrorKind>) -> Followed {
+        Followed {
+            state: SessionState::Working,
+            events: Vec::new(),
+            new_lines: true,
+            stopped,
+        }
+    }
+
+    #[test]
+    fn a_read_that_stopped_on_an_error_is_unreadable_until_one_reaches_the_end() {
+        let following = Following::new(FsPath::new("unused"));
+        let id = SessionId::random();
+
+        lock(&following.0).take(id, &working(Some(ErrorKind::Other)));
+        assert!(following.is_unreadable());
+        assert!(lock(&following.0).unrecorded.new_lines);
+
+        lock(&following.0).take(id, &working(None));
+        assert!(!following.is_unreadable());
+    }
+
+    #[test]
+    fn the_rest_of_a_replay_that_stopped_on_an_error_is_not_new_work() {
+        let following = Following::adopted(FsPath::new("unused"));
+        let id = SessionId::random();
+        for (stopped, new_lines) in [(Some(ErrorKind::Other), false), (None, false), (None, true)] {
+            let mut journal = lock(&following.0);
+            journal.take(id, &working(stopped));
+            assert_eq!(journal.unrecorded.new_lines, new_lines);
+        }
     }
 }
 

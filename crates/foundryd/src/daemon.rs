@@ -338,6 +338,7 @@ pub(crate) struct NodeConfig {
 pub(crate) struct Seams {
     pub claude: Option<Vec<String>>,
     pub codex: Option<Vec<String>>,
+    pub agy: Option<Vec<String>>,
     pub sign_in: Option<Vec<String>>,
     pub dialer: Option<Arc<dyn crate::sync::Dialer>>,
     pub host_names: Option<Vec<String>>,
@@ -484,6 +485,14 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     stopped
 }
 
+fn service_path(home: &Path, exe: &Path) -> PathBuf {
+    if update::from_current(home, exe, env!("CARGO_PKG_VERSION")) {
+        home.join("current/foundryd")
+    } else {
+        exe.to_path_buf()
+    }
+}
+
 pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     let NodeConfig {
         home,
@@ -561,6 +570,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     let factory_lessons = lessons.sender();
     let claude = seams.claude.unwrap_or_else(|| vec!["claude".into()]);
     let codex = seams.codex.unwrap_or_else(|| vec!["codex".into()]);
+    let agy = seams.agy.unwrap_or_else(|| vec!["agy".into()]);
     let sessions = Sessions::new(
         me,
         store.clone(),
@@ -569,6 +579,8 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         sessions::Config {
             claude: claude.clone(),
             codex: codex.clone(),
+            agy,
+            foundryd: service_path(&home, &exe),
             claude_json,
             hook_port: port,
             gateway_url: gateway_url.clone(),
@@ -2378,6 +2390,25 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn the_agy_command_is_agy_unless_a_seam_names_another() {
+            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            std::fs::create_dir(dir.path().join("data")).unwrap();
+            let node = built(dir.path()).await;
+            assert_eq!(node.sessions.agy(), ["agy".to_owned()]);
+
+            let other = tempfile::tempdir_in("/tmp").unwrap();
+            std::fs::create_dir(other.path().join("data")).unwrap();
+            let named = vec!["fake-agy".to_owned(), "--script".to_owned()];
+            let seams = Seams {
+                agy: Some(named.clone()),
+                ..Seams::default()
+            };
+            let home = other.path();
+            let node = built_with(home, home.join("foundry-holder"), None, seams).await;
+            assert_eq!(node.sessions.agy(), named);
+        }
+
+        #[tokio::test]
         async fn a_built_nodes_factory_build_is_denied_the_names_its_tailscale_gives() {
             use std::os::unix::fs::PermissionsExt as _;
 
@@ -2460,6 +2491,93 @@ mod tests {
                 settings["sandbox"]["network"]["deniedDomains"],
                 serde_json::json!(["100.64.0.9", "worker-one", "box", "box.tail1.ts.net"])
             );
+        }
+
+        fn installed(home: &Path) -> PathBuf {
+            let version = env!("CARGO_PKG_VERSION");
+            let folder = home.join("versions").join(version);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("foundryd"), "").unwrap();
+            update::point_current(home, version).unwrap();
+            folder.join("foundryd").canonicalize().unwrap()
+        }
+
+        #[test]
+        fn only_a_daemon_that_runs_from_current_is_named_by_the_link() {
+            let dir = tempfile::tempdir().unwrap();
+            let exe = installed(dir.path());
+            let other = dir.path().join("foundryd");
+            std::fs::write(&other, "").unwrap();
+
+            assert_eq!(
+                service_path(dir.path(), &exe),
+                dir.path().join("current/foundryd")
+            );
+            assert_eq!(service_path(dir.path(), &other), other);
+        }
+
+        #[tokio::test]
+        async fn a_node_run_through_current_puts_the_link_in_an_agy_sessions_commands() {
+            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            let home = dir.path();
+            make_home(&home.join("data")).unwrap();
+            let exe = installed(&home.join("data"));
+            let auth = home.join(".gemini/antigravity-cli");
+            std::fs::create_dir_all(&auth).unwrap();
+            std::fs::write(auth.join("fake-auth-status.json"), r#"{"loggedIn": true}"#).unwrap();
+            let script = home.join("script.yaml");
+            std::fs::write(&script, "- wait_line: go\n").unwrap();
+            let agy = vec![
+                "env".to_owned(),
+                format!("HOME={}", home.display()),
+                binary("foundry-fake-agent").display().to_string(),
+                "agy".to_owned(),
+                "--script".to_owned(),
+                script.display().to_string(),
+            ];
+            let node = build(NodeConfig {
+                exe,
+                holder: binary("foundry-holder"),
+                seams: Seams {
+                    agy: Some(agy),
+                    user_home: Some(home.to_path_buf()),
+                    ..Seams::default()
+                },
+                ..config(home)
+            })
+            .await
+            .unwrap();
+            let worktree = home.join("worktree");
+            std::fs::create_dir(&worktree).unwrap();
+
+            let id = node
+                .sessions
+                .start_chosen(
+                    foundry_proto::ids::WorkspaceId::random(),
+                    &worktree,
+                    "a-model",
+                    None,
+                    &sessions::StartChoice {
+                        provider: foundry_proto::factory::Provider::Antigravity,
+                        ..sessions::StartChoice::default()
+                    },
+                )
+                .await
+                .unwrap();
+
+            let folder = home.join(format!("data/agy/{id}"));
+            let written = [".agents/hooks.json", "settings.json"]
+                .map(|file| std::fs::read_to_string(folder.join(file)).unwrap());
+            let session = node.store.lock().unwrap().session(id).unwrap().unwrap();
+            node.api
+                .terminals
+                .close(session.body.terminal)
+                .await
+                .unwrap();
+            for held in written {
+                assert!(held.contains("/data/current/foundryd"), "{held}");
+                assert!(!held.contains("/versions/"), "{held}");
+            }
         }
 
         #[tokio::test]

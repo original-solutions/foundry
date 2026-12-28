@@ -140,6 +140,8 @@ impl Served {
             held.data.path(),
             sessions::Config {
                 codex: vec!["codex".into()],
+                agy: vec!["agy".into()],
+                foundryd: "foundryd".into(),
                 claude: vec!["true".into()],
                 claude_json: home.path().join(".claude.json"),
                 hook_port: 9,

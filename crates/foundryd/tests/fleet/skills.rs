@@ -138,6 +138,8 @@ mod hub_lessons {
                 data.path(),
                 sessions::Config {
                     codex: vec!["codex".into()],
+                    agy: vec!["agy".into()],
+                    foundryd: "foundryd".into(),
                     claude: vec![
                         claude.display().to_string(),
                         "--script".into(),

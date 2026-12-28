@@ -694,6 +694,8 @@ mod director_thread {
                 .map(str::to_owned)
                 .to_vec(),
                 codex: vec!["codex".into()],
+                agy: vec!["agy".into()],
+                foundryd: "foundryd".into(),
                 claude_json: home.path().join(".claude.json"),
                 hook_port: listener.local_addr().unwrap().port(),
                 gateway_url: Some("http://127.0.0.1:9/gateway".into()),
