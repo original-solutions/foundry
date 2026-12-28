@@ -5181,6 +5181,16 @@ mod hider_index_equivalence {
     }
 
     #[test]
+    fn a_value_begun_inside_an_escape_still_open_starts_where_the_reference_starts_it() {
+        for first in ["a", "m"] {
+            let value = format!("{}z", first.repeat(15));
+            let both = Both::new(std::slice::from_ref(&value));
+            let text = format!("\u{1b}{first}\u{9d}{first}\u{1b}\\{}z", first.repeat(14));
+            assert_eq!(both.hide(&text), format!("\u{1b}{first}\u{9d}***"));
+        }
+    }
+
+    #[test]
     fn an_escape_read_both_ways_is_hidden_as_the_reference_hides_it() {
         let both = Both::new(&odd_values());
         let spelled = |value: &str, by: &str| -> String {
