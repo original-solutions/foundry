@@ -13,12 +13,11 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::director_settings::learning_refusal;
-use super::{ApiError, answered, not_carried, on_store};
-use crate::attention::{Acting, acting_for};
+use super::{ApiError, acting_elsewhere, answered, not_carried, on_store};
 use crate::coordinator::Coordinator;
 use crate::store::{Store, StoreError};
 use crate::sync::Peers;
-use crate::sync::call::{CARRIED, CallError};
+use crate::sync::call::CallError;
 
 struct Held {
     coordinator: Arc<Coordinator>,
@@ -75,39 +74,28 @@ async fn save(
 ) -> Result<Response, ApiError> {
     let gone = || ApiError::NotFound("no such proposed learning here".to_owned());
     let (summary, proposal) = named(&seq, &by, &index).ok_or_else(gone)?;
-    match acting_for(
-        held.coordinator.acting().await?,
-        held.peers.me(),
-        headers.contains_key(CARRIED),
-    ) {
-        Acting::Here => {}
-        Acting::NoLonger => {
-            return Err(ApiError::Rejected(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "this machine no longer acts as coordinator, so nothing was saved; press Save \
-                 again"
-                    .to_owned(),
-            ));
-        }
-        Acting::Carry(acting) => {
-            let path = format!(
-                "/api/director/summaries/{}/{}/learnings/{proposal}/save",
-                summary.seq, summary.by
-            );
-            return Ok(match held.peers.call(acting, &path, None, &[]).await {
-                Ok(answer) => answered(answer),
-                Err(CallError::Older(name)) => {
-                    return Err(ApiError::Rejected(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        format!(
-                            "{name} runs an older Foundry, which cannot save a proposed \
-                             learning: update {name}"
-                        ),
-                    ));
-                }
-                Err(refused) => not_carried(&refused),
-            });
-        }
+    let not_done = "this machine no longer acts as coordinator, so nothing was saved; press Save \
+                    again";
+    if let Some(acting) =
+        acting_elsewhere(&held.coordinator, &held.peers, &headers, not_done).await?
+    {
+        let path = format!(
+            "/api/director/summaries/{}/{}/learnings/{proposal}/save",
+            summary.seq, summary.by
+        );
+        return Ok(match held.peers.call(acting, &path, None, &[]).await {
+            Ok(answer) => answered(answer),
+            Err(CallError::Older(name)) => {
+                return Err(ApiError::Rejected(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    format!(
+                        "{name} runs an older Foundry, which cannot save a proposed \
+                         learning: update {name}"
+                    ),
+                ));
+            }
+            Err(refused) => not_carried(&refused),
+        });
     }
     let (learning, saved) = on_store(&held.store, move |store| {
         Ok((

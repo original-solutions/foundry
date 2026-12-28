@@ -166,6 +166,7 @@ mod carry;
 #[cfg(test)]
 #[cfg(not(macos_check))]
 pub(crate) use arbiter::run_name as review_run_name;
+use carry::acting_elsewhere;
 pub use carry::carries;
 pub(crate) use carry::{answered, not_carried, untaken};
 mod changes;
@@ -224,7 +225,7 @@ use actions::{
     unprocessable_field, unsettle_session,
 };
 pub(crate) use actions::{make_on, start_on};
-use error::{ApiError, Body, error};
+use error::{ApiError, Body, error, made_without_setup, unread_body};
 pub(crate) use error::{Blockers, edit_status};
 #[cfg(test)]
 pub(crate) use events::MachineList;

@@ -57,7 +57,7 @@
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::http::uri::PathAndQuery;
-use axum::http::{Method, StatusCode, Uri, header};
+use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use foundry_proto::factory::Provider;
@@ -68,8 +68,11 @@ use foundry_proto::messages::{
 use serde::Deserialize;
 
 use super::{Api, ApiError, error, on_store, redact};
+use crate::attention::{Acting, acting_for};
+use crate::coordinator::Coordinator;
 use crate::store::StoreError;
 use crate::store::factory::relay_read;
+use crate::sync::Peers;
 use crate::sync::call::{Answer, CARRIED, CallError};
 
 /// The most bytes of a body carried, as axum's own default body limit.
@@ -518,6 +521,26 @@ fn is_github_sign_in(path: &str) -> bool {
     path.strip_prefix("/api/machines/")
         .and_then(|rest| rest.split_once('/'))
         .is_some_and(|(_, rest)| rest == "github/sign-in" || rest.starts_with("github/sign-in/"))
+}
+
+pub(super) async fn acting_elsewhere(
+    coordinator: &Coordinator,
+    peers: &Peers,
+    headers: &HeaderMap,
+    not_done: &str,
+) -> Result<Option<MachineId>, ApiError> {
+    match acting_for(
+        coordinator.acting().await?,
+        peers.me(),
+        headers.contains_key(CARRIED),
+    ) {
+        Acting::Here => Ok(None),
+        Acting::Carry(acting) => Ok(Some(acting)),
+        Acting::NoLonger => Err(ApiError::Rejected(
+            StatusCode::SERVICE_UNAVAILABLE,
+            not_done.to_owned(),
+        )),
+    }
 }
 
 pub(crate) fn untaken(answer: &Answer) -> bool {

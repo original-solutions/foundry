@@ -23,8 +23,9 @@ use serde_json::Value;
 use uuid::Uuid;
 use uuid::fmt::Hyphenated;
 
-use super::{ApiError, answered, hidden, not_carried, on_store, parse_id, untaken};
-use crate::attention::{Acting, acting_for};
+use super::{
+    ApiError, acting_elsewhere, answered, hidden, not_carried, on_store, parse_id, untaken,
+};
 use crate::coordinator::Coordinator;
 use crate::factory::director_thread::conversation::{running, waiting};
 use crate::factory::director_thread::sessions::{ThreadKind, ThreadSessions, conversation_folder};
@@ -34,7 +35,7 @@ use crate::factory::ledger::Hide;
 use crate::secrets::{Hider, Secrets};
 use crate::store::{Store, StoreError};
 use crate::sync::Peers;
-use crate::sync::call::{CARRIED, CallError};
+use crate::sync::call::CallError;
 
 const REMOVED_PROJECT: &str = "a removed project";
 const PROJECTS: &str = "projects";
@@ -135,28 +136,20 @@ async fn message(
         ));
     }
     let not_reached = || refused(StatusCode::SERVICE_UNAVAILABLE, NOT_REACHED);
-    match acting_for(
-        sending.coordinator.acting().await?,
-        sending.peers.me(),
-        headers.contains_key(CARRIED),
-    ) {
-        Acting::Here => {}
-        Acting::NoLonger => return Err(not_reached()),
-        Acting::Carry(acting) => {
-            return match sending.peers.call(acting, MESSAGES, None, &body).await {
-                Ok(answer) if untaken(&answer) => Err(not_reached()),
-                Ok(answer) => Ok(answered(answer)),
-                Err(
-                    CallError::NotListed(_)
-                    | CallError::Offline(_)
-                    | CallError::Older(_)
-                    | CallError::Down(_),
-                ) => Err(not_reached()),
-                Err(unsure @ (CallError::Lost(_) | CallError::Refused(_))) => {
-                    Ok(not_carried(&unsure))
-                }
-            };
-        }
+    if let Some(acting) =
+        acting_elsewhere(&sending.coordinator, &sending.peers, &headers, NOT_REACHED).await?
+    {
+        return match sending.peers.call(acting, MESSAGES, None, &body).await {
+            Ok(answer) if untaken(&answer) => Err(not_reached()),
+            Ok(answer) => Ok(answered(answer)),
+            Err(
+                CallError::NotListed(_)
+                | CallError::Offline(_)
+                | CallError::Older(_)
+                | CallError::Down(_),
+            ) => Err(not_reached()),
+            Err(unsure @ (CallError::Lost(_) | CallError::Refused(_))) => Ok(not_carried(&unsure)),
+        };
     }
     let id = DirectorMessageId(Uuid::new_v4());
     let thread = sending.thread.clone();

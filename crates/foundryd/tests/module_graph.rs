@@ -3861,4 +3861,43 @@ mod rules_still_copied_after_167 {
             assert_eq!(finds_by_id(&code_tokens(source), "machines"), 0, "{source}");
         }
     }
+    #[test]
+    fn whether_a_route_is_served_here_or_by_the_acting_coordinator_is_asked_in_one_place() {
+        assert_eq!(
+            counted(|tokens| count(tokens, &["acting_for", "("])),
+            pinned(&[("api/carry.rs", 1), ("attention.rs", 3)]),
+            "ask api::acting_elsewhere; attention.rs holds the rule and answers its own Refusal"
+        );
+        assert_eq!(
+            files_that_name("NoLonger"),
+            set(&["api/carry.rs", "attention.rs"]),
+            "ask api::acting_elsewhere"
+        );
+    }
+
+    #[test]
+    fn an_answer_two_routes_give_is_worded_in_one_place() {
+        assert_eq!(
+            counted(|tokens| count(tokens, &[".", "is_data", "("])),
+            pinned(&[("api/error.rs", 1)]),
+            "ask api::unread_body"
+        );
+        let answered: BTreeMap<String, usize> = counted(|tokens| {
+            count(tokens, &["SetupNotStarted"]) + count(tokens, &["SetupNotRecorded"])
+        })
+        .into_iter()
+        .filter(|(path, _)| path.starts_with("api/"))
+        .collect();
+        assert_eq!(
+            answered,
+            pinned(&[("api/error.rs", 2)]),
+            "ask api::made_without_setup"
+        );
+        let outside: BTreeMap<String, usize> =
+            counted(|tokens| count(tokens, &["Restored", "::", "Refused"]))
+                .into_iter()
+                .filter(|(path, _)| !path.starts_with("workspaces/"))
+                .collect();
+        assert_eq!(outside, BTreeMap::new(), "ask Restored::ready");
+    }
 }
