@@ -846,7 +846,10 @@ impl Gate<'_, '_> {
             if let Some(step) = self.waits_to_hear(fleet_machine(target)?)? {
                 return Ok(step);
             }
-            let issue_body = self.attempt_issue_body()?;
+            let mut issue_body = self.attempt_issue_body()?;
+            if !self.has_the_criteria(&issue_body, &req.criteria) {
+                issue_body.clear();
+            }
             let start = GateStart {
                 project: ctx.project.id,
                 model: ctx.settings.fleet.model.clone(),
@@ -883,6 +886,12 @@ impl Gate<'_, '_> {
             }
         }
         Ok(GateStep::Running)
+    }
+
+    fn has_the_criteria(&self, issue_body: &str, placed: &[String]) -> bool {
+        let as_the_ledger_holds =
+            |criteria: &[String]| self.ctx.hide(&serde_json::json!(criteria).to_string());
+        as_the_ledger_holds(&receipt::criteria(issue_body)) == as_the_ledger_holds(placed)
     }
 
     fn read_session(
