@@ -921,6 +921,10 @@ impl Gate<'_, '_> {
             if let Some(step) = self.end_never_began(req)? {
                 return Ok(Some(step));
             }
+            let req = &Req {
+                session_id: None,
+                ..req.clone()
+            };
             let step = self.retry_turn(
                 req,
                 gated,
@@ -1121,9 +1125,8 @@ impl Gate<'_, '_> {
         if exhausted(failures) {
             return self.could_not_run(&log, req.attempt, req.k, reason);
         }
-        let shown = req.session_id.as_deref().map(session_id).transpose()?;
-        let ended_first = shown.is_some_and(|session| self.never_began(session));
-        if !ended_first
+        let has_session = req.session_id.is_some();
+        if has_session
             && let Some(machine) = parse_machine(&req.machine)
             && let Some(step) = self.waits_to_hear(machine)?
         {
@@ -1139,7 +1142,7 @@ impl Gate<'_, '_> {
             "gate-session-retried",
             Some(req.attempt),
         )?;
-        if !ended_first {
+        if has_session {
             end_session_in(self.ctx, req)?;
         }
         let (_, log) = self.fresh()?;
