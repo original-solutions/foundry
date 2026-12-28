@@ -12,7 +12,7 @@ use serde_yaml_ng::Value;
 use uuid::Uuid;
 
 use crate::accounts::{
-    Cancelled, GITHUB_SIGN_INS, SAY_FIRST, TOO_LATE, Watch, private_folder, remove, watch,
+    Cancelled, GITHUB_SIGN_INS, SAY_FIRST, TOO_LATE, Watch, close, private_folder, remove, watch,
 };
 use crate::factory::github_repo;
 use crate::git_auth::{GH_TOKEN_VAR, gh_without_prompts, github_page};
@@ -196,13 +196,7 @@ impl SignIns {
                 entry.terminal
             }
         };
-        match self.inner.terminals.close(terminal).await {
-            Ok(()) | Err(TerminalError::Unknown(_)) => {}
-            Err(error) => {
-                tracing::warn!(%terminal, %error, "the GitHub sign-in's terminal could not be closed");
-            }
-        }
-        Cancelled::Ended
+        close(self.inner.terminals.as_ref(), terminal).await
     }
 }
 

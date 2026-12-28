@@ -228,6 +228,26 @@ struct Entry {
     outcome: Outcome,
     cancelled: bool,
     keeping: bool,
+    standing_login: Option<StandingLogin>,
+}
+
+#[derive(Clone)]
+struct StandingLogin {
+    dir: PathBuf,
+    before: Option<LoginFile>,
+}
+
+impl StandingLogin {
+    async fn replaced(&self) -> bool {
+        let now = login_now(self.dir.clone()).await;
+        now.is_some() && now != self.before
+    }
+}
+
+async fn login_now(dir: PathBuf) -> Option<LoginFile> {
+    tokio::task::spawn_blocking(move || codex_auth::login_file(&dir))
+        .await
+        .unwrap_or_default()
 }
 
 struct ReAdding<'a> {
@@ -393,7 +413,14 @@ impl SignIns {
         signing: Signing,
     ) -> Result<(AccountId, TerminalId), SignInError> {
         let env = [(home_var.to_owned(), dir.display().to_string())];
-        let made_here = !matches!(signing, Signing::Again(..));
+        let standing_login = match &signing {
+            Signing::Again(_, before) => Some(StandingLogin {
+                dir: dir.clone(),
+                before: *before,
+            }),
+            Signing::Claude | Signing::Codex(_) => None,
+        };
+        let made_here = standing_login.is_none();
         let terminal = match self.inner.terminals.hold(argv, &env).await {
             Ok(terminal) => terminal,
             Err(error) => {
@@ -410,6 +437,7 @@ impl SignIns {
                 outcome: Outcome::Pending,
                 cancelled: false,
                 keeping: false,
+                standing_login,
             },
         );
         let inner = self.inner.clone();
@@ -417,10 +445,8 @@ impl SignIns {
             let terminals: &dyn Holds = inner.terminals.as_ref();
             let watched = watch(terminals, terminal, inner.timing.deadline).await;
             let outcome = match watched {
-                Watch::Ended if inner.cancelled(id) => {
-                    if made_here {
-                        remove(dir).await;
-                    }
+                Watch::Ended if made_here && inner.cancelled(id) => {
+                    remove(dir).await;
                     signing.not_signed_in()
                 }
                 Watch::Ended => inner.finish(id, dir, signing).await,
@@ -441,7 +467,7 @@ impl SignIns {
     }
 
     pub async fn cancel(&self, id: AccountId) -> Cancelled {
-        let terminal = {
+        let (terminal, standing_login) = {
             let mut entries = lock(&self.inner.entries);
             let Some(entry) = entries.get_mut(&id) else {
                 return Cancelled::Unknown;
@@ -452,10 +478,15 @@ impl SignIns {
                 _ => return Cancelled::TooLate,
             }
             entry.cancelled = true;
-            entry.terminal
+            (entry.terminal, entry.standing_login.clone())
         };
-        close(self.inner.terminals.as_ref(), terminal).await;
-        Cancelled::Ended
+        let closed = close(self.inner.terminals.as_ref(), terminal).await;
+        match standing_login {
+            Some(login) if closed == Cancelled::Ended && login.replaced().await => {
+                Cancelled::TooLate
+            }
+            _ => closed,
+        }
     }
 
     pub fn outcome(&self, id: AccountId) -> Option<Outcome> {
@@ -487,12 +518,12 @@ pub(crate) async fn watch(
 
 pub(crate) async fn close(terminals: &dyn Watched, terminal: TerminalId) -> Cancelled {
     match terminals.close(terminal).await {
-        Ok(()) | Err(TerminalError::Unknown(_)) => {}
+        Ok(()) | Err(TerminalError::Unknown(_)) => Cancelled::Ended,
         Err(error) => {
             tracing::warn!(%terminal, %error, "the sign-in terminal could not be closed");
+            Cancelled::StillOpen
         }
     }
-    Cancelled::Ended
 }
 
 async fn follow(terminals: &dyn Watched, terminal: TerminalId) {
@@ -592,17 +623,16 @@ impl Inner {
         record: AccountRecord,
         before: Option<LoginFile>,
     ) -> Outcome {
-        let home = dir.clone();
-        let after = tokio::task::spawn_blocking(move || codex_auth::login_file(&home))
-            .await
-            .unwrap_or_default();
+        let after = login_now(dir.clone()).await;
         if before.is_some() && before == after {
             return Outcome::Failed {
                 reason: AGAIN_NOT_SIGNED_IN.to_owned(),
             };
         }
         match codex_auth::signed_in(self.codex(), &dir).await {
-            Ok(()) if self.begins_keeping(id) => self.signed_in_again(id, record).await,
+            Ok(()) if self.begins_keeping(id) || after.is_some() => {
+                self.signed_in_again(id, record).await
+            }
             Ok(()) => failed(AGAIN_NOT_SIGNED_IN),
             Err(logged_out) => Outcome::Failed {
                 reason: match logged_out {
