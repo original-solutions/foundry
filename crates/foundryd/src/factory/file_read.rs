@@ -187,15 +187,20 @@ async fn blob_skips(
     if !out.status.success() {
         return Err(ReadError::Failed("a git call failed"));
     }
-    let mut rest = out.stdout.as_slice();
-    let mut texts = Vec::with_capacity(blobs.len());
-    for (_, object) in blobs {
+    let objects = blobs.iter().map(|(_, object)| object.clone()).collect();
+    scan_batch(out.stdout, objects).await
+}
+
+async fn scan_batch(batch: Vec<u8>, objects: Vec<String>) -> Result<Vec<String>, ReadError> {
+    let mut rest = batch.as_slice();
+    let mut skips = Vec::with_capacity(objects.len());
+    for object in &objects {
         let text = batch_blob(&mut rest, object)
             .ok_or(ReadError::Failed("a git call answered what was not asked"))?;
         let text = String::from_utf8_lossy(text);
-        texts.push(receipt::skip_token(&text).unwrap_or("").to_owned());
+        skips.push(receipt::skip_token(&text).unwrap_or("").to_owned());
     }
-    Ok(texts)
+    Ok(skips)
 }
 
 fn batch_blob<'a>(rest: &mut &'a [u8], object: &str) -> Option<&'a [u8]> {
@@ -1005,6 +1010,31 @@ mod tests {
                 names[..4]
             );
             assert_eq!(read.too_large, vec!["tests/t5.rs"]);
+        }
+
+        #[test]
+        fn the_scan_waits_for_a_blocking_thread_and_does_not_hold_the_async_one() {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .max_blocking_threads(1)
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let (free, held) = std::sync::mpsc::channel::<()>();
+                let busy = tokio::task::spawn_blocking(move || held.recv());
+                let batch = b"one blob 10\n#[ignore]\n\ntwo blob 3\nfn \n".to_vec();
+                let mut scan =
+                    std::pin::pin!(scan_batch(batch, vec!["one".to_owned(), "two".to_owned()]));
+
+                tokio::select! {
+                    biased;
+                    _ = &mut scan => panic!("the scan ran on the async thread"),
+                    () = std::future::ready(()) => {}
+                }
+
+                free.send(()).unwrap();
+                busy.await.unwrap().unwrap();
+                assert_eq!(scan.await.unwrap(), ["#[ignore", ""]);
+            });
         }
 
         #[test]
