@@ -1,5 +1,5 @@
 use super::arbiter::for_github;
-use super::text::{digits, layout, sanitize, unverified_block};
+use super::text::{digits, layout, reason_line, sanitize, unverified_block};
 use std::path::{Component, Path};
 use std::time::Duration;
 
@@ -376,8 +376,7 @@ fn line(text: &str) -> String {
 }
 
 fn one_line(text: &str) -> String {
-    let cut: String = line(text).chars().take(REASON_LIMIT).collect();
-    cut.trim_end().to_string()
+    reason_line(text, REASON_LIMIT)
 }
 
 #[cfg(test)]

@@ -363,6 +363,7 @@ impl Relay {
             store: self.store.clone(),
             dir: self.dir.clone(),
             now: self.clock.now(),
+            wall: crate::wall::system_ms(),
             hide: self.hide.clone(),
         }
     }

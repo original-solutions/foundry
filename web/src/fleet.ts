@@ -306,6 +306,14 @@ export interface WorkspaceView {
   factory?: FactoryRun;
   statusUnknown?: true;
 }
+export function workspaceIn(machines: MachineView[], id: string): { machine: MachineView; workspace: WorkspaceView } | undefined {
+  for (const machine of machines) {
+    const workspace = machine.workspaces.find((w) => w.id === id);
+    if (workspace) return { machine, workspace };
+  }
+  return undefined;
+}
+
 export interface MachineView {
   id: string;
   name: string;
@@ -542,6 +550,7 @@ export interface FactoryRun {
   url?: string;
   title?: string;
   held?: HeldUp["kind"];
+  heldSince?: number;
   reason?: string;
   step?: string;
   gateTries?: number;
@@ -563,7 +572,7 @@ export function factoryRuns(statuses: Record<string, FactoryStatus> | undefined)
   for (const status of Object.values(statuses ?? {})) {
     const runs: { workspaces: string[]; parts?: RunParts; stands: Omit<FactoryRun, "issue" | "url"> }[] = [
       ...status.runs.map((r) => ({ workspaces: r.workspaces, parts: runParts(r), stands: { run: r.run, ...(r.title && { title: r.title }), step: r.step, ...(r.gate_retries_used > 0 && { gateTries: r.gate_retries_used }), ...(r.gating && { gating: true }), ...(r.pr_url && { prUrl: r.pr_url }) } })),
-      ...status.held_up.map((h) => ({ workspaces: h.workspaces ?? [], parts: runParts(h), stands: { run: h.run, ...(h.title && { title: h.title }), held: h.kind, reason: h.reason, ...(h.pr_url && { prUrl: h.pr_url }) } })),
+      ...status.held_up.map((h) => ({ workspaces: h.workspaces ?? [], parts: runParts(h), stands: { run: h.run, ...(h.title && { title: h.title }), held: h.kind, ...(h.held_since !== undefined && { heldSince: h.held_since }), reason: h.reason, ...(h.pr_url && { prUrl: h.pr_url }) } })),
     ];
     for (const { workspaces, parts, stands } of runs) {
       const mark: FactoryRun = { ...stands, ...(parts && { issue: parts.issue, url: issueUrl(parts) }) };

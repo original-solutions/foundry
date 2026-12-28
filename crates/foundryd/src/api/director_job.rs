@@ -387,10 +387,7 @@ async fn make_folder(folder: &Path, make: fn(&Path) -> std::io::Result<()>) -> s
 }
 
 async fn remove_folder(folder: &Path) -> std::io::Result<()> {
-    match tokio::fs::remove_dir_all(folder).await {
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        removed => removed,
-    }
+    crate::removal::gone(tokio::fs::remove_dir_all(folder).await)
 }
 
 async fn conversation_workspace(folder: &Path) -> std::io::Result<WorkspaceId> {

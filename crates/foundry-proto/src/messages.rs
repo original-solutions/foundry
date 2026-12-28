@@ -110,7 +110,9 @@ pub const RUN_ANSWER_SINCE: u16 = 61;
 pub const PIECES_SINCE: u16 = 62;
 pub const NEWER_KINDS_SINCE: u16 = 63;
 pub const MERGE_QUEUE_SINCE: u16 = 64;
-pub const CODEX_SEATS_SINCE: u16 = 65;
+pub const ANTIGRAVITY_SINCE: u16 = 65;
+pub const DISMISSED_SINCE: u16 = 66;
+pub const CODEX_SEATS_SINCE: u16 = 67;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -1469,6 +1471,7 @@ mod tests {
             machine,
             held: MachineHeld {
                 agents: Vec::new(),
+                unread_agents: Vec::new(),
                 writes_lessons: false,
                 sandbox: None,
                 sandbox_reason: None,
@@ -2183,12 +2186,34 @@ mod merge_queue_tests {
 }
 
 #[cfg(test)]
+mod antigravity_tests {
+    use super::*;
+
+    #[test]
+    fn running_antigravity_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(ANTIGRAVITY_SINCE, MERGE_QUEUE_SINCE + 1);
+        const { assert!(PROTOCOL >= ANTIGRAVITY_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod dismissed_tests {
+    use super::*;
+
+    #[test]
+    fn a_dismissed_card_follows_antigravity() {
+        assert_eq!(DISMISSED_SINCE, ANTIGRAVITY_SINCE + 1);
+        const { assert!(PROTOCOL >= DISMISSED_SINCE) };
+    }
+}
+
+#[cfg(test)]
 mod codex_seats {
     use super::*;
 
     #[test]
     fn a_codex_council_seat_is_the_newest_thing_this_build_speaks() {
-        assert_eq!(CODEX_SEATS_SINCE, MERGE_QUEUE_SINCE + 1);
+        assert_eq!(CODEX_SEATS_SINCE, DISMISSED_SINCE + 1);
         assert_eq!(PROTOCOL, CODEX_SEATS_SINCE);
     }
 }

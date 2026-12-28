@@ -565,10 +565,7 @@ fn plain_dir(dir: &Path, relative: &Path) -> io::Result<PathBuf> {
 }
 
 fn remove(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        other => other,
-    }
+    foundryd::removal::gone(fs::remove_file(path))
 }
 
 fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {

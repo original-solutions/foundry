@@ -152,15 +152,12 @@ pub(super) fn counts_file(folder: &Path) -> PathBuf {
 /// Removes the file at `path`, `what` naming it in an error. A file that is not there is no
 /// error.
 async fn remove(path: PathBuf, what: &str) -> Result<(), SessionError> {
-    blocking(move || match std::fs::remove_file(&path) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    })
-    .await?
-    .map_err(|source| SessionError::Io {
-        what: format!("{what}: remove it"),
-        source,
-    })
+    blocking(move || crate::removal::gone(std::fs::remove_file(&path)))
+        .await?
+        .map_err(|source| SessionError::Io {
+            what: format!("{what}: remove it"),
+            source,
+        })
 }
 
 /// The file that holds what the newest permission request asked about, in the session's
@@ -204,16 +201,10 @@ pub(super) fn write_text(path: &Path, text: &str) -> Result<(), SessionError> {
     let mut name = path.as_os_str().to_owned();
     name.push(".new");
     let new = PathBuf::from(name);
-    match std::fs::remove_file(&new) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(source) => {
-            return Err(SessionError::Io {
-                what: format!("{}: remove the old file", new.display()),
-                source,
-            });
-        }
-    }
+    crate::removal::gone(std::fs::remove_file(&new)).map_err(|source| SessionError::Io {
+        what: format!("{}: remove the old file", new.display()),
+        source,
+    })?;
     claude::write_new_private(&new, text.as_bytes())?;
     std::fs::rename(&new, path).map_err(|source| SessionError::Io {
         what: format!("{}: put the file in place", path.display()),

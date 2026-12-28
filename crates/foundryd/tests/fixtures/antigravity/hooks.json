@@ -1,0 +1,9 @@
+{
+  "foundry": {
+    "SessionStart": [{ "type": "command", "command": "@HOOK@" }],
+    "PreInvocation": [{ "type": "command", "command": "@HOOK@" }],
+    "PreToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": "@HOOK@" }] }],
+    "PostToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": "@HOOK@" }] }],
+    "Stop": [{ "type": "command", "command": "@HOOK@" }]
+  }
+}

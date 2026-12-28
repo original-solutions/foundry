@@ -2,7 +2,7 @@ import type { SessionState } from "./api";
 import { byUrgency, needsYouIn, rows, tendedByFactory, type MachineView } from "./fleet";
 import { STUCK_AFTER_SECONDS } from "./generated/limits";
 import { needsYou, sessionGlyph, type Glyph } from "./labels";
-import { needing } from "./needing";
+import { needing, rowDismissed } from "./needing";
 import { glyphColour, shapes } from "./StateGlyph";
 
 export interface Alert {
@@ -45,11 +45,11 @@ export interface Pulse {
   working: number;
 }
 
-export function pulse(machines: MachineView[]): Pulse {
+export function pulse(machines: MachineView[], dismissed: string[] = []): Pulse {
   const workspaces = machines.flatMap((m) => m.workspaces);
-  const all = workspaces.flatMap((w) => rows(w).filter((r) => needsYouIn(r.glyph, w.factory) || !needsYou.includes(r.glyph)));
+  const all = workspaces.flatMap((w) => rows(w).filter((r) => !needsYou.includes(r.glyph) || (needsYouIn(r.glyph, w.factory) && !rowDismissed(w, r, dismissed))));
   const count = (...glyphs: Glyph[]) => all.filter((r) => glyphs.includes(r.glyph)).length;
-  return { glyph: byUrgency(all)[0]?.glyph, needYou: needing(machines).length, working: count("working") };
+  return { glyph: byUrgency(all)[0]?.glyph, needYou: needing(machines, dismissed).length, working: count("working") };
 }
 
 export function tabTitle({ needYou, working }: Pulse): string {

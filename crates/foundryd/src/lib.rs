@@ -3,6 +3,7 @@
 use std::process::ExitCode;
 
 pub mod accounts;
+pub mod antigravity;
 pub mod api;
 pub mod attention;
 pub mod base64;
@@ -32,6 +33,7 @@ mod private_folder;
 pub mod process;
 pub mod raise;
 pub mod redraw;
+pub mod removal;
 pub mod sandbox;
 pub mod schedule;
 pub mod secrets;

@@ -2,14 +2,14 @@ import { useMutation } from "@tanstack/react-query";
 import { useContext, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { Dialog, DropdownMenu } from "radix-ui";
 import { CheckIcon, ChevronDownSmallIcon, ChevronIcon, ChevronUpIcon, FolderGitIcon, LogOutIcon, TriangleAlertIcon } from "./accountIcons";
-import { CODEX_SKILLS, codexOn, codexPick, dots, groupAccounts, isKey, notInstalled, payLabel, providerLabel, sessionDefaults, startEffort, tones, words, type SessionProvider } from "./accounts";
-import { accentButton, AddAccount, AddClaudeAccount, DialogHead, outlined, plainButton, scrim, shadow, type AddAccountOpen } from "./AddAccount";
+import { agentsOn, ANTIGRAVITY_SKILLS, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexPick, dots, groupAccounts, isKey, payLabel, providerLabel, providerOn, sessionDefaults, startEffort, tones, words, type AntigravityRefusal, type SessionProvider } from "./accounts";
+import { accentButton, AddAccount, AddClaudeAccount, DialogHead, outlined, plainButton, scrim, shadow, useAntigravitySignIn, Words, type AddAccountOpen } from "./AddAccount";
 import { ApiError, type SessionPick } from "./api";
 import { EffortPicker } from "./EffortPicker";
 import { AttachButton, addFiles, FileChips, removeFile } from "./Attachments";
 import { FleetViewContext } from "./FleetView";
 import { FirstPrompt, promptLabel, promptOf } from "./FirstPrompt";
-import { CODEX_OPEN } from "./generated/limits";
+import { ANTIGRAVITY_OPEN, CODEX_OPEN } from "./generated/limits";
 import type { AccountKind, AccountStatus, IdentityKey } from "./generated/wire";
 import { couldNot } from "./labels";
 import { FileNotSent, sendThenStart } from "./launch";
@@ -50,6 +50,11 @@ function EffortSection({ value, takes, efforts, unset, onPick }: { value?: strin
   );
 }
 
+function triggerWords(provider: SessionProvider, model: string, effort = "auto") {
+  if (provider === "claude") return `${providerLabel(provider)} · ${model} · ${effort}`;
+  return [providerLabel(provider), model.trim(), ...(provider === "codex" ? [effort] : [])].filter((part) => part !== "").join(" · ");
+}
+
 function ModelAndEffort({
   model,
   models,
@@ -81,12 +86,12 @@ function ModelAndEffort({
           type="button"
           className={`flex h-[34px] w-fit shrink-0 items-center gap-2 rounded-md bg-(--set-raised) px-2.5 outline-1 outline-offset-[-0.5px] outline-solid ${open ? "outline-(--set-accent)" : "outline-(--set-border)"}`}
         >
-          <span className="text-[13px] font-medium whitespace-nowrap text-(--set-text)">{providers.current === "codex" ? [providerLabel("codex"), model.trim(), effort ?? "auto"].filter((part) => part !== "").join(" · ") : `${providerLabel("claude")} · ${model} · ${effort ?? "auto"}`}</span>
+          <span className="text-[13px] font-medium whitespace-nowrap text-(--set-text)">{triggerWords(providers.current, model, effort)}</span>
           {open ? <ChevronUpIcon className="text-(--set-muted)" /> : <ChevronIcon className="text-(--set-muted)" />}
         </button>
       )}
     >
-      <EffortSection value={effort} takes={takesEffort} efforts={efforts} unset={providers.current === "codex" ? "auto" : undefined} onPick={onEffort} />
+      {providers.current !== "antigravity" && <EffortSection value={effort} takes={takesEffort} efforts={efforts} unset={providers.current === "codex" ? "auto" : undefined} onPick={onEffort} />}
     </ModelPicker>
   );
 }
@@ -162,35 +167,55 @@ function refusalOf(error: unknown): { reason: Refusal; message: string } | undef
 
 const action = "text-[12px] font-semibold whitespace-nowrap disabled:opacity-50";
 
+function Notice({ testId, icon: Icon, warn = false, layout, message, children }: { testId?: string; icon: typeof LogOutIcon; warn?: boolean; layout: string; message: ReactNode; children: ReactNode }) {
+  return (
+    <div data-testid={testId} className={`flex w-full shrink-0 items-start gap-2.5 rounded-lg bg-(--set-raised) px-3 py-2.5 outline-1 outline-offset-[-0.5px] outline-solid ${warn ? "outline-(--set-warn)" : "outline-(--set-err)"}`}>
+      <Icon className={warn ? "text-(--set-warn)" : "text-(--set-err)"} />
+      <div className={`flex min-w-0 flex-1 ${layout}`}>
+        <p role="alert" className="text-[13px] leading-[19px] text-(--set-text)">
+          {message}
+        </p>
+        {children}
+      </div>
+    </div>
+  );
+}
+
 function RefusedNotice({ reason, message, onTryAgain, onSignIn, onPick }: { reason: Refusal; message: string; onTryAgain: () => void; onSignIn?: () => void; onPick?: () => void }) {
   const atLimit = reason === "account_at_limit";
   const signedOut = reason === "account_signed_out";
   const testId = atLimit ? "usage-limit-notice" : signedOut ? "signed-out-notice" : "account-refused-notice";
   const tone = atLimit ? "text-(--set-warn)" : "text-(--set-err)";
   return (
-    <div data-testid={testId} className={`flex w-full shrink-0 items-start gap-2.5 rounded-lg bg-(--set-raised) px-3 py-2.5 outline-1 outline-offset-[-0.5px] outline-solid ${atLimit ? "outline-(--set-warn)" : "outline-(--set-err)"}`}>
-      {signedOut ? <LogOutIcon className={tone} /> : <TriangleAlertIcon className={tone} />}
-      <div className="flex min-w-0 flex-1 flex-col items-start gap-2">
-        <p role="alert" className="w-full text-[13px] leading-[19px] text-(--set-text)">
-          {message}
-        </p>
-        <div className="flex w-fit shrink-0 items-start gap-3.5">
-          {(atLimit || reason === "account_turn_failed") && (
-            <button type="button" onClick={onTryAgain} className={`${action} ${tone}`}>
-              Try again
-            </button>
-          )}
-          {signedOut && (
-            <button type="button" onClick={onSignIn} disabled={onSignIn === undefined} className={`${action} ${tone}`}>
-              Sign in again
-            </button>
-          )}
-          <button type="button" onClick={onPick} disabled={onPick === undefined} className={`${action} text-(--set-muted)`}>
-            Pick another account
+    <Notice testId={testId} icon={signedOut ? LogOutIcon : TriangleAlertIcon} warn={atLimit} layout="flex-col items-start gap-2" message={message}>
+      <div className="flex w-fit shrink-0 items-start gap-3.5">
+        {(atLimit || reason === "account_turn_failed") && (
+          <button type="button" onClick={onTryAgain} className={`${action} ${tone}`}>
+            Try again
           </button>
-        </div>
+        )}
+        {signedOut && (
+          <button type="button" onClick={onSignIn} disabled={onSignIn === undefined} className={`${action} ${tone}`}>
+            Sign in again
+          </button>
+        )}
+        <button type="button" onClick={onPick} disabled={onPick === undefined} className={`${action} text-(--set-muted)`}>
+          Pick another account
+        </button>
       </div>
-    </div>
+    </Notice>
+  );
+}
+
+function AntigravityNotice({ refusal, onSignIn }: { refusal: AntigravityRefusal; onSignIn: () => void }) {
+  return (
+    <Notice icon={refusal.signIn ? LogOutIcon : TriangleAlertIcon} layout="flex-wrap items-baseline justify-between gap-x-3.5 gap-y-2" message={<Words surface="bg-(--set-card)">{refusal.words}</Words>}>
+      {refusal.signIn && (
+        <button type="button" onClick={onSignIn} className={`${action} text-(--set-err)`}>
+          Sign in
+        </button>
+      )}
+    </Notice>
   );
 }
 
@@ -235,7 +260,8 @@ export function NewSession({
   const [wanted, setWanted] = useState<SessionProvider>("claude");
   const [codexModel, setCodexModel] = useState<string>();
   const [codexEffort, setCodexEffort] = useState<string>();
-  const [account, setAccount] = useState<IdentityKey>();
+  const [antigravityModel, setAntigravityModel] = useState<string>();
+  const [account, setAccount] = useState<{ provider: SessionProvider; identity: IdentityKey }>();
   const [menuOpen, setMenuOpen] = useState(false);
   const [signingIn, setSigningIn] = useState<AddAccountOpen>();
   const sending = useRef<AbortController>(null);
@@ -244,15 +270,18 @@ export function NewSession({
   const start = useMutation({
     mutationFn: (input: { pick: SessionPick; prompt?: string; files: File[]; signal: AbortSignal }) => sendThenStart(workspace, input.pick, input.prompt, input.files, input.signal),
   });
-  const locked = CODEX_OPEN.sessions && start.isPending;
-  const codexHere = codexOn(fleet, view?.here, machine?.id);
-  const installed = codexHere === "missing" ? undefined : codexHere;
-  const provider: SessionProvider = installed === undefined ? "claude" : wanted;
-  const codex = installed && provider === "codex" ? codexPick(installed.models, codexModel, codexEffort) : undefined;
-  const chosenModel = codex?.model ?? model ?? defaults.model;
-  const choosing = codex !== undefined || (machine !== undefined && takesStartChoices(machine, fleet?.capabilities ?? {}, view?.here));
-  const chosenEffort = codex ? codex.effort : choosing ? (effort ?? startEffort(defaults.effort)) : undefined;
-  const nameless = codex !== undefined && codex.model.trim() === "";
+  const antigravitySignIn = useAntigravitySignIn({ here: view?.here, onSignedIn: start.reset });
+  const locked = (CODEX_OPEN.sessions || ANTIGRAVITY_OPEN) && start.isPending;
+  const on = agentsOn(fleet, view?.here, machine?.id, machine?.name ?? "");
+  const provider = providerOn(on, wanted);
+  const codex = provider === "codex" ? codexPick(on.agents.codex?.models, codexModel, codexEffort) : undefined;
+  const antigravity = provider === "antigravity" ? on.agents.antigravity : undefined;
+  const agent = antigravity ? antigravityPick(antigravity.models, antigravityModel) : codex;
+  const blocked = antigravity && machine && antigravityRefusal(antigravity, machine.name);
+  const chosenModel = agent?.model ?? model ?? defaults.model;
+  const choosing = agent !== undefined || (machine !== undefined && takesStartChoices(machine, fleet?.capabilities ?? {}, view?.here));
+  const chosenEffort = agent ? agent.effort : choosing ? (effort ?? startEffort(defaults.effort)) : undefined;
+  const nameless = agent !== undefined && agent.model.trim() === "";
 
   const signed: Signed[] =
     machine === undefined
@@ -262,15 +291,15 @@ export function NewSession({
           return record ? [{ identity: identity.identity, kind: identity.kind, email: identity.email, status: record.status }] : [];
         });
   const gateway = machine === undefined ? undefined : fleet?.held[machine.id]?.gateway?.url;
-  const gatewayed = codex === undefined && (gateway === "stored" || gateway === "install");
-  const picked = signed.find((s) => s.identity === account);
+  const gatewayed = provider === "claude" && (gateway === "stored" || gateway === "install");
+  const picked = signed.find((s) => s.identity === account?.identity);
   const current = picked ?? signed[0];
   const claudeOrder = fleet?.settings.accounts?.providers?.claude?.order ?? [];
   const unsure = provider === "claude" && picked === undefined && current !== undefined && isKey(current.kind) && !claudeOrder.includes(current.identity) ? current : undefined;
   const pays = CODEX_OPEN.sessions && current !== undefined && !unsure ? payLabel(current.kind) : undefined;
-  const hub = codex !== undefined && machine !== undefined && (fleet?.held[machine.id]?.hub ?? []).length > 0;
+  const hub = agent !== undefined && machine !== undefined && (fleet?.held[machine.id]?.hub ?? []).length > 0;
   const menu = !gatewayed && current !== undefined && machine !== undefined && choosing;
-  const refusal = refusalOf(start.error);
+  const refusal = antigravity ? undefined : refusalOf(start.error);
   const SignInAgain = codex ? AddAccount : AddClaudeAccount;
 
   const change = (next: boolean) => {
@@ -285,6 +314,7 @@ export function NewSession({
       setWanted("claude");
       setCodexModel(undefined);
       setCodexEffort(undefined);
+      setAntigravityModel(undefined);
       setAccount(undefined);
     } else onClose?.();
     setMenuOpen(false);
@@ -292,10 +322,10 @@ export function NewSession({
     start.reset();
   };
   const send = (tryAgain: boolean) => {
-    if (start.isPending || nameless) return;
+    if (start.isPending || nameless || blocked) return;
     const pick: SessionPick = {
-      model: codex ? codex.model.trim() : chosenModel,
-      ...(codex ? { provider } : {}),
+      model: agent ? agent.model.trim() : chosenModel,
+      ...(agent ? { provider } : {}),
       ...(chosenEffort === undefined ? {} : { effort: chosenEffort }),
       ...(picked === undefined || gatewayed || !choosing ? {} : { account: picked.identity }),
       ...(tryAgain && choosing && !gatewayed ? { try_again: true } : {}),
@@ -314,12 +344,12 @@ export function NewSession({
   const pickProvider = (next: SessionProvider) => {
     if (next === provider || locked) return;
     setWanted(next);
-    setAccount(undefined);
+    if (next !== "antigravity" && account?.provider !== next) setAccount(undefined);
     start.reset();
   };
   const pickAccount = (identity: IdentityKey) => {
     if (locked) return;
-    setAccount(identity);
+    setAccount({ provider, identity });
     start.reset();
   };
   const attach = (added: File[]) => {
@@ -385,15 +415,17 @@ export function NewSession({
               <Field title="Model">
                 <ModelAndEffort
                   model={chosenModel}
-                  models={codex?.models}
+                  models={agent?.models}
                   effort={chosenEffort}
-                  efforts={codex?.efforts}
-                  takesEffort={codex ? codex.efforts.length > 0 : choosing}
-                  providers={{ current: provider, offered: installed !== undefined, missing: codexHere === "missing" && machine ? notInstalled("codex", machine.name) : undefined, disabled: locked, onPick: pickProvider }}
-                  onModel={codex ? setCodexModel : setModel}
+                  efforts={agent?.efforts}
+                  takesEffort={agent ? agent.efforts.length > 0 : choosing}
+                  providers={{ current: provider, offered: on.offered, missing: on.missing, disabled: locked, onPick: pickProvider }}
+                  onModel={{ claude: setModel, codex: setCodexModel, antigravity: setAntigravityModel }[provider]}
                   onEffort={codex ? setCodexEffort : setEffort}
                 />
-                {gatewayed ? (
+                {antigravity && machine ? (
+                  <StaticAccount>{antigravityPays(machine.name)}</StaticAccount>
+                ) : gatewayed ? (
                   <StaticAccount>Gateway</StaticAccount>
                 ) : current && machine && !choosing ? (
                   !unsure && <StaticAccount pays={pays}>{`${current.email} (automatic)`}</StaticAccount>
@@ -405,14 +437,15 @@ export function NewSession({
                 {unsure && !gatewayed && (
                   <p className="w-full text-[12px] leading-[17px] text-(--set-muted)">{`This machine's own Claude login if it has one that is not disabled or removed in Foundry, otherwise ${unsure.email} (API key).${choosing ? " Pick an account to be sure." : ""}`}</p>
                 )}
-                {hub && <p className="w-full text-[12px] leading-[17px] text-(--set-muted)">{CODEX_SKILLS}</p>}
+                {hub && <p className="w-full text-[12px] leading-[17px] text-(--set-muted)">{antigravity ? ANTIGRAVITY_SKILLS : CODEX_SKILLS}</p>}
               </Field>
+              {blocked && machine && <AntigravityNotice refusal={blocked} onSignIn={() => antigravitySignIn.signIn(machine)} />}
               {refusal ? (
                 <RefusedNotice
                   reason={refusal.reason}
                   message={refusal.message}
                   onTryAgain={() => send(true)}
-                  onSignIn={machine ? () => setSigningIn({ ...(codex ? { provider } : {}), selected: machine.id, email: codex ? current?.email : picked?.email }) : undefined}
+                  onSignIn={machine ? () => setSigningIn({ provider: codex ? "codex" : undefined, selected: machine.id, email: codex ? current?.email : picked?.email }) : undefined}
                   onPick={menu ? () => setMenuOpen(true) : undefined}
                 />
               ) : start.isError && (
@@ -423,12 +456,13 @@ export function NewSession({
             </div>
             <div className="flex w-full shrink-0 items-center justify-end gap-2 border-t border-(--set-border) px-5 py-3">
               <Dialog.Close className={plainButton}>Cancel</Dialog.Close>
-              <button type="submit" disabled={start.isPending || nameless} className={accentButton}>
+              <button type="submit" disabled={start.isPending || nameless || blocked !== undefined} className={accentButton}>
                 Start session
               </button>
             </div>
           </form>
-          <SignInAgain open={signingIn} onClose={() => setSigningIn(undefined)} onSignedIn={start.reset} machines={view?.machines ?? []} here={view?.here} />
+          <SignInAgain open={signingIn} onClose={() => setSigningIn(undefined)} onSignedIn={start.reset} machines={view?.machines ?? []} here={view?.here} fleet={fleet} />
+          {antigravitySignIn.dialog}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

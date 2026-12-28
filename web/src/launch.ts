@@ -34,10 +34,11 @@ function knownEffort(effort: string | undefined): string | undefined {
   return effort !== undefined && EFFORTS.includes(effort) ? effort : undefined;
 }
 
-const startsCodex = (input: CreateInput) => input.provider === "codex" && (input.where.on === "here" || input.where.on === "machine");
+const startsOn = (input: CreateInput): "codex" | "antigravity" | undefined => (input.provider !== "claude" && (input.where.on === "here" || input.where.on === "machine") ? input.provider : undefined);
 
 function effortOn(input: CreateInput, chosen: string | undefined): string | undefined {
-  if (startsCodex(input)) return input.effort;
+  const provider = startsOn(input);
+  if (provider !== undefined) return provider === "codex" ? input.effort : undefined;
   const effort = knownEffort(input.effort);
   if (input.where.on === "choose") return chosen !== undefined && effortTaken(chosen, input) ? effort : undefined;
   const machine = input.where.on === "here" ? undefined : input.where.on === "vims" ? "vims" : input.where.machine;
@@ -160,7 +161,8 @@ export async function makeWorkspace(
   let started: string;
   try {
     const effort = effortOn(input, "machine" in workspace ? workspace.machine : undefined);
-    started = await sendThenStart(workspace.id, { model: input.model, ...(startsCodex(input) ? { provider: "codex" as const } : {}), ...(effort === undefined ? {} : { effort }) }, input.prompt, input.files ?? []);
+    const provider = startsOn(input);
+    started = await sendThenStart(workspace.id, { model: input.model, ...(provider === undefined ? {} : { provider }), ...(effort === undefined ? {} : { effort }) }, input.prompt, input.files ?? []);
   } catch (error) {
     if (error instanceof FileNotSent) throw new SessionNotStarted(`The workspace was made, but ${error.message}. Its session did not start.${after}`);
     throw new SessionNotStarted(`The workspace was made, but its session did not start: ${reasonOf(error)}.${after}`);

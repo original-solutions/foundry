@@ -5,6 +5,7 @@ import { review, takers, type Note } from "./notes";
 import { busy, plural } from "./labels";
 import { reply } from "./reply";
 import { StateGlyph } from "./StateGlyph";
+import { sendsNow } from "./shortcut";
 
 export const lineName = (note: Pick<Note, "side" | "line">) => (note.side === "old" ? `removed line ${note.line}` : `line ${note.line}`);
 
@@ -22,7 +23,7 @@ export function NoteBox({ name, initial, onSave, onCancel }: { name: string; ini
           value={body}
           onChange={(e) => setBody(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+            if (sendsNow(e)) {
               e.preventDefault();
               save();
             }

@@ -348,13 +348,12 @@ impl Inner {
 
     async fn delete_left_reads(&self) {
         let reads = self.data.join(READS);
-        match tokio::fs::remove_dir_all(&reads).await {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => tracing::warn!(
+        if let Err(error) = crate::removal::gone(tokio::fs::remove_dir_all(&reads).await) {
+            tracing::warn!(
                 folder = %reads.display(),
                 %error,
                 "the index copies of reads a stopped daemon left could not be deleted"
-            ),
-            _ => {}
+            );
         }
     }
 }

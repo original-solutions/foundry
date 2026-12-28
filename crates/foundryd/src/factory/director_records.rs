@@ -20,7 +20,7 @@ pub fn is_app_login(login: &str) -> bool {
 }
 
 pub fn names_app(apps: &[String], login: &str) -> bool {
-    apps.iter().any(|app| app.eq_ignore_ascii_case(login))
+    crate::secrets::lists_login(apps, login)
 }
 
 pub fn add_app(apps: &mut Vec<String>, login: &str) {

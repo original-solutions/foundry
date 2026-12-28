@@ -150,6 +150,12 @@ describe("pulse", () => {
     expect(pulse(world("finished")).needYou).toBe(0);
   });
 
+  it("neither counts a dismissed session nor leads with its glyph", () => {
+    const machines = world("waiting_for_you", [workspace(ME, "w2", "other"), terminal(ME, "t2", "w2"), session(ME, "s2", "w2", "t2", "working")]);
+    expect(pulse(machines, [])).toEqual({ glyph: "waiting", needYou: 1, working: 1 });
+    expect(pulse(machines, ["session_waiting:s1"])).toEqual({ glyph: "working", needYou: 0, working: 1 });
+  });
+
   it("has no glyph for an empty fleet", () => {
     expect(pulse(fleet([], settings()))).toEqual({ glyph: undefined, needYou: 0, working: 0 });
   });

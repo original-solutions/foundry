@@ -2,7 +2,7 @@
 
 A user works in one terminal of a workspace at `/terminals/<id>`: types into a session or shell, reads its changes and steps, nudges an idle session, finds text, splits the view, and ends, clears, archives or resumes.
 
-Source: web/src/TerminalPane.tsx, web/src/TerminalHeader.tsx, web/src/TabStrip.tsx, web/src/TerminalMenu.tsx, web/src/ChangesPanel.tsx, web/src/StepsPanel.tsx, web/src/NextSteps.tsx, web/src/FindBar.tsx, web/src/KeySheet.tsx, web/src/KeyBar.tsx, web/src/Archive.tsx, web/src/Handoff.tsx, web/src/SessionName.tsx, web/src/StepsFiles.tsx
+Source: web/src/TerminalPane.tsx, web/src/TerminalHeader.tsx, web/src/TabStrip.tsx, web/src/TerminalMenu.tsx, web/src/ChangesPanel.tsx, web/src/StepsPanel.tsx, web/src/NextSteps.tsx, web/src/FindBar.tsx, web/src/KeySheet.tsx, web/src/KeyBar.tsx, web/src/Archive.tsx, web/src/Handoff.tsx, web/src/SessionName.tsx, web/src/StepsFiles.tsx, web/src/ResumeRun.tsx
 
 ## Sub-features
 
@@ -20,6 +20,7 @@ Source: web/src/TerminalPane.tsx, web/src/TerminalHeader.tsx, web/src/TabStrip.t
 - **Clear**: removes an ended or failed terminal, without a question. A terminal that ended by itself shows `Ended` under it with a button `Clear`; the menu has `Clear`, and `Clear N ended in <workspace>` when others have ended too.
 - **Archive**: stops the workspace's terminals and removes its folder, keeping the branch.
 - **Resume**: an ended session's page reads `Ended. You can resume it until <date>.` with a button `Resume`, for 7 days after it ended. The jump palette lists it under `Ended sessions` (with how many) as its name, `<workspace> · <model>` below (only `<model>` when not renamed, `· workspace archived` after an archive) and its age at the right; its preview says until when it can be resumed.
+- **Resume a stuck run**: the page of a stuck run's ended build session reads the factory's reason, with buttons `Retry` and `Resume` when the run offers them. `Resume` opens textbox `Message for the resumed session` with buttons `Resume now` and `Cancel`. Any other ended session of a run reads `Ended. It resumes through its run.` It needs a factory run, so it is not driven here.
 - **Forget**: when `Resume` is refused (the daemon answers 409, such as for a branch that is gone), the refusal shows as an alert with button `Forget` under it. Dialog `Forget <session>?` reads `Foundry stops listing it, and Resume can no longer open it. Claude Code keeps its transcript.`, and its `Forget` removes the session and leaves the page.
 - **Key bar**: a touch-only bar of keys under the terminal.
 - **Rename**: menuitem `Rename` on a session, or double-click the session's tab; textbox `Session name`.

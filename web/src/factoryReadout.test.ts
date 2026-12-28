@@ -52,6 +52,76 @@ describe("todoCount", () => {
   });
 });
 
+describe("dismissed problems", () => {
+  const read = (answer: FactoryOverview, ...dismissed: string[]) => readFactory(answer, undefined, settings({ dismissed }), (id) => id);
+  const cards = (reading: ReturnType<typeof readFactory>, i = 0) => reading.shown[i].facts.problems.flatMap((p) => p.cards);
+  const LOGIN = { kind: "login" as const, login: "tom" };
+
+  it("names each problem by its project and kind, whatever its wording, and each foreign claim by its issue", () => {
+    const all = status({
+      idle: "Vims has not answered for 547 passes",
+      owner_ignored: true,
+      credential: LOGIN,
+      pool: { state: "no_accounts" },
+      to_remove: [{ kind: "vims", run: "r", name: "fac-1-1" }],
+      foreign: [
+        { issue: 33, title: "Taken", state: "claimed" },
+        { issue: 34, title: "Taken too", state: "claimed" },
+      ],
+    });
+    expect(cards(read(overview(all)))).toEqual(["factory_idle:p1", "owner_ignored:p1", "credential_login:p1", "pool_no_accounts:p1", "workspaces_to_remove:p1", "foreign_claim:p1__33", "foreign_claim:p1__34"]);
+  });
+
+  it("tells a lease held elsewhere, a missing credential and a missing status apart from an idle factory", () => {
+    expect(cards(read(overview(status({ holds: false, not_holding: { kind: "held_by", machine: OTHER, generation: 9 } }))))).toEqual(["lease_elsewhere:p1"]);
+    expect(cards(read(overview(status({ holds: false, not_holding: { kind: "no_token", login: "bot" } }))))).toEqual(["factory_idle:p1"]);
+    expect(cards(read(overview(status({ credential: null }))))).toEqual(["credential_missing:p1"]);
+    const none = overview(status());
+    none.projects[0].status = null;
+    expect(cards(read(none))).toEqual(["no_status:p1"]);
+  });
+
+  it("keeps an idle factory dismissed when a later pass words the reason otherwise", () => {
+    const at = (passes: number) => read(overview(status({ idle: `Vims has not answered for ${passes} passes` })), "factory_idle:p1");
+    for (const reading of [at(547), at(548)]) {
+      expect(reading.shown[0].facts.problems).toEqual([]);
+      expect(reading.shown[0].facts.dismissed.map((p) => p.cards)).toEqual([["factory_idle:p1"]]);
+      expect(todoCount(reading)).toBe(0);
+    }
+  });
+
+  it("leaves another problem of the project, and the same problem of another project, as they were", () => {
+    const both = status({ owner_ignored: true, credential: LOGIN });
+    const reading = read(overview(both, both), "credential_login:p1");
+    expect(cards(reading, 0)).toEqual(["owner_ignored:p1"]);
+    expect(cards(reading, 1)).toEqual(["owner_ignored:p2", "credential_login:p2"]);
+    expect(reading.shown.map((s) => s.standing)).toEqual(["attention", "attention"]);
+    expect(todoCount(reading)).toBe(3);
+  });
+
+  it("shows a foreign claim that came after the others were dismissed", () => {
+    const claims = (...issues: number[]) => status({ foreign: issues.map((issue) => ({ issue, title: "Taken", state: "claimed" })) });
+    const reading = read(overview(claims(33, 34)), "foreign_claim:p1__33");
+    expect(reading.shown[0].facts.problems.map((p) => p.claims?.map((c) => c.issue))).toEqual([[34]]);
+    expect(reading.shown[0].facts.dismissed.map((p) => p.claims?.map((c) => c.issue))).toEqual([[33]]);
+    expect(read(overview(claims(33)), "foreign_claim:p1__33").shown[0].facts.problems).toEqual([]);
+  });
+
+  it("counts a project as running once all it asked is dismissed, unless it does not run", () => {
+    const standing = (one: FactoryStatus, dismissed: string) => read(overview(one), dismissed).shown[0].standing;
+    expect(standing(status({ credential: LOGIN }), "credential_login:p1")).toBe("running");
+    expect(standing(status({ idle: "Vims has not answered" }), "factory_idle:p1")).toBe("dismissed");
+    expect(standing(status({ holds: false, not_holding: { kind: "no_token", login: "bot" } }), "factory_idle:p1")).toBe("dismissed");
+  });
+
+  it("lists a project that is off with the others that are off once its leftovers are dismissed", () => {
+    const off = overview(status({ owner_ignored: true }));
+    off.projects[0].factory = { ...ON, on: false };
+    expect(read(off).shown[0].standing).toBe("attention");
+    expect(read(off, "owner_ignored:p1").shown[0].standing).toBe("off");
+  });
+});
+
 describe("GITHUB_SPENT", () => {
   it("is the text the daemon writes into an idle reason while GitHub's limit is spent", () => {
     const daemon = readFileSync(join(import.meta.dirname, "../../crates/foundryd/src/factory/status.rs"), "utf8");

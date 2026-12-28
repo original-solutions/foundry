@@ -41,6 +41,7 @@ use std::time::Duration;
 use super::{Gh, OtherKind, TrackerError};
 use crate::clock::Clock;
 use crate::factory::ledger::{WallClock, format_ts, parse_ts};
+use crate::factory::text::escape_line_ends;
 use crate::lock::lock;
 use crate::process;
 use crate::wall::system_ms;
@@ -129,16 +130,11 @@ pub fn command_text(args: &[String]) -> String {
         } else if let Some(body) = arg.strip_prefix("body=") {
             shown.push(format!("body=<{} bytes>", body.len()));
         } else {
-            shown.push(one_line(arg));
+            shown.push(escape_line_ends(arg));
         }
         after_body_flag = arg == "--body";
     }
     shown.join(" ")
-}
-
-/// `text` with `\r` and `\n` written as escapes.
-pub fn one_line(text: &str) -> String {
-    text.replace('\r', "\\r").replace('\n', "\\n")
 }
 
 /// The error for a call whose output was not what it expected.
@@ -159,7 +155,7 @@ pub fn invalid_argument(argument: &str, expected: &str) -> TrackerError {
         kind: OtherKind::InvalidArgument,
         message: format!(
             "refused \"{}\" before calling gh: expected {expected}",
-            one_line(argument)
+            escape_line_ends(argument)
         ),
     }
 }
@@ -605,7 +601,7 @@ impl LoginBudget {
                 let until_text = format_ts(until_ms);
                 let line = format!(
                     "factory: GitHub's {budget} limit for {} is spent until {until_text}; no {budget} calls until then",
-                    one_line(login)
+                    escape_line_ends(login)
                 );
                 self.spent_until.insert(
                     budget,
@@ -630,7 +626,7 @@ impl LoginBudget {
         self.spent_until.remove(&budget);
         PauseLine::Reset(format!(
             "factory: GitHub's {budget} limit for {} has reset",
-            one_line(login)
+            escape_line_ends(login)
         ))
     }
 
@@ -754,7 +750,7 @@ fn hourly_line(login: &str, budget: &LoginBudget) -> String {
             "remaining {} of {}, resets {}",
             quota.remaining,
             quota.limit,
-            one_line(&quota.reset_at)
+            escape_line_ends(&quota.reset_at)
         ),
         None => "remaining unknown".to_string(),
     };
@@ -767,11 +763,11 @@ fn hourly_line(login: &str, budget: &LoginBudget) -> String {
     let most: Vec<String> = keys
         .iter()
         .take(MOST)
-        .map(|(key, n)| format!("{} {n}", one_line(key)))
+        .map(|(key, n)| format!("{} {n}", escape_line_ends(key)))
         .collect();
     format!(
         "factory: GitHub use by {} in the last hour: graphql {} calls, {} points; rest {} calls; {quota}; most: {}",
-        one_line(login),
+        escape_line_ends(login),
         calls(Budget::Graphql),
         budget.points,
         calls(Budget::Rest),
@@ -854,7 +850,7 @@ impl GhCli {
                 if numbers.is_none() {
                     tracing::debug!(
                         "factory: GitHub's rate limit for {} answered without GraphQL's numbers",
-                        one_line(&self.login)
+                        escape_line_ends(&self.login)
                     );
                 }
                 numbers
@@ -862,7 +858,7 @@ impl GhCli {
             Err(error) => {
                 tracing::debug!(
                     "factory: reading GitHub's rate limit for {} failed: {error}",
-                    one_line(&self.login)
+                    escape_line_ends(&self.login)
                 );
                 None
             }

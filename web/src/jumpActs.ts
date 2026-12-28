@@ -1,6 +1,6 @@
 import type { FoundIssue, Project } from "./api";
 import { cardActs, fromActs, linkActs, workFor } from "./flow/CardMenu";
-import { locate, type MachineView, resumesHere, settledIn } from "./fleet";
+import { locate, type MachineView, resumesHere, settledIn, workspaceIn } from "./fleet";
 import type { Destination } from "./jump";
 import { taskActs } from "./jumpTask";
 import { actsFor, OPEN_ICON, workspaceActs, type Act, type Context } from "./TerminalMenu";
@@ -32,9 +32,8 @@ export function rowActs(d: Destination | undefined, at: Context, machines: Machi
   if (d?.kind === "settled") return settledActs(d, at, machines);
   if (d?.kind === "workspace") return taskActs(d, projects, at.onNewTask);
   if (d?.kind === "shell") {
-    const owner = machines.find((m) => m.workspaces.some((w) => w.id === d.workspace));
-    const workspace = owner?.workspaces.find((w) => w.id === d.workspace);
-    return owner && workspace ? workspaceActs(workspace, owner, at) : undefined;
+    const found = workspaceIn(machines, d.workspace);
+    return found && workspaceActs(found.workspace, found.machine, at);
   }
   return undefined;
 }

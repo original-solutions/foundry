@@ -40,7 +40,7 @@ export function matches(card: FlowCard, filter: FlowFilter): boolean {
 export function filterBoard(board: FlowBoard, filter: FlowFilter): FlowBoard {
   if (!filterOn(filter)) return board;
   const columns = Object.fromEntries(COLUMNS.map((id) => [id, board.columns[id].filter((card) => matches(card, filter))])) as Record<Column, FlowCard[]>;
-  return { columns, offBoard: board.offBoard };
+  return { columns, offBoard: board.offBoard, ...(board.dismissed && { dismissed: board.dismissed.filter((card) => matches(card, filter)) }) };
 }
 
 function only(filter: FlowFilter): FlowFilter {

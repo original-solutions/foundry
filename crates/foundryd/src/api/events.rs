@@ -1113,6 +1113,7 @@ mod factory_events {
                 project: project(),
                 task: SessionTask::Manual,
                 state: SessionState::WaitingForYou,
+                since: None,
                 offset: 0,
                 prompts: 1,
                 steps: SessionSteps::default(),

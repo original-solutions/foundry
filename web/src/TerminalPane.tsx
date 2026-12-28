@@ -15,7 +15,7 @@ import { NextSteps } from "./NextSteps";
 import { useFleetView } from "./FleetView";
 import { holdTerminalFocus, releaseTerminalFocus } from "./panes";
 import { endOf } from "./ends";
-import { locate, rows, RUN_ENDED, settledSessions, settledUntil, stuckBuild, type SettledRecord } from "./fleet";
+import { locate, rows, RUN_ENDED, settledSessions, settledUntil, stuckBuild, workspaceIn, type SettledRecord } from "./fleet";
 import { StuckRun } from "./ResumeRun";
 import { couldNot, sessionEnded, type Glyph } from "./labels";
 import { LinkPeek, type Peeked } from "./LinkPeek";
@@ -75,7 +75,7 @@ function useResume(session: string, leaveWhenGone: boolean) {
   const { state, machines } = useFleetView();
   const workspace = workspaceOf(state.records, session);
   const leave = () => {
-    const found = machines.flatMap((m) => m.workspaces).find((w) => w.id === workspace);
+    const found = workspace === undefined ? undefined : workspaceIn(machines, workspace)?.workspace;
     const next = found ? rows(found)[0]?.terminal : undefined;
     void navigate(next ? { to: "/terminals/$terminalId", params: { terminalId: next } } : { to: "/" });
   };

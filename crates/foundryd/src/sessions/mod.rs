@@ -57,6 +57,8 @@ use crate::terminals::{TerminalError, Terminals};
 use factory::FactoryLaunch;
 use state::{Event, Hook, next_state};
 
+pub mod antigravity;
+pub mod antigravity_events;
 pub mod brief;
 pub mod claude;
 pub mod codex;
@@ -722,7 +724,7 @@ impl Inner {
                 self.prepare_codex(id, workspace, worktree, model, prompt, parts)
                     .await?
             }
-            Provider::Codex | Provider::Unknown => {
+            Provider::Codex | Provider::Antigravity | Provider::Unknown => {
                 return Err(SessionError::Refused(
                     "this build cannot start or resume a session on this agent here.".into(),
                 ));
@@ -1637,7 +1639,7 @@ impl Inner {
         })
         .await
         .unwrap_or_default();
-        let on_gateway = helper.is_none() && session.provider != Provider::Codex;
+        let on_gateway = helper.is_none() && session.provider.is_claude();
         self.track(id, helper);
         if self.issued_mode() && on_gateway {
             self.count_static(id, given.clone()).await;
@@ -1663,7 +1665,7 @@ impl Inner {
                 new_token()
             }
         };
-        let hold = session.provider != Provider::Codex
+        let hold = session.provider.is_claude()
             && matches!(session.state, SessionState::Starting | SessionState::Idle);
         let live = self.adopted(session, token, given, hold, Vec::new());
         let first = if hold {
@@ -1720,10 +1722,7 @@ impl Inner {
             if at_rest {
                 return std::fs::write(&file, "");
             }
-            match std::fs::remove_file(&file) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
-                _ => Ok(()),
-            }
+            crate::removal::gone(std::fs::remove_file(&file))
         })
         .await?
         .map_err(|source| SessionError::Io {

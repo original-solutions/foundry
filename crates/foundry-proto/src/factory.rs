@@ -1100,6 +1100,9 @@ pub struct HostSession {
     pub project: ProjectId,
     pub task: SessionTask,
     pub state: SessionState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub since: Option<u64>,
     pub offset: u64,
     pub prompts: u64,
     #[serde(default)]
@@ -1217,6 +1220,7 @@ pub enum Provider {
     #[default]
     Claude,
     Codex,
+    Antigravity,
     #[serde(other)]
     Unknown,
 }
@@ -1230,6 +1234,7 @@ impl Provider {
         match self {
             Provider::Claude => "claude",
             Provider::Codex => "codex",
+            Provider::Antigravity => "antigravity",
             Provider::Unknown => "unknown",
         }
     }
@@ -1279,6 +1284,9 @@ pub struct AgentHeld {
     #[serde(default, skip_serializing_if = "AgentCan::is_empty")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<AgentCan>"))]
     pub build: AgentCan,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub signed_in: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1319,6 +1327,8 @@ pub const CODEX_OPEN: CodexOpen = CodexOpen {
     seats: false,
     builds: false,
 };
+
+pub const ANTIGRAVITY_OPEN: bool = false;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
@@ -2386,6 +2396,9 @@ pub struct MachineHeld {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<AgentHeld>>"))]
     pub agents: Vec<AgentHeld>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<Provider>>"))]
+    pub unread_agents: Vec<Provider>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub sandbox: Option<bool>,
@@ -3522,6 +3535,7 @@ pub(crate) mod tests {
     pub(crate) fn held() -> MachineHeld {
         MachineHeld {
             agents: Vec::new(),
+            unread_agents: Vec::new(),
             writes_lessons: false,
             sandbox: None,
             sandbox_reason: None,
@@ -4342,6 +4356,7 @@ pub(crate) mod tests {
             held,
             MachineHeld {
                 agents: Vec::new(),
+                unread_agents: Vec::new(),
                 writes_lessons: false,
                 sandbox: None,
                 sandbox_reason: None,
@@ -6525,6 +6540,7 @@ pub(crate) mod tests {
                     run: new_run("original-solutions/foundry", 784, 1),
                 },
                 state: SessionState::Working,
+                since: Some(1_796_000_000_123),
                 offset: 4096,
                 prompts: 6,
                 steps: SessionSteps {
@@ -6568,6 +6584,7 @@ pub(crate) mod tests {
         pub(crate) fn bare_session(owner: MachineId) -> HostSession {
             HostSession {
                 task: SessionTask::Manual,
+                since: None,
                 state: SessionState::Starting,
                 offset: 0,
                 prompts: 0,
@@ -6635,6 +6652,7 @@ pub(crate) mod tests {
                 serde_json::json!({"kind": "factory", "run": "original-solutions__foundry__784__1"})
             );
             assert_eq!(json["state"], "working");
+            assert_eq!(json["since"], 1_796_000_000_123u64);
             assert_eq!(json["offset"], 4096);
             assert_eq!(json["prompts"], 6);
             assert_eq!(
@@ -6672,6 +6690,7 @@ pub(crate) mod tests {
             let json = serde_json::to_value(&bare).unwrap();
             let written = json.as_object().unwrap();
             for key in [
+                "since",
                 "sent",
                 "acted",
                 "open",
@@ -7495,6 +7514,95 @@ pub(crate) mod tests {
         }
     }
 
+    mod antigravity {
+        use super::*;
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum OlderProvider {
+            Claude,
+            Codex,
+            #[serde(other)]
+            Unknown,
+        }
+
+        fn held_agent(signed_in: Option<bool>) -> AgentHeld {
+            AgentHeld {
+                provider: Provider::Antigravity,
+                version: Some("1.2.3".into()),
+                models: Vec::new(),
+                seat: AgentCan::default(),
+                build: AgentCan::default(),
+                signed_in,
+            }
+        }
+
+        #[test]
+        fn antigravity_is_written_as_its_own_word_and_round_trips() {
+            assert_eq!(
+                serde_json::to_value(Provider::Antigravity).unwrap(),
+                "antigravity"
+            );
+            assert_eq!(Provider::Antigravity.as_str(), "antigravity");
+            assert!(!Provider::Antigravity.is_claude());
+            assert_round_trip(&Provider::Antigravity);
+        }
+
+        #[test]
+        fn an_older_build_reads_antigravity_as_a_provider_it_does_not_know() {
+            let written = serde_json::to_string(&Provider::Antigravity).unwrap();
+            let read: OlderProvider = serde_json::from_str(&written).unwrap();
+            assert_eq!(read, OlderProvider::Unknown);
+            for (provider, older) in [
+                (Provider::Claude, OlderProvider::Claude),
+                (Provider::Codex, OlderProvider::Codex),
+            ] {
+                let written = serde_json::to_string(&provider).unwrap();
+                let read: OlderProvider = serde_json::from_str(&written).unwrap();
+                assert_eq!(read, older);
+            }
+        }
+
+        #[test]
+        fn a_held_agent_says_whether_it_is_signed_in_and_writes_nothing_when_that_is_not_known() {
+            for signed_in in [Some(true), Some(false)] {
+                let agent = held_agent(signed_in);
+                assert_round_trip(&agent);
+                assert_eq!(
+                    serde_json::to_value(&agent).unwrap(),
+                    serde_json::json!({
+                        "provider": "antigravity",
+                        "version": "1.2.3",
+                        "signed_in": signed_in,
+                    })
+                );
+            }
+            let agent = held_agent(None);
+            assert_round_trip(&agent);
+            assert_eq!(
+                serde_json::to_value(&agent).unwrap(),
+                serde_json::json!({ "provider": "antigravity", "version": "1.2.3" })
+            );
+        }
+
+        #[test]
+        fn an_agent_an_older_build_reported_reads_as_not_known_to_be_signed_in() {
+            let read: AgentHeld =
+                serde_json::from_value(serde_json::json!({ "provider": "codex" })).unwrap();
+            assert_eq!(read.signed_in, None);
+            let machine = MachineHeld {
+                agents: vec![read],
+                ..held()
+            };
+            assert_round_trip(&machine);
+        }
+
+        #[test]
+        fn nobody_can_use_antigravity_yet() {
+            const { assert!(!ANTIGRAVITY_OPEN) };
+        }
+    }
+
     mod agent_providers {
         use super::*;
 
@@ -7514,6 +7622,7 @@ pub(crate) mod tests {
                     can: false,
                     why: Some("no sandbox".into()),
                 },
+                signed_in: None,
             }
         }
 
@@ -7593,6 +7702,24 @@ pub(crate) mod tests {
                     "build": { "why": "no sandbox" },
                 }])
             );
+        }
+
+        #[test]
+        fn a_held_record_names_the_agents_it_could_not_read_only_when_there_are_some() {
+            let bare = held();
+            assert!(bare.unread_agents.is_empty());
+            let json = serde_json::to_value(&bare).unwrap();
+            assert!(json.get("unread_agents").is_none(), "{json}");
+            let with = MachineHeld {
+                unread_agents: vec![Provider::Codex],
+                ..held()
+            };
+            assert_round_trip(&with);
+            let mut json = serde_json::to_value(&with).unwrap();
+            assert_eq!(json["unread_agents"], serde_json::json!(["codex"]));
+            json["unread_agents"] = serde_json::json!(["gemini", "codex"]);
+            let later: MachineHeld = serde_json::from_value(json).unwrap();
+            assert_eq!(later.unread_agents, [Provider::Unknown, Provider::Codex]);
         }
 
         #[test]

@@ -50,12 +50,13 @@
 //! A project whose factory is off has no factory work: its sessions and workspaces raise P1's
 //! items again, as no factory row covers them.
 //!
-//! - `GET /api/attention`: `{"items": [...]}`, each an [`Item`].
-//! - `POST /api/attention/{id}/dismiss`: dismisses a "setting overwritten" item through the
-//!   coordinator, `204` once the dismissal is numbered. Any other item is `409`; an id that
-//!   names no item is `404`. A dismissal the acting coordinator refuses is `502`, and one it
-//!   does not answer in time `504`; a failed one answers with its error, which names no
-//!   setting's value.
+//! - `GET /api/attention`: `{"items": [...], "dismissed": [...]}`, each an [`Item`]. An item a
+//!   person dismissed stands only in `dismissed`.
+//! - `POST /api/attention/{id}/dismiss` and `/restore`: dismiss a card for good, or bring it
+//!   back, through the coordinator, `204` once the edit is numbered. The id need not name an item
+//!   that stands, as the UI has cards the daemon does not list; one that names no card is `409`.
+//!   An edit the acting coordinator refuses is `502`, and one it does not answer in time `504`; a
+//!   failed one answers with its error, which names no setting's value.
 //! - `POST /api/attention/{id}/retry`: retries a "run stuck" item through the acting
 //!   coordinator, which moves the run's issue from `factory:stuck` to `factory:ready` as the
 //!   project's login, `204` once both labels are edited. Any other item is `409`, as is a run
@@ -102,7 +103,7 @@ use crate::factory::runs::progress::shown_name;
 use crate::factory::status::{Freshness, SPENT_UNTIL, believed, factory_on};
 use crate::lock::lock;
 use crate::machine::{Over, over_limits};
-use crate::raise::{Fleet, Item, Kind, Source, title};
+use crate::raise::{Fleet, Item, Kind, Source, occurrence, title};
 use crate::secrets::redact;
 use crate::sessions::STUCK_AFTER;
 use crate::store::factory::StoredScheduleEvent;
@@ -509,8 +510,9 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
             SettingKey::Priority => "the coordinator order".to_owned(),
             SettingKey::Limits(id) => format!("the limits of {}", fleet.name(*id)),
             SettingKey::Paused(id) => format!("the pause of {}", fleet.name(*id)),
+            SettingKey::Dismissed(_) => "a dismissed card".to_owned(),
             SettingKey::Project(id) => {
-                let named = fleet.settings.projects.iter().find(|p| p.id == *id);
+                let named = fleet.settings.project(*id);
                 let held = [&overwritten.kept, &overwritten.lost]
                     .into_iter()
                     .flatten()
@@ -524,19 +526,15 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
                 }
             }
             SettingKey::Factory => "the factory settings".to_owned(),
-            SettingKey::ProjectFactory(id) => {
-                match fleet.settings.projects.iter().find(|p| p.id == *id) {
-                    Some(project) => format!("the factory of the project {}", project.name),
-                    None => "the factory of a project".to_owned(),
-                }
-            }
+            SettingKey::ProjectFactory(id) => match fleet.settings.project(*id) {
+                Some(project) => format!("the factory of the project {}", project.name),
+                None => "the factory of a project".to_owned(),
+            },
             SettingKey::Host(kind) => format!("the {kind} host settings"),
-            SettingKey::ProjectHost(id) => {
-                match fleet.settings.projects.iter().find(|p| p.id == *id) {
-                    Some(project) => format!("the host of the project {}", project.name),
-                    None => "the host of a project".to_owned(),
-                }
-            }
+            SettingKey::ProjectHost(id) => match fleet.settings.project(*id) {
+                Some(project) => format!("the host of the project {}", project.name),
+                None => "the host of a project".to_owned(),
+            },
             SettingKey::Schedule(id) => {
                 let held = fleet.settings.schedules.get(id).or_else(|| {
                     [&overwritten.kept, &overwritten.lost]
@@ -596,26 +594,28 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
             SettingKey::Council => "the council setting".to_owned(),
             SettingKey::Away => "the notification settings".to_owned(),
             SettingKey::ProjectQueue(id) => {
-                let named = fleet.settings.projects.iter().find(|p| p.id == *id);
+                let named = fleet.settings.project(*id);
                 match named {
                     Some(project) => format!("the merge queue of the project {}", project.name),
                     None => "the merge queue of a project".to_owned(),
                 }
             }
-            SettingKey::Learning(id, _) => {
-                match fleet.settings.projects.iter().find(|p| p.id == *id) {
-                    Some(project) => format!("a learning of the project {}", project.name),
-                    None => "a learning of a project".to_owned(),
-                }
-            }
+            SettingKey::Learning(id, _) => match fleet.settings.project(*id) {
+                Some(project) => format!("a learning of the project {}", project.name),
+                None => "a learning of a project".to_owned(),
+            },
         };
         let text = |value: Option<&SettingValue>| match (key, value) {
             (SettingKey::Paused(_), None) => "unpaused".to_owned(),
+            (SettingKey::Dismissed(_), None) => "restored".to_owned(),
             _ => value_text(fleet, value),
         };
         items.push(fleet.item_detailed(
             Kind::SettingOverwritten,
-            key,
+            format!(
+                "{key}@{}.{}",
+                overwritten.lost_stamp.seq, overwritten.lost_stamp.by
+            ),
             machine,
             format!("Two sides of a split both edited {setting}"),
             format!(
@@ -715,7 +715,9 @@ pub fn relay_items(
             ),
             _ => continue,
         };
-        items.push(fleet.item(kind, session.session, session.owner, what, todo.to_owned()));
+        let mut item = fleet.item(kind, session.session, session.owner, what, todo.to_owned());
+        item.raised_at = session.since.map(EpochMs);
+        items.push(item);
     }
     for workspace in workspaces {
         if !workspace.setup_failed || going(workspace) || !fleet.online.contains(&workspace.owner) {
@@ -1071,6 +1073,7 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
     match value {
         None => "removed".to_owned(),
         Some(SettingValue::Paused) => "paused".to_owned(),
+        Some(SettingValue::Dismissed) => "dismissed".to_owned(),
         Some(SettingValue::Machine(machine)) => format!("{} ({})", machine.name, machine.address),
         Some(SettingValue::Priority(order)) => order
             .iter()
@@ -1447,12 +1450,16 @@ impl Attention {
         })
     }
 
-    /// Every item that stands now, ordered by kind and then id. Only the records written since
+    /// Every item that stands now and no person dismissed, ordered by kind and then id. Only the records written since
     /// the last read are loaded, and the factory statuses of each project whose factory is on are
     /// read in full only when the store was written since. Records are shown as [`Peers::state`] shows them, so an offline
     /// machine's sessions and terminals are unreachable (an ended session with a `conversation`
     /// keeps its state) and raise nothing but its "machine offline" item.
     pub async fn items(&self) -> Result<Vec<Item>, StoreError> {
+        Ok(self.listed().await?.items)
+    }
+
+    pub async fn listed(&self) -> Result<Listed, StoreError> {
         let online = self.peers.online();
         let revision = store_revision(&self.store).await?;
         let hit = self.cached(&mut lock(&self.held), revision, &online);
@@ -1529,8 +1536,20 @@ impl Attention {
             items.extend(source.items(&fleet));
         }
         items.sort_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
-        Ok(items)
+        for item in &mut items {
+            item.card = item.raised_at.map(|at| occurrence(&item.id, at));
+        }
+        let (dismissed, items) = items
+            .into_iter()
+            .partition(|item| fleet.settings.dismissed.contains(item.card()));
+        Ok(Listed { items, dismissed })
     }
+}
+
+#[derive(serde::Serialize)]
+pub struct Listed {
+    pub items: Vec<Item>,
+    pub dismissed: Vec<Item>,
 }
 
 pub fn limit_items(fleet: &Fleet, trail: &[StoredScheduleEvent]) -> Vec<Item> {
@@ -1722,42 +1741,45 @@ pub enum Retry {
 
 impl Attention {
     pub async fn dismiss(&self, id: &str) -> Result<(), Refusal> {
-        let missing = || Refusal::Missing(format!("no attention item {id:?}"));
-        // A "setting overwritten" item stands while the settings hold its key, so the settings
-        // alone say whether it does. Only an id of another kind is looked up in the list.
-        let key = id
-            .strip_prefix("setting_overwritten:")
-            .and_then(|key| key.parse::<SettingKey>().ok());
-        let Some(setting) = key else {
-            return match self.items().await {
-                Ok(items) if items.iter().any(|item| item.id == id) => Err(Refusal::Conflict(
-                    "only a \"setting overwritten\" item can be dismissed; this one clears on its own"
-                        .to_owned(),
-                )),
-                Ok(_) => Err(missing()),
-                Err(e) => Err(Refusal::Failed(e.to_string())),
-            };
+        self.set_dismissed(id, true).await
+    }
+
+    pub async fn restore(&self, id: &str) -> Result<(), Refusal> {
+        self.set_dismissed(id, false).await
+    }
+
+    async fn set_dismissed(&self, id: &str, dismissed: bool) -> Result<(), Refusal> {
+        let names_an_occurrence = id.contains('@');
+        let card = if names_an_occurrence {
+            id.to_owned()
+        } else {
+            match self.standing(id).await {
+                Ok(item) => item.card().to_owned(),
+                Err(Refusal::Missing(_)) => id.to_owned(),
+                Err(refusal) => return Err(refusal),
+            }
         };
-        match on_store(&self.store, |store| store.settings()).await {
-            Ok(settings) if settings.overwritten.contains_key(&setting) => {}
-            Ok(_) => return Err(missing()),
-            Err(e) => return Err(Refusal::Failed(e.to_string())),
-        }
         self.coordinator
-            .edit(Edit::Dismiss { setting })
+            .edit(Edit::SetDismissed { card, dismissed })
             .await
             .map(|_| ())
             .map_err(Refusal::Edit)
     }
 
-    pub async fn retry(&self, id: &str, carried: bool) -> Result<Retry, Refusal> {
-        let items = self
-            .items()
+    async fn standing(&self, id: &str) -> Result<Item, Refusal> {
+        let Listed { items, dismissed } = self
+            .listed()
             .await
             .map_err(|e| Refusal::Failed(e.to_string()))?;
-        let Some(item) = items.iter().find(|item| item.id == id) else {
-            return Err(Refusal::Missing(format!("no attention item {id:?}")));
-        };
+        items
+            .into_iter()
+            .chain(dismissed)
+            .find(|item| item.id == id)
+            .ok_or_else(|| Refusal::Missing(format!("no attention item {id:?}")))
+    }
+
+    pub async fn retry(&self, id: &str, carried: bool) -> Result<Retry, Refusal> {
+        let item = self.standing(id).await?;
         let run = match id
             .strip_prefix("run_stuck:")
             .and_then(|run| run.parse::<RunId>().ok())
@@ -1831,13 +1853,7 @@ impl Attention {
         carried: bool,
         machine: MachineId,
     ) -> Result<Acted, Refusal> {
-        let items = self
-            .items()
-            .await
-            .map_err(|e| Refusal::Failed(e.to_string()))?;
-        let Some(item) = items.iter().find(|item| item.id == id) else {
-            return Err(Refusal::Missing(format!("no attention item {id:?}")));
-        };
+        let item = self.standing(id).await?;
         let stopped = [
             ("run_needs_info:", Kind::RunNeedsInfo),
             ("run_stuck:", Kind::RunStuck),
@@ -2064,6 +2080,10 @@ mod tests {
         FactoryBody, FactoryRecord, FactoryStatus, ForeignClaim, HeldUp, HeldUpKind, HostKind,
         LiveRun, NotHolding, ProjectFactory, RunId, Target,
     };
+
+    fn setting_of(item: &Item) -> &str {
+        item.id.rsplit_once('@').unwrap().0
+    }
 
     #[test]
     fn only_a_timeout_or_no_answer_from_github_is_a_no_answer() {
@@ -2739,7 +2759,8 @@ mod tests {
         let items = world.of(Kind::SettingOverwritten);
         assert_eq!(items.len(), 1, "{items:?}");
         let item = &items[0];
-        assert_eq!(item.id, format!("setting_overwritten:{key}"));
+        let Stamp { seq, by } = world.settings.overwritten[&key].lost_stamp;
+        assert_eq!(item.id, format!("setting_overwritten:{key}@{seq}.{by}"));
         assert_eq!(item.machine, world.peer);
         assert!(item.what.contains("the project foundry"), "{}", item.what);
         assert!(
@@ -2793,7 +2814,10 @@ mod tests {
             "{}",
             limits.what
         );
-        let order = items.iter().find(|i| i.id.ends_with("priority")).unwrap();
+        let order = items
+            .iter()
+            .find(|i| setting_of(i).ends_with("priority"))
+            .unwrap();
         assert!(
             order
                 .what
@@ -2891,7 +2915,10 @@ mod tests {
         );
         let items = world.of(Kind::SettingOverwritten);
         assert_eq!(items.len(), 1, "{items:?}");
-        assert!(items[0].id.ends_with(&format!(":{key}")), "{items:?}");
+        assert!(
+            setting_of(&items[0]).ends_with(&format!(":{key}")),
+            "{items:?}"
+        );
         let what = &items[0].what;
         assert!(
             what.contains(
@@ -2961,7 +2988,10 @@ mod tests {
         );
         let items = world.of(Kind::SettingOverwritten);
         assert_eq!(items.len(), 3, "{items:?}");
-        let fleet = items.iter().find(|i| i.id.ends_with(":factory")).unwrap();
+        let fleet = items
+            .iter()
+            .find(|i| setting_of(i).ends_with(":factory"))
+            .unwrap();
         assert!(
             fleet.what.contains(
                 "edited the factory settings: kept claims paused, 3 runs, 2 gates, a pass \
@@ -2973,7 +3003,7 @@ mod tests {
         );
         let one = items
             .iter()
-            .find(|i| i.id.ends_with(&format!("factory:{}", project.id)))
+            .find(|i| setting_of(i).ends_with(&format!("factory:{}", project.id)))
             .unwrap();
         assert!(
             one.what.contains(
@@ -2985,7 +3015,7 @@ mod tests {
         );
         let unknown = items
             .iter()
-            .find(|i| i.id.ends_with(&format!("factory:{gone}")))
+            .find(|i| setting_of(i).ends_with(&format!("factory:{gone}")))
             .unwrap();
         assert!(
             unknown
@@ -3064,7 +3094,7 @@ mod tests {
         assert_eq!(items.len(), 3, "{items:?}");
         let unknown = items
             .iter()
-            .find(|i| i.id.ends_with(&format!("host:{gone}")))
+            .find(|i| setting_of(i).ends_with(&format!("host:{gone}")))
             .unwrap();
         assert!(
             unknown
@@ -3073,7 +3103,10 @@ mod tests {
             "{}",
             unknown.what
         );
-        let fleet = items.iter().find(|i| i.id.ends_with(":host:vims")).unwrap();
+        let fleet = items
+            .iter()
+            .find(|i| setting_of(i).ends_with(":host:vims"))
+            .unwrap();
         assert!(
             fleet.what.contains(
                 "edited the vims host settings: kept as tomkaczocha, 8 vCPU; replaced 8 vCPU"
@@ -3083,7 +3116,7 @@ mod tests {
         );
         let one = items
             .iter()
-            .find(|i| i.id.ends_with(&format!("host:{}", project.id)))
+            .find(|i| setting_of(i).ends_with(&format!("host:{}", project.id)))
             .unwrap();
         assert!(
             one.what.contains(
@@ -3182,7 +3215,7 @@ mod tests {
         let find = |id: ScheduleId| {
             items
                 .iter()
-                .find(|i| i.id.ends_with(&format!("schedule:{id}")))
+                .find(|i| setting_of(i).ends_with(&format!("schedule:{id}")))
                 .unwrap()
         };
         assert!(
@@ -3270,7 +3303,7 @@ mod tests {
         let find = |id: SkillId| {
             items
                 .iter()
-                .find(|i| i.id.ends_with(&format!("skill:{id}")))
+                .find(|i| setting_of(i).ends_with(&format!("skill:{id}")))
                 .unwrap()
         };
         assert!(
@@ -3590,7 +3623,7 @@ mod tests {
             let find = |id: LessonId| {
                 items
                     .iter()
-                    .find(|i| i.id.ends_with(&format!("lesson:{id}")))
+                    .find(|i| setting_of(i).ends_with(&format!("lesson:{id}")))
                     .unwrap()
             };
             assert!(
@@ -3728,7 +3761,7 @@ mod tests {
             let find = |key: &str| {
                 items
                     .iter()
-                    .find(|item| item.id.ends_with(key))
+                    .find(|item| setting_of(item).ends_with(key))
                     .unwrap_or_else(|| panic!("{key} in {items:?}"))
                     .what
                     .clone()
@@ -3791,7 +3824,7 @@ mod tests {
             );
             let items = world.of(Kind::SettingOverwritten);
             assert_eq!(items.len(), 1, "{items:?}");
-            assert!(items[0].id.ends_with("council"), "{items:?}");
+            assert!(setting_of(&items[0]).ends_with("council"), "{items:?}");
             let what = &items[0].what;
             assert!(
                 what.contains(
@@ -3902,7 +3935,7 @@ mod tests {
             );
             let items = world.of(Kind::SettingOverwritten);
             assert_eq!(items.len(), 1, "{items:?}");
-            assert!(items[0].id.ends_with("director"), "{items:?}");
+            assert!(setting_of(&items[0]).ends_with("director"), "{items:?}");
             let what = &items[0].what;
             assert!(
                 what.contains(
@@ -4030,6 +4063,29 @@ mod tests {
                     "{}: 1\r\nContent-Type: application/json\r\n",
                     crate::sync::call::CARRIED
                 )
+            }
+
+            #[tokio::test]
+            async fn a_dismissed_runs_draft_can_still_be_sent_or_left() {
+                for (act, does) in acts() {
+                    let desk = desk(None);
+                    let peer = MachineId::random();
+                    let (served, id) =
+                        at_desk(Some(desk.clone()), HeldUpKind::NeedsInfo, peer).await;
+                    let (status, body) = served.call("POST", &path(&id, "dismiss")).await;
+                    assert_eq!(status, 204, "{act}: {body}");
+                    assert_eq!(served.dismissed(), BTreeSet::from([id.clone()]));
+                    let (status, body) = served.call("POST", &path(&id, act)).await;
+                    assert_eq!(status, 204, "{act}: {body}");
+                    let done: Vec<Act> = desk
+                        .acts
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .map(|a| a.1.clone())
+                        .collect();
+                    assert_eq!(done, [does]);
+                }
             }
 
             mod director_held {
@@ -6739,7 +6795,18 @@ mod tests {
                 protocol: speaks,
                 records: Vec::new(),
             };
-            for message in [hello, nothing] {
+            let copy = PeerMessage::Settings {
+                protocol: speaks,
+                settings: Box::new(
+                    self.store
+                        .lock()
+                        .unwrap()
+                        .settings()
+                        .unwrap()
+                        .for_protocol(speaks),
+                ),
+            };
+            for message in [hello, nothing, copy] {
                 send.send(serde_json::to_string(&message).unwrap())
                     .await
                     .unwrap();
@@ -6762,7 +6829,16 @@ mod tests {
                 }
             });
             let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-            while !self.peers.online().contains(&peer) {
+            let copied = || {
+                self.store
+                    .lock()
+                    .unwrap()
+                    .factory_catch_up(peer)
+                    .unwrap()
+                    .spoke
+                    == Some(speaks)
+            };
+            while !(self.peers.online().contains(&peer) && copied()) {
                 assert!(
                     tokio::time::Instant::now() < deadline,
                     "the peer was not heard"
@@ -6799,6 +6875,16 @@ mod tests {
         /// How many times the records were read to make the list.
         fn reads(&self) -> usize {
             self.source.0.load(Ordering::SeqCst)
+        }
+
+        fn overwritten_id(&self) -> String {
+            let (key, overwritten) = self.overwritten().into_iter().next().unwrap();
+            let Stamp { seq, by } = overwritten.lost_stamp;
+            format!("setting_overwritten:{key}@{seq}.{by}")
+        }
+
+        fn dismissed(&self) -> BTreeSet<String> {
+            self.store.lock().unwrap().settings().unwrap().dismissed
         }
 
         fn overwritten(&self) -> BTreeMap<SettingKey, Overwritten> {
@@ -7194,65 +7280,285 @@ mod tests {
         assert_eq!(kinds, ["machine_offline", "update_refused"], "{held:?}");
     }
 
-    #[tokio::test]
-    async fn dismissing_a_setting_overwritten_item_removes_it_from_the_settings() {
-        let served = Served::new(with_overwritten).await;
-        let key = served.overwritten().into_keys().next().unwrap();
-        // The list was read a moment ago, as the UI that shows the item has.
-        let items = served.attention.items().await.unwrap();
-        assert!(
-            items.iter().any(|i| i.kind == Kind::SettingOverwritten),
-            "{items:?}"
-        );
-        let (status, body) = served
-            .call(
-                "POST",
-                &format!("/api/attention/setting_overwritten:{key}/dismiss"),
-            )
-            .await;
-        assert_eq!(status, 204, "{body}");
-        assert!(served.overwritten().is_empty());
-        let items = served.attention.items().await.unwrap();
-        assert!(
-            items.iter().all(|i| i.kind != Kind::SettingOverwritten),
-            "{items:?}"
-        );
-    }
+    mod dismissed {
+        use foundry_proto::messages::DISMISSED_SINCE;
 
-    #[tokio::test]
-    async fn dismissing_a_setting_overwritten_item_reads_the_settings_and_no_records() {
-        let served = Served::new(with_overwritten).await;
-        let key = served.overwritten().into_keys().next().unwrap();
-        let (status, body) = served
-            .call(
-                "POST",
-                &format!("/api/attention/setting_overwritten:{key}/dismiss"),
-            )
-            .await;
-        assert_eq!(status, 204, "{body}");
-        assert_eq!(served.reads(), 0);
-    }
+        use super::*;
 
-    #[tokio::test]
-    async fn dismissing_any_other_item_is_a_conflict_and_changes_nothing() {
-        let served = Served::new(with_overwritten).await;
-        let id = format!("gateway_unhealthy:{}", served.me);
-        let (status, body) = served
-            .call("POST", &format!("/api/attention/{id}/dismiss"))
-            .await;
-        assert_eq!(status, 409, "{body}");
-        assert_eq!(served.overwritten().len(), 1);
-    }
+        async fn listed(served: &Served, list: &str) -> Vec<String> {
+            let (status, body) = served.call("GET", "/api/attention").await;
+            assert_eq!(status, 200, "{body}");
+            let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let Some(items) = json[list].as_array() else {
+                panic!("no {list} in {body}");
+            };
+            items
+                .iter()
+                .map(|item| item["id"].as_str().unwrap().to_owned())
+                .collect()
+        }
 
-    #[tokio::test]
-    async fn dismissing_an_item_that_does_not_stand_is_not_found() {
-        let served = Served::new(|_, _| {}).await;
-        let key = SettingKey::Project(ProjectId::random());
-        for id in [format!("setting_overwritten:{key}"), "nonsense".to_owned()] {
-            let (status, body) = served
-                .call("POST", &format!("/api/attention/{id}/dismiss"))
+        async fn kinds(served: &Served) -> Vec<String> {
+            listed(served, "items")
+                .await
+                .iter()
+                .map(|id| id.split(':').next().unwrap().to_owned())
+                .collect()
+        }
+
+        async fn post(served: &Served, id: &str, does: &str) -> (u16, String) {
+            served
+                .call("POST", &format!("/api/attention/{id}/{does}"))
+                .await
+        }
+
+        #[tokio::test]
+        async fn a_dismissed_card_leaves_the_items_and_is_listed_as_dismissed() {
+            let served = Served::new(with_overwritten).await;
+            let (gateway, overwritten) = (
+                format!("gateway_unhealthy:{}", served.me),
+                served.overwritten_id(),
+            );
+            assert_eq!(
+                listed(&served, "items").await,
+                [gateway.clone(), overwritten.clone()]
+            );
+            assert!(listed(&served, "dismissed").await.is_empty());
+
+            let (status, body) = post(&served, &gateway, "dismiss").await;
+            assert_eq!(status, 204, "{body}");
+            assert_eq!(listed(&served, "items").await, [overwritten]);
+            assert_eq!(listed(&served, "dismissed").await, [gateway]);
+            assert_eq!(kinds(&served).await, ["setting_overwritten"]);
+        }
+
+        #[tokio::test]
+        async fn a_dismissed_card_stays_gone_on_later_passes_and_after_a_restart() {
+            let served = Served::new(with_overwritten).await;
+            let gateway = format!("gateway_unhealthy:{}", served.me);
+            let (status, body) = post(&served, &gateway, "dismiss").await;
+            assert_eq!(status, 204, "{body}");
+            for _ in 0..3 {
+                assert_eq!(kinds(&served).await, ["setting_overwritten"]);
+            }
+
+            let store = Arc::new(Mutex::new(
+                Store::open(served._data.path().join("foundry.db")).unwrap(),
+            ));
+            let peers = Peers::new(served.me, store.clone(), Arc::new(NoDial));
+            let coordinator = Arc::new(Coordinator::new(served.me, store.clone(), peers.clone()));
+            let restarted = Attention::new(served.me, store, peers, coordinator)
+                .with_source(served.source.clone());
+            let ids: Vec<String> = restarted
+                .items()
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|item| item.id)
+                .collect();
+            assert_eq!(ids, [served.overwritten_id()]);
+        }
+
+        #[tokio::test]
+        async fn a_card_of_another_kind_or_about_something_else_still_shows() {
+            let served = Served::new(with_overwritten).await;
+            let gateway = format!("gateway_unhealthy:{}", served.me);
+            for other in [
+                format!("gateway_unhealthy:{}", MachineId::random()),
+                format!("factory_idle:{}", served.me),
+            ] {
+                let (status, body) = post(&served, &other, "dismiss").await;
+                assert_eq!(status, 204, "{body}");
+            }
+            assert_eq!(
+                listed(&served, "items").await,
+                [gateway, served.overwritten_id()]
+            );
+            assert!(listed(&served, "dismissed").await.is_empty());
+        }
+
+        #[tokio::test]
+        async fn an_item_s_bare_id_dismisses_and_restores_the_card_that_stands_for_it() {
+            let (served, id) = served_holding(None, stopped_at(7), |_, _| {}).await;
+            let card = format!("{id}@7");
+            for (does, from, to) in [
+                ("dismiss", "items", "dismissed"),
+                ("restore", "dismissed", "items"),
+            ] {
+                assert!(cards_of(&served, from).await.contains(&card), "{does}");
+                let (status, body) = post(&served, &id, does).await;
+                assert_eq!(status, 204, "{body}");
+                assert!(!cards_of(&served, from).await.contains(&card), "{does}");
+                assert!(cards_of(&served, to).await.contains(&card), "{does}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_restored_card_shows_again() {
+            let served = Served::new(with_overwritten).await;
+            let gateway = format!("gateway_unhealthy:{}", served.me);
+            for (does, left) in [
+                ("dismiss", vec!["setting_overwritten"]),
+                ("restore", vec!["gateway_unhealthy", "setting_overwritten"]),
+            ] {
+                let (status, body) = post(&served, &gateway, does).await;
+                assert_eq!(status, 204, "{does}: {body}");
+                assert_eq!(kinds(&served).await, left, "{does}");
+            }
+            assert!(listed(&served, "dismissed").await.is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_dismissed_overwritten_setting_can_be_restored_and_a_later_overwrite_shows() {
+            let served = Served::new(with_overwritten).await;
+            let first = served.overwritten_id();
+            let (status, body) = post(&served, &first, "dismiss").await;
+            assert_eq!(status, 204, "{body}");
+            assert_eq!(kinds(&served).await, ["gateway_unhealthy"]);
+            assert_eq!(
+                listed(&served, "dismissed").await,
+                std::slice::from_ref(&first)
+            );
+            assert_eq!(served.overwritten().len(), 1);
+
+            {
+                let mut store = served.store.lock().unwrap();
+                let mut settings = store.settings().unwrap();
+                settings.seq += 1;
+                for overwritten in settings.overwritten.values_mut() {
+                    overwritten.lost_stamp.seq += 1;
+                }
+                store.apply_settings(settings).unwrap();
+            }
+            let second = served.overwritten_id();
+            assert_ne!(first, second);
+            assert!(listed(&served, "items").await.contains(&second));
+        }
+
+        fn stopped_at(at: u64) -> HeldUp {
+            HeldUp {
+                held_since: Some(at),
+                ..held_up(12, HeldUpKind::Stuck, "no")
+            }
+        }
+
+        async fn cards_of(served: &Served, list: &str) -> Vec<String> {
+            let (status, body) = served.call("GET", "/api/attention").await;
+            assert_eq!(status, 200, "{body}");
+            let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let named = json[list].as_array().unwrap().iter();
+            named
+                .map(|item| item["card"].as_str().unwrap_or("none").to_owned())
+                .collect()
+        }
+
+        #[tokio::test]
+        async fn a_dismissed_stop_stays_gone_and_a_later_stop_of_the_same_run_shows() {
+            let (served, id) = served_holding(None, stopped_at(7), |_, _| {}).await;
+            let first = format!("{id}@7");
+            assert!(cards_of(&served, "items").await.contains(&first));
+            let (status, body) = post(&served, &first, "dismiss").await;
+            assert_eq!(status, 204, "{body}");
+            assert_eq!(cards_of(&served, "dismissed").await, [first]);
+            assert!(!listed(&served, "items").await.contains(&id));
+
+            let project = served.store.lock().unwrap().settings().unwrap().projects[0].id;
+            let mut status = holding(project, 1, 1);
+            status.held_up.push(stopped_at(8));
+            let record = FactoryRecord {
+                owner: served.me,
+                version: 2,
+                body: FactoryBody::Status(status),
+            };
+            let applied = served
+                .store
+                .lock()
+                .unwrap()
+                .apply_factory(&record, served.me);
+            applied.unwrap();
+            assert!(
+                cards_of(&served, "items")
+                    .await
+                    .contains(&format!("{id}@8"))
+            );
+            assert!(listed(&served, "dismissed").await.is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_card_with_no_time_is_named_by_its_id() {
+            let served = Served::new(with_overwritten).await;
+            assert_eq!(cards_of(&served, "items").await, ["none", "none"]);
+        }
+
+        #[tokio::test]
+        async fn a_dismissed_stuck_run_can_still_be_retried() {
+            use crate::factory::github::Answer;
+            let tracker = approving(crate::factory::github::FakeTracker::answering([
+                labels(&["factory:stuck"]),
+                Answer::ok(""),
+            ]));
+            let retrier = FakeRetrier::new(Some(tracker.clone()));
+            let (served, id) = served_holding(Some(retrier), stopped_at(7), |_, _| {}).await;
+            let (status, body) = post(&served, &format!("{id}@7"), "dismiss").await;
+            assert_eq!(status, 204, "{body}");
+            assert_eq!(
+                listed(&served, "dismissed").await,
+                std::slice::from_ref(&id)
+            );
+            let (status, body) = served.call("POST", &retry_path(&id)).await;
+            assert_eq!(status, 204, "{body}");
+            assert_eq!(tracker.fake.calls().len(), 2);
+        }
+
+        #[tokio::test]
+        async fn dismissing_and_restoring_read_the_settings_and_no_records() {
+            let served = Served::new(with_overwritten).await;
+            for does in ["dismiss", "restore"] {
+                let (status, body) = post(&served, &served.overwritten_id(), does).await;
+                assert_eq!(status, 204, "{does}: {body}");
+            }
+            assert_eq!(served.reads(), 0);
+        }
+
+        #[tokio::test]
+        async fn what_names_no_card_is_refused_and_changes_nothing() {
+            let served = Served::new(with_overwritten).await;
+            for does in ["dismiss", "restore"] {
+                for id in ["nonsense", "factory_idle:", "Factory:x"] {
+                    let (status, body) = post(&served, id, does).await;
+                    assert_eq!(status, 409, "{does} {id}: {body}");
+                }
+            }
+            assert!(served.dismissed().is_empty());
+        }
+
+        #[tokio::test]
+        async fn an_older_acting_coordinator_is_sent_no_dismissal() {
+            let peer = MachineId::random();
+            let served = Served::new(|me, settings| {
+                with_overwritten(me, settings);
+                settings.machines = vec![Machine {
+                    id: peer,
+                    name: "trilogy-mac".into(),
+                    address: "100.64.0.2".into(),
+                    key: Hex::default(),
+                }];
+                settings.priority = vec![peer, me];
+            })
+            .await;
+            served
+                .answering_at(
+                    peer,
+                    Outcome::Numbered {
+                        stamp: Stamp { seq: 99, by: peer },
+                    },
+                    DISMISSED_SINCE - 1,
+                )
                 .await;
-            assert_eq!(status, 404, "{id}: {body}");
+            let (status, body) = post(&served, &served.overwritten_id(), "dismiss").await;
+            assert_eq!(status, 503, "{body}");
+            assert!(body.contains("dismissed card"), "{body}");
+            assert!(served.dismissed().is_empty());
         }
     }
 
@@ -7928,12 +8234,9 @@ mod tests {
         // to go.
         served.hear(peer).await;
 
-        let key = served.overwritten().into_keys().next().unwrap();
+        let id = served.overwritten_id();
         let (status, body) = served
-            .call(
-                "POST",
-                &format!("/api/attention/setting_overwritten:{key}/dismiss"),
-            )
+            .call("POST", &format!("/api/attention/{id}/dismiss"))
             .await;
         assert_eq!(status, 503, "{body}");
         let json: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -7942,7 +8245,7 @@ mod tests {
         for value in ["hunter2", "github.com", "secret-name", "other-name"] {
             assert!(!body.contains(value), "{value} in {body}");
         }
-        assert_eq!(served.overwritten().len(), 1);
+        assert!(served.dismissed().is_empty());
     }
 
     #[tokio::test]
@@ -7973,12 +8276,9 @@ mod tests {
             )
             .await;
 
-        let key = served.overwritten().into_keys().next().unwrap();
+        let id = served.overwritten_id();
         let (status, body) = served
-            .call(
-                "POST",
-                &format!("/api/attention/setting_overwritten:{key}/dismiss"),
-            )
+            .call("POST", &format!("/api/attention/{id}/dismiss"))
             .await;
         assert_eq!(status, 502, "{body}");
         let json: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -7987,7 +8287,7 @@ mod tests {
         for value in ["hunter2", "github.com", "secret-name", "other-name"] {
             assert!(!body.contains(value), "{value} in {body}");
         }
-        assert_eq!(served.overwritten().len(), 1);
+        assert!(served.dismissed().is_empty());
     }
 
     #[tokio::test]
@@ -8013,12 +8313,9 @@ mod tests {
             )
             .await;
 
-        let key = served.overwritten().into_keys().next().unwrap();
+        let id = served.overwritten_id();
         let (status, body) = served
-            .call(
-                "POST",
-                &format!("/api/attention/setting_overwritten:{key}/dismiss"),
-            )
+            .call("POST", &format!("/api/attention/{id}/dismiss"))
             .await;
         assert_eq!(status, 204, "{body}");
     }
@@ -8376,6 +8673,7 @@ mod tests {
                 project: ProjectId::random(),
                 task: SessionTask::Manual,
                 state,
+                since: None,
                 offset: 0,
                 prompts: 1,
                 steps: SessionSteps::default(),
@@ -8452,6 +8750,64 @@ mod tests {
                 items.iter().map(|i| i.kind).collect::<Vec<_>>(),
                 [Kind::SessionWaiting]
             );
+        }
+
+        #[test]
+        fn an_item_is_raised_when_its_session_entered_the_state_it_needs_you_for() {
+            let world = World::new();
+            for state in [
+                SessionState::WaitingForYou,
+                SessionState::Stuck,
+                SessionState::Failed,
+            ] {
+                for since in [Some(9), None] {
+                    let session = HostSession {
+                        since,
+                        ..relay_session(world.peer, state, Power::Asleep)
+                    };
+                    let items = relay_items(&fleet_of(&world), &[session], &[]);
+                    let raised: Vec<_> = items.iter().map(|i| i.raised_at).collect();
+                    assert_eq!(raised, [since.map(EpochMs)], "{state:?}");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_dismissed_wait_on_vims_stays_gone_and_the_session_s_next_wait_shows() {
+            let served = Served::new(|_, _| {}).await;
+            let asks = relay_session(served.me, SessionState::WaitingForYou, Power::Asleep);
+            let id = format!("session_waiting:{}", asks.session);
+            let waits = |version, since| {
+                let body = FactoryBody::HostSession(HostSession {
+                    since: Some(since),
+                    ..asks.clone()
+                });
+                let owner = served.me;
+                let record = FactoryRecord {
+                    owner,
+                    version,
+                    body,
+                };
+                lock(&served.store).apply_factory(&record, owner).unwrap();
+            };
+            let shown = async || {
+                let (_, body) = served.call("GET", "/api/attention").await;
+                let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+                let cards = json["items"].as_array().unwrap().iter();
+                cards
+                    .filter(|item| item["id"] == id)
+                    .map(|item| item["card"].as_str().unwrap().to_owned())
+                    .collect::<Vec<_>>()
+            };
+            waits(1, 5);
+            assert_eq!(shown().await, [format!("{id}@5")]);
+            let path = format!("/api/attention/{id}@5/dismiss");
+            let (status, body) = served.call("POST", &path).await;
+            assert_eq!(status, 204, "{body}");
+            waits(2, 5);
+            assert!(shown().await.is_empty());
+            waits(3, 6);
+            assert_eq!(shown().await, [format!("{id}@6")]);
         }
 
         #[test]
@@ -9155,7 +9511,7 @@ mod tests {
             let item = items.into_iter().next().unwrap();
             assert_eq!(
                 item.id,
-                format!("setting_overwritten:{}", SettingKey::Paused(peer))
+                format!("setting_overwritten:{}@2.{me}", SettingKey::Paused(peer))
             );
             assert_eq!(item.machine, me);
             assert_eq!(
@@ -9182,6 +9538,29 @@ mod tests {
                 Some("kept unpaused; replaced paused, the edit made on this-mac")
             );
         }
+    }
+
+    #[test]
+    fn an_overwritten_dismissal_reads_dismissed_and_restored() {
+        let mut world = World::new();
+        let me = world.me;
+        world.settings.overwritten.insert(
+            SettingKey::Dismissed("factory_idle:one".into()),
+            Overwritten {
+                kept: Some(SettingValue::Dismissed),
+                lost: None,
+                lost_stamp: Stamp { seq: 2, by: me },
+            },
+        );
+        let items = world.of(Kind::SettingOverwritten);
+        assert_eq!(
+            items[0].title.as_deref(),
+            Some("Two sides of a split both edited a dismissed card")
+        );
+        assert_eq!(
+            items[0].detail.as_deref(),
+            Some("kept dismissed; replaced restored, the edit made on this-mac")
+        );
     }
 
     mod away {
@@ -9211,7 +9590,7 @@ mod tests {
             let items = world.of(Kind::SettingOverwritten);
             assert_eq!(items.len(), 1, "{items:?}");
             let item = items.into_iter().next().unwrap();
-            assert_eq!(item.id, "setting_overwritten:away");
+            assert_eq!(item.id, format!("setting_overwritten:away@2.{me}"));
             assert_eq!(
                 item.title.as_deref(),
                 Some("Two sides of a split both edited the notification settings")

@@ -13,7 +13,7 @@ export interface News {
   alerts: Alert[];
 }
 
-export function useAlerts(machines: MachineView[], synced: boolean, onOpen: (terminal: string) => void) {
+export function useAlerts(machines: MachineView[], synced: boolean, onOpen: (terminal: string) => void, dismissed?: string[]) {
   const [notify, setNotify] = useState(loadNotify);
   const [permission, setPermission] = useState(() => (supported() ? Notification.permission : undefined));
   const desktop: DesktopStatus = !supported() ? "unsupported" : permission === "denied" ? "blocked" : permission === "granted" ? "allowed" : "ask";
@@ -59,7 +59,7 @@ export function useAlerts(machines: MachineView[], synced: boolean, onOpen: (ter
     return () => window.removeEventListener("focus", back);
   }, []);
 
-  const now = useMemo(() => pulse(machines), [machines]);
+  const now = useMemo(() => pulse(machines, dismissed), [machines, dismissed]);
   const title = tabTitle(now);
   useEffect(() => {
     document.title = title;

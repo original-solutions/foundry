@@ -1,0 +1,658 @@
+use std::process::Stdio;
+use std::time::Duration;
+
+use nix::sys::signal::{Signal, killpg};
+use nix::unistd::Pid;
+use tokio::process::Command;
+
+use crate::process::{PROBE_LIMIT, output_within};
+
+pub const OLDEST_VERSION: &str = "1.6.4";
+
+const SSH_VAR: &str = "SSH_CONNECTION";
+const STATUS_WITHIN: Duration = Duration::from_secs(10);
+const VERSION_BYTES: usize = 100;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AgyEnv {
+    pub signed_in: Option<bool>,
+    pub ssh: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgyRead {
+    pub version: String,
+    pub models: Vec<String>,
+}
+
+pub async fn agy_env(agy: &[String]) -> AgyEnv {
+    agy_env_within(agy, cfg!(target_os = "linux"), STATUS_WITHIN).await
+}
+
+async fn agy_env_within(agy: &[String], two_tries: bool, within: Duration) -> AgyEnv {
+    let first = status_code(agy, false, within).await;
+    if !two_tries {
+        return AgyEnv {
+            signed_in: signed_in(first),
+            ssh: false,
+        };
+    }
+    let second = match first {
+        Some(0) => None,
+        _ => status_code(agy, true, within).await,
+    };
+    after_two_tries(first, second)
+}
+
+fn after_two_tries(first: Option<i32>, second: Option<i32>) -> AgyEnv {
+    if first == Some(0) {
+        return AgyEnv {
+            signed_in: Some(true),
+            ssh: false,
+        };
+    }
+    AgyEnv {
+        signed_in: signed_in(second),
+        ssh: true,
+    }
+}
+
+fn signed_in(code: Option<i32>) -> Option<bool> {
+    match code {
+        Some(0) => Some(true),
+        Some(1) => Some(false),
+        _ => None,
+    }
+}
+
+async fn status_code(agy: &[String], ssh: bool, within: Duration) -> Option<i32> {
+    let unchecked = |case: &str| {
+        tracing::warn!("Antigravity's sign-in could not be checked: {case}");
+        None
+    };
+    let Some(mut command) = command(agy, &["login", "--status"], ssh) else {
+        return unchecked("no agy command is set");
+    };
+    let spawned = command
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn();
+    let Ok(mut child) = spawned else {
+        return unchecked("spawn failed");
+    };
+    let group = child.id().and_then(|pid| i32::try_from(pid).ok());
+    let Ok(waited) = tokio::time::timeout(within, child.wait()).await else {
+        if let Some(group) = group {
+            let _ = killpg(Pid::from_raw(group), Signal::SIGKILL);
+        }
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+        return unchecked("timed out");
+    };
+    match waited.map(|status| status.code()) {
+        Ok(Some(code @ (0 | 1))) => Some(code),
+        Ok(Some(code)) => {
+            unchecked(&format!("exit code {code}"));
+            Some(code)
+        }
+        Ok(None) => unchecked("stopped by a signal"),
+        Err(_) => unchecked("wait failed"),
+    }
+}
+
+pub async fn agy_read(agy: &[String], env: &AgyEnv) -> Result<AgyRead, String> {
+    agy_read_within(agy, env, PROBE_LIMIT).await
+}
+
+async fn agy_read_within(
+    agy: &[String],
+    env: &AgyEnv,
+    within: Duration,
+) -> Result<AgyRead, String> {
+    let printed = printed(agy, "--version", env.ssh, within).await?;
+    let version = printed
+        .split_whitespace()
+        .find(|word| numbers(word).is_some())
+        .ok_or("agy --version printed no version")?
+        .to_owned();
+    let models = match self::printed(agy, "models", env.ssh, within).await {
+        Ok(printed) => printed.lines().filter_map(model_id).collect(),
+        Err(why) => {
+            tracing::warn!("Antigravity's models could not be read: {why}");
+            Vec::new()
+        }
+    };
+    Ok(AgyRead { version, models })
+}
+
+fn model_id(line: &str) -> Option<String> {
+    let (id, _) = line.split_once('\t')?;
+    let named = !id.is_empty() && !id.contains(|c: char| c == '@' || c.is_whitespace());
+    named.then(|| id.to_owned())
+}
+
+async fn printed(
+    agy: &[String],
+    asked: &str,
+    ssh: bool,
+    within: Duration,
+) -> Result<String, String> {
+    let mut command = command(agy, &[asked], ssh).ok_or("no agy command is set")?;
+    let output = match output_within(&mut command, within).await {
+        Some(Ok(output)) => output,
+        Some(Err(_)) => return Err(format!("agy {asked} did not start")),
+        None => return Err(format!("agy {asked} did not finish in time")),
+    };
+    match output.status.code() {
+        Some(0) => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
+        Some(code) => Err(format!("agy {asked} exited with code {code}")),
+        None => Err(format!("agy {asked} was stopped by a signal")),
+    }
+}
+
+fn command(agy: &[String], last: &[&str], ssh: bool) -> Option<Command> {
+    let (program, args) = agy.split_first()?;
+    let mut command = Command::new(program);
+    command.args(args).args(last).stdin(Stdio::null());
+    if ssh {
+        command.env(SSH_VAR, "1");
+    } else {
+        command.env_remove(SSH_VAR);
+    }
+    Some(command)
+}
+
+pub fn new_enough(version: &str) -> bool {
+    numbers(version) >= numbers(OLDEST_VERSION)
+}
+
+fn numbers(version: &str) -> Option<([u32; 3], bool)> {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+');
+    if version.len() > VERSION_BYTES || !version.chars().all(allowed) {
+        return None;
+    }
+    let (release, _) = version.split_once('+').unwrap_or((version, ""));
+    let (dotted, early) = release.split_once('-').unwrap_or((release, ""));
+    let parts: Vec<u32> = dotted
+        .split('.')
+        .map(|part| part.parse().ok())
+        .collect::<Option<_>>()?;
+    Some((parts.try_into().ok()?, early.is_empty()))
+}
+
+#[cfg(test)]
+mod stand_in {
+    use std::path::{Path, PathBuf};
+
+    pub(super) struct StandIn {
+        dir: tempfile::TempDir,
+    }
+
+    impl StandIn {
+        pub(super) fn new(script: &str) -> Self {
+            let stand_in = Self {
+                dir: tempfile::tempdir().unwrap(),
+            };
+            let path = stand_in.path("agy");
+            std::fs::write(
+                &path,
+                format!(
+                    "cd \"$(dirname \"$0\")\" || exit 70\nprintf '%s|%s\\n' \"$*\" \"${{SSH_CONNECTION-unset}}\" >> calls\n{script}\n"
+                ),
+            )
+            .unwrap();
+            stand_in
+        }
+
+        pub(super) fn answering(version: &str, models: &str) -> Self {
+            Self::new(&format!(
+                "case \"$*\" in\n--version) {version} ;;\nmodels) {models} ;;\n*) exit 64 ;;\nesac"
+            ))
+        }
+
+        pub(super) fn command(&self) -> Vec<String> {
+            vec![
+                "/bin/sh".to_owned(),
+                self.path("agy").to_string_lossy().into_owned(),
+            ]
+        }
+
+        pub(super) fn path(&self, name: &str) -> PathBuf {
+            Path::new(self.dir.path()).join(name)
+        }
+
+        pub(super) fn lines(&self, name: &str) -> Vec<String> {
+            std::fs::read_to_string(self.path(name))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        }
+    }
+}
+
+#[cfg(test)]
+mod sign_in_status {
+    use super::stand_in::StandIn;
+    use super::*;
+
+    const WITHOUT: &str = "login --status|unset";
+    const WITH: &str = "login --status|1";
+
+    fn env(signed_in: Option<bool>, ssh: bool) -> AgyEnv {
+        AgyEnv { signed_in, ssh }
+    }
+
+    fn exits(without: &str, with: &str) -> StandIn {
+        StandIn::new(&format!(
+            "if [ -z \"${{SSH_CONNECTION+set}}\" ]; then {without}; else {with}; fi"
+        ))
+    }
+
+    #[test]
+    fn two_tries_give_the_first_when_it_is_signed_in_and_otherwise_the_second() {
+        let (signed_in, signed_out) = (env(Some(true), true), env(Some(false), true));
+        let not_known = env(None, true);
+        for first in [Some(1), Some(7), None] {
+            for (second, wanted) in [
+                (Some(0), signed_in),
+                (Some(1), signed_out),
+                (Some(7), not_known),
+                (None, not_known),
+            ] {
+                assert_eq!(
+                    after_two_tries(first, second),
+                    wanted,
+                    "{first:?} then {second:?}"
+                );
+            }
+        }
+        for second in [Some(0), Some(1), Some(7), None] {
+            assert_eq!(
+                after_two_tries(Some(0), second),
+                env(Some(true), false),
+                "0 then {second:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn signed_out_and_then_no_answer_is_not_known_with_the_ssh_variable() {
+        assert_eq!(after_two_tries(Some(1), None), env(None, true));
+    }
+
+    #[tokio::test]
+    async fn a_first_try_that_is_signed_in_is_the_only_one() {
+        let agy = exits("exit 0", "exit 1");
+        assert_eq!(
+            agy_env_within(&agy.command(), true, STATUS_WITHIN).await,
+            env(Some(true), false)
+        );
+        assert_eq!(agy.lines("calls"), [WITHOUT]);
+    }
+
+    #[tokio::test]
+    async fn a_first_try_that_is_not_signed_in_is_followed_by_one_with_the_ssh_variable() {
+        for (without, with, wanted) in [
+            ("exit 1", "exit 0", Some(true)),
+            ("exit 1", "exit 1", Some(false)),
+            ("exit 1", "exit 7", None),
+            ("exit 7", "exit 0", Some(true)),
+            ("kill -9 $$", "exit 1", Some(false)),
+            ("exit 1", "kill -9 $$", None),
+        ] {
+            let agy = exits(without, with);
+            assert_eq!(
+                agy_env_within(&agy.command(), true, STATUS_WITHIN).await,
+                env(wanted, true),
+                "{without} then {with}"
+            );
+            assert_eq!(agy.lines("calls"), [WITHOUT, WITH], "{without} then {with}");
+        }
+    }
+
+    #[tokio::test]
+    async fn one_try_is_the_answer_and_never_has_the_ssh_variable() {
+        for (without, wanted) in [
+            ("exit 0", Some(true)),
+            ("exit 1", Some(false)),
+            ("exit 7", None),
+            ("kill -9 $$", None),
+        ] {
+            let agy = exits(without, "exit 0");
+            assert_eq!(
+                agy_env_within(&agy.command(), false, STATUS_WITHIN).await,
+                env(wanted, false),
+                "{without}"
+            );
+            assert_eq!(agy.lines("calls"), [WITHOUT], "{without}");
+        }
+    }
+
+    #[tokio::test]
+    async fn linux_tries_twice_and_macos_once() {
+        let agy = exits("exit 1", "exit 0");
+        let (wanted, calls) = if cfg!(target_os = "macos") {
+            (env(Some(false), false), vec![WITHOUT])
+        } else {
+            (env(Some(true), true), vec![WITHOUT, WITH])
+        };
+        assert_eq!(agy_env(&agy.command()).await, wanted);
+        assert_eq!(agy.lines("calls"), calls);
+    }
+
+    #[test]
+    fn the_ssh_variable_is_taken_out_or_set_to_one() {
+        for (ssh, wanted) in [(false, None), (true, Some("1"))] {
+            let command = command(&["agy".to_owned()], &["models"], ssh).unwrap();
+            let set: Vec<_> = command.as_std().get_envs().collect();
+            assert_eq!(
+                set,
+                [("SSH_CONNECTION".as_ref(), wanted.map(std::ffi::OsStr::new))]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_agy_that_cannot_start_is_not_known() {
+        for agy in [vec![], vec!["/nonexistent/agy".to_owned()]] {
+            assert_eq!(
+                agy_env_within(&agy, true, STATUS_WITHIN).await,
+                env(None, true),
+                "{agy:?}"
+            );
+            assert_eq!(
+                agy_env_within(&agy, false, STATUS_WITHIN).await,
+                env(None, false),
+                "{agy:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_words_of_the_agy_command_come_before_its_arguments() {
+        let agy = exits("exit 0", "exit 0");
+        let mut command = agy.command();
+        command.push("--first".to_owned());
+        agy_env_within(&command, true, STATUS_WITHIN).await;
+        assert_eq!(agy.lines("calls"), ["--first login --status|unset"]);
+    }
+
+    #[test]
+    fn each_try_has_ten_seconds() {
+        assert_eq!(STATUS_WITHIN, Duration::from_secs(10));
+    }
+}
+
+#[cfg(test)]
+mod version_and_models {
+    use super::stand_in::StandIn;
+    use super::*;
+
+    const VERSION: &str = "echo 1.6.4";
+    const MODELS: &str = r"printf 'gemini-4-neon-low\tGemini 4 Neon (Low)\ngemini-4-pro-high\tGemini 4 Pro (High)\n'";
+
+    const PLAIN: AgyEnv = AgyEnv {
+        signed_in: Some(true),
+        ssh: false,
+    };
+
+    async fn read(version: &str, models: &str) -> Result<AgyRead, String> {
+        agy_read(&StandIn::answering(version, models).command(), &PLAIN).await
+    }
+
+    fn found(version: &str, models: &[&str]) -> Result<AgyRead, String> {
+        Ok(AgyRead {
+            version: version.to_owned(),
+            models: models.iter().map(|id| (*id).to_owned()).collect(),
+        })
+    }
+
+    #[tokio::test]
+    async fn the_version_and_the_first_column_of_the_models_are_read() {
+        assert_eq!(
+            read(VERSION, MODELS).await,
+            found("1.6.4", &["gemini-4-neon-low", "gemini-4-pro-high"])
+        );
+    }
+
+    #[tokio::test]
+    async fn both_commands_run_as_the_sign_in_check_found() {
+        for (ssh, value) in [(false, "unset"), (true, "1")] {
+            let agy = StandIn::answering(VERSION, MODELS);
+            let env = AgyEnv {
+                signed_in: None,
+                ssh,
+            };
+            agy_read(&agy.command(), &env).await.unwrap();
+            assert_eq!(
+                agy.lines("calls"),
+                [format!("--version|{value}"), format!("models|{value}")]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_version_is_found_among_other_words() {
+        for (version, wanted) in [
+            ("echo 'agy 1.7.0'", "1.7.0"),
+            ("echo 'agy version 1.7.0-beta.2 (linux)'", "1.7.0-beta.2"),
+            ("echo 1.7.0; echo 'update to 1.8.0'", "1.7.0"),
+        ] {
+            assert_eq!(read(version, "exit 1").await, found(wanted, &[]));
+        }
+    }
+
+    #[tokio::test]
+    async fn models_that_fail_or_print_nothing_leave_the_version() {
+        for models in [
+            "exit 0".to_owned(),
+            "exit 1".to_owned(),
+            "kill -9 $$".to_owned(),
+            format!("{MODELS}; exit 2"),
+            format!("{MODELS} >&2"),
+            "echo 'Sign in to see the models'".to_owned(),
+        ] {
+            assert_eq!(
+                read(VERSION, &models).await,
+                found("1.6.4", &[]),
+                "{models}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_line_that_starts_with_no_id_is_passed_over() {
+        let models = r"printf 'Models:\n\tNo id\nSigned in as\tyou\na@example.com\tyou\ngemini-4-neon-low\tNeon\tNew\n'";
+        assert_eq!(
+            read(VERSION, models).await,
+            found("1.6.4", &["gemini-4-neon-low"])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_version_that_cannot_be_read_is_an_error_and_the_models_are_not_asked_for() {
+        for (version, wanted) in [
+            ("echo 1.6.4; exit 3", "agy --version exited with code 3"),
+            ("kill -9 $$", "agy --version was stopped by a signal"),
+            ("exit 0", "agy --version printed no version"),
+            ("echo 'agy 1.6'", "agy --version printed no version"),
+            ("echo 1.6.4 >&2", "agy --version printed no version"),
+        ] {
+            let agy = StandIn::answering(version, MODELS);
+            assert_eq!(
+                agy_read(&agy.command(), &PLAIN).await,
+                Err(wanted.to_owned()),
+                "{version}"
+            );
+            assert_eq!(agy.lines("calls").len(), 1, "{version}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_agy_that_cannot_start_is_an_error() {
+        assert_eq!(
+            agy_read(&[], &PLAIN).await,
+            Err("no agy command is set".to_owned())
+        );
+        assert_eq!(
+            agy_read(&["/nonexistent/agy".to_owned()], &PLAIN).await,
+            Err("agy --version did not start".to_owned())
+        );
+    }
+
+    #[test]
+    fn one_point_six_point_four_is_the_oldest_version() {
+        assert_eq!(OLDEST_VERSION, "1.6.4");
+        for new in ["1.6.4", "1.6.10", "2.0.0", "1.7.0-beta.2", "1.6.4+5"] {
+            assert!(new_enough(new), "{new}");
+        }
+        for old in ["1.6.3", "1.5.10", "0.9.9", "1.6.4-beta.2", "", "1.7", "new"] {
+            assert!(!new_enough(old), "{old}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod dropped_text {
+    use super::stand_in::StandIn;
+    use super::*;
+    use crate::test_log::Logged;
+
+    const EMAIL: &str = "someone@example.com";
+
+    #[tokio::test]
+    async fn an_email_address_on_both_outputs_is_in_no_answer_error_or_log_line() {
+        let logged = Logged::everywhere();
+        let says = format!(
+            r"printf 'Signed in as {EMAIL}\n{EMAIL}\t{EMAIL}\n'; printf 'Signed in as {EMAIL}\n{EMAIL}\t{EMAIL}\n' >&2"
+        );
+        for end in ["exit 0", "exit 1", "exit 7", "kill -9 $$"] {
+            let agy = StandIn::new(&format!("{says}; {end}"));
+            for two_tries in [false, true] {
+                let env = agy_env_within(&agy.command(), two_tries, STATUS_WITHIN).await;
+                assert!(!format!("{env:?}").contains(EMAIL), "{end}");
+                let error = agy_read(&agy.command(), &env).await.unwrap_err();
+                assert!(!error.contains(EMAIL), "{end}: {error}");
+            }
+            let agy = StandIn::answering("echo 1.6.4", &format!("{says}; {end}"));
+            let env = AgyEnv {
+                signed_in: Some(true),
+                ssh: false,
+            };
+            assert_eq!(
+                agy_read(&agy.command(), &env).await,
+                Ok(AgyRead {
+                    version: "1.6.4".to_owned(),
+                    models: vec![],
+                }),
+                "{end}"
+            );
+        }
+        let text = logged.text();
+        assert!(
+            text.contains("Antigravity's sign-in could not be checked: exit code 7"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Antigravity's models could not be read: agy models exited with code 7"),
+            "{text}"
+        );
+        assert!(!text.contains(EMAIL), "{text}");
+    }
+}
+
+#[cfg(test)]
+mod limits {
+    use std::time::Instant;
+
+    use nix::sys::signal::kill;
+
+    use super::stand_in::StandIn;
+    use super::*;
+
+    const LIMITS: [Duration; 4] = [
+        Duration::from_millis(400),
+        Duration::from_millis(800),
+        Duration::from_millis(1600),
+        Duration::from_millis(3200),
+    ];
+
+    const HANGS: &str = "sleep 61.353 & echo $! >> pids; echo $$ >> pids; exec sleep 61.354";
+
+    fn all_gone(agy: &StandIn) -> bool {
+        let pids: Vec<Pid> = agy
+            .lines("pids")
+            .iter()
+            .map(|pid| Pid::from_raw(pid.parse().unwrap()))
+            .collect();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let left = || pids.iter().any(|pid| kill(*pid, None).is_ok());
+        while left() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let gone = !left();
+        for pid in &pids {
+            let _ = kill(*pid, Signal::SIGKILL);
+        }
+        gone
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_check_that_hangs_is_killed_with_every_process_it_started() {
+        for limit in LIMITS {
+            let agy = StandIn::new(HANGS);
+            let started = Instant::now();
+            let env = agy_env_within(&agy.command(), true, limit).await;
+            assert!(started.elapsed() < Duration::from_secs(30));
+            let pids = agy.lines("pids").len();
+            assert!(all_gone(&agy), "a process outlived the limit of {limit:?}");
+            assert_eq!(
+                env,
+                AgyEnv {
+                    signed_in: None,
+                    ssh: true
+                }
+            );
+            if pids == 4 {
+                return;
+            }
+        }
+        panic!("no run of the stand-in started its processes within {LIMITS:?}");
+    }
+
+    #[tokio::test]
+    async fn a_version_or_models_that_hang_are_killed_with_every_process_they_started() {
+        let env = AgyEnv {
+            signed_in: Some(true),
+            ssh: false,
+        };
+        let models_hang = Ok(AgyRead {
+            version: "1.6.4".to_owned(),
+            models: vec![],
+        });
+        let version_hangs = Err("agy --version did not finish in time".to_owned());
+        for (version, models, wanted) in [
+            ("echo 1.6.4", HANGS, models_hang),
+            (HANGS, "exit 0", version_hangs),
+        ] {
+            let mut hung = false;
+            for limit in LIMITS {
+                let agy = StandIn::answering(version, models);
+                let started = Instant::now();
+                let read = agy_read_within(&agy.command(), &env, limit).await;
+                assert!(started.elapsed() < Duration::from_secs(30));
+                let pids = agy.lines("pids").len();
+                assert!(all_gone(&agy), "a process outlived the limit of {limit:?}");
+                if pids == 2 {
+                    assert_eq!(read, wanted);
+                    hung = true;
+                    break;
+                }
+            }
+            assert!(hung, "no run started its processes within {LIMITS:?}");
+        }
+    }
+}

@@ -923,7 +923,7 @@ pub fn settles(
         let trusted = comment.typename == "User"
             && is_login(author)
             && is_instructor(Some(author), instructors)
-            && !never.iter().any(|login| login.eq_ignore_ascii_case(author));
+            && !crate::secrets::lists_login(never, author);
         if !trusted {
             continue;
         }

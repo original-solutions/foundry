@@ -1,12 +1,12 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { AlertCircleIcon, CheckCircleIcon, XIcon } from "./accountIcons";
 import { ApiError } from "./api";
 import { Unconfirmed } from "./machineSecrets";
 import { fieldLook, useReturnFocus } from "./Modal";
 import { rove } from "./roving";
-import { addKey, planName, providerLabel, signInOutcome, startSignIn, type SignInOutcome, type SignInRequest, type SignInStarted } from "./accounts";
+import { addKey, cancelSignIn, codexOn, planName, providerLabel, signInOutcome, startSignIn, type AgentFleet, type SignInOutcome, type SignInRequest, type SignInStarted } from "./accounts";
 import type { MachineView } from "./fleet";
 import { newId } from "./projectApi";
 import { TerminalPane } from "./TerminalPane";
@@ -56,16 +56,17 @@ function Done() {
   );
 }
 
-function Status({ online, held }: { online: boolean; held: boolean }) {
+function Status({ online, held, lacking }: { online: boolean; held: boolean; lacking: boolean }) {
+  const words = !online ? "Offline" : held ? "signed in" : lacking ? "Codex not installed" : "online";
   return (
     <span className="flex shrink-0 items-center gap-1.5">
-      <span aria-hidden="true" className={`size-1.5 rounded-[3px] ${online ? "bg-(--set-ok)" : "bg-(--set-dim)"}`} />
-      <span className="text-[12px] whitespace-nowrap text-(--set-muted)">{!online ? "Offline" : held ? "signed in" : "online"}</span>
+      <span aria-hidden="true" className={`size-1.5 rounded-[3px] ${online && (held || !lacking) ? "bg-(--set-ok)" : "bg-(--set-dim)"}`} />
+      <span className="text-[12px] whitespace-nowrap text-(--set-muted)">{words}</span>
     </span>
   );
 }
 
-function MachineRow({ machine, checked, stop, held, last, onPick }: { machine: MachineView; checked: boolean; stop: boolean; held: boolean; last: boolean; onPick: () => void }) {
+function MachineRow({ machine, checked, stop, held, lacking, last, onPick }: { machine: MachineView; checked: boolean; stop: boolean; held: boolean; lacking: boolean; last: boolean; onPick: () => void }) {
   const online = machine.status === "online";
   const shape = last ? "w-full" : "w-full border-b border-(--set-border)";
   return (
@@ -75,7 +76,7 @@ function MachineRow({ machine, checked, stop, held, last, onPick }: { machine: M
       aria-checked={checked}
       aria-label={machine.name}
       tabIndex={stop ? 0 : -1}
-      disabled={!online || held}
+      disabled={!online || held || lacking}
       onClick={onPick}
       className={`flex shrink-0 items-center gap-2.5 px-3 py-[11px] text-left disabled:cursor-not-allowed disabled:opacity-50 ${shape} ${checked ? "bg-(--set-raised)" : ""}`}
     >
@@ -84,7 +85,7 @@ function MachineRow({ machine, checked, stop, held, last, onPick }: { machine: M
         className={`size-3.5 shrink-0 rounded-[7px] outline-solid ${checked ? "outline-4 outline-offset-[-2px] outline-(--set-accent)" : "outline-1 outline-offset-[-0.5px] outline-(--set-dim)"}`}
       />
       <span className="flex-1 font-flow-mono text-[13px] text-(--set-text)">{machine.name}</span>
-      <Status online={online} held={held} />
+      <Status online={online} held={held} lacking={lacking} />
     </button>
   );
 }
@@ -118,13 +119,28 @@ const signInWords: Record<AddProvider, string> = {
   codex: "Pick the machine to sign in on. A terminal opens there running codex login. Finish the sign-in in your browser, in OpenAI's own flow. Foundry never sees your token.",
 };
 
+const codeLook = "whitespace-nowrap rounded px-1 py-px font-mono";
+
+export function Words({ surface = "bg-(--set-raised)", children }: { surface?: string; children: string }) {
+  return children.split("`").map((part, at) =>
+    at % 2 === 0 ? (
+      part
+    ) : (
+      <code key={at} className={`${codeLook} ${surface}`}>
+        {part}
+      </code>
+    ),
+  );
+}
+
 type OnStarted = (machine: string, started: SignInStarted) => void;
 
-function SignInForm({ provider, open, machines, pinned, onStarted }: { provider: AddProvider; open: AddAccountOpen; machines: MachineView[]; pinned?: boolean; onStarted: OnStarted }) {
+function SignInForm({ provider, open, machines, fleet, here, pinned, onStarted }: { provider: AddProvider; open: AddAccountOpen; machines: MachineView[]; fleet?: AgentFleet; here?: string; pinned?: boolean; onStarted: OnStarted }) {
   const held = new Set(open.held ?? []);
-  const choosable = (id: string | undefined) => id !== undefined && !held.has(id) && machines.some((m) => m.id === id && m.status === "online");
+  const lacking = (id: string) => provider === "codex" && codexOn(fleet, here, id) === "missing";
+  const choosable = (id: string | undefined) => id !== undefined && !held.has(id) && !lacking(id) && machines.some((m) => m.id === id && m.status === "online");
   const online = machines.filter((m) => m.status === "online");
-  const only = held.size === 0 && online.length === 1 ? online[0].id : undefined;
+  const only = held.size === 0 && online.length === 1 && choosable(online[0].id) ? online[0].id : undefined;
   const [selected, setSelected] = useState(() => (choosable(open.selected) ? open.selected : only));
   const [typed, setTyped] = useState("");
   const stop = choosable(selected) ? selected : machines.find((m) => choosable(m.id))?.id;
@@ -151,7 +167,7 @@ function SignInForm({ provider, open, machines, pinned, onStarted }: { provider:
         <p className="w-full text-[13px] leading-[19px] text-(--set-muted)">{signInWords[provider]}</p>
         <div role="radiogroup" aria-label="Machine" onKeyDown={(event) => rove(event, "[role=radio]:not(:disabled)")?.click()} className={`flex w-full shrink-0 flex-col items-start overflow-hidden rounded-lg ${outlined}`}>
           {machines.map((m, at) => (
-            <MachineRow key={m.id} machine={m} checked={m.id === selected} stop={m.id === stop} held={held.has(m.id)} last={at === machines.length - 1} onPick={() => setSelected(m.id)} />
+            <MachineRow key={m.id} machine={m} checked={m.id === selected} stop={m.id === stop} held={held.has(m.id)} lacking={lacking(m.id)} last={at === machines.length - 1} onPick={() => setSelected(m.id)} />
           ))}
         </div>
         {start.error && (
@@ -371,7 +387,7 @@ const methods: { value: AddMethod; label: string }[] = [
 
 const tall: CSSProperties = { top: "max(16px, calc(50vh - 360px))", maxHeight: "calc(100dvh - max(16px, calc(50vh - 360px)) - 16px)" };
 
-function Choose({ open, title, machines, onStarted }: { open: AddAccountOpen; title: string; machines: MachineView[]; onStarted: OnStarted }) {
+function Choose({ open, title, machines, fleet, here, onStarted }: { open: AddAccountOpen; title: string; machines: MachineView[]; fleet?: AgentFleet; here?: string; onStarted: OnStarted }) {
   const [provider, setProvider] = useState<AddProvider>(open.provider ?? "claude");
   const [method, setMethod] = useState<AddMethod>(open.method ?? "sign_in");
   const [sending, setSending] = useState(false);
@@ -394,7 +410,7 @@ function Choose({ open, title, machines, onStarted }: { open: AddAccountOpen; ti
           </div>
         )}
         {method === "sign_in" ? (
-          <SignInForm key={provider} provider={provider} open={open} machines={machines} pinned onStarted={onStarted} />
+          <SignInForm key={provider} provider={provider} open={open} machines={machines} fleet={fleet} here={here} pinned onStarted={onStarted} />
         ) : (
           <KeyForm key={`${provider}-${method}`} provider={provider} endpoint={method === "endpoint"} open={open} machines={machines} sending={sending} onSending={setSending} />
         )}
@@ -435,6 +451,12 @@ function outcomeShown(outcome: SignInOutcome, name: string, title: string) {
         </Result>
       );
     }
+    case "machine_signed_in":
+      return (
+        <Result testId="signed-in-modal" title={title} ok>
+          {`Antigravity is signed in on ${name}.`}
+        </Result>
+      );
     case "duplicate":
       return <Result testId="already-signed-in-modal" title={title} ok={false}>{`${outcome.email} is already signed in on ${name}. The new sign-in was discarded.`}</Result>;
     case "failed":
@@ -455,10 +477,11 @@ function failedAfter(state: { status: string; error: Error | null; errorUpdatedA
   return !linkDown(state.error) || state.errorUpdatedAt - endedAt >= linkDownFor ? state.error : undefined;
 }
 
-export function Signing<O extends { state: string }>({ running, name, title, here, queryKey, ask, show, onSignedIn }: {
+export function Signing<O extends { state: string }>({ running, name, title, words, here, queryKey, ask, show, onSignedIn }: {
   running: Running;
   name: string;
   title: string;
+  words?: string;
   here?: string;
   queryKey: readonly string[];
   ask: () => Promise<O>;
@@ -478,7 +501,7 @@ export function Signing<O extends { state: string }>({ running, name, title, her
     refetchOnReconnect: false,
     refetchInterval: (query) => (settled(query.state.data) || failedAfter(query.state, endedAt) ? false : 1000),
   });
-  const signedIn = outcome.data?.state === "signed_in";
+  const signedIn = outcome.data?.state === "signed_in" || outcome.data?.state === "machine_signed_in";
   useEffect(() => {
     if (signedIn) onSignedIn?.();
   }, [signedIn, onSignedIn]);
@@ -506,7 +529,9 @@ export function Signing<O extends { state: string }>({ running, name, title, her
     >
       <DialogHead title={title} closable={!ended || releasedAt === endedAt} />
       <div className="flex w-full shrink-0 flex-col items-start gap-3 px-5 pt-2.5 pb-5">
-        <p className="w-full text-[13px] leading-[19px] text-(--set-muted)">{ended ? `Checking the sign-in on ${name}.` : `Signing in on ${name}. Finish the sign-in in your browser.`}</p>
+        <p className="w-full text-[13px] leading-[19px] text-(--set-muted)">
+          <Words>{ended ? `Checking the sign-in on ${name}.` : (words ?? `Signing in on ${name}. Finish the sign-in in your browser.`)}</Words>
+        </p>
         <div className={`h-[360px] w-full overflow-hidden rounded-lg bg-(--set-bg) ${outlined}`}>
           <TerminalPane id={running.terminal} running active machine={running.machine} here={running.machine === here} statusLine={false} onEnded={ending} />
         </div>
@@ -515,12 +540,15 @@ export function Signing<O extends { state: string }>({ running, name, title, her
   );
 }
 
+const signInKey = (running: Running) => ["sign-in", running.machine, running.sign_in] as const;
+
 interface AddProps {
   open: AddAccountOpen | undefined;
   onClose: () => void;
   onSignedIn?: () => void;
   machines: MachineView[];
   here?: string;
+  fleet?: AgentFleet;
 }
 
 function SignInDialog({ open, onClose, onSignedIn, machines, here, title, children }: AddProps & { title: string; children: (open: AddAccountOpen, onStarted: OnStarted) => ReactNode }) {
@@ -542,7 +570,7 @@ function SignInDialog({ open, onClose, onSignedIn, machines, here, title, childr
               name={nameOf(running.machine)}
               title={title}
               here={here}
-              queryKey={["sign-in", running.machine, running.sign_in]}
+              queryKey={signInKey(running)}
               ask={() => signInOutcome(running.machine, running.sign_in)}
               show={(outcome) => outcomeShown(outcome, nameOf(running.machine), title)}
               onSignedIn={onSignedIn}
@@ -573,7 +601,95 @@ export function AddAccount(props: AddProps) {
   const title = addTitle(props.open);
   return (
     <SignInDialog {...props} title={title}>
-      {(open, onStarted) => <Choose open={open} title={title} machines={props.machines} onStarted={onStarted} />}
+      {(open, onStarted) => <Choose open={open} title={title} machines={props.machines} fleet={props.fleet} here={props.here} onStarted={onStarted} />}
     </SignInDialog>
   );
+}
+
+const antigravityTitle = "Sign in to Antigravity";
+const antigravityWords = "Sign in, finish the setup, then type `/exit`.";
+
+function Opening({ name, error }: { name: string; error: Error | null }) {
+  const focus = useReturnFocus();
+  return (
+    <Dialog.Content aria-describedby={undefined} className={`${card} w-[420px]`} {...focus}>
+      <DialogHead title={antigravityTitle} />
+      <div className="flex w-full shrink-0 flex-col items-start px-5 pt-2.5 pb-5">
+        {error ? (
+          <p role="alert" className="text-[12px] text-(--set-err)">
+            {error.message}
+          </p>
+        ) : (
+          <p role="status" className="w-full text-[13px] leading-[19px] text-(--set-muted)">{`Opening a terminal on ${name}.`}</p>
+        )}
+      </div>
+      <Footer>
+        <Dialog.Close className={plainButton}>Cancel</Dialog.Close>
+      </Footer>
+    </Dialog.Content>
+  );
+}
+
+export function useAntigravitySignIn({ here, onSignedIn }: { here?: string; onSignedIn?: () => void }) {
+  const queryClient = useQueryClient();
+  const [machine, setMachine] = useState<{ id: string; name: string }>();
+  const [running, setRunning] = useState<Running>();
+  const attempt = useRef(0);
+  const { mutate: end } = useMutation({ mutationFn: ({ machine, sign_in }: Running) => cancelSignIn(machine, sign_in), retry: 2 });
+  const start = useMutation({
+    mutationFn: (asked: { machine: string; attempt: number }) => startSignIn(asked.machine, { provider: "antigravity" }),
+    onSuccess: (started, asked) => {
+      const opened = { machine: asked.machine, ...started };
+      if (asked.attempt === attempt.current) setRunning(opened);
+      else end(opened);
+    },
+  });
+  useEffect(
+    () => () => {
+      attempt.current += 1;
+    },
+    [],
+  );
+  useEffect(() => {
+    if (!running) return;
+    return () => {
+      if (!settled(queryClient.getQueryData<SignInOutcome>(signInKey(running)))) end(running);
+    };
+  }, [end, queryClient, running]);
+  const signIn = (on: { id: string; name: string }) => {
+    attempt.current += 1;
+    setMachine(on);
+    start.mutate({ machine: on.id, attempt: attempt.current });
+  };
+  const close = () => {
+    attempt.current += 1;
+    setMachine(undefined);
+    setRunning(undefined);
+    start.reset();
+  };
+  const dialog = (
+    <Dialog.Root open={machine !== undefined} onOpenChange={(next) => !next && close()}>
+      <Dialog.Portal>
+        <Dialog.Overlay className={scrim} />
+        {machine &&
+          (running ? (
+            <Signing
+              key={running.sign_in}
+              running={running}
+              name={machine.name}
+              title={antigravityTitle}
+              words={antigravityWords}
+              here={here}
+              queryKey={signInKey(running)}
+              ask={() => signInOutcome(running.machine, running.sign_in)}
+              show={(outcome) => outcomeShown(outcome, machine.name, antigravityTitle)}
+              onSignedIn={onSignedIn}
+            />
+          ) : (
+            <Opening name={machine.name} error={start.error} />
+          ))}
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+  return { signIn, dialog };
 }

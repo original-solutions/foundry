@@ -1,5 +1,6 @@
 import type { AnyRecord, FactoryStatus, FactoryWaiting, HeldUp, HostSession, LiveRun, ManualWorkspace, Priority, Project, ProjectFactory, SessionState, Shipping, TerminalState } from "../api";
 import { type AttentionItem, runOfItem } from "../attention/attention";
+import { cardKey, heldCard, itemCard, waitCard } from "../cards";
 import { atBuildingStep, branchIssue, gateWorkspace, issueUrl, readyBlocked, runParts, stepStage, type StepStage, upNext } from "../factory";
 import { buildRecorded, type EndedSession, gateUnsaid, type MachineView, newestHostSessions, relayOwner, relayState, settledIn, type WorkspaceView } from "../fleet";
 import { githubRepo } from "../integrations";
@@ -26,6 +27,7 @@ export interface FlowInput {
   records: AnyRecord[];
   synced: boolean;
   onHost: Record<string, boolean>;
+  dismissed?: string[];
 }
 
 export type FlowRun = { item: LiveRun; held?: undefined } | { item: HeldUp; held: HeldUp["kind"] };
@@ -58,6 +60,8 @@ export interface FlowCard {
   ended?: FlowEnded;
   lead?: FlowTerminal;
   items: AttentionItem[];
+  reasons?: string[];
+  hidden?: string[];
   feedbackWaiting: boolean;
   dead: boolean;
   waitsForGateSlot: boolean;
@@ -77,6 +81,7 @@ export const stoppable = (card: FlowCard): boolean =>
 export interface FlowBoard {
   columns: Record<Column, FlowCard[]>;
   offBoard: string[];
+  dismissed?: FlowCard[];
   reading?: true;
 }
 
@@ -149,7 +154,7 @@ function settledRows(machines: MachineView[], run: string): FlowTerminal[] {
 
 function relayTerminal(session: HostSession, machines: MachineView[]): FlowTerminal {
   const machine = relayOwner(session, machines);
-  return { kind: "session", terminal: session.session, session: session.session, state: relayState(session, machines), machine, workspace: session.workspace, relay: true };
+  return { kind: "session", terminal: session.session, session: session.session, state: relayState(session, machines), machine, workspace: session.workspace, relay: true, ...(session.since !== undefined && { since: session.since }) };
 }
 
 const blank = () => ({ items: [] as AttentionItem[], feedbackWaiting: false, dead: false, waitsForGateSlot: false, blocked: false });
@@ -334,21 +339,39 @@ function joinItems(cards: Draft[], attention: AttentionItem[], hosts: HostSessio
   return alerts;
 }
 
-function placeOf(card: Draft, prs: FlowInput["prs"]): Column | undefined {
-  const states = sessionsOf(card).map((t) => t.state);
+const waitKey = ({ session, state, since }: { session: string; state: SessionState; since?: number }) => waitCard({ id: session, state, since });
+
+const waitsOf = (terminals: FlowTerminal[]) => sessionsOf({ terminals }).filter((t) => NEEDING.includes(t.state));
+
+function prOf(card: Draft, prs: FlowInput["prs"]): { open: boolean; shipped: boolean } {
   const read = card.kind === "manual" ? prs[card.key] : undefined;
   const open = typeof read === "object" && read.pr?.state === "open" && read.pr.draft === false;
   const shipped = typeof read === "object" && read.pr?.state === "merged" && read.pushed === true && read.unpushed === 0 && read.at_head === true;
-  if (card.kind === "alert" || card.kind === "ready") return card.kind === "alert" ? "need" : "next";
-  if (card.items.length > 0) return "need";
+  return { open, shipped };
+}
+
+function reasonsOf(card: Draft, prs: FlowInput["prs"]): string[] {
+  const keys = card.items.map(itemCard);
+  if (card.run?.held !== undefined) keys.push(heldCard(card.run.item));
   if (card.kind === "manual") {
-    if (states.some((s) => NEEDING.includes(s))) return "need";
-    if (states.length > 0 && states.every((s) => QUIET.includes(s)) && !open && !shipped) return "need";
-    if (states.some((s) => ACTIVE.includes(s))) return "building";
-    return open ? "merge" : undefined;
+    const sessions = sessionsOf(card);
+    const { open, shipped } = prOf(card, prs);
+    keys.push(...waitsOf(card.terminals).map(waitKey));
+    if (sessions.length > 0 && sessions.every((t) => QUIET.includes(t.state)) && !open && !shipped) keys.push(cardKey("workspace_idle", card.key));
+  }
+  return [...new Set(keys)];
+}
+
+function placeOf(card: Draft, prs: FlowInput["prs"], needs: boolean): Column | undefined {
+  if (card.kind === "ready") return "next";
+  if (needs) return "need";
+  if (card.kind === "alert") return undefined;
+  if (card.kind === "manual") {
+    if (sessionsOf(card).some((t) => ACTIVE.includes(t.state))) return "building";
+    return prOf(card, prs).open ? "merge" : undefined;
   }
   const run = card.run as FlowRun;
-  if (run.held !== undefined) return "need";
+  if (run.held !== undefined) return undefined;
   const stage = stepStage({ step: run.item.step, gating: card.gating });
   return stage && COLUMN_OF[stage];
 }
@@ -417,20 +440,31 @@ export function flowBoard(input: FlowInput): FlowBoard {
   const ready = readyCards(input);
   const alerts = joinItems([...runs, ...manual], input.attention ?? [], hosts, input.machines);
   const columns: Record<Column, FlowCard[]> = { need: [], next: [], building: [], gate: [], merge: [] };
+  const gone = new Set(input.dismissed);
+  const dismissed: FlowCard[] = [];
   for (const draft of [...runs, ...manual, ...alerts, ...ready]) {
-    const column = placeOf(draft, input.prs);
-    const rest = { ...draft };
+    const all = reasonsOf(draft, input.prs);
+    const reasons = all.filter((key) => !gone.has(key));
+    const hidden = all.filter((key) => gone.has(key));
+    const column = placeOf(draft, input.prs, reasons.length > 0);
+    const rest = { ...draft, items: draft.items.filter((item) => !gone.has(itemCard(item))), reasons, ...(hidden.length > 0 && { hidden }) };
     delete rest.gating;
+    const dismissedWaits = waitsOf(draft.terminals).filter((t) => hidden.includes(waitKey(t)));
+    if (hidden.length > 0) {
+      const lead = leadOf(dismissedWaits.length > 0 ? dismissedWaits : draft.terminals, input.versions);
+      dismissed.push({ ...rest, column: "need", items: draft.items.filter((item) => gone.has(itemCard(item))), reasons: hidden, ...(lead && { lead }) });
+    }
     if (column === undefined) {
       offBoard.push(...(draft.workspaces.length > 0 ? draft.workspaces.map((w) => w.workspace.id) : [draft.key]));
       continue;
     }
-    const lead = leadOf(rest.terminals, input.versions);
+    const others = rest.terminals.filter((t) => !dismissedWaits.some((wait) => wait === t));
+    const lead = leadOf(others.length > 0 ? others : rest.terminals, input.versions);
     const live = rest.run?.held === undefined ? rest.run?.item : undefined;
     columns[column].push({ ...rest, column, ...(lead && { lead }), waitsForGateSlot: live?.activity === "gate_slot" });
   }
   for (const column of COLUMNS) columns[column] = ordered(column, columns[column], input);
-  return { columns, offBoard };
+  return { columns, offBoard, dismissed };
 }
 
 function minutes(ms: number): number {
@@ -454,9 +488,10 @@ function oldest(now: number, times: number[], text: (ms: number) => string): { q
 }
 
 export function waitedSince(card: FlowCard): number | undefined {
+  const hidden = (key: string) => card.hidden?.includes(key) === true;
   const times = [
-    ...(card.run?.held !== undefined && card.run.item.held_since !== undefined ? [card.run.item.held_since] : []),
-    ...sessionsOf(card).flatMap((t) => (NEEDING.includes(t.state) && t.since !== undefined ? [t.since] : [])),
+    ...(card.run?.held !== undefined && card.run.item.held_since !== undefined && !hidden(heldCard(card.run.item)) ? [card.run.item.held_since] : []),
+    ...sessionsOf(card).flatMap((t) => (NEEDING.includes(t.state) && t.since !== undefined && !hidden(waitKey(t)) ? [t.since] : [])),
   ];
   return times.length === 0 ? undefined : Math.min(...times);
 }

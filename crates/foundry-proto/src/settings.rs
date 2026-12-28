@@ -186,6 +186,18 @@ pub struct SharedSettings {
         ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
     )]
     pub queue_seen: Box<BTreeMap<MachineId, u64>>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<BTreeSet<String>>")
+    )]
+    pub dismissed: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "is_unseen")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
+    )]
+    pub dismissed_seen: Box<BTreeMap<MachineId, u64>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -936,6 +948,10 @@ impl SharedSettings {
         machine_name(&self.machines, machine)
     }
 
+    pub fn project(&self, id: ProjectId) -> Option<&Project> {
+        self.projects.iter().find(|p| p.id == id)
+    }
+
     pub fn project_named(&self, name: &str) -> Option<&Project> {
         let wanted = name.trim().to_lowercase();
         self.projects
@@ -1021,6 +1037,7 @@ impl SharedSettings {
             Family::Away => &self.away_seen,
             Family::Codex => &self.codex_seen,
             Family::Queue => &self.queue_seen,
+            Family::Dismissed => &self.dismissed_seen,
         }
     }
 
@@ -1039,6 +1056,7 @@ impl SharedSettings {
             Family::Away => &mut self.away_seen,
             Family::Codex => &mut self.codex_seen,
             Family::Queue => &mut self.queue_seen,
+            Family::Dismissed => &mut self.dismissed_seen,
         }
     }
 
@@ -1065,6 +1083,7 @@ impl SharedSettings {
             Family::Director => self.director = DirectorSettings::default(),
             Family::Learning => self.learnings.clear(),
             Family::Pause => self.paused.clear(),
+            Family::Dismissed => self.dismissed.clear(),
             Family::Council => self.council = CouncilSettings::default(),
             Family::Away => self.away = None,
             Family::Codex => {
@@ -1208,6 +1227,7 @@ pub enum SettingKey {
     Council,
     Away,
     ProjectQueue(ProjectId),
+    Dismissed(String),
 }
 
 pub const CODEX_KEYS: [SettingKey; 3] = [
@@ -1231,10 +1251,11 @@ pub enum Family {
     Away,
     Codex,
     Queue,
+    Dismissed,
 }
 
 impl Family {
-    pub const ALL: [Family; 13] = [
+    pub const ALL: [Family; 14] = [
         Family::Factory,
         Family::Host,
         Family::Schedule,
@@ -1248,6 +1269,7 @@ impl Family {
         Family::Away,
         Family::Codex,
         Family::Queue,
+        Family::Dismissed,
     ];
 
     pub fn since(self) -> u16 {
@@ -1265,6 +1287,7 @@ impl Family {
             Family::Away => crate::messages::AWAY_SINCE,
             Family::Codex => crate::messages::AGENT_PROVIDERS_SINCE,
             Family::Queue => crate::messages::QUEUE_RECORD_SINCE,
+            Family::Dismissed => crate::messages::DISMISSED_SINCE,
         }
     }
 
@@ -1283,6 +1306,7 @@ impl Family {
             Family::Away => "away",
             Family::Codex => "Codex account",
             Family::Queue => "merge queue",
+            Family::Dismissed => "dismissed card",
         }
     }
 }
@@ -1309,6 +1333,7 @@ impl SettingKey {
             Self::Council => Some(Family::Council),
             Self::Away => Some(Family::Away),
             Self::ProjectQueue(_) => Some(Family::Queue),
+            Self::Dismissed(_) => Some(Family::Dismissed),
         }
     }
 
@@ -1407,6 +1432,7 @@ impl fmt::Display for SettingKey {
             Self::Council => f.write_str("council"),
             Self::Away => f.write_str("away"),
             Self::ProjectQueue(id) => write!(f, "merge_queue:{id}"),
+            Self::Dismissed(card) => write!(f, "dismissed:{card}"),
         }
     }
 }
@@ -1433,6 +1459,7 @@ impl FromStr for SettingKey {
             "limits" => Ok(Self::Limits(MachineId(id(rest)?))),
             "paused" => Ok(Self::Paused(MachineId(id(rest)?))),
             "factory" => Ok(Self::ProjectFactory(ProjectId(id(rest)?))),
+            "dismissed" if !rest.is_empty() => Ok(Self::Dismissed(rest.to_owned())),
             "merge_queue" => Ok(Self::ProjectQueue(ProjectId(id(rest)?))),
             "schedule" => Ok(Self::Schedule(ScheduleId(id(rest)?))),
             "skill" => Ok(Self::Skill(SkillId(id(rest)?))),
@@ -1578,6 +1605,7 @@ pub enum SettingValue {
     Council(CouncilSettings),
     Away(AwaySettings),
     ProjectQueue(ProjectQueue),
+    Dismissed,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1754,6 +1782,10 @@ pub enum Edit {
     SetAway {
         settings: AwaySettings,
     },
+    SetDismissed {
+        card: String,
+        dismissed: bool,
+    },
 }
 
 impl Edit {
@@ -1820,6 +1852,7 @@ impl Edit {
             Self::SetPaused { machine, .. } => SettingKey::Paused(*machine),
             Self::SetCouncil { .. } => SettingKey::Council,
             Self::SetAway { .. } => SettingKey::Away,
+            Self::SetDismissed { card, .. } => SettingKey::Dismissed(card.clone()),
         };
         StampKey::Setting(setting)
     }
@@ -1870,6 +1903,9 @@ impl Edit {
                 EditValue::Sets(SettingValue::Council(settings.clone()))
             }
             Self::SetAway { settings } => EditValue::Sets(SettingValue::Away(settings.clone())),
+            Self::SetDismissed {
+                dismissed: true, ..
+            } => EditValue::Sets(SettingValue::Dismissed),
             Self::PauseSchedule { .. }
             | Self::ScheduleFired { .. }
             | Self::ChangeSchedule { .. }
@@ -1886,6 +1922,9 @@ impl Edit {
             | Self::RemoveProject { .. }
             | Self::RemoveLimits { .. }
             | Self::SetPaused { paused: false, .. }
+            | Self::SetDismissed {
+                dismissed: false, ..
+            }
             | Self::Dismiss { .. } => EditValue::Removes,
         }
     }
@@ -2474,6 +2513,7 @@ pub(crate) mod tests {
             SettingKey::Council,
             SettingKey::Away,
             SettingKey::ProjectQueue(ProjectId::random()),
+            SettingKey::Dismissed("factory_idle:one".into()),
         ];
         assert!(plain.iter().all(SettingKey::is_plain));
         assert!(not_plain.iter().all(|key| !key.is_plain()));
@@ -2485,7 +2525,7 @@ pub(crate) mod tests {
         use super::*;
         use crate::messages::{
             ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, AWAY_SINCE, COUNCIL_SETTINGS_SINCE,
-            DIRECTOR_SETTINGS_SINCE, HOSTS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE,
+            DIRECTOR_SETTINGS_SINCE, DISMISSED_SINCE, HOSTS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE,
             MACHINE_PAUSE_SINCE, MIN_PROTOCOL, PROTOCOL, QUEUE_RECORD_SINCE, SCHEDULES_SINCE,
             SKILLS_SINCE,
         };
@@ -2520,10 +2560,11 @@ pub(crate) mod tests {
                 SettingKey::Council => ("council", Some(Family::Council)),
                 SettingKey::Away => ("away", Some(Family::Away)),
                 SettingKey::ProjectQueue(_) => ("project_queue", Some(Family::Queue)),
+                SettingKey::Dismissed(_) => ("dismissed", Some(Family::Dismissed)),
             }
         }
 
-        const VARIANTS: usize = 24;
+        const VARIANTS: usize = 25;
 
         fn account_values(held: &ProviderAccounts) -> usize {
             usize::from(!held.order.is_empty())
@@ -2585,6 +2626,7 @@ pub(crate) mod tests {
                         .count(),
                     &settings.queue_seen,
                 ),
+                Family::Dismissed => (settings.dismissed.len(), &settings.dismissed_seen),
             };
             (values, (**seen).clone())
         }
@@ -2593,6 +2635,7 @@ pub(crate) mod tests {
             let mut settings = super::away::settings_with_away();
             super::account_setting::hold_codex(&mut settings);
             super::project_queue::hold_queue(&mut settings);
+            super::dismissed::hold_dismissed(&mut settings);
             let (mac, vps) = (settings.machines[0].id, settings.machines[1].id);
             let project = settings.projects[0].id;
             let plain = [
@@ -2702,6 +2745,7 @@ pub(crate) mod tests {
                     Family::Away,
                     Family::Codex,
                     Family::Queue,
+                    Family::Dismissed,
                 ]
             );
             assert_eq!(
@@ -2720,6 +2764,7 @@ pub(crate) mod tests {
                     AWAY_SINCE,
                     AGENT_PROVIDERS_SINCE,
                     QUEUE_RECORD_SINCE,
+                    DISMISSED_SINCE,
                 ]
             );
             assert_eq!(
@@ -2737,7 +2782,8 @@ pub(crate) mod tests {
                     "council",
                     "away",
                     "Codex account",
-                    "merge queue"
+                    "merge queue",
+                    "dismissed card"
                 ]
             );
             for family in Family::ALL {
@@ -3001,7 +3047,17 @@ pub(crate) mod tests {
             away_seen: Box::default(),
             codex_seen: Box::default(),
             queue_seen: Box::default(),
+            dismissed: BTreeSet::new(),
+            dismissed_seen: Box::default(),
         }
+    }
+
+    #[test]
+    fn a_project_is_found_by_its_id_and_an_unknown_id_finds_none() {
+        let settings = settings();
+        let held = &settings.projects[0];
+        assert_eq!(settings.project(held.id), Some(held));
+        assert_eq!(settings.project(ProjectId::random()), None);
     }
 
     #[test]
@@ -8088,7 +8144,7 @@ pub(crate) mod tests {
         #[test]
         fn a_machine_pause_is_a_family_of_its_own_named_machine_pause_and_before_the_council() {
             assert_eq!(Family::ALL[8], Family::Pause);
-            assert_eq!(Family::ALL.len(), 13);
+            assert_eq!(Family::ALL.len(), 14);
             assert_eq!(Family::Pause.name(), "machine pause");
             assert_eq!(Family::Pause.since(), MACHINE_PAUSE_SINCE);
             assert!(Family::Learning.since() < Family::Pause.since());
@@ -8195,6 +8251,105 @@ pub(crate) mod tests {
             assert_eq!(copy.limits, settings.limits);
             assert_eq!(copy.learnings, settings.learnings);
             assert_eq!(settings.for_protocol(MACHINE_PAUSE_SINCE), settings);
+        }
+    }
+
+    pub(crate) mod dismissed {
+        use super::*;
+        use crate::messages::DISMISSED_SINCE;
+
+        const IDLE: &str = "factory_idle:one";
+
+        pub(super) fn hold_dismissed(settings: &mut SharedSettings) {
+            let by = settings.machines[0].id;
+            let key = SettingKey::Dismissed(IDLE.into());
+            settings.dismissed.insert(IDLE.into());
+            for stamped in [
+                StampKey::Setting(key.clone()),
+                StampKey::Overwritten(key.clone()),
+            ] {
+                settings.stamps.insert(stamped, Stamp { seq: 92, by });
+            }
+            settings.overwritten.insert(
+                key,
+                Overwritten {
+                    kept: Some(SettingValue::Dismissed),
+                    lost: None,
+                    lost_stamp: Stamp { seq: 1, by },
+                },
+            );
+            *settings.dismissed_seen = [(by, 92)].into();
+        }
+
+        #[test]
+        fn a_dismissed_key_is_the_card_s_own_key_after_its_name_and_reads_back() {
+            for card in [
+                IDLE,
+                "run_stuck:run:unreadable",
+                "setting_overwritten:a:b@4.c",
+            ] {
+                let key = SettingKey::Dismissed(card.into());
+                assert_eq!(key.to_string(), format!("dismissed:{card}"));
+                assert_round_trip(&key);
+                assert_eq!(key.to_string().parse(), Ok(key.clone()));
+                for stamped in [
+                    StampKey::Setting(key.clone()),
+                    StampKey::Overwritten(key.clone()),
+                ] {
+                    assert_eq!(stamped.to_string().parse(), Ok(stamped));
+                }
+                assert_eq!(key.since(), DISMISSED_SINCE);
+            }
+            for bad in ["dismissed", "dismissed:"] {
+                assert!(bad.parse::<SettingKey>().is_err(), "{bad}");
+            }
+        }
+
+        #[test]
+        fn dismissing_sets_the_card_s_key_and_restoring_removes_it() {
+            let edit = |dismissed| Edit::SetDismissed {
+                card: IDLE.into(),
+                dismissed,
+            };
+            let key = StampKey::Setting(SettingKey::Dismissed(IDLE.into()));
+            assert_eq!((edit(true).key(), edit(false).key()), (key.clone(), key));
+            assert_eq!(edit(true).value(), EditValue::Sets(SettingValue::Dismissed));
+            assert_eq!(edit(false).value(), EditValue::Removes);
+            assert_round_trip(&edit(true));
+            assert_round_trip(&edit(false));
+            assert_eq!(
+                serde_json::to_value(edit(true)).unwrap(),
+                serde_json::json!({"kind": "set_dismissed", "card": IDLE, "dismissed": true})
+            );
+        }
+
+        #[test]
+        fn settings_carry_the_dismissed_cards_to_a_current_peer_and_nothing_of_them_to_an_older_one()
+         {
+            let bare = settings_with_factory();
+            let mut settings = bare.clone();
+            hold_dismissed(&mut settings);
+            assert_round_trip(&settings);
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["dismissed"], serde_json::json!([IDLE]));
+            assert_eq!(settings.for_protocol(DISMISSED_SINCE), settings);
+            assert_eq!(
+                settings.for_protocol(DISMISSED_SINCE - 1),
+                bare.for_protocol(DISMISSED_SINCE - 1)
+            );
+        }
+
+        #[test]
+        fn settings_with_nothing_dismissed_are_written_as_they_were_and_an_old_copy_parses() {
+            let settings = settings_with_factory();
+            let json = serde_json::to_value(&settings).unwrap();
+            for field in ["dismissed", "dismissed_seen"] {
+                assert!(json.get(field).is_none(), "{field}: {json}");
+            }
+            assert_eq!(
+                serde_json::from_value::<SharedSettings>(json).unwrap(),
+                settings
+            );
         }
     }
 

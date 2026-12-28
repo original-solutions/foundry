@@ -2775,9 +2775,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         } else {
             let name = world
                 .shared
-                .projects
-                .iter()
-                .find(|p| p.id == world.project.id)
+                .project(world.project.id)
                 .map_or(repo.as_str(), |p| p.name.as_str());
             book.wait(ticket, self.results.pass, &world.project.fleet_login, name);
         }

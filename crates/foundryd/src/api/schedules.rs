@@ -24,7 +24,7 @@
 //! - `POST /api/schedules/{id}/remove`: `204`.
 //!
 //! A change, pause or remove of an id not in this machine's copy is `404`. Any other edit the
-//! coordinator could not make answers as an attention dismissal does, through the shared [`edit_status`]; the
+//! coordinator could not make answers as an attention dismissal does, through [`ApiError`]; the
 //! coordinator checks the name again as it numbers the edit, so two machines racing still make
 //! one schedule.
 
@@ -43,9 +43,7 @@ use serde::{Deserialize, Serialize};
 
 use super::actions::{check_effort, check_limit, conflict, read_on_limit};
 use super::factory::one_word;
-use super::{
-    ApiError, Body, blocking, check_prompt, edit_status, hidden, on_store, parse_id, unprocessable,
-};
+use super::{ApiError, Body, blocking, check_prompt, hidden, on_store, parse_id, unprocessable};
 use crate::coordinator::{Coordinator, fold};
 use crate::digest::shape::SlotEnd;
 use crate::digest::{readable, slot_end, unreadable};
@@ -231,9 +229,8 @@ async fn list(State(schedules): State<Arc<Schedules>>) -> Result<Response, ApiEr
         .into_iter()
         .map(|s| Entry {
             next: settings
-                .projects
-                .iter()
-                .any(|p| p.id == s.project)
+                .project(s.project)
+                .is_some()
                 .then(|| schedule::next(s, now))
                 .flatten(),
             schedule: s.clone(),
@@ -307,7 +304,7 @@ async fn create(
     let on_limit = read_on_limit(create.on_limit.as_deref())?;
     let when = checked_when(create.when)?;
     let settings = on_store(&schedules.store, |store| store.settings()).await?;
-    if !settings.projects.iter().any(|p| p.id == create.project) {
+    if settings.project(create.project).is_none() {
         return Err(unprocessable(format!(
             "project: no project {} here",
             create.project
@@ -493,7 +490,7 @@ async fn known(schedules: &Schedules, text: &str) -> Result<ScheduleId, ApiError
 async fn edit(schedules: &Schedules, edit: Edit) -> Result<(), ApiError> {
     match schedules.coordinator.edit(edit).await {
         Ok(_) => Ok(()),
-        Err(e) => Err(ApiError::Rejected(edit_status(&e), e.to_string())),
+        Err(e) => Err(e.into()),
     }
 }
 

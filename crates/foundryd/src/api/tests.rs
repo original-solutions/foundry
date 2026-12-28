@@ -863,7 +863,7 @@ async fn state_is_every_record_and_the_settings() {
         UiMessage::State {
             records, settings, ..
         } => {
-            assert!(settings.projects.iter().any(|p| p.id == project));
+            assert!(settings.project(project).is_some());
             assert!(records.iter().any(
                 |r| matches!(r, AnyRecord::Workspace(w) if w.body.id == workspace && w.owner == daemon.me)
             ));
@@ -916,6 +916,7 @@ fn write_held(daemon: &Daemon, held: &foundry_proto::factory::MachineHeld) {
 fn holds(login: &str) -> foundry_proto::factory::MachineHeld {
     foundry_proto::factory::MachineHeld {
         agents: Vec::new(),
+        unread_agents: Vec::new(),
         writes_lessons: false,
         sandbox: Some(true),
         sandbox_reason: None,
@@ -1443,7 +1444,7 @@ async fn events_send_the_settings_when_they_change() {
     let project = daemon.project();
     loop {
         if let UiMessage::Settings { settings, .. } = next_message(&mut socket).await {
-            assert!(settings.projects.iter().any(|p| p.id == project));
+            assert!(settings.project(project).is_some());
             break;
         }
     }
@@ -3745,7 +3746,7 @@ async fn events_send_a_settings_change_once() {
     let project = daemon.project();
     loop {
         if let UiMessage::Settings { settings, .. } = next_message(&mut socket).await {
-            assert!(settings.projects.iter().any(|p| p.id == project));
+            assert!(settings.project(project).is_some());
             break;
         }
     }
@@ -9749,5 +9750,62 @@ mod machine_storage {
                 .await;
             assert_eq!(reply.status, 404, "{call}: {}", reply.body);
         }
+    }
+}
+
+mod antigravity {
+    use serde_json::json;
+
+    use super::*;
+
+    const SHUT: &str = "This build cannot run Antigravity yet.";
+
+    #[tokio::test]
+    async fn a_start_that_names_it_is_refused_and_no_session_is_recorded() {
+        let daemon = Daemon::new(TURN).await;
+        daemon.list_me("studio");
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "fix login").await;
+        for more in [
+            json!({}),
+            json!({ "effort": "high" }),
+            json!({ "try_again": true }),
+        ] {
+            let mut body = json!({ "model": "gemini-marker", "provider": "antigravity" });
+            for (field, value) in more.as_object().unwrap() {
+                body[field] = value.clone();
+            }
+            let reply = daemon
+                .call(
+                    "POST",
+                    &format!("/api/workspaces/{workspace}/sessions"),
+                    Some(body),
+                )
+                .await;
+            assert_eq!(reply.status, 422, "{}", reply.body);
+            assert_eq!(reply.json()["error"], SHUT);
+        }
+        let snapshot = daemon.call("GET", "/api/state", None).await;
+        assert!(
+            !snapshot.body.contains("gemini-marker"),
+            "{}",
+            snapshot.body
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_that_names_it_is_refused_and_makes_no_folder() {
+        let daemon = Daemon::new(TURN).await;
+        daemon.list_me("studio");
+        let path = daemon.store_path("accounts/sign-in");
+        for body in [
+            r#"{"provider":"antigravity"}"#,
+            r#"{"provider":"antigravity","label":"work"}"#,
+        ] {
+            let reply = daemon.settings(&path, body, false).await;
+            assert_eq!(reply.status, 422, "{body}: {}", reply.body);
+            assert_eq!(reply.json()["error"], SHUT, "{body}");
+        }
+        assert!(!daemon.data.path().join("accounts").exists());
     }
 }

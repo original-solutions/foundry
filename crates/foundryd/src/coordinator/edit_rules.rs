@@ -71,6 +71,9 @@ pub(super) fn breaks(
     if let Some(verdict) = pause_verdict(held, edit) {
         return Ok(verdict);
     }
+    if let Some(verdict) = dismissed_verdict(edit) {
+        return Ok(verdict);
+    }
     if let Some(verdict) = relay_verdict(held, edit, facts) {
         return Ok(verdict);
     }
@@ -100,6 +103,29 @@ fn pause_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
     Some(Verdict::Breaks(Refusal::of(
         "holds no machine with that id to pause",
         Some("machine"),
+    )))
+}
+
+pub(super) const DISMISSED_CARD_MAX: usize = 512;
+
+fn dismissed_verdict(edit: &Edit) -> Option<Verdict> {
+    let Edit::SetDismissed { card, .. } = edit else {
+        return None;
+    };
+    let named = card.split_once(':').is_some_and(|(kind, about)| {
+        !kind.is_empty()
+            && kind.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+            && !about.is_empty()
+    });
+    if named && card.len() <= DISMISSED_CARD_MAX && !card.chars().any(char::is_control) {
+        return None;
+    }
+    Some(Verdict::Breaks(Refusal::of(
+        format!(
+            "takes no card by that key: a key is a kind, a colon and what the card is about, at \
+             most {DISMISSED_CARD_MAX} bytes"
+        ),
+        Some("card"),
     )))
 }
 
@@ -203,7 +229,7 @@ fn is_codex(provider: Provider, identity: &IdentityKey) -> bool {
     match provider {
         Provider::Codex => true,
         Provider::Claude => identity.is_key(),
-        Provider::Unknown => false,
+        Provider::Antigravity | Provider::Unknown => false,
     }
 }
 
@@ -701,7 +727,7 @@ fn schedule_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option
     };
     match edit {
         Edit::CreateSchedule { schedule } => {
-            if !held.projects.iter().any(|p| p.id == schedule.project) {
+            if held.project(schedule.project).is_none() {
                 return breaks("cannot create a schedule for a project this copy does not hold");
             }
             if held.schedules.contains_key(&schedule.id)
@@ -765,7 +791,7 @@ fn schedule_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option
             if schedule.paused {
                 return breaks("holds that schedule paused");
             }
-            if !held.projects.iter().any(|p| p.id == schedule.project) {
+            if held.project(schedule.project).is_none() {
                 return breaks("holds no project for that schedule");
             }
             if schedule.fired.is_some_and(|fired| fired >= *slot) {
@@ -850,6 +876,9 @@ fn director_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
     })
 }
 
+pub(crate) const ANTIGRAVITY_HAS_NO_ACCOUNTS: &str =
+    "Antigravity uses the Google account signed in on each machine.";
+
 fn account_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
     if !edit.key().setting().is_account() {
         return None;
@@ -867,6 +896,11 @@ fn account_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
         }
         _ => return None,
     };
+    if provider == Provider::Antigravity {
+        return Some(Verdict::Breaks(Refusal::in_full(
+            ANTIGRAVITY_HAS_NO_ACCOUNTS,
+        )));
+    }
     if provider == Provider::Unknown {
         return breaks("names a provider this build does not know");
     }
@@ -1033,7 +1067,7 @@ fn learning_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
         .learnings
         .get(project)
         .is_some_and(|learnings| !learnings.is_empty());
-    if !held.projects.iter().any(|p| p.id == *project) && (text.is_some() || !has_learnings) {
+    if held.project(*project).is_none() && (text.is_some() || !has_learnings) {
         return breaks(
             "holds no project with that id to add a learning to",
             "project",
@@ -1096,14 +1130,14 @@ fn host_refusal(
         Edit::SetProject { project } if project_removed(held, project.id) => {
             Some("holds that project removed".to_owned())
         }
-        Edit::SetProject { project } if !held.projects.iter().any(|p| p.id == project.id) => held
+        Edit::SetProject { project } if held.project(project.id).is_none() => held
             .project_named(&project.name)
             .map(|_| "holds another project with that name".to_owned()),
         Edit::SetProject { project } if renamed_onto_another(held, project) => {
             Some("holds another project with that name".to_owned())
         }
         Edit::SetProject { project } => {
-            let prev = held.projects.iter().find(|p| p.id == project.id);
+            let prev = held.project(project.id);
             match prev.filter(|prev| repo_key(&prev.repo) != repo_key(&project.repo)) {
                 Some(_) => keeps_repo(store, held, project.id)?,
                 None => None,
@@ -1140,16 +1174,16 @@ fn host_refusal(
 }
 
 fn renamed_onto_another(held: &SharedSettings, project: &Project) -> bool {
-    let renamed = held.projects.iter().any(|p| {
-        p.id == project.id && p.name.trim().to_lowercase() != project.name.trim().to_lowercase()
-    });
+    let renamed = held
+        .project(project.id)
+        .is_some_and(|p| p.name.trim().to_lowercase() != project.name.trim().to_lowercase());
     renamed && held.project_named(&project.name).is_some()
 }
 
 fn project_removed(held: &SharedSettings, id: ProjectId) -> bool {
     held.stamps
         .contains_key(&StampKey::Setting(SettingKey::Project(id)))
-        && !held.projects.iter().any(|p| p.id == id)
+        && held.project(id).is_none()
 }
 
 fn factory_refusal(
@@ -1203,11 +1237,7 @@ fn project_host_run_not_ended(
     held: &SharedSettings,
     project: ProjectId,
 ) -> Result<bool, StoreError> {
-    let repo = held
-        .projects
-        .iter()
-        .find(|p| p.id == project)
-        .and_then(|p| github_repo(&p.repo));
+    let repo = held.project(project).and_then(|p| github_repo(&p.repo));
     match repo {
         Some(repo) => host_run_not_ended(store, &repo, HostKind::Vims),
         None => Ok(false),
@@ -1272,11 +1302,7 @@ fn left_on_host(
     held: &SharedSettings,
     project: ProjectId,
 ) -> Result<bool, StoreError> {
-    let repo = held
-        .projects
-        .iter()
-        .find(|p| p.id == project)
-        .and_then(|p| github_repo(&p.repo));
+    let repo = held.project(project).and_then(|p| github_repo(&p.repo));
     if let Some(repo) = repo {
         let held_one = store.host_runs(&repo)?.iter().any(|host| {
             let foundry_proto::factory::HostRunBody::Vims(vims) = &host.body;
@@ -1309,7 +1335,7 @@ fn project_host(
     let breaks =
         |why: String, field: Option<&'static str>| Ok(Verdict::Breaks(Refusal::of(why, field)));
     let kind = new.kind();
-    let Some(entry) = held.projects.iter().find(|p| p.id == project) else {
+    let Some(entry) = held.project(project) else {
         return breaks("holds no project for that host setting".to_owned(), None);
     };
     let HostOptions::Vims(options) = &new.options;
@@ -1433,11 +1459,9 @@ fn project_host(
         if let Some((machine, speaks)) = held.behind(facts.me, &facts.protocols, OVERFLOW_SINCE) {
             return breaks(rules::overflow_behind(machine, speaks), Some(field::ON));
         }
-        let holds_token = store.held(facts.me)?.is_some_and(|held| {
-            held.logins
-                .iter()
-                .any(|login| login.eq_ignore_ascii_case(&fleet_login))
-        });
+        let holds_token = store
+            .held(facts.me)?
+            .is_some_and(|held| crate::secrets::lists_login(&held.logins, &fleet_login));
         if !holds_token {
             return breaks(rules::NO_TOKEN.to_owned(), Some(field::LOGIN));
         }

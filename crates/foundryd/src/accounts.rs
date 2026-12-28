@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -71,6 +71,8 @@ pub const NOT_CHECKED: &str = "The sign-in could not be checked, so no account w
 
 pub const NOT_KEPT: &str = "The login worked, but the account could not be kept on this machine, so it was not added. Start the sign-in again; if it fails again, this machine's daemon log says why.";
 
+pub const NO_CODEX: &str =
+    "Codex is not installed on this machine. Install it there, then start the sign-in again.";
 pub const CODEX_NOT_SIGNED_IN: &str = "The sign-in ended before Codex was signed in, so no account was added. Start it again and finish the sign-in in its terminal.";
 
 pub const AGAIN_NOT_SIGNED_IN: &str =
@@ -175,6 +177,7 @@ pub(crate) enum Watch {
 pub enum Outcome {
     Pending,
     SignedIn { email: String, plan: Plan },
+    MachineSignedIn,
     Duplicate { email: String },
     Failed { reason: String },
 }
@@ -191,6 +194,22 @@ pub enum SignInError {
     Order(#[from] NotOrdered),
     #[error("Foundry could not reach the rest of the fleet. Try again.")]
     Unreached,
+    #[error("{NO_CODEX}")]
+    NoCodex,
+}
+
+pub(crate) fn lacks_program(command: &[String], search: Option<&OsStr>) -> bool {
+    let there = |path: &Path| match std::fs::metadata(path) {
+        Ok(found) => found.is_file(),
+        Err(error) => error.kind() == io::ErrorKind::PermissionDenied,
+    };
+    match (command.first(), search) {
+        (Some(program), _) if program.contains('/') => !there(Path::new(program)),
+        (Some(program), Some(search)) => !std::env::split_paths(search)
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .any(|dir| there(&dir.join(program))),
+        (None, _) | (_, None) => false,
+    }
 }
 
 #[derive(Clone)]
@@ -318,6 +337,15 @@ impl SignIns {
         device_auth: bool,
     ) -> Result<(AccountId, TerminalId), SignInError> {
         let inner = &self.inner;
+        let command = inner.codex().to_vec();
+        let lacking = tokio::task::spawn_blocking(move || {
+            lacks_program(&command, std::env::var_os("PATH").as_deref())
+        })
+        .await
+        .unwrap_or(false);
+        if lacking {
+            return Err(SignInError::NoCodex);
+        }
         let id = AccountId::random();
         let sign_in = SignIn {
             identity: IdentityKey::new("chatgpt", label),
@@ -1049,25 +1077,21 @@ fn re_add_of(marker: &Path) -> Option<ReAddId> {
 }
 
 async fn clear(marker: PathBuf) {
-    let cleared = tokio::task::spawn_blocking(move || match std::fs::remove_file(marker) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    })
-    .await
-    .unwrap_or_else(|_| Err(io::Error::other("the folder was not cleared")));
+    let cleared =
+        tokio::task::spawn_blocking(move || crate::removal::gone(std::fs::remove_file(marker)))
+            .await
+            .unwrap_or_else(|_| Err(io::Error::other("the folder was not cleared")));
     if let Err(error) = cleared {
         tracing::warn!(%error, "an account folder still says it is owed a return to the removed accounts");
     }
 }
 
 async fn sent(home: PathBuf) {
-    let cleared =
-        tokio::task::spawn_blocking(move || match std::fs::remove_file(home.join(ADDING)) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        })
-        .await
-        .unwrap_or_else(|_| Err(io::Error::other("the folder was not cleared")));
+    let cleared = tokio::task::spawn_blocking(move || {
+        crate::removal::gone(std::fs::remove_file(home.join(ADDING)))
+    })
+    .await
+    .unwrap_or_else(|_| Err(io::Error::other("the folder was not cleared")));
     if let Err(error) = cleared {
         tracing::warn!(%error, "an account folder still says its place in the order is owed");
     }
@@ -1457,9 +1481,8 @@ pub(crate) fn private_folder(dir: &Path) -> io::Result<()> {
 }
 
 pub(crate) async fn remove(dir: PathBuf) {
-    let gone = tokio::task::spawn_blocking(move || match std::fs::remove_dir_all(&dir) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err((dir, error)),
-        _ => Ok(()),
+    let gone = tokio::task::spawn_blocking(move || {
+        crate::removal::gone(std::fs::remove_dir_all(&dir)).map_err(|error| (dir, error))
     })
     .await;
     if let Ok(Err((dir, error))) = gone {
@@ -4741,6 +4764,27 @@ pub(crate) mod codex_sign_in {
             std::fs::write(self.bin("go"), "").unwrap();
         }
 
+        pub(crate) fn uninstalls_codex(&self) {
+            std::fs::remove_file(self.bin("codex")).unwrap();
+        }
+
+        pub(crate) fn opens_no_terminal(&self) {
+            self.plain.refuses.store(true, Ordering::SeqCst);
+        }
+
+        fn running(&self, codex: &str) -> SignIns {
+            SignIns::build(
+                self.me,
+                &self.data.path().join("home"),
+                vec!["a-claude-nobody-runs-here".to_owned()],
+                self.store.clone(),
+                self.plain.clone(),
+                self.fleet.clone(),
+                quick(),
+            )
+            .with_codex(vec![codex.to_owned()])
+        }
+
         fn exits(&self, code: i32) {
             std::fs::write(self.bin("exit"), code.to_string()).unwrap();
         }
@@ -4858,6 +4902,140 @@ pub(crate) mod codex_sign_in {
             })
             .await
             .expect("the re-add is asked for within the wait");
+        }
+    }
+
+    mod not_installed {
+        use super::*;
+
+        const SAYS: &str = "Codex is not installed on this machine. Install it there, then start the sign-in again.";
+
+        #[tokio::test]
+        async fn a_first_sign_in_says_so_and_leaves_no_folder_no_record_and_no_place_in_the_order()
+        {
+            for device_auth in [false, true] {
+                let rig = Rig::new();
+                rig.uninstalls_codex();
+
+                let error = rig
+                    .sign_ins
+                    .start_codex("Work", device_auth)
+                    .await
+                    .unwrap_err();
+
+                assert_eq!(error.to_string(), SAYS);
+                assert!(rig.folders().is_empty());
+                assert!(rig.records().is_empty());
+                assert!(lock(&rig.fleet.asked).is_empty());
+                assert!(rig.codex_settings().order.is_empty());
+                assert!(lock(&rig.plain.opened).is_empty());
+            }
+        }
+
+        #[tokio::test]
+        async fn an_account_already_on_the_machine_is_untouched() {
+            let rig = Rig::new();
+            let record = rig.has(AccountStatus::SignedOut, true);
+            let folder = PathBuf::from(&record.directory);
+            let (before, version) = (contents(&folder), rig.version());
+            rig.uninstalls_codex();
+
+            let error = rig.sign_ins.start_codex("Work", false).await.unwrap_err();
+
+            assert_eq!(error.to_string(), SAYS);
+            assert_eq!(contents(&folder), before);
+            assert_eq!(rig.folders(), [folder]);
+            assert_eq!(rig.records(), [record]);
+            assert_eq!(rig.version(), version);
+            assert!(lock(&rig.fleet.asked).is_empty());
+        }
+
+        #[tokio::test]
+        async fn an_account_removed_from_the_machine_stays_removed() {
+            let rig = Rig::new();
+            let record = rig.had(AccountStatus::Ready);
+            let folders = rig.folders();
+            rig.uninstalls_codex();
+
+            let error = rig.sign_ins.start_codex("Work", false).await.unwrap_err();
+
+            assert_eq!(error.to_string(), SAYS);
+            assert_eq!(rig.folders(), folders);
+            assert_eq!(rig.records(), [record]);
+            assert!(rig.codex_settings().removed.contains(&work()));
+            assert!(rig.codex_settings().order.is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_bare_name_is_looked_up_on_the_daemons_path() {
+            let rig = Rig::new();
+
+            let error = rig
+                .running("a-codex-nobody-installed")
+                .start_codex("Work", false)
+                .await
+                .unwrap_err();
+
+            assert_eq!(error.to_string(), SAYS);
+            assert!(lock(&rig.plain.opened).is_empty());
+
+            rig.running("true")
+                .start_codex("Work", false)
+                .await
+                .unwrap();
+
+            assert_eq!(lock(&rig.plain.opened)[0].argv, ["true", "login"]);
+        }
+
+        #[tokio::test]
+        async fn a_program_that_is_there_but_does_not_start_is_not_called_missing() {
+            let rig = Rig::new();
+            rig.opens_no_terminal();
+            std::fs::set_permissions(rig.bin("codex"), std::fs::Permissions::from_mode(0o644))
+                .unwrap();
+
+            let error = rig.sign_ins.start_codex("Work", false).await.unwrap_err();
+
+            assert!(matches!(error, SignInError::Terminal(_)), "{error}");
+        }
+
+        #[test]
+        fn a_program_is_looked_for_in_every_folder_of_the_search_path() {
+            let root = tempfile::tempdir().unwrap();
+            let [empty, folder, dangling, holds] =
+                ["empty", "folder", "dangling", "holds"].map(|name| root.path().join(name));
+            for dir in [&empty, &folder, &dangling, &holds] {
+                std::fs::create_dir(dir).unwrap();
+            }
+            std::fs::create_dir(folder.join("codex")).unwrap();
+            std::os::unix::fs::symlink(root.path().join("gone"), dangling.join("codex")).unwrap();
+            std::fs::write(holds.join("codex"), "").unwrap();
+            let lacks = |dirs: &[&Path]| {
+                let search = std::env::join_paths(dirs).unwrap();
+                lacks_program(&["codex".to_owned()], Some(&search))
+            };
+
+            assert!(lacks(&[&empty, &folder, &dangling]));
+            assert!(!lacks(&[&empty, &folder, &dangling, &holds]));
+            assert!(!lacks_program(&["codex".to_owned()], None));
+            assert!(!lacks_program(&[], Some(holds.as_os_str())));
+        }
+
+        #[test]
+        fn a_program_in_a_folder_the_daemon_may_not_read_is_not_called_missing() {
+            let root = tempfile::tempdir().unwrap();
+            let shut = root.path().join("shut");
+            std::fs::create_dir(&shut).unwrap();
+            std::fs::write(shut.join("codex"), "").unwrap();
+            let mode = |bits| {
+                std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(bits)).unwrap();
+            };
+
+            mode(0o000);
+            let lacks = lacks_program(&["codex".to_owned()], Some(shut.as_os_str()));
+            mode(0o700);
+
+            assert!(!lacks);
         }
     }
 
@@ -5536,5 +5714,35 @@ pub(crate) mod codex_sign_in {
             owner: MachineId::random(),
             ..record
         }));
+    }
+}
+
+#[cfg(test)]
+mod antigravity {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_machine_that_signed_in_is_told_with_its_state_and_nothing_else() {
+        assert_eq!(
+            serde_json::to_value(Outcome::MachineSignedIn).unwrap(),
+            json!({ "state": "machine_signed_in" })
+        );
+    }
+
+    #[test]
+    fn the_outcomes_an_older_page_reads_are_written_as_before() {
+        for (outcome, written) in [
+            (Outcome::Pending, json!({ "state": "pending" })),
+            (
+                Outcome::Failed {
+                    reason: "why".into(),
+                },
+                json!({ "state": "failed", "reason": "why" }),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(outcome).unwrap(), written);
+        }
     }
 }

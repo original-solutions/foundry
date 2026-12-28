@@ -43,7 +43,7 @@ Preconditions:
 
 ## Gotchas
 
-- `FOUNDRY_SECRETS=file` only skips the keychain in a debug build; a release build always uses the keychain on macOS. Run the debug binary from `target/debug`.
+- `FOUNDRY_SECRETS=file` only skips the keychain in a debug build. On macOS, a release build with no `secrets.json` first copies the secrets an older release left in the login keychain into it. Run the debug binary from `target/debug`.
 - `gateway-management` is deliberately not set here: the fresh app lists no fleet alert, and storing it raises one within about 10 seconds, `The gateway at http://gateway.invalid:8317 does not answer: …`, and `foundryd secret clear gateway-management` empties the key but a running daemon keeps checking with the one it holds until its next restart. Every other area expects no fleet alert.
 - `github-app:<owner>` is unreachable: it needs an App ID and a PKCS#1 RSA private key (`-----BEGIN RSA PRIVATE KEY-----`) that loads. Only its refusal is driven.
 - The command takes the value from stdin; with no stdin attached it stops at once with `no value on stdin`. A trailing `\n` or `\r\n` is dropped; a blank value, a line break or a control character is refused.

@@ -127,8 +127,6 @@ Record: the issue and pull request numbers, the minutes from labelling to the pu
 4. **Check the effort.** While the fired session runs, `ps ax -o args= | grep -e --effort` in Terminal shows its `claude` command with `--effort low`, the effort the schedule was saved with.
 5. **Remove it.** On the row, click **Remove**, then **Remove schedule**.
 
-The effort picker in New task is newer than the guide: [AI accounts](../../guide/settings.md#ai-accounts) still says a schedule has no effort. Record it as a dead end if the screen agrees with the guide and not with this step.
-
 Passes when: a schedule fires on time and carries its effort (#1877)
 
 Record: the time set, the time it fired, and the effort the fired session ran at.

@@ -169,9 +169,7 @@ impl LiveCouncil {
 }
 
 pub(crate) fn sweep(copies: &Path) {
-    if let Err(error) = std::fs::remove_dir_all(copies)
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
+    if let Err(error) = crate::removal::gone(std::fs::remove_dir_all(copies)) {
         tracing::warn!(error = %redact(&error.to_string()), "the council's leftover copies were not removed");
     }
 }
@@ -312,11 +310,8 @@ pub(crate) async fn prepare_in(
     }
     remove_stale(worktree, RESULT_PATH).await?;
     remove_stale(worktree, RESULT_WRITING).await?;
-    if let Err(error) = tokio::fs::remove_dir_all(copies).await
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
-        return Err(format!("the council's old copy cannot be removed: {error}"));
-    }
+    crate::removal::gone(tokio::fs::remove_dir_all(copies).await)
+        .map_err(|error| format!("the council's old copy cannot be removed: {error}"))?;
     let mut copy = Scratch {
         path: copies.join(uuid::Uuid::new_v4().to_string()),
         armed: true,

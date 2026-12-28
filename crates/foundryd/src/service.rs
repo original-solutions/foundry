@@ -619,12 +619,8 @@ fn do_install() -> Result<String, ServiceError> {
 
 /// Removes `path`; one that is already gone is fine.
 fn remove(path: &Path) -> Result<(), ServiceError> {
-    match fs::remove_file(path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => {
-            Err(io_error(format!("cannot remove {}", path.display()))(error))
-        }
-        _ => Ok(()),
-    }
+    crate::removal::gone(fs::remove_file(path))
+        .map_err(io_error(format!("cannot remove {}", path.display())))
 }
 
 fn do_uninstall() -> Result<String, ServiceError> {

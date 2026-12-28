@@ -566,6 +566,7 @@ mod relay_terminal {
             project: ProjectId(uuid::Uuid::from_u128(8)),
             task: SessionTask::Manual,
             state: SessionState::Working,
+            since: None,
             offset: 1,
             prompts: 1,
             steps: SessionSteps::default(),

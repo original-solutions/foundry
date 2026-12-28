@@ -564,9 +564,7 @@ fn run_line(word: &str, run: &DigestRun) -> String {
 
 fn held_line(held: &DigestHeld, settings: &SharedSettings, root: &str) -> String {
     let repo = settings
-        .projects
-        .iter()
-        .find(|project| project.id == held.project)
+        .project(held.project)
         .and_then(|project| crate::factory::github_repo(&project.repo));
     let link = repo.as_ref().map_or_else(
         || root.to_owned(),
@@ -1016,6 +1014,7 @@ mod webhook {
             issue_url: None,
             pr_url: None,
             retryable: false,
+            card: None,
             approved_at: None,
             raised_at: None,
             sentence: None,
@@ -1215,6 +1214,25 @@ mod webhook {
             assert!(held.store.last_delivered_digest().is_err());
             assert!(held.store.away_posts_for(&raise).is_err());
             assert_eq!(held.store.away_posts_for(&slot(100)).unwrap().len(), 1);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dismissed_item_is_not_posted_and_a_later_raise_of_it_is() {
+        let stub = Stub::ok().await;
+        let wall = FakeWall::at(noon());
+        let world = World::answered(&stub, wall.clone());
+        let at = |ms: u64| raised(Kind::RunStuck, "acme__site__4__1", ms);
+        world.settings(|s| {
+            s.dismissed.insert(format!("{}@{}", at(noon()).id, noon()));
+        });
+        for (raise, posts) in [(noon(), 0), (noon() + SECOND, 1)] {
+            world.given.set(vec![at(raise)]);
+            for _ in 0..3 {
+                world.poster.tick().await;
+                wall.pass(30 * SECOND);
+            }
+            assert_eq!(stub.bodies().len(), posts, "{raise}");
         }
     }
 

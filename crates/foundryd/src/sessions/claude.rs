@@ -1336,7 +1336,7 @@ fn startable(me: MachineId, provider: Provider) -> impl Fn(&AccountRecord) -> bo
 }
 
 fn fails_by_turn(record: &AccountRecord) -> bool {
-    !record.kind.is_subscription() || record.provider == Provider::Codex
+    !record.kind.is_subscription() || !record.provider.is_claude()
 }
 
 fn status_after(record: &AccountRecord, answer: &Answer) -> Option<AccountStatus> {
@@ -1374,7 +1374,7 @@ fn after_turn(
     }
     let failed = record.status == AccountStatus::Failed && fails_by_turn(record);
     let (status, at_limit) = match end {
-        TurnEnd::RateLimited if failed || record.provider == Provider::Codex => return None,
+        TurnEnd::RateLimited if failed || !record.provider.is_claude() => return None,
         TurnEnd::RateLimited => (AccountStatus::AtLimit, Some(by.clone())),
         TurnEnd::Refused if fails_by_turn(record) => (AccountStatus::Failed, None),
         TurnEnd::Completed if failed || record.status == AccountStatus::AtLimit => {
@@ -8878,5 +8878,70 @@ mod after_a_turn {
             None
         );
         assert_eq!(after_turn(&held, &other, TurnEnd::Completed, &by()), None);
+    }
+}
+
+#[cfg(test)]
+mod antigravity {
+    use foundry_proto::factory::{AccountKind, AccountRecord, AccountStatus, AtLimit, IdentityKey};
+    use foundry_proto::ids::{AccountId, MachineId, SessionId};
+    use foundry_proto::record::SessionAccount;
+
+    use super::*;
+
+    fn record(provider: Provider, kind: AccountKind) -> AccountRecord {
+        AccountRecord {
+            kind,
+            id: AccountId::random(),
+            owner: MachineId::random(),
+            provider,
+            identity: IdentityKey::new("acme", "dev@acme.dev"),
+            email: "dev@acme.dev".into(),
+            plan: Default::default(),
+            directory: "/accounts/dev".into(),
+            default_login: false,
+            status: AccountStatus::Ready,
+            at_limit: None,
+            removed: false,
+        }
+    }
+
+    #[test]
+    fn a_turn_is_judged_by_claudes_rules_for_claude_alone() {
+        const CLAUDE: Provider = Provider::Claude;
+        const CODEX: Provider = Provider::Codex;
+        const IT: Provider = Provider::Antigravity;
+        const PLAN: AccountKind = AccountKind::Subscription;
+        const KEY: AccountKind = AccountKind::ApiKey;
+        const LIMIT: Option<AccountStatus> = Some(AccountStatus::AtLimit);
+        const FAILED: Option<AccountStatus> = Some(AccountStatus::Failed);
+        for (provider, kind, limited, refused) in [
+            (CLAUDE, PLAN, LIMIT, None),
+            (CLAUDE, KEY, LIMIT, FAILED),
+            (CODEX, PLAN, None, FAILED),
+            (CODEX, KEY, None, FAILED),
+            (IT, PLAN, None, FAILED),
+        ] {
+            let record = record(provider, kind);
+            let on = SessionAccount {
+                identity: record.identity.clone(),
+                directory: record.directory.clone(),
+            };
+            let by = AtLimit {
+                session: SessionId::random(),
+                name: "fix-login".into(),
+            };
+            for (end, status) in [
+                (TurnEnd::RateLimited, limited),
+                (TurnEnd::Refused, refused),
+                (TurnEnd::Completed, None),
+            ] {
+                assert_eq!(
+                    after_turn(&record, &on, end, &by).map(|after| after.status),
+                    status,
+                    "{provider:?} {kind:?} {end:?}"
+                );
+            }
+        }
     }
 }
