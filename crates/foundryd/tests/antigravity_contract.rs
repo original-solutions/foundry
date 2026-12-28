@@ -3035,10 +3035,15 @@ mod rig {
 
     #[test]
     fn the_size_of_the_terminal_is_read_and_a_tiny_one_is_not_used() {
-        assert_eq!(size_said("40 120"), Some((120, 40)));
-        for bad in ["0 0", "40", "", "a b", "5 120"] {
-            assert_eq!(size_said(bad), None);
+        let opened = |cols, rows| {
+            let (_master, slave) = Pty::open(cols, rows).unwrap().into_master().unwrap();
+            size_of(&File::from(slave))
+        };
+        assert_eq!(opened(120, 40), Some((120, 40)));
+        for (cols, rows) in [(120, 5), (10, 40), (0, 0)] {
+            assert_eq!(opened(cols, rows), None);
         }
+        assert_eq!(size_of(&File::open("/dev/null").unwrap()), None);
     }
 
     #[test]
