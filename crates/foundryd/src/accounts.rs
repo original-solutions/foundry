@@ -87,6 +87,10 @@ pub const GROK_AGAIN_NOT_SIGNED_IN: &str =
 
 pub const GROK_AGAIN_NOT_CONFIRMED: &str = "Grok wrote a new login for this account, but the sign-in ended before Grok confirmed it, so the account's status did not change. Start the sign-in again and finish it in its terminal.";
 
+pub const GROK_AGAIN_LOGIN_GONE: &str = "The account's old Grok login is gone, and Grok wrote no new one. Start the sign-in again and finish it in its terminal.";
+
+pub const GROK_AGAIN_NOT_CHECKED: &str = "The sign-in could not be checked, so the account's status did not change. Start it again; if it fails again, this machine's daemon log says why.";
+
 pub const AGAIN_NOT_SIGNED_IN: &str =
     "The sign-in ended before Codex was signed in, so nothing changed.";
 
@@ -1005,15 +1009,20 @@ impl Inner {
         login: &GrokLogin,
     ) -> Result<(), GrokEnd> {
         let terminals: &dyn Holds = self.terminals.as_ref();
-        let watched = tokio::time::timeout(self.timing.deadline, follow(terminals, terminal)).await;
+        let late = tokio::time::timeout(self.timing.deadline, follow(terminals, terminal))
+            .await
+            .is_err();
         let code = lock(&self.entries)
             .get_mut(&id)
             .and_then(|entry| entry.last_code(terminals));
         close(terminals, terminal).await;
         match login.now().await {
             Ok(now) if grok_auth::signed_in(login.before, now, code) => Ok(()),
-            _ if watched.is_err() => Err(GrokEnd::Late),
-            Ok(now) if grok_auth::new_sign_in(login.before, now) => Err(GrokEnd::NotConfirmed),
+            Ok(now) if grok_auth::new_sign_in(login.before, now) => {
+                Err(GrokEnd::NotConfirmed { late })
+            }
+            Ok(now) if grok_auth::lost_sign_in(login.before, now) => Err(GrokEnd::LoginGone),
+            _ if late => Err(GrokEnd::Late),
             Ok(_) => Err(GrokEnd::NotSignedIn),
             Err(error) => {
                 tracing::warn!(sign_in = %id, %error, "Grok's sign-in file could not be looked at");
@@ -1033,8 +1042,11 @@ impl Inner {
         let dir = login.dir;
         let refused = match ended {
             Ok(()) if self.begins_keeping(id) => None,
-            Ok(()) | Err(GrokEnd::NotSignedIn | GrokEnd::NotConfirmed) => Some(GROK_NOT_SIGNED_IN),
-            Err(GrokEnd::Late) => Some(TOO_LATE),
+            Err(GrokEnd::Late | GrokEnd::NotConfirmed { late: true }) => Some(TOO_LATE),
+            Ok(())
+            | Err(
+                GrokEnd::NotSignedIn | GrokEnd::NotConfirmed { late: false } | GrokEnd::LoginGone,
+            ) => Some(GROK_NOT_SIGNED_IN),
             Err(GrokEnd::NotChecked) => Some(NOT_CHECKED),
         };
         if let Some(reason) = refused {
@@ -1085,9 +1097,10 @@ impl Inner {
         if let Err(end) = self.grok_ends(id, terminal, login).await {
             return failed(match end {
                 GrokEnd::NotSignedIn => GROK_AGAIN_NOT_SIGNED_IN,
-                GrokEnd::NotConfirmed => GROK_AGAIN_NOT_CONFIRMED,
+                GrokEnd::NotConfirmed { .. } => GROK_AGAIN_NOT_CONFIRMED,
+                GrokEnd::LoginGone => GROK_AGAIN_LOGIN_GONE,
                 GrokEnd::Late => TOO_LATE,
-                GrokEnd::NotChecked => AGAIN_UNCHANGED_NOT_CHECKED,
+                GrokEnd::NotChecked => GROK_AGAIN_NOT_CHECKED,
             });
         }
         self.begins_keeping(id);
@@ -1771,7 +1784,8 @@ impl Inner {
 
 enum GrokEnd {
     NotSignedIn,
-    NotConfirmed,
+    NotConfirmed { late: bool },
+    LoginGone,
     Late,
     NotChecked,
 }
@@ -8241,6 +8255,16 @@ pub(crate) mod grok_sign_in {
             std::fs::remove_file(self.bin("go")).unwrap();
         }
 
+        fn replaces(&self, folder: &Path, content: Option<&str>) {
+            let sign_in = folder.join("auth.json");
+            if sign_in.exists() {
+                std::fs::remove_file(&sign_in).unwrap();
+            }
+            if let Some(content) = content {
+                std::fs::write(&sign_in, content).unwrap();
+            }
+        }
+
         fn lingers(&self) {
             std::fs::write(self.bin("lingers"), "").unwrap();
         }
@@ -8473,12 +8497,14 @@ pub(crate) mod grok_sign_in {
             deadline: Duration::from_millis(200),
             ..quick()
         };
-        let rig = Rig::with(timing, grok_home());
+        for content in [None, Some(SECRET)] {
+            let rig = Rig::with(timing, grok_home());
+            let (id, _) = rig.sign_ins.start_grok("Work", false).await.unwrap();
+            rig.replaces(&rig.accounts().join(id.to_string()), content);
 
-        let (_, outcome) = rig.signs().await;
-
-        assert_eq!(outcome, failed(TOO_LATE));
-        rig.never_began();
+            assert_eq!(rig.outcome(id).await, failed(TOO_LATE), "{content:?}");
+            rig.never_began();
+        }
     }
 
     #[tokio::test]
@@ -8518,15 +8544,19 @@ pub(crate) mod grok_sign_in {
 
     #[tokio::test]
     async fn a_sign_in_again_that_is_not_ready_changes_nothing() {
-        let cases: [Case; 2] = [
-            ("the file that was there", |_| {}),
-            ("a file of 2 bytes", |rig| rig.writes("{}")),
+        let cases = [
+            ("the login that was there", SECRET, None),
+            ("2 bytes before and 2 bytes after", "{}", Some("{}")),
+            ("an empty file before and 2 bytes after", "", Some("{}")),
         ];
-        for (case, set) in cases {
+        for (case, before, after) in cases {
             let rig = Rig::new();
             let record = rig.has(Provider::Grok, AccountStatus::Failed);
+            rig.replaces(Path::new(&record.directory), Some(before));
             let version = rig.version();
-            set(&rig);
+            if let Some(after) = after {
+                rig.writes(after);
+            }
             rig.go();
 
             let (_, outcome) = rig.signs().await;
@@ -8536,6 +8566,43 @@ pub(crate) mod grok_sign_in {
             assert_eq!(rig.records(), [record]);
             assert_eq!(rig.version(), version);
         }
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_again_that_lost_the_old_login_says_it_is_gone() {
+        for left in [None, Some(""), Some("{}")] {
+            for code in [0, 130] {
+                let rig = Rig::new();
+                let record = rig.has(Provider::Grok, AccountStatus::Ready);
+                let version = rig.version();
+                rig.exits(code);
+                let (id, _) = rig.sign_ins.start_grok("Work", false).await.unwrap();
+                rig.replaces(Path::new(&record.directory), left);
+                rig.go();
+
+                assert_eq!(
+                    rig.outcome(id).await,
+                    failed(GROK_AGAIN_LOGIN_GONE),
+                    "{left:?} with code {code}"
+                );
+                assert_eq!(rig.folders(), [PathBuf::from(&record.directory)]);
+                assert_eq!(rig.records(), [record]);
+                assert_eq!(rig.version(), version);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_again_cancelled_after_the_old_login_was_lost_says_it_is_gone() {
+        let rig = Rig::new();
+        let record = rig.has(Provider::Grok, AccountStatus::Ready);
+        let (id, _) = rig.sign_ins.start_grok("Work", false).await.unwrap();
+        rig.replaces(Path::new(&record.directory), Some("{}"));
+
+        assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
+
+        assert_eq!(rig.outcome(id).await, failed(GROK_AGAIN_LOGIN_GONE));
+        assert_eq!(rig.records(), [record]);
     }
 
     #[tokio::test]
@@ -8684,8 +8751,31 @@ pub(crate) mod grok_sign_in {
     }
 
     #[tokio::test]
+    async fn a_sign_in_again_past_its_deadline_says_what_became_of_the_login() {
+        let timing = Timing {
+            deadline: Duration::from_millis(200),
+            ..quick()
+        };
+        for (left, reason) in [
+            (Some(SECRET), GROK_AGAIN_NOT_CONFIRMED),
+            (Some("{}"), GROK_AGAIN_LOGIN_GONE),
+            (None, GROK_AGAIN_LOGIN_GONE),
+        ] {
+            let rig = Rig::with(timing, grok_home());
+            let record = rig.has(Provider::Grok, AccountStatus::Ready);
+            let version = rig.version();
+            let (id, _) = rig.sign_ins.start_grok("Work", false).await.unwrap();
+            rig.replaces(Path::new(&record.directory), left);
+
+            assert_eq!(rig.outcome(id).await, failed(reason), "{left:?}");
+            assert_eq!(rig.records(), [record]);
+            assert_eq!(rig.version(), version);
+        }
+    }
+
+    #[tokio::test]
     async fn a_sign_in_whose_folder_cannot_be_looked_at_says_it_was_not_checked() {
-        for (again, reason) in [(false, NOT_CHECKED), (true, AGAIN_UNCHANGED_NOT_CHECKED)] {
+        for (again, reason) in [(false, NOT_CHECKED), (true, GROK_AGAIN_NOT_CHECKED)] {
             let rig = Rig::new();
             if again {
                 rig.has(Provider::Grok, AccountStatus::Failed);

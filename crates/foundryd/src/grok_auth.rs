@@ -48,6 +48,11 @@ pub fn new_sign_in(before: Option<SignInFile>, now: Option<SignInFile>) -> bool 
     now != before && now.is_some_and(|file| file.holds_a_sign_in())
 }
 
+pub fn lost_sign_in(before: Option<SignInFile>, now: Option<SignInFile>) -> bool {
+    let held = |file: Option<SignInFile>| file.is_some_and(|file| file.holds_a_sign_in());
+    held(before) && !held(now)
+}
+
 pub fn after_check(status: AccountStatus, found: &io::Result<Option<SignInFile>>) -> AccountStatus {
     match found {
         Ok(Some(file)) if file.holds_a_sign_in() => status,
