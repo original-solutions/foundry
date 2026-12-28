@@ -8,7 +8,7 @@ use super::{
 use crate::factory::config;
 use crate::factory::gate::{self, GateResult};
 use crate::factory::gate_spend;
-use crate::factory::github::{CheckState, CheckStatus, PullRequest, TrackerError};
+use crate::factory::github::{CheckState, CheckStatus, OtherKind, PullRequest, TrackerError};
 use crate::factory::ledger::events::Event;
 use crate::factory::ledger::steps::Step;
 use crate::factory::lifecycle::{Event as LifecycleEvent, State, transition};
@@ -507,45 +507,76 @@ impl Gate<'_, '_> {
         let Some(wait) = waits.find(|wait| wait.attempt == attempt) else {
             return;
         };
-        for (run, run_attempt) in self.cancel_ci_runs(&wait.sha) {
+        if !self.cancel_ci_runs(&wait.sha) {
+            return;
+        }
+        let Ok(tracker) = self.ctx.tracker() else {
+            return;
+        };
+        let listed = match tracker.newest_pull_runs(self.ctx.repo(), &wait.sha) {
+            Ok(listed) => listed,
+            Err(error) => {
+                self.warn_of_runs(
+                    &wait.sha,
+                    "the cancelled workflow runs could not be listed",
+                    &error,
+                );
+                return;
+            }
+        };
+        let stopped = listed.into_iter().filter(|run| {
+            run.status != "completed" || run.conclusion.as_deref() == Some("cancelled")
+        });
+        for run in stopped {
             let step = Step::CiCancelled {
                 attempt,
-                run,
-                run_attempt,
+                run: run.id,
+                run_attempt: run.run_attempt,
             };
             if let Err(error) = self.write(&step, "ci-cancelled", Some(attempt)) {
-                let error = crate::secrets::redact(&error.to_string());
-                tracing::warn!(
-                    project = %self.ctx.project.id,
-                    run = %self.run,
-                    sha = wait.sha,
-                    "factory: a cancelled workflow run could not be recorded: {error}"
+                self.warn_of_runs(
+                    &wait.sha,
+                    "a cancelled workflow run could not be recorded",
+                    &error,
                 );
             }
         }
     }
 
-    pub(super) fn cancel_ci_runs(&self, sha: &str) -> Vec<(u64, u32)> {
+    pub(super) fn cancel_ci_runs(&self, sha: &str) -> bool {
         if !self.ctx.config.gate_in_ci {
-            return Vec::new();
+            return false;
         }
         let Ok(tracker) = self.ctx.tracker() else {
-            return Vec::new();
+            return false;
         };
-        let (runs, error) = match tracker.cancel_pull_runs(self.ctx.repo(), sha) {
-            Ok(stopped) => (stopped.runs, stopped.error),
-            Err(error) => (Vec::new(), Some(error)),
-        };
-        if let Some(error) = error {
-            let error = crate::secrets::redact(&error.to_string());
-            tracing::warn!(
-                project = %self.ctx.project.id,
-                run = %self.run,
-                sha,
-                "factory: the pull request's workflow runs could not be cancelled: {error}"
-            );
+        match tracker.cancel_pull_runs(self.ctx.repo(), sha) {
+            Ok(cancelled) => cancelled > 0,
+            Err(error) => {
+                self.warn_of_runs(
+                    sha,
+                    "the pull request's workflow runs could not be cancelled",
+                    &error,
+                );
+                matches!(
+                    error,
+                    TrackerError::Other {
+                        kind: OtherKind::NoAnswer,
+                        ..
+                    }
+                )
+            }
         }
-        runs
+    }
+
+    fn warn_of_runs(&self, sha: &str, what: &str, error: &dyn std::fmt::Display) {
+        let error = crate::secrets::redact(&error.to_string());
+        tracing::warn!(
+            project = %self.ctx.project.id,
+            run = %self.run,
+            sha,
+            "factory: {what}: {error}"
+        );
     }
 
     fn send(&self, attempt: u32, ordinal: u32, message: Message) -> Result<GateStep, RunError> {

@@ -2298,7 +2298,7 @@ mod gating_recovery_gaps {
         hub.set_changed(&[("src/lib.rs", None)]);
         hub.set_workflow_runs(
             HEAD,
-            json!([{"id": 71, "status": "in_progress", "run_attempt": 1, "same_repo": true}]),
+            json!([{"id": 71, "status": "in_progress", "run_attempt": 1, "workflow_id": 5, "same_repo": true}]),
         );
         hub.set_checks(HEAD, BUSY);
         assert_eq!(go(&rig, &run), GateStep::ChecksPending);

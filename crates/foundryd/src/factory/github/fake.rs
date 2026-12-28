@@ -26,8 +26,8 @@ use super::read::{
     text_changes_since, timeline_reaches, words_of_the_issue,
 };
 use super::write::{
-    IssueComment, OwnComment, QueueMerge, QueueRef, QueueRefGone, Retried, SquashMerge,
-    StoppedRuns, TreeCommit, queue_branch,
+    IssueComment, OwnComment, QueueMerge, QueueRef, QueueRefGone, Retried, SquashMerge, TreeCommit,
+    queue_branch,
 };
 use super::{
     CommentBody, Commenting, CouncilPoster, CouncilPosting, DirectorPoster, Gh, Hider, NoPoster,
@@ -2963,12 +2963,12 @@ impl Tracker for FakeGitHub {
         })
     }
 
-    fn cancel_pull_runs(&self, repo: &str, sha: &str) -> Result<StoppedRuns, TrackerError> {
+    fn cancel_pull_runs(&self, repo: &str, sha: &str) -> Result<usize, TrackerError> {
         self.call(Op::CancelPullRuns, format!("{repo} {sha}"), || {
             self.lock()
                 .cancelled_pull_runs
                 .push((repo.to_owned(), sha.to_owned()));
-            Ok(StoppedRuns::default())
+            Ok(0)
         })
     }
 
@@ -5897,7 +5897,7 @@ mod cancel_pull_runs {
     #[test]
     fn a_cancel_is_recorded_and_finds_nothing_to_stop() {
         let hub = FakeGitHub::new("tom", Arc::new(str::to_owned));
-        assert_eq!(hub.cancel_pull_runs(REPO, SHA), Ok(StoppedRuns::default()));
+        assert_eq!(hub.cancel_pull_runs(REPO, SHA), Ok(0));
         assert_eq!(hub.cancelled_pull_runs(), [(REPO.into(), SHA.into())]);
         assert_eq!(
             hub.writes(),
@@ -5911,7 +5911,7 @@ mod cancel_pull_runs {
         hub.fail(Op::CancelPullRuns, 1);
         hub.cancel_pull_runs(REPO, SHA).unwrap_err();
         assert_eq!(hub.cancelled_pull_runs(), []);
-        assert_eq!(hub.cancel_pull_runs(REPO, SHA), Ok(StoppedRuns::default()));
+        assert_eq!(hub.cancel_pull_runs(REPO, SHA), Ok(0));
         assert_eq!(hub.cancelled_pull_runs().len(), 1);
     }
 
@@ -5919,20 +5919,16 @@ mod cancel_pull_runs {
     fn a_hiding_tracker_passes_a_cancel_on() {
         let hub = Arc::new(FakeGitHub::new("tom", Arc::new(str::to_owned)));
         let hiding = Hiding::new(hub.clone(), Arc::new(str::to_owned));
-        assert_eq!(
-            hiding.cancel_pull_runs(REPO, SHA),
-            Ok(StoppedRuns::default())
-        );
+        assert_eq!(hiding.cancel_pull_runs(REPO, SHA), Ok(0));
         assert_eq!(hub.cancelled_pull_runs(), [(REPO.into(), SHA.into())]);
     }
 
     #[test]
     fn a_text_checked_tracker_passes_a_cancel_on() {
-        let runs =
-            serde_json::json!([{"id": 7, "status": "queued", "run_attempt": 4, "same_repo": true}]);
+        let runs = serde_json::json!([{"id": 7, "status": "queued", "same_repo": true}]);
         let gh = FakeTracker::answering([Answer::ok(runs.to_string()), Answer::ok("{}")]);
         let checked = TextChecked::new(gh, None, TextCheck::Unchanged);
-        assert_eq!(checked.cancel_pull_runs(REPO, SHA).unwrap().runs, [(7, 4)]);
+        assert_eq!(checked.cancel_pull_runs(REPO, SHA), Ok(1));
     }
 
     #[test]

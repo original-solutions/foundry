@@ -1232,17 +1232,10 @@ fn refused_with(error: &TrackerError) -> Option<(u16, String)> {
     matches!(status, 403 | 409 | 422).then_some((status, words))
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct StoppedRuns {
-    pub runs: Vec<(u64, u32)>,
-    pub error: Option<TrackerError>,
-}
-
 #[derive(Deserialize)]
 struct StartedRun {
     id: u64,
     status: String,
-    run_attempt: u32,
     same_repo: bool,
 }
 
@@ -1299,35 +1292,23 @@ pub fn cancel_pull_runs<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     sha: &str,
-) -> Result<StoppedRuns, TrackerError> {
-    let runs: Vec<StartedRun> = pull_runs(gh, repo, sha, "id, status, run_attempt")?;
-    let mut stopped = StoppedRuns::default();
+) -> Result<usize, TrackerError> {
+    let runs: Vec<StartedRun> = pull_runs(gh, repo, sha, "id, status")?;
+    let mut cancelled = 0;
+    let mut first_error = None;
     for run in runs
         .iter()
         .filter(|run| run.same_repo && run.status != "completed")
     {
-        let answer = post_to_run(gh, repo, run.id, "cancel");
-        if answer.as_ref().err().is_none_or(gave_no_answer) {
-            stopped.runs.push((run.id, run.run_attempt));
-        }
-        match answer {
-            Err(error) if !matches!(refused_with(&error), Some((409, _))) => {
-                stopped.error.get_or_insert(error);
+        match post_to_run(gh, repo, run.id, "cancel") {
+            Ok(()) => cancelled += 1,
+            Err(error) if matches!(refused_with(&error), Some((409, _))) => {}
+            Err(error) => {
+                first_error.get_or_insert(error);
             }
-            _ => {}
         }
     }
-    Ok(stopped)
-}
-
-fn gave_no_answer(error: &TrackerError) -> bool {
-    matches!(
-        error,
-        TrackerError::Other {
-            kind: OtherKind::NoAnswer,
-            ..
-        }
-    )
+    first_error.map_or(Ok(cancelled), Err)
 }
 
 pub fn newest_pull_runs<G: Gh + ?Sized>(
@@ -5219,17 +5200,10 @@ mod cancel_pull_runs_tests {
         let rows: Vec<serde_json::Value> = rows
             .iter()
             .map(|(id, status, same_repo)| {
-                serde_json::json!({"id": id, "status": status, "same_repo": same_repo, "run_attempt": 1})
+                serde_json::json!({"id": id, "status": status, "same_repo": same_repo})
             })
             .collect();
         Answer::ok(serde_json::Value::from(rows).to_string())
-    }
-
-    fn stopped(ids: &[u64]) -> StoppedRuns {
-        StoppedRuns {
-            runs: ids.iter().map(|&id| (id, 1)).collect(),
-            error: None,
-        }
     }
 
     fn refused(said: &str) -> Answer {
@@ -5246,7 +5220,7 @@ mod cancel_pull_runs_tests {
     }
 
     #[test]
-    fn every_unfinished_run_of_the_repo_itself_is_cancelled_and_named() {
+    fn every_unfinished_run_of_the_repo_itself_is_cancelled_and_counted() {
         let gh = FakeTracker::answering([
             runs(&[
                 (1, "queued", true),
@@ -5263,10 +5237,7 @@ mod cancel_pull_runs_tests {
             Answer::ok("{}"),
             Answer::ok("{}"),
         ]);
-        assert_eq!(
-            cancel_pull_runs(&gh, REPO, SHA),
-            Ok(stopped(&[1, 3, 5, 6, 7]))
-        );
+        assert_eq!(cancel_pull_runs(&gh, REPO, SHA), Ok(5));
         let calls = gh.calls();
         assert_eq!(
             calls[0],
@@ -5277,7 +5248,7 @@ mod cancel_pull_runs_tests {
                 ),
                 "--paginate",
                 "--jq",
-                "[.workflow_runs[] | {id, status, run_attempt, same_repo: (.head_repository.full_name == .repository.full_name)}]",
+                "[.workflow_runs[] | {id, status, same_repo: (.head_repository.full_name == .repository.full_name)}]",
             ]
         );
         assert_eq!(calls[1..], [1, 3, 5, 6, 7].map(cancel_of));
@@ -5287,22 +5258,19 @@ mod cancel_pull_runs_tests {
     fn runs_on_every_page_are_cancelled() {
         let gh = FakeTracker::answering([
             Answer::ok(
-                r#"[{"id":1,"status":"queued","run_attempt":3,"same_repo":true}][{"id":2,"status":"queued","run_attempt":1,"same_repo":true}]"#,
+                r#"[{"id":1,"status":"queued","same_repo":true}][{"id":2,"status":"queued","same_repo":true}]"#,
             ),
             Answer::ok("{}"),
             Answer::ok("{}"),
         ]);
-        assert_eq!(
-            cancel_pull_runs(&gh, REPO, SHA).unwrap().runs,
-            [(1, 3), (2, 1)]
-        );
+        assert_eq!(cancel_pull_runs(&gh, REPO, SHA), Ok(2));
         assert_eq!(gh.calls()[1..], [1, 2].map(cancel_of));
     }
 
     #[test]
     fn nothing_to_cancel_is_only_the_listing() {
         let gh = FakeTracker::answering([runs(&[(1, "completed", true), (2, "queued", false)])]);
-        assert_eq!(cancel_pull_runs(&gh, REPO, SHA), Ok(stopped(&[])));
+        assert_eq!(cancel_pull_runs(&gh, REPO, SHA), Ok(0));
         assert_eq!(gh.calls().len(), 1);
     }
 
@@ -5313,7 +5281,7 @@ mod cancel_pull_runs_tests {
             refused("Cannot cancel a workflow run that is completed. (HTTP 409)"),
             Answer::ok("{}"),
         ]);
-        assert_eq!(cancel_pull_runs(&gh, REPO, SHA), Ok(stopped(&[2])));
+        assert_eq!(cancel_pull_runs(&gh, REPO, SHA), Ok(1));
         assert_eq!(gh.calls()[1..], [1, 2].map(cancel_of));
     }
 
@@ -5323,10 +5291,8 @@ mod cancel_pull_runs_tests {
             runs(&[(1, "in_progress", true)]),
             refused("Resource not accessible by integration (HTTP 403)"),
         ]);
-        let answer = cancel_pull_runs(&gh, REPO, SHA).unwrap();
-        assert_eq!(answer.runs, []);
-        let error = answer.error.unwrap().to_string();
-        assert!(error.contains("HTTP 403"), "{error}");
+        let error = cancel_pull_runs(&gh, REPO, SHA).unwrap_err();
+        assert!(error.to_string().contains("HTTP 403"), "{error}");
     }
 
     #[test]
@@ -5367,15 +5333,24 @@ mod cancel_pull_runs_tests {
     }
 
     #[test]
-    fn a_cancel_github_never_answered_may_have_stopped_its_run() {
+    fn a_cancel_github_never_answered_is_an_error_after_the_others_are_tried() {
         let gh = FakeTracker::answering([
             runs(&[(1, "queued", true), (2, "queued", true)]),
             refused("Server Error (HTTP 502)"),
             Answer::ok("{}"),
         ]);
-        let answer = cancel_pull_runs(&gh, REPO, SHA).unwrap();
-        assert_eq!(answer.runs, [(1, 1), (2, 1)]);
-        assert!(gave_no_answer(&answer.error.unwrap()));
+        let answer = cancel_pull_runs(&gh, REPO, SHA);
+        assert!(
+            matches!(
+                answer,
+                Err(TrackerError::Other {
+                    kind: OtherKind::NoAnswer,
+                    ..
+                })
+            ),
+            "{answer:?}"
+        );
+        assert_eq!(gh.calls()[1..], [1, 2].map(cancel_of));
     }
 
     #[test]
@@ -5390,9 +5365,7 @@ mod cancel_pull_runs_tests {
             Answer::ok("{}"),
             refused("the second refusal (HTTP 403)"),
         ]);
-        let answer = cancel_pull_runs(&gh, REPO, SHA).unwrap();
-        assert_eq!(answer.runs, [(2, 1)]);
-        let error = answer.error.unwrap().to_string();
+        let error = cancel_pull_runs(&gh, REPO, SHA).unwrap_err().to_string();
         assert!(error.contains("the first refusal"), "{error}");
         assert_eq!(gh.calls()[1..], [1, 2, 3].map(cancel_of));
     }

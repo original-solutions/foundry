@@ -1906,6 +1906,7 @@ mod cancel_ci_on_send_back {
                     "id": id,
                     "status": "in_progress",
                     "run_attempt": 1,
+                    "workflow_id": 5,
                     "same_repo": true,
                 }]),
             );
@@ -1941,13 +1942,18 @@ mod cancel_ci_on_send_back {
             .collect()
     }
 
-    fn cancelled_at_head() -> [String; 2] {
+    fn stopped_at_head() -> [String; 2] {
         [
             format!(
                 "api repos/{REPO}/actions/runs?head_sha={HEAD}&event=pull_request&per_page=100"
             ),
             format!("api -X POST repos/{REPO}/actions/runs/71/cancel"),
         ]
+    }
+
+    fn cancelled_at_head() -> [String; 3] {
+        let [listed, cancelled] = stopped_at_head();
+        [listed.clone(), cancelled, listed]
     }
 
     #[test]
@@ -2027,7 +2033,7 @@ mod cancel_ci_on_send_back {
         }
         assert_eq!(event_count(&rig, &run, "gate_sent_back"), 1);
         assert_eq!(sends(&rig).len(), 1);
-        assert_eq!(actions(&hub), cancelled_at_head());
+        assert_eq!(actions(&hub), stopped_at_head());
         let text = logged.text();
         assert!(text.contains("WARN"), "{text}");
         assert!(text.contains("HTTP 403"), "{text}");
@@ -2057,7 +2063,7 @@ mod cancel_ci_on_send_back {
             "checks-timed-out",
             "the required checks did not finish within 30 minutes",
         );
-        assert_eq!(actions(&hub), cancelled_at_head());
+        assert_eq!(actions(&hub), stopped_at_head());
     }
 
     #[test]
@@ -2067,7 +2073,7 @@ mod cancel_ci_on_send_back {
         checks(&hub, HEAD, "completed", Some("failure"));
         let step = go(&rig, &run);
         assert!(matches!(step, GateStep::Stuck { .. }), "{step:?}");
-        assert_eq!(actions(&hub), cancelled_at_head());
+        assert_eq!(actions(&hub), stopped_at_head());
     }
 
     #[test]
@@ -2079,7 +2085,7 @@ mod cancel_ci_on_send_back {
         hub.set_head(MOVED);
         let step = go(&rig, &run);
         assert!(matches!(step, GateStep::Stuck { .. }), "{step:?}");
-        assert_eq!(actions(&hub), cancelled_at_head());
+        assert_eq!(actions(&hub), stopped_at_head());
     }
 
     #[test]
@@ -2158,7 +2164,7 @@ mod cancel_ci_on_send_back {
             "checks-timed-out",
             "the required checks did not finish within 30 minutes",
         );
-        assert_eq!(actions(&hub), cancelled_at_head());
+        assert_eq!(actions(&hub), stopped_at_head());
     }
 
     #[test]
@@ -2177,12 +2183,14 @@ mod cancel_ci_on_send_back {
         }
     }
 
-    fn cancelled_at_moved() -> [String; 2] {
+    fn cancelled_at_moved() -> [String; 3] {
+        let listed = format!(
+            "api repos/{REPO}/actions/runs?head_sha={MOVED}&event=pull_request&per_page=100"
+        );
         [
-            format!(
-                "api repos/{REPO}/actions/runs?head_sha={MOVED}&event=pull_request&per_page=100"
-            ),
+            listed.clone(),
             format!("api -X POST repos/{REPO}/actions/runs/72/cancel"),
+            listed,
         ]
     }
 
@@ -2204,7 +2212,7 @@ mod cancel_ci_on_send_back {
         let (rig, run, hub) = second_attempt_waits_on_a_new_commit();
         checks(&hub, MOVED, "completed", Some("failure"));
         assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 2 });
-        assert_eq!(actions(&hub)[2..], cancelled_at_moved());
+        assert_eq!(actions(&hub)[3..], cancelled_at_moved());
     }
 
     #[test]
@@ -2212,7 +2220,7 @@ mod cancel_ci_on_send_back {
         let (rig, run, hub) = second_attempt_waits_on_a_new_commit();
         rig.clock.advance(31 * MINUTE);
         assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
-        assert_eq!(actions(&hub)[2..], cancelled_at_moved());
+        assert_eq!(actions(&hub)[3..], cancelled_at_moved()[..2]);
     }
 
     #[test]
@@ -2373,7 +2381,7 @@ mod cancel_ci_on_send_back {
     fn a_commit_gated_again_reruns_what_its_send_back_cancelled_and_passes() {
         let (rig, run, hub) = gated_again_after_a_cancel("cancelled");
         assert_eq!(go(&rig, &run), GateStep::ChecksPending);
-        assert_eq!(actions(&hub)[2..], rerun_at_head());
+        assert_eq!(actions(&hub)[3..], rerun_at_head());
         assert!(!has_step(&rig, &run, "gate-failing 2"));
         checks(&hub, HEAD, "completed", Some("success"));
         assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
@@ -2384,7 +2392,7 @@ mod cancel_ci_on_send_back {
     fn checks_skipped_behind_a_cancelled_run_are_run_again() {
         let (rig, run, hub) = gated_again_after_a_cancel("skipped");
         assert_eq!(go(&rig, &run), GateStep::ChecksPending);
-        assert_eq!(actions(&hub)[2..], rerun_at_head());
+        assert_eq!(actions(&hub)[3..], rerun_at_head());
     }
 
     #[test]
@@ -2483,7 +2491,7 @@ mod cancel_ci_on_send_back {
         let (rig, run, hub) = gated_again_after_a_cancel("cancelled");
         ended_at(&hub, 2, "cancelled");
         assert_eq!(go(&rig, &run), GateStep::ChecksPending);
-        assert_eq!(actions(&hub)[2..], rerun_at_head());
+        assert_eq!(actions(&hub)[3..], rerun_at_head());
         assert!(has_step(&rig, &run, "ci-rerunning 2 71 2"));
     }
 
@@ -2605,8 +2613,76 @@ mod cancel_ci_on_send_back {
         let (rig, run, hub) = waiting();
         rig.clock.advance(31 * MINUTE);
         assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
+        assert_eq!(actions(&hub), stopped_at_head());
+        assert_eq!(step_count(&rig, &run, "ci-cancelled "), 0);
+    }
+
+    #[test]
+    fn a_send_back_records_a_run_already_stopped_and_not_one_that_finished() {
+        let (rig, run, hub) = waiting();
+        checks(&hub, HEAD, "completed", Some("failure"));
+        at_head(
+            &hub,
+            &[
+                (71, "in_progress", None, 2),
+                (72, "completed", Some("success"), 1),
+                (73, "completed", Some("cancelled"), 1),
+            ],
+        );
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+        assert!(has_step(&rig, &run, "ci-cancelled 1 71 2"));
+        assert!(has_step(&rig, &run, "ci-cancelled 1 73 1"));
+        assert_eq!(step_count(&rig, &run, "ci-cancelled "), 2);
+    }
+
+    #[test]
+    fn a_send_back_that_found_nothing_to_cancel_records_nothing() {
+        let (rig, run, hub) = waiting();
+        checks(&hub, HEAD, "completed", Some("failure"));
+        ended_at(&hub, 1, "cancelled");
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+        assert_eq!(actions(&hub), stopped_at_head()[..1]);
+        assert_eq!(step_count(&rig, &run, "ci-cancelled "), 0);
+    }
+
+    #[test]
+    fn a_refused_cancel_records_nothing_and_one_with_no_answer_records_its_run() {
+        for refused in [true, false] {
+            let (rig, run, hub) = waiting();
+            checks(&hub, HEAD, "completed", Some("failure"));
+            if refused {
+                hub.refuse("/cancel", "Not accessible (HTTP 403)");
+            } else {
+                hub.drop_answer("/cancel", 1);
+            }
+            assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+            let recorded = step_count(&rig, &run, "ci-cancelled 1 71 1");
+            assert_eq!(recorded, usize::from(!refused), "{refused}");
+        }
+    }
+
+    #[test]
+    fn cancelled_runs_that_cannot_be_listed_are_warned_of_and_the_send_back_lands() {
+        let (rig, run, hub) = waiting();
+        checks(&hub, HEAD, "completed", Some("failure"));
+        hub.refuse(
+            "workflow_id",
+            "https://bot:hunter2@github.com not accessible (HTTP 403)",
+        );
+        let logged = crate::test_log::Logged::default();
+        {
+            let _capture = logged.capture();
+            assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+        }
         assert_eq!(actions(&hub), cancelled_at_head());
         assert_eq!(step_count(&rig, &run, "ci-cancelled "), 0);
+        let text = logged.text();
+        assert!(
+            text.contains("factory: the cancelled workflow runs could not be listed: "),
+            "{text}"
+        );
+        assert!(text.contains("***@github.com"), "{text}");
+        assert!(!text.contains("hunter2"), "{text}");
     }
 
     #[test]
@@ -2744,7 +2820,7 @@ mod cancel_ci_on_send_back {
     fn checks_that_passed_still_have_the_commits_cancelled_run_started_again() {
         let (rig, run, hub) = gated_again_after_a_cancel("success");
         assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
-        assert_eq!(actions(&hub)[2..], rerun_at_head());
+        assert_eq!(actions(&hub)[3..], rerun_at_head());
     }
 
     #[test]
@@ -2781,7 +2857,7 @@ mod cancel_ci_on_send_back {
             rig.sim.fail(write, 1);
             rig.clock.advance(31 * MINUTE);
             assert!(try_go(&rig, &run).is_err(), "{write}");
-            assert_eq!(actions(&hub), cancelled_at_head(), "{write}");
+            assert_eq!(actions(&hub), stopped_at_head(), "{write}");
             ended_at(&hub, 1, "cancelled");
             assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }), "{write}");
             let cancels = actions(&hub);
@@ -2900,7 +2976,7 @@ mod cancel_ci_on_send_back {
     fn a_ruled_attempt_on_a_commit_that_passed_reruns_what_the_findings_cancelled() {
         let flow = ruled_and_waiting();
         flow.go();
-        assert_eq!(actions(&flow.hub)[2..], rerun_at_head());
+        assert_eq!(actions(&flow.hub)[3..], rerun_at_head());
         assert_eq!(passes(&flow), 2);
     }
 
@@ -3010,7 +3086,7 @@ mod cancel_ci_on_send_back {
         assert!(has_step(&flow.rig, &flow.run, "ci-waiting 2 "));
         flow.rig.worker.on_create(Ok(gate_ws(3)));
         assert_eq!(flow.go(), GateStep::Running);
-        assert_eq!(actions(&flow.hub)[2..], rerun_at_head());
+        assert_eq!(actions(&flow.hub)[3..], rerun_at_head());
         assert!(!has_step(&flow.rig, &flow.run, "gate-failing 2"));
         assert_eq!(sends(&flow.rig).len(), 1);
     }

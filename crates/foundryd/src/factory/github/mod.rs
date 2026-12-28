@@ -47,9 +47,9 @@ pub use read::{
 };
 pub use write::{
     Claim, CommentBody, GhCouncil, GhDirector, IssueComment, MARKER, OwnComment, QueueMerge,
-    QueueRef, QueueRefGone, Retried, STATUS_MARKER, SquashMerge, StoppedRuns, TreeCommit,
-    as_posted_body, claim_comment, claim_comment_in, claim_marker, marked, newest_claim,
-    newest_opening, own_among, own_comments,
+    QueueRef, QueueRefGone, Retried, STATUS_MARKER, SquashMerge, TreeCommit, as_posted_body,
+    claim_comment, claim_comment_in, claim_marker, marked, newest_claim, newest_opening, own_among,
+    own_comments,
 };
 
 /// Hides the secrets it knows in text that is about to leave the machine. The factory's is to
@@ -655,7 +655,7 @@ macro_rules! forward_tracker {
         }
     };
     (@ $to:ident cancel_pull_runs) => {
-        fn cancel_pull_runs(&self, repo: &str, sha: &str) -> ::std::result::Result<$crate::factory::github::StoppedRuns, $crate::factory::github::TrackerError> {
+        fn cancel_pull_runs(&self, repo: &str, sha: &str) -> ::std::result::Result<usize, $crate::factory::github::TrackerError> {
             $crate::factory::github::Tracker::cancel_pull_runs(self.$to(), repo, sha)
         }
     };
@@ -1083,9 +1083,9 @@ pub trait Tracker: Send + Sync {
         branch: &str,
         names: &[String],
     ) -> Result<Vec<RefCheck>, TrackerError>;
-    fn cancel_pull_runs(&self, repo: &str, sha: &str) -> Result<StoppedRuns, TrackerError> {
+    fn cancel_pull_runs(&self, repo: &str, sha: &str) -> Result<usize, TrackerError> {
         let _ = (repo, sha);
-        Ok(StoppedRuns::default())
+        Ok(0)
     }
     fn newest_pull_runs(&self, repo: &str, sha: &str) -> Result<Vec<PullRun>, TrackerError> {
         let _ = (repo, sha);
@@ -1523,7 +1523,7 @@ impl<T: Gh> Tracker for T {
     ) -> Result<Vec<RefCheck>, TrackerError> {
         read::ref_checks(self, repo, sha, event, branch, names)
     }
-    fn cancel_pull_runs(&self, repo: &str, sha: &str) -> Result<StoppedRuns, TrackerError> {
+    fn cancel_pull_runs(&self, repo: &str, sha: &str) -> Result<usize, TrackerError> {
         write::cancel_pull_runs(self, repo, sha)
     }
     fn newest_pull_runs(&self, repo: &str, sha: &str) -> Result<Vec<PullRun>, TrackerError> {
