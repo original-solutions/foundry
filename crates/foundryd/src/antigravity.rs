@@ -112,9 +112,7 @@ async fn agy_read_within(
     within: Duration,
 ) -> Result<AgyRead, String> {
     let printed = printed(agy, "--version", env.ssh, within).await?;
-    let version = printed
-        .split_whitespace()
-        .find(|word| numbers(word).is_some())
+    let version = version_in(&printed)
         .ok_or("agy --version printed no version")?
         .to_owned();
     let models = match self::printed(agy, "models", env.ssh, within).await {
@@ -175,6 +173,12 @@ fn in_folder_as(folder: String, over_ssh: bool) -> Vec<String> {
         "unset SSH_CONNECTION; cd \"$0\" && exec \"$@\""
     };
     vec!["sh".to_owned(), "-c".to_owned(), script.to_owned(), folder]
+}
+
+pub fn version_in(printed: &str) -> Option<&str> {
+    printed
+        .split_whitespace()
+        .find(|word| numbers(word).is_some())
 }
 
 pub fn new_enough(version: &str) -> bool {

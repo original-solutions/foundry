@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { agentsOn, antigravityOn, antigravityPick, antigravityRefusal, cancelSignIn, providerLabel, startSignIn, type AgentFleet } from "./accounts";
 import { startSession } from "./api";
 import { AGENT_PROVIDERS_SINCE, ANTIGRAVITY_SINCE } from "./generated/limits";
-import type { AgentHeld } from "./generated/wire";
+import type { AgentHeld, Provider } from "./generated/wire";
 import { makeWorkspace, whereOf } from "./launch";
 import { json, mockFetch } from "./test-utils";
 
@@ -22,7 +22,7 @@ afterEach(() => {
 
 const agy: AgentHeld = { provider: "antigravity", version: "1.6.4", models: [{ model: "gemini-4-neon-low" }], signed_in: true };
 const codex: AgentHeld = { provider: "codex", models: [{ model: "gpt-5-codex" }] };
-const holds = (agents?: AgentHeld[]) => ({ logins: [], skill: false, default: null, gateway: null, vims: null, agents });
+const holds = (agents?: AgentHeld[], unread_agents?: Provider[]) => ({ logins: [], skill: false, default: null, gateway: null, vims: null, agents, unread_agents });
 const fleet = (over: Partial<AgentFleet> = {}): AgentFleet => ({
   synced: true,
   protocol: ANTIGRAVITY_SINCE,
@@ -51,6 +51,15 @@ describe("antigravityOn", () => {
     expect(antigravityOn(fleet(), "m1", undefined)).toBeUndefined();
     expect(antigravityOn(fleet({ protocols: {} }), "m1", "m2")).toBeUndefined();
     expect(antigravityOn(fleet({ held: {} }), "m1", "m1")).toBeUndefined();
+  });
+
+  it("is unknown, not missing, on a machine that has agy but has not read it", () => {
+    const m1 = (unread: Provider[], agents: AgentHeld[] = []) => fleet({ held: { m1: holds(agents, unread) } });
+    expect(antigravityOn(m1(["antigravity"]), "m1", "m1")).toBeUndefined();
+    expect(antigravityOn(m1(["codex"]), "m1", "m1")).toBe("missing");
+    expect(antigravityOn(m1([]), "m1", "m1")).toBe("missing");
+    expect(antigravityOn(m1(["antigravity"], [agy]), "m1", "m1")).toBe(agy);
+    expect(antigravityOn({ ...m1(["antigravity"]), protocol: ANTIGRAVITY_SINCE - 1 }, "m1", "m1")).toBe("older");
   });
 
   it("knows nothing while Antigravity is closed", () => {

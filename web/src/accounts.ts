@@ -110,18 +110,14 @@ function agentSince(provider: Provider, since: number, fleet: AgentFleet | undef
   if (speaks === undefined) return undefined;
   if (speaks < since) return "older";
   if (held === undefined) return undefined;
-  return held.agents?.find((agent) => agent.provider === provider) ?? "missing";
+  return held.agents?.find((agent) => agent.provider === provider) ?? (held.unread_agents?.includes(provider) ? undefined : "missing");
 }
 
 export const antigravityOn = (fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): ProviderOn =>
   ANTIGRAVITY_OPEN ? agentSince("antigravity", ANTIGRAVITY_SINCE, fleet, here, machine) : undefined;
 
-export function grokOn(fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): ProviderOn {
-  if (!GROK_OPEN) return undefined;
-  const on = agentSince("grok", GROK_SINCE, fleet, here, machine);
-  const unread = machine !== undefined && fleet?.held[machine]?.unread_agents?.includes("grok");
-  return on === "missing" && unread ? undefined : on;
-}
+export const grokOn = (fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): ProviderOn =>
+  GROK_OPEN ? agentSince("grok", GROK_SINCE, fleet, here, machine) : undefined;
 
 export interface CodexPick {
   models: string[];

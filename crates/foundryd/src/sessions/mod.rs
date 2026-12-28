@@ -1389,7 +1389,7 @@ impl Inner {
                 "Antigravity is not installed on {machine}."
             )));
         }
-        let version = agy_version(&self.config.agy).await;
+        let version = agy_version(&self.config.agy, VERSION_WITHIN).await;
         if let Some(version) = version.filter(|v| !crate::antigravity::new_enough(v)) {
             return Err(SessionError::Refused(format!(
                 "Antigravity CLI on {machine} is {version}. Foundry needs {} or later. \
@@ -3423,32 +3423,20 @@ fn is_busy(error: &StoreError) -> bool {
 
 const VERSION_WITHIN: Duration = Duration::from_secs(10);
 
-async fn agy_version(agy: &[String]) -> Option<String> {
+async fn agy_version(agy: &[String], within: Duration) -> Option<String> {
     let (program, args) = agy.split_first()?;
     let mut command = tokio::process::Command::new(program);
     command
         .args(args)
         .arg("--version")
         .stdin(std::process::Stdio::null());
-    let output = crate::process::output_within(&mut command, VERSION_WITHIN)
+    let output = crate::process::output_within(&mut command, within)
         .await?
         .ok()?;
     if !output.status.success() {
         return None;
     }
-    String::from_utf8_lossy(&output.stdout)
-        .split_whitespace()
-        .find(|word| is_version(word))
-        .map(str::to_owned)
-}
-
-fn is_version(word: &str) -> bool {
-    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+');
-    let dotted = word.split(['-', '+']).next().unwrap_or_default();
-    word.len() <= 100
-        && word.chars().all(allowed)
-        && dotted.split('.').count() == 3
-        && dotted.split('.').all(|part| part.parse::<u32>().is_ok())
+    crate::antigravity::version_in(&String::from_utf8_lossy(&output.stdout)).map(str::to_owned)
 }
 
 /// Runs `work` on the blocking pool, so file and store work never stalls an async worker.
