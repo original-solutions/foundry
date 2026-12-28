@@ -3920,13 +3920,13 @@ pub(crate) mod tests {
         use foundry_proto::factory::{AgentCan, AgentHeld, AgentHeldModel, Provider};
 
         use super::*;
-        use crate::codex_models::tests::{PRINTED, calls, listed, printing, stand_in};
+        use crate::codex_models::tests::{PRINTED, calls, listed, printing, stand_in, stood_in};
 
         const VERSION: &str = "echo 'codex-cli 0.179.0'";
 
         fn rig_running(dir: tempfile::TempDir) -> Rig {
             let claude = fake_claude(dir.path()).display().to_string();
-            let codex = dir.path().join("codex-under-test").display().to_string();
+            let codex = stood_in(dir.path()).display().to_string();
             rig_checking(dir, None, None, vec![claude], vec![codex]).0
         }
 
@@ -3950,7 +3950,17 @@ pub(crate) mod tests {
                     can: true,
                     why: None,
                 },
-                build: AgentCan::default(),
+                build: if cfg!(target_os = "linux") {
+                    AgentCan {
+                        can: true,
+                        why: None,
+                    }
+                } else {
+                    AgentCan {
+                        can: false,
+                        why: Some(crate::codex_models::NO_BUILD_ON_A_MAC.to_owned()),
+                    }
+                },
                 signed_in: None,
             }
         }
@@ -3979,7 +3989,7 @@ pub(crate) mod tests {
         }
 
         #[tokio::test(start_paused = true)]
-        async fn codex_is_one_entry_that_can_seat_and_not_build_and_claude_keeps_its_field() {
+        async fn codex_is_one_entry_that_says_what_it_can_do_and_claude_keeps_its_field() {
             let rig = rig_of(VERSION);
             agents_become(&rig, &[codex("0.179.0", listed())]).await;
             assert_eq!(
@@ -4040,6 +4050,43 @@ pub(crate) mod tests {
             std::fs::remove_file(&check).unwrap();
             read_after(&rig, UNKNOWN_AFTER, 6).await;
             assert_eq!(agents(&rig), [codex("0.179.0", listed())]);
+        }
+
+        #[cfg(target_os = "linux")]
+        #[tokio::test(start_paused = true)]
+        async fn a_failed_build_check_is_warned_once_and_tried_again_after_a_minute() {
+            let logged = crate::test_log::Logged::everywhere();
+            let dir = tempfile::tempdir().unwrap();
+            let check = dir.path().join("build-check");
+            std::fs::write(&check, "echo 'no namespace 2160' >&2; exit 1").unwrap();
+            let models = printing(dir.path(), PRINTED);
+            stand_in(dir.path(), VERSION, &models);
+            let rig = rig_running(dir);
+            polled(|| agents(&rig).len() == 1).await;
+            let wanted = AgentHeld {
+                build: AgentCan {
+                    can: false,
+                    why: Some("codex sandbox exited with code 1: no namespace 2160".into()),
+                },
+                ..codex("0.179.0", listed())
+            };
+            assert_eq!(agents(&rig), [wanted.clone()]);
+            checks(&rig, 1).await;
+            assert_eq!(calls(rig.dir.path()).len(), 2, "not tried at each check");
+            read_after(&rig, UNKNOWN_AFTER, 4).await;
+            assert_eq!(agents(&rig), [wanted]);
+            let warnings: Vec<String> = logged
+                .warnings()
+                .into_iter()
+                .filter(|line| line.contains("no namespace 2160"))
+                .collect();
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+
+            std::fs::remove_file(&check).unwrap();
+            read_after(&rig, UNKNOWN_AFTER, 6).await;
+            assert_eq!(agents(&rig), [codex("0.179.0", listed())]);
+            checks(&rig, 12).await;
+            assert_eq!(calls(rig.dir.path()).len(), 6, "a good read lasts");
         }
 
         #[tokio::test(start_paused = true)]
@@ -4134,7 +4181,7 @@ pub(crate) mod tests {
         async fn a_codex_that_is_removed_loses_its_entry_and_one_put_back_is_read_at_once() {
             let rig = rig_of(VERSION);
             agents_become(&rig, &[codex("0.179.0", listed())]).await;
-            let path = rig.dir.path().join("codex-under-test");
+            let path = stood_in(rig.dir.path());
             let aside = rig.dir.path().join("aside");
             std::fs::rename(&path, &aside).unwrap();
             checks(&rig, 2).await;
@@ -4211,7 +4258,8 @@ pub(crate) mod tests {
             #[tokio::test(start_paused = true)]
             async fn a_codex_that_may_not_be_run_is_there_and_unread() {
                 let dir = tempfile::tempdir().unwrap();
-                let path = dir.path().join("codex-under-test");
+                let path = stood_in(dir.path());
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                 std::fs::write(&path, "").unwrap();
                 std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
                 let rig = rig_running(dir);
@@ -4228,7 +4276,7 @@ pub(crate) mod tests {
                 let rig = rig_of("exit 3");
                 version_after(&rig, None).await.expect("a record at once");
                 assert_eq!(unread(&rig), Some(vec![Provider::Codex]));
-                std::fs::remove_file(rig.dir.path().join("codex-under-test")).unwrap();
+                std::fs::remove_file(stood_in(rig.dir.path())).unwrap();
                 checks(&rig, 2).await;
                 assert_eq!(unread(&rig), Some(Vec::new()));
             }

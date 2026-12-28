@@ -188,12 +188,17 @@ pub(crate) mod tests {
         }
     }
 
+    pub(crate) fn stood_in(dir: &Path) -> PathBuf {
+        dir.join("codex-program/codex-under-test")
+    }
+
     pub(crate) fn stand_in(dir: &Path, version: &str, models: &str) -> PathBuf {
-        let path = dir.join("codex-under-test");
+        let path = stood_in(dir);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             &path,
             format!(
-                "#!/bin/sh\ncase \"$*\" in\n*'sandbox -P '*)\n  printf '%s|%s\\n' \"$*\" \"$CODEX_HOME\" >> '{0}/codex-sandboxed'\n  if [ -f '{0}/seat-check' ]; then . '{0}/seat-check'; fi\n  exit 0 ;;\nesac\nprintf '%s|%s\\n' \"$*\" \"$CODEX_HOME\" >> '{0}/codex-calls'\ncase \"$*\" in\n*--version) {version} ;;\n*'debug models') {models} ;;\n*) exit 64 ;;\nesac\n",
+                "#!/bin/sh\ncase \"$*\" in\n*'sandbox -P '*)\n  printf '%s|%s\\n' \"$*\" \"$CODEX_HOME\" >> '{0}/codex-sandboxed'\n  case \"$3\" in foundry-build) check=build-check ;; *) check=seat-check ;; esac\n  if [ -f \"{0}/$check\" ]; then . \"{0}/$check\"; fi\n  exit 0 ;;\nesac\nprintf '%s|%s\\n' \"$*\" \"$CODEX_HOME\" >> '{0}/codex-calls'\ncase \"$*\" in\n*--version) {version} ;;\n*'debug models') {models} ;;\n*) exit 64 ;;\nesac\n",
                 dir.display()
             ),
         )
@@ -223,6 +228,7 @@ pub(crate) mod tests {
         read(
             &[codex.display().to_string()],
             &dir.join("home"),
+            Some(&dir.join("user")),
             &FakeClock::new(),
         )
     }
@@ -328,7 +334,7 @@ pub(crate) mod tests {
         let (command, home) = (vec![codex.display().to_string()], dir.path().join("home"));
         let reading = std::thread::spawn({
             let clock = clock.clone();
-            move || read(&command, &home, &*clock)
+            move || read(&command, &home, None, &*clock)
         });
         while calls(dir.path()).len() < 2 && !reading.is_finished() {
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -393,7 +399,7 @@ pub(crate) mod tests {
         #[test]
         fn a_codex_that_is_gone_when_the_sandbox_is_asked_reports_no_with_the_reason() {
             let dir = tempfile::tempdir().unwrap();
-            let program = dir.path().join("codex-under-test").display().to_string();
+            let program = stood_in(dir.path()).display().to_string();
             let models = format!("rm '{program}'; exit 1");
 
             let seat = read_in(dir.path(), VERSION, &models).unwrap().seat;
@@ -412,7 +418,7 @@ pub(crate) mod tests {
             let (command, home) = (vec![codex.display().to_string()], dir.path().join("home"));
             let reading = std::thread::spawn({
                 let clock = clock.clone();
-                move || read(&command, &home, &*clock)
+                move || read(&command, &home, None, &*clock)
             });
             while !dir.path().join("codex-sandboxed").exists() && !reading.is_finished() {
                 std::thread::sleep(std::time::Duration::from_millis(10));
@@ -458,7 +464,7 @@ pub(crate) mod tests {
                 crate::sessions::codex::tests::seat_profile(
                     &home.join("seat-check/workspace"),
                     &messages,
-                    &dir.path().canonicalize().unwrap(),
+                    &dir.path().canonicalize().unwrap().join("codex-program"),
                     &home.join("seat-check/seat.curl"),
                 )
             );
@@ -478,6 +484,142 @@ pub(crate) mod tests {
                 .count();
 
             assert_eq!(left, 0);
+        }
+    }
+
+    mod build_check {
+        use super::*;
+
+        fn build_when(sandbox: &str) -> AgentCan {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("build-check"), sandbox).unwrap();
+            let read = read_in(dir.path(), VERSION, "exit 1").unwrap();
+            assert!(read.seat.can, "the seat's check is its own");
+            read.build
+        }
+
+        fn no(why: &str) -> AgentCan {
+            AgentCan {
+                can: false,
+                why: Some(why.to_owned()),
+            }
+        }
+
+        #[cfg(not(target_os = "linux"))]
+        #[test]
+        fn a_mac_takes_no_build_whatever_its_sandbox_says_and_runs_no_check() {
+            assert_eq!(build_when("exit 0"), no(NO_BUILD_ON_A_MAC));
+            assert_eq!(build_when("exit 1"), no(NO_BUILD_ON_A_MAC));
+            assert_eq!(sandboxed_profiles(), ["foundry-seat"]);
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_sandbox_that_runs_the_command_reports_the_build() {
+            assert_eq!(
+                build_when("exit 0"),
+                AgentCan {
+                    can: true,
+                    why: None
+                }
+            );
+            assert_eq!(sandboxed_profiles(), ["foundry-seat", "foundry-build"]);
+        }
+
+        fn sandboxed_profiles() -> Vec<String> {
+            let dir = tempfile::tempdir().unwrap();
+            read_in(dir.path(), VERSION, "exit 1").unwrap();
+            std::fs::read_to_string(dir.path().join("codex-sandboxed"))
+                .unwrap()
+                .lines()
+                .map(|line| line.split(' ').nth(2).unwrap().to_owned())
+                .collect()
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_sandbox_that_fails_reports_no_build_with_its_last_line() {
+            assert_eq!(
+                build_when("echo first >&2; echo 'bwrap: no user namespace' >&2; exit 1"),
+                no("codex sandbox exited with code 1: bwrap: no user namespace")
+            );
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_long_reason_is_cut() {
+            let build = build_when("printf '%0500d\\n' 7 >&2; exit 1");
+
+            assert_eq!(build.why.unwrap().chars().count(), REASON_SHOWN);
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_codex_that_is_gone_when_the_sandbox_is_asked_reports_no_build_with_the_reason() {
+            let dir = tempfile::tempdir().unwrap();
+            let program = stood_in(dir.path()).display().to_string();
+            std::fs::write(dir.path().join("seat-check"), format!("rm '{program}'")).unwrap();
+
+            let read = read_in(dir.path(), VERSION, "exit 1").unwrap();
+
+            assert!(read.seat.can);
+            assert!(!read.build.can);
+            let why = read.build.why.unwrap();
+            assert!(why.starts_with("codex sandbox did not start: "), "{why}");
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_sandbox_that_gives_no_answer_is_stopped_and_reports_no_build() {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(
+                dir.path().join("build-check"),
+                format!("touch '{}/asked'; exec sleep 42", dir.path().display()),
+            )
+            .unwrap();
+            let clock = std::sync::Arc::new(FakeClock::new());
+            let codex = stand_in(dir.path(), VERSION, "exit 1");
+            let command = vec![codex.display().to_string()];
+            let (home, user) = (dir.path().join("home"), dir.path().join("user"));
+            let reading = std::thread::spawn({
+                let clock = clock.clone();
+                move || read(&command, &home, Some(&user), &*clock)
+            });
+            while !dir.path().join("asked").exists() && !reading.is_finished() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            while !reading.is_finished() {
+                clock.advance(crate::process::PROBE_LIMIT);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+
+            assert_eq!(
+                reading.join().unwrap().unwrap().build,
+                no("codex sandbox did not finish in 30 s")
+            );
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_user_with_no_home_folder_reports_no_build() {
+            let dir = tempfile::tempdir().unwrap();
+            let codex = stand_in(dir.path(), VERSION, "exit 1");
+
+            let read = read(
+                &[codex.display().to_string()],
+                &dir.path().join("home"),
+                None,
+                &FakeClock::new(),
+            )
+            .unwrap();
+
+            assert!(read.seat.can);
+            assert_eq!(
+                read.build,
+                no(
+                    "this user has no home folder, so the files a build must not read cannot be told"
+                )
+            );
         }
     }
 
@@ -539,6 +681,7 @@ pub(crate) mod tests {
         read(
             &["sh".into(), codex, "extra".into()],
             &home,
+            None,
             &FakeClock::new(),
         )
         .unwrap();
@@ -546,7 +689,7 @@ pub(crate) mod tests {
         assert!(calls[0].starts_with("extra --version|"), "{calls:?}");
         assert!(calls[1].starts_with("extra debug models|"), "{calls:?}");
 
-        let error = read(&[], &home, &FakeClock::new()).unwrap_err();
+        let error = read(&[], &home, None, &FakeClock::new()).unwrap_err();
         assert_eq!(error, "no codex command is set");
     }
 }
