@@ -1332,6 +1332,7 @@ mod session {
             project: plan.project,
             task: SessionTask::Manual,
             state,
+            since: None,
             offset: 0,
             prompts: 0,
             steps: Default::default(),

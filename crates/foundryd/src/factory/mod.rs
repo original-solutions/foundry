@@ -6400,6 +6400,7 @@ mod tests {
                     project: project(1),
                     task: SessionTask::Factory { run },
                     state: SessionState::Idle,
+                    since: None,
                     offset: 0,
                     prompts: 1,
                     steps: Default::default(),

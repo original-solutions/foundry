@@ -13,7 +13,6 @@ use super::actions::unprocessable_field;
 use super::{answered, edit_status, not_carried};
 use crate::attention::{Act, Acted, Attention, Refusal, Retry};
 use crate::factory::runs::directing;
-use crate::raise::Item;
 use crate::secrets::redact;
 use crate::sync::Peers;
 use crate::sync::call::CARRIED;
@@ -28,26 +27,29 @@ pub fn router(attention: Arc<Attention>, peers: Peers) -> Router {
     Router::new()
         .route("/api/attention", get(list))
         .route("/api/attention/{id}/dismiss", post(dismiss))
+        .route("/api/attention/{id}/restore", post(restore))
         .route("/api/attention/{id}/retry", post(retry))
         .route("/api/attention/{id}/send", post(send))
         .route("/api/attention/{id}/leave", post(leave))
         .with_state(Served { attention, peers })
 }
 
-#[derive(Serialize)]
-struct ItemsResponse {
-    items: Vec<Item>,
-}
-
 async fn list(State(served): State<Served>) -> Response {
-    match served.attention.items().await {
-        Ok(items) => Json(ItemsResponse { items }).into_response(),
+    match served.attention.listed().await {
+        Ok(listed) => Json(listed).into_response(),
         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
 async fn dismiss(State(served): State<Served>, Path(id): Path<String>) -> Response {
     match served.attention.dismiss(&id).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(refusal) => refused(&refusal),
+    }
+}
+
+async fn restore(State(served): State<Served>, Path(id): Path<String>) -> Response {
+    match served.attention.restore(&id).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(refusal) => refused(&refusal),
     }

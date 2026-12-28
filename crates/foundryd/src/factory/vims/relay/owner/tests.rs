@@ -44,6 +44,7 @@ fn b() -> MachineId {
     machine(2)
 }
 
+const WALL: u64 = 1_800_000_000_000;
 const START: &str = r#"{"hook_event_name":"SessionStart","session_id":"cc-1"}"#;
 const PROMPT: &str = r#"{"hook_event_name":"UserPromptSubmit"}"#;
 const END: &str = r#"{"hook_event_name":"SessionEnd","reason":"other"}"#;
@@ -128,8 +129,13 @@ impl Rig {
             store,
             dir: self.disk.join(me.to_string()),
             now: self.clock.now(),
+            wall: self.wall(),
             hide: hide(),
         }
+    }
+
+    fn wall(&self) -> u64 {
+        WALL + u64::try_from(self.clock.now().as_millis()).unwrap()
     }
 
     fn tick(&self, owner: &mut Owner, me: MachineId) {
@@ -639,6 +645,129 @@ mod launch {
         let record = rig.record(session).unwrap();
         assert_eq!(record.prompts, 1);
         assert!(!record.prompt_unconfirmed);
+    }
+}
+
+mod entered_its_state {
+    use super::*;
+
+    const ASKS: &str = r#"{"hook_event_name":"Notification","notification_type":"permission_prompt","message":"Claude needs your permission"}"#;
+
+    fn watched(rig: &Rig, session: SessionId) -> Owner {
+        let mut owner = working(rig, session);
+        owner.hold(Arc::new(Closer(AtomicUsize::new(0))));
+        owner
+    }
+
+    fn read_at(rig: &Rig, owner: &mut Owner, session: SessionId, state: SessionState) -> u64 {
+        for _ in 0..12 {
+            rig.tick(owner, a());
+            let record = rig.record(session).unwrap();
+            if record.state == state && record.offset == rig.kept(session).journal.len() as u64 {
+                return rig.wall();
+            }
+        }
+        panic!(
+            "the session never read {state:?}: {:?}",
+            rig.record(session)
+        );
+    }
+
+    fn since(rig: &Rig, session: SessionId) -> Option<u64> {
+        rig.record(session).unwrap().since
+    }
+
+    #[test]
+    fn a_session_is_stamped_when_its_state_changes_and_not_when_it_stays() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = watched(&rig, session);
+        rig.append(session, ASKS);
+        let asked = read_at(&rig, &mut owner, session, SessionState::WaitingForYou);
+        assert_eq!(since(&rig, session), Some(asked));
+
+        rig.append(session, ASKS);
+        assert!(read_at(&rig, &mut owner, session, SessionState::WaitingForYou) > asked);
+        assert_eq!(since(&rig, session), Some(asked), "the same wait");
+    }
+
+    #[test]
+    fn a_wait_answered_and_asked_again_within_one_read_is_a_new_one() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = watched(&rig, session);
+        rig.append(session, ASKS);
+        let first = read_at(&rig, &mut owner, session, SessionState::WaitingForYou);
+
+        rig.append(session, PROMPT);
+        rig.append(session, ASKS);
+        let second = read_at(&rig, &mut owner, session, SessionState::WaitingForYou);
+
+        assert!(second > first);
+        assert_eq!(since(&rig, session), Some(second));
+    }
+
+    #[test]
+    fn an_owner_that_takes_a_waiting_session_over_keeps_when_it_began_to_wait() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = working(&rig, session);
+        rig.append(session, ASKS);
+        let asked = read_at(&rig, &mut owner, session, SessionState::WaitingForYou);
+
+        let mut next = Owner::new(plan(session, 2));
+        rig.ticks(&mut next, b(), 3);
+
+        let record = rig.record(session).unwrap();
+        assert_eq!(
+            (record.owner, record.state),
+            (b(), SessionState::WaitingForYou)
+        );
+        assert_eq!(record.since, Some(asked));
+    }
+
+    #[test]
+    fn a_session_whose_launch_fails_is_stamped_with_its_failure() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = working(&rig, session);
+        rig.tick(&mut owner, a());
+        let failed = rig.wall();
+        assert!(owner.write(&rig.ctx(a()), |session| {
+            session.state = SessionState::Failed;
+            session.failure = Some("no".into());
+        }));
+        rig.ticks(&mut owner, a(), 3);
+        assert_eq!(since(&rig, session), Some(failed));
+    }
+
+    fn a_failure_keeps_its_time_through_later_hook_lines(state: SessionState) {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = watched(&rig, session);
+        rig.tick(&mut owner, a());
+        let failed = rig.wall();
+        assert!(owner.write(&rig.ctx(a()), |session| {
+            session.state = state;
+            session.since = Some(failed);
+            session.failure = Some("no".into());
+        }));
+
+        for line in [PROMPT, ASKS] {
+            rig.append(session, line);
+            assert!(read_at(&rig, &mut owner, session, state) > failed);
+            assert_eq!(since(&rig, session), Some(failed));
+        }
+    }
+
+    #[test]
+    fn hook_lines_read_after_a_failed_session_leave_its_time_alone() {
+        a_failure_keeps_its_time_through_later_hook_lines(SessionState::Failed);
+    }
+
+    #[test]
+    fn hook_lines_read_after_a_stuck_session_with_a_failure_leave_its_time_alone() {
+        a_failure_keeps_its_time_through_later_hook_lines(SessionState::Stuck);
     }
 }
 
@@ -1439,6 +1568,7 @@ mod review_one {
                 project: plan.project,
                 task: SessionTask::Manual,
                 state: SessionState::Idle,
+                since: None,
                 offset: 0,
                 prompts: 0,
                 steps: Default::default(),
@@ -1548,6 +1678,7 @@ mod review_one {
                 project: plan.project,
                 task: SessionTask::Manual,
                 state: SessionState::Idle,
+                since: None,
                 offset: 0,
                 prompts: 0,
                 steps: Default::default(),

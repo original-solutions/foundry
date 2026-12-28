@@ -1,14 +1,15 @@
-import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AnyRecord, FactoryOverview, FactorySettings, FactoryStatus, PoolLine, ProjectFactory, SharedSettings, UiMessage } from "./api";
 import { emptyState, fleet } from "./fleet";
 import type { ArchiveRefused } from "./generated/wire";
 import { FleetViewProvider, useFleetView } from "./FleetView";
+import { button } from "./Modal";
 import { claimsPaused, effectiveFactory, readFactory, todoCount } from "./factoryReadout";
 import { SettingsFactoryStatus } from "./SettingsFactoryStatus";
 import { GENERATION } from "./Term";
 import { ME, OTHER, sample, settings, workspace } from "./test-fixtures";
-import { FakeSocket, json, renderApp } from "./test-utils";
+import { FakeSocket, fakeDaemon, json, renderApp } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -113,13 +114,13 @@ describe("SettingsFactoryStatus", () => {
     }
   });
 
-  it("is a read-only region named Status, with a Status heading, whose only buttons define a term", async () => {
+  it("is a read-only region named Status, with a Status heading, whose only buttons define a term or dismiss a card", async () => {
     const region = await show(overview({ name: "foundry" }));
     expect(within(region).getByRole("heading", { name: "Status" })).toBeDefined();
     await project(region, "foundry");
     expect(within(region).queryByRole("textbox")).toBeNull();
     expect(within(region).queryByRole("checkbox")).toBeNull();
-    expect(within(region).getAllByRole("button").map((b) => b.textContent)).toEqual(["generation"]);
+    expect(within(region).getAllByRole("button").map((b) => b.textContent)).toEqual(["Dismiss", "generation"]);
     expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
   });
 
@@ -653,5 +654,103 @@ describe("what each problem asks of the reader", () => {
       .map((el) => parseInt(el.textContent ?? "", 10));
     expect(counts).toEqual([1, 1]);
     expect(todoCount(readFactory(answer, undefined, shared, (id) => id))).toBe(2);
+  });
+});
+
+describe("dismissing a card that needs a look", () => {
+  const LOGIN = { kind: "login" as const, login: "tomkaczocha" };
+  const two = overview({ name: "foundry", status: status({ credential: APP, idle: "Vims has not answered for 547 passes" }) }, { name: "supplier-portal", status: status({ credential: LOGIN }) });
+  const holding = (...dismissed: string[]): SharedSettings => ({ ...shared, dismissed });
+  const answers = () => fakeDaemon({ "POST /api/attention/:id/dismiss": () => new Response(null, { status: 204 }), "POST /api/attention/:id/restore": () => new Response(null, { status: 204 }) });
+  const posted = (daemon: ReturnType<typeof answers>) => daemon.reads.filter((c) => c.method === "POST").map((c) => decodeURIComponent(c.url));
+  const press = (scope: HTMLElement, name: string | RegExp) => fireEvent.click(within(scope).getByRole("button", { name }));
+
+  it("asks first, with nothing sent and the card still there until the dismissal is confirmed", async () => {
+    const daemon = answers();
+    const region = await show(two);
+    press(await project(region, "supplier-portal"), "Dismiss");
+    const dialog = await screen.findByRole("dialog", { name: "Dismiss this permanently?" });
+    expect(dialog.textContent).toContain("It won't come back for this project.");
+    expect(within(dialog).getAllByRole("button").map((b) => b.textContent)).toEqual(["Cancel", "Dismiss"]);
+    expect(posted(daemon)).toEqual([]);
+    press(dialog, "Dismiss");
+    await waitFor(() => expect(posted(daemon)).toEqual(["/api/attention/credential_login:p2/dismiss"]));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("leaves the card and sends nothing on Cancel", async () => {
+    const daemon = answers();
+    const region = await show(two);
+    press(await project(region, "supplier-portal"), "Dismiss");
+    press(await screen.findByRole("dialog"), "Cancel");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(posted(daemon)).toEqual([]);
+    expect(within(region).getByText("Needs a look · 2")).toBeDefined();
+    expect(await project(region, "supplier-portal")).toBeDefined();
+  });
+
+  it("dismisses every problem the card shows", async () => {
+    const daemon = answers();
+    const region = await show(overview({ name: "foundry", status: status({ owner_ignored: true, credential: LOGIN }) }));
+    press(await project(region, "foundry"), "Dismiss");
+    press(await screen.findByRole("dialog"), "Dismiss");
+    await waitFor(() => expect(posted(daemon)).toEqual(["/api/attention/owner_ignored:p1/dismiss", "/api/attention/credential_login:p1/dismiss"]));
+  });
+
+  it("keeps the question open with the daemon's reason when the dismissal is refused", async () => {
+    fakeDaemon({ "POST /api/attention/:id/dismiss": () => json(503, { error: "the coordinator is older" }) });
+    const region = await show(two);
+    press(await project(region, "foundry"), "Dismiss");
+    const dialog = await screen.findByRole("dialog");
+    press(dialog, "Dismiss");
+    expect((await within(dialog).findByRole("alert")).textContent).toContain("the coordinator is older");
+  });
+
+  it("leaves a dismissed card out of the section and its count, and keeps the others", async () => {
+    const region = await show(two, [], holding("credential_login:p2"));
+    expect(within(region).getByText("Needs a look · 1")).toBeDefined();
+    expect(within(region).getByText(/547 passes/)).toBeDefined();
+    expect(within(region).queryByText(/tomkaczocha/)).toBeNull();
+    expect(within(region).getByText("Running · 1")).toBeDefined();
+  });
+
+  it("shows a card again for a problem other than the one dismissed", async () => {
+    const both = overview({ name: "foundry", status: status({ owner_ignored: true, credential: LOGIN }) });
+    const card = await project(await show(both, [], holding("credential_login:p1")), "foundry");
+    expect(within(card).getByText("1 to do")).toBeDefined();
+    expect(within(card).queryByText(/tomkaczocha/)).toBeNull();
+  });
+
+  it("draws the dismissed list in the Settings colours", async () => {
+    answers();
+    const region = await show(two, [], holding("credential_login:p2"));
+    press(region, "Dismissed (1)");
+    expect(within(region).getByRole("button", { name: "Dismissed (1)" }).className).toContain("--set-");
+    const list = within(region).getByRole("list", { name: "Dismissed" });
+    expect(list.outerHTML).not.toContain("--flow-");
+    expect(within(list).getByRole("button", { name: /^Restore/ }).className).toContain(button);
+    list.querySelectorAll("button").forEach((restore) => restore.remove());
+    expect(list.outerHTML).toContain("border-(--set-border)");
+    expect(list.outerHTML).not.toContain("neutral-");
+  });
+
+  it("lists what is dismissed behind a toggle, and restores it", async () => {
+    const daemon = answers();
+    const region = await show(two, [], holding("factory_idle:p1", "credential_login:p2"));
+    expect(within(region).queryByText(/Needs a look/)).toBeNull();
+    const toggle = within(region).getByRole("button", { name: "Dismissed (2)" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(within(region).queryByRole("list", { name: "Dismissed" })).toBeNull();
+    fireEvent.click(toggle);
+    const rows = within(within(region).getByRole("list", { name: "Dismissed" })).getAllByRole("listitem");
+    expect(rows.map((r) => r.textContent)).toEqual([expect.stringContaining("foundry"), expect.stringContaining("supplier-portal")]);
+    expect(rows[0].textContent).toContain("547 passes");
+    press(rows[0], "Restore foundry");
+    await waitFor(() => expect(posted(daemon)).toEqual(["/api/attention/factory_idle:p1/restore"]));
+  });
+
+  it("has no toggle while nothing is dismissed", async () => {
+    const region = await show(two);
+    expect(within(region).queryByRole("button", { name: /^Dismissed/ })).toBeNull();
   });
 });

@@ -7,7 +7,7 @@ use std::fmt::Display;
 
 use foundry_proto::away::{TrailEvent, TrailState};
 use foundry_proto::factory::{FactoryStatus, PrEnd, RunEvent, RunId};
-use foundry_proto::ids::{MachineId, ProjectId, ScheduleId};
+use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, SessionId};
 use foundry_proto::record::Origin;
 use foundry_proto::settings::{OnLimit, Project, SharedSettings};
 use foundry_proto::units::EpochMs;
@@ -20,7 +20,7 @@ use crate::factory::ledger::events::{Event, names};
 use crate::factory::lifecycle::State;
 use crate::factory::runs::{progress, recorded_code};
 use crate::factory::{github_repo, issue_url};
-use crate::raise::{Item, Kind};
+use crate::raise::{Item, Kind, item_id, occurrence};
 use crate::secrets::redact;
 use crate::store::factory::StoredScheduleEvent;
 use crate::store::{SharedStore, Store, StoreError};
@@ -187,7 +187,7 @@ fn add_runs(
             let events = store.read(|store| store.run_events_unquoted(run));
             if let Some(events) = readable(events, format_args!("run {run}"))? {
                 let replaced = run.attempt() < newest[&run.issue()];
-                add_run(project, run, &events, replaced, digest);
+                add_run(project, run, &events, replaced, &settings.dismissed, digest);
             }
         }
     }
@@ -211,6 +211,7 @@ fn add_run(
     run: &RunId,
     events: &[RunEvent],
     replaced: bool,
+    dismissed: &BTreeSet<String>,
     digest: &mut Digest,
 ) {
     let told: Vec<(&RunEvent, Event)> = events
@@ -233,14 +234,19 @@ fn add_run(
         reason: None,
         squash: None,
     };
-    let wedged = after().find_map(|(_, event)| match event {
-        Event::Stuck { reason, .. } => Some(DigestRun {
-            code: recorded_code(&progress::read_progress(events)),
-            reason: reason.lines().next().map(redact),
-            ..listed()
-        }),
-        _ => None,
-    });
+    let stands = |e: &RunEvent| {
+        !dismissed.contains(&occurrence(&item_id(Kind::RunStuck, run), EpochMs(e.ms)))
+    };
+    let wedged = after()
+        .find_map(|(e, event)| match event {
+            Event::Stuck { reason, .. } => Some(stands(e).then(|| DigestRun {
+                code: recorded_code(&progress::read_progress(events)),
+                reason: reason.lines().next().map(redact),
+                ..listed()
+            })),
+            _ => None,
+        })
+        .flatten();
     let finished = after().find_map(|(e, event)| match event {
         Event::Finished { pr_end, .. } => Some((e, *pr_end)),
         _ => None,
@@ -318,11 +324,42 @@ fn newest<'a, T>(
     trail: impl IntoIterator<Item = &'a StoredScheduleEvent>,
     pick: impl Fn(&'a TrailEvent) -> Option<T>,
 ) -> Option<(EpochMs, T)> {
+    newest_event(trail, pick).map(|(e, picked)| (e.body.at, picked))
+}
+
+fn newest_event<'a, T>(
+    trail: impl IntoIterator<Item = &'a StoredScheduleEvent>,
+    pick: impl Fn(&'a TrailEvent) -> Option<T>,
+) -> Option<(&'a StoredScheduleEvent, T)> {
     trail
         .into_iter()
-        .filter_map(|e| Some(((e.version, e.owner), e.body.at, pick(&e.body.event)?)))
-        .max_by_key(|(written, _, _)| *written)
-        .map(|(_, at, picked)| (at, picked))
+        .filter_map(|e| Some((e, pick(&e.body.event)?)))
+        .max_by_key(|(e, _)| (e.version, e.owner))
+}
+
+fn standing_wedge<'a>(
+    trail: impl Iterator<Item = &'a StoredScheduleEvent> + Clone,
+    session: Option<SessionId>,
+    dismissed: &BTreeSet<String>,
+) -> Option<SlotWedged> {
+    let state = |e| wedged(e).filter(|why| *why != SlotWedged::OverLimit);
+    let limit = |e| wedged(e).filter(|why| *why == SlotWedged::OverLimit);
+    [
+        newest_event(trail.clone(), state),
+        newest_event(trail, limit),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|(e, why)| {
+        let kind = match why {
+            SlotWedged::Stuck => Kind::SessionStuck,
+            SlotWedged::Failed => Kind::SessionFailed,
+            SlotWedged::OverLimit => Kind::ScheduledOverLimit,
+        };
+        !session.is_some_and(|s| dismissed.contains(&occurrence(&item_id(kind, s), e.body.at)))
+    })
+    .max_by_key(|(e, _)| (e.version, e.owner))
+    .map(|(_, why)| why)
 }
 
 fn add_slots(
@@ -344,7 +381,7 @@ fn add_slots(
         if after().next().is_none() {
             continue;
         }
-        if let Some((_, why)) = newest(after(), wedged) {
+        if let Some(why) = standing_wedge(after(), read.session, &settings.dismissed) {
             digest.wedged_slots.push(DigestWedgedSlot {
                 slot: read.clone(),
                 why,
@@ -724,6 +761,7 @@ mod digest {
                 issue_url: None,
                 pr_url: None,
                 retryable: false,
+                card: None,
                 approved_at: None,
                 raised_at: None,
                 sentence: None,
@@ -1131,6 +1169,26 @@ mod digest {
     }
 
     #[test]
+    fn a_dismissed_stop_is_left_out_and_a_later_stop_of_the_run_is_listed() {
+        let night = Night::new();
+        night.project("alpha");
+        let run = run_of("alpha", 7, 1);
+        let stuck = |at| night.run(&run, at, "stuck", json!({ "reason": "x" }));
+        let dismiss = |at: u64| {
+            night.settings(|s| {
+                s.dismissed.insert(format!("run_stuck:{run}@{at}"));
+            });
+        };
+        stuck(AFTER);
+        dismiss(AFTER + 1);
+        assert_eq!(issues(&night.digest(&[]).wedged_runs), [("alpha", 7, 1)]);
+        dismiss(AFTER);
+        assert_eq!(night.digest(&[]).wedged_runs, []);
+        stuck(AFTER + 2);
+        assert_eq!(issues(&night.digest(&[]).wedged_runs), [("alpha", 7, 1)]);
+    }
+
+    #[test]
     fn a_project_that_is_not_on_github_and_a_run_of_no_project_are_left_out() {
         let night = Night::new();
         night.settings(|s| {
@@ -1374,6 +1432,70 @@ mod digest {
             ]
         );
         assert_eq!(digest.wedged_slots[0].slot, night.slot(schedule, 4));
+    }
+
+    #[test]
+    fn a_dismissed_wedge_of_a_slot_is_left_out_and_what_else_went_wrong_is_listed() {
+        let session = SessionId::random();
+        let over = || TrailEvent::OverLimit {
+            action: OnLimit::Notify,
+            limit_minutes: 60,
+        };
+        let stuck = || state(TrailState::Stuck, None);
+        let failed = || state(TrailState::Failed, None);
+        let why = |events: Vec<TrailEvent>, dismissed: &[(&str, u64)]| {
+            let night = Night::new();
+            let schedule = night.schedule(night.project("alpha"), "nightly");
+            let started = TrailEvent::Started {
+                session,
+                limit_minutes: 60,
+                on_limit: OnLimit::Notify,
+            };
+            night.trail_at(1, schedule, 1, AFTER, started);
+            for (n, event) in (1..).zip(events) {
+                night.trail_at(n + 1, schedule, 1, AFTER + n, event);
+            }
+            night.settings(|s| {
+                s.dismissed = dismissed
+                    .iter()
+                    .map(|(kind, n)| format!("{kind}:{session}@{}", AFTER + n))
+                    .collect();
+            });
+            let digest = night.digest(&[]);
+            assert_eq!(digest.scheduled.len(), 1, "the slot itself is still listed");
+            digest
+                .wedged_slots
+                .iter()
+                .map(|w| w.why)
+                .collect::<Vec<_>>()
+        };
+        let (is_stuck, is_failed) = ("session_stuck", "session_failed");
+        let is_over = "scheduled_over_limit";
+        assert_eq!(why(vec![stuck()], &[(is_stuck, 1)]), []);
+        assert_eq!(why(vec![failed()], &[(is_failed, 1)]), []);
+        assert_eq!(why(vec![over()], &[(is_over, 1)]), []);
+        assert_eq!(why(vec![stuck()], &[(is_failed, 1)]), [SlotWedged::Stuck]);
+        assert_eq!(why(vec![stuck()], &[(is_stuck, 2)]), [SlotWedged::Stuck]);
+        assert_eq!(
+            why(vec![stuck(), over()], &[(is_over, 2)]),
+            [SlotWedged::Stuck]
+        );
+        assert_eq!(
+            why(vec![stuck(), over()], &[(is_stuck, 1)]),
+            [SlotWedged::OverLimit]
+        );
+        assert_eq!(
+            why(vec![stuck(), failed()], &[(is_failed, 2)]),
+            [],
+            "the failure took the place of the stop before it"
+        );
+        assert_eq!(
+            why(
+                vec![stuck(), state(TrailState::Working, None), stuck()],
+                &[(is_stuck, 1)]
+            ),
+            [SlotWedged::Stuck]
+        );
     }
 
     #[test]

@@ -2621,6 +2621,7 @@ mod host_sessions {
             project: ProjectId::random(),
             task: SessionTask::Manual,
             state: SessionState::Working,
+            since: None,
             offset: 120,
             prompts: 1,
             steps: SessionSteps::default(),

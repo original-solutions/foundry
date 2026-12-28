@@ -70,6 +70,9 @@ pub(super) fn breaks(
     if let Some(verdict) = pause_verdict(held, edit) {
         return Ok(verdict);
     }
+    if let Some(verdict) = dismissed_verdict(edit) {
+        return Ok(verdict);
+    }
     if let Some(verdict) = relay_verdict(held, edit, facts) {
         return Ok(verdict);
     }
@@ -99,6 +102,29 @@ fn pause_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
     Some(Verdict::Breaks(Refusal::of(
         "holds no machine with that id to pause",
         Some("machine"),
+    )))
+}
+
+pub(super) const DISMISSED_CARD_MAX: usize = 512;
+
+fn dismissed_verdict(edit: &Edit) -> Option<Verdict> {
+    let Edit::SetDismissed { card, .. } = edit else {
+        return None;
+    };
+    let named = card.split_once(':').is_some_and(|(kind, about)| {
+        !kind.is_empty()
+            && kind.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+            && !about.is_empty()
+    });
+    if named && card.len() <= DISMISSED_CARD_MAX && !card.chars().any(char::is_control) {
+        return None;
+    }
+    Some(Verdict::Breaks(Refusal::of(
+        format!(
+            "takes no card by that key: a key is a kind, a colon and what the card is about, at \
+             most {DISMISSED_CARD_MAX} bytes"
+        ),
+        Some("card"),
     )))
 }
 

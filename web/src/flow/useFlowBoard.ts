@@ -87,6 +87,7 @@ export function useFlowBoard(): FlowBoard {
       records,
       synced,
       onHost,
+      dismissed: settings.dismissed,
     });
     return Object.values(prs).includes("pending") ? { ...board, reading: true } : board;
   }, [known, statuses, attention, hostSessions, hostWorkspaces, prs, settings, ids, records, synced]);

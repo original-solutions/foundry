@@ -1,4 +1,5 @@
 import type { ActingAs, FactoryOverview, FactoryStatus, PoolLine, PoolMode, PoolState, SharedSettings } from "./api";
+import { type CardKind, cardKey, claimCard } from "./cards";
 import { projectLine } from "./factory";
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -51,7 +52,7 @@ export function effectiveFactory(entry: FactoryOverview["projects"][number], set
 
 export type Entry = FactoryOverview["projects"][number];
 
-export type Standing = "attention" | "running" | "off";
+export type Standing = "attention" | "running" | "off" | "dismissed";
 
 export interface Shown {
   entry: Entry;
@@ -73,13 +74,16 @@ const wait = (...parts: Part[]): Todo => ({ act: false, parts });
 
 export interface Problem {
   key: string;
+  cards: string[];
   line?: string;
   list?: "to_remove" | "foreign";
+  claims?: FactoryStatus["foreign"];
   todo: Todo;
 }
 
 export interface Readout {
   problems: Problem[];
+  dismissed: Problem[];
   routine: string[];
   todo: number;
 }
@@ -91,13 +95,10 @@ function sharedPool(statuses: (FactoryStatus | undefined)[], mode: PoolMode): { 
   return { line: [...lines][0], pool: pools[0] };
 }
 
-function standing(on: boolean, status: FactoryStatus | undefined, poolShared: boolean): Standing {
-  const leftovers = !!status && (status.owner_ignored || (status.to_remove ?? []).length > 0 || status.foreign.length > 0);
-  if (!on) return leftovers ? "attention" : "off";
-  if (!status || leftovers || !status.holds || status.idle) return "attention";
-  if (status.credential?.kind !== "app") return "attention";
-  if (!poolShared && status.pool && poolState(status.pool) !== "free") return "attention";
-  return "running";
+function standing(on: boolean, status: FactoryStatus | undefined, facts: Readout): Standing {
+  if (facts.problems.length > 0) return "attention";
+  if (!on) return "off";
+  return status?.holds && !status.idle ? "running" : "dismissed";
 }
 
 export const GITHUB_SPENT = " is spent until ";
@@ -136,17 +137,29 @@ function credentialTodo(status: FactoryStatus | undefined): Todo | undefined {
   return act("Install the GitHub App on the repo, or store a token for one of the project's logins.");
 }
 
-function readout({ entry, status, factory }: Pick<Shown, "entry" | "status" | "factory">, mode: PoolMode, poolShared: boolean, name: (id: string) => string): Readout {
-  const problems: Problem[] = [];
+function leaseKind(status: FactoryStatus | undefined): CardKind {
+  if (!status) return "no_status";
+  return !status.holds && status.not_holding?.kind === "held_by" ? "lease_elsewhere" : "factory_idle";
+}
+
+function readout({ entry, status, factory }: Pick<Shown, "entry" | "status" | "factory">, mode: PoolMode, poolShared: boolean, gone: ReadonlySet<string>, name: (id: string) => string): Readout {
+  const found: Problem[] = [];
   const routine: string[] = [];
-  const note = (line: string, todo: Todo | undefined) => (todo ? problems.push({ key: line, line, todo }) : routine.push(line));
-  projectLine({ ...entry, factory }, status, name).forEach((line, i) => note(line, factory.on ? leaseTodo(entry, status, i === 0) : undefined));
-  if (status?.owner_ignored) note(OWNER_IGNORED, act("Delete factory.owner from the repo's .dw/config.yml."));
-  if (factory.on) note(`GitHub credential: ${credentialWords(status?.credential)}`, credentialTodo(status));
-  if (!poolShared && status?.pool) note(poolLine(status.pool, mode), factory.on ? poolTodo(poolState(status.pool), mode) : undefined);
-  if ((status?.to_remove ?? []).length > 0) problems.push({ key: "to_remove", list: "to_remove", todo: wait("Nothing to do: the factory tries to remove them again on each pass.") });
-  if ((status?.foreign ?? []).length > 0) problems.push({ key: "foreign", list: "foreign", todo: act("Foundry leaves these alone: let whatever claimed each one finish, or move it out of its factory label.") });
-  return { problems, routine, todo: problems.filter((p) => p.todo.act).length };
+  const cardOf = (kind: CardKind) => cardKey(kind, entry.id);
+  const note = (kind: CardKind, line: string, todo: Todo | undefined) => (todo ? found.push({ key: line, cards: [cardOf(kind)], line, todo }) : routine.push(line));
+  projectLine({ ...entry, factory }, status, name).forEach((line, i) => note(leaseKind(status), line, factory.on ? leaseTodo(entry, status, i === 0) : undefined));
+  if (status?.owner_ignored) note("owner_ignored", OWNER_IGNORED, act("Delete factory.owner from the repo's .dw/config.yml."));
+  if (factory.on) note(status?.credential?.kind === "login" ? "credential_login" : "credential_missing", `GitHub credential: ${credentialWords(status?.credential)}`, credentialTodo(status));
+  if (!poolShared && status?.pool) note(`pool_${poolState(status.pool)}`, poolLine(status.pool, mode), factory.on ? poolTodo(poolState(status.pool), mode) : undefined);
+  if ((status?.to_remove ?? []).length > 0) found.push({ key: "to_remove", cards: [cardOf("workspaces_to_remove")], list: "to_remove", todo: wait("Nothing to do: the factory tries to remove them again on each pass.") });
+  const claimed = (claim: { issue: number }) => claimCard(entry.id, claim.issue);
+  for (const hidden of [false, true]) {
+    const claims = (status?.foreign ?? []).filter((claim) => gone.has(claimed(claim)) === hidden);
+    if (claims.length > 0) found.push({ key: "foreign", cards: claims.map(claimed), list: "foreign", claims, todo: act("Foundry leaves these alone: let whatever claimed each one finish, or move it out of its factory label.") });
+  }
+  const isGone = (problem: Problem) => problem.cards.every((card) => gone.has(card));
+  const problems = found.filter((problem) => !isGone(problem));
+  return { problems, dismissed: found.filter(isGone), routine, todo: problems.filter((p) => p.todo.act).length };
 }
 
 export interface Reading {
@@ -163,9 +176,11 @@ export function readFactory(overview: FactoryOverview | undefined, live: Record<
     read.filter(({ factory }) => factory.on).map(({ status }) => status),
     mode,
   );
+  const gone = new Set(settings.dismissed);
   const shown = read.map(({ entry, status, factory }) => {
     const poolShared = !!shared && !!status?.pool && poolLine(status.pool, mode) === shared.line;
-    return { entry, status, factory, standing: standing(factory.on, status, poolShared), facts: readout({ entry, status, factory }, mode, poolShared, name) };
+    const facts = readout({ entry, status, factory }, mode, poolShared, gone, name);
+    return { entry, status, factory, standing: standing(factory.on, status, facts), facts };
   });
   return { shown, mode, pool: shared && { line: shared.line, todo: poolTodo(poolState(shared.pool), mode, true) } };
 }

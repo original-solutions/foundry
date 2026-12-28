@@ -98,6 +98,11 @@ describe("flow filter matching", () => {
     expect(shown.offBoard).toEqual(["x"]);
     expect(filterBoard(board, {})).toBe(board);
   });
+
+  it("filters the dismissed cards as it does the columns", () => {
+    const board: FlowBoard = { columns: { need: [], next: [], building: [], gate: [], merge: [] }, offBoard: [], dismissed: [projectAlert, fleetAlert] };
+    expect(filterBoard(board, { machine: ME }).dismissed).toEqual([fleetAlert]);
+  });
 });
 
 describe("flow filter state", () => {

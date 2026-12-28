@@ -25,6 +25,7 @@ pub struct MessageResult {
 pub struct JournalRead {
     pub position: Position,
     pub results: Vec<MessageResult>,
+    pub moved: bool,
 }
 
 pub fn read(from: Position, journal: &str) -> JournalRead {
@@ -33,12 +34,22 @@ pub fn read(from: Position, journal: &str) -> JournalRead {
         offset: from.offset + whole as u64,
         ..from
     };
+    let mut moved = false;
     let results = journal[..whole]
         .split('\n')
         .filter_map(|raw| serde_json::from_str::<Value>(raw).ok())
-        .filter_map(|payload| apply(&mut position, &payload))
+        .filter_map(|payload| {
+            let before = position.state;
+            let result = apply(&mut position, &payload);
+            moved |= position.state != before;
+            result
+        })
         .collect();
-    JournalRead { position, results }
+    JournalRead {
+        position,
+        results,
+        moved,
+    }
 }
 
 fn apply(position: &mut Position, payload: &Value) -> Option<MessageResult> {

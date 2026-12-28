@@ -14,10 +14,9 @@ const FEED = "GET /api/attention";
 
 const stuck = (extra: Partial<HeldUp> = {}): HeldUp => heldUp({ run: RUN, kind: "stuck", reason: "gate red three times", sessions: ["s1"], retryable: true, approved_at: "2026-12-01T00:00:00Z", ...extra });
 
-const feed = () =>
-  json(200, {
-    items: [{ id: `run_stuck:${RUN}`, kind: "run_stuck", project: "p1", machine: ME, machine_name: "studio", what: "Run stuck", todo: "", terminal: null, issue_url: null, pr_url: null, retryable: true }],
-  });
+const ITEM = { id: `run_stuck:${RUN}`, kind: "run_stuck", project: "p1", machine: ME, machine_name: "studio", what: "Run stuck", todo: "", terminal: null, issue_url: null, pr_url: null, retryable: true };
+const feed = () => json(200, { items: [ITEM] });
+const dismissedFeed = () => json(200, { items: [], dismissed: [ITEM] });
 
 const built = (run: string, extra: object = {}): AnyRecord =>
   ({
@@ -33,9 +32,9 @@ const statusesOf = (held: HeldUp[]) => {
   return { p1: { ...all.p1, held_up: held } };
 };
 
-function page(held: HeldUp[], { look, run = RUN, from = {} }: { look?: "flow"; run?: string; from?: object } = {}) {
+function page(held: HeldUp[], { look, run = RUN, from = {}, dismissed = [] }: { look?: "flow"; run?: string; from?: object; dismissed?: string[] } = {}) {
   const records = [workspace(ME, "w1", "fac/12-1"), terminal(ME, "t1", "w1", "running", { deleted: true, version: 2 }), built(run, from)];
-  const state = { ...emptyState, synced: true, records, factory: statusesOf(held) };
+  const state = { ...emptyState, synced: true, records, factory: statusesOf(held), settings: settings({ dismissed }) };
   return renderApp(
     withFleet(
       <TerminalActions onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
@@ -64,9 +63,19 @@ describe("a stuck build session's page", () => {
     expect(shown.queryByRole("button", { name: "Forget" })).toBeNull();
   });
 
+  it("still offers Retry while the run's card is dismissed", async () => {
+    const daemon = fakeDaemon({ [FEED]: dismissedFeed, "POST /api/attention/:id/retry": () => json(200, {}) });
+    await page([stuck()], { dismissed: [`run_stuck:${RUN}`] });
+    await waitFor(() => expect(names()).toEqual(["Retry", "Resume"]));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(posts(daemon).map((r) => decodeURIComponent(r.url))).toEqual([`/api/attention/run_stuck:${RUN}/retry`]));
+  });
+
   describe("when the Director asked a question", () => {
     const pr_url = "https://github.com/o/r/pull/9";
     const asked = (answer?: { kind: "settle"; text: string; by: string }) => stuck({ code: "arbiter-unsure", decision: { pr_url, questions: [{ id: "f3", question: "Is the risk accepted?", choices: [], ...(answer && { answer }) }] } });
+
+    const stuckSince = (held_since: number) => ({ ...asked(), held_since });
 
     it("sends the person to the question on the board in place of Retry", async () => {
       fakeDaemon({ [FEED]: feed });
@@ -76,6 +85,23 @@ describe("a stuck build session's page", () => {
       expect(within(said).getByRole("link", { name: "Flow board" }).getAttribute("href")).toBe(`/?card=${RUN}`);
       expect(within(said).getByRole("link", { name: "pull request" }).getAttribute("href")).toBe(pr_url);
       expect(names()).toEqual(["Resume"]);
+    });
+
+    it("links to the board and says to restore the card while it is dismissed", async () => {
+      fakeDaemon({ [FEED]: dismissedFeed });
+      const held = stuckSince(7);
+      await page([held], { dismissed: [`run_stuck:${RUN}@7`] });
+      const shown = within(screen.getByTestId("terminal-pane"));
+      const said = await shown.findByText((_, node) => node?.tagName === "P" && node.textContent === "The Director asks a question. The run's card is dismissed: restore it in Need you on the Flow board to answer it there, or answer on the pull request.");
+      expect(within(said).getByRole("link", { name: "Flow board" }).getAttribute("href")).toBe("/");
+      expect(within(said).getByRole("link", { name: "pull request" }).getAttribute("href")).toBe(pr_url);
+      expect(names()).toEqual(["Resume"]);
+    });
+
+    it("sends the person to the card again when a dismissed run is held once more", async () => {
+      fakeDaemon({ [FEED]: feed });
+      await page([stuckSince(8)], { dismissed: [`run_stuck:${RUN}@7`] });
+      expect((await within(screen.getByTestId("terminal-pane")).findByRole("link", { name: "Flow board" })).getAttribute("href")).toBe(`/?card=${RUN}`);
     });
 
     it("offers Retry again once the question is answered", async () => {
