@@ -1,4 +1,4 @@
-export const OWNERS = { ended: "src/labels.ts", workspaceName: "src/factory.ts", runStep: "src/factory.ts", relayState: "src/fleet.ts", upNext: "src/factory.ts", offline: "src/fleet.ts", ranked: "src/fleet.ts", releases: "src/fleet.ts", checksPending: "src/shippingRead.ts", quietGlyph: "src/labels.ts", attentionCall: "src/attention/attention.ts", copyCommand: "src/useCopyCommand.ts", listeners: "src/listeners.ts", timeLimit: "src/api.ts", workspaceIn: "src/fleet.ts", sendsNow: "src/shortcut.ts" };
+export const OWNERS = { ended: "src/labels.ts", workspaceName: "src/factory.ts", runStep: "src/factory.ts", relayState: "src/fleet.ts", upNext: "src/factory.ts", offline: "src/fleet.ts", ranked: "src/fleet.ts", releases: "src/fleet.ts", checksPending: "src/shippingRead.ts", quietGlyph: "src/labels.ts", attentionCall: "src/attention/attention.ts", copyCommand: "src/useCopyCommand.ts", listeners: "src/listeners.ts", timeLimit: "src/api.ts", workspaceIn: "src/fleet.ts", sendsNow: "src/shortcut.ts", icon: "src/icons.tsx" };
 
 export const FAKE_DAEMON = "src/test-utils.tsx";
 
@@ -109,6 +109,17 @@ const findsWorkspace = (node, keys) =>
 
 const sendChord = (tests, keys) => tests.some((test) => comparesMember(test, "Enter", "key")) && tests.some((test) => ["metaKey", "ctrlKey"].every((name) => holds(test, (n) => memberNamed(n, name), keys)));
 
+const CLOSE_PATH = /^\s*M4 4\s*l8 8\s*M12 4\s*l-8 8\s*$/;
+
+const drawnAt = (node, name) => {
+  const found = node.attributes.find((a) => a.type === "JSXAttribute" && a.name.name === name)?.value;
+  if (!found) return undefined;
+  const value = found.type === "JSXExpressionContainer" ? found.expression : found;
+  return value.type === "Literal" ? String(value.value) : stringOf(value);
+};
+
+const isLastDot = (node) => node.name.name === "circle" && drawnAt(node, "cx") === "12.5" && drawnAt(node, "cy") === "8";
+
 export default {
   meta: {
     type: "problem",
@@ -129,6 +140,7 @@ export default {
       listeners: `Who listens to a store, and telling them, is kept by createListeners in ${OWNERS.listeners}.`,
       workspaceIn: `A workspace and its machine are found by id with workspaceIn in ${OWNERS.workspaceIn}.`,
       sendsNow: `Whether a key press sends what is typed is decided by sendsNow in ${OWNERS.sendsNow}.`,
+      icon: `The close and more icons are drawn by CloseIcon and MoreIcon in ${OWNERS.icon}.`,
       timeLimit: `A timer that gives up on a request is kept by within in ${OWNERS.timeLimit}.`,
     },
     schema: [],
@@ -166,6 +178,9 @@ export default {
           attention(node, [node.value]);
         }
         if (node.regex) named(node, [node.regex.pattern]);
+      },
+      JSXOpeningElement(node) {
+        if (!owns("icon") && (isLastDot(node) || CLOSE_PATH.test(drawnAt(node, "d") ?? ""))) context.report({ node, messageId: "icon" });
       },
       JSXText(node) {
         named(node, [node.value]);
