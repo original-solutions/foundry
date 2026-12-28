@@ -11415,7 +11415,6 @@ mod person_permissions {
             let launch = factory::FactoryLaunch {
                 provider: Provider::Claude,
                 id,
-                provider: Provider::Claude,
                 mark: factory::Mark {
                     owner: factory::MarkOwner::Director,
                     kind: Some(factory::MarkKind::Conversation),
