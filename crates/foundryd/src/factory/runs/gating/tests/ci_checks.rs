@@ -1878,10 +1878,11 @@ mod a_lost_lease_at_the_failed_checks_read {
 }
 
 mod cancel_ci_on_send_back {
-    use super::gate_session_in_ci::{FAILING, PASSING, idle, on, placed, receipt};
+    use super::gate_session_in_ci::{FAILING, PASSING, idle, on, placed, receipt, view_at};
     use super::review_session::{Flow, result};
     use super::*;
     use crate::factory::github::read::ACTIONS_APP_ID;
+    use crate::factory::messages;
     use crate::factory::worker::ReviewState;
 
     const MINUTE: Duration = Duration::from_secs(60);
@@ -2077,6 +2078,29 @@ mod cancel_ci_on_send_back {
         let step = go(&rig, &run);
         assert_stuck(&rig, &run, &step, "session-gone", SESSION_GONE);
         assert_eq!(actions(&hub), cancelled_at_head());
+    }
+
+    #[test]
+    fn an_arbiters_ruling_sent_back_cancels_nothing_more() {
+        let mut flow = Flow::ci();
+        running(&flow.hub);
+        placed(&mut flow.rig, &flow.run, 1);
+        flow.show(SessionState::Finished);
+        flow.rig.worker.on_factory_file(Ok(receipt(PASSING)));
+        assert_eq!(flow.go(), GateStep::Running);
+        assert_eq!(flow.go(), GateStep::Running);
+        let step = flow.finishes(ReviewState::Done, Some(result(10, "open", 1, (1, 0))));
+        assert_eq!(step, GateStep::SentBack { attempt: 1 });
+        view_at(&mut flow.rig, &flow.run, SessionState::Idle, None, None, 2);
+        let message = messages::arbiter_ruled(HEAD, "", &[], &[], "/body.md");
+        let step = flow
+            .rig
+            .ctx()
+            .send_ruling_back(&flow.run, 1, 2, message)
+            .unwrap();
+        assert_eq!(step, GateStep::SentBack { attempt: 1 });
+        assert_eq!(sends(&flow.rig).len(), 2);
+        assert_eq!(actions(&flow.hub), cancelled_at_head());
     }
 
     #[test]
