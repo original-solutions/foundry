@@ -204,7 +204,7 @@ export type ProjectQueue = { merge_queue: MergeQueue, release_manager: boolean, 
 
 export type ProposedLearning = { project: ProjectId, text: string, quotes?: Array<DirectorQuote>, };
 
-export type Provider = "claude" | "codex" | "antigravity" | "unknown";
+export type Provider = "claude" | "codex" | "antigravity" | "grok" | "unknown";
 
 export type ProviderAccounts = { order?: Array<IdentityKey>, disabled?: Array<IdentityKey>, removed?: Array<IdentityKey>, returned?: { [key in IdentityKey]: Returned }, };
 

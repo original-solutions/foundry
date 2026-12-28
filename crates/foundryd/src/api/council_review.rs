@@ -753,7 +753,7 @@ impl Job {
                         return could(CouncilNoRun::Unprepared, why, None);
                     }
                 },
-                Provider::Claude | Provider::Antigravity | Provider::Unknown => {
+                Provider::Claude | Provider::Antigravity | Provider::Grok | Provider::Unknown => {
                     council::brief(lens)
                 }
             };
