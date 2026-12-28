@@ -282,6 +282,8 @@ Write the login in the case GitHub shows it, because the factory looks the token
 
 A run pushes branches, which may change a workflow file, and writes issues, labels, comments and pull requests. Signing in asks GitHub for what that needs, and a classic token with the `repo` and `workflow` scopes covers it too. Neither gives the account access to a repo it does not already have. No restart is needed.
 
+Where a project sets `gate_in_ci`, the token also needs Actions write, which the `repo` scope includes and a fine-grained token grants as **Actions: Read and write**. Foundry uses it to cancel the GitHub Actions runs of a commit it sends back for review findings or a failed acceptance receipt, and to rerun them if that commit is gated again. Without it Foundry logs a warning and the runs finish as before.
+
 Then name the machine's default login:
 
 ```sh
