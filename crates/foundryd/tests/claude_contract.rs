@@ -1723,8 +1723,8 @@ async fn start_scheduled(h: &Harness, prompt: &str) -> SessionId {
     let settings: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(
         settings.get("skipDangerousModePermissionPrompt"),
-        None,
-        "the session was started as a person's, which skips permission prompts"
+        Some(&Value::Bool(true)),
+        "a scheduled session skips permission prompts"
     );
     id
 }
