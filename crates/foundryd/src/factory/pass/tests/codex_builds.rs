@@ -3,6 +3,7 @@ use super::a_claim_placed_away_from_its_archived_workspace::{
 };
 use super::overflow::{no_machine, overflowing, targets};
 use super::*;
+use crate::factory::runs::progress::UNREACHABLE_FOR;
 use crate::factory::runs::testing::{
     ON_CODEX, codex_choice, codex_key, first_codex_key, holds_codex,
 };
@@ -270,4 +271,117 @@ fn a_moved_claim_of_a_claude_run_starts_on_claude_after_settings_turn_to_codex()
     assert_eq!((workspace, model.as_str()), (made(), "opus"));
     assert_ne!(effort, codex_choice().effort);
     assert_eq!(rig.worker.inner.started_providers(), [Provider::Claude]);
+}
+
+fn claimed_before_its_launch(rig: &Rig) -> RunId {
+    let run = RunId::new(REPO, 5, 1).unwrap();
+    let cause = Cause::new(CauseStep::Start, "test");
+    for event in [
+        Event::StepChanged {
+            step: format!("approved {LABELED_AT}"),
+        },
+        Event::Claimed {
+            machine: builder_machine().to_string(),
+            github_user: LOGIN.into(),
+        },
+        Event::StateChanged {
+            from: State::Ready,
+            to: State::Triage,
+        },
+    ] {
+        rig.ledger.write(&run, &event, &cause).unwrap();
+    }
+    rig.hub.issue(5, &["factory:triage"]);
+    rig.hub
+        .edit(5, |issue| issue.assignees = vec![LOGIN.into()]);
+    run
+}
+
+fn builder_gone_for(span: Duration) -> StoreView {
+    StoreView::builder()
+        .online(me())
+        .online(second())
+        .unreachable(builder_machine(), span)
+        .sample(sample(builder_machine(), 0))
+        .sample(sample(second(), 1))
+        .held(builder_machine(), holds_codex(AgentCan::default()))
+        .held(
+            second(),
+            holds_codex(AgentCan {
+                can: true,
+                why: None,
+            }),
+        )
+        .account(codex_key(builder_machine(), AccountStatus::Ready))
+        .account(codex_key(second(), AccountStatus::Ready))
+        .build()
+}
+
+fn builder_that_can_build(can: bool) -> StoreView {
+    StoreView::builder()
+        .online(me())
+        .online(builder_machine())
+        .sample(sample(builder_machine(), 0))
+        .held(builder_machine(), holds_codex(AgentCan { can, why: None }))
+        .account(codex_key(builder_machine(), AccountStatus::Ready))
+        .build()
+}
+
+fn count(rig: &Rig, run: &RunId, step: &str) -> usize {
+    steps_of(rig, run).iter().filter(|s| *s == step).count()
+}
+
+const CANNOT_BUILD: &str = "builder has not reported that it can run a Codex build.";
+
+#[test]
+fn a_claim_held_for_codex_moves_once_its_machine_is_long_unreachable() {
+    let mut rig = Rig::new();
+    with_second(&mut rig);
+    rig.fleet_settings(|f| f.codex = Some(codex_choice()));
+    let run = claimed_before_its_launch(&rig);
+    rig.view = builder_gone_for(UNREACHABLE_FOR - Duration::from_secs(1));
+    let report = rig.pass();
+    assert!(format!("{report:?}").contains(CANNOT_BUILD), "{report:?}");
+    assert!(targets(&rig).is_empty(), "{report:?}");
+    assert_eq!(count(&rig, &run, ON_CODEX), 0);
+
+    rig.view = builder_gone_for(UNREACHABLE_FOR);
+    rig.worker
+        .inner
+        .on_create(Err(WorkerError::Unreachable("gone".into())));
+    rig.worker.inner.on_create(Ok(made()));
+    let said: Vec<String> = (0..2).map(|_| format!("{:?}", rig.pass())).collect();
+    let moved = format!("claim-moved {}", second());
+    assert_eq!(count(&rig, &run, &moved), 1, "{said:#?}");
+    assert_eq!(count(&rig, &run, ON_CODEX), 1, "{said:#?}");
+    assert_eq!(
+        targets(&rig).last(),
+        Some(&Target::Machine(second())),
+        "{said:#?}"
+    );
+}
+
+#[test]
+fn a_claim_held_for_codex_waits_once_in_its_ledger_until_its_machine_can_build() {
+    let mut rig = Rig::new();
+    first_codex_key(&mut rig.shared);
+    rig.fleet_settings(|f| f.codex = Some(codex_choice()));
+    let run = claimed_before_its_launch(&rig);
+    rig.view = builder_that_can_build(false);
+    for _ in 0..3 {
+        let report = rig.pass();
+        assert!(format!("{report:?}").contains(CANNOT_BUILD), "{report:?}");
+    }
+    assert_eq!(count(&rig, &run, "machine-waiting"), 1);
+    assert_eq!(count(&rig, &run, "machine-wait-over"), 0);
+    assert_eq!(count(&rig, &run, ON_CODEX), 0);
+    assert!(targets(&rig).is_empty());
+
+    rig.view = builder_that_can_build(true);
+    rig.worker.inner.on_create(Ok(made()));
+    rig.pass();
+    assert_eq!(count(&rig, &run, "machine-waiting"), 1);
+    assert_eq!(count(&rig, &run, "machine-wait-over"), 1);
+    assert_eq!(count(&rig, &run, ON_CODEX), 1);
+    assert_eq!(targets(&rig), [Target::Machine(builder_machine())]);
 }

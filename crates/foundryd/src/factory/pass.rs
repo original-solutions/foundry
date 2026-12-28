@@ -2160,7 +2160,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             let resumed = resume::advance(&ctx, run)?;
             let start_waits = matches!(state, None | Some(State::Triage))
                 && matches!(resumed, ResumeStep::Skipped { .. })
-                && start::waits_to_hear(&ctx, &k.seen, world.shared);
+                && start::start_waits_for_its_machine(&ctx, &k.seen, world.shared);
             let goes_on = !start_waits && !matches!(resumed, ResumeStep::NeedsMachine(_));
             if goes_on && waiting && building::waits_for_a_machine(&ctx.ledger.read(run)?) {
                 if waited && !self.take_run() {

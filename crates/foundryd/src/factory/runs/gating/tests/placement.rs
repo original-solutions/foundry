@@ -724,7 +724,7 @@ mod a_busy_fleet_makes_the_gate_wait {
     mod codex_builds {
         use super::*;
         use crate::factory::runs::testing::ON_CODEX;
-        use foundry_proto::factory::ClaudeCode;
+        use foundry_proto::factory::{ClaudeCode, Provider};
 
         fn gated(on_codex: bool) -> (Rig, RunId, GateStep) {
             let (mut rig, run, _hub) = built();
@@ -746,6 +746,43 @@ mod a_busy_fleet_makes_the_gate_wait {
             )
             .unwrap();
             (rig, run, step)
+        }
+
+        #[derive(Default)]
+        struct Asked(std::sync::Mutex<Vec<Provider>>);
+
+        impl placing::GateRoom for Asked {
+            fn wait(&self, wait: placing::GateWait<'_>) -> placing::InLine {
+                self.0.lock().unwrap().push(wait.provider);
+                placing::Alone.wait(wait)
+            }
+
+            fn place(
+                &self,
+                view: &dyn crate::factory::worker::FleetView,
+                settings: &foundry_proto::settings::SharedSettings,
+                who: placing::For<'_>,
+                need: placing::Need,
+                run: &RunId,
+                name: &str,
+            ) -> Result<MachineId, placing::Refused> {
+                placing::Alone.place(view, settings, who, need, run, name)
+            }
+        }
+
+        #[test]
+        fn a_gate_with_no_room_joins_the_queue_for_the_agent_of_its_run() {
+            for (on_codex, agent) in [(true, Provider::Codex), (false, Provider::Claude)] {
+                let (mut rig, run, _hub) = built();
+                if on_codex {
+                    rig.step(&run, ON_CODEX);
+                }
+                busy(&mut rig);
+                let room = Asked::default();
+                let step = advance(&rig.ctx(), &run, &shared(), &mut open_slots(), &room).unwrap();
+                assert_eq!(*room.0.lock().unwrap(), [agent], "{step:?}");
+                assert_eq!(creates(&rig), 0);
+            }
         }
 
         #[test]

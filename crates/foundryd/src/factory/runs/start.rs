@@ -1876,9 +1876,13 @@ fn build_target(seen: &Seen) -> Option<Target> {
     seen.machine.as_deref()?.parse().ok()
 }
 
-pub(crate) fn waits_to_hear(ctx: &RunContext<'_>, seen: &Seen, shared: &SharedSettings) -> bool {
+pub(crate) fn start_waits_for_its_machine(
+    ctx: &RunContext<'_>,
+    seen: &Seen,
+    shared: &SharedSettings,
+) -> bool {
     build_target(seen).is_some_and(|target| {
-        seen.workspace.is_some() && ctx.not_heard(target).is_some()
+        (seen.workspace.is_some() && ctx.not_heard(target).is_some())
             || cannot_start_codex(ctx, seen, shared, target).is_some()
     })
 }
@@ -1900,6 +1904,9 @@ fn cannot_start_codex(
         return None;
     }
     let (_, machine) = codex_for(ctx, target)?;
+    if super::round::unreachable_long(ctx, machine) {
+        return None;
+    }
     let who = placing::For::project(&ctx.project.fleet_login, shared, ctx.project.id)
         .run_on(shared, Provider::Codex);
     placing::cannot_run(ctx.view, shared, &who, machine)

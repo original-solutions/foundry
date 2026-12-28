@@ -81,6 +81,35 @@ fn a_new_build_is_started_on_codex_with_the_model_and_effort_settings_name() {
         .find(|event| event.event == "session_launched")
         .unwrap();
     assert_eq!(launched.data["model"], "gpt-5.5-codex");
+    let effort = &launched.data["model_options"][0];
+    assert_eq!(
+        (&effort["id"], &effort["value"]),
+        (&"effort".into(), &"medium".into())
+    );
+}
+
+#[test]
+fn a_build_the_fleet_already_shows_is_started_on_codex_in_the_pass_that_decides_it() {
+    let (mut rig, run) = claimed_on_codex();
+    rig.view = StoreView::builder()
+        .online(rig.machine)
+        .sample(sample(rig.machine, 0))
+        .held(rig.machine, holds_codex(able()))
+        .account(codex_key(rig.machine, AccountStatus::Ready))
+        .workspace(
+            workspace_record(rig.machine, ws_id(), "fac/8-1")
+                .with(|w| w.setup = Some(setup_terminal())),
+        )
+        .terminal(terminal_record(rig.machine, TerminalState::Exited, Some(0)))
+        .build();
+    assert_eq!(
+        on_pass(&rig, &run),
+        StartStep::Started { session: session() }
+    );
+    assert!(creates(&rig).is_empty());
+    assert!(rig.steps(&run).contains(&ON_CODEX.to_owned()));
+    assert_eq!(started_with(&rig), on_its_own_choice());
+    assert_eq!(rig.worker.started_providers(), [Provider::Codex]);
 }
 
 #[test]

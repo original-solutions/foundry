@@ -1197,7 +1197,10 @@ mod codex_builds {
     use foundry_proto::units::Bytes;
 
     use super::*;
+    use crate::factory::ledger::events::Event;
+    use crate::factory::ledger::testing::{T0, ledger, open_store, run, step, test_cause, ticking};
     use crate::factory::placing::GateRoom as _;
+    use crate::factory::runs::testing::ON_CODEX;
     use crate::factory::worker::StoreView;
 
     fn without_claude(machine: MachineId) -> StoreView {
@@ -1293,6 +1296,31 @@ mod codex_builds {
                 provider,
             });
             assert_eq!(kept(&book.lock(), &view), machines, "{provider:?}");
+        }
+    }
+
+    #[test]
+    fn a_gate_queued_before_a_restart_keeps_the_agent_its_ledger_names() {
+        let machine = MachineId::random();
+        let view = without_claude(machine);
+        for (launch, machines) in [
+            (Some(ON_CODEX), BTreeSet::from([machine])),
+            (None, BTreeSet::new()),
+        ] {
+            let (_dir, store) = open_store();
+            let ledger = ledger(&store, machine, 1, ticking(T0, 1));
+            let id = run(8);
+            let write = |event: &Event| ledger.write(&id, event, &test_cause()).unwrap();
+            write(&Event::StateChanged {
+                from: State::Ready,
+                to: State::Building,
+            });
+            for name in launch.into_iter().chain(["gate-queued 1 gate 5"]) {
+                write(&step(name));
+            }
+            let book = Book::default();
+            super::super::seed(&book, &ledger, ProjectId::random(), id.repo(), "tom").unwrap();
+            assert_eq!(kept(&book.lock(), &view), machines, "{launch:?}");
         }
     }
 }
