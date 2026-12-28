@@ -509,6 +509,7 @@ fn shown(lines: &[Line]) -> Shown {
             _ if line.kind == "unreadable" => continue,
             ("", _) if line.start <= set_at => continue,
             ("", _) if line.pending() => Shown::Waiting,
+            ("", "reviewing") => Shown::Waiting,
             ("", "working") => Shown::Working,
             ("", "idle") | ("Stop", _) => {
                 questions.clear();

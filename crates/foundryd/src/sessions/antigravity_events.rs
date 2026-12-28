@@ -373,6 +373,7 @@ impl Facts {
         }
         match text(line.get("agent_state")) {
             Some("working") => self.set(Activity::Working, Some(started)),
+            Some("reviewing") => self.set(Activity::Asking, Some(started)),
             Some("idle") => self.rest(Some(started)),
             _ => {}
         }
