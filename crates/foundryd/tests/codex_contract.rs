@@ -1334,13 +1334,15 @@ fn removed(inherited: impl Iterator<Item = OsString>, given: &[(String, String)]
 
 fn giving_up_soon(profile: &str) -> String {
     let key = "env_key = \"FOUNDRY_PROVIDER_KEY\"\n";
-    let retries =
-        "request_max_retries = 1\nstream_max_retries = 1\nstream_idle_timeout_ms = 5000\n";
-    let kept: String = profile
-        .split_inclusive('\n')
-        .filter(|line| !line.contains("_max_retries = "))
-        .collect();
-    kept.replace(key, &format!("{key}{retries}"))
+    let retries = if profile.contains("_max_retries = ") {
+        ""
+    } else {
+        "request_max_retries = 1\nstream_max_retries = 1\n"
+    };
+    profile.replace(
+        key,
+        &format!("{key}{retries}stream_idle_timeout_ms = 5000\n"),
+    )
 }
 
 fn answering(decision: &Value) -> String {
@@ -1868,7 +1870,8 @@ mod c4_one_attempt {
     #[test]
     fn a_seat_against_the_stand_in_differs_from_the_shipped_profile_in_the_idle_timeout_only() {
         let shipped = Kind::Seat.fixture();
-        let tested = one_attempt(giving_up_soon(shipped));
+        let tested = giving_up_soon(shipped);
+        assert_eq!(one_attempt(tested.clone()), tested);
         assert!(tested.contains("stream_idle_timeout_ms = 5000\n"));
         assert_eq!(
             tested.replace("stream_idle_timeout_ms = 5000\n", ""),
@@ -2472,8 +2475,9 @@ mod rig {
             }
             assert_eq!(text.contains("sandbox_mode"), kind == Kind::Manual);
             let soon = giving_up_soon(text);
+            let retries = if kind == Kind::Seat { 0 } else { 1 };
             for name in ["request_max_retries", "stream_max_retries"] {
-                let line = format!("{name} = 1\n");
+                let line = format!("{name} = {retries}\n");
                 assert_eq!(soon.matches(name).count(), 1, "{name} in {kind:?}");
                 assert!(soon.contains(&line), "{name} in {kind:?}");
             }

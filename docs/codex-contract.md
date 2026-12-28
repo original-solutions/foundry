@@ -73,7 +73,7 @@ Codex ignores an event name it does not know, and a `-p` whose file is missing, 
 Four things differ from a real session:
 
 - The home folder is a temporary one, with a file at every path the build's profile denies. The temporary folders are under Cargo's `target/tmp`, because `/tmp` is a folder a manual session may write to.
-- Against the stand-in server the profile also sets one retry and an idle timeout of 5 seconds, so that a failure ends in seconds. The texts are recorded with those settings. The tests of "C4, one attempt" keep both retry settings at 0, as a seat's profile ships, so there only the idle timeout differs.
+- Against the stand-in server every profile also sets an idle timeout of 5 seconds, so that a failure ends in seconds. A seat's profile keeps its own retry settings, both 0, so there only the idle timeout differs. The other profiles set one retry. The texts are recorded with those settings. The tests of "C4, one attempt" keep both retry settings at 0 for every profile. The test of a failed call of another kind also sets `model_auto_compact_token_limit = 1`, so that Codex makes such a call.
 - A test that uses the signed-in folder leaves the provider table out of the profile, as the plan pays.
 - The build's profile has no check hook of session-permissions (SP3): the tests try what the profile itself refuses. A seat's profile does have its `apply_patch` refusal.
 
