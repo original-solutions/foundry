@@ -15341,18 +15341,49 @@ mod antigravity_sessions {
 
     struct Agy {
         f: Fixture,
+        held: Option<HeldClock>,
+    }
+
+    struct HeldClock {
+        _until_dropped: std::sync::mpsc::Sender<()>,
+    }
+
+    impl HeldClock {
+        fn new() -> Self {
+            let (sender, dropped) = std::sync::mpsc::channel::<()>();
+            tokio::task::spawn_blocking(move || dropped.recv_timeout(WAIT * 3));
+            Self {
+                _until_dropped: sender,
+            }
+        }
     }
 
     impl Agy {
         async fn new(script: &str) -> Self {
             let agy = Agy {
                 f: Fixture::new(script).await,
+                held: None,
             };
             let auth = agy.f.home.path().join(".gemini/antigravity-cli");
             std::fs::create_dir_all(&auth).unwrap();
             std::fs::write(auth.join("fake-auth-status.json"), r#"{"loggedIn": true}"#).unwrap();
             agy.runs("");
             agy
+        }
+
+        async fn on_a_held_clock(script: &str) -> Self {
+            let held = HeldClock::new();
+            Agy {
+                held: Some(held),
+                ..Self::new(script).await
+            }
+        }
+
+        async fn until_state(&self, id: SessionId, want: SessionState) {
+            until_paused(&format!("the session to be {want:?}"), || {
+                self.f.state(id) == Some(want)
+            })
+            .await;
         }
 
         fn runs(&self, before: &str) {
@@ -15421,7 +15452,7 @@ mod antigravity_sessions {
         }
 
         async fn journaled(&self, id: SessionId, marker: &str) {
-            until(&format!("{marker} in the journal"), || {
+            until_paused(&format!("{marker} in the journal"), || {
                 self.journal(id).contains(marker)
             })
             .await;
@@ -15498,16 +15529,12 @@ mod antigravity_sessions {
     }
 
     async fn a_minute_passes(agy: &Agy, id: SessionId, want: SessionState) {
-        tokio::time::pause();
+        assert!(agy.held.is_some());
         for _ in 0..50 {
             tokio::task::yield_now().await;
         }
         tokio::time::advance(Duration::from_secs(60)).await;
-        until_paused(&format!("{want:?} within a minute"), || {
-            agy.f.state(id) == Some(want)
-        })
-        .await;
-        tokio::time::resume();
+        agy.until_state(id, want).await;
     }
 
     #[tokio::test]
@@ -15737,9 +15764,9 @@ mod antigravity_sessions {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_approval_waits_for_the_person_and_its_answer_works_then_goes_idle() {
-        let agy = Agy::new(
+        let agy = Agy::on_a_held_clock(
             "- wait_prompt
 - approval: touch it
 - wait_line: go
@@ -15749,15 +15776,15 @@ mod antigravity_sessions {
         )
         .await;
         let id = agy.start(Some("fix it")).await;
-        agy.f.until_state(id, SessionState::WaitingForYou).await;
+        agy.until_state(id, SessionState::WaitingForYou).await;
         assert_eq!(agy.said(id), None);
 
         agy.types(id, "y").await;
-        agy.f.until_state(id, SessionState::Working).await;
+        agy.until_state(id, SessionState::Working).await;
         agy.types(id, "go").await;
-        agy.f.until_state(id, SessionState::Idle).await;
+        agy.until_state(id, SessionState::Idle).await;
 
-        until("the last message", || {
+        until_paused("the last message", || {
             agy.said(id).as_deref() == Some("All done.")
         })
         .await;
@@ -15772,12 +15799,12 @@ mod antigravity_sessions {
         assert_eq!(body.account, None);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_approval_whose_post_is_lost_shows_within_a_minute_while_the_terminal_prints() {
-        let mut agy = Agy::new(APPROVAL).await;
+        let mut agy = Agy::on_a_held_clock(APPROVAL).await;
         agy.runs("[ \"$1\" = login ] || (while kill -0 $$; do echo tick; sleep 0.2; done) &");
         let id = agy.start(Some("fix it")).await;
-        agy.f.until_state(id, SessionState::Working).await;
+        agy.until_state(id, SessionState::Working).await;
         agy.loses_posts().await;
 
         agy.types(id, "go").await;
@@ -15790,12 +15817,13 @@ mod antigravity_sessions {
         assert_eq!(agy.f.state(id), Some(SessionState::WaitingForYou));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_idle_whose_post_is_lost_shows_within_a_minute() {
         let mut agy =
-            Agy::new("- wait_prompt\n- wait_line: go\n- cancel\n- wait_line: never\n").await;
+            Agy::on_a_held_clock("- wait_prompt\n- wait_line: go\n- cancel\n- wait_line: never\n")
+                .await;
         let id = agy.start(Some("fix it")).await;
-        agy.f.until_state(id, SessionState::Working).await;
+        agy.until_state(id, SessionState::Working).await;
         agy.loses_posts().await;
 
         agy.types(id, "go").await;
@@ -15805,11 +15833,11 @@ mod antigravity_sessions {
         a_minute_passes(&agy, id, SessionState::Idle).await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_journal_written_later_is_read_on_the_next_minute_too() {
-        let mut agy = Agy::new(APPROVAL).await;
+        let mut agy = Agy::on_a_held_clock(APPROVAL).await;
         let id = agy.start(Some("fix it")).await;
-        agy.f.until_state(id, SessionState::Working).await;
+        agy.until_state(id, SessionState::Working).await;
         agy.loses_posts().await;
         agy.types(id, "go").await;
         agy.journaled(id, r#""tool_confirmation_pending":true"#)
@@ -15826,9 +15854,9 @@ mod antigravity_sessions {
     }
 
     async fn restarted_before(script: &str, marker: &str, want: SessionState) -> (Agy, SessionId) {
-        let mut agy = Agy::new(script).await;
+        let mut agy = Agy::on_a_held_clock(script).await;
         let id = agy.start(Some("fix it")).await;
-        agy.f.until_state(id, SessionState::Working).await;
+        agy.until_state(id, SessionState::Working).await;
         agy.loses_posts().await;
         agy.types(id, "go").await;
         agy.journaled(id, marker).await;
@@ -15843,7 +15871,7 @@ mod antigravity_sessions {
         (agy, id)
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_daemon_restarted_before_it_reads_an_approval_waits_for_the_person() {
         let (agy, id) = restarted_before(
             APPROVAL,
@@ -15855,7 +15883,7 @@ mod antigravity_sessions {
         assert_eq!(agy.said(id), None);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_daemon_restarted_before_it_reads_an_idle_is_idle() {
         let (agy, id) = restarted_before(
             "- wait_prompt\n- wait_line: go\n- cancel\n- wait_line: never\n",
@@ -15866,7 +15894,7 @@ mod antigravity_sessions {
         assert_eq!(agy.count(id, StepKind::Done), 0);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_daemon_restarted_before_it_reads_a_stop_is_idle_with_one_last_message() {
         let (mut agy, id) = restarted_before(
             "- wait_prompt\n- wait_line: go\n- stop: {last_assistant_message: All done.}\n- wait_line: never\n",
@@ -15898,17 +15926,19 @@ mod antigravity_sessions {
         assert!(conversation.is_some_and(|id_| agy.journal(id).contains(&id_)));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_stuck_session_takes_the_state_of_the_next_line() {
-        let mut agy = Agy::new(APPROVAL).await;
+        let mut agy = Agy::on_a_held_clock(APPROVAL).await;
         let id = agy.start(Some("fix it")).await;
-        agy.f.until_state(id, SessionState::Working).await;
+        agy.until_state(id, SessionState::Working).await;
         agy.loses_posts().await;
         agy.types(id, "go").await;
         agy.journaled(id, r#""tool_confirmation_pending":true"#)
             .await;
         agy.printed(id, "Allow this command?").await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(300)))
+            .await
+            .unwrap();
         let live = agy.f.sessions.inner.live(id).unwrap();
         agy.f
             .sessions
