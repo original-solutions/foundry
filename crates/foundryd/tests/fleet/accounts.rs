@@ -119,6 +119,7 @@ impl Served {
              here=$(dirname \"$0\")\n\
              case \"$1 $2\" in\n\
              \"auth login\")\n\
+               while [ -f \"$here/waits\" ]; do sleep 0.05; done\n\
                cp \"$here/answer\" \"$CLAUDE_CONFIG_DIR/status.json\"\n\
                printf 'signed in\\n'\n\
                exit 0 ;;\n\
@@ -220,6 +221,23 @@ impl Served {
             marking,
             secrets,
         }
+    }
+
+    fn waits(&self) {
+        std::fs::write(self.data.path().join("bin").join("waits"), "").unwrap();
+    }
+
+    fn goes_on(&self) {
+        std::fs::remove_file(self.data.path().join("bin").join("waits")).unwrap();
+    }
+
+    fn terminals_held(&self) -> usize {
+        std::fs::read_dir(self.data.path().join("terminals").join("held")).map_or(0, |entries| {
+            entries
+                .flatten()
+                .filter(|entry| entry.path().extension().is_some_and(|end| end == "sock"))
+                .count()
+        })
     }
 
     fn accounts(&self) -> PathBuf {
@@ -480,6 +498,85 @@ async fn a_sign_in_naming_a_peer_older_than_accounts_is_503_and_never_dialled() 
     }
     assert_eq!(dials.load(Ordering::SeqCst), 0, "a link was dialled");
     assert!(!served.accounts().exists());
+}
+
+mod cancelled_sign_in {
+    use foundryd::accounts::NOT_SIGNED_IN;
+
+    use super::*;
+
+    fn path(machine: MachineId, sign_in: &str) -> String {
+        format!("/api/machines/{machine}/accounts/sign-in/{sign_in}/cancel")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sign_in_on_another_machine_is_cancelled_through_this_one_and_its_terminal_ends() {
+        let fleet = Fleet::start_coordinated(2);
+        let (a, b) = (&fleet.daemons[0], &fleet.daemons[1]);
+        let on_a = Served::of(a, "a@example.com").await;
+        let on_b = Served::of(b, "b@example.com").await;
+        until(WAIT, "A links to B", || {
+            a.peers.linked().contains(&b.id) && a.peers.online().contains(&b.id)
+        })
+        .await;
+        on_b.waits();
+        let (sign_in, _terminal) = on_a.sign_in(b.id).await;
+        until(WAIT, "B holds the sign-in's terminal", || {
+            on_b.terminals_held() == 1
+        })
+        .await;
+        assert_eq!(on_a.terminals_held(), 0);
+        assert!(on_b.accounts().join(&sign_in).is_dir());
+
+        let (status, text) = on_a.post(&path(b.id, &sign_in), "").await;
+
+        assert_eq!(status, 200, "{text}");
+        assert_eq!(
+            on_a.ended(b.id, &sign_in).await,
+            serde_json::json!({ "state": "failed", "reason": NOT_SIGNED_IN })
+        );
+        until(WAIT, "the terminal is gone from B", || {
+            on_b.terminals_held() == 0
+        })
+        .await;
+        assert!(!on_b.accounts().join(&sign_in).exists());
+        assert!(accounts_held(b).is_empty());
+        assert!(order(b).is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_cancel_that_names_an_ended_or_unknown_sign_in_on_another_machine_changes_nothing() {
+        let fleet = Fleet::start_coordinated(2);
+        let (a, b) = (&fleet.daemons[0], &fleet.daemons[1]);
+        let on_a = Served::of(a, "a@example.com").await;
+        let on_b = Served::of(b, "b@example.com").await;
+        until(WAIT, "A links to B", || {
+            a.peers.linked().contains(&b.id) && a.peers.online().contains(&b.id)
+        })
+        .await;
+        let (sign_in, _terminal) = on_a.sign_in(b.id).await;
+        assert_eq!(on_a.ended(b.id, &sign_in).await, signed_in("b@example.com"));
+        let held = accounts_held(b);
+        assert_eq!(held.len(), 1, "{held:?}");
+        on_b.waits();
+        let (running, _terminal) = on_a.sign_in(b.id).await;
+
+        let unknown = uuid::Uuid::new_v4().to_string();
+        let (status, text) = on_a.post(&path(b.id, &unknown), "").await;
+        assert_eq!(status, 404, "{text}");
+        assert!(text.contains(&unknown), "{text}");
+        let (status, text) = on_a.post(&path(b.id, &sign_in), "").await;
+        assert_eq!(status, 409, "{text}");
+
+        assert_eq!(on_a.ended(b.id, &sign_in).await, signed_in("b@example.com"));
+        assert_eq!(accounts_held(b), held);
+        assert!(on_b.accounts().join(&sign_in).is_dir());
+        on_b.goes_on();
+        assert_eq!(
+            on_a.ended(b.id, &running).await,
+            serde_json::json!({ "state": "duplicate", "email": "b@example.com" })
+        );
+    }
 }
 
 mod provider_keys {

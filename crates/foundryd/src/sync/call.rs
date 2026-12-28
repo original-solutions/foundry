@@ -121,6 +121,7 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         ["", "api", "machines", _, "storage" | "cleanups"] => STORAGE_SINCE,
         ["", "api", "machines", _, "accounts", "sign-in"]
         | ["", "api", "machines", _, "accounts", "sign-in", _]
+        | ["", "api", "machines", _, "accounts", "sign-in", _, "cancel"]
         | ["", "api", "machines", _, "secrets", "clear"] => ACCOUNTS_SINCE,
         ["", "api", "machines", _, "accounts", "key"] => AGENT_PROVIDERS_SINCE,
         // A project's host setting, which only a build at the hosts' protocol serves.
@@ -1810,6 +1811,16 @@ mod tests {
         use foundry_proto::messages::ACCOUNTS_SINCE;
 
         use super::*;
+
+        #[test]
+        fn a_cancel_needs_accounts_since_as_its_sign_in_does() {
+            let path = format!(
+                "/api/machines/{}/accounts/sign-in/{}/cancel",
+                uuid::Uuid::new_v4(),
+                uuid::Uuid::new_v4()
+            );
+            assert_eq!(needs(&path, b""), ACCOUNTS_SINCE);
+        }
 
         #[test]
         fn a_machines_sign_in_and_its_outcome_need_accounts_since() {

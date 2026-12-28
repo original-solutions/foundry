@@ -272,10 +272,14 @@ const oneSignIn = (machine: string, signIn: string) => `${signInPath(machine)}/$
 
 export const signInOutcome = (machine: string, signIn: string) => answer<SignInOutcome>(oneSignIn(machine, signIn));
 
-export async function cancelSignIn(machine: string, signIn: string): Promise<void> {
-  const { status, json } = await post(`${oneSignIn(machine, signIn)}/cancel`);
-  if (status !== 200 && status !== 404) throw refused(status, json);
+const cancelSettled = [200, 404, 409];
+
+export async function cancelAt(path: string): Promise<void> {
+  const { status, json } = await post(`${path}/cancel`);
+  if (!cancelSettled.includes(status)) throw refused(status, json);
 }
+
+export const cancelSignIn = (machine: string, signIn: string) => cancelAt(oneSignIn(machine, signIn));
 
 export const words: Record<AccountStatus, string> = {
   ready: "Ready",

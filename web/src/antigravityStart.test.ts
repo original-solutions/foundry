@@ -165,6 +165,11 @@ describe("cancelSignIn", () => {
     await expect(cancelSignIn("m1", "s1")).resolves.toBeUndefined();
   });
 
+  it("has nothing left to end when the sign-in finished", async () => {
+    mockFetch(json(409, { error: "it is too late to cancel this sign-in" }));
+    await expect(cancelSignIn("m1", "s1")).resolves.toBeUndefined();
+  });
+
   it("fails when the machine was not asked", async () => {
     mockFetch(json(503, { error: "m1 is not reachable." }));
     await expect(cancelSignIn("m1", "s1")).rejects.toThrow("m1 is not reachable.");
