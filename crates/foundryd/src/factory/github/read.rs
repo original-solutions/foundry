@@ -1627,7 +1627,7 @@ struct RawAttempt {
     run_attempt: Option<u64>,
 }
 
-fn actions_job(repo: &str, url: &str) -> Option<(u64, u64)> {
+pub(crate) fn actions_job(repo: &str, url: &str) -> Option<(u64, u64)> {
     if !crate::git_auth::github_page(url) {
         return None;
     }
@@ -1823,6 +1823,14 @@ pub fn pull_to_merge<G: Gh + ?Sized>(
 pub struct RunPull {
     pub number: u64,
     pub base_ref: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct PullRun {
+    pub id: u64,
+    pub status: String,
+    pub conclusion: Option<String>,
+    pub run_attempt: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

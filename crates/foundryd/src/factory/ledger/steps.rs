@@ -637,6 +637,11 @@ pub enum Step {
         generation: u64,
         ms: u64,
     },
+    CiRerunning {
+        attempt: u32,
+        run: u64,
+        run_attempt: u32,
+    },
     ChecksSpent {
         ms: u64,
     },
@@ -1605,6 +1610,18 @@ fn parse_gate(text: &str) -> Option<Step> {
                 ms: canonical(ms)?,
             })
         }
+        ("ci-rerunning", Some(rest)) => {
+            let mut part = rest.split(' ');
+            let (attempt, run, run_attempt) = (part.next()?, part.next()?, part.next()?);
+            if part.next().is_some() {
+                return None;
+            }
+            Some(Step::CiRerunning {
+                attempt: canonical(attempt)?,
+                run: canonical(run)?,
+                run_attempt: canonical(run_attempt)?,
+            })
+        }
         ("checks-spent", Some(ms)) => Some(Step::ChecksSpent { ms: canonical(ms)? }),
         ("gate-created", Some(rest)) => {
             let (k, workspace) = rest.split_once(' ')?;
@@ -2425,6 +2442,11 @@ impl fmt::Display for Step {
                 generation,
                 ms,
             } => write!(f, "checks-rereading {attempt} {generation} {ms}"),
+            Step::CiRerunning {
+                attempt,
+                run,
+                run_attempt,
+            } => write!(f, "ci-rerunning {attempt} {run} {run_attempt}"),
             Step::ChecksSpent { ms } => write!(f, "checks-spent {ms}"),
             Step::GateResultsCommenting { above: None } => f.write_str("gate-results-commenting"),
             Step::GateResultsCommenting { above: Some(above) } => {
@@ -2957,6 +2979,7 @@ mod tests {
                 Step::CiWaiting { .. } => "CiWaiting",
                 Step::ChecksWaiting { .. } => "ChecksWaiting",
                 Step::ChecksRereading { .. } => "ChecksRereading",
+                Step::CiRerunning { .. } => "CiRerunning",
                 Step::ChecksSpent { .. } => "ChecksSpent",
                 Step::GateResultsCommenting { .. } => "GateResultsCommenting",
                 Step::GateResultsPosted => "GateResultsPosted",
@@ -3109,7 +3132,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 136);
+            assert_eq!(distinct.len(), 137);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -3610,6 +3633,11 @@ mod tests {
                     generation: 1,
                     ms: 60000,
                 },
+                Step::CiRerunning {
+                    attempt: 2,
+                    run: 71,
+                    run_attempt: 1,
+                },
                 Step::ChecksSpent { ms: 600000 },
                 Step::GateResultsCommenting { above: None },
                 Step::GateResultsCommenting { above: Some(9) },
@@ -3807,7 +3835,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 136);
+            assert_eq!(named.len(), 137);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -5018,6 +5046,8 @@ pub(crate) mod gate_forms {
         ("ChecksWaiting", "checks-waiting 2 123"),
         ("ChecksRereading", "checks-rereading 1 1 0"),
         ("ChecksRereading", "checks-rereading 2 7 1800000"),
+        ("CiRerunning", "ci-rerunning 2 71 1"),
+        ("CiRerunning", "ci-rerunning 3 37123456789 2"),
         ("ChecksSpent", "checks-spent 0"),
         ("ChecksSpent", "checks-spent 600000"),
         ("GateResultsCommenting", "gate-results-commenting"),
@@ -5369,6 +5399,12 @@ pub(crate) mod gate_forms {
         ("ChecksRereading", "checks-rereading 01 2 3"),
         ("ChecksRereading", "checks-rereading 1 x 3"),
         ("ChecksRereading", "checks-rereading 1 2 3 "),
+        ("CiRerunning", "ci-rerunning"),
+        ("CiRerunning", "ci-rerunning 2 71"),
+        ("CiRerunning", "ci-rerunning 2 71 1 1"),
+        ("CiRerunning", "ci-rerunning 02 71 1"),
+        ("CiRerunning", "ci-rerunning 2 x 1"),
+        ("CiRerunning", "ci-rerunning 2 71 1 "),
         ("ChecksSpent", "checks-spent"),
         ("ChecksSpent", "checks-spent "),
         ("ChecksSpent", "checks-spent 01"),

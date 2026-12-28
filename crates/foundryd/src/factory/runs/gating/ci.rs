@@ -10,7 +10,8 @@ use super::{
 };
 use crate::factory::gate;
 use crate::factory::github::{
-    CheckState, CheckStatus, Mergeable, PullRequest, Tracker, TrackerError,
+    CheckState, CheckStatus, Mergeable, OtherKind, PullRequest, PullRun, Tracker, TrackerError,
+    actions_job,
 };
 use crate::factory::ledger::cut_output;
 use crate::factory::ledger::events::Event;
@@ -30,6 +31,43 @@ pub(super) struct Gated {
     pub(super) base: String,
     pub(super) setup_output: Option<String>,
     pub(super) runs: GateRuns,
+}
+
+#[derive(Default)]
+struct CancelledRuns {
+    restart: Vec<(PullRun, bool)>,
+    going: BTreeSet<u64>,
+}
+
+impl CancelledRuns {
+    fn explains_every_failure(&self, repo: &str, checks: &[CheckStatus]) -> bool {
+        checks
+            .iter()
+            .filter(|check| check.state == CheckState::Failed)
+            .all(|check| self.explains(repo, check))
+    }
+
+    fn explains(&self, repo: &str, check: &CheckStatus) -> bool {
+        let cancelled = check.conclusion == "cancelled";
+        match check.url.as_deref().and_then(|url| actions_job(repo, url)) {
+            Some((id, _)) => {
+                self.restart.iter().any(|(run, _)| run.id == id)
+                    || cancelled && self.going.contains(&id)
+            }
+            None => cancelled && !(self.restart.is_empty() && self.going.is_empty()),
+        }
+    }
+}
+
+fn is_refusal(error: &TrackerError) -> bool {
+    matches!(
+        error,
+        TrackerError::NotFound { .. }
+            | TrackerError::Other {
+                kind: OtherKind::Failed | OtherKind::InvalidArgument | OtherKind::Parse,
+                ..
+            }
+    )
 }
 
 const REREAD_FLOOR: Duration = Duration::from_secs(5 * 60);
@@ -329,12 +367,21 @@ impl Gate<'_, '_> {
         };
         let read = checks_read(&wait.sha, &checks, true);
         let step = match checks_say(&checks) {
-            ChecksSay::Passed => return Ok(Ok((checks, read))),
+            ChecksSay::Passed => {
+                if self
+                    .rerun_what_a_send_back_cancelled(log, attempt, &wait.sha)?
+                    .is_none()
+                    || self.wait_ran_out(budget, attempt)?
+                {
+                    return Ok(Ok((checks, read)));
+                }
+                GateStep::ChecksPending
+            }
             ChecksSay::Failed => {
                 if let Some(step) = self.ci_reread(seen, log, budget, wait)? {
                     return Ok(Err(step));
                 }
-                if self.rerun_what_a_send_back_cancelled(log, wait) {
+                if self.failures_can_change(log, wait, &checks)? {
                     self.checks_pending(budget, attempt, &checks, read)?
                 } else {
                     let names = failed_names(&checks);
@@ -346,7 +393,7 @@ impl Gate<'_, '_> {
                     .iter()
                     .any(|check| check.state == CheckState::Missing)
                 {
-                    self.rerun_what_a_send_back_cancelled(log, wait);
+                    self.rerun_what_a_send_back_cancelled(log, attempt, &wait.sha)?;
                 }
                 self.checks_pending(budget, attempt, &checks, read)?
             }
@@ -354,38 +401,136 @@ impl Gate<'_, '_> {
         Ok(Err(step))
     }
 
-    fn rerun_what_a_send_back_cancelled(&self, log: &Log, wait: &CiWaiting) -> bool {
-        let failed_before: BTreeSet<u32> = log
-            .ci
-            .iter()
-            .map(|(earlier, _)| earlier)
-            .filter(|earlier| {
-                earlier.attempt < wait.attempt
-                    && earlier.sha.eq_ignore_ascii_case(&wait.sha)
-                    && log.failing.contains_key(&earlier.attempt)
-            })
-            .map(|earlier| earlier.attempt)
-            .collect();
-        let Ok(up_to_attempt @ 1..) = u32::try_from(failed_before.len()) else {
-            return false;
-        };
-        let Ok(tracker) = self.ctx.tracker() else {
-            return false;
-        };
-        match tracker.rerun_cancelled_pull_runs(self.ctx.repo(), &wait.sha, up_to_attempt) {
-            Ok(going) => going > 0,
+    fn failures_can_change(
+        &self,
+        log: &Log,
+        wait: &CiWaiting,
+        checks: &[CheckStatus],
+    ) -> Result<bool, RunError> {
+        let mut cancelled = match self.cancelled_runs(log, wait.attempt, &wait.sha)? {
+            Ok(Some(cancelled)) => cancelled,
+            Ok(None) => return Ok(false),
             Err(error) => {
-                let error = crate::secrets::redact(&error.to_string());
-                tracing::warn!(
-                    project = %self.ctx.project.id,
-                    run = %self.run,
-                    sha = wait.sha,
-                    "factory: the pull request's cancelled workflow runs could not be started \
-                     again: {error}"
-                );
-                false
+                self.warn_not_rerun(&wait.sha, &error);
+                return Ok(!is_refusal(&error));
+            }
+        };
+        let repo = self.ctx.repo();
+        if !cancelled.explains_every_failure(repo, checks) {
+            return Ok(false);
+        }
+        self.start_again(wait.attempt, &wait.sha, &mut cancelled)?;
+        Ok(cancelled.explains_every_failure(repo, checks))
+    }
+
+    pub(super) fn failures_were_cancelled(
+        &self,
+        log: &Log,
+        attempt: u32,
+        sha: &str,
+        checks: &[CheckStatus],
+    ) -> Result<bool, RunError> {
+        match self.cancelled_runs(log, attempt, sha)? {
+            Ok(cancelled) => Ok(cancelled.is_some_and(|cancelled| {
+                cancelled.explains_every_failure(self.ctx.repo(), checks)
+            })),
+            Err(error) if is_refusal(&error) => {
+                self.warn_not_rerun(sha, &error);
+                Ok(false)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub(super) fn rerun_what_a_send_back_cancelled(
+        &self,
+        log: &Log,
+        attempt: u32,
+        sha: &str,
+    ) -> Result<Option<TrackerError>, RunError> {
+        match self.cancelled_runs(log, attempt, sha)? {
+            Ok(Some(mut cancelled)) => self.start_again(attempt, sha, &mut cancelled),
+            Ok(None) => Ok(None),
+            Err(error) => {
+                self.warn_not_rerun(sha, &error);
+                Ok(Some(error).filter(|error| !is_refusal(error)))
             }
         }
+    }
+
+    fn cancelled_runs(
+        &self,
+        log: &Log,
+        attempt: u32,
+        sha: &str,
+    ) -> Result<Result<Option<CancelledRuns>, TrackerError>, RunError> {
+        let failed_before = log.ci.iter().any(|(earlier, _)| {
+            earlier.attempt < attempt
+                && earlier.sha.eq_ignore_ascii_case(sha)
+                && log.failing.contains_key(&earlier.attempt)
+        });
+        if !failed_before {
+            return Ok(Ok(None));
+        }
+        let runs = match self.ctx.tracker()?.newest_pull_runs(self.ctx.repo(), sha) {
+            Ok(runs) => runs,
+            Err(error) => return Ok(Err(error)),
+        };
+        let mut cancelled = CancelledRuns::default();
+        for run in runs {
+            let started = log.reruns.get(&(attempt, run.id));
+            if run.status != "completed" {
+                cancelled.going.insert(run.id);
+            } else if run.conclusion.as_deref() == Some("cancelled")
+                && started.is_none_or(|&of| of >= run.run_attempt)
+            {
+                let recorded = started == Some(&run.run_attempt);
+                cancelled.restart.push((run, recorded));
+            }
+        }
+        Ok(Ok(Some(cancelled)))
+    }
+
+    fn start_again(
+        &self,
+        attempt: u32,
+        sha: &str,
+        cancelled: &mut CancelledRuns,
+    ) -> Result<Option<TrackerError>, RunError> {
+        let mut unanswered = None;
+        for (run, recorded) in std::mem::take(&mut cancelled.restart) {
+            if !recorded {
+                self.write(
+                    &Step::CiRerunning {
+                        attempt,
+                        run: run.id,
+                        run_attempt: run.run_attempt,
+                    },
+                    "ci-rerunning",
+                    Some(attempt),
+                )?;
+            }
+            if let Err(error) = self.ctx.tracker()?.rerun_pull_run(self.ctx.repo(), run.id) {
+                self.warn_not_rerun(sha, &error);
+                if is_refusal(&error) {
+                    continue;
+                }
+                unanswered = Some(error);
+            }
+            cancelled.restart.push((run, true));
+        }
+        Ok(unanswered)
+    }
+
+    fn warn_not_rerun(&self, sha: &str, error: &TrackerError) {
+        let error = crate::secrets::redact(&error.to_string());
+        tracing::warn!(
+            project = %self.ctx.project.id,
+            run = %self.run,
+            sha,
+            "factory: the pull request's cancelled workflow runs could not be started again: \
+             {error}"
+        );
     }
 
     fn read_pull(

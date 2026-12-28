@@ -19,7 +19,7 @@ use super::read::{
     CheckState, CheckStatus, CommitShape, ComparedFile, Comparison, EditEntry, EditHistory,
     FactoryIdentity, Feedback, InstructorWords, IssueDetail, IssueLabels, IssueSnapshot,
     IssueSummary, LabelChange, LabelName, Listing, MAX_COMPARED_FILES, MergeState, Mergeable,
-    MergedHold, MergedPull, OpenPullRequest, PullChange, PullFile, PullHead, PullRequest,
+    MergedHold, MergedPull, OpenPullRequest, PullChange, PullFile, PullHead, PullRequest, PullRun,
     PullSummary, PullToMerge, RefAsked, RefCheck, RefJob, RefRun, ReviewState, RulesetView,
     SnapshotIssue, Timeline, TimelineNode, WordsRead, WorkflowRun, edited_since, factory_state,
     full_id, is_instructor, judge_approval, judge_claimed_approval, judge_merged_hold, plain_label,
@@ -189,7 +189,7 @@ impl TextChecked {
 }
 
 impl Tracker for TextChecked {
-    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs);
+    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, newest_pull_runs, rerun_pull_run);
 
     fn default_branch(&self, _: &str) -> Result<String, TrackerError> {
         Ok("main".into())
@@ -303,7 +303,8 @@ pub enum Op {
     QueueRefs,
     RefChecks,
     CancelPullRuns,
-    RerunCancelledPullRuns,
+    NewestPullRuns,
+    RerunPullRun,
 }
 
 impl Op {
@@ -338,8 +339,9 @@ impl Op {
             | Op::CommitTree
             | Op::SetPullLabel
             | Op::CancelPullRuns
-            | Op::RerunCancelledPullRuns => true,
+            | Op::RerunPullRun => true,
             Op::Snapshot
+            | Op::NewestPullRuns
             | Op::ListIssues
             | Op::Issue
             | Op::IssueLabels
@@ -1010,7 +1012,7 @@ struct Hub {
     holds: Vec<Hold>,
     hooks: Vec<Hook>,
     cancelled_pull_runs: Vec<(String, String)>,
-    rerun_pull_runs: Vec<(String, String, u32)>,
+    rerun_pull_runs: Vec<(String, u64)>,
 }
 
 type HookRun = Box<dyn FnOnce(&FakeGitHub) + Send>;
@@ -1673,7 +1675,7 @@ impl FakeGitHub {
         self.lock().cancelled_pull_runs.clone()
     }
 
-    pub fn rerun_pull_runs(&self) -> Vec<(String, String, u32)> {
+    pub fn rerun_pull_runs(&self) -> Vec<(String, u64)> {
         self.lock().rerun_pull_runs.clone()
     }
 
@@ -2970,22 +2972,17 @@ impl Tracker for FakeGitHub {
         })
     }
 
-    fn rerun_cancelled_pull_runs(
-        &self,
-        repo: &str,
-        sha: &str,
-        up_to_attempt: u32,
-    ) -> Result<usize, TrackerError> {
-        self.call(
-            Op::RerunCancelledPullRuns,
-            format!("{repo} {sha} {up_to_attempt}"),
-            || {
-                self.lock()
-                    .rerun_pull_runs
-                    .push((repo.to_owned(), sha.to_owned(), up_to_attempt));
-                Ok(0)
-            },
-        )
+    fn newest_pull_runs(&self, repo: &str, sha: &str) -> Result<Vec<PullRun>, TrackerError> {
+        self.call(Op::NewestPullRuns, format!("{repo} {sha}"), || {
+            Ok(Vec::new())
+        })
+    }
+
+    fn rerun_pull_run(&self, repo: &str, id: u64) -> Result<(), TrackerError> {
+        self.call(Op::RerunPullRun, format!("{repo} {id}"), || {
+            self.lock().rerun_pull_runs.push((repo.to_owned(), id));
+            Ok(())
+        })
     }
 }
 
@@ -3262,7 +3259,7 @@ mod fake_tracker_as_gh {
     }
 
     impl Tracker for Labelled {
-        crate::factory::github::forward_tracker!(fake => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs);
+        crate::factory::github::forward_tracker!(fake => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, instructor_words, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, newest_pull_runs, rerun_pull_run);
 
         fn label_names(&self, _: &str) -> Result<Vec<String>, TrackerError> {
             Ok(State::ALL
@@ -4097,7 +4094,7 @@ mod fake_github_typed_calls {
                 OpenPullRequest, PostComment, CommentOnPr, UpsertStatusComment, PostClaim,
                 DirectorPost, DirectorMoveLabel, CouncilPost,
                 CreateQueueRef, DeleteQueueRef, MergeIntoQueueRef, CommitTree, SetPullLabel,
-                CancelPullRuns, RerunCancelledPullRuns;
+                CancelPullRuns, RerunPullRun;
             reads:
                 Snapshot, ListIssues, Issue, IssueLabels, Approval, ClaimedApproval, TextCheck,
                 TextEditedSince, MergedHold, OpenBlockers, TextBlockers, ActivitySince, PrFeedback, PullRequest,
@@ -4106,7 +4103,7 @@ mod fake_github_typed_calls {
                 ReviewState, InstructorWrote, InstructorWords,
                 SquashMessage, DefaultBranch, BranchTip, FileAt, IssueComments,
                 LabelNames, NewestOwn, DirectorComments, TypedComments, CouncilMarked,
-                CommitShape, CompareCommits, HasPullLabel, QueueRefs, RefChecks,
+                CommitShape, CompareCommits, HasPullLabel, QueueRefs, RefChecks, NewestPullRuns,
         )
         .filter(|(op, writes)| op.writes() != *writes)
         .map(|(op, _)| op)
@@ -5937,27 +5934,34 @@ mod cancel_pull_runs {
     #[test]
     fn a_rerun_is_recorded_unless_it_is_set_to_fail() {
         let hub = FakeGitHub::new("tom", Arc::new(str::to_owned));
-        hub.fail(Op::RerunCancelledPullRuns, 1);
-        hub.rerun_cancelled_pull_runs(REPO, SHA, 2).unwrap_err();
+        hub.fail(Op::RerunPullRun, 1);
+        hub.rerun_pull_run(REPO, 71).unwrap_err();
         assert_eq!(hub.rerun_pull_runs(), []);
-        assert_eq!(hub.rerun_cancelled_pull_runs(REPO, SHA, 2), Ok(0));
-        assert_eq!(hub.rerun_pull_runs(), [(REPO.into(), SHA.into(), 2)]);
+        assert_eq!(hub.rerun_pull_run(REPO, 71), Ok(()));
+        assert_eq!(hub.rerun_pull_runs(), [(REPO.into(), 71)]);
         assert_eq!(
             hub.writes(),
-            [(); 2].map(|()| (Op::RerunCancelledPullRuns, format!("{REPO} {SHA} 2")))
+            [(); 2].map(|()| (Op::RerunPullRun, format!("{REPO} 71")))
         );
     }
 
     #[test]
-    fn a_hiding_tracker_passes_a_rerun_on() {
+    fn a_hiding_tracker_passes_a_rerun_and_its_listing_on() {
         let hub = Arc::new(FakeGitHub::new("tom", Arc::new(str::to_owned)));
         let hiding = Hiding::new(hub.clone(), Arc::new(str::to_owned));
-        assert_eq!(hiding.rerun_cancelled_pull_runs(REPO, SHA, 2), Ok(0));
-        assert_eq!(hub.rerun_pull_runs(), [(REPO.into(), SHA.into(), 2)]);
+        assert_eq!(hiding.newest_pull_runs(REPO, SHA), Ok(Vec::new()));
+        assert_eq!(hiding.rerun_pull_run(REPO, 71), Ok(()));
+        assert_eq!(
+            hub.calls(),
+            [
+                (Op::NewestPullRuns, format!("{REPO} {SHA}")),
+                (Op::RerunPullRun, format!("{REPO} 71")),
+            ]
+        );
     }
 
     #[test]
-    fn a_text_checked_tracker_passes_a_rerun_on() {
+    fn a_text_checked_tracker_passes_a_rerun_and_its_listing_on() {
         let runs = serde_json::json!([{
             "id": 7,
             "status": "completed",
@@ -5968,6 +5972,8 @@ mod cancel_pull_runs {
         }]);
         let gh = FakeTracker::answering([Answer::ok(runs.to_string()), Answer::ok("{}")]);
         let checked = TextChecked::new(gh, None, TextCheck::Unchanged);
-        assert_eq!(checked.rerun_cancelled_pull_runs(REPO, SHA, 1), Ok(1));
+        let listed = checked.newest_pull_runs(REPO, SHA).unwrap();
+        assert_eq!(listed.iter().map(|run| run.id).collect::<Vec<_>>(), [7]);
+        assert_eq!(checked.rerun_pull_run(REPO, 7), Ok(()));
     }
 }

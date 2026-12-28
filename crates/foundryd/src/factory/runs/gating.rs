@@ -1197,6 +1197,7 @@ struct Log {
     reread: BTreeSet<u32>,
     checks_spent: Duration,
     reread_since: Option<(u64, u64)>,
+    reruns: BTreeMap<(u32, u64), u32>,
     passed: BTreeMap<u32, (String, u32)>,
     kept_checks: BTreeMap<u32, Vec<String>>,
     ruled_from: BTreeMap<u32, u32>,
@@ -1715,6 +1716,13 @@ impl Log {
             }
             Step::ChecksRereading { generation, ms, .. } => {
                 self.reread_since = Some((generation, ms));
+            }
+            Step::CiRerunning {
+                attempt,
+                run,
+                run_attempt,
+            } => {
+                self.reruns.insert((attempt, run), run_attempt);
             }
             Step::ChecksSpent { ms } => {
                 self.checks_spent = Duration::from_millis(ms);
@@ -3287,6 +3295,7 @@ impl Gate<'_, '_> {
                 return Ok(None);
             }
             if let Some((_, n)) = log.passed_root(ruled.from) {
+                self.rerun_before_a_ruled_pass(log, ruled.attempt, &ruled.head)?;
                 self.write(
                     &Step::GatePassed {
                         sha: ruled.head.clone(),
@@ -3401,6 +3410,7 @@ impl Gate<'_, '_> {
         )?;
         match (passed_n, ci_base) {
             (Some(n), _) => {
+                self.rerun_before_a_ruled_pass(log, attempt, &head)?;
                 self.write(
                     &Step::GatePassed { sha: head, n },
                     "gate-passed",
@@ -4397,7 +4407,27 @@ impl Gate<'_, '_> {
             return Ok(false);
         }
         let checks = self.read_checks(log.is_ci(prev), head, required)?;
-        Ok(checks_say(&checks) != ChecksSay::Failed)
+        if checks_say(&checks) != ChecksSay::Failed {
+            return Ok(true);
+        }
+        Ok(self.gates_in_ci()
+            && log.is_ci(prev)
+            && self.failures_were_cancelled(log, prev + 1, head, &checks)?)
+    }
+
+    fn rerun_before_a_ruled_pass(
+        &self,
+        log: &Log,
+        attempt: u32,
+        head: &str,
+    ) -> Result<(), RunError> {
+        if !self.gates_in_ci() {
+            return Ok(());
+        }
+        match self.rerun_what_a_send_back_cancelled(log, attempt, head)? {
+            Some(error) => Err(error.into()),
+            None => Ok(()),
+        }
     }
 
     fn tip_is(&self, pull: &PullRequest, head: &str) -> Result<bool, RunError> {

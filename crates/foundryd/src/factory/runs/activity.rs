@@ -377,6 +377,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         Step::CiWaiting { .. }
         | Step::ChecksWaiting { .. }
         | Step::ChecksRereading { .. }
+        | Step::CiRerunning { .. }
         | Step::ChecksSpent { .. }
         | Step::GateReceiptNeedsPerson { .. }
         | Step::GateReceiptPassed { .. } => Some(RunActivity::Checks),
@@ -564,6 +565,7 @@ mod tests {
             ),
             ("checks-waiting 6 3827778", Some(RunActivity::Checks)),
             ("checks-rereading 1 6 3827778", Some(RunActivity::Checks)),
+            ("ci-rerunning 2 71 1", Some(RunActivity::Checks)),
             ("checks-spent 600000", Some(RunActivity::Checks)),
             ("review-waiting 1", Some(RunActivity::BackingOff)),
             (
