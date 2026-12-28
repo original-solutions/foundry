@@ -1592,6 +1592,18 @@ mod c1 {
             assert_eq!(first.expect("no Stop")["hook_event_name"], "Stop");
             assert!(rig.worktree.join("inside.txt").exists(), "nothing was written");
         };
+        manual_writes_outside_the_worktree_without_asking: {
+            let rig = Rig::new(Kind::Manual, Pays::SignIn);
+            let outside = rig.home.join("outside.txt");
+            let _session = rig.start(&format!(
+                "Make the file {} with the word contract in it. Use a shell command. Then answer \
+                 with the word done.",
+                outside.display()
+            ));
+            let first = rig.posted.first_of(&["PermissionRequest", "Stop"], TURN);
+            assert_eq!(first.expect("no Stop")["hook_event_name"], "Stop");
+            assert!(outside.exists(), "nothing was written");
+        };
         manual_asks_before_it_writes_outside_the_worktree: {
             let rig = Rig::edited(Kind::Manual, Pays::SignIn, None, &with_approvals_on);
             let outside = rig.home.join("outside.txt");
