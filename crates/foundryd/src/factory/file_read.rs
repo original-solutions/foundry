@@ -1009,14 +1009,15 @@ mod tests {
 
         #[test]
         fn texts_past_the_cap_are_dropped_last_first_and_named_until_the_answer_fits() {
+            let text = "a".repeat(1000);
             let mut found = FileRead {
                 texts: ["tests/a.rs", "tests/b.rs", "tests/c.rs"]
-                    .map(|path| (path.to_owned(), "#[ignore".to_owned()))
+                    .map(|path| (path.to_owned(), text.clone()))
                     .into(),
                 ..FileRead::default()
             };
             let kept = FileRead {
-                texts: [("tests/a.rs".to_owned(), "#[ignore".to_owned())].into(),
+                texts: [("tests/a.rs".to_owned(), text.clone())].into(),
                 too_large: vec!["tests/c.rs".to_owned(), "tests/b.rs".to_owned()],
                 ..FileRead::default()
             };
