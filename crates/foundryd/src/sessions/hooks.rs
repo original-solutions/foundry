@@ -3446,17 +3446,17 @@ mod tool_check {
 
     use super::*;
 
-    struct Tree {
+    pub(super) struct Tree {
         _dir: tempfile::TempDir,
-        root: PathBuf,
-        home: PathBuf,
-        data: PathBuf,
-        worktree: PathBuf,
-        folder: PathBuf,
-        clone: PathBuf,
-        own: PathBuf,
-        built: claude::Reach,
-        reading: claude::Reach,
+        pub(super) root: PathBuf,
+        pub(super) home: PathBuf,
+        pub(super) data: PathBuf,
+        pub(super) worktree: PathBuf,
+        pub(super) folder: PathBuf,
+        pub(super) clone: PathBuf,
+        pub(super) own: PathBuf,
+        pub(super) built: claude::Reach,
+        pub(super) reading: claude::Reach,
     }
 
     fn put(path: &Path) {
@@ -3464,7 +3464,7 @@ mod tool_check {
         std::fs::write(path, "x\n").unwrap();
     }
 
-    fn tree() -> Tree {
+    pub(super) fn tree() -> Tree {
         let dir = tempfile::tempdir_in("/tmp").unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
         let (home, data) = (root.join("home"), root.join("data"));
@@ -3553,7 +3553,7 @@ mod tool_check {
         tool_decision(Hook::PreToolUse, &call(tool, input), reach)
     }
 
-    fn text(path: &Path) -> String {
+    pub(super) fn text(path: &Path) -> String {
         path.to_string_lossy().into_owned()
     }
 
@@ -4379,6 +4379,177 @@ mod tool_check {
         }
         let own = fetched(&t, "beta", &[]).await.unwrap_err();
         assert!(!own.contains("again"), "{own}");
+    }
+}
+
+#[cfg(test)]
+mod a_codex_builds_tools {
+    use serde_json::{Value, json};
+
+    use super::tool_check::{Tree, text, tree};
+    use super::*;
+
+    fn recorded() -> Value {
+        serde_json::from_str(include_str!(
+            "../fixtures/codex/hooks/recorded/pre_tool_use.json"
+        ))
+        .unwrap()
+    }
+
+    fn asked(tree: &Tree, tool: &str, input: Value) -> Result<Option<String>, String> {
+        let mut payload = recorded();
+        payload["cwd"] = json!(text(&tree.folder.join("messages")));
+        payload["tool_name"] = json!(tool);
+        payload["tool_input"] = input;
+        tool_decision(Hook::PreToolUse, &payload, &tree.built)
+    }
+
+    fn patched(tree: &Tree, headers: &[String]) -> Result<Option<String>, String> {
+        let body: String = headers
+            .iter()
+            .map(|header| format!("*** {header}\n+planted\n"))
+            .collect();
+        let patch = format!("*** Begin Patch\n{body}*** End Patch");
+        asked(tree, "apply_patch", json!({"command": patch}))
+    }
+
+    fn added(tree: &Tree, name: &str) -> Result<Option<String>, String> {
+        patched(tree, &[format!("Add File: {name}")])
+    }
+
+    fn assert_refused(tree: &Tree, name: &str, answer: Result<Option<String>, String>) {
+        let reason = answer.expect_err(name);
+        let start = format!(
+            "{name} is outside the paths this session's file tools may write, or is closed inside \
+             them, so this write was refused. They write only in {}",
+            tree.worktree.display()
+        );
+        assert!(reason.starts_with(&start), "{reason}");
+        assert!(
+            reason.ends_with(
+                "work inside the worktree, or end with FACTORY-STOP: stuck and name the path you \
+                 needed."
+            ),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn a_patch_inside_the_roots_is_allowed() {
+        let tree = tree();
+        for path in [
+            tree.worktree.join("src/main.rs"),
+            tree.worktree.join("AGENTS.md"),
+            tree.folder.join("tmp/note"),
+            tree.data.join("cache/x"),
+            tree.clone.join("refs/heads/x"),
+        ] {
+            for header in ["Add", "Update", "Delete"] {
+                let headers = [format!("{header} File: {}", text(&path))];
+                assert_eq!(patched(&tree, &headers), Ok(None), "{headers:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_patch_of_a_closed_path_is_refused_with_what_to_do_instead() {
+        let tree = tree();
+        for path in [
+            tree.worktree.join(".codex/config.toml"),
+            tree.worktree.join(".agents/skills/s/SKILL.md"),
+            tree.clone.join("config"),
+            tree.home.join("notes.txt"),
+            tree.folder.join("messages/m.md"),
+        ] {
+            let name = text(&path);
+            for header in ["Add", "Update", "Delete"] {
+                assert_refused(
+                    &tree,
+                    &name,
+                    patched(&tree, &[format!("{header} File: {name}")]),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_relative_name_is_judged_from_the_folder_the_call_ran_in() {
+        let tree = tree();
+        for name in ["notes.txt", ".codex/config.toml"] {
+            assert_refused(&tree, name, added(&tree, name));
+        }
+        let up = "../../../worktrees/p/w";
+        assert_eq!(added(&tree, &format!("{up}/src/new.rs")), Ok(None));
+        let closed = format!("{up}/.codex/config.toml");
+        assert_refused(&tree, &closed, added(&tree, &closed));
+    }
+
+    #[test]
+    fn every_file_a_patch_names_is_judged_and_where_it_moves_one() {
+        let tree = tree();
+        let open = text(&tree.worktree.join("src/main.rs"));
+        let shut = text(&tree.home.join("notes.txt"));
+        let first = format!("Update File: {open}");
+        let refused = patched(&tree, &[first.clone(), format!("Add File: {shut}")]);
+        assert_refused(&tree, &shut, refused);
+        let moved = patched(&tree, &[first, format!("Move to: {shut}")]);
+        assert_refused(&tree, &shut, moved);
+    }
+
+    #[test]
+    fn a_header_inside_the_text_a_patch_writes_names_no_file() {
+        let tree = tree();
+        let patch = format!(
+            "*** Begin Patch\n*** Add File: {}\n+*** Add File: /etc/passwd\n*** End Patch",
+            text(&tree.worktree.join("docs/patches.md"))
+        );
+        assert_eq!(
+            asked(&tree, "apply_patch", json!({"command": patch})),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn a_patch_that_names_no_file_is_refused() {
+        let tree = tree();
+        for (input, says) in [
+            (json!({}), "This apply_patch call has no text in command"),
+            (
+                json!({"command": "*** Begin Patch\n*** End Patch"}),
+                "This apply_patch call names no file",
+            ),
+        ] {
+            let reason = asked(&tree, "apply_patch", input).unwrap_err();
+            assert!(reason.starts_with(says), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_session_that_only_reads_applies_no_patch() {
+        let tree = tree();
+        let patch = json!({"command": "*** Begin Patch\n*** Add File: x\n+y\n*** End Patch"});
+        let payload = json!({"tool_name": "apply_patch", "tool_input": patch});
+        let reason = tool_decision(Hook::PreToolUse, &payload, &tree.reading).unwrap_err();
+        assert!(reason.starts_with("This session only reads"), "{reason}");
+    }
+
+    #[test]
+    fn its_own_other_tools_are_allowed_and_an_image_is_read_like_a_file() {
+        let tree = tree();
+        let command = recorded()["tool_input"].clone();
+        for (tool, input) in [
+            ("Bash", command),
+            ("update_plan", json!({"plan": []})),
+            ("write_stdin", json!({"session_id": 1, "chars": ""})),
+            (
+                "view_image",
+                json!({"path": text(&tree.worktree.join("a.png"))}),
+            ),
+        ] {
+            assert_eq!(asked(&tree, tool, input), Ok(None), "{tool}");
+        }
+        let key = json!({"path": text(&tree.home.join(".ssh/id_ed25519"))});
+        assert!(asked(&tree, "view_image", key).is_err());
     }
 }
 
