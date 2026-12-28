@@ -348,6 +348,7 @@ mod tests {
                 &[
                     "/opt/agy",
                     "--stand-in",
+                    "--dangerously-skip-permissions",
                     "--no-server",
                     "--model",
                     "gemini-4-neon-low",
@@ -374,6 +375,7 @@ mod tests {
                     "SSH_CONNECTION=1",
                     "/opt/agy",
                     "--stand-in",
+                    "--dangerously-skip-permissions",
                     "--no-server",
                     "--model",
                     "gemini-4-neon-low",
@@ -402,6 +404,7 @@ mod tests {
                 &[
                     "/opt/agy",
                     "--stand-in",
+                    "--dangerously-skip-permissions",
                     "--no-server",
                     "--settings",
                     "/data/agy/one/settings.json",
