@@ -33,7 +33,6 @@ Out:
 - Waiting for a machine to go idle before installing. A restart ends no terminal (see Decisions).
 - Going back to an earlier version by hand. The automatic rollback covers a version that does not stay up. A version that runs but behaves badly stays on the one machine that tried it until a fixed tag ships.
 - An attention item for a waiting release. The badge is the signal.
-- Removing any version from `<home>/versions/`. Versions build up as they do today.
 - Keeping the checklist across a page reload.
 
 ## Decisions
@@ -76,6 +75,8 @@ A ready tag counts only while both binaries of its version are on disk. One whos
 A hand install clears the ready tag, whatever version it installs. It copies its files into a private stage first, outside the lock, as it does today. It then holds the updater's lock from clearing the ready tag through moving its files into `<home>/versions/` and pointing `current`, so no check or click runs between those steps.
 
 Whoever holds the updater's lock only reads and writes `update.json`, removes or renames directories under `<home>/versions/` and points `current`. Nothing downloads, copies, unpacks or runs a program while holding it, so a check, a click or a hand install waits for it only briefly.
+
+Once a daemon marks itself healthy, it prunes older unpacked releases under `<home>/versions/`, still under the updater's lock. It keeps the 3 highest versions, plus `current`, the running version, any ready tag's version, and the `version` and `previous` of any active trial. It removes only directories named as a version. One it cannot remove is logged and left, and the daemon still counts as healthy. A hand install run from a version's own folder checks under the lock that both binaries are still there, so one that waited while its version was pruned fails and leaves the state and `current` as they were.
 
 A trial is on only while `current` names the trial's version. A trial whose version `current` does not name, as a crash between the install's two writes leaves, is cleared under the lock by the next check or install, which then goes on with the state that remains. Its tag is then no longer ready, so the next check fetches and stages it again.
 

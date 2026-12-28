@@ -11408,7 +11408,7 @@ mod person_permissions {
         ] {
             let id = SessionId::random();
             let launch = factory::FactoryLaunch {
-                provider: foundry_proto::factory::Provider::Claude,
+                provider: Provider::Claude,
                 id,
                 mark: factory::Mark {
                     owner: factory::MarkOwner::Director,
