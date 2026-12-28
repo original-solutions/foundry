@@ -608,11 +608,21 @@ pub(crate) fn end_machine_wait(
 }
 
 fn interrupted(ctx: &RunContext<'_>, run: &RunId, seen: &Seen) -> Result<BuildStep, RunError> {
-    if seen.gate_queue_holds {
-        let cause = Cause::new(CauseStep::Advance, progress::SESSION_ENDED);
-        write_machine_wait_over(ctx, run, &cause)?;
-    }
+    end_waits(ctx, run, seen, CauseStep::Advance, progress::SESSION_ENDED)?;
     Ok(BuildStep::Interrupted)
+}
+
+pub(super) fn end_waits(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    seen: &Seen,
+    step: CauseStep,
+    reason: &str,
+) -> Result<(), RunError> {
+    if seen.gate_queue_holds {
+        return write_machine_wait_over(ctx, run, &Cause::new(step, reason));
+    }
+    end_machine_wait(ctx, run, step)
 }
 
 pub(super) fn write_machine_wait_over(
@@ -848,12 +858,14 @@ impl Step<'_, '_> {
     }
 
     fn at_work(&self) -> Result<BuildStep, RunError> {
-        if self.seen.gate_queue_holds {
-            let cause = Cause::new(CauseStep::Advance, progress::SESSION_AT_WORK);
-            write_machine_wait_over(self.ctx, self.run, &cause)?;
-        } else {
-            end_machine_wait(self.ctx, self.run, CauseStep::Advance)?;
-        }
+        let step = CauseStep::Advance;
+        end_waits(
+            self.ctx,
+            self.run,
+            self.seen,
+            step,
+            progress::SESSION_AT_WORK,
+        )?;
         Ok(BuildStep::Running)
     }
 
@@ -5375,6 +5387,28 @@ mod tests {
                 clock_to(&cell, (ended + minutes - WORKED + 1) * MINUTE);
                 assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT), "{state:?}");
             }
+        }
+
+        #[test]
+        fn a_session_that_ended_after_it_came_back_ends_a_newer_wait_for_a_machine() {
+            let (mut rig, run, cell) = queued(QueuedKind::Gate);
+            let minutes = rig.config.limits.minutes;
+            let back = 10 * minutes;
+            clock_to(&cell, back * MINUTE);
+            show(&mut rig, SessionState::Working, 1, 2);
+            assert_eq!(advance(&rig.ctx(), &run).unwrap(), BuildStep::Running);
+            rig.step(&run, "machine-waiting");
+            clock_to(&cell, (back + 2) * MINUTE);
+            rig.view = StoreView::builder().online(rig.machine).build();
+            for _ in 0..2 {
+                let step = advance(&rig.ctx(), &run).unwrap();
+                assert_eq!(step, BuildStep::Interrupted);
+                assert_eq!(times_over(&rig, &run), 2);
+            }
+            clock_to(&cell, (back + 2 + minutes - WORKED - 1) * MINUTE);
+            assert_eq!(limit(&rig, &run, &cell), LimitStep::Within);
+            clock_to(&cell, (back + 2 + minutes - WORKED + 1) * MINUTE);
+            assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT));
         }
 
         #[test]

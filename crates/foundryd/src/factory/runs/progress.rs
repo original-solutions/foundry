@@ -48,6 +48,7 @@ use crate::factory::worker::{FleetView, Target};
 pub const GATE_PASSED_CLEAN: &str = "gate-passed-clean";
 pub const SESSION_AT_WORK: &str = "session-at-work";
 pub const SESSION_ENDED: &str = "session-ended";
+pub const GATE_QUEUE_LEFT: &str = "gate-queue-left";
 /// The cause reason of the `checks_read` line written when the wait for the checks ran out.
 pub const CHECKS_TIMED_OUT: &str = "checks-timed-out";
 
@@ -439,6 +440,10 @@ pub struct Current {
 }
 
 impl Seen {
+    pub fn clock_runs(&self) -> bool {
+        self.working_since.is_some() && working(self.state)
+    }
+
     pub fn nothing_live(&self) -> Seen {
         Seen {
             current: None,
@@ -750,7 +755,11 @@ impl Worked {
     }
 
     fn queue(&mut self, at: u64) {
-        let stopped_it = self.queue_stopped_it || self.since.is_some();
+        let stopped_it = if self.queued {
+            self.queue_stopped_it
+        } else {
+            self.since.is_some()
+        };
         self.hold(at);
         self.queued = true;
         self.queue_stopped_it = stopped_it;
@@ -1093,14 +1102,12 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 if matches!(typed, Step::GateQueued { .. }) && working(seen.state) {
                     worked.queue(ms);
                 }
-                if typed == Step::MachineWaitOver
-                    && worked.queue_holds()
-                    && matches!(
-                        cause_text(&event.cause, "reason"),
-                        Some(SESSION_AT_WORK | SESSION_ENDED)
-                    )
-                {
-                    worked.resume(ms);
+                if typed == Step::MachineWaitOver && worked.queue_holds() {
+                    match cause_text(&event.cause, "reason") {
+                        Some(SESSION_AT_WORK | SESSION_ENDED) => worked.resume(ms),
+                        Some(GATE_QUEUE_LEFT) => worked.leave_queue(ms),
+                        _ => {}
+                    }
                 }
                 if matches!(
                     typed,
@@ -3503,6 +3510,87 @@ mod tests {
                 assert_eq!(seen.worked_ms, 12 * MINUTE);
                 assert_eq!(seen.working_since, None);
             }
+        }
+
+        #[test]
+        fn a_gate_that_left_the_queue_for_its_host_counts_until_it_is_queued_again() {
+            let left = || {
+                vec![
+                    step(
+                        20 * MINUTE,
+                        &format!("gate-requested 1 1 {HEAD} {HEAD} vims"),
+                    ),
+                    step(30 * MINUTE, "gate-queued 1 gate 1000"),
+                    over(50 * MINUTE, "gate-queue-left"),
+                    step(55 * MINUTE, "turn-read 2"),
+                ]
+            };
+            let seen = queued_then(left());
+            assert_eq!(seen.worked_ms, 22 * MINUTE);
+            assert_eq!(worked_ms_at(&seen, 60 * MINUTE, &[]), 32 * MINUTE);
+            assert!(seen.clock_runs() && !seen.gate_queue_holds);
+
+            let seen = queued_then(plus(
+                &left(),
+                vec![step(70 * MINUTE, "gate-queued 1 gate 1000")],
+            ));
+            assert_eq!(worked_ms_at(&seen, 900 * MINUTE, &[]), 42 * MINUTE);
+            assert!(!seen.clock_runs() && seen.gate_queue_holds);
+        }
+
+        #[test]
+        fn a_gate_queued_again_after_the_session_came_back_holds_the_clock_again() {
+            let again = || {
+                vec![
+                    at_work(50 * MINUTE),
+                    step(60 * MINUTE, "gate-queued 1 gate 1000"),
+                ]
+            };
+            let seen = queued_then(again());
+            assert_eq!(worked_ms_at(&seen, 900 * MINUTE, &[]), 22 * MINUTE);
+            assert!(!seen.clock_runs() && seen.gate_queue_holds);
+
+            let seen = queued_then(plus(&again(), vec![over(70 * MINUTE, "gate-queue-left")]));
+            assert_eq!(worked_ms_at(&seen, 75 * MINUTE, &[]), 27 * MINUTE);
+        }
+
+        #[test]
+        fn a_clock_held_before_the_queue_stays_held_when_the_gate_leaves_it() {
+            for between in [
+                vec![],
+                vec![
+                    at_work(50 * MINUTE),
+                    step(60 * MINUTE, "gate-queued 1 gate 1000"),
+                ],
+            ] {
+                let worked = 10 + 10 * u64::from(!between.is_empty());
+                let mut events = vec![
+                    line(0, "claimed", json!({})),
+                    moved(0, "ready", "triage"),
+                    moved(0, "triage", "building"),
+                    step(10 * MINUTE, &format!("ci-waiting 1 {HEAD} 1 0 main")),
+                    queued("gate"),
+                ];
+                events.extend(between);
+                events.push(over(70 * MINUTE, "gate-queue-left"));
+                let seen = seen_of(&events);
+                assert_eq!(worked_ms_at(&seen, 900 * MINUTE, &[]), worked * MINUTE);
+                assert!(!seen.clock_runs() && !seen.gate_queue_holds);
+            }
+        }
+
+        #[test]
+        fn the_clock_does_not_run_for_the_queue_once_the_run_is_not_building() {
+            let seen = queued_then(vec![
+                moved(15 * MINUTE, "building", "pr-open"),
+                step(
+                    18 * MINUTE,
+                    &format!("gate-session-requested 1 1 {HEAD} {HEAD} target"),
+                ),
+                step(20 * MINUTE, "gate-session-started 1 session"),
+            ]);
+            assert!(seen.working_since.is_some());
+            assert!(!seen.clock_runs());
         }
 
         #[test]
