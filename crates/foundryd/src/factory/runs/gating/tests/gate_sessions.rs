@@ -3835,25 +3835,25 @@ mod gate_session_issue_body {
     const RENAMED: &str = "Fix the page.\n\n\
         ## Acceptance criteria\n\n- [ ] The page waves goodbye.\n";
 
+    const CHANGED: &str = "gate-could-not-run 1 1 1 1 the issue's acceptance criteria changed since the gate was placed";
+
     #[test]
-    fn a_criterion_renamed_after_an_unreachable_start_leaves_the_new_body_out() {
-        let (rig, run, _hub) = on_with(DETAILED);
+    fn a_criterion_renamed_after_an_unreachable_start_places_the_gate_again() {
+        let (mut rig, run, _hub) = on_with(DETAILED);
         rig.worker
             .on_start_session(Err(WorkerError::Unreachable("away".into())));
-        rig.worker.on_start_session(Ok(gsession(1)));
         assert_eq!(go(&rig, &run), GateStep::Running);
         rig.sim.set_body(RENAMED);
-        assert_eq!(go(&rig, &run), GateStep::Running);
-        assert_only_the_first_start_has_the_body(&rig);
+        assert_placed_again_with_the_renamed_issue(&mut rig, &run);
+        assert_eq!(step_count(&rig, &run, CHANGED), 1, "{:?}", rig.steps(&run));
     }
 
     #[test]
-    fn a_criterion_renamed_before_a_crashed_session_is_retried_leaves_the_new_body_out() {
+    fn a_criterion_renamed_before_a_crashed_session_is_retried_places_the_gate_again() {
         let (mut rig, run, _hub) = on_with(DETAILED);
         rig.worker.on_start_session(Ok(gsession(1)));
         assert_eq!(go(&rig, &run), GateStep::Running);
         rig.sim.set_body(RENAMED);
-        rig.worker.on_start_session(Ok(gsession(1)));
         view(
             &mut rig,
             &run,
@@ -3861,27 +3861,94 @@ mod gate_session_issue_body {
             Some((1, SessionState::Failed)),
             None,
         );
-        assert_eq!(go(&rig, &run), GateStep::Running);
-        assert_only_the_first_start_has_the_body(&rig);
+        assert_placed_again_with_the_renamed_issue(&mut rig, &run);
+        assert_eq!(step_count(&rig, &run, "gate-could-not-run "), 1);
     }
 
-    fn assert_only_the_first_start_has_the_body(rig: &Rig) {
-        let [first, second] = &first_bodies(rig)[..] else {
+    fn assert_placed_again_with_the_renamed_issue(rig: &mut Rig, run: &RunId) {
+        assert!(matches!(go(rig, run), GateStep::BackingOff { .. }));
+        assert_eq!(starts(rig).len(), 1, "{:?}", calls(rig));
+        assert!(archived(rig).contains(&gate_ws(1)));
+        view(rig, run, SessionState::Idle, None, None);
+        rig.worker.on_create(Ok(gate_ws(2)));
+        rig.worker.on_start_session(Ok(gsession(2)));
+        for _ in 0..4 {
+            if go(rig, run) == GateStep::Running {
+                break;
+            }
+        }
+        let [_, second] = &first_bodies(rig)[..] else {
             panic!("expected two gate sessions in {:?}", calls(rig));
         };
-        assert!(first.ends_with(DETAILED), "{first}");
         assert!(
-            second.contains("\ncriterion: The page says hello to:\n"),
+            second.contains("\ncriterion: The page waves goodbye.\n"),
             "{second}"
         );
-        assert!(!second.contains("waves goodbye"), "{second}");
-        assert_eq!(
-            first
-                .strip_suffix(DETAILED)
-                .map(|kept| kept.starts_with(second.as_str())),
-            Some(true),
-            "{second}"
+        assert!(!second.contains("says hello"), "{second}");
+        assert!(second.ends_with(RENAMED), "{second}");
+    }
+
+    #[test]
+    fn a_request_stored_without_criteria_still_sends_the_body() {
+        let (rig, run, _hub) = on_with(DETAILED);
+        let mut none = Slots {
+            runs_free: 1,
+            gates_free: 0,
+        };
+        let queued = advance(
+            &rig.ctx(),
+            &run,
+            &shared(),
+            &mut none,
+            &crate::factory::placing::Alone,
         );
+        assert_eq!(queued.unwrap(), GateStep::Queued);
+        rig.step(
+            &run,
+            &format!(
+                "gate-session-requested 1 1 {HEAD} {HEAD} {}",
+                Target::Machine(machine())
+            ),
+        );
+        rig.worker.on_start_session(Ok(gsession(1)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert!(only_body(&rig).ends_with(DETAILED));
+        assert!(!has_step(&rig, &run, "gate-could-not-run "));
+    }
+
+    fn started_once_then_the_store_is_unread(edited: &str) -> (Rig, RunId) {
+        let (mut rig, run, hub) = on_with(DETAILED);
+        rig.worker
+            .on_start_session(Err(WorkerError::Unreachable("away".into())));
+        rig.worker.on_start_session(Ok(gsession(1)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        rig.sim.set_body(edited);
+        rig.tracker = Hiding::new(
+            hub,
+            Arc::new(|_: &str| crate::secrets::HIDDEN_UNREADABLE.to_owned()),
+        );
+        (rig, run)
+    }
+
+    #[test]
+    fn a_renamed_criterion_starts_no_session_while_the_secret_store_is_unread() {
+        let (rig, run) = started_once_then_the_store_is_unread(RENAMED);
+        let waits = try_go(&rig, &run).unwrap_err().to_string();
+        assert!(
+            waits.contains("the gate session's start waits: the secret store could not be read"),
+            "{waits}"
+        );
+        assert_eq!(starts(&rig).len(), 1, "{:?}", calls(&rig));
+        assert!(!has_step(&rig, &run, "gate-could-not-run "));
+    }
+
+    #[test]
+    fn unchanged_criteria_start_the_session_while_the_secret_store_is_unread() {
+        let (rig, run) = started_once_then_the_store_is_unread(DETAILED);
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        let bodies = first_bodies(&rig);
+        assert_eq!(bodies.len(), 2);
+        assert!(bodies[1].ends_with(DETAILED), "{}", bodies[1]);
     }
 
     #[test]
