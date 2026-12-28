@@ -153,11 +153,11 @@ function RowIcon({ terminal }: { terminal: FlowTerminal }) {
   );
 }
 
-function TerminalRows({ card, here, gating, open, onOpen }: { card: Placed; here: string | undefined; gating: boolean; open: string | undefined; onOpen: (terminal: string) => void }) {
+function TerminalRows({ card, terminals, label, here, gating, open, onOpen }: { card: Placed; terminals: FlowTerminal[]; label: string; here: string | undefined; gating: boolean; open: string | undefined; onOpen: (terminal: string) => void }) {
   const now = useNow(30_000);
   return (
-    <ul aria-label="Terminals" className="flex w-full flex-col gap-2.5">
-      {card.terminals.map((terminal) => {
+    <ul aria-label={label} className="flex w-full flex-col gap-2.5">
+      {terminals.map((terminal) => {
         const look = rowLook(terminal, card, now);
         const expanded = terminal.terminal === open;
         return (
@@ -558,7 +558,9 @@ export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Place
   const shownRows = first ? card.terminals : card.terminals.filter((t) => t.kind === "session" && t.settled);
   const lead = leadOf(card);
   const [chosen, setChosen] = useState<string>();
-  const open = shownRows.some((t) => t.terminal === chosen) ? chosen : lead;
+  const seats = card.shadows?.flatMap((shadow) => shadow.seats) ?? [];
+  const ownRows = shownRows.filter((t) => t.kind === "shell" || t.seat === undefined);
+  const open = [...shownRows, ...seats].some((t) => t.terminal === chosen) ? chosen : lead;
 
   usePeekEscape(panel, close);
   const shown = useShownDraft(card);
@@ -637,8 +639,17 @@ export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Place
         ) : shownRows.length === 0 ? (
           <p className="text-xs text-(--flow-dim)">No terminals in this workspace</p>
         ) : (
-          <TerminalRows card={first ? card : { ...card, terminals: shownRows }} here={here} gating={live?.gating === true} open={open} onOpen={setChosen} />
+          ownRows.length > 0 && <TerminalRows card={card} terminals={ownRows} label="Terminals" here={here} gating={live?.gating === true} open={open} onOpen={setChosen} />
         )}
+        {card.shadows?.map((shadow) => (
+          <section key={shadow.workspace} className="flex flex-col gap-2.5">
+            <div className="flex items-center gap-2 leading-[normal]">
+              <h3 className="text-[14px] font-semibold text-(--flow-text)">{`Shadow council ${shadow.number}`}</h3>
+              <span className="font-flow-mono text-[11px] text-(--flow-dim)">decides nothing</span>
+            </div>
+            <TerminalRows card={card} terminals={shadow.seats} label={`Shadow council ${shadow.number}`} here={here} gating={live?.gating === true} open={open} onOpen={setChosen} />
+          </section>
+        ))}
         {live?.activity === "waiting_for_director_token" && <p className="text-xs text-(--flow-warn)">{directorTokenWait(machines)}</p>}
         <Glance card={card} projects={projects} changes={first && onThis(first.machine, here) && !relayed(card, first.workspace.id) ? first.workspace.id : undefined} />
         {live?.ruling && <ArbiterPart ruling={live.ruling} />}

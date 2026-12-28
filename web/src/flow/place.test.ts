@@ -103,6 +103,94 @@ function manualWith(state: SessionState, extra: { version?: number; since?: numb
 
 const factory = (priority: ProjectFactory["priority"]): ProjectFactory => ({ on: true, logins: [], paused: false, priority });
 
+const SEAT_NAMES = ["intent", "correctness", "shipping risk"];
+
+function shadowOf(k: number, extra: { run?: string; states?: SessionState[]; names?: (string | undefined)[]; since?: number[] } = {}): AnyRecord[] {
+  const ws = `x${k}`;
+  const names = extra.names ?? SEAT_NAMES;
+  return [
+    workspace(OTHER, ws, `${extra.run ?? "fac/12-1"}-s${k}`),
+    ...names.map((name, i) => session(OTHER, `${ws}-${i}`, ws, `t-${ws}-${i}`, extra.states?.[i] ?? "working", { version: 10 * k + i, name, since: extra.since?.[i] })),
+  ];
+}
+
+describe("shadow council", () => {
+  const building = [workspace(ME, "w1", "fac/12-1"), session(ME, "s1", "w1", "t1", "working", { version: 90 })];
+  const shadows = [...shadowOf(2), ...shadowOf(1)];
+
+  it("puts a live run with two shadow workspaces of three seats each on one card", () => {
+    const board = build({ records: [...building, ...shadows], statuses: runs(liveRun({ run: RUN, workspaces: ["w1"] })) });
+    expect(all(board).map((c) => c.key)).toEqual([RUN]);
+    const c = card(board, RUN);
+    expect(c.shadows?.map((s) => [s.number, s.workspace, s.seats.length])).toEqual([
+      [1, "x1", 3],
+      [2, "x2", 3],
+    ]);
+    expect(c.workspaces.map((w) => w.workspace.id)).toEqual(["w1"]);
+    expect(c.terminals.map((t) => t.terminal)).toEqual(["t1"]);
+  });
+
+  it("orders the seats correctness, shipping risk, intent, and calls one with no name a seat", () => {
+    const board = build({ records: [...building, ...shadowOf(1), ...shadowOf(2, { names: [undefined, "intent"] })], statuses: runs(liveRun({ run: RUN, workspaces: ["w1"] })) });
+    expect(card(board, RUN).shadows?.map((s) => s.seats.map((seat) => seat.seat))).toEqual([
+      ["correctness", "shipping risk", "intent"],
+      ["intent", "seat"],
+    ]);
+  });
+
+  it("speaks for a council by its most urgent seat, and by the lowest version between equals", () => {
+    const board = build({ records: [...building, ...shadowOf(1, { states: ["idle", "waiting_for_you", "working"] }), ...shadowOf(2)], statuses: runs(liveRun({ run: RUN, workspaces: ["w1"] })) });
+    expect(card(board, RUN).shadows?.map((s) => s.top.terminal)).toEqual(["t-x1-1", "t-x2-0"]);
+  });
+
+  it("leaves a shadow workspace with no session out of the councils and off the board", () => {
+    const board = build({ records: [...building, ...shadowOf(1, { names: [] })], statuses: runs(liveRun({ run: RUN, workspaces: ["w1"] })) });
+    expect(all(board).map((c) => c.key)).toEqual([RUN]);
+    expect(card(board, RUN).shadows).toBeUndefined();
+  });
+
+  it.each([
+    ["building", {}],
+    ["gate", { step: "building", gating: true }],
+    ["pr-open", { step: "pr-open", pr_url: "https://github.com/o/r/pull/5" }],
+  ] as [string, Partial<LiveRun>][])("changes neither the column, the title nor the lead at the %s step", (_, extra) => {
+    const statuses = runs(liveRun({ run: RUN, workspaces: ["w1"], title: "Fix it", ...extra }));
+    const urgent = shadowOf(1, { states: ["failed", "stuck", "waiting_for_you"] });
+    const attention = [item("session:x1-0", { terminal: "t-x1-0" }), item("session:x1-1", { terminal: "t-x1-1" })];
+    const without = card(build({ records: building, statuses }), RUN);
+    const board = build({ records: [...building, ...urgent], statuses, attention });
+    expect(all(board)).toHaveLength(1);
+    const { shadows: joined, ...rest } = card(board, RUN);
+    expect(joined).toHaveLength(1);
+    expect(rest).toEqual(without);
+    expect(rest.lead?.terminal).toBe("t1");
+  });
+
+  it("gives a run with no other workspace no lead and no workspace of its own", () => {
+    const c = card(build({ records: shadows, statuses: runs(liveRun({ run: RUN })) }), RUN);
+    expect([c.lead, c.workspaces, c.terminals, c.shadows?.length]).toEqual([undefined, [], [], 2]);
+  });
+
+  it.each([
+    ["is over", undefined],
+    ["is held up", statuses(status("p1", { held_up: [heldUp({ run: RUN, kind: "stuck", workspaces: ["x1"] })] }))],
+    ["is another attempt", runs(liveRun({ run: "o__r__12__2" }))],
+    ["is in another project", statuses(status("p2", { runs: [liveRun({ run: RUN })] }))],
+  ])("keeps a named card for a shadow whose run %s", (_, given) => {
+    const c = card(build({ records: shadowOf(1), statuses: given }), "x1");
+    expect([c.kind, c.column, c.title]).toEqual(["manual", "building", "Shadow council 1 · #12"]);
+    expect(c.workspaces.map((w) => w.workspace.id)).toEqual(["x1"]);
+    expect(c.shadows?.map((s) => s.seats.map((seat) => seat.seat))).toEqual([["correctness", "shipping risk", "intent"]]);
+    expect(c.lead?.terminal).toBe("t-x1-0");
+  });
+
+  it("moves a shadow's own card to Need you when a seat waits", () => {
+    const attention = [item("session:x1-0", { terminal: "t-x1-0" })];
+    const board = build({ records: shadowOf(1, { states: ["waiting_for_you"] }), attention });
+    expect(keys(board, "need")).toEqual(["x1"]);
+  });
+});
+
 describe("card identity", () => {
   it("gives a live run with no workspace on the fleet its own card keyed by run id", () => {
     const board = build({ statuses: runs(liveRun({ run: RUN, title: "Fix it" })) });

@@ -1,7 +1,7 @@
 import type { AnyRecord, Capabilities, FactoryStatus, HeldUp, HostSession, MachineStatus, ManualWorkspace, RunParts, MachineHeld, ProjectFactory, Briefs, Limits, MachineSample, SessionState, SharedSettings, Step, TerminalState, UiMessage } from "./api";
 import type { AccountRecord } from "./generated/wire";
 import { STUCK_AFTER_SECONDS } from "./generated/limits";
-import { atBuildingStep, gateWorkspace, inReview, issueUrl, parseRun, runParts, runWorkspace, workspaceName } from "./factory";
+import { atBuildingStep, gateWorkspace, inReview, issueUrl, parseRun, runParts, runWorkspace, shadowWorkspace, workspaceName } from "./factory";
 import { busy, needsYou, sessionEnded, sessionLabel, sessionGlyph, terminalLabel, terminalGlyph, urgency, type Glyph } from "./labels";
 import { modelName } from "./modelName";
 
@@ -568,7 +568,7 @@ export function quietText(seconds: number): string {
 
 export function factoryRuns(statuses: Record<string, FactoryStatus> | undefined): (workspace: WorkspaceView) => FactoryRun | undefined {
   const named = new Map<string, FactoryRun>();
-  const gates = new Map<string, FactoryRun>();
+  const live = new Map<string, FactoryRun>();
   for (const status of Object.values(statuses ?? {})) {
     const runs: { workspaces: string[]; parts?: RunParts; stands: Omit<FactoryRun, "issue" | "url"> }[] = [
       ...status.runs.map((r) => ({ workspaces: r.workspaces, parts: runParts(r), stands: { run: r.run, ...(r.title && { title: r.title }), step: r.step, ...(r.gate_retries_used > 0 && { gateTries: r.gate_retries_used }), ...(r.gating && { gating: true }), ...(r.pr_url && { prUrl: r.pr_url }) } })),
@@ -577,14 +577,17 @@ export function factoryRuns(statuses: Record<string, FactoryStatus> | undefined)
     for (const { workspaces, parts, stands } of runs) {
       const mark: FactoryRun = { ...stands, ...(parts && { issue: parts.issue, url: issueUrl(parts) }) };
       for (const workspace of workspaces) named.set(`${status.project}/${workspace}`, mark);
-      if (parts && !stands.held) gates.set(`${status.project}/${runWorkspace(parts)}`, { ...mark, gate: true, unlisted: true });
+      if (parts && !stands.held) live.set(`${status.project}/${runWorkspace(parts)}`, { ...mark, unlisted: true });
     }
   }
   return (workspace) => {
+    const shadow = shadowWorkspace(workspace.name);
+    if (shadow) return live.get(`${workspace.projectId}/${shadow.run}`);
     const listed = named.get(`${workspace.projectId}/${workspace.id}`);
     if (listed) return !listed.held && gateWorkspace(workspace.name) ? { ...listed, gate: true } : listed;
-    const run = gateWorkspace(workspace.name)?.run;
-    return run === undefined ? undefined : gates.get(`${workspace.projectId}/${run}`);
+    const gated = gateWorkspace(workspace.name);
+    const run = gated && live.get(`${workspace.projectId}/${gated.run}`);
+    return run && { ...run, gate: true };
   };
 }
 

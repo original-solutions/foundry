@@ -715,6 +715,20 @@ describe("a workspace's base, project and branch", () => {
   });
 });
 
+describe("factoryRuns for a shadow council", () => {
+  it("ties a shadow workspace to its live run, unlisted and not as its gate, and never to a held one", () => {
+    const statuses = factoryStatus("p1", { o__r__9__3: ["w1", "x3"] }, { o__r__12__1: { kind: "stuck", workspaces: ["x9"] } });
+    const runOf = factoryRuns(statuses);
+    const at = (id: string, name: string, projectId = "p1") => runOf({ id, name, projectId } as WorkspaceView);
+    for (const id of ["x1", "x3"]) {
+      expect(at(id, "fac/9-3-s2")).toMatchObject({ run: "o__r__9__3", issue: 9, unlisted: true });
+      expect(at(id, "fac/9-3-s2")?.gate).toBeUndefined();
+      expect(builtByFactory(at(id, "fac/9-3-s2"))).toBe(false);
+    }
+    expect([at("x9", "fac/12-1-s1"), at("x1", "fac/9-2-s1"), at("x1", "fac/9-3-s1", "p2"), at("x1", "fac/9-3-a1")]).toEqual([undefined, undefined, undefined, undefined]);
+  });
+});
+
 describe("factoryRuns", () => {
   it("marks a run's workspaces and its gate workspaces by the parts the daemon sent", () => {
     const statuses = factoryStatus("p1", { "run-9-3": ["w1"] });

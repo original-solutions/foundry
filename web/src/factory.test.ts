@@ -3,7 +3,7 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryStatus, ProjectFactory } from "./api";
-import { atBuildingStep, branchIssue, buildingNow, gateWorkspace, inReview, issueNumber, issueUrl, keepAnswer, namesRun, parseRun, PR_OPEN, projectLine, readyBlocked, runParts, runWorkspace, settingsLine, stepStage, upNext, stillKept, tally, useFactoryOverview } from "./factory";
+import { atBuildingStep, branchIssue, buildingNow, gateWorkspace, inReview, issueNumber, issueUrl, keepAnswer, namesRun, parseRun, PR_OPEN, projectLine, readyBlocked, runParts, runWorkspace, settingsLine, shadowWorkspace, stepStage, upNext, stillKept, tally, useFactoryOverview } from "./factory";
 import { browserZone, slotText } from "./scheduleApi";
 import { json, mockFetch } from "./test-utils";
 import { factoryStatus, heldUp, liveRun, waitingIssue } from "./test-fixtures";
@@ -96,6 +96,14 @@ describe("factory workspace names", () => {
     ["fac/0-0-g10", { run: "fac/0-0", gate: 10 }],
   ])("takes the gate workspace %s apart", (name, parts) => {
     expect(gateWorkspace(name)).toEqual(parts);
+  });
+
+  it("takes a shadow council's workspace apart", () => {
+    expect(shadowWorkspace("fac/12-3-s10")).toEqual({ run: "fac/12-3", issue: 12, shadow: 10 });
+  });
+
+  it.each(["", "fac/12-3", "fac/12-3-g1", "fac/12-3-a1", "fac/12-3-s", "fac/12-3-sx", "x/fac/12-3-s1", "fac/12-3-s1/x"])("refuses %j as a shadow workspace", (name) => {
+    expect(shadowWorkspace(name)).toBeUndefined();
   });
 
   it.each(["", "fac/12-3", "fac/12-g1", "fac/12-3-g", "fac/12-3-gx", "x/fac/12-3-g1", "fac/12-3-g1/x", "fac/12-3-g1 "])("refuses %j as a gate workspace", (name) => {
