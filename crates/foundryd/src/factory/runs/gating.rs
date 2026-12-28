@@ -4440,7 +4440,12 @@ impl Gate<'_, '_> {
         }
         let checks = self.read_checks(ci, &pass.sha, required)?;
         let read = checks_read(&pass.sha, &checks, ci);
-        match checks_say(&checks) {
+        let says = checks_say(&checks);
+        let held = match log.ci_of(attempt) {
+            Some(wait) if says != ChecksSay::Passed => self.held_pass(seen, wait, &checks)?,
+            _ => None,
+        };
+        match says {
             ChecksSay::Failed => {
                 // On a pass gated in CI, as in its wait, a push that landed after the pull
                 // request was read wins over the old head's cancelled runs.
@@ -4448,6 +4453,10 @@ impl Gate<'_, '_> {
                     && let Some(step) = self.ci_reread(seen, log, &self.checks_budget(log), wait)?
                 {
                     return Ok(step);
+                }
+                if let Some((_, read)) = held {
+                    self.record(read, "required-checks-read", attempt)?;
+                    return self.reviewed_or_finished(pass, turn);
                 }
                 let lines = lines_of(failed_names(&checks));
                 self.checks_failed(attempt, pull, state, turn, Some(read), &lines)
@@ -4457,6 +4466,10 @@ impl Gate<'_, '_> {
                 self.reviewed_or_finished(pass, turn)
             }
             ChecksSay::Waiting => {
+                if let Some((_, read)) = held {
+                    self.record(read, "required-checks-read", attempt)?;
+                    return self.reviewed_or_finished(pass, turn);
+                }
                 self.checks_pending(&self.checks_budget(log), attempt, &checks, read)
             }
         }
