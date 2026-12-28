@@ -30,6 +30,8 @@ const quietText = "invisible group-hover/card:visible group-focus-within/card:vi
 export function DismissButton({ cards, project = true, quiet = false, className = button }: { cards: string[]; project?: boolean; quiet?: boolean; className?: string }) {
   const [asked, setAsked] = useState<string[]>();
   const dismissing = useEach(dismissItem, () => setAsked(undefined));
+  const once = (asked ?? cards).every(comesBack);
+  const forGood = project ? "It won't come back for this project." : "It won't come back.";
   return (
     <Modal
       open={asked !== undefined}
@@ -42,11 +44,9 @@ export function DismissButton({ cards, project = true, quiet = false, className 
           <span className={quiet ? quietText : undefined}>Dismiss</span>
         </button>
       }
-      title="Dismiss this permanently?"
-      description={project ? "It won't come back for this project." : "It won't come back."}>
-      <p className="mt-2 text-sm text-neutral-400">
-        {(asked ?? cards).every(comesBack) ? "If it needs you again later, it shows again." : "It stays hidden until you restore it, even if it clears and comes back or gives another reason."}
-      </p>
+      title={once ? "Dismiss this for now?" : "Dismiss this permanently?"}
+      description={once ? "If it needs you again later, it shows again." : forGood}>
+      {!once && <p className="mt-2 text-sm text-neutral-400">It stays hidden until you restore it, even if it clears and comes back or gives another reason.</p>}
       {dismissing.error && (
         <p role="alert" className="mt-3 text-red-400">
           {dismissing.error.message}

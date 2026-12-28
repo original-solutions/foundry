@@ -373,7 +373,7 @@ A run that is held up, a factory that cannot work, a run whose gate could not ru
 - **Foreign claim**. An issue in a factory label carries a claim that is not Foundry's. Foundry leaves it alone. Let whatever claimed it finish, or move the issue out of that label.
 - **Factory idle**. A project's factory that is on but not working says so on the project's section in Settings → Factory: "Idle: …" with the reason, or "Idle: this coordinator holds no token for" the login. With no token for the login, run `foundryd secret set github:<login>` on the machine. The card says what happened and what to do, with that command when there is one. "Idle here: X holds the lease" alone is not a fault: another machine runs the factory, as above. When that machine has sent no word for 10 minutes, the card says so and what to check.
 
-These clear themselves once the cause is gone. **Dismiss** hides one [for good](board.md#dismiss-a-card-for-good).
+These clear themselves once the cause is gone. **Dismiss** hides one [for good](board.md#dismiss-a-card).
 
 With `limits.stuck_rounds` set above 0, an issue whose runs have ended stuck that many times within `stuck_window_hours` (default 24) is not claimed. It keeps `factory:ready` and waits in **Up next** with a `held:` reason that gives the count and either `eligible from` a UTC time or `does not age out under the present settings`. It becomes eligible for ordinary claiming once enough of them age out. Setting `factory:ready` does not release it.
 

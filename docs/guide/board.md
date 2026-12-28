@@ -303,14 +303,14 @@ Everything else that needs a person is a fleet alert. An alert about a terminal 
 
 **Claude Code logged out** names a machine that has no gateway whose default login, the one `claude auth login` makes for the user `foundryd` runs as, is logged out or could not be checked, and the item says which. It is about that login only: sessions start on the account each start chose from **Settings → AI accounts**, so a machine whose accounts were all signed in there shows the item and still starts sessions, and you can leave it. To clear it, run `claude auth login` on that machine as the user `foundryd` runs as, or, when the login could not be checked, see the daemon log for why. Foundry checks the default login again within 5 minutes, and the item clears once it holds. The other alerts clear themselves when the cause is gone, except **Setting overwritten**, which stays until you dismiss it.
 
-### Dismiss a card for good
+### Dismiss a card
 
-Every card in **Need you** has **Dismiss**, for what you know about and accept. It asks "Dismiss this permanently?", and nothing is hidden until you click **Dismiss** there. The card then stays away on every machine of your fleet and after a restart. The counts, the browser tab's title and the jump to the next terminal that needs you leave it out, and neither the digest nor the notification webhook tells of it.
+Every card in **Need you** has **Dismiss**, for what you know about and accept. It asks first, and nothing is hidden until you click **Dismiss** there. The card then stays away on every machine of your fleet and after a restart. The counts, the browser tab's title and the jump to the next terminal that needs you leave it out, and neither the digest nor the notification webhook tells of it.
 
-How long it stays away depends on what it tells of, and the dialog says which:
+How long it stays away depends on what it tells of, and the question says which:
 
-- A session that waits, is stuck or failed, on Vims too, a held run and a scheduled start over its limit are dismissed for this one time. When the same session or run needs you again later, it shows again.
-- Any other alert, and a workspace with nothing left to do, is dismissed for good. That kind of alert stays hidden for that project, machine or workspace even if its cause clears and comes back, until you **Restore** it. An idle factory also stays hidden when it goes idle for another reason.
+- "Dismiss this for now?": a session that waits, is stuck or failed, on Vims too, a held run and a scheduled start over its limit are dismissed for this one time. When the same session or run needs you again later, it shows again.
+- "Dismiss this permanently?": any other alert, and a workspace with nothing left to do, is dismissed for good. That kind of alert stays hidden for that project, machine or workspace even if its cause clears and comes back, until you **Restore** it. An idle factory also stays hidden when it goes idle for another reason.
 
 An alert of another kind still shows, on the same card too, and so does the same kind on another project or machine.
 

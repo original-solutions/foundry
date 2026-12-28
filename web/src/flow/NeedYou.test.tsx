@@ -2061,16 +2061,19 @@ describe("Dismiss on a Need you card", () => {
     read.mockRestore();
   });
 
-  it.each<[string, string[], string]>([
-    ["a condition with no time", ["factory_idle:p0"], "It stays hidden until you restore it, even if it clears and comes back or gives another reason."],
-    ["one wait of a session", ["session_waiting:s1@5"], "If it needs you again later, it shows again."],
-    ["both", ["session_waiting:s1@5", "factory_idle:p0"], "It stays hidden until you restore it, even if it clears and comes back or gives another reason."],
-  ])("says what is covered for %s", async (_, reasons, says) => {
+  const FOR_GOOD = "It stays hidden until you restore it, even if it clears and comes back or gives another reason.";
+
+  it.each<[string, string[], string, string[]]>([
+    ["a condition with no time", ["factory_idle:p0"], "Dismiss this permanently?", ["It won't come back for this project.", FOR_GOOD]],
+    ["one wait of a session", ["session_waiting:s1@5"], "Dismiss this for now?", ["If it needs you again later, it shows again."]],
+    ["two things of one time each", ["session_waiting:s1@5", "run_stuck:o__r__42__1@7"], "Dismiss this for now?", ["If it needs you again later, it shows again."]],
+    ["one wait and a condition with no time", ["session_waiting:s1@5", "factory_idle:p0"], "Dismiss this permanently?", ["It won't come back for this project.", FOR_GOOD]],
+  ])("says what is covered for %s, and nothing that contradicts it", async (_, reasons, name, says) => {
     fakeDaemon({});
     const card = await showCard({ ...waiting(), reasons });
     fireEvent.click(within(card).getByRole("button", { name: "Dismiss" }));
-    const dialog = screen.getByRole("dialog");
-    expect([...dialog.querySelectorAll("p")].map((p) => p.textContent)).toContain(says);
+    const dialog = screen.getByRole("dialog", { name });
+    expect([...dialog.querySelectorAll("p")].map((p) => p.textContent)).toEqual(says);
   });
 
   it("is not on a card outside Need you", async () => {
