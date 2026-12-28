@@ -3164,7 +3164,8 @@ mod tests {
 
     #[test]
     fn commit_version_records_before_it_moves_current() {
-        let home = installed_home();
+        let home = trial_home();
+        point_current(home.path(), "0.1.0").unwrap();
 
         let error = commit_version(home.path(), "0.2.0", || Err(io::Error::other("disk full")))
             .unwrap_err();
@@ -4080,6 +4081,9 @@ mod tests {
     fn a_hand_install_clears_the_ready_tag_whatever_version_it_installs() {
         for version in ["0.1.0", "0.2.0", "0.3.0"] {
             let (home, _) = ready_home(None);
+            let dir = home.path().join("versions").join(version);
+            fs::create_dir_all(&dir).unwrap();
+            release(&dir, version);
             commit_version(home.path(), version, || {
                 placed_by_hand(home.path(), version, Some("0.1.0")).map(drop)
             })
@@ -4337,5 +4341,59 @@ mod prune_versions_tests {
         assert!(mark_healthy(home.path(), "0.6.0"));
 
         assert_eq!(state(home.path()).unwrap().trial, None);
+    }
+
+    #[test]
+    fn an_unreadable_update_state_prunes_nothing() {
+        let home = unpacked(&SIX, "0.6.0", &State::default());
+        fs::write(home.path().join("update.json"), "not json").unwrap();
+
+        assert!(!mark_healthy(home.path(), "0.6.0"));
+
+        assert_eq!(left(home.path()), SIX);
+    }
+
+    #[test]
+    fn an_install_in_place_of_a_version_pruned_while_it_waited_changes_nothing() {
+        let on_trial = trial("0.6.0", "0.5.0");
+        let home = unpacked(&SIX, "0.6.0", &on_trial);
+        let path = home.path().to_path_buf();
+        let held = lock(home.path()).unwrap();
+        let install = std::thread::spawn(move || {
+            commit_version(&path, "0.1.0", || {
+                placed_by_hand(&path, "0.1.0", Some("0.6.0")).map(drop)
+            })
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        prune_versions(home.path(), "0.6.0", &on_trial);
+        drop(held);
+
+        let error = install.join().unwrap().unwrap_err();
+
+        assert!(matches!(error, UpdateError::Missing(_)), "{error}");
+        assert_eq!(current_version(home.path()).as_deref(), Some("0.6.0"));
+        assert_eq!(state(home.path()).unwrap(), on_trial);
+    }
+
+    #[test]
+    fn an_install_in_place_needs_both_binaries() {
+        for gone in BINARIES {
+            let home = unpacked(&SIX, "0.6.0", &State::default());
+            for name in BINARIES.into_iter().filter(|name| *name != gone) {
+                fs::write(home.path().join("versions/0.1.0").join(name), "").unwrap();
+            }
+            let _ = fs::remove_file(home.path().join("versions/0.1.0").join(gone));
+
+            let error = commit_version(home.path(), "0.1.0", || {
+                panic!("{gone} is missing, so nothing may be recorded")
+            })
+            .unwrap_err();
+
+            assert!(
+                matches!(error, UpdateError::Missing(name) if name == gone),
+                "{error}"
+            );
+            assert_eq!(current_version(home.path()).as_deref(), Some("0.6.0"));
+        }
     }
 }
