@@ -496,10 +496,17 @@ async fn decided(
     }
     let payload = payload.clone();
     if let Some((worktree, folder)) = inner.seat_roots(live.id) {
+        let projects = match &live.body.lock().await.account {
+            Some(account) => Some(FsPath::new(&account.directory).join("projects")),
+            None => crate::skills::hub::service_home(inner.hub_home())
+                .map(|home| home.join(".claude").join("projects")),
+        };
         return Some(
-            super::blocking(move || seat_decision(&payload, &worktree, &folder, answer_by))
-                .await
-                .unwrap_or_else(|_| Err(Refusal::counted(claude::SEAT_UNCHECKED.to_owned()))),
+            super::blocking(move || {
+                seat_decision(&payload, &worktree, &folder, projects.as_deref(), answer_by)
+            })
+            .await
+            .unwrap_or_else(|_| Err(Refusal::counted(claude::SEAT_UNCHECKED.to_owned()))),
         );
     }
     let session = live.id;
@@ -558,6 +565,7 @@ pub(super) fn seat_decision(
     payload: &serde_json::Value,
     worktree: &FsPath,
     folder: &FsPath,
+    projects: Option<&FsPath>,
     answer_by: std::time::Instant,
 ) -> Result<(), Refusal> {
     let tool = payload
@@ -567,7 +575,7 @@ pub(super) fn seat_decision(
     let input = payload
         .get("tool_input")
         .unwrap_or(&serde_json::Value::Null);
-    let within = Within::of(worktree, folder);
+    let within = Within::of(worktree, folder, projects, payload);
     let search = |key: &str, needed: bool| {
         let path = input.get("path");
         within.search(path).map_err(Refusal::counted)?;
@@ -959,17 +967,32 @@ fn is_own_address(at: IpAddr) -> bool {
 struct Within {
     worktree: Option<PathBuf>,
     roots: Vec<PathBuf>,
+    projects: Option<PathBuf>,
+    conversation: Option<String>,
 }
 
 impl Within {
-    fn of(worktree: &FsPath, folder: &FsPath) -> Self {
+    fn of(
+        worktree: &FsPath,
+        folder: &FsPath,
+        projects: Option<&FsPath>,
+        payload: &serde_json::Value,
+    ) -> Self {
         let worktree = std::fs::canonicalize(worktree).ok();
         let roots = worktree
             .iter()
             .cloned()
             .chain(std::fs::canonicalize(folder).ok())
             .collect();
-        Self { worktree, roots }
+        Self {
+            worktree,
+            roots,
+            projects: projects.and_then(|at| std::fs::canonicalize(at).ok()),
+            conversation: payload
+                .get("session_id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
+        }
     }
 
     fn search(&self, path: Option<&serde_json::Value>) -> Result<(), String> {
@@ -1005,7 +1028,17 @@ impl Within {
     }
 
     fn inside(&self, real: &FsPath) -> bool {
-        self.roots.iter().any(|root| real.starts_with(root))
+        self.roots.iter().any(|root| real.starts_with(root)) || self.is_saved_output(real)
+    }
+
+    fn is_saved_output(&self, real: &FsPath) -> bool {
+        let (Some(worktree), Some(projects), Some(conversation)) =
+            (&self.worktree, &self.projects, &self.conversation)
+        else {
+            return false;
+        };
+        real.strip_prefix(projects)
+            .is_ok_and(|within| claude::is_seat_saved_output(within, worktree, conversation))
     }
 }
 
