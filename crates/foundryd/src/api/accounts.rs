@@ -2141,7 +2141,6 @@ mod key_accounts;
 
 #[cfg(test)]
 #[cfg(not(macos_check))]
-#[cfg(test)]
 mod grok {
     use super::*;
 
@@ -2274,6 +2273,7 @@ mod grok {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod antigravity {
     use super::*;
 

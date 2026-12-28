@@ -1828,6 +1828,7 @@ mod scheduled {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod grok {
     use serde_json::{Value, json};
 
