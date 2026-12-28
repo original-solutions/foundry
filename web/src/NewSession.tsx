@@ -461,7 +461,7 @@ export function NewSession({
               </button>
             </div>
           </form>
-          <SignInAgain open={signingIn} onClose={() => setSigningIn(undefined)} onSignedIn={start.reset} machines={view?.machines ?? []} here={view?.here} />
+          <SignInAgain open={signingIn} onClose={() => setSigningIn(undefined)} onSignedIn={start.reset} machines={view?.machines ?? []} here={view?.here} fleet={fleet} />
           {antigravitySignIn.dialog}
         </Dialog.Content>
       </Dialog.Portal>

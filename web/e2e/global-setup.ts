@@ -111,6 +111,8 @@ export default async function globalSetup() {
     writeFileSync(script, agentScript());
     writeFileSync(path.join(binDir, "claude"), `#!/bin/sh\nexec ${bin("foundry-fake-agent")} --script ${script} "$@"\n`);
     chmodSync(path.join(binDir, "claude"), 0o755);
+    writeFileSync(path.join(binDir, "codex"), `#!/bin/sh\ncase "$*" in\n--version) echo "codex-cli 0.179.0" ;;\n*) exit 1 ;;\nesac\n`);
+    chmodSync(path.join(binDir, "codex"), 0o755);
     const tailscale = path.join(home, "tailscale");
     writeFileSync(
       tailscale,

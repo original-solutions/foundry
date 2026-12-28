@@ -916,6 +916,7 @@ fn write_held(daemon: &Daemon, held: &foundry_proto::factory::MachineHeld) {
 fn holds(login: &str) -> foundry_proto::factory::MachineHeld {
     foundry_proto::factory::MachineHeld {
         agents: Vec::new(),
+        unread_agents: Vec::new(),
         writes_lessons: false,
         sandbox: Some(true),
         sandbox_reason: None,

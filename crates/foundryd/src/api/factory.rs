@@ -9762,6 +9762,7 @@ mod view_tests {
                         version,
                         body: FactoryBody::Held(MachineHeld {
                             agents: Vec::new(),
+                            unread_agents: Vec::new(),
                             writes_lessons: false,
                             sandbox: None,
                             sandbox_reason: None,
