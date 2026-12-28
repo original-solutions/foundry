@@ -5477,8 +5477,8 @@ mod tests {
                 .replace("<lens>", CouncilLens::ALL[0].as_str())
                 .replace(
                     "merge: yes.",
-                    "merge: no. a seat rated the risk high. the change is 4 lines, over the \
-                     limit of 3.",
+                    "merge: no. the council did not pass this commit. a seat rated the risk high. \
+                     the change is 4 lines, over the limit of 3.",
                 )
                 .replace(
                     "No open findings.",
