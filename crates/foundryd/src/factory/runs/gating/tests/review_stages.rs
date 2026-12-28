@@ -2357,7 +2357,9 @@ mod gate_session_review {
 }
 
 mod conflict_during_gating {
-    use super::gate_session_in_ci::{FAILING, PASSING, green, idle, on, placed, receipt, view_at};
+    use super::gate_session_in_ci::{
+        FAILING, PASSING, green, idle, on, placed, receipt, red, view_at,
+    };
     use super::gate_session_retries_writes_and_waits::stuck_code;
     use super::gate_session_review::done_again;
     use super::local_gate_session as local;
@@ -3012,6 +3014,27 @@ mod conflict_during_gating {
         let step = go(&rig, &run);
         sent_back_for_the_conflict(&rig, &run, &hub, &step);
         assert!(!has_step(&rig, &run, "gate-passed"));
+    }
+
+    #[test]
+    fn a_failed_check_on_record_is_not_taken_for_a_conflict() {
+        let (mut rig, run, hub) = on();
+        rig.config.review_gate = false;
+        pending(&hub);
+        assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+        rig.write(
+            &run,
+            Event::GateCommand {
+                attempt: 1,
+                command: "test".into(),
+                exit_code: 1,
+                duration_ms: 0,
+            },
+        );
+        red(&hub);
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+        assert!(has_step(&rig, &run, "gate-failing 1 checks"));
+        assert!(!last_send_body(&rig).contains(&conflict_text()));
     }
 
     #[test]
