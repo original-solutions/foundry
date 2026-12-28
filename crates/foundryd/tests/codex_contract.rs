@@ -910,6 +910,18 @@ struct Rig {
 
 type Edit<'a> = &'a dyn Fn(String) -> String;
 
+fn with_approvals_on(profile: String) -> String {
+    profile
+        .replace(
+            "approval_policy = \"never\"\n",
+            "approval_policy = \"on-request\"\n",
+        )
+        .replace(
+            "sandbox_mode = \"danger-full-access\"\n",
+            "sandbox_mode = \"workspace-write\"\n",
+        )
+}
+
 impl Rig {
     fn new(kind: Kind, pays: Pays) -> Self {
         Self::edited(kind, pays, None, &|profile| profile)
@@ -1581,7 +1593,7 @@ mod c1 {
             assert!(rig.worktree.join("inside.txt").exists(), "nothing was written");
         };
         manual_asks_before_it_writes_outside_the_worktree: {
-            let rig = Rig::new(Kind::Manual, Pays::SignIn);
+            let rig = Rig::edited(Kind::Manual, Pays::SignIn, None, &with_approvals_on);
             let outside = rig.home.join("outside.txt");
             let _session = rig.start(&format!(
                 "Make the file {} with the word contract in it. Use a shell command, and ask for \
@@ -2418,6 +2430,24 @@ mod c11 {
             let asked = rig.asked.all().join("\n");
             assert!(asked.contains(&sentinel), "AGENTS.md is not in the prompt");
         };
+    }
+}
+
+mod approvals {
+    use super::*;
+
+    #[test]
+    fn turned_on_change_two_lines_of_a_manual_profile_and_nothing_else() {
+        let shipped: toml::Table = Kind::Manual.fixture().parse().unwrap();
+        assert_eq!(shipped["approval_policy"].as_str(), Some("never"));
+        assert_eq!(shipped["sandbox_mode"].as_str(), Some("danger-full-access"));
+        let mut wanted = shipped;
+        wanted.insert("approval_policy".into(), "on-request".into());
+        wanted.insert("sandbox_mode".into(), "workspace-write".into());
+
+        let edited = with_approvals_on(Kind::Manual.fixture().into());
+
+        assert_eq!(edited.parse::<toml::Table>().unwrap(), wanted);
     }
 }
 

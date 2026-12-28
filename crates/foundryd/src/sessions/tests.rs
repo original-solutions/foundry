@@ -8169,8 +8169,8 @@ mod codex_sessions {
         assert_eq!(mode & 0o777, 0o600);
         let table = c.table(id);
         assert_eq!(table["model_reasoning_effort"].as_str(), Some("high"));
-        assert_eq!(table["approval_policy"].as_str(), Some("on-request"));
-        assert_eq!(table["sandbox_mode"].as_str(), Some("workspace-write"));
+        assert_eq!(table["approval_policy"].as_str(), Some("never"));
+        assert_eq!(table["sandbox_mode"].as_str(), Some("danger-full-access"));
         let stop = table["hooks"]["Stop"][0]["hooks"][0]["command"].as_str();
         assert!(
             stop.unwrap()
@@ -8527,6 +8527,54 @@ mod codex_sessions {
             Some("high")
         );
         assert!(!c.profile(old).exists());
+    }
+
+    mod unasked {
+        use super::*;
+
+        async fn assert_never_asks(c: &Codex, id: SessionId) {
+            let table = c.table(id);
+            assert_eq!(table["approval_policy"].as_str(), Some("never"));
+            assert_eq!(table["sandbox_mode"].as_str(), Some("danger-full-access"));
+            assert!(!table.contains_key("default_permissions"));
+            let seen = seen(&c.f, id).await;
+            assert!(
+                seen.contains("ARG=--dangerously-bypass-hook-trust"),
+                "{seen}"
+            );
+            assert!(!seen.contains("ARG=--sandbox"), "{seen}");
+            assert!(
+                !seen.contains("ARG=--dangerously-bypass-approvals-and-sandbox"),
+                "{seen}"
+            );
+        }
+
+        async fn assert_start_and_resume_never_ask(key: Option<codex::Key>) {
+            let c = Codex::new().await;
+            let old = c.settled(key).await;
+            assert_never_asks(&c, old).await;
+            c.rewrite(old, |body| body.transcript = None);
+
+            let outcome = c.resumed(old).await;
+
+            assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+            assert_never_asks(&c, c.replacement(old).id).await;
+        }
+
+        #[tokio::test]
+        async fn a_start_and_a_resume_on_a_subscription_never_ask() {
+            assert_start_and_resume_never_ask(None).await;
+        }
+
+        #[tokio::test]
+        async fn a_start_and_a_resume_on_a_key_never_ask() {
+            assert_start_and_resume_never_ask(Some(key(None))).await;
+        }
+
+        #[tokio::test]
+        async fn a_start_and_a_resume_on_an_endpoint_never_ask() {
+            assert_start_and_resume_never_ask(Some(key(Some("https://own.example/v1")))).await;
+        }
     }
 
     #[tokio::test]
