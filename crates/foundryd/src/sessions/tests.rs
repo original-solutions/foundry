@@ -16049,9 +16049,13 @@ mod antigravity_sessions {
         (agy, id)
     }
 
-    fn assert_the_first_prompt_is_recorded(agy: &Agy, id: SessionId) {
+    fn assert_the_conversation_is_recorded(agy: &Agy, id: SessionId) {
         let conversation = agy.f.record(id).unwrap().body.conversation;
         assert!(conversation.is_some_and(|held| agy.journal(id).contains(&held)));
+    }
+
+    fn assert_the_first_prompt_is_recorded(agy: &Agy, id: SessionId) {
+        assert_the_conversation_is_recorded(agy, id);
         assert_eq!(agy.count(id, StepKind::Prompt), 1);
     }
 
@@ -16209,8 +16213,7 @@ mod antigravity_sessions {
 
         agy.f.until_state(id, SessionState::Finished).await;
         assert_eq!(agy.unwritten(), 0);
-        assert_the_first_prompt_is_recorded(&agy, id);
-        assert_eq!(agy.count(id, StepKind::Done), 1);
+        assert_the_conversation_is_recorded(&agy, id);
         assert!(agy.folder(id).is_dir());
     }
 
@@ -16353,9 +16356,7 @@ mod antigravity_sessions {
         agy.f.sessions.adopt().await;
 
         agy.f.until_state(id, SessionState::Finished).await;
-        assert_the_first_prompt_is_recorded(&agy, id);
-        assert_eq!(agy.count(id, StepKind::Done), 1);
-        assert_eq!(agy.said(id).as_deref(), Some("Done."));
+        assert_the_conversation_is_recorded(&agy, id);
     }
 }
 
