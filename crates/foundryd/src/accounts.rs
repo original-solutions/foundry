@@ -5723,6 +5723,49 @@ pub(crate) mod antigravity_sign_in {
     }
 
     #[tokio::test]
+    async fn an_install_cut_off_by_the_daemons_death_leaves_only_what_the_sweep_removes() {
+        let rig = Rig::new();
+        rig.agy.is_removed();
+        rig.installs("touch \"$here/installing\"\nsleep 600");
+        let (_, terminal) = rig.sign_ins.start_antigravity().await.unwrap();
+        until("the installer runs", || {
+            rig.agy.0.join("installing").exists()
+        })
+        .await;
+        let accounts = rig.data.path().join("home").join("accounts");
+        assert_eq!(std::fs::read_dir(&accounts).unwrap().count(), 2);
+
+        sweep(&accounts, &rig.store);
+
+        rig.assert_nothing_kept();
+        rig.desk.ends(terminal);
+    }
+
+    #[tokio::test]
+    async fn an_install_not_finished_in_time_is_ended_with_its_own_reason() {
+        for (script, reason) in [
+            ("sleep 600", ANTIGRAVITY_TOO_LATE),
+            (
+                "exit 3",
+                "Antigravity could not be installed on this machine, so nothing changed. Its terminal says why.",
+            ),
+        ] {
+            let rig = Rig::timed(Timing {
+                deadline: Duration::from_secs(2),
+                ..Timing::DAEMON
+            });
+            rig.agy.is_removed();
+            rig.installs(script);
+
+            let (id, terminal) = rig.sign_ins.start_antigravity().await.unwrap();
+
+            assert_eq!(rig.outcome(id).await, failed(reason), "{script}");
+            assert!(!rig.desk.holds_open(terminal), "{script}");
+            rig.assert_nothing_kept();
+        }
+    }
+
+    #[tokio::test]
     async fn an_agy_on_the_daemons_path_is_not_called_missing() {
         let rig = Rig::new();
 
