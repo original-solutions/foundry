@@ -118,14 +118,14 @@ const signInWords: Record<AddProvider, string> = {
   codex: "Pick the machine to sign in on. A terminal opens there running codex login. Finish the sign-in in your browser, in OpenAI's own flow. Foundry never sees your token.",
 };
 
-const codeLook = "whitespace-nowrap rounded bg-(--set-raised) px-1 py-px font-mono";
+const codeLook = "whitespace-nowrap rounded px-1 py-px font-mono";
 
-export function Words({ children }: { children: string }) {
+export function Words({ surface = "bg-(--set-raised)", children }: { surface?: string; children: string }) {
   return children.split("`").map((part, at) =>
     at % 2 === 0 ? (
       part
     ) : (
-      <code key={at} className={codeLook}>
+      <code key={at} className={`${codeLook} ${surface}`}>
         {part}
       </code>
     ),
@@ -630,12 +630,15 @@ function Opening({ name, error }: { name: string; error: Error | null }) {
 export function useAntigravitySignIn({ here, onSignedIn }: { here?: string; onSignedIn?: () => void }) {
   const queryClient = useQueryClient();
   const [machine, setMachine] = useState<{ id: string; name: string }>();
+  const [running, setRunning] = useState<Running>();
   const attempt = useRef(0);
-  const end = useMutation({ mutationFn: closeTerminal, retry: 2 });
+  const { mutate: end } = useMutation({ mutationFn: ({ terminal }: Running) => closeTerminal(terminal), retry: 2 });
   const start = useMutation({
     mutationFn: (asked: { machine: string; attempt: number }) => startSignIn(asked.machine, { provider: "antigravity" }),
     onSuccess: (started, asked) => {
-      if (asked.attempt !== attempt.current) end.mutate(started.terminal);
+      const opened = { machine: asked.machine, ...started };
+      if (asked.attempt === attempt.current) setRunning(opened);
+      else end(opened);
     },
   });
   useEffect(
@@ -644,16 +647,21 @@ export function useAntigravitySignIn({ here, onSignedIn }: { here?: string; onSi
     },
     [],
   );
+  useEffect(() => {
+    if (!running) return;
+    return () => {
+      if (!settled(queryClient.getQueryData<SignInOutcome>(signInKey(running)))) end(running);
+    };
+  }, [end, queryClient, running]);
   const signIn = (on: { id: string; name: string }) => {
     attempt.current += 1;
     setMachine(on);
     start.mutate({ machine: on.id, attempt: attempt.current });
   };
-  const running = machine && start.data ? { machine: machine.id, ...start.data } : undefined;
   const close = () => {
     attempt.current += 1;
-    if (running && !settled(queryClient.getQueryData<SignInOutcome>(signInKey(running)))) end.mutate(running.terminal);
     setMachine(undefined);
+    setRunning(undefined);
     start.reset();
   };
   const dialog = (
