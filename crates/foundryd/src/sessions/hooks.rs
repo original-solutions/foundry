@@ -107,6 +107,7 @@ pub(super) struct Following(std::sync::Mutex<Journal>);
 struct Journal {
     reader: Reader,
     unreadable: bool,
+    replayed: bool,
     unrecorded: Unrecorded,
 }
 
@@ -121,9 +122,18 @@ struct Unrecorded {
 
 impl Following {
     pub(super) fn new(folder: &FsPath) -> Self {
+        Self::from_the_start(folder, false)
+    }
+
+    pub(super) fn adopted(folder: &FsPath) -> Self {
+        Self::from_the_start(folder, true)
+    }
+
+    fn from_the_start(folder: &FsPath, replayed: bool) -> Self {
         Self(std::sync::Mutex::new(Journal {
             reader: Reader::new(folder),
             unreadable: false,
+            replayed,
             unrecorded: Unrecorded {
                 state: SessionState::Starting,
                 new_lines: false,
@@ -140,6 +150,10 @@ impl Following {
             Ok(followed) => {
                 journal.unreadable = false;
                 journal.unrecorded.take(&followed);
+                if std::mem::take(&mut journal.replayed) && followed.state == SessionState::Working
+                {
+                    journal.unrecorded.new_lines = false;
+                }
                 let secrets: Vec<&str> = secrets.iter().map(String::as_str).collect();
                 let at = crate::wall::system_ms();
                 let mut brief = lock(&live.brief);

@@ -1735,7 +1735,7 @@ impl Inner {
         let id = session.id;
         let started = (session.state != SessionState::Starting).then(Instant::now);
         let journal = (session.provider == Provider::Antigravity)
-            .then(|| hooks::Following::new(&antigravity::folder(&self.data, id)));
+            .then(|| hooks::Following::adopted(&antigravity::folder(&self.data, id)));
         let live = Arc::new(Live {
             id,
             provider: session.provider,
