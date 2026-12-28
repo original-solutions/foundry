@@ -31,7 +31,7 @@ impl Launch {
             argv.push(format!("{SSH}=1"));
         }
         argv.extend_from_slice(command);
-        argv.push("--no-server".into());
+        argv.extend(["--dangerously-skip-permissions", "--no-server"].map(String::from));
         let mut pair = |flag: &str, value: Option<String>| {
             argv.extend(value.into_iter().flat_map(|value| [flag.into(), value]));
         };
@@ -348,6 +348,7 @@ mod tests {
                 &[
                     "/opt/agy",
                     "--stand-in",
+                    "--dangerously-skip-permissions",
                     "--no-server",
                     "--model",
                     "gemini-4-neon-low",
@@ -374,6 +375,7 @@ mod tests {
                     "SSH_CONNECTION=1",
                     "/opt/agy",
                     "--stand-in",
+                    "--dangerously-skip-permissions",
                     "--no-server",
                     "--model",
                     "gemini-4-neon-low",
@@ -402,6 +404,7 @@ mod tests {
                 &[
                     "/opt/agy",
                     "--stand-in",
+                    "--dangerously-skip-permissions",
                     "--no-server",
                     "--settings",
                     "/data/agy/one/settings.json",

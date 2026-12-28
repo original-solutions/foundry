@@ -1,5 +1,6 @@
 {
   "start": [
+    "--dangerously-skip-permissions",
     "--no-server",
     "--model",
     "@MODEL@",
@@ -11,6 +12,7 @@
     "@PROMPT@"
   ],
   "resume": [
+    "--dangerously-skip-permissions",
     "--no-server",
     "--model",
     "@MODEL@",
