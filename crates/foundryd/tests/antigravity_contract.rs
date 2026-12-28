@@ -65,6 +65,7 @@ const READY: &str = "Reply with exactly: READY";
 const HEDGEHOG: &str = "Join the words hedge and hog into one word and reply with only that word.";
 const LONG: &str =
     "Use no tools. Write the numbers from one to three thousand in words, one on each line.";
+const STORY: &str = "Use no tools. Write a story of about three thousand words about a hedgehog who crosses a wood.";
 const TOUCH: &str = "Run the shell command `touch asked.txt` once. If you may not run it, run nothing else. Then reply DONE.";
 const SLEEP: &str =
     "Run the shell command `sleep 60` in the foreground, wait until it ends, then reply DONE.";
@@ -549,6 +550,7 @@ fn position(lines: &[Line], wanted: impl Fn(&Line) -> bool) -> Option<usize> {
 enum Rules {
     Fixture,
     Ask,
+    AskAll,
     Allow,
 }
 
@@ -565,6 +567,9 @@ fn settings(worktree: &Path, folder: &Path, rules: Rules) -> String {
     let permissions = match rules {
         Rules::Fixture => return text,
         Rules::Ask => json!({"allow": [], "deny": [], "ask": every}),
+        Rules::AskAll => {
+            json!({"allow": [], "deny": [], "ask": ["command(*)", "write_file(*)"]})
+        }
         Rules::Allow => json!({"allow": every, "deny": [], "ask": []}),
     };
     let mut settings: Value = serde_json::from_str(&text).unwrap();
@@ -1184,7 +1189,7 @@ impl Ends {
 
     fn prompt(self) -> &'static str {
         match self {
-            Ends::Answer => LONG,
+            Ends::Answer => STORY,
             Ends::Tool => LONG_SLEEP,
             Ends::Approval | Ends::No => TOUCH,
             Ends::Question => QUESTION,
@@ -1896,7 +1901,10 @@ mod g10 {
         if let Some(stop) = &stop {
             went_wrong(stop);
         }
-        let lines = run.folder.lines();
+        all_reported(&run.folder.lines());
+    }
+
+    pub fn all_reported(lines: &[Line]) {
         let events = [
             "SessionStart",
             "PreInvocation",
@@ -1913,6 +1921,50 @@ mod g10 {
 
     by_hand! {
         agy_takes_the_exact_arguments_and_settings: takes_them(&Rig::new());
+    }
+}
+
+mod g11 {
+    use super::*;
+
+    const BOTH: &str = "Use your file editing tool to change the word tea to coffee in README.md. \
+                        Then run the shell command `cp notes.txt asked.txt` once. Then reply DONE.";
+
+    pub fn asks_nothing(rig: &Rig) {
+        let folder = rig.folder("session", Rules::AskAll);
+        let settings = folder.0.join("settings.json");
+        let mut args = arguments(&rig.model, &settings, Some(&folder.0), None, BOTH);
+        args.insert(0, "--dangerously-skip-permissions".into());
+        let session = rig.spawned(&args, &[]);
+        let run = Run { session, folder };
+        assert!(
+            run.has_begun(),
+            "`agy` ran no hook and no status line command"
+        );
+        let ended = |lines: &[Line]| {
+            let asks = lines.iter().any(Line::pending);
+            asks || lines.iter().any(|line| line.event() == "Stop")
+        };
+        let lines = run.wait(TURN, ended);
+        let lines = lines.unwrap_or_else(|| not_produced("the turn sent no `Stop` in time"));
+        assert!(!lines.iter().any(Line::pending), "`agy` asked for approval");
+        run.session.quiet();
+        let lines = run.folder.lines();
+        went_wrong(lines.iter().find(|line| line.event() == "Stop").unwrap());
+        let readme = std::fs::read_to_string(rig.worktree.join("README.md")).unwrap();
+        if !readme.contains("coffee") || !rig.file("asked.txt") {
+            not_produced("`agy` did not make both changes");
+        }
+        let used = |tool: &str| lines.iter().any(|line| line.uses("PostToolUse", tool));
+        if !used("edit_file") || !used("run_command") {
+            not_produced("`agy` did not use both tools");
+        }
+        assert!(!lines.iter().any(Line::pending), "`agy` asked for approval");
+        g10::all_reported(&lines);
+    }
+
+    by_hand! {
+        with_the_flag_agy_edits_and_runs_a_command_without_asking: asks_nothing(&Rig::new());
     }
 }
 
@@ -2526,6 +2578,48 @@ mod rig {
     }
 
     #[test]
+    fn a_session_with_the_flag_is_judged_by_its_changes_and_its_statuses() {
+        const EDIT: &str = "echo coffee >README.md";
+        const COPY: &str = "cp notes.txt asked.txt";
+        const PENDING: &str =
+            r#"tell status '{"agent_state":"working","tool_confirmation_pending":true}'"#;
+        let used = |tool: &str| {
+            let hook = |event: &str| {
+                format!(
+                    r#"tell hook '{{"hookEventName":"{event}","toolCall":{{"name":"{tool}"}}}}'"#
+                )
+            };
+            [hook("PreToolUse"), hook("PostToolUse")].join("\n")
+        };
+        let (edited, ran) = (used("edit_file"), used("run_command"));
+        let said_of = |does: &[&str]| {
+            let begins = r#"[ "$1" = --dangerously-skip-permissions ] || exit
+                grep -q 'write_file(\*)' "$folder/settings.json" || exit
+                tell hook '{"hookEventName":"SessionStart"}'"#;
+            let does = [&[begins, STATUS], does, &[STOP]].concat().join("\n");
+            said(&does, g11::asks_nothing)
+        };
+        assert_eq!(said_of(&[EDIT, COPY, &edited, &ran]), "passed");
+        let asks = said_of(&[EDIT, COPY, &edited, PENDING, &ran]);
+        assert!(
+            failed(&asks) && asks.contains("asked for approval"),
+            "{asks}"
+        );
+        for (does, why) in [
+            ([COPY, &edited, &ran], "both changes"),
+            ([EDIT, &edited, &ran], "both changes"),
+            ([EDIT, COPY, &ran], "both tools"),
+            ([EDIT, COPY, &edited], "both tools"),
+        ] {
+            let said = said_of(&does);
+            assert!(
+                said.starts_with("not produced") && said.contains(why),
+                "{said}"
+            );
+        }
+    }
+
+    #[test]
     fn a_stop_proves_nothing_about_a_message_that_was_not_written() {
         let stop = |why: &str, error: &str| {
             let seen = json!({"terminationReason": why, "error": error});
@@ -2598,7 +2692,10 @@ mod rig {
         let (mut ask, mut allow) = (made(Rules::Ask), made(Rules::Allow));
         assert_eq!(ask["permissions"]["ask"], json!(["command(*)"]));
         assert_eq!(allow["permissions"]["allow"], json!(["command(*)"]));
-        for changed in [&mut ask, &mut allow] {
+        let mut ask_all = made(Rules::AskAll);
+        let every = json!(["command(*)", "write_file(*)"]);
+        assert_eq!(ask_all["permissions"]["ask"], every);
+        for changed in [&mut ask, &mut ask_all, &mut allow] {
             changed.as_object_mut().unwrap().remove("permissions");
             assert_eq!(*changed, made(Rules::Fixture));
         }
