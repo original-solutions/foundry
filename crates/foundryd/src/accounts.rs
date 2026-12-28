@@ -76,7 +76,11 @@ pub const CODEX_NOT_SIGNED_IN: &str = "The sign-in ended before Codex was signed
 pub const AGAIN_NOT_SIGNED_IN: &str =
     "The sign-in ended before Codex was signed in, so nothing changed.";
 
-pub const AGAIN_NOT_CHECKED: &str = "The sign-in could not be checked, so nothing changed. Start it again; if it fails again, this machine's daemon log says why.";
+pub const AGAIN_UNCHANGED_NOT_CHECKED: &str = "The sign-in could not be checked, so nothing changed. Start it again; if it fails again, this machine's daemon log says why.";
+
+pub const AGAIN_NOT_ACCEPTED: &str = "Codex wrote a new login for this account, but reports that it is not signed in. Start the sign-in again and finish it in its terminal.";
+
+pub const AGAIN_NOT_CHECKED: &str = "Codex wrote a new login for this account, but the login could not be checked, so the account's status did not change. Start the sign-in again; if it fails again, this machine's daemon log says why.";
 
 const SIGNING_IN: &str = ".signing-in";
 
@@ -237,17 +241,25 @@ struct StandingLogin {
     before: Option<LoginFile>,
 }
 
-impl StandingLogin {
-    async fn replaced(&self) -> bool {
-        let now = login_now(self.dir.clone()).await;
-        now.is_some() && now != self.before
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoginNow {
+    Unchanged,
+    New,
+    Missing,
 }
 
-async fn login_now(dir: PathBuf) -> Option<LoginFile> {
-    tokio::task::spawn_blocking(move || codex_auth::login_file(&dir))
-        .await
-        .unwrap_or_default()
+impl StandingLogin {
+    async fn now(&self) -> LoginNow {
+        let dir = self.dir.clone();
+        let now = tokio::task::spawn_blocking(move || codex_auth::login_file(&dir))
+            .await
+            .unwrap_or_default();
+        match now {
+            None => LoginNow::Missing,
+            Some(_) if now == self.before => LoginNow::Unchanged,
+            Some(_) => LoginNow::New,
+        }
+    }
 }
 
 struct ReAdding<'a> {
@@ -264,7 +276,7 @@ impl Drop for ReAdding<'_> {
 enum Signing {
     Claude,
     Codex(SignIn),
-    Again(AccountRecord, Option<LoginFile>),
+    Again(AccountRecord, StandingLogin),
 }
 
 impl Signing {
@@ -396,7 +408,10 @@ impl SignIns {
         .map_err(|_| SignInError::Folder(io::ErrorKind::Other))?
         .map_err(|error| SignInError::Folder(error.kind()))?;
         let signing = match again {
-            Some(record) => Signing::Again(record, before),
+            Some(record) => {
+                let dir = dir.clone();
+                Signing::Again(record, StandingLogin { dir, before })
+            }
             None => Signing::Codex(sign_in),
         };
         let argv = codex_auth::login_argv(inner.codex(), device_auth);
@@ -414,10 +429,7 @@ impl SignIns {
     ) -> Result<(AccountId, TerminalId), SignInError> {
         let env = [(home_var.to_owned(), dir.display().to_string())];
         let standing_login = match &signing {
-            Signing::Again(_, before) => Some(StandingLogin {
-                dir: dir.clone(),
-                before: *before,
-            }),
+            Signing::Again(_, login) => Some(login.clone()),
             Signing::Claude | Signing::Codex(_) => None,
         };
         let made_here = standing_login.is_none();
@@ -482,7 +494,7 @@ impl SignIns {
         };
         let closed = close(self.inner.terminals.as_ref(), terminal).await;
         match standing_login {
-            Some(login) if closed == Cancelled::Ended && login.replaced().await => {
+            Some(login) if closed == Cancelled::Ended && login.now().await == LoginNow::New => {
                 Cancelled::TooLate
             }
             _ => closed,
@@ -586,7 +598,7 @@ impl Inner {
         match signing {
             Signing::Claude => self.finish_claude(id, dir).await,
             Signing::Codex(sign_in) => self.finish_codex(id, dir, sign_in).await,
-            Signing::Again(record, before) => self.finish_again(id, dir, record, before).await,
+            Signing::Again(record, login) => self.finish_again(id, record, login).await,
         }
     }
 
@@ -619,28 +631,20 @@ impl Inner {
     async fn finish_again(
         &self,
         id: AccountId,
-        dir: PathBuf,
         record: AccountRecord,
-        before: Option<LoginFile>,
+        login: StandingLogin,
     ) -> Outcome {
-        let after = login_now(dir.clone()).await;
-        if before.is_some() && before == after {
-            return Outcome::Failed {
-                reason: AGAIN_NOT_SIGNED_IN.to_owned(),
-            };
+        let now = login.now().await;
+        if now == LoginNow::Unchanged {
+            return failed(AGAIN_NOT_SIGNED_IN);
         }
-        match codex_auth::signed_in(self.codex(), &dir).await {
-            Ok(()) if self.begins_keeping(id) || after.is_some() => {
-                self.signed_in_again(id, record).await
-            }
-            Ok(()) => failed(AGAIN_NOT_SIGNED_IN),
-            Err(logged_out) => Outcome::Failed {
-                reason: match logged_out {
-                    LoggedOut::NotLoggedIn => AGAIN_NOT_SIGNED_IN,
-                    LoggedOut::Unchecked => AGAIN_NOT_CHECKED,
-                }
-                .to_owned(),
-            },
+        let is_new = now == LoginNow::New;
+        match codex_auth::signed_in(self.codex(), &login.dir).await {
+            Ok(()) if self.begins_keeping(id) || is_new => self.signed_in_again(id, record).await,
+            Err(LoggedOut::NotLoggedIn) if is_new => failed(AGAIN_NOT_ACCEPTED),
+            Err(LoggedOut::Unchecked) if is_new => failed(AGAIN_NOT_CHECKED),
+            Err(LoggedOut::Unchecked) => failed(AGAIN_UNCHANGED_NOT_CHECKED),
+            Ok(()) | Err(LoggedOut::NotLoggedIn) => failed(AGAIN_NOT_SIGNED_IN),
         }
     }
 
@@ -5331,6 +5335,49 @@ pub(crate) mod codex_sign_in {
         }
 
         #[tokio::test]
+        async fn a_new_login_that_fails_its_check_is_never_told_as_nothing_changed() {
+            for (exit, reason) in [(1, NEW_LOGIN_REFUSED), (2, NEW_LOGIN_UNCHECKED)] {
+                for signed_in_before in [false, true] {
+                    for cancels in [false, true] {
+                        let rig = Rig::new();
+                        let record = rig.has(AccountStatus::SignedOut, signed_in_before);
+                        rig.exits(exit);
+                        rig.holds_the_check();
+                        rig.finishes();
+                        let (id, _) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+                        rig.until("the login is checked", |rig| rig.checks() == 1)
+                            .await;
+
+                        if cancels {
+                            assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::TooLate);
+                        }
+                        rig.lets_the_check_go();
+
+                        assert_eq!(
+                            rig.outcome(id).await,
+                            failed(reason),
+                            "{exit} {signed_in_before} {cancels}"
+                        );
+                        assert_eq!(rig.records(), [record]);
+                    }
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_check_that_fails_with_no_new_login_says_nothing_changed() {
+            for (exit, reason) in [(1, NOTHING_CHANGED), (2, UNCHECKED_AND_UNCHANGED)] {
+                let rig = Rig::new();
+                let record = rig.has(AccountStatus::SignedOut, false);
+                rig.exits(exit);
+                rig.go();
+
+                assert_eq!(rig.signed().await.1, failed(reason), "{exit}");
+                assert_eq!(rig.records(), [record]);
+            }
+        }
+
+        #[tokio::test]
         async fn a_terminal_another_close_ended_first_counts_as_closed() {
             struct Gone;
 
@@ -5371,6 +5418,12 @@ pub(crate) mod codex_sign_in {
 
     const NOTHING_CHANGED: &str =
         "The sign-in ended before Codex was signed in, so nothing changed.";
+
+    const UNCHECKED_AND_UNCHANGED: &str = "The sign-in could not be checked, so nothing changed. Start it again; if it fails again, this machine's daemon log says why.";
+
+    const NEW_LOGIN_REFUSED: &str = "Codex wrote a new login for this account, but reports that it is not signed in. Start the sign-in again and finish it in its terminal.";
+
+    const NEW_LOGIN_UNCHECKED: &str = "Codex wrote a new login for this account, but the login could not be checked, so the account's status did not change. Start the sign-in again; if it fails again, this machine's daemon log says why.";
 
     #[tokio::test]
     async fn a_first_sign_in_keeps_a_private_folder_a_record_and_a_place_in_the_order() {
