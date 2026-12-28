@@ -2774,3 +2774,23 @@ mod rig {
         assert!(!tests.is_empty());
     }
 }
+
+mod printed_keys {
+    use super::*;
+
+    #[test]
+    fn a_github_token_and_a_google_key_no_one_named_are_removed() {
+        for start in ["ghp_", "AIza"] {
+            let text = format!("key={start}abcdefghijkl, and {start}");
+            let left = format!("key=<removed>, and {start}");
+            assert_eq!(printable(&text, &[]), left);
+        }
+    }
+
+    #[test]
+    fn a_secret_that_starts_with_another_leaves_nothing_behind() {
+        let secrets = ["opaque-value", "opaque-value-and-its-end"].map(String::from);
+        let text = "first opaque-value-and-its-end then opaque-value";
+        assert_eq!(printable(text, &secrets), "first <removed> then <removed>");
+    }
+}
