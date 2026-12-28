@@ -6,7 +6,7 @@ use crate::factory::config::Review;
 use crate::factory::council::{Risk, Win};
 use crate::factory::github::fake::{FakeGitHub, FakeMerge, FakePull, Op};
 use crate::factory::github::read::{CheckState, CheckStatus};
-use crate::factory::github::{Hiding, NoPoster, Poster};
+use crate::factory::github::{Hiding, NoPoster, Poster, Tracker};
 use crate::factory::ledger::steps::{CouncilSettle, CouncilSite};
 use crate::factory::worker::{
     CouncilDone, CouncilFindingGiven, CouncilFindingState, CouncilNoRun, CouncilReviewRead,
@@ -2783,6 +2783,14 @@ mod cleanup {
         fake.set_tip(REPO, "main", &later);
     }
 
+    fn no_longer_conflicts(flow: &Flow, state: Mergeable) {
+        let fake = &flow.rig.fake;
+        fake.forget_merges(REPO);
+        let mut pull = fake.pull_request(REPO, 12).unwrap().unwrap();
+        pull.mergeable = state;
+        fake.set_pull(REPO, pull);
+    }
+
     fn started_after_the_pass() -> Flow {
         let mut flow = begin(Review::Council);
         flow.started();
@@ -2848,9 +2856,7 @@ mod cleanup {
             assert!(flow.has("gate-failing 1 review"), "{:#?}", flow.steps());
             assert_eq!(sends(&flow.rig), vec![]);
 
-            flow.rig
-                .fake
-                .put_merge(REPO, &"c".repeat(40), HEAD, FakeMerge::NoAnswer);
+            no_longer_conflicts(&flow, Mergeable::Unknown);
             view_at(
                 &mut flow.rig,
                 &flow.run,
@@ -2861,6 +2867,28 @@ mod cleanup {
             );
             sent_back_with_the_conflict(&flow);
         }
+    }
+
+    #[test]
+    fn council_findings_that_wait_to_be_sent_go_back_without_a_conflict_that_is_gone() {
+        let mut flow = started_after_the_pass();
+        found_but_not_posted(&flow, finds(&["c1"]));
+        let turn = flow.turn;
+        let working = SessionState::Working;
+        view_at(&mut flow.rig, &flow.run, working, None, None, turn);
+        assert_eq!(flow.go(), GateStep::NotReady, "{:#?}", flow.steps());
+        assert!(flow.has("gate-failing 1 review"), "{:#?}", flow.steps());
+
+        no_longer_conflicts(&flow, Mergeable::Mergeable);
+        let idle = SessionState::Idle;
+        view_at(&mut flow.rig, &flow.run, idle, None, None, turn);
+        assert_eq!(flow.go(), GateStep::SentBack { attempt: 1 });
+        let body = parallel_review_with_ci::last_send_body(&flow.rig);
+        assert!(body.contains("c1 | src/lib.rs:4 | the c1 fault"), "{body}");
+        assert!(
+            !body.contains(&messages::merge_conflict_text("main", &[])),
+            "{body}"
+        );
     }
 
     #[test]

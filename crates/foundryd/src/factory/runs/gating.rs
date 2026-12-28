@@ -445,7 +445,7 @@ pub enum GateStep {
 }
 
 /// The `merge` command line a conflict is recorded under.
-const MERGE_COMMAND: &str = "merge";
+pub(super) const MERGE_COMMAND: &str = "merge";
 
 const NO_CRITERIA: &str = "The issue has no acceptance criteria.";
 
@@ -1460,13 +1460,41 @@ impl Log {
     }
 
     fn conflict_stands(&self, attempt: u32, pull: &PullRequest) -> bool {
-        pull.mergeable == Mergeable::Conflicting || self.conflict_recorded(attempt)
+        match pull.mergeable {
+            Mergeable::Conflicting => true,
+            Mergeable::Mergeable => self.conflict_committed(attempt),
+            Mergeable::Unknown => self.conflict_recorded(attempt),
+        }
+    }
+
+    fn conflict_committed(&self, attempt: u32) -> bool {
+        match self.failing.get(&attempt) {
+            Some(kind) => Kind::of(kind) == Some(Kind::Conflict),
+            None => self.conflict_recorded(attempt) && self.work_stopped(attempt),
+        }
+    }
+
+    fn work_stopped(&self, attempt: u32) -> bool {
+        let review_dropped = self
+            .reviews
+            .reqs
+            .iter()
+            .rev()
+            .find(|req| req.attempt == attempt)
+            .is_some_and(|req| req.dropped);
+        let session_stopped = self
+            .session_req(attempt)
+            .filter(|req| !req.cnr && req.receipt.is_none())
+            .is_some_and(|req| req.archiving || !req.held());
+        review_dropped || session_stopped
     }
 
     fn conflict_recorded(&self, attempt: u32) -> bool {
         self.lines
             .iter()
-            .any(|(of, command, code)| *of == attempt && command == MERGE_COMMAND && *code != 0)
+            .rev()
+            .find(|(of, command, _)| *of == attempt && command == MERGE_COMMAND)
+            .is_some_and(|(_, _, code)| *code != 0)
     }
 
     fn owed_before_a_conflict(&self, attempt: u32) -> Option<Kind> {
@@ -3529,6 +3557,30 @@ impl Gate<'_, '_> {
         Ok(GateStep::Ended)
     }
 
+    fn conflict_holds(
+        &self,
+        log: &Log,
+        attempt: u32,
+        pull: &PullRequest,
+    ) -> Result<bool, RunError> {
+        if log.conflict_stands(attempt, pull) {
+            return Ok(true);
+        }
+        if log.conflict_recorded(attempt) && self.fresh()?.1.conflict_recorded(attempt) {
+            self.record(
+                Event::GateCommand {
+                    attempt,
+                    command: MERGE_COMMAND.into(),
+                    exit_code: 0,
+                    duration_ms: 0,
+                },
+                "gate-merge-conflict-gone",
+                attempt,
+            )?;
+        }
+        Ok(false)
+    }
+
     /// GitHub says the head conflicts with its base: attempt `attempt` failed with the conflict,
     /// recorded once as the `merge` line, and goes back with the conflict message.
     fn conflicted(
@@ -4391,7 +4443,7 @@ impl Gate<'_, '_> {
         }
         if !checks_decided(seen, |sha, _| sha == pass.sha)
             && !log.ready_marked.contains(&pass.attempt)
-            && log.conflict_stands(pass.attempt, &pull)
+            && self.conflict_holds(log, pass.attempt, &pull)?
         {
             return self.conflicted(pass.attempt, pull, turn);
         }
@@ -4588,11 +4640,9 @@ impl Gate<'_, '_> {
                 _ => true,
             })
             .collect();
-        let count = usize::try_from(pass.count).unwrap_or(0);
         let results: Vec<CommandResult> = pass
-            .lines
-            .iter()
-            .skip(pass.lines.len().saturating_sub(count))
+            .ran()
+            .into_iter()
             .map(|line| CommandResult {
                 command: line.command.clone(),
                 exit_code: line.exit_code,
