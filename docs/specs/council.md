@@ -110,7 +110,7 @@ Conflicts, unresolved review threads and a moved base are checked by code (CN8),
 
 A Codex seat is bound by the operating system, not by a tool list ([agent-providers.md](agent-providers.md), AP18). Codex has no `--tools`: it reads files by running commands. Its profile sets `approval_policy = "never"`, `web_search = "disabled"`, no MCP server and `project_doc_max_bytes = 0`, turns the network off for commands, and denies everything except a read of four places: `:minimal`, the seat's workspace, its own message files and the folder that holds the `codex` program. The session starts in its own `messages/` folder, the only one the profile marks trusted, so no setting, hook or skill of the pull request loads. Its brief names the workspace, the patch and the body by their full paths. `PermissionRequest` answers `deny` and `PreToolUse` refuses `apply_patch`, but the sandbox is what holds. Each machine runs that same profile on a harmless command when it reads Codex's version, and one where it does not run takes no Codex seat and says why (AP6). A Codex seat holds no GitHub token, gets no skills hub and no lessons, and one that writes to its workspace fails its review, as a Claude seat's does (CN6).
 
-A seat sees no skills hub and gets no lessons file, prompt or grant: `--setting-sources ""` loads no hub, and the seat joins the review, arbiter and Director sessions that machine-skills MS1 and MS9 leave out.
+A seat sees no skills hub and gets no lessons file, prompt or grant. On a Claude seat `--setting-sources ""` loads no hub. On a Codex seat the start itself leaves out the hub and the lessons. Both join the review, arbiter and Director sessions that machine-skills MS1 and MS9 leave out.
 
 Before the seats start, the worker writes into the workspace, the way the review round writes its `.factory` files (P2b, R7), refusing when `.factory` or either target is a symlink:
 
@@ -239,7 +239,7 @@ No issue in this spec's Cut sets `review: council` or `autonomy: merge` for Foun
 
 - Four protocol constants: `COUNCIL_SETTINGS_SINCE` (issue A), which Settings → Council needs to save; `COUNCIL_REVIEW_SINCE` (issue H), once the council review and shadow both work; `COUNCIL_MERGE_SINCE` (issue J), once the merge works; `COUNCIL_SETTLE_SINCE`, for the `council_settle` record and the route that writes it (CN5). A coordinator below a constant does not offer what it gates. Only the coordinator merges, so `COUNCIL_MERGE_SINCE` gates no call; it names a build Bringing it in step 4 needs, but not the whole of it: condition 12 came later and raised no protocol. Every new wire field is `#[serde(default)]` and skipped when empty.
 - `Need::Council` and a council seat start beside `FactoryArgs::Arbiter`, with the arbiter's read-only flags and CN2's read rules. A gate session for a council review is placed as `Need::Council` and does not need `MachineHeld.review`.
-- Fleet settings: the council family, three seats, each an optional model and effort.
+- Fleet settings: the council family, three seats, each an optional model and effort, and an optional `codex` with its own model and effort that puts the seat on Codex.
 - Project config under `factory:`: `review`, `autonomy` (`pr` or `merge`), `merge.max_lines`, `merge.protected`.
 
 ## Slots
