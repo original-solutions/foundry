@@ -47,6 +47,7 @@ use crate::factory::worker::{FleetView, Target};
 /// The cause reason of a re-gate's `gate-passed` step with nothing cut short before it to repair.
 pub const GATE_PASSED_CLEAN: &str = "gate-passed-clean";
 pub const SESSION_AT_WORK: &str = "session-at-work";
+pub const SESSION_ENDED: &str = "session-ended";
 /// The cause reason of the `checks_read` line written when the wait for the checks ran out.
 pub const CHECKS_TIMED_OUT: &str = "checks-timed-out";
 
@@ -725,6 +726,7 @@ struct Worked {
     periods: Vec<(u64, u64)>,
     woken: bool,
     queued: bool,
+    queue_stopped_it: bool,
 }
 
 impl Worked {
@@ -732,6 +734,7 @@ impl Worked {
     fn stop(&mut self, at: u64) {
         self.woken = false;
         self.queued = false;
+        self.queue_stopped_it = false;
         if let Some(since) = self.since.take() {
             let spent = elapsed_ms(since, at);
             if spent > 0 {
@@ -747,8 +750,24 @@ impl Worked {
     }
 
     fn queue(&mut self, at: u64) {
+        let stopped_it = self.queue_stopped_it || self.since.is_some();
         self.hold(at);
         self.queued = true;
+        self.queue_stopped_it = stopped_it;
+    }
+
+    fn leave_queue(&mut self, at: u64) {
+        if !self.queued {
+            return;
+        }
+        if self.queue_stopped_it {
+            self.since.get_or_insert(at);
+            self.woken = false;
+            self.queued = false;
+            self.queue_stopped_it = false;
+        } else {
+            self.stop(at);
+        }
     }
 
     fn queue_holds(&self) -> bool {
@@ -764,9 +783,10 @@ impl Worked {
 
     fn turn_read(&mut self, at: u64) {
         if self.woken {
-            let queued = self.queued;
+            let (queued, stopped_it) = (self.queued, self.queue_stopped_it);
             self.stop(at);
             self.queued = queued;
+            self.queue_stopped_it = stopped_it;
         }
     }
 }
@@ -1075,9 +1095,24 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 }
                 if typed == Step::MachineWaitOver
                     && worked.queue_holds()
-                    && cause_text(&event.cause, "reason") == Some(SESSION_AT_WORK)
+                    && matches!(
+                        cause_text(&event.cause, "reason"),
+                        Some(SESSION_AT_WORK | SESSION_ENDED)
+                    )
                 {
                     worked.resume(ms);
+                }
+                if matches!(
+                    typed,
+                    Step::GateRequested { .. }
+                        | Step::GateSessionRequested { .. }
+                        | Step::RulingGateRequested { .. }
+                        | Step::ReviewRequested { .. }
+                        | Step::ReviewSessionRequested { .. }
+                        | Step::CouncilRequested { .. }
+                        | Step::GateCreated { .. }
+                ) {
+                    worked.leave_queue(ms);
                 }
                 if let Some(waiting) = ci_waiting_of(&typed) {
                     ci_attempts.insert(waiting.attempt);
@@ -1330,8 +1365,8 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     seen.last_pr = Some(PullRequest { pr, url });
                     seen.pr_reported = true;
                     seen.pr_reported_ms = Some(ms);
-                    // The clock goes on: unlike the runner, a reported pull request does not
-                    // stop it. Only a gate that runs or checks that are waited for do.
+                    // The clock goes on: unlike the runner, a reported pull request does not stop
+                    // it. A gate that runs, a wait in the gate queue or a wait for the checks does.
                 }
             }
             names::PR_ADOPTED => seen.pr_adopted_ms = Some(ms),
@@ -3320,23 +3355,67 @@ mod tests {
             }
         }
 
+        fn exits() -> [String; 7] {
+            let id = "00000000-0000-0000-0000-0000000006a7";
+            [
+                format!("gate-requested 1 1 {HEAD} {HEAD} target"),
+                format!("gate-session-requested 1 1 {HEAD} {HEAD} target"),
+                format!("ruling-gate-requested 2 1 {HEAD} target 1"),
+                format!("review-requested 1 1 {HEAD} target"),
+                format!("review-session-requested 1 1 {HEAD} target {id}"),
+                format!("council-requested 1 1 {HEAD} target {id} 1"),
+                format!("gate-created 1 {id}"),
+            ]
+        }
+
         #[test]
-        fn a_gate_session_that_starts_after_the_queue_counts() {
-            let seen = queued_then(vec![
-                step(
-                    50 * MINUTE,
-                    &format!("gate-session-requested 1 1 {HEAD} {HEAD} target"),
-                ),
-                step(51 * MINUTE, "gate-session-started 1 session"),
-            ]);
-            assert_eq!(seen.worked_ms, 12 * MINUTE);
-            assert_eq!(seen.working_since, Some(51 * MINUTE));
+        fn a_slot_that_frees_ends_the_wait_and_the_time_after_it_counts() {
+            for exit in exits() {
+                for (before, worked) in [
+                    (vec![], 12),
+                    (
+                        vec![at_work(30 * MINUTE), step(35 * MINUTE, "turn-read 2")],
+                        17,
+                    ),
+                ] {
+                    let mut then = before;
+                    then.push(step(50 * MINUTE, &exit));
+                    then.push(step(51 * MINUTE, "turn-read 3"));
+                    let seen = queued_then(then);
+                    assert_eq!(seen.worked_ms, worked * MINUTE, "{exit}");
+                    assert_eq!(seen.working_since, Some(50 * MINUTE), "{exit}");
+                    assert!(!seen.gate_queue_holds, "{exit}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_slot_that_frees_leaves_a_clock_held_before_the_queue_held() {
+            for exit in exits() {
+                for (before, worked) in [(vec![], 10), (vec![at_work(30 * MINUTE)], 30)] {
+                    let mut lines = vec![
+                        line(0, "claimed", json!({})),
+                        moved(0, "ready", "triage"),
+                        moved(0, "triage", "building"),
+                        step(10 * MINUTE, &format!("gate-passed {HEAD} 1")),
+                        queued("review"),
+                    ];
+                    lines.extend(before);
+                    lines.push(step(50 * MINUTE, &exit));
+                    let seen = seen_of(&lines);
+                    assert_eq!(seen.worked_ms, worked * MINUTE, "{exit}");
+                    assert_eq!(seen.working_since, None, "{exit}");
+                    assert!(!seen.gate_queue_holds, "{exit}");
+                }
+            }
         }
 
         #[test]
         fn a_session_seen_at_work_in_the_queue_counts_until_its_turn_is_read() {
-            let back = queued_then(vec![at_work(50 * MINUTE)]);
-            assert_eq!(back.working_since, Some(50 * MINUTE));
+            for reason in ["session-at-work", "session-ended"] {
+                let back = queued_then(vec![over(50 * MINUTE, reason)]);
+                assert_eq!(back.working_since, Some(50 * MINUTE), "{reason}");
+            }
 
             let read = queued_then(vec![at_work(50 * MINUTE), step(55 * MINUTE, "turn-read 2")]);
             assert_eq!(read.worked_ms, 17 * MINUTE);
