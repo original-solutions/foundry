@@ -360,11 +360,19 @@ async fn cancel(
     match sign_ins.cancel(sign_in).await {
         Cancelled::Unknown => unknown_sign_in(sign_in),
         Cancelled::Ended => StatusCode::OK.into_response(),
+        Cancelled::StillOpen => still_open(),
         Cancelled::TooLate => error(
             StatusCode::CONFLICT,
             "it is too late to cancel this sign-in: its account signed in, and this machine is adding it or has added it".to_owned(),
         ),
     }
+}
+
+pub(super) fn still_open() -> Response {
+    error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "the sign-in's terminal could not be closed; cancel it again".to_owned(),
+    )
 }
 
 fn unknown_sign_in(sign_in: AccountId) -> Response {
@@ -1630,6 +1638,28 @@ mod agent_providers {
             );
             assert_eq!(rig.sign_ins.outcome(id), Some(signed_in));
             assert_eq!(rig.records(), records);
+        }
+
+        #[tokio::test]
+        async fn a_terminal_that_stays_open_is_a_500_and_the_next_cancel_ends_it() {
+            let rig = Rig::new();
+            let me = rig.sign_ins.me();
+            let (id, terminal) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+            rig.plain.sticks(true);
+
+            let (status, body) = cancelled(&rig, me, &id.to_string()).await;
+
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(
+                said(&body),
+                "the sign-in's terminal could not be closed; cancel it again"
+            );
+            assert!(rig.plain.holds_open(terminal));
+            rig.plain.sticks(false);
+
+            let (status, body) = cancelled(&rig, me, &id.to_string()).await;
+            assert_eq!((status, body.len()), (StatusCode::OK, 0));
+            assert!(!rig.plain.holds_open(terminal));
         }
 
         #[tokio::test]

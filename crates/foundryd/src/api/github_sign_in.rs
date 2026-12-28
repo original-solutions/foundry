@@ -7,7 +7,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router, middleware};
 
-use super::accounts::refused;
+use super::accounts::{refused, still_open};
 use super::{Api, carry, error, parse_id};
 use crate::accounts::Cancelled;
 use crate::github_sign_in::{SignInError, SignIns};
@@ -88,6 +88,7 @@ async fn cancel(
     match sign_ins.cancel(sign_in).await {
         Cancelled::Unknown => unknown(sign_in),
         Cancelled::Ended => StatusCode::OK.into_response(),
+        Cancelled::StillOpen => still_open(),
         Cancelled::TooLate => error(
             StatusCode::CONFLICT,
             "it is too late to cancel this sign-in: its account signed in, and this machine is storing its token or has stored it".into(),

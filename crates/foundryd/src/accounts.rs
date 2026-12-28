@@ -174,6 +174,7 @@ pub(crate) enum Watch {
 pub enum Cancelled {
     Unknown,
     Ended,
+    StillOpen,
     TooLate,
 }
 
@@ -484,13 +485,14 @@ pub(crate) async fn watch(
     watched
 }
 
-async fn close(terminals: &dyn Watched, terminal: TerminalId) {
+pub(crate) async fn close(terminals: &dyn Watched, terminal: TerminalId) -> Cancelled {
     match terminals.close(terminal).await {
         Ok(()) | Err(TerminalError::Unknown(_)) => {}
         Err(error) => {
             tracing::warn!(%terminal, %error, "the sign-in terminal could not be closed");
         }
     }
+    Cancelled::Ended
 }
 
 async fn follow(terminals: &dyn Watched, terminal: TerminalId) {
@@ -4645,6 +4647,8 @@ pub(crate) mod codex_sign_in {
 
     const SAID: &str = "a-status-text-nobody-keeps";
 
+    const STUCK: &str = "a-reason-only-the-log-gives";
+
     pub(crate) const REFUSAL: &str = "vps runs an older Foundry, which cannot run Codex. Update it, or remove it from the fleet, then try again.";
 
     pub(crate) struct Opened {
@@ -4662,12 +4666,21 @@ pub(crate) mod codex_sign_in {
         running: Mutex<HashMap<TerminalId, tokio::process::Child>>,
         groups: Mutex<HashMap<TerminalId, i32>>,
         refuses: AtomicBool,
+        stuck: AtomicBool,
     }
 
     impl Plain {
         fn shut(&self, terminal: TerminalId) {
             let group = lock(&self.groups)[&terminal];
             killpg(Pid::from_raw(group), Signal::SIGKILL).unwrap();
+        }
+
+        pub(crate) fn sticks(&self, stuck: bool) {
+            self.stuck.store(stuck, Ordering::SeqCst);
+        }
+
+        pub(crate) fn holds_open(&self, terminal: TerminalId) -> bool {
+            lock(&self.groups).contains_key(&terminal)
         }
     }
 
@@ -4730,6 +4743,12 @@ pub(crate) mod codex_sign_in {
 
         fn close(&self, terminal: TerminalId) -> BoxFuture<'_, Result<(), TerminalError>> {
             Box::pin(async move {
+                if self.stuck.load(Ordering::SeqCst) {
+                    return Err(TerminalError::Refused {
+                        id: terminal,
+                        reason: STUCK.into(),
+                    });
+                }
                 if let Some(group) = lock(&self.groups).remove(&terminal) {
                     let _ = killpg(Pid::from_raw(group), Signal::SIGKILL);
                 }
@@ -4881,6 +4900,7 @@ pub(crate) mod codex_sign_in {
                          printf '{SECRET}' > \"$CODEX_HOME/auth.json\"\n\
                          chmod 000 \"$CODEX_HOME/auth.json\"\n\
                        fi\n\
+                       while [ -f \"$here/lingers\" ]; do sleep 0.02; done\n\
                        exit 0 ;;\n\
                      esac\n\
                      exit 9\n"
@@ -5117,6 +5137,13 @@ pub(crate) mod codex_sign_in {
                 .unwrap_or_else(|_| panic!("{what} within the wait"));
             }
 
+            async fn stands(&self, id: AccountId, was: AccountRecord) {
+                assert_eq!(self.outcome(id).await, signed_in());
+                let [now] = <[_; 1]>::try_from(self.records()).unwrap();
+                assert_eq!(now.status, AccountStatus::Ready);
+                assert_eq!((now.id, now.directory), (was.id, was.directory));
+            }
+
             fn checks(&self) -> usize {
                 let ran = self.ran();
                 ran.iter()
@@ -5132,7 +5159,7 @@ pub(crate) mod codex_sign_in {
 
             assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
 
-            assert!(!lock(&rig.plain.groups).contains_key(&terminal));
+            assert!(!rig.plain.holds_open(terminal));
             assert_eq!(rig.outcome(id).await, failed(CODEX_NOT_SIGNED_IN));
             assert_eq!(rig.checks(), 0);
             assert!(rig.folders().is_empty());
@@ -5175,23 +5202,82 @@ pub(crate) mod codex_sign_in {
         }
 
         #[tokio::test]
-        async fn a_sign_in_again_cancelled_while_its_login_is_checked_keeps_the_status() {
-            let rig = Rig::new();
-            let record = rig.has(AccountStatus::SignedOut, false);
-            let version = rig.version();
-            rig.holds_the_check();
-            rig.finishes();
-            let (id, _) = rig.sign_ins.start_codex("Work", false).await.unwrap();
-            rig.until("the login is checked", |rig| rig.checks() == 1)
+        async fn a_sign_in_again_cancelled_while_its_new_login_is_checked_stands() {
+            for signed_in_before in [false, true] {
+                let rig = Rig::new();
+                let record = rig.has(AccountStatus::SignedOut, signed_in_before);
+                rig.holds_the_check();
+                rig.finishes();
+                let (id, _) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+                rig.until("the login is checked", |rig| rig.checks() == 1)
+                    .await;
+
+                assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::TooLate);
+                rig.lets_the_check_go();
+
+                rig.stands(id, record).await;
+            }
+        }
+
+        #[tokio::test]
+        async fn a_sign_in_again_cancelled_once_codex_wrote_its_new_login_stands() {
+            for signed_in_before in [false, true] {
+                let rig = Rig::new();
+                let record = rig.has(AccountStatus::SignedOut, signed_in_before);
+                let folder = PathBuf::from(&record.directory);
+                let before = codex_auth::login_file(&folder);
+                assert_eq!(before.is_some(), signed_in_before);
+                std::fs::write(rig.bin("lingers"), "").unwrap();
+                rig.finishes();
+                let (id, terminal) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+                rig.until("the new login is written", |_| {
+                    let now = codex_auth::login_file(&folder);
+                    now.is_some() && now != before
+                })
                 .await;
+                assert!(rig.plain.holds_open(terminal));
+
+                assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::TooLate);
+
+                assert!(!rig.plain.holds_open(terminal));
+                rig.stands(id, record).await;
+            }
+        }
+
+        #[tokio::test]
+        async fn a_cancel_whose_terminal_stays_open_says_so_and_the_next_one_ends_it() {
+            let rig = Rig::new();
+            let (id, terminal) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+            rig.plain.sticks(true);
+
+            for _ in 0..2 {
+                assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::StillOpen);
+                assert!(rig.plain.holds_open(terminal));
+                assert_eq!(rig.sign_ins.outcome(id), Some(Outcome::Pending));
+            }
+            rig.plain.sticks(false);
 
             assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
-            rig.lets_the_check_go();
+            assert!(!rig.plain.holds_open(terminal));
+            assert_eq!(rig.outcome(id).await, failed(CODEX_NOT_SIGNED_IN));
+            assert!(rig.folders().is_empty());
+        }
 
-            assert_eq!(rig.outcome(id).await, failed(AGAIN_NOT_SIGNED_IN));
-            assert!(Path::new(&record.directory).is_dir());
-            assert_eq!(rig.records(), [record]);
-            assert_eq!(rig.version(), version);
+        #[tokio::test]
+        async fn a_terminal_another_close_ended_first_counts_as_closed() {
+            struct Gone;
+
+            impl Watched for Gone {
+                fn attach(&self, id: TerminalId) -> BoxFuture<'_, Result<Output, TerminalError>> {
+                    Box::pin(async move { Err(TerminalError::Unknown(id)) })
+                }
+
+                fn close(&self, id: TerminalId) -> BoxFuture<'_, Result<(), TerminalError>> {
+                    Box::pin(async move { Err(TerminalError::Unknown(id)) })
+                }
+            }
+
+            assert_eq!(close(&Gone, TerminalId::random()).await, Cancelled::Ended);
         }
 
         #[tokio::test]
