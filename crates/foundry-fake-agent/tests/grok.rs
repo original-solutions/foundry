@@ -981,6 +981,14 @@ mod steps {
             .collect();
         assert_eq!(reasons[0], "end_turn");
         assert_ne!(reasons[1], "end_turn");
+        assert_eq!(
+            grok.all("Stop")[1]["promptId"],
+            grok.only("UserPromptSubmit")["promptId"]
+        );
+
+        let steps = "[wait_prompt, cancel, new_session]";
+        let grok = with_steps("closes-new", steps, &BYPASS, "go\n");
+        assert_eq!(grok.only("Stop").get("promptId"), None);
 
         let grok = Grok::new("exits").sign_in();
         let output = grok.session("[{exit: 7}]", &BYPASS, "");

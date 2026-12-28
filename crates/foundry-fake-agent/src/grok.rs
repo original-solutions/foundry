@@ -358,6 +358,7 @@ struct Session {
     hooks: BTreeMap<String, Vec<Group>>,
     prompt: Option<String>,
     session_id: String,
+    newest_prompt_id: Option<String>,
     turn: Option<Turn>,
     unreported: Option<Turn>,
     subagents: BTreeMap<String, String>,
@@ -386,6 +387,7 @@ fn session(cli: Cli, prompt: Option<String>) -> Result<u8, String> {
         hooks,
         prompt,
         session_id: cli.resume.unwrap_or_else(new_session_id),
+        newest_prompt_id: None,
         turn: None,
         unreported: None,
         subagents: BTreeMap::new(),
@@ -487,6 +489,7 @@ impl Session {
             "UserPromptSubmit",
             json!({ "prompt": prompt, "promptId": turn.prompt_id }),
         );
+        self.newest_prompt_id = Some(turn.prompt_id.clone());
         self.turn = Some(turn);
         Ok(Next::Step)
     }
@@ -511,6 +514,7 @@ impl Session {
 
     fn new_session(&mut self) -> Result<(), String> {
         self.session_id = new_session_id();
+        self.newest_prompt_id = None;
         self.log(&self.session_id, "session", &self.session_id)
     }
 
@@ -561,7 +565,11 @@ impl Session {
     }
 
     fn close(&self) {
-        self.fire("Stop", stop_fields("shutdown", ""));
+        let mut last = stop_fields("shutdown", "");
+        if let Some(id) = &self.newest_prompt_id {
+            last["promptId"] = json!(id);
+        }
+        self.fire("Stop", last);
         self.fire("SessionEnd", json!({ "reason": "shutdown" }));
     }
 
