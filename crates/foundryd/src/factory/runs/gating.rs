@@ -1459,8 +1459,13 @@ impl Log {
     }
 
     fn conflict_stands(&self, attempt: u32, pull: &PullRequest) -> bool {
-        pull.mergeable == Mergeable::Conflicting
-            || self.failing.get(&attempt).and_then(|kind| Kind::of(kind)) == Some(Kind::Conflict)
+        pull.mergeable == Mergeable::Conflicting || self.conflict_recorded(attempt)
+    }
+
+    fn conflict_recorded(&self, attempt: u32) -> bool {
+        self.lines
+            .iter()
+            .any(|(of, command, code)| *of == attempt && command == MERGE_COMMAND && *code != 0)
     }
 
     fn owed_before_a_conflict(&self, attempt: u32) -> Option<Kind> {
@@ -3206,7 +3211,7 @@ impl Gate<'_, '_> {
         }
         // GitHub already says the head conflicts: the attempt failed, with no gate or slot.
         if pull.mergeable == Mergeable::Conflicting {
-            return self.conflicted(seen, attempt, pull, turn);
+            return self.conflicted(attempt, pull, turn);
         }
         // With `gate_in_ci`, a default-branch pull request outside `.github/` is gated in CI.
         match self.choose(&pull)? {
@@ -3511,12 +3516,12 @@ impl Gate<'_, '_> {
     /// recorded once as the `merge` line, and goes back with the conflict message.
     fn conflicted(
         &self,
-        seen: &Seen,
         attempt: u32,
         pull: PullRequest,
         turn: Option<u64>,
     ) -> Result<GateStep, RunError> {
-        if !seen.command_attempts.contains(&attempt) {
+        let (_, log) = self.fresh()?;
+        if !log.conflict_recorded(attempt) {
             self.record(
                 Event::GateCommand {
                     attempt,
@@ -3528,7 +3533,6 @@ impl Gate<'_, '_> {
                 attempt,
             )?;
         }
-        let (_, log) = self.fresh()?;
         let owed = log.owed_before_a_conflict(attempt);
         if owed.is_none()
             && !log.failing.contains_key(&attempt)
@@ -4360,7 +4364,7 @@ impl Gate<'_, '_> {
             && !log.ready_marked.contains(&pass.attempt)
             && log.conflict_stands(pass.attempt, &pull)
         {
-            return self.conflicted(seen, pass.attempt, pull, turn);
+            return self.conflicted(pass.attempt, pull, turn);
         }
         if !wanted {
             return self.reviewed_or_finished(pass, turn);

@@ -2358,6 +2358,7 @@ mod gate_session_review {
 
 mod conflict_during_gating {
     use super::gate_session_in_ci::{FAILING, PASSING, green, idle, on, placed, receipt, view_at};
+    use super::gate_session_retries_writes_and_waits::stuck_code;
     use super::gate_session_review::done_again;
     use super::local_gate_session as local;
     use super::parallel_review_with_ci::{last_send_body, pending, started_while_ci_pending};
@@ -2603,7 +2604,13 @@ mod conflict_during_gating {
             idle(&mut rig, &run, 2);
             (rig, run, hub, 2)
         };
-        for (rig, run, hub, k) in [in_ci(), locally()] {
+        let cases = [
+            (in_ci(), false),
+            (locally(), false),
+            (in_ci(), true),
+            (locally(), true),
+        ];
+        for ((mut rig, run, hub, k), forgotten) in cases {
             rig.worker.on_factory_file(Ok(receipt(FAILING)));
             rig.worker
                 .on_archive(Err(WorkerError::Unreachable("a blip".into())));
@@ -2612,6 +2619,13 @@ mod conflict_during_gating {
             assert_eq!(sends(&rig), vec![]);
 
             hub.set_mergeable("CONFLICTING");
+            if forgotten {
+                view_at(&mut rig, &run, SessionState::Unreachable, None, None, 1);
+                assert_eq!(go(&rig, &run), GateStep::NotReady);
+                assert_eq!(sends(&rig), vec![]);
+                hub.set_mergeable("UNKNOWN");
+                view_at(&mut rig, &run, SessionState::Idle, None, None, 1);
+            }
             assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
             assert_eq!(sends(&rig).len(), 1);
             let body = last_send_body(&rig);
@@ -2673,24 +2687,63 @@ mod conflict_during_gating {
         flow
     }
 
+    fn findings_sent_back_with_the_conflict(flow: &Flow) {
+        assert_eq!(flow.go(), GateStep::SentBack { attempt: 1 });
+        assert_eq!(step_count(&flow.rig, &flow.run, "gate-failing "), 1);
+        assert!(has_step(&flow.rig, &flow.run, "gate-failing 1 review"));
+        assert!(!has_step(&flow.rig, &flow.run, "review-dropped"));
+        assert_eq!(step_count(&flow.rig, &flow.run, "review-saved "), 1);
+        assert_eq!(sends(&flow.rig).len(), 1);
+        let body = last_send_body(&flow.rig);
+        assert!(body.contains("F1 | blocker"), "{body}");
+        assert!(body.ends_with(&conflict_text()), "{body}");
+        let tally = Log::read(&flow.rig.events(&flow.run)).tally(2);
+        assert_eq!(tally.review_rounds, 1);
+        assert_eq!(tally.gate_retries, 0);
+    }
+
     #[test]
     fn open_findings_not_yet_marked_failing_go_back_with_the_conflict_and_spend_a_review_round() {
         for start in [started_after_the_pass, started_while_ci_pending] {
             for saved in [true, false] {
                 let flow = review_recorded_as_ended(start, 10, saved);
-                assert_eq!(flow.go(), GateStep::SentBack { attempt: 1 }, "{saved}");
-                assert_eq!(step_count(&flow.rig, &flow.run, "gate-failing "), 1);
-                assert!(has_step(&flow.rig, &flow.run, "gate-failing 1 review"));
-                assert!(!has_step(&flow.rig, &flow.run, "review-dropped"));
-                assert_eq!(step_count(&flow.rig, &flow.run, "review-saved "), 1);
-                assert_eq!(sends(&flow.rig).len(), 1);
-                let body = last_send_body(&flow.rig);
-                assert!(body.contains("F1 | blocker"), "{body}");
-                assert!(body.ends_with(&conflict_text()), "{body}");
-                let tally = Log::read(&flow.rig.events(&flow.run)).tally(2);
-                assert_eq!(tally.review_rounds, 1);
-                assert_eq!(tally.gate_retries, 0);
+                findings_sent_back_with_the_conflict(&flow);
             }
+        }
+    }
+
+    #[test]
+    fn open_findings_that_wait_to_be_sent_keep_the_conflict_after_github_forgets_it() {
+        let cases: [(fn() -> Flow, SessionState); 3] = [
+            (started_after_the_pass, SessionState::Working),
+            (started_after_the_pass, SessionState::Unreachable),
+            (started_while_ci_pending, SessionState::Unreachable),
+        ];
+        for (start, state) in cases {
+            for saved in [true, false] {
+                let mut flow = review_recorded_as_ended(start, 10, saved);
+                builder_is(&mut flow, state);
+                assert_eq!(flow.go(), GateStep::NotReady);
+                assert!(has_step(&flow.rig, &flow.run, "gate-failing 1 review"));
+                assert_eq!(sends(&flow.rig), vec![]);
+
+                flow.hub.set_mergeable("UNKNOWN");
+                builder_is(&mut flow, SessionState::Idle);
+                findings_sent_back_with_the_conflict(&flow);
+            }
+        }
+    }
+
+    #[test]
+    fn open_findings_that_spend_the_last_review_round_beside_a_conflict_are_stuck() {
+        for start in [started_after_the_pass, started_while_ci_pending] {
+            let mut flow = review_recorded_as_ended(start, 10, false);
+            flow.rig.config.limits.review_rounds = 1;
+            let step = flow.go();
+            assert!(matches!(step, GateStep::Stuck { .. }), "{step:?}");
+            assert_eq!(stuck_code(&flow.rig, &flow.run), "review-rounds-spent");
+            assert!(!has_step(&flow.rig, &flow.run, "gate-failing"));
+            assert_eq!(sends(&flow.rig), vec![]);
         }
     }
 
@@ -2721,21 +2774,25 @@ mod conflict_during_gating {
         }
     }
 
+    fn reviewed_with_the_checks_read_again() -> Flow {
+        let mut flow = started_while_ci_pending();
+        green(&flow.hub);
+        flow.rig.worker.on_review_state(Ok(ReviewState::Running));
+        assert_eq!(flow.go(), GateStep::Running);
+        assert!(has_step(&flow.rig, &flow.run, "gate-passed "));
+        pending(&flow.hub);
+        assert_eq!(
+            flow.finishes(ReviewState::Done, Some(result(0, "done", 1, (0, 0)))),
+            GateStep::ChecksPending
+        );
+        assert!(has_step(&flow.rig, &flow.run, "checks-rereading 1 "));
+        flow
+    }
+
     #[test]
     fn a_conflict_found_while_the_checks_are_read_again_is_sent_back_after_github_forgets_it() {
         for state in [SessionState::Working, SessionState::Unreachable] {
-            let mut flow = started_while_ci_pending();
-            green(&flow.hub);
-            flow.rig.worker.on_review_state(Ok(ReviewState::Running));
-            assert_eq!(flow.go(), GateStep::Running);
-            assert!(has_step(&flow.rig, &flow.run, "gate-passed "));
-            pending(&flow.hub);
-            assert_eq!(
-                flow.finishes(ReviewState::Done, Some(result(0, "done", 1, (0, 0)))),
-                GateStep::ChecksPending
-            );
-            assert!(has_step(&flow.rig, &flow.run, "checks-rereading 1 "));
-
+            let mut flow = reviewed_with_the_checks_read_again();
             flow.hub.set_mergeable("CONFLICTING");
             builder_is(&mut flow, state);
             assert_eq!(flow.go(), GateStep::NotReady);
@@ -2882,6 +2939,109 @@ mod conflict_during_gating {
         assert!(matches!(step, GateStep::Stuck { .. }), "{step:?}");
         assert!(!has_step(&flow.rig, &flow.run, "gate-failing"));
         assert_eq!(sends(&flow.rig), vec![]);
+    }
+
+    fn stuck_on_the_conflict(rig: &Rig, run: &RunId, hub: &Hub, step: &GateStep) {
+        assert!(matches!(step, GateStep::Stuck { .. }), "{step:?}");
+        assert_eq!(stuck_code(rig, run), "gate-retries-used-up");
+        assert!(!has_step(rig, run, "gate-failing"));
+        assert!(!has_step(rig, run, "gate-ready-marked"));
+        assert_eq!(sends(rig), vec![]);
+        assert!(draft(hub));
+    }
+
+    #[test]
+    fn a_conflict_with_no_gate_retries_left_is_stuck_after_a_wait_in_which_github_forgets_it() {
+        for start in [
+            started_after_the_pass,
+            started_while_ci_pending,
+            reviewed_with_the_checks_read_again,
+        ] {
+            let mut flow = start();
+            flow.rig.config.limits.gate_retries = 0;
+            flow.rig
+                .worker
+                .on_archive(Err(WorkerError::Unreachable("a blip".into())));
+            flow.hub.set_mergeable("CONFLICTING");
+            assert_eq!(flow.go(), GateStep::NotReady);
+
+            flow.hub.set_mergeable("UNKNOWN");
+            green(&flow.hub);
+            let step = flow.go();
+            stuck_on_the_conflict(&flow.rig, &flow.run, &flow.hub, &step);
+        }
+    }
+
+    #[test]
+    fn a_conflict_with_no_gate_retries_left_is_stuck_after_a_read_that_failed() {
+        let (mut rig, run, hub) = built();
+        place(&mut rig, &run, 1, 1);
+        rig.sim.fail("pr ready", 1);
+        show(&mut rig, &run, SessionState::Idle, 1, &[exited(1, 0)]);
+        rig.worker.on_tail(Ok(PASS_TAIL.into()));
+        assert!(matches!(try_go(&rig, &run), Err(RunError::Tracker(_))));
+        assert!(has_step(&rig, &run, "gate-passed "));
+
+        rig.config.limits.gate_retries = 0;
+        hub.set_mergeable("CONFLICTING");
+        hub.fail("/contents/", 1);
+        assert!(matches!(try_go(&rig, &run), Err(RunError::Tracker(_))));
+        assert!(!has_step(&rig, &run, "stuck"));
+
+        hub.set_mergeable("UNKNOWN");
+        let step = go(&rig, &run);
+        stuck_on_the_conflict(&rig, &run, &hub, &step);
+    }
+
+    #[test]
+    fn a_conflict_while_ci_runs_with_no_review_is_sent_back_after_github_forgets_it() {
+        let (mut rig, run, hub) = on();
+        rig.config.review_gate = false;
+        pending(&hub);
+        assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+        assert!(has_step(&rig, &run, "ci-waiting 1 "));
+
+        hub.set_mergeable("CONFLICTING");
+        view_at(&mut rig, &run, SessionState::Unreachable, None, None, 1);
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        assert_eq!(sends(&rig), vec![]);
+
+        hub.set_mergeable("UNKNOWN");
+        green(&hub);
+        view_at(&mut rig, &run, SessionState::Idle, None, None, 1);
+        let step = go(&rig, &run);
+        sent_back_for_the_conflict(&rig, &run, &hub, &step);
+        assert!(!has_step(&rig, &run, "gate-passed"));
+    }
+
+    #[test]
+    fn a_conflict_gone_before_the_attempt_was_gated_does_not_fail_its_gate() {
+        let (mut rig, run, hub) = on();
+        rig.config.review_gate = false;
+        green(&hub);
+        hub.set_mergeable("CONFLICTING");
+        view_at(&mut rig, &run, SessionState::Unreachable, None, None, 1);
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        hub.set_mergeable("MERGEABLE");
+        view_at(&mut rig, &run, SessionState::Idle, None, None, 1);
+        pending(&hub);
+        assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+        green(&hub);
+        assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+        assert!(!has_step(&rig, &run, "gate-failing"));
+        assert_eq!(sends(&rig), vec![]);
+
+        let (mut rig, run, hub) = built();
+        hub.set_mergeable("CONFLICTING");
+        view_at(&mut rig, &run, SessionState::Unreachable, None, None, 1);
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        hub.set_mergeable("MERGEABLE");
+        show(&mut rig, &run, SessionState::Idle, 1, &[]);
+        place(&mut rig, &run, 1, 1);
+        let step = ends(&mut rig, &run, 1, 1, 0, PASS_TAIL);
+        assert_eq!(step, GateStep::Passed { pr: 12 });
+        assert!(!has_step(&rig, &run, "gate-failing"));
+        assert_eq!(sends(&rig), vec![]);
     }
 
     fn checks_recorded(rig: &Rig, run: &RunId, test: &str, reason: &'static str) {

@@ -583,8 +583,7 @@ fn open_findings_interrupted_on_unreachable_builder_resumes_ahead_of_ci() {
     }
 }
 
-#[test]
-fn open_findings_interrupted_between_review_saved_and_gate_failing_resumes_ahead_of_ci() {
+fn open_findings_resume_ahead_of_ci(saved: bool) {
     let flow = started_while_ci_pending();
     let text = result(10, "open", 1, (1, 0));
     flow.rig.write(
@@ -596,23 +595,36 @@ fn open_findings_interrupted_between_review_saved_and_gate_failing_resumes_ahead
     );
     flow.rig.step(&flow.run, "gate-ended 2 10");
     flow.rig.step(&flow.run, "gate-archived 2");
-    flow.rig.step(
-        &flow.run,
-        &format!(
-            "review-saved 2 open 1 3 {HEAD} 1 0 0 https://github.com/rawphp/softfac/pull/12#issuecomment-77 F1"
-        ),
-    );
+    if saved {
+        flow.rig.step(
+            &flow.run,
+            &format!(
+                "review-saved 2 open 1 3 {HEAD} 1 0 0 https://github.com/rawphp/softfac/pull/12#issuecomment-77 F1"
+            ),
+        );
+    }
     assert!(!has_step(&flow.rig, &flow.run, "gate-failing 1 review"));
 
     red(&flow.hub);
     assert_eq!(flow.go(), GateStep::SentBack { attempt: 1 });
     assert!(has_step(&flow.rig, &flow.run, "gate-failing 1 review"));
+    assert_eq!(step_count(&flow.rig, &flow.run, "review-saved "), 1);
     assert!(last_send_body(&flow.rig).contains("F1 | blocker"));
     assert!(!has_step(&flow.rig, &flow.run, "gate-passed"));
     let events = flow.rig.events(&flow.run);
     let tally = Log::read(&events).tally(2);
     assert_eq!(tally.review_rounds, 1);
     assert_eq!(tally.gate_retries, 0);
+}
+
+#[test]
+fn open_findings_interrupted_between_review_saved_and_gate_failing_resumes_ahead_of_ci() {
+    open_findings_resume_ahead_of_ci(true);
+}
+
+#[test]
+fn open_findings_interrupted_before_review_saved_resumes_ahead_of_ci() {
+    open_findings_resume_ahead_of_ci(false);
 }
 
 #[test]

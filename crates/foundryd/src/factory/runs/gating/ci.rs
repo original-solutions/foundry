@@ -118,7 +118,7 @@ impl Gate<'_, '_> {
         }
         let ci_decided = checks_decided(seen, |_, of| of == Some(attempt));
         if !ci_decided && log.conflict_stands(attempt, &pull) {
-            return self.conflicted(seen, attempt, pull, turn);
+            return self.conflicted(attempt, pull, turn);
         }
         if let Some(step) = self.gate_session(
             log,
@@ -281,7 +281,7 @@ impl Gate<'_, '_> {
             return self.checks_ran_out(timed.missing).map(Err);
         }
         if log.conflict_stands(attempt, pull) {
-            return self.conflicted(seen, attempt, pull.clone(), turn).map(Err);
+            return self.conflicted(attempt, pull.clone(), turn).map(Err);
         }
         let checks = match self
             .ctx
@@ -600,7 +600,7 @@ impl Gate<'_, '_> {
         turn: Option<u64>,
         slots: &mut Slots,
     ) -> Result<GateStep, RunError> {
-        let (seen, log) = self.fresh()?;
+        let (_, log) = self.fresh()?;
         if let Some(step) = self.resume_session_stuck(&log, setup.attempt)? {
             return Ok(step);
         }
@@ -608,7 +608,7 @@ impl Gate<'_, '_> {
             return Ok(step);
         }
         if log.conflict_stands(setup.attempt, pull) {
-            return self.conflicted(&seen, setup.attempt, pull.clone(), turn);
+            return self.conflicted(setup.attempt, pull.clone(), turn);
         }
         let gated = Gated {
             attempt: setup.attempt,

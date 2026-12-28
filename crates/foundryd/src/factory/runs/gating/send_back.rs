@@ -8,7 +8,7 @@ use super::{
 use crate::factory::config;
 use crate::factory::gate::{self, GateResult};
 use crate::factory::gate_spend;
-use crate::factory::github::{CheckState, CheckStatus, Mergeable, PullRequest, TrackerError};
+use crate::factory::github::{CheckState, CheckStatus, PullRequest, TrackerError};
 use crate::factory::ledger::events::Event;
 use crate::factory::ledger::steps::Step;
 use crate::factory::lifecycle::{Event as LifecycleEvent, State, transition};
@@ -310,8 +310,8 @@ impl Gate<'_, '_> {
             None => BODY_LIMIT,
         };
         let conflict = (matches!(kind, Kind::Review | Kind::Receipt)
-            && pull.mergeable == Mergeable::Conflicting)
-            .then(|| messages::merge_conflict_text(self.base(seen), &[]));
+            && log.conflict_stands(attempt, pull))
+        .then(|| messages::merge_conflict_text(self.base(seen), &[]));
         let room = conflict
             .as_ref()
             .map_or(room, |text| room.saturating_sub(text.len() + 2));

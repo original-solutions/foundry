@@ -2800,32 +2800,66 @@ mod cleanup {
         comes_to_conflict(flow);
     }
 
+    fn sent_back_with_the_conflict(flow: &Flow) {
+        assert_eq!(
+            flow.go(),
+            GateStep::SentBack { attempt: 1 },
+            "{:#?}",
+            flow.steps()
+        );
+        assert_eq!(flow.count("gate-failing "), 1);
+        assert!(flow.has("gate-failing 1 review"), "{:#?}", flow.steps());
+        assert!(!flow.has("review-dropped "));
+        assert_eq!(flow.comments().len(), 1);
+        assert_eq!(sends(&flow.rig).len(), 1);
+        let body = parallel_review_with_ci::last_send_body(&flow.rig);
+        assert!(body.contains("c1 | src/lib.rs:4 | the c1 fault"), "{body}");
+        assert!(
+            body.ends_with(&messages::merge_conflict_text("main", &[])),
+            "{body}"
+        );
+        let tally = Log::read(&flow.rig.events(&flow.run)).tally(2);
+        assert_eq!(tally.review_rounds, 1);
+        assert_eq!(tally.gate_retries, 0);
+    }
+
     #[test]
     fn council_findings_not_yet_posted_are_posted_and_sent_back_with_the_later_conflict() {
         for start in [started_after_the_pass, pending_checks::started] {
             let flow = start();
             found_but_not_posted(&flow, finds(&["c1"]));
+            sent_back_with_the_conflict(&flow);
+        }
+    }
 
-            assert_eq!(
-                flow.go(),
-                GateStep::SentBack { attempt: 1 },
-                "{:#?}",
-                flow.steps()
-            );
-            assert_eq!(flow.count("gate-failing "), 1);
+    #[test]
+    fn council_findings_that_wait_to_be_sent_keep_the_conflict_after_github_forgets_it() {
+        let cases: [(fn() -> Flow, SessionState); 3] = [
+            (started_after_the_pass, SessionState::Working),
+            (started_after_the_pass, SessionState::Unreachable),
+            (pending_checks::started, SessionState::Unreachable),
+        ];
+        for (start, state) in cases {
+            let mut flow = start();
+            found_but_not_posted(&flow, finds(&["c1"]));
+            let turn = flow.turn;
+            view_at(&mut flow.rig, &flow.run, state, None, None, turn);
+            assert_eq!(flow.go(), GateStep::NotReady, "{:#?}", flow.steps());
             assert!(flow.has("gate-failing 1 review"), "{:#?}", flow.steps());
-            assert!(!flow.has("review-dropped "));
-            assert_eq!(flow.comments().len(), 1);
-            assert_eq!(sends(&flow.rig).len(), 1);
-            let body = parallel_review_with_ci::last_send_body(&flow.rig);
-            assert!(body.contains("c1 | src/lib.rs:4 | the c1 fault"), "{body}");
-            assert!(
-                body.ends_with(&messages::merge_conflict_text("main", &[])),
-                "{body}"
+            assert_eq!(sends(&flow.rig), vec![]);
+
+            flow.rig
+                .fake
+                .put_merge(REPO, &"c".repeat(40), HEAD, FakeMerge::NoAnswer);
+            view_at(
+                &mut flow.rig,
+                &flow.run,
+                SessionState::Idle,
+                None,
+                None,
+                turn,
             );
-            let tally = Log::read(&flow.rig.events(&flow.run)).tally(2);
-            assert_eq!(tally.review_rounds, 1);
-            assert_eq!(tally.gate_retries, 0);
+            sent_back_with_the_conflict(&flow);
         }
     }
 
