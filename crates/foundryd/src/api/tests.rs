@@ -2309,6 +2309,7 @@ impl Daemon {
             effort: "high".into(),
             run: None,
             suite_elsewhere: false,
+            provider: foundry_proto::factory::Provider::Claude,
         };
         let first = crate::factory::messages::Message {
             line: "Build the issue.".into(),

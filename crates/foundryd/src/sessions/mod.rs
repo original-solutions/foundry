@@ -923,7 +923,7 @@ impl Inner {
             choice,
             ..
         } = parts;
-        let by_person = factory.is_none() && choice.origin.is_none();
+        let scheduled = choice.origin.is_some();
         let gateway = self.issue_now(id).await?;
         let chosen = async {
             Ok::<_, SessionError>(match (&gateway, resume) {
@@ -1095,10 +1095,10 @@ impl Inner {
                     claude::council_settings_json(&curl, &refusals)
                 } else if marked.is_some() {
                     claude::factory_settings_json(&curl, sandbox.as_ref())
-                } else if by_person {
-                    claude::person_settings_json(&curl)
+                } else if scheduled {
+                    claude::scheduled_settings_json(&curl)
                 } else {
-                    claude::settings_json(&curl)
+                    claude::person_settings_json(&curl)
                 };
                 for path in &credentials {
                     claude::deny_read(&mut json, path, &worktree);
@@ -1202,7 +1202,7 @@ impl Inner {
             prompt,
             agent: Agent::Claude(claude::Launch {
                 settings,
-                skips_permissions: by_person,
+                skips_permissions: factory.is_none(),
                 gateway,
                 account,
                 provider_key,

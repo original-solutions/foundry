@@ -39,13 +39,14 @@ use super::progress::{
     Seen, build_name, kept_workspace, read_progress, resumed_in_place, step_text,
 };
 use super::question::{self, Hold};
+pub(crate) use super::round::agent_of;
 use super::round::{
-    FirstSend, SetupEnd, create_workspace, factory_session, model_of, send_first, setup_end,
-    start_first, stuck_step, untouched,
+    FirstSend, SetupEnd, create_workspace, effort_of, factory_session, model_of, send_first,
+    setup_end, start_first, stuck_step, untouched,
 };
 use super::stuck::StuckCode;
 use super::{
-    Closing, Progress, RunContext, RunError, Stop, abandon, as_posted, end_own_merge,
+    Closing, Progress, RunContext, RunError, RunSettings, Stop, abandon, as_posted, end_own_merge,
     finish_building, finish_decision, finish_reason, go_stuck, machine_gone, moved_on_by_closing,
     newest_own, orphaned, progress_from, session_id, stop_session, stopped_for_sandbox,
     wind_up_orphaned, workspace_id,
@@ -72,18 +73,19 @@ use crate::factory::lifecycle::{
 use crate::factory::merged_hold::{self, Judged};
 use crate::factory::messages::{self, CUT_SHORT_COMMENT, Message, ResumeFrom};
 use crate::factory::pass::{FROM_TEXT, POSTPONED_WAIT, blocked_by, postponed};
+use crate::factory::placing;
 use crate::factory::text;
 use crate::factory::worker::Target;
 use crate::sessions::factory::BODY_PATH;
 use crate::workspaces::Checkout;
 use foundry_proto::director_thread::DirectorEventKind;
 use foundry_proto::factory::{
-    DirectorDecision, DirectorDraft, DirectorRecord, DirectorState, DirectorStateName,
-    DirectorStop, RunEvent, RunId, TurnMode,
+    AgentModel, DirectorDecision, DirectorDraft, DirectorRecord, DirectorState, DirectorStateName,
+    DirectorStop, Provider, RunEvent, RunId, TurnMode,
 };
 use foundry_proto::ids::{SessionId, WorkspaceId};
 use foundry_proto::record::{Record, Workspace};
-use foundry_proto::settings::machine_name;
+use foundry_proto::settings::{SharedSettings, machine_name};
 
 /// What the setup of a build workspace that failed says as its reason. The terminal's tail is
 /// quoted below it.
@@ -944,7 +946,11 @@ pub enum Wait {
 
 /// One pass of the start of `run`. See the module's words for what a pass does; it never waits
 /// on a worker.
-pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError> {
+pub fn advance(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    shared: &SharedSettings,
+) -> Result<StartStep, RunError> {
     let issue = run.issue();
     let repo = ctx.repo();
     let mut events = ctx.ledger.read(run)?;
@@ -1078,7 +1084,7 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
     if seen.thread_id.is_some() {
         return launched(ctx, run, &seen, &events, &mut at);
     }
-    build(ctx, run, &seen, &detail, &events, &mut at)
+    build(ctx, run, shared, &seen, &detail, &events, &mut at)
 }
 
 fn claim_refusal(
@@ -1870,9 +1876,48 @@ fn build_target(seen: &Seen) -> Option<Target> {
     seen.machine.as_deref()?.parse().ok()
 }
 
-pub(crate) fn waits_to_hear(ctx: &RunContext<'_>, seen: &Seen) -> bool {
-    seen.workspace.is_some()
-        && build_target(seen).is_some_and(|target| ctx.not_heard(target).is_some())
+pub(crate) fn start_waits_for_its_machine(
+    ctx: &RunContext<'_>,
+    seen: &Seen,
+    shared: &SharedSettings,
+) -> bool {
+    build_target(seen).is_some_and(|target| {
+        (seen.workspace.is_some() && ctx.not_heard(target).is_some())
+            || cannot_start(ctx, seen, shared, target).is_some()
+    })
+}
+
+fn new_build_choice(settings: &RunSettings) -> Option<(Provider, &AgentModel)> {
+    let codex = settings.fleet.codex.as_ref()?;
+    Some((Provider::Codex, codex))
+}
+
+pub(crate) fn new_build_agent(settings: &RunSettings) -> Provider {
+    new_build_choice(settings).map_or(Provider::Claude, |(on, _)| on)
+}
+
+fn cannot_start(
+    ctx: &RunContext<'_>,
+    seen: &Seen,
+    shared: &SharedSettings,
+    target: Target,
+) -> Option<String> {
+    let Target::Machine(machine) = target else {
+        return None;
+    };
+    if seen.workspace.is_some() || super::round::unreachable_long(ctx, machine) {
+        return None;
+    }
+    let on = match seen.workspace_requested {
+        Some(_) => agent_of(seen),
+        None => new_build_agent(ctx.settings),
+    };
+    if on.is_claude() {
+        return placing::cannot_run_claude_code(ctx.view, shared, machine);
+    }
+    let who =
+        placing::For::project(&ctx.project.fleet_login, shared, ctx.project.id).run_on(shared, on);
+    placing::cannot_run(ctx.view, shared, &who, machine)
 }
 
 /// Where the run's build stands until its session starts: asks for the workspace, waits for its
@@ -1881,6 +1926,7 @@ pub(crate) fn waits_to_hear(ctx: &RunContext<'_>, seen: &Seen) -> bool {
 fn build(
     ctx: &RunContext<'_>,
     run: &RunId,
+    shared: &SharedSettings,
     seen: &Seen,
     detail: &IssueDetail,
     events: &[RunEvent],
@@ -1892,6 +1938,10 @@ fn build(
     })?;
     let name = build_name(run);
     let found = find_build(ctx, run, seen, target)?;
+    if let Some(reason) = cannot_start(ctx, seen, shared, target) {
+        open_machine_wait(ctx, run, CauseStep::Start)?;
+        return Ok(StartStep::NeedsMachine { reason });
+    }
     let cause = Cause::new(CauseStep::Start, "launch-decided");
     // What the launch is decided on, once, and recorded before the workspace is asked for.
     let (base, resumed) = if seen.workspace_requested.is_some() {
@@ -1900,7 +1950,7 @@ fn build(
         // A workspace of the run's name that no step records: it was made by a coordinator
         // that died, as a plain start from its own base.
         let base = record.body.base.clone();
-        record_decision(ctx, run, &base, None, &name, &cause)?;
+        at.seen = record_decision(ctx, run, target, &base, None, &name, &cause)?;
         (base, None)
     } else {
         let base = match issue_base(ctx, detail)? {
@@ -1923,7 +1973,7 @@ fn build(
             }
         };
         let resumed = resume_from(ctx, run, &base)?;
-        record_decision(ctx, run, &base, resumed.as_ref(), &name, &cause)?;
+        at.seen = record_decision(ctx, run, target, &base, resumed.as_ref(), &name, &cause)?;
         (base, resumed)
     };
     let record = match (&seen.workspace, found) {
@@ -2006,7 +2056,6 @@ fn build(
     // person's session there is no launch of ours) for a launch that may have gone out:
     // adopted, never started twice.
     if let Some(session) = factory_session(ctx, workspace) {
-        let model = model_of(ctx, seen);
         record_launched(
             ctx,
             run,
@@ -2015,7 +2064,7 @@ fn build(
             session,
             &base,
             resumed.as_ref(),
-            &model,
+            &at.seen,
         )?;
         at.thread_id = Some(session.to_string());
         finish_building(ctx, issue, at)?;
@@ -2086,11 +2135,12 @@ fn build(
 fn record_decision(
     ctx: &RunContext<'_>,
     run: &RunId,
+    target: Target,
     base: &str,
     resumed: Option<&Resumed>,
     name: &str,
     cause: &Cause,
-) -> Result<(), RunError> {
+) -> Result<Seen, RunError> {
     ctx.write_step(
         run,
         &Step::LaunchModel {
@@ -2098,6 +2148,21 @@ fn record_decision(
         },
         cause,
     )?;
+    let choice = match target {
+        Target::Machine(_) => new_build_choice(ctx.settings),
+        Target::Host(_) => None,
+    };
+    if let Some((provider, choice)) = choice {
+        ctx.write_step(
+            run,
+            &Step::LaunchProvider {
+                provider,
+                model: choice.model.clone(),
+                effort: choice.effort.clone(),
+            },
+            cause,
+        )?;
+    }
     if base != ctx.config.base {
         ctx.write_step(
             run,
@@ -2132,7 +2197,8 @@ fn record_decision(
             name: name.to_owned(),
         },
         cause,
-    )
+    )?;
+    ctx.seen(run)
 }
 
 /// The run ends as the runner refuses an unapproved issue, finishing a withdraw the ledger
@@ -2187,7 +2253,6 @@ fn start_session(
     let workspace = record.body.id;
     let login = ctx.acting_login(&at.seen);
     let message = launch_message(ctx, run, base, resumed, login)?;
-    let model = model_of(ctx, &at.seen);
     // Written once per run before the first call, so a start that fails on our side is known to
     // have been sent.
     ctx.held()?;
@@ -2249,7 +2314,7 @@ fn start_session(
             ));
         }
     };
-    record_launched(ctx, run, detail, record, session, base, resumed, &model)?;
+    record_launched(ctx, run, detail, record, session, base, resumed, &at.seen)?;
     at.thread_id = Some(session.to_string());
     finish_building(ctx, issue, at)?;
     Ok(StartStep::Started { session })
@@ -2265,7 +2330,7 @@ fn record_launched(
     session: SessionId,
     base: &str,
     resumed: Option<&Resumed>,
-    model: &str,
+    seen: &Seen,
 ) -> Result<(), RunError> {
     ctx.record(
         run,
@@ -2276,10 +2341,10 @@ fn record_launched(
                 resumed.map_or_else(|| record.body.branch.clone(), |r| r.branch().to_owned()),
             ),
             model_instance: None,
-            model: Some(model.to_owned()),
+            model: Some(model_of(ctx, seen)),
             model_options: Some(vec![ModelOption {
                 id: "effort".into(),
-                value: OptionValue::Text(ctx.settings.fleet.effort.clone()),
+                value: OptionValue::Text(effort_of(ctx, seen)),
             }]),
             resumed_from: resumed.map(|resumed| ResumedFrom {
                 run: resumed.run().to_string(),

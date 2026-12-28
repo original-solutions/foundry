@@ -9,7 +9,7 @@ import type { Capabilities, OnLimit, TrailState } from "./generated/wire";
 import { makeWorkspace, whereOf } from "./launch";
 import { button, dangerButton, inlineField } from "./Modal";
 import { BOARD_BUSY_EVERY, pollEvery } from "./poll";
-import { changeSchedule, endWords, firstLine, limitOf, listSchedules, pauseSchedule, removeSchedule, scheduleRuns, slotText, whenText, type ListedSchedule } from "./scheduleApi";
+import { changeSchedule, endWords, firstLine, limitOf, listSchedules, pauseSchedule, removeSchedule, runsUnasked, scheduleRuns, slotText, whenText, type ListedSchedule } from "./scheduleApi";
 import { ScheduleEdit } from "./ScheduleEdit";
 import { ScheduleWeek } from "./ScheduleWeek";
 import { actingCoordinator, settingAccess } from "./settingAccess";
@@ -51,6 +51,7 @@ export function SettingsSchedules({ state, machines, here, onSchedule }: PagePro
       {list.data && list.data.length === 0 && <p className="mt-4 text-sm text-neutral-400">No schedules. Choose Repeat in New task to add one.</p>}
       {list.data && list.data.length > 0 && (
         <>
+          <p className="mt-3 text-sm text-neutral-400">{runsUnasked}</p>
           <ScheduleWeek schedules={list.data} projects={projects} lit={lit} onLight={setLit} onAdd={access.editable ? onSchedule : undefined} />
           <ul className="mt-3">
             {list.data.map((s) => (

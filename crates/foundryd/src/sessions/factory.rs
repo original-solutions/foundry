@@ -80,6 +80,7 @@ pub struct FactoryStart {
     pub effort: String,
     pub run: Option<RunId>,
     pub suite_elsewhere: bool,
+    pub provider: Provider,
 }
 
 #[derive(Clone, Debug)]
@@ -1346,7 +1347,7 @@ async fn local_launch(
     })
     .await??;
     Ok(FactoryLaunch {
-        provider: Provider::Claude,
+        provider: start.provider,
         id,
         mark: Mark::of(start.project, MarkKind::Build),
         effort: start.effort,
@@ -1448,7 +1449,6 @@ impl Sessions {
         let first_body = first.body;
         tokio::spawn(async move {
             let launch = FactoryLaunch {
-                provider: Provider::Claude,
                 comment,
                 ..local_launch(&inner, &worktree, start, generation, first_body).await?
             };
@@ -1568,7 +1568,7 @@ impl Sessions {
         Ok(seat)
     }
 
-    pub async fn codex_seat_ready(&self) -> Result<(), SessionError> {
+    pub async fn codex_factory_ready(&self) -> Result<(), SessionError> {
         self.inner
             .login
             .choose_codex_for_factory_work(false)
@@ -2832,6 +2832,7 @@ exec "$agent" "$@""#;
                 effort: EFFORT.into(),
                 run: None,
                 suite_elsewhere: false,
+                provider: foundry_proto::factory::Provider::Claude,
             }
         }
 
@@ -13335,6 +13336,54 @@ exec "$agent" "$@""#;
                 let printed = after(&seen, from, to);
                 assert!(printed.contains(DENY), "{to}: {seen}");
                 assert!(!printed.contains(ALLOW), "{to}: {seen}");
+            }
+        }
+    }
+
+    mod the_starts_provider {
+        use super::*;
+        use foundry_proto::factory::Provider;
+
+        #[tokio::test]
+        async fn a_launch_carries_the_agent_its_start_named() {
+            let dir = tempfile::tempdir().unwrap();
+            let at = |name: &str| dir.path().join(name);
+            let skill = at("home/.claude/skills/factory-build");
+            std::fs::create_dir_all(&skill).unwrap();
+            std::fs::create_dir_all(at("work")).unwrap();
+            std::fs::write(skill.join("SKILL.md"), "# Factory build").unwrap();
+            let me = MachineId::random();
+            let store = Arc::new(Mutex::new(Store::open(at("foundry.db")).unwrap()));
+            let terminals = Terminals::new(me, store.clone(), dir.path(), "no-holder".into());
+            let config = Config {
+                codex: vec!["codex".into()],
+                agy: vec!["agy".into()],
+                foundryd: "foundryd".into(),
+                claude: vec!["claude".into()],
+                claude_json: at("home/.claude.json"),
+                hook_port: 0,
+                gateway_url: None,
+                sandbox: None,
+            };
+            let secrets = Arc::new(Kept::new(MemorySecrets::default()));
+            secrets.set(&format!("github:{LOGIN}"), TOKEN).unwrap();
+            let sessions = Sessions::new(me, store, Arc::new(terminals), dir.path(), config)
+                .with_git_home(at("home"))
+                .with_secrets(secrets);
+            for provider in [Provider::Codex, Provider::Claude] {
+                let start = FactoryStart {
+                    project: ProjectId::random(),
+                    login: LOGIN.into(),
+                    model: MODEL.into(),
+                    effort: EFFORT.into(),
+                    run: None,
+                    suite_elsewhere: false,
+                    provider,
+                };
+                let launch = local_launch(&sessions.inner, &at("work"), start, 0, None)
+                    .await
+                    .unwrap();
+                assert_eq!(launch.provider, provider);
             }
         }
     }

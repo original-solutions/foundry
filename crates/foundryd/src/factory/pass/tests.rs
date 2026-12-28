@@ -11789,6 +11789,7 @@ mod director {
             }
         }
 
+        mod codex_builds;
         mod director_thread;
     }
 
@@ -21380,6 +21381,7 @@ mod which_step_acts {
             login: LOGIN,
             since: Some(waited_since + 1),
             now: waited_since + 1,
+            provider: foundry_proto::factory::Provider::Claude,
         });
 
         gate_session_shown(&mut rig, Some(SessionState::Failed));
@@ -22268,6 +22270,7 @@ mod gate_queue {
             login: LOGIN,
             since: None,
             now,
+            provider: foundry_proto::factory::Provider::Claude,
         })
     }
 
@@ -22489,6 +22492,7 @@ mod gate_queue {
             kind: crate::factory::ledger::steps::QueuedKind::Gate,
             ms,
             login: LOGIN.into(),
+            provider: foundry_proto::factory::Provider::Claude,
         };
         book.seed(
             project_id(),
@@ -25121,6 +25125,7 @@ mod pass_routing_recovery {
                     kind: crate::factory::ledger::steps::QueuedKind::Gate,
                     ms: 1,
                     login: LOGIN.into(),
+                    provider: foundry_proto::factory::Provider::Claude,
                 }],
                 ..Held::default()
             },
@@ -26777,6 +26782,8 @@ mod a_claim_placed_away_from_its_archived_workspace {
     }
 }
 
+mod codex_builds;
+
 mod overflow {
     use super::*;
     use crate::factory::worker::HostState;
@@ -27669,6 +27676,8 @@ mod a_starting_ask {
             ]
         );
     }
+
+    mod codex_builds;
 
     mod whole_suite_elsewhere {
         use super::*;

@@ -524,6 +524,7 @@ fn a_waiting_gate_session_keeps_no_machine_that_has_not_heard_of_its_project() {
         login: LOGIN,
         since: None,
         now: 5,
+        provider: foundry_proto::factory::Provider::Claude,
     });
     let second = room(&book, other_project());
     let run = RunId::new(REPO, 7, 1).unwrap();

@@ -139,10 +139,17 @@ describe("SettingsSchedules", () => {
     expect(within(waiting).getByRole("button", { name: "Pause Bump the deps" })).toBeDefined();
   });
 
+  it("says above the schedules that a run does not ask and has no sandbox", async () => {
+    mockFetch(listed(active));
+    await renderApp(<Harness />);
+    expect(await screen.findByText("A run does not ask before it edits a file or runs a command, and it has no sandbox.")).toBeDefined();
+  });
+
   it("says how to add one when there are none", async () => {
     mockFetch(listed());
     await renderApp(<Harness />);
     expect(await screen.findByText("No schedules. Choose Repeat in New task to add one.")).toBeDefined();
+    expect(screen.queryByText(/has no sandbox/)).toBeNull();
     expect(screen.queryAllByRole("listitem")).toEqual([]);
   });
 

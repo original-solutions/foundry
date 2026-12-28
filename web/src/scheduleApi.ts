@@ -50,6 +50,8 @@ export const minutesOf = (typed: string) => (/^\d+$/.test(typed) ? Number(typed)
 
 export const limitInRange = ({ minutes }: Limit) => minutes !== undefined && minutes >= SCHEDULE_LIMIT_MIN && minutes <= SCHEDULE_LIMIT_MAX;
 
+export const runsUnasked = "A run does not ask before it edits a file or runs a command, and it has no sandbox.";
+
 export const limitOutOfRange = `Stop after is ${SCHEDULE_LIMIT_MIN} to ${SCHEDULE_LIMIT_MAX} minutes.`;
 
 export function limitChange(from: Limit, to: Limit): Pick<ScheduleChange, "limit_minutes" | "on_limit"> {
