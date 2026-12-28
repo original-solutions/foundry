@@ -11760,6 +11760,159 @@ exec "$agent" "$@""#;
         }
     }
 
+    mod seat_saved_output {
+        use foundry_proto::factory::IdentityKey;
+        use foundry_proto::record::SessionAccount;
+        use foundry_proto::settings::CouncilLens;
+
+        use super::*;
+
+        const IDLE: &str = "- hook: {event: SessionStart}\n- wait_prompt\n- wait_input\n";
+        const OWN: &str = "0b7f3c52-6a0e-4a53-9a39-0a1b2c3d4e5f";
+        const OTHER: &str = "9d2e8f10-1c4b-4c57-8f0e-6f7a8b9c0d1e";
+        const ALLOW: &str = r#""permissionDecision":"allow""#;
+        const DENY: &str = r#""permissionDecision":"deny""#;
+
+        async fn seat(f: &Fx) -> SessionId {
+            let start = CouncilStart {
+                project: ProjectId::random(),
+                lens: CouncilLens::Correctness,
+                model: MODEL.into(),
+                effort: EFFORT.into(),
+            };
+            let line = Fx::message("Review the change.");
+            let id = f
+                .sessions
+                .start_council_session(WorkspaceId::random(), f.worktree.path(), start, line)
+                .await
+                .unwrap();
+            f.shown(id, |t| value(t, "PROMPT=").is_some()).await;
+            id
+        }
+
+        fn saved(config: &Path, worktree: &Path, conversation: &str) -> PathBuf {
+            let project = std::fs::canonicalize(worktree)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+            let folder = config
+                .join("projects")
+                .join(project)
+                .join(conversation)
+                .join("tool-results");
+            std::fs::create_dir_all(&folder).unwrap();
+            let file = folder.join("toolu_1.txt");
+            std::fs::write(&file, "kept").unwrap();
+            file
+        }
+
+        async fn read(f: &Fx, id: SessionId, file: &Path) -> String {
+            let inner = f.sessions.inner.clone();
+            let live = inner.live(id).unwrap();
+            let call = serde_json::json!({
+                "hook_event_name": "PreToolUse",
+                "session_id": OWN,
+                "tool_name": "Read",
+                "tool_input": {"file_path": file},
+            });
+            let response = crate::sessions::hooks::answered(
+                inner,
+                live,
+                crate::sessions::state::Hook::PreToolUse,
+                call,
+                Instant::now(),
+            )
+            .await;
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            String::from_utf8(body.to_vec()).unwrap()
+        }
+
+        async fn allows(f: &Fx, id: SessionId, file: &Path) {
+            let before = f.sessions.seat_reads_refused(id);
+            let answer = read(f, id, file).await;
+            assert!(answer.contains(ALLOW), "{answer}");
+            assert_eq!(f.sessions.seat_reads_refused(id), before);
+        }
+
+        async fn refuses(f: &Fx, id: SessionId, file: &Path) {
+            let before = f.sessions.seat_reads_refused(id);
+            let answer = read(f, id, file).await;
+            assert!(answer.contains(DENY), "{answer}");
+            assert_eq!(f.sessions.seat_reads_refused(id), before + 1);
+        }
+
+        async fn on_account(f: &Fx, id: SessionId, directory: &Path) {
+            let inner = &f.sessions.inner;
+            let live = inner.live(id).unwrap();
+            let mut body = live.body.lock().await;
+            body.account = Some(SessionAccount {
+                identity: IdentityKey::new("org", "a@example.com"),
+                directory: directory.to_str().unwrap().to_owned(),
+            });
+            inner.write(body.clone()).await.unwrap();
+        }
+
+        #[tokio::test]
+        async fn a_seat_reads_its_own_under_the_service_home_before_and_after_a_restart() {
+            let mut f = Fx::new(IDLE).await;
+            let id = seat(&f).await;
+            let config = f.git_home.path().join(".claude");
+            let own = saved(&config, f.worktree.path(), OWN);
+            let other = saved(&config, f.worktree.path(), OTHER);
+
+            allows(&f, id, &own).await;
+            refuses(&f, id, &other).await;
+            f.restart().await;
+            allows(&f, id, &own).await;
+            refuses(&f, id, &other).await;
+        }
+
+        #[tokio::test]
+        async fn a_seat_on_an_account_reads_its_own_under_that_accounts_folder_only() {
+            let mut f = Fx::new(IDLE).await;
+            let id = seat(&f).await;
+            let account = f.data.path().join("accounts/one");
+            let own = saved(&account, f.worktree.path(), OWN);
+            let other = saved(&account, f.worktree.path(), OTHER);
+            let home = saved(&f.git_home.path().join(".claude"), f.worktree.path(), OWN);
+            on_account(&f, id, &account).await;
+
+            allows(&f, id, &own).await;
+            refuses(&f, id, &other).await;
+            refuses(&f, id, &home).await;
+            f.restart().await;
+            allows(&f, id, &own).await;
+            refuses(&f, id, &other).await;
+            refuses(&f, id, &home).await;
+        }
+
+        #[tokio::test]
+        async fn a_director_thread_reads_its_own_and_no_other_sessions() {
+            let f = Fx::new(IDLE).await;
+            let folder = f.data.path().join("director/conversation");
+            std::fs::create_dir_all(&folder).unwrap();
+            let start = ThreadSessionStart {
+                kind: ThreadSessionKind::Conversation,
+                effort: EFFORT.into(),
+            };
+            let id = f
+                .sessions
+                .start_thread_session(WorkspaceId::random(), &folder, start, "Read and answer.")
+                .await
+                .unwrap();
+            f.shown(id, |t| value(t, "PROMPT=").is_some()).await;
+            let config = f.git_home.path().join(".claude");
+            let own = saved(&config, &folder, OWN);
+            let other = saved(&config, &folder, OTHER);
+
+            allows(&f, id, &own).await;
+            refuses(&f, id, &other).await;
+        }
+    }
+
     mod issued_keys {
         use foundry_proto::factory::KeysMode;
 

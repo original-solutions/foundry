@@ -2358,6 +2358,7 @@ mod council_seat {
             payload,
             &seat.worktree,
             &seat.folder,
+            None,
             std::time::Instant::now() + Duration::from_secs(30),
         )
     }
@@ -2789,7 +2790,7 @@ mod council_seat {
                 deadline
             }
         };
-        let within = Within::of(&s.worktree, &s.folder);
+        let within = Within::of(&s.worktree, &s.folder, None, &Value::Null);
         let mut walk = Walk {
             within: &within,
             budget: SMALL,
@@ -2853,7 +2854,7 @@ mod council_seat {
         answer_by: std::time::Instant,
     ) -> Result<(), Refusal> {
         heads_inside(
-            &Within::of(&s.worktree, &s.folder),
+            &Within::of(&s.worktree, &s.folder, None, &Value::Null),
             "pattern",
             None,
             Some(&json!(pattern)),
@@ -3087,6 +3088,7 @@ mod council_seat {
                 &call("Read", json!({"file_path": "src/main.rs"})),
                 &linked,
                 &s.folder,
+                None,
                 std::time::Instant::now() + Duration::from_secs(30),
             ),
             Ok(())
@@ -3099,10 +3101,244 @@ mod council_seat {
                 ),
                 &linked,
                 &s.folder,
+                None,
                 std::time::Instant::now() + Duration::from_secs(30),
             ),
             Ok(())
         );
+    }
+}
+
+#[cfg(test)]
+mod seat_saved_output {
+    use std::os::unix::fs::symlink;
+    use std::path::{Path, PathBuf};
+
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    const OWN: &str = "0b7f3c52-6a0e-4a53-9a39-0a1b2c3d4e5f";
+    const OTHER: &str = "9d2e8f10-1c4b-4c57-8f0e-6f7a8b9c0d1e";
+
+    struct Seat {
+        _root: tempfile::TempDir,
+        root: PathBuf,
+        worktree: PathBuf,
+        folder: PathBuf,
+        projects: PathBuf,
+        own: PathBuf,
+    }
+
+    fn encoded(worktree: &Path) -> String {
+        std::fs::canonicalize(worktree)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .replace(|c: char| !c.is_ascii_alphanumeric(), "-")
+    }
+
+    fn put(file: &Path) {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "kept").unwrap();
+    }
+
+    fn seat() -> Seat {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let worktree = root.join("worktree");
+        let folder = root.join("sessions/67e55044-10b1-426f-9247-bb680e5fe0c8");
+        let projects = root.join("claude/projects");
+        for made in [&worktree, &folder, &root.join("elsewhere")] {
+            std::fs::create_dir_all(made).unwrap();
+        }
+        let own = projects.join(encoded(&worktree));
+        put(&own.join(OWN).join("tool-results/toolu_1.txt"));
+        Seat {
+            _root: dir,
+            root,
+            worktree,
+            folder,
+            projects,
+            own,
+        }
+    }
+
+    impl Seat {
+        fn results(&self) -> PathBuf {
+            self.own.join(OWN).join("tool-results")
+        }
+
+        fn asked(&self, projects: Option<&Path>, payload: &Value) -> Result<(), Refusal> {
+            seat_decision(
+                payload,
+                &self.worktree,
+                &self.folder,
+                projects,
+                std::time::Instant::now() + Duration::from_secs(30),
+            )
+        }
+
+        fn read(&self, file: &Path) -> Result<(), Refusal> {
+            self.asked(Some(&self.projects), &read(json!(OWN), file))
+        }
+
+        fn refuses(&self, file: &Path) {
+            for payload in [read(json!(OWN), file), grep(json!(OWN), file)] {
+                counted(&self.asked(Some(&self.projects), &payload), &payload);
+            }
+        }
+    }
+
+    fn counted(decision: &Result<(), Refusal>, of: &Value) {
+        let refusal = decision.as_ref().expect_err(&of.to_string());
+        assert!(refusal.counted, "{of}");
+        assert!(refusal.reason.contains("is outside"), "{}", refusal.reason);
+    }
+
+    fn call(session: Value, tool: &str, input: Value) -> Value {
+        json!({
+            "hook_event_name": "PreToolUse",
+            "session_id": session,
+            "tool_name": tool,
+            "tool_input": input,
+        })
+    }
+
+    fn read(session: Value, file: &Path) -> Value {
+        call(session, "Read", json!({"file_path": file}))
+    }
+
+    fn grep(session: Value, file: &Path) -> Value {
+        call(session, "Grep", json!({"pattern": "kept", "path": file}))
+    }
+
+    #[test]
+    fn a_read_and_a_grep_of_its_own_saved_output_are_allowed() {
+        let s = seat();
+        let file = s.results().join("toolu_1.txt");
+        for payload in [read(json!(OWN), &file), grep(json!(OWN), &file)] {
+            assert_eq!(s.asked(Some(&s.projects), &payload), Ok(()), "{payload}");
+        }
+    }
+
+    #[test]
+    fn a_config_folder_reached_through_a_symlink_still_holds_its_own_saved_output() {
+        let s = seat();
+        let linked = s.root.join("linked");
+        symlink(s.root.join("claude"), &linked).unwrap();
+        let projects = linked.join("projects");
+        let file = projects
+            .join(encoded(&s.worktree))
+            .join(OWN)
+            .join("tool-results/toolu_1.txt");
+        assert_eq!(s.asked(Some(&projects), &read(json!(OWN), &file)), Ok(()));
+    }
+
+    #[test]
+    fn its_own_saved_output_is_refused_when_no_projects_folder_is_known() {
+        let s = seat();
+        let payload = read(json!(OWN), &s.results().join("toolu_1.txt"));
+        counted(&s.asked(None, &payload), &payload);
+        counted(&s.asked(Some(&s.root.join("absent")), &payload), &payload);
+    }
+
+    #[test]
+    fn another_sessions_saved_output_is_refused() {
+        let s = seat();
+        let file = s.own.join(OTHER).join("tool-results/toolu_1.txt");
+        put(&file);
+        s.refuses(&file);
+    }
+
+    #[test]
+    fn another_projects_saved_output_is_refused() {
+        let s = seat();
+        let file = s
+            .projects
+            .join(encoded(&s.root.join("elsewhere")))
+            .join(OWN)
+            .join("tool-results/toolu_1.txt");
+        put(&file);
+        s.refuses(&file);
+    }
+
+    #[test]
+    fn a_transcript_a_memory_and_a_folder_above_the_saved_output_are_refused() {
+        let s = seat();
+        for file in [
+            s.own.join(format!("{OWN}.jsonl")),
+            s.results().join("leak.jsonl"),
+            s.results().join("LEAK.JSONL"),
+            s.own.join("memory/note.md"),
+            s.own.join(OWN).join("subagents/agent-1.txt"),
+        ] {
+            put(&file);
+            s.refuses(&file);
+        }
+        for folder in [
+            s.results(),
+            s.own.join(OWN),
+            s.own.clone(),
+            s.projects.clone(),
+        ] {
+            s.refuses(&folder);
+        }
+    }
+
+    #[test]
+    fn a_symlink_in_its_saved_output_to_a_file_outside_is_refused() {
+        let s = seat();
+        let secret = s.root.join("secret");
+        let transcript = s.own.join(format!("{OWN}.jsonl"));
+        put(&secret);
+        put(&transcript);
+        for (name, target) in [("secret.txt", &secret), ("transcript.txt", &transcript)] {
+            let link = s.results().join(name);
+            symlink(target, &link).unwrap();
+            s.refuses(&link);
+        }
+    }
+
+    #[test]
+    fn a_path_that_climbs_out_of_its_saved_output_is_refused() {
+        let s = seat();
+        let transcript = s.own.join(format!("{OWN}.jsonl"));
+        put(&transcript);
+        s.refuses(&s.results().join(format!("../../{OWN}.jsonl")));
+    }
+
+    #[test]
+    fn a_call_whose_session_id_is_not_one_folder_name_is_refused() {
+        let s = seat();
+        let file = s.results().join("toolu_1.txt");
+        for session in [
+            Value::Null,
+            json!(7),
+            json!(""),
+            json!("."),
+            json!(".."),
+            json!("../x"),
+            json!(format!("../{OWN}")),
+            json!(format!("{OWN}/")),
+            json!(format!("{OWN}/tool-results")),
+            json!(format!("/{OWN}")),
+        ] {
+            let payload = read(session, &file);
+            counted(&s.asked(Some(&s.projects), &payload), &payload);
+        }
+        let mut missing = read(Value::Null, &file);
+        missing.as_object_mut().unwrap().remove("session_id");
+        counted(&s.asked(Some(&s.projects), &missing), &missing);
+    }
+
+    #[test]
+    fn the_worktree_and_the_message_files_stay_readable() {
+        let s = seat();
+        for file in [s.worktree.join("a.rs"), s.folder.join("messages/first.md")] {
+            put(&file);
+            assert_eq!(s.read(&file), Ok(()));
+        }
     }
 }
 
