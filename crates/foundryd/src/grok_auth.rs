@@ -41,7 +41,11 @@ pub fn sign_in_file(folder: &Path) -> io::Result<Option<SignInFile>> {
 }
 
 pub fn signed_in(before: Option<SignInFile>, now: Option<SignInFile>, code: Option<i32>) -> bool {
-    code == Some(0) && now != before && now.is_some_and(|file| file.holds_a_sign_in())
+    code == Some(0) && new_sign_in(before, now)
+}
+
+pub fn new_sign_in(before: Option<SignInFile>, now: Option<SignInFile>) -> bool {
+    now != before && now.is_some_and(|file| file.holds_a_sign_in())
 }
 
 pub fn after_check(status: AccountStatus, found: &io::Result<Option<SignInFile>>) -> AccountStatus {

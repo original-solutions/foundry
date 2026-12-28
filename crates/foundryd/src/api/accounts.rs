@@ -2283,6 +2283,24 @@ mod grok_accounts {
     }
 
     #[tokio::test]
+    async fn a_machine_without_grok_answers_503_and_says_so() {
+        let served = Serving::new(true).await;
+        served.rig.has_no_grok();
+
+        let (status, body) = served
+            .post(
+                &format!("{}/accounts/sign-in", served.rig.me),
+                r#"{"provider":"grok","label":"work"}"#,
+            )
+            .await;
+
+        assert_eq!(status, 503, "{body}");
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["error"], crate::accounts::NO_GROK);
+        assert_eq!(served.rig.folders(), Vec::<std::path::PathBuf>::new());
+    }
+
+    #[tokio::test]
     async fn an_account_lives_from_its_sign_in_to_its_remove_and_comes_back() {
         let served = Serving::new(true).await;
 
