@@ -3,7 +3,7 @@
 //! type a session's first prompt.
 
 use std::collections::{BTreeSet, HashSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write as _};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
@@ -264,6 +264,22 @@ pub(super) fn is_own_saved_output(within_projects: &Path, worktree: &Path) -> bo
         .extension()
         .is_some_and(|end| end.eq_ignore_ascii_case("jsonl"));
     named && parts.next().is_some() && !transcript
+}
+
+pub(super) fn is_seat_saved_output(
+    within_projects: &Path,
+    worktree: &Path,
+    conversation: &str,
+) -> bool {
+    let is_one_name = Path::new(conversation).file_name() == Some(OsStr::new(conversation));
+    let parts: Vec<&OsStr> = within_projects.iter().collect();
+    let [_, session, results, _, ..] = parts.as_slice() else {
+        return false;
+    };
+    is_one_name
+        && *session == conversation
+        && *results == "tool-results"
+        && is_own_saved_output(within_projects, worktree)
 }
 
 fn project_name(worktree: &Path) -> String {
@@ -1918,7 +1934,6 @@ impl Login {
             .collect())
     }
 
-    #[cfg(test)]
     pub(crate) fn default_dir(&self) -> Option<PathBuf> {
         self.held.get().and_then(|held| held.default_dir.clone())
     }
@@ -2683,6 +2698,50 @@ impl Launch {
 
 pub fn resume_args(conversation: &str) -> Vec<String> {
     vec!["--resume".into(), conversation.into()]
+}
+
+#[cfg(test)]
+mod seat_saved_output {
+    use super::*;
+
+    const WORKTREE: &str = "/w/seat";
+
+    fn of(conversation: &str, within_projects: &str) -> bool {
+        is_seat_saved_output(
+            Path::new(within_projects),
+            Path::new(WORKTREE),
+            conversation,
+        )
+    }
+
+    #[test]
+    fn a_file_below_the_conversations_tool_results_is_its_own() {
+        assert!(of("conv-a", "-w-seat/conv-a/tool-results/toolu_1.txt"));
+        assert!(of("conv-a", "-w-seat/conv-a/tool-results/page/1.txt"));
+    }
+
+    #[test]
+    fn a_conversation_that_is_not_one_folder_name_owns_nothing() {
+        for (conversation, path) in [
+            ("..", "-w-seat/../tool-results/toolu_1.txt"),
+            ("", "-w-seat/tool-results/toolu_1.txt"),
+            (".", "-w-seat/./tool-results/toolu_1.txt"),
+            ("conv-a/", "-w-seat/conv-a/tool-results/toolu_1.txt"),
+            ("a/b", "-w-seat/a/b/tool-results/toolu_1.txt"),
+        ] {
+            assert!(!of(conversation, path), "{conversation:?}");
+        }
+    }
+
+    #[test]
+    fn a_jsonl_file_in_any_letter_case_is_not_its_own() {
+        for name in ["leak.jsonl", "leak.JSONL"] {
+            assert!(!of(
+                "conv-a",
+                &format!("-w-seat/conv-a/tool-results/{name}")
+            ));
+        }
+    }
 }
 
 #[cfg(test)]

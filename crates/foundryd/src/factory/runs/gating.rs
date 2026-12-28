@@ -333,7 +333,7 @@ mod reviewing;
 pub(super) use reviewing::{COUNCIL_LOST, CouncilOf, SEAT_SILENT, reviewed_by_review_gate};
 mod send_back;
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -347,8 +347,8 @@ use foundry_proto::state::{SessionState, TerminalState};
 use super::binding;
 use super::building::finish_posted_questions;
 use super::progress::{
-    CHECKS_TIMED_OUT, CiWaiting, PassRecord, Seen, ci_waiting_of, is_lost, parse_machine,
-    read_is_green, read_progress, resume_interrupted, step_text,
+    CHECKS_TIMED_OUT, CiWaiting, GATE_QUEUE_LEFT, PassRecord, SESSION_AT_WORK, Seen, ci_waiting_of,
+    is_lost, parse_machine, read_is_green, read_progress, resume_interrupted, step_text,
 };
 use super::resume::ResumeStep;
 use super::round::stuck_step;
@@ -475,6 +475,7 @@ pub fn advance(
         url: last.url,
         session: session_id(&thread)?,
         read: None,
+        issue_body: OnceCell::new(),
         slot_wait: Cell::new(None),
     };
     // A closed issue is a person's move, or the run's own merged pull request, which ends the
@@ -2599,6 +2600,7 @@ struct Gate<'a, 'c> {
     url: String,
     session: SessionId,
     read: Option<Issue>,
+    issue_body: OnceCell<String>,
     slot_wait: Cell<Option<(u32, placing::Need, u64)>>,
 }
 
@@ -2621,6 +2623,7 @@ impl<'a, 'c> Gate<'a, 'c> {
             url: last.url,
             session: session_id(thread)?,
             read: None,
+            issue_body: OnceCell::new(),
             slot_wait: Cell::new(None),
         }))
     }
@@ -2682,7 +2685,7 @@ impl Gate<'_, '_> {
             since,
             now: self.ctx.ledger.now_ms(),
         });
-        if since.is_none() {
+        if since.is_none() || self.fresh()?.0.clock_runs() {
             self.write(
                 &Step::GateQueued {
                     attempt,
@@ -3035,7 +3038,13 @@ impl Gate<'_, '_> {
                 };
                 if busy(state, &seen, shown) || turn.is_none() || !seen.pr_reported {
                     if busy(state, &seen, shown) {
-                        super::building::end_machine_wait(self.ctx, self.run, CauseStep::Gate)?;
+                        super::building::end_waits(
+                            self.ctx,
+                            self.run,
+                            &seen,
+                            CauseStep::Gate,
+                            SESSION_AT_WORK,
+                        )?;
                     }
                     return Ok(GateStep::NotReady);
                 }
@@ -3425,15 +3434,22 @@ impl Gate<'_, '_> {
     }
 
     pub(super) fn attempt_criteria(&self) -> Result<Vec<String>, RunError> {
+        Ok(receipt::criteria(&self.attempt_issue_body()?))
+    }
+
+    fn attempt_issue_body(&self) -> Result<String, RunError> {
+        if let Some(body) = self.issue_body.get() {
+            return Ok(body.clone());
+        }
         let issue = match &self.read {
             Some(issue) => issue.clone(),
             None => issue_detail(self.ctx, self.issue)?,
         };
-        let held = receipt::criteria(&issue.read().body);
-        if !held.is_empty() {
-            return Ok(held);
+        let mut body = issue.read().body.clone();
+        if receipt::criteria(&body).is_empty() {
+            body = issue.live(self.ctx)?.body;
         }
-        Ok(receipt::criteria(&issue.live(self.ctx)?.body))
+        Ok(self.issue_body.get_or_init(|| body).clone())
     }
 
     fn no_criteria(&self) -> Result<GateStep, RunError> {
@@ -3753,7 +3769,15 @@ impl Gate<'_, '_> {
                 // A gate at a host that is not made holds no gate slot (P2c, V9): one placed in
                 // this pass gives back the slot its placement took.
                 let host = matches!(target, Target::Host(_));
+                let leaves_the_queue = || {
+                    if !seen.gate_queue_holds {
+                        return Ok(());
+                    }
+                    let cause = self.cause(GATE_QUEUE_LEFT);
+                    super::building::write_machine_wait_over(ctx, self.run, &cause)
+                };
                 let waits = |slots: &mut Slots, reason: String| {
+                    leaves_the_queue()?;
                     if host && placed_now {
                         slots.gates_free += 1;
                     }
@@ -3767,7 +3791,10 @@ impl Gate<'_, '_> {
                         Err(RunError::Worker(WorkerError::Unreachable(reason))) => {
                             return waits(slots, reason);
                         }
-                        Err(error) => return Err(error),
+                        Err(error) => {
+                            leaves_the_queue()?;
+                            return Err(error);
+                        }
                     }
                 }
                 // A host with no room for the gate's machine keeps the gate where it is, and
@@ -3788,6 +3815,7 @@ impl Gate<'_, '_> {
                             });
                         }
                         slots.gates_free -= 1;
+                        leaves_the_queue()?;
                     }
                 }
                 return match self.create_gate(&req, target, request)? {
