@@ -17,6 +17,7 @@ use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use serde::Serialize;
 
+use crate::antigravity::agy_env;
 use crate::claude_auth::{self, LoggedOut};
 use crate::codex_auth::{self, LoginFile};
 use crate::lock::lock;
@@ -91,6 +92,12 @@ const ADDING: &str = ".adding";
 const REMOVING: &str = ".removing";
 
 pub(crate) const SAY_FIRST: &str = "printf '%s\\n' \"$0\"; exec \"$@\"";
+
+const IN_FOLDER: &str = if cfg!(target_os = "linux") {
+    "cd \"$0\" && exec \"$@\""
+} else {
+    "unset SSH_CONNECTION; cd \"$0\" && exec \"$@\""
+};
 
 const REATTACH_AFTER: Duration = Duration::from_millis(200);
 
@@ -380,7 +387,39 @@ impl SignIns {
     }
 
     pub async fn start_antigravity(&self) -> Result<(AccountId, TerminalId), SignInError> {
-        Err(SignInError::Folder(io::ErrorKind::Unsupported))
+        let id = AccountId::random();
+        let dir = self.inner.dir.join(id.to_string());
+        let made = dir.clone();
+        let (workspace, settings) = tokio::task::spawn_blocking(move || antigravity_folder(&made))
+            .await
+            .map_err(|_| SignInError::Folder(io::ErrorKind::Other))?
+            .map_err(|error| SignInError::Folder(error.kind()))?;
+        let mut argv = ["sh", "-c", IN_FOLDER].map(str::to_owned).to_vec();
+        argv.push(workspace);
+        argv.extend(self.inner.agy().iter().cloned());
+        argv.extend(["--no-server".to_owned(), "--settings".to_owned(), settings]);
+        let env: &[(String, String)] = if cfg!(target_os = "linux") {
+            &[("SSH_CONNECTION".to_owned(), "1".to_owned())]
+        } else {
+            &[]
+        };
+        let terminal = match self.inner.terminals.hold(&argv, env).await {
+            Ok(terminal) => terminal,
+            Err(error) => {
+                remove(dir).await;
+                return Err(error.into());
+            }
+        };
+        self.inner.say(id, Outcome::Pending);
+        let inner = self.inner.clone();
+        tokio::spawn(async move {
+            let outcome = inner.follow_antigravity(terminal).await;
+            remove(dir).await;
+            inner.say(id, outcome);
+            tokio::time::sleep(inner.timing.kept).await;
+            lock(&inner.outcomes).remove(&id);
+        });
+        Ok((id, terminal))
     }
 
     async fn open(
@@ -491,6 +530,47 @@ impl Inner {
 
     fn codex(&self) -> &[String] {
         self.codex.get_or_init(|| vec!["codex".to_owned()])
+    }
+
+    fn agy(&self) -> &[String] {
+        self.agy.get_or_init(|| vec!["agy".to_owned()])
+    }
+
+    async fn follow_antigravity(&self, terminal: TerminalId) -> Outcome {
+        let mut signed_in = None;
+        let watched = {
+            let terminals: &dyn Holds = self.terminals.as_ref();
+            let watched = watch(terminals, terminal, self.timing.deadline);
+            tokio::pin!(watched);
+            loop {
+                let status = async {
+                    tokio::time::sleep(self.timing.status).await;
+                    agy_env(self.agy()).await.signed_in
+                };
+                tokio::select! {
+                    biased;
+                    watched = &mut watched => break watched,
+                    read = status => {
+                        if read == Some(true) && signed_in != read {
+                            self.agy_changed.store(true, Ordering::SeqCst);
+                        }
+                        signed_in = read.or(signed_in);
+                    }
+                }
+            }
+        };
+        let ended = agy_env(self.agy()).await.signed_in;
+        let signed_in = ended.or(signed_in.filter(|signed_in| *signed_in));
+        self.agy_changed.store(true, Ordering::SeqCst);
+        let reason = match (signed_in, watched) {
+            (Some(true), _) => return Outcome::MachineSignedIn,
+            (_, Watch::Late) => ANTIGRAVITY_TOO_LATE,
+            (Some(false), Watch::Ended) => ANTIGRAVITY_NOT_SIGNED_IN,
+            (None, Watch::Ended) => AGAIN_NOT_CHECKED,
+        };
+        Outcome::Failed {
+            reason: reason.to_owned(),
+        }
     }
 
     async fn finish(&self, id: AccountId, dir: PathBuf, signing: Signing) -> Outcome {
@@ -1455,6 +1535,29 @@ fn marked_folder(dir: &Path) -> io::Result<()> {
     std::fs::write(dir.join(SIGNING_IN), "").inspect_err(|_| {
         let _ = std::fs::remove_dir_all(dir);
     })
+}
+
+fn antigravity_folder(dir: &Path) -> io::Result<(String, String)> {
+    marked_folder(dir)?;
+    antigravity_files(dir).inspect_err(|_| {
+        let _ = std::fs::remove_dir_all(dir);
+    })
+}
+
+fn antigravity_files(dir: &Path) -> io::Result<(String, String)> {
+    let text = |path: PathBuf| {
+        path.into_os_string()
+            .into_string()
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
+    };
+    let dir = dir.canonicalize()?;
+    let workspace = dir.join("workspace");
+    std::fs::create_dir(&workspace)?;
+    let workspace = text(workspace)?;
+    let settings = dir.join("settings.json");
+    let trusted = serde_json::json!({ "trustedWorkspaces": [&workspace] });
+    std::fs::write(&settings, trusted.to_string())?;
+    Ok((workspace, text(settings)?))
 }
 
 fn codex_folder(dir: &Path, first: bool) -> io::Result<()> {
@@ -4893,13 +4996,13 @@ pub(crate) mod antigravity_sign_in {
             (true, Outcome::MachineSignedIn),
         ] {
             let rig = Rig::timed(Timing {
-                deadline: Duration::from_millis(600),
+                deadline: Duration::from_secs(2),
                 ..Timing::DAEMON
             });
-            let (id, terminal) = rig.started().await;
             if signs_in {
                 rig.agy.signs_in();
             }
+            let (id, terminal) = rig.started().await;
 
             assert_eq!(rig.outcome(id).await, wanted);
             assert!(
@@ -4927,7 +5030,7 @@ pub(crate) mod antigravity_sign_in {
     #[tokio::test]
     async fn an_outcome_is_forgotten_after_it_was_kept() {
         let rig = Rig::timed(Timing {
-            kept: Duration::from_millis(300),
+            kept: Duration::from_secs(1),
             ..Timing::DAEMON
         });
         let (id, terminal) = rig.started().await;

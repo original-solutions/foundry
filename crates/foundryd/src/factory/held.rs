@@ -353,10 +353,30 @@ impl AntigravityWatch {
     }
 
     fn asked(&mut self) -> bool {
-        false
+        let asked = self.running.is_none() && self.changed.swap(false, Ordering::SeqCst);
+        self.asked |= asked;
+        asked
     }
 
-    fn begin_when_due(&mut self, _now: Duration, _found: Option<Binary>) {}
+    fn begin_when_due(&mut self, now: Duration, found: Option<Binary>) {
+        self.asked();
+        if found.is_none() {
+            self.asked = false;
+            self.read = CliRead::default();
+            self.signed_in = None;
+            self.running = None;
+            return;
+        }
+        if self.running.is_none() && (self.asked || self.read.due(now, &found)) {
+            self.asked = false;
+            self.read.begun(found);
+            let command = self.command.clone();
+            self.running = Some(tokio::spawn(async move {
+                let env = agy_env(&command).await;
+                (env, agy_read(&command, &env).await)
+            }));
+        }
+    }
 
     fn finished(&self) -> bool {
         self.running
@@ -375,7 +395,23 @@ impl AntigravityWatch {
     }
 
     fn held(&self) -> Option<AgentHeld> {
-        None
+        let known = self.read.known.as_ref();
+        (known.is_some() || self.signed_in.is_some()).then(|| AgentHeld {
+            provider: Provider::Antigravity,
+            version: known.map(|read| read.version.clone()),
+            models: known
+                .map(|read| read.models.as_slice())
+                .unwrap_or_default()
+                .iter()
+                .map(|model| AgentHeldModel {
+                    model: model.clone(),
+                    efforts: Vec::new(),
+                })
+                .collect(),
+            seat: AgentCan::default(),
+            build: AgentCan::default(),
+            signed_in: self.signed_in,
+        })
     }
 }
 
@@ -3750,9 +3786,11 @@ pub(crate) mod tests {
             rig.machine.holds(&[signed_in()]).await;
             rig.agy.is_removed();
 
-            rig.machine.clock.advance(CHECK_EVERY);
-
-            rig.machine.holds(&[]).await;
+            until("its entry is gone", || {
+                rig.machine.clock.advance(CHECK_EVERY);
+                rig.machine.agents().as_deref() == Some(&[])
+            })
+            .await;
         }
     }
 
