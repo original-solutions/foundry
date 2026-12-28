@@ -1,6 +1,6 @@
 # 112. Foundry never holds a subscription's credential
 
-Status: accepted, 2026-12-16; amended 2026-12-24
+Status: accepted, 2026-12-16; amended 2026-12-24 and 2026-12-28
 
 ## Context
 
