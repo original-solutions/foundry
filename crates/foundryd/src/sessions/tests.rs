@@ -7763,7 +7763,7 @@ mod codex_sessions {
         #[tokio::test]
         async fn a_message_to_a_seat_names_its_file_by_the_folder_its_profile_names() {
             let c = Codex::acting(
-                "- hook: {event: SessionStart}\n- first_prompt\n- stop: {last_assistant_message: done}\n- wait_prompt\n- print_env: DONE_PRINTING\n- wait_input\n",
+                "- hook: {event: SessionStart}\n- sleep_ms: 50\n- first_prompt\n- sleep_ms: 100\n- stop: {last_assistant_message: done}\n- wait_prompt\n- print_env: DONE_PRINTING\n- wait_input\n",
             )
             .await;
             c.hold(Some(&key(None)));
