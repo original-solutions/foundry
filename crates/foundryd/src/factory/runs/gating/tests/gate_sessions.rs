@@ -4220,6 +4220,9 @@ mod gate_session_start_timeout {
             assert!(matches!(try_go(&rig, &run), Err(RunError::Worker(_))));
             assert_eq!(step_count(&rig, &run, "gate-end-refused"), refused);
         }
+        rig.worker
+            .on_end_sessions(Err(WorkerError::Failed("busy".into())));
+        rig.worker.on_end_sessions(Ok(()));
         for _ in 0..4 {
             rig.worker
                 .on_end_sessions(Err(WorkerError::Failed("busy".into())));
