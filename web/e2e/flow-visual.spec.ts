@@ -474,6 +474,64 @@ test.describe("on a narrow desktop", () => {
   });
 });
 
+const dismissOf = (scope: ReturnType<Page["locator"]>) => scope.getByRole("button", { name: "Dismiss", exact: true });
+
+async function expectShown(button: ReturnType<Page["locator"]>, shown: boolean, when: string) {
+  await expect(button, `Dismiss ${when}`).toHaveCSS("opacity", shown ? "1" : "0");
+  expect(await button.innerText(), `Dismiss's text ${when}`).toBe(shown ? "Dismiss" : "");
+}
+
+test.describe("a Need you card's Dismiss", () => {
+  test("shows under the pointer, by keyboard and while its dialog is open, and keeps its place", async ({ page, guard }) => {
+    await phoneBoard(page, guard);
+    await settle(page, guard);
+    const cards = page.getByRole("region", { name: "Need you", exact: true }).getByRole("article");
+    const [first, other] = [dismissOf(cards.nth(0)), dismissOf(cards.nth(1))];
+    const at = await box(first);
+    await expectShown(first, false, "at rest");
+    await expectShown(other, false, "at rest");
+    await cards.nth(0).hover();
+    await expectShown(first, true, "under the pointer");
+    await expectShown(other, false, "with the pointer on another card");
+    expect(await box(first), "Dismiss's place once shown").toEqual(at);
+    await page.mouse.move(0, 0);
+    await expectShown(first, false, "once the pointer leaves");
+    await first.focus();
+    await expectShown(first, true, "with focus");
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog", { name: "Dismiss this permanently?" });
+    await expect(dialog).toBeVisible();
+    await expect(page.locator("[data-dismissal][data-state=open]"), "Dismiss while its dialog is open").toHaveCSS("opacity", "1");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(first).toBeFocused();
+    await expectShown(first, true, "after its dialog closes");
+  });
+
+  test("always shows in the peek", async ({ page }) => {
+    const board = structuredClone(fixture);
+    board.terminal.id = "591cb254-a6c4-5a16-9283-919fa6be00aa";
+    board.api["POST /api/sessions/b6fe5698-3c12-54b3-913f-1c42f735bc15/trail"] = board.api["POST /api/sessions/5015d61e-f2c1-589e-b280-f024744750e6/trail"];
+    const guard = await own(page, board);
+    await phoneBoard(page, guard);
+    await page.getByRole("region", { name: "Need you", exact: true }).getByRole("article").filter({ hasText: "#2384" }).locator("h3").click();
+    await page.mouse.move(0, 0);
+    await expectShown(dismissOf(page.getByRole("complementary", { name: /^Peek at/ })), true, "in the peek");
+    guard.check();
+  });
+});
+
+test.describe("a Need you card's Dismiss on a wide touch screen", () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  test("always shows", async ({ page, guard }) => {
+    await phoneBoard(page, guard);
+    const buttons = dismissOf(page.getByRole("region", { name: "Need you", exact: true }));
+    await expect(buttons).toHaveCount(3);
+    for (const button of await buttons.all()) await expectShown(button, true, "with a coarse pointer");
+  });
+});
+
 const PHONE_ORDER = ["Need you", "Ready for merge", "Up next", "Building", "Gate"];
 
 const STAGES: [string, string, string][] = [
@@ -701,6 +759,16 @@ test.describe("on a phone", () => {
       expect((await box(primary)).width).toBeGreaterThan(whole.width / 3);
     }
     expect(primaries).toBeGreaterThan(0);
+  });
+
+  test("a Need you card's Dismiss always shows, 40px tall", async ({ page, guard }) => {
+    await phoneBoard(page, guard);
+    const buttons = dismissOf(page.getByRole("region", { name: "Need you", exact: true }));
+    await expect(buttons).toHaveCount(3);
+    for (const button of await buttons.all()) {
+      await expectShown(button, true, "on a phone");
+      expect(Math.round((await box(button)).height)).toBe(40);
+    }
   });
 
   test("with nothing that needs you, Need you is gone and its stage is disabled", async ({ page }) => {
