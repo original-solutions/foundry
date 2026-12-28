@@ -228,7 +228,7 @@ fn gave_no_answer(stderr: &str) -> bool {
         Some(error) => (true, error),
         None => (false, said),
     };
-    if let Some(status) = answered_status(error) {
+    if let Some(status) = answered_status(error).or_else(|| api_status(said)) {
         return status >= 500;
     }
     if error.starts_with("GraphQL: ") {
@@ -249,6 +249,24 @@ fn answered_status(error: &str) -> Option<u16> {
         return None;
     }
     digits.parse().ok()
+}
+
+fn api_status(said: &str) -> Option<u16> {
+    let mut from = said
+        .lines()
+        .skip_while(|line| !line.starts_with("gh: "))
+        .map(|line| line.strip_prefix("gh: ").unwrap_or(line).trim_end());
+    from.find_map(|line| {
+        let ended = line
+            .strip_suffix(')')
+            .and_then(|line| line.rsplit_once(" (HTTP "))
+            .map(|(_, status)| status);
+        ended
+            .or_else(|| line.strip_prefix("HTTP "))
+            .filter(|status| status.len() == 3)?
+            .parse()
+            .ok()
+    })
 }
 
 /// Whether `error` is Go's `*url.Error` (`%s %q: %s`): the method as `urlErrorOp` writes it
@@ -1693,6 +1711,29 @@ mod tests {
                 "HTTP 5021",
                 "HTTP 50",
                 "see HTTP 5 docs",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_gh_api_call_github_answered_with_a_5xx_is_no_answer() {
+        assert_kind(
+            OtherKind::NoAnswer,
+            &[
+                "gh: Server Error (HTTP 502)",
+                "gh: HTTP 503\n",
+                "gh: Something went wrong\nTry again (HTTP 500)",
+            ],
+        );
+        assert_kind(
+            OtherKind::Failed,
+            &[
+                "gh: Not all requirements are met (HTTP 422)",
+                "gh: HTTP 409",
+                "gh: HTTP 5021",
+                "gh: the server said HTTP 502",
+                "gh: Server Error (HTTP 502) was the last answer",
+                "Server Error (HTTP 502)",
             ],
         );
     }

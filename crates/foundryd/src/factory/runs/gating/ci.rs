@@ -37,6 +37,9 @@ pub(super) struct Gated {
 struct CancelledRuns {
     restart: Vec<(PullRun, bool)>,
     going: BTreeSet<u64>,
+    stopping: BTreeSet<u64>,
+    rerunning: BTreeSet<u64>,
+    failed: BTreeSet<String>,
 }
 
 impl CancelledRuns {
@@ -49,14 +52,35 @@ impl CancelledRuns {
 
     fn explains(&self, repo: &str, check: &CheckStatus) -> bool {
         let cancelled = check.conclusion == "cancelled";
-        match check.url.as_deref().and_then(|url| actions_job(repo, url)) {
-            Some((id, _)) => {
-                self.restart.iter().any(|(run, _)| run.id == id)
-                    || cancelled && self.going.contains(&id)
+        match run_of(repo, check) {
+            Some(id) if cancelled => self.restarts(id) || self.going.contains(&id),
+            Some(id) => {
+                (self.restarts(id) || self.stopping.contains(&id)) && !self.had_failed(check)
             }
             None => cancelled && !(self.restart.is_empty() && self.going.is_empty()),
         }
     }
+
+    fn had_failed(&self, check: &CheckStatus) -> bool {
+        self.failed.contains(&check_command(&check.name))
+    }
+
+    fn restarts(&self, id: u64) -> bool {
+        self.restart.iter().any(|(run, _)| run.id == id)
+    }
+
+    fn holds_a_pass(&self, repo: &str, checks: &[CheckStatus]) -> bool {
+        !self.stopping.is_empty()
+            || checks
+                .iter()
+                .filter_map(|check| run_of(repo, check))
+                .any(|id| self.restarts(id) || self.rerunning.contains(&id))
+    }
+}
+
+fn run_of(repo: &str, check: &CheckStatus) -> Option<u64> {
+    let url = check.url.as_deref()?;
+    actions_job(repo, url).map(|(run, _)| run)
 }
 
 fn is_refusal(error: &TrackerError) -> bool {
@@ -368,9 +392,7 @@ impl Gate<'_, '_> {
         let read = checks_read(&wait.sha, &checks, true);
         let step = match checks_say(&checks) {
             ChecksSay::Passed => {
-                if self
-                    .rerun_what_a_send_back_cancelled(log, attempt, &wait.sha)?
-                    .is_none()
+                if !self.pass_can_change(log, wait, &checks)?
                     || self.wait_ran_out(budget, attempt)?
                 {
                     return Ok(Ok((checks, read)));
@@ -393,7 +415,7 @@ impl Gate<'_, '_> {
                     .iter()
                     .any(|check| check.state == CheckState::Missing)
                 {
-                    self.rerun_what_a_send_back_cancelled(log, attempt, &wait.sha)?;
+                    self.pass_can_change(log, wait, &checks)?;
                 }
                 self.checks_pending(budget, attempt, &checks, read)?
             }
@@ -442,20 +464,22 @@ impl Gate<'_, '_> {
         }
     }
 
-    pub(super) fn rerun_what_a_send_back_cancelled(
+    fn pass_can_change(
         &self,
         log: &Log,
-        attempt: u32,
-        sha: &str,
-    ) -> Result<Option<TrackerError>, RunError> {
-        match self.cancelled_runs(log, attempt, sha)? {
-            Ok(Some(mut cancelled)) => self.start_again(attempt, sha, &mut cancelled),
-            Ok(None) => Ok(None),
+        wait: &CiWaiting,
+        checks: &[CheckStatus],
+    ) -> Result<bool, RunError> {
+        let mut cancelled = match self.cancelled_runs(log, wait.attempt, &wait.sha)? {
+            Ok(Some(cancelled)) => cancelled,
+            Ok(None) => return Ok(false),
             Err(error) => {
-                self.warn_not_rerun(sha, &error);
-                Ok(Some(error).filter(|error| !is_refusal(error)))
+                self.warn_not_rerun(&wait.sha, &error);
+                return Ok(!is_refusal(&error));
             }
-        }
+        };
+        let unanswered = self.start_again(wait.attempt, &wait.sha, &mut cancelled)?;
+        Ok(unanswered.is_some() || cancelled.holds_a_pass(self.ctx.repo(), checks))
     }
 
     fn cancelled_runs(
@@ -464,23 +488,31 @@ impl Gate<'_, '_> {
         attempt: u32,
         sha: &str,
     ) -> Result<Result<Option<CancelledRuns>, TrackerError>, RunError> {
-        let failed_before = log.ci.iter().any(|(earlier, _)| {
-            earlier.attempt < attempt
-                && earlier.sha.eq_ignore_ascii_case(sha)
-                && log.failing.contains_key(&earlier.attempt)
-        });
-        if !failed_before {
+        if log.failed_in_ci_before(attempt, sha).next().is_none() {
             return Ok(Ok(None));
         }
         let runs = match self.ctx.tracker()?.newest_pull_runs(self.ctx.repo(), sha) {
             Ok(runs) => runs,
             Err(error) => return Ok(Err(error)),
         };
-        let mut cancelled = CancelledRuns::default();
+        let mut cancelled = CancelledRuns {
+            failed: log
+                .failed_in_ci_before(attempt, sha)
+                .flat_map(|earlier| log.failed_lines_of(earlier.attempt))
+                .collect(),
+            ..CancelledRuns::default()
+        };
         for run in runs {
             let started = log.reruns.get(&(attempt, run.id));
             if run.status != "completed" {
                 cancelled.going.insert(run.id);
+                let stopped = log.cancelled.get(&run.id);
+                if stopped.is_some_and(|&(_, of)| of == run.run_attempt) {
+                    cancelled.stopping.insert(run.id);
+                }
+                if started.is_some() {
+                    cancelled.rerunning.insert(run.id);
+                }
             } else if run.conclusion.as_deref() == Some("cancelled")
                 && started.is_none_or(|&of| of >= run.run_attempt)
             {

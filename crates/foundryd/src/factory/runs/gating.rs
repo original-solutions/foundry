@@ -1198,6 +1198,8 @@ struct Log {
     checks_spent: Duration,
     reread_since: Option<(u64, u64)>,
     reruns: BTreeMap<(u32, u64), u32>,
+    cancelled: BTreeMap<u64, (u32, u32)>,
+    failed_lines: BTreeSet<(u32, String)>,
     passed: BTreeMap<u32, (String, u32)>,
     kept_checks: BTreeMap<u32, Vec<String>>,
     ruled_from: BTreeMap<u32, u32>,
@@ -1375,6 +1377,9 @@ impl Log {
                     }) = decoded()
                     {
                         log.note(attempt, 0);
+                        if i64::from(exit_code) != 0 {
+                            log.failed_lines.insert((attempt, command.clone()));
+                        }
                         log.lines.push((attempt, command, i64::from(exit_code)));
                     }
                 }
@@ -1723,6 +1728,13 @@ impl Log {
                 run_attempt,
             } => {
                 self.reruns.insert((attempt, run), run_attempt);
+            }
+            Step::CiCancelled {
+                attempt,
+                run,
+                run_attempt,
+            } => {
+                self.cancelled.insert(run, (attempt, run_attempt));
             }
             Step::ChecksSpent { ms } => {
                 self.checks_spent = Duration::from_millis(ms);
@@ -2213,6 +2225,25 @@ impl Log {
 
     /// The `ci-waiting` step of `attempt` when it was gated in CI: its newest gating is that
     /// step, with no gate requested for it since.
+    fn failed_in_ci_before(
+        &self,
+        attempt: u32,
+        sha: &str,
+    ) -> impl DoubleEndedIterator<Item = &CiWaiting> {
+        self.ci.iter().map(|(wait, _)| wait).filter(move |wait| {
+            wait.attempt < attempt
+                && wait.sha.eq_ignore_ascii_case(sha)
+                && self.failing.contains_key(&wait.attempt)
+        })
+    }
+
+    fn failed_lines_of(&self, attempt: u32) -> impl Iterator<Item = String> {
+        self.failed_lines
+            .iter()
+            .filter(move |(of, _)| *of == attempt)
+            .map(|(_, command)| command.clone())
+    }
+
     fn ci_of(&self, attempt: u32) -> Option<&CiWaiting> {
         self.ci
             .iter()
@@ -3295,7 +3326,13 @@ impl Gate<'_, '_> {
                 return Ok(None);
             }
             if let Some((_, n)) = log.passed_root(ruled.from) {
-                self.rerun_before_a_ruled_pass(log, ruled.attempt, &ruled.head)?;
+                if log.ci.iter().any(|(wait, _)| wait.attempt == ruled.attempt) {
+                    return Ok(None);
+                }
+                if let Some(base) = self.ruled_ci_base(log, ruled.attempt, &ruled.head) {
+                    self.wait_in_ci(ruled.attempt, ruled.head.clone(), base)?;
+                    return Ok(Some(GateStep::Running));
+                }
                 self.write(
                     &Step::GatePassed {
                         sha: ruled.head.clone(),
@@ -3311,18 +3348,7 @@ impl Gate<'_, '_> {
                 && log.setup_req(ruled.attempt).is_none()
                 && let Some(prev) = log.ci_of(ruled.from)
             {
-                let (generation, now) = self.reading()?;
-                self.write(
-                    &Step::CiWaiting {
-                        attempt: ruled.attempt,
-                        head: ruled.head.clone(),
-                        generation,
-                        ms: now,
-                        base: prev.base.clone(),
-                    },
-                    "ci-waiting",
-                    Some(ruled.attempt),
-                )?;
+                self.wait_in_ci(ruled.attempt, ruled.head.clone(), prev.base.clone())?;
                 return Ok(Some(GateStep::Running));
             }
             return Ok(None);
@@ -3408,32 +3434,45 @@ impl Gate<'_, '_> {
             "ruling-gate-requested",
             Some(attempt),
         )?;
-        match (passed_n, ci_base) {
-            (Some(n), _) => {
-                self.rerun_before_a_ruled_pass(log, attempt, &head)?;
+        let ci_base = ci_base.or_else(|| self.ruled_ci_base(log, attempt, &head));
+        match (ci_base, passed_n) {
+            (Some(base), _) => self.wait_in_ci(attempt, head, base)?,
+            (None, Some(n)) => {
                 self.write(
                     &Step::GatePassed { sha: head, n },
                     "gate-passed",
                     Some(attempt),
                 )?;
             }
-            (None, Some(base)) => {
-                let (generation, now) = self.reading()?;
-                self.write(
-                    &Step::CiWaiting {
-                        attempt,
-                        head,
-                        generation,
-                        ms: now,
-                        base,
-                    },
-                    "ci-waiting",
-                    Some(attempt),
-                )?;
-            }
             (None, None) => {}
         }
         Ok(Some(GateStep::Running))
+    }
+
+    fn ruled_ci_base(&self, log: &Log, attempt: u32, head: &str) -> Option<String> {
+        if !self.gates_in_ci() {
+            return None;
+        }
+        let cancelled =
+            |wait: &&CiWaiting| log.cancelled.values().any(|&(of, _)| of == wait.attempt);
+        let mut waits = log.failed_in_ci_before(attempt, head).rev();
+        waits.find(cancelled).map(|wait| wait.base.clone())
+    }
+
+    fn wait_in_ci(&self, attempt: u32, head: String, base: String) -> Result<(), RunError> {
+        let (generation, ms) = self.reading()?;
+        self.write(
+            &Step::CiWaiting {
+                attempt,
+                head,
+                generation,
+                ms,
+                base,
+            },
+            "ci-waiting",
+            Some(attempt),
+        )?;
+        Ok(())
     }
 
     fn has_no_criteria(&self) -> Result<bool, RunError> {
@@ -4413,21 +4452,6 @@ impl Gate<'_, '_> {
         Ok(self.gates_in_ci()
             && log.is_ci(prev)
             && self.failures_were_cancelled(log, prev + 1, head, &checks)?)
-    }
-
-    fn rerun_before_a_ruled_pass(
-        &self,
-        log: &Log,
-        attempt: u32,
-        head: &str,
-    ) -> Result<(), RunError> {
-        if !self.gates_in_ci() {
-            return Ok(());
-        }
-        match self.rerun_what_a_send_back_cancelled(log, attempt, head)? {
-            Some(error) => Err(error.into()),
-            None => Ok(()),
-        }
     }
 
     fn tip_is(&self, pull: &PullRequest, head: &str) -> Result<bool, RunError> {

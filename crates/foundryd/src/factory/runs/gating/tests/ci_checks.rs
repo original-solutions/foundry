@@ -1902,7 +1902,12 @@ mod cancel_ci_on_send_back {
         for (sha, id) in [(HEAD, 71), (MOVED, 72)] {
             hub.set_workflow_runs(
                 sha,
-                json!([{"id": id, "status": "in_progress", "same_repo": true}]),
+                json!([{
+                    "id": id,
+                    "status": "in_progress",
+                    "run_attempt": 1,
+                    "same_repo": true,
+                }]),
             );
         }
     }
@@ -2538,7 +2543,7 @@ mod cancel_ci_on_send_back {
             at_head(
                 &hub,
                 &[
-                    (71, "in_progress", None, 1),
+                    (71, "in_progress", None, 2),
                     (72, "completed", Some("success"), 1),
                 ],
             );
@@ -2549,16 +2554,127 @@ mod cancel_ci_on_send_back {
 
     #[test]
     fn a_check_that_fails_because_its_run_was_cancelled_is_run_again() {
-        let (rig, run, hub) = gated_again_after_a_cancel("failure");
-        jobs(&hub, ("success", 72), ("failure", 71));
-        at_head(
-            &hub,
+        for test in ["cancelled", "skipped", "success"] {
+            let (rig, run, hub) = gated_again_after_a_cancel("failure");
+            jobs(&hub, ("failure", 71), (test, 71));
+            ended_at(&hub, 1, "cancelled");
+            assert_eq!(go(&rig, &run), GateStep::ChecksPending, "{test}");
+            assert_eq!(reruns(&hub), 1, "{test}");
+        }
+    }
+
+    #[test]
+    fn a_check_that_failed_before_its_run_was_cancelled_still_fails() {
+        for status in ["completed", "in_progress"] {
+            let (rig, run, hub) = gated_again_after_a_cancel("failure");
+            jobs(&hub, ("cancelled", 71), ("failure", 71));
+            let conclusion = (status == "completed").then_some("cancelled");
+            at_head(&hub, &[(71, status, conclusion, 1)]);
+            let step = go(&rig, &run);
+            assert_eq!(step, GateStep::SentBack { attempt: 2 }, "{status}");
+            assert_eq!(reruns(&hub), 0, "{status}");
+        }
+    }
+
+    #[test]
+    fn a_failure_on_another_commit_is_not_held_against_this_one() {
+        let (mut rig, run, hub) = second_attempt_waits_on_a_new_commit();
+        hub.set_runs(
+            MOVED,
             &[
-                (71, "completed", Some("cancelled"), 1),
-                (72, "completed", Some("success"), 1),
+                ("lint", "completed", Some("failure"), ACTIONS_APP_ID),
+                ("test", "completed", Some("success"), ACTIONS_APP_ID),
             ],
         );
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 2 });
+        hub.set_head(HEAD);
+        jobs(&hub, ("failure", 71), ("cancelled", 71));
+        ended_at(&hub, 1, "cancelled");
+        reported_again(&mut rig, &run, &hub, 3);
         assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+        assert_eq!(reruns(&hub), 1);
+    }
+
+    #[test]
+    fn a_send_back_records_the_runs_it_cancelled_and_a_stop_records_none() {
+        let (rig, run, hub) = waiting();
+        checks(&hub, HEAD, "completed", Some("failure"));
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+        assert!(has_step(&rig, &run, "ci-cancelled 1 71 1"));
+
+        let (rig, run, hub) = waiting();
+        rig.clock.advance(31 * MINUTE);
+        assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
+        assert_eq!(actions(&hub), cancelled_at_head());
+        assert_eq!(step_count(&rig, &run, "ci-cancelled "), 0);
+    }
+
+    #[test]
+    fn a_run_still_stopping_is_waited_for_and_then_started_again() {
+        for (lint, test) in [("success", "success"), ("failure", "cancelled")] {
+            let (rig, run, hub) = gated_again_after_a_cancel("success");
+            jobs(&hub, (lint, 71), (test, 71));
+            at_head(&hub, &[(71, "in_progress", None, 1)]);
+            assert_eq!(go(&rig, &run), GateStep::ChecksPending, "{lint}");
+            assert_eq!(reruns(&hub), 0, "{lint}");
+            ended_at(&hub, 1, "cancelled");
+            assert_eq!(go(&rig, &run), GateStep::ChecksPending, "{lint}");
+            assert_eq!(reruns(&hub), 1, "{lint}");
+            jobs(&hub, ("success", 71), ("success", 71));
+            ended_at(&hub, 2, "success");
+            assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 }, "{lint}");
+        }
+    }
+
+    #[test]
+    fn checks_that_passed_wait_for_a_stopping_run_no_longer_than_the_time_for_checks() {
+        let (rig, run, hub) = gated_again_after_a_cancel("success");
+        at_head(&hub, &[(71, "in_progress", None, 1)]);
+        assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+        rig.clock.advance(31 * MINUTE);
+        assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+        assert_eq!(reruns(&hub), 0);
+    }
+
+    #[test]
+    fn checks_that_passed_do_not_wait_for_a_run_the_send_back_did_not_cancel() {
+        for going in [(71, "in_progress", None, 2), (72, "in_progress", None, 1)] {
+            let (rig, run, hub) = gated_again_after_a_cancel("success");
+            jobs(&hub, ("success", 72), ("success", 71));
+            at_head(&hub, &[going]);
+            assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 }, "{going:?}");
+        }
+    }
+
+    #[test]
+    fn checks_that_passed_are_read_again_once_their_own_run_has_rerun() {
+        let (rig, run, hub) = gated_again_after_a_cancel("success");
+        jobs(&hub, ("success", 72), ("success", 71));
+        assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+        assert_eq!(reruns(&hub), 1);
+        at_head(&hub, &[(71, "in_progress", None, 2)]);
+        assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+        jobs(&hub, ("success", 72), ("failure", 71));
+        at_head(&hub, &[(71, "completed", Some("failure"), 2)]);
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 2 });
+        assert_eq!(reruns(&hub), 1);
+    }
+
+    #[test]
+    fn checks_that_passed_wait_for_their_own_rerun_no_longer_than_the_time_for_checks() {
+        let (rig, run, hub) = gated_again_after_a_cancel("success");
+        jobs(&hub, ("success", 72), ("success", 71));
+        assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+        at_head(&hub, &[(71, "in_progress", None, 2)]);
+        rig.clock.advance(31 * MINUTE);
+        assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+    }
+
+    #[test]
+    fn a_rerun_without_a_required_check_holds_no_pass() {
+        let (rig, run, hub) = gated_again_after_a_cancel("success");
+        jobs(&hub, ("success", 72), ("success", 72));
+        assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
         assert_eq!(reruns(&hub), 1);
     }
 
@@ -2715,6 +2831,14 @@ mod cancel_ci_on_send_back {
     }
 
     #[test]
+    fn a_check_that_failed_in_the_cancelled_run_leaves_the_commit_unchanged() {
+        let flow = failed_checks_sent_back_with_a_session();
+        jobs(&flow.hub, ("cancelled", 71), ("failure", 71));
+        assert!(matches!(flow.go(), GateStep::Stuck { .. }));
+        assert_eq!(reruns(&flow.hub), 0);
+    }
+
+    #[test]
     fn a_commit_is_judged_unchanged_only_once_its_runs_are_read() {
         let flow = failed_checks_sent_back_with_a_session();
         checks(&flow.hub, HEAD, "completed", Some("cancelled"));
@@ -2763,30 +2887,109 @@ mod cancel_ci_on_send_back {
         step_count(&flow.rig, &flow.run, &format!("gate-passed {HEAD} "))
     }
 
-    #[test]
-    fn a_ruled_attempt_on_a_commit_that_passed_reruns_what_the_findings_cancelled() {
+    fn ruled_and_waiting() -> Flow {
         let flow = ruled_after_its_commit_passed();
         assert_eq!(flow.go(), GateStep::Running);
+        assert!(has_step(&flow.rig, &flow.run, "ci-waiting 2 "));
+        assert_eq!(passes(&flow), 1);
+        flow.rig.worker.on_create(Ok(gate_ws(3)));
+        flow
+    }
+
+    #[test]
+    fn a_ruled_attempt_on_a_commit_that_passed_reruns_what_the_findings_cancelled() {
+        let flow = ruled_and_waiting();
+        flow.go();
         assert_eq!(actions(&flow.hub)[2..], rerun_at_head());
         assert_eq!(passes(&flow), 2);
     }
 
     #[test]
-    fn a_ruled_attempt_tries_a_rerun_with_no_answer_again_before_it_passes() {
+    fn a_check_skipped_by_the_cancel_is_run_again_though_it_failed_before() {
+        let (rig, run, hub) = gated_again_after_a_cancel("failure");
+        jobs(&hub, ("cancelled", 71), ("skipped", 71));
+        at_head(&hub, &[(71, "completed", Some("cancelled"), 1)]);
+        assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+        assert_eq!(reruns(&hub), 1);
+    }
+
+    #[test]
+    fn a_check_that_passed_before_its_run_was_cancelled_is_not_held_as_failed() {
+        let flow = ruled_and_waiting();
+        jobs(&flow.hub, ("cancelled", 71), ("failure", 71));
+        at_head(&flow.hub, &[(71, "completed", Some("cancelled"), 1)]);
+        flow.go();
+        assert_eq!(reruns(&flow.hub), 1);
+        assert_eq!(step_count(&flow.rig, &flow.run, "gate-failing 2"), 0);
+    }
+
+    #[test]
+    fn a_ruled_attempt_interrupted_before_its_wait_opens_it_on_the_next_pass() {
         let flow = ruled_after_its_commit_passed();
-        flow.hub.drop_answer("/rerun", 1);
-        assert!(try_go(&flow.rig, &flow.run).is_err());
-        assert_eq!(passes(&flow), 1);
+        let target = Target::Machine(machine());
+        flow.rig.step(
+            &flow.run,
+            &format!("ruling-gate-requested 2 3 {HEAD} {target} 1"),
+        );
         assert_eq!(flow.go(), GateStep::Running);
+        assert_eq!(step_count(&flow.rig, &flow.run, "ci-waiting 2 "), 1);
+        assert_eq!(passes(&flow), 1);
+    }
+
+    #[test]
+    fn a_ruled_attempt_whose_findings_cancelled_nothing_passes_at_once() {
+        for cancelled_by_another_attempt in [false, true] {
+            ruled_with_nothing_cancelled(cancelled_by_another_attempt);
+        }
+    }
+
+    fn ruled_with_nothing_cancelled(cancelled_by_another_attempt: bool) {
+        let mut flow = Flow::ci();
+        running(&flow.hub);
+        checks(&flow.hub, HEAD, "completed", Some("success"));
+        ended_at(&flow.hub, 1, "success");
+        flow.started();
+        let step = flow.finishes(ReviewState::Done, Some(result(10, "open", 1, (1, 0))));
+        assert_eq!(step, GateStep::SentBack { attempt: 1 });
+        assert_eq!(step_count(&flow.rig, &flow.run, "ci-cancelled "), 0);
+        if cancelled_by_another_attempt {
+            flow.rig.step(&flow.run, "ci-cancelled 3 71 1");
+        }
+        ruled_wrong(&mut flow);
+        assert_eq!(flow.go(), GateStep::Running);
+        assert_eq!(passes(&flow), 2);
+        assert_eq!(step_count(&flow.rig, &flow.run, "ci-waiting 2 "), 0);
+    }
+
+    #[test]
+    fn a_ruled_attempt_tries_a_rerun_with_no_answer_again_before_it_passes() {
+        let flow = ruled_and_waiting();
+        flow.hub.drop_answer("/rerun", 1);
+        flow.go();
+        assert_eq!(passes(&flow), 1);
+        flow.go();
         assert_eq!(reruns(&flow.hub), 2);
         assert_eq!(passes(&flow), 2);
     }
 
     #[test]
+    fn a_ruled_attempt_waits_for_an_answer_no_longer_than_the_time_for_checks() {
+        for needle in ["/rerun", "actions/runs?head_sha"] {
+            let flow = ruled_and_waiting();
+            flow.hub.drop_answer(needle, 9);
+            flow.go();
+            assert_eq!(passes(&flow), 1, "{needle}");
+            flow.rig.clock.advance(31 * MINUTE);
+            flow.go();
+            assert_eq!(passes(&flow), 2, "{needle}");
+        }
+    }
+
+    #[test]
     fn a_ruled_attempt_passes_though_its_rerun_is_refused() {
-        let flow = ruled_after_its_commit_passed();
+        let flow = ruled_and_waiting();
         flow.hub.refuse("/rerun", "Not accessible (HTTP 403)");
-        assert_eq!(flow.go(), GateStep::Running);
+        flow.go();
         assert_eq!(passes(&flow), 2);
     }
 

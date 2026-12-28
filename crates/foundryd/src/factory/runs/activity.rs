@@ -308,6 +308,7 @@ pub(super) fn aside(step: &Step) -> bool {
             | Step::BodyEditRefused { .. }
             | Step::BodyEditDropped { .. }
             | Step::BodyEditForwarded { .. }
+            | Step::CiCancelled { .. }
     )
 }
 
@@ -449,6 +450,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::BodyEditRefused { .. }
         | Step::BodyEditDropped { .. }
         | Step::BodyEditForwarded { .. }
+        | Step::CiCancelled { .. }
         | Step::ClaimRepairedFinished
         | Step::ClaimRepairedReleased
         | Step::RulingSaved { .. }
@@ -738,6 +740,11 @@ mod truthful_activities {
                 edited_at: at.clone(),
             },
             Step::BodyEditForwarded { edited_at: at },
+            Step::CiCancelled {
+                attempt: 1,
+                run: 71,
+                run_attempt: 1,
+            },
         ]
     }
 
