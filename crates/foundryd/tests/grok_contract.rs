@@ -158,7 +158,7 @@ fn normalised(name: &str) -> String {
 }
 
 fn is_private(name: &str) -> bool {
-    const ENDS: [&str; 13] = [
+    const ENDS: [&str; 14] = [
         "accountid",
         "userid",
         "teamid",
@@ -172,6 +172,7 @@ fn is_private(name: &str) -> bool {
         "authorization",
         "secret",
         "password",
+        "bearer",
     ];
     let name = normalised(name);
     let singular = ["s", "es"].map(|plural| name.strip_suffix(plural).unwrap_or(&name));
@@ -181,7 +182,8 @@ fn is_private(name: &str) -> bool {
 
 fn tells_nothing(name: &str, value: &str) -> bool {
     let counts = normalised(name).ends_with("tokens");
-    value == "null" || (counts && value.bytes().all(|c| c.is_ascii_digit()))
+    let value = value.trim_end_matches([',', ';', ')', '}', ']']);
+    value.is_empty() || value == "null" || (counts && value.bytes().all(|c| c.is_ascii_digit()))
 }
 
 fn without_private_values(value: &Value, of: &str, found: &mut Vec<String>) -> Value {
@@ -204,14 +206,14 @@ fn without_private_values(value: &Value, of: &str, found: &mut Vec<String>) -> V
                     collect(value, found);
                     return (name.clone(), json!("<removed>"));
                 }
-                (name.clone(), without_private_values(value, name, found))
+                (printable(name), without_private_values(value, name, found))
             })
             .collect(),
         Value::Array(all) => all
             .iter()
             .map(|value| without_private_values(value, of, found))
             .collect(),
-        Value::String(text) => json!(without_private_json(text, of, found)),
+        Value::String(text) => json!(printable(&without_private_json(text, of, found))),
         other => other.clone(),
     }
 }
@@ -235,24 +237,14 @@ fn without_private_json(text: &str, of: &str, found: &mut Vec<String>) -> String
     clean + rest
 }
 
-#[derive(Clone, Default)]
-struct Owner {
-    name: String,
-    private: bool,
-}
-
-fn note_the_owners(owners: &mut Vec<Owner>, between: &str, last: &str, private: bool) {
+fn note_the_owners(owners: &mut Vec<String>, between: &str, last: &str) {
     let mut named = false;
     for c in between.chars() {
         match c {
             ':' => named = true,
             '{' | '[' => {
-                let mut owner = owners.last().cloned().unwrap_or_default();
-                if named {
-                    owner.name = last.to_string();
-                    owner.private |= private;
-                }
-                owners.push(owner);
+                let above = owners.last().cloned().unwrap_or_default();
+                owners.push(if named { last.to_string() } else { above });
                 named = false;
             }
             '}' | ']' => {
@@ -261,6 +253,92 @@ fn note_the_owners(owners: &mut Vec<Owner>, between: &str, last: &str, private: 
             _ => {}
         }
     }
+}
+
+fn slashes_before(text: &str) -> usize {
+    text.len() - text.trim_end_matches('\\').len()
+}
+
+fn end_of_quoted(text: &str, quote: char, slashes: usize) -> usize {
+    text.match_indices(quote)
+        .map(|(at, _)| (at, slashes_before(&text[..at])))
+        .find(|(_, before)| before % (2 * (slashes + 1)) == slashes)
+        .map_or(text.len(), |(at, _)| at - slashes)
+}
+
+fn end_of_brackets(text: &str) -> usize {
+    let (mut at, mut depth) = (0, 0);
+    while let Some(next) = text[at..].find(['{', '[', '}', ']', '"', '\'']) {
+        at += next + 1;
+        match text.as_bytes()[at - 1] {
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth -= 1,
+            quote => {
+                let slashes = slashes_before(&text[..at - 1]);
+                at += end_of_quoted(&text[at..], quote.into(), slashes);
+                at = (at + slashes + 1).min(text.len());
+            }
+        }
+        if depth == 0 {
+            return at;
+        }
+    }
+    text.len()
+}
+
+fn end_of_plain(text: &str, in_json: bool) -> usize {
+    let ends = |&(at, c): &(usize, char)| {
+        let after = text[at..].trim_start_matches('\\');
+        let closed = after.strip_prefix(['"', '\'']).is_some_and(|after| {
+            after.is_empty() || after.starts_with(|c: char| ",}]".contains(c) || c.is_whitespace())
+        });
+        (c.is_whitespace() && !text[..at].ends_with(':'))
+            || (in_json && ",}]".contains(c))
+            || (c == '\\' && after.starts_with(['n', 'r', 't']))
+            || closed
+    };
+    text.char_indices()
+        .find(ends)
+        .map_or(text.len(), |(at, _)| at)
+}
+
+struct Given {
+    at: std::ops::Range<usize>,
+    in_json_string: bool,
+}
+
+fn given_after(name: &str, text: &str, private: bool) -> Option<Given> {
+    let blank = [' ', '\t'];
+    let unquoted = text.trim_start_matches(['\\', '"', '\'']);
+    let in_json = unquoted.len() < text.len();
+    let value = unquoted.trim_start_matches(blank);
+    let bare = normalised(name) == "bearer" && text.starts_with(blank);
+    let value = if value.starts_with([':', '=']) {
+        value.trim_start_matches([' ', '\t', ':', '=', '>'])
+    } else {
+        bare.then_some(value)?
+    };
+    let opened = value.trim_start_matches('\\');
+    let slashes = value.len() - opened.len();
+    let mut start = text.len() - value.len();
+    let quote = opened.chars().next().filter(|c| ['"', '\''].contains(c));
+    let length = if let Some(quote) = quote {
+        start += slashes + 1;
+        end_of_quoted(&text[start..], quote, slashes)
+    } else if value.starts_with(['{', '[']) {
+        private.then(|| end_of_brackets(value))?
+    } else {
+        let scheme = ["bearer ", "basic "].into_iter().find(|scheme| {
+            let begins = value.get(..scheme.len());
+            begins.is_some_and(|begins| begins.eq_ignore_ascii_case(scheme))
+        });
+        start += scheme.map_or(0, str::len);
+        end_of_plain(&text[start..], in_json)
+    };
+    Some(Given {
+        at: start..start + length,
+        in_json_string: in_json && quote.is_some(),
+    })
 }
 
 fn printable_payload(payload: &Value) -> String {
@@ -272,8 +350,7 @@ fn printable_payload(payload: &Value) -> String {
     for value in found {
         text = text.replace(&value, "<removed>");
     }
-    let lines: Vec<_> = text.lines().map(printable).collect();
-    lines.join("\n")
+    text
 }
 
 fn printable(text: &str) -> String {
@@ -283,43 +360,39 @@ fn printable(text: &str) -> String {
     }
     let of_a_word = |c: char| c.is_ascii_alphanumeric() || "-_.+@%".contains(c);
     let mut clean = String::with_capacity(out.len());
-    let (mut before, mut last, mut between) = (String::new(), String::new(), String::new());
+    let mut last = "";
     let mut owners = Vec::new();
     let mut rest = out.as_str();
-    while !rest.is_empty() {
-        let end = rest.find(of_a_word).unwrap_or(rest.len());
-        between.push_str(&rest[..end]);
-        clean.push_str(&rest[..end]);
-        rest = &rest[end..];
-        let end = rest.find(|c| !of_a_word(c)).unwrap_or(rest.len());
-        let (word, after) = rest.split_at(end);
-        rest = after;
-        if word.is_empty() {
-            break;
-        }
-        let near = between.chars().all(|c| "\\\"': =".contains(c));
-        let scheme = ["bearer", "basic"].contains(&normalised(word).as_str());
-        let owner = owners.last().map_or("", |owner: &Owner| &owner.name);
+    while let Some(at) = rest.find(of_a_word) {
+        let (between, after) = rest.split_at(at);
+        let end = after.find(|c| !of_a_word(c)).unwrap_or(after.len());
+        let (word, after) = after.split_at(end);
+        note_the_owners(&mut owners, between, last);
+        clean.push_str(between);
+        clean.push_str(&printable_word(word));
+        let before = if between == " " { last } else { "" };
+        let owner = owners.last().map_or("", String::as_str);
         let owner = owner.strip_suffix('s').unwrap_or(owner);
-        let named = ["", &before, owner]
+        let private = ["", before, owner]
             .iter()
-            .any(|whose| is_private(&format!("{whose}{last}")));
-        let given = named && between.contains([':', '=']) && !tells_nothing(&last, word);
-        let carried = normalised(&last) == "bearer";
-        note_the_owners(&mut owners, &between, &last, named);
-        let within = owners.last().is_some_and(|owner| owner.private);
-        if near && given && scheme {
-            clean.push_str(word);
-        } else if within || (near && (given || carried)) {
-            clean.push_str("<removed>");
+            .any(|whose| is_private(&format!("{whose}{word}")));
+        (last, rest) = (word, after);
+        let Some(given) = given_after(word, after, private) else {
+            continue;
+        };
+        let value = &after[given.at.clone()];
+        let shown = if private && !tells_nothing(word, value) {
+            "<removed>".to_string()
+        } else if given.in_json_string {
+            printable(value)
         } else {
-            clean.push_str(&printable_word(word));
-        }
-        before = if between == " " { last } else { String::new() };
-        last = word.to_string();
-        between.clear();
+            continue;
+        };
+        clean.push_str(&after[..given.at.start]);
+        clean.push_str(&shown);
+        (last, rest) = ("", &after[given.at.end..]);
     }
-    clean
+    clean + rest
 }
 
 fn printable_word(word: &str) -> String {
@@ -2182,6 +2255,8 @@ mod rig {
             "lists": "{\"accountIds\":[\"a-771\",\"a-772\"],\"access_token\":{\"value\":\"s-1\",\"more\":[{\"x\":\"s-2\"}]},\"account\":{\"ids\":[\"a-773\"]},\"plan\":\"e-plan\",\"x\":\"tru",
             "open": "{\"plan\":\"f-plan\",\"refresh_tokens\":[\"s-3\",\"s-4",
             "opened": "g-plan",
+            "kim@example.com": "i-plan",
+            "symbols": "{\"access_token\":\"ab12/cd34+ef\",\"password\":\"two words\",\"api_key\":\"$ecret\",\"plan\":\"h-plan\",\"x\":\"tru",
         });
         let printed = printable_payload(&payload);
         for private in [
@@ -2211,6 +2286,12 @@ mod rig {
             "s-2",
             "s-3",
             "s-4",
+            "kim@",
+            "ab12",
+            "cd34",
+            "two",
+            "words",
+            "ecret",
             "team-42",
             "acct-882",
             "5512345",
@@ -2229,6 +2310,8 @@ mod rig {
             "e-plan",
             "f-plan",
             "g-plan",
+            "h-plan",
+            "i-plan",
             "HTTP 200\\n{",
             " ok-1",
             "\"inputTokens\": 1234",
@@ -2247,6 +2330,99 @@ mod rig {
             printed,
             "Signed in as <address>\nAccount ID: <removed>\nauthorization: Bearer <removed>"
         );
+    }
+
+    #[test]
+    fn a_private_value_is_removed_to_its_end() {
+        for (said, expected) in [
+            ("XAI_API_KEY=ab12/cd34 next", "XAI_API_KEY=<removed> next"),
+            ("password=$a\"b,c;d next", "password=<removed> next"),
+            ("password='two words' next", "password='<removed>' next"),
+            ("token => \"two words\" next", "token => \"<removed>\" next"),
+            (
+                "-H 'Authorization: Basic a/b+c==' next",
+                "-H 'Authorization: Basic <removed>' next",
+            ),
+            (
+                "-H 'X: Bearer a/b+c==' next",
+                "-H 'X: Bearer <removed>' next",
+            ),
+            (
+                r#"{"password":"a\"b\\","plan":"p-1","x":"tru"#,
+                r#"{"password":"<removed>","plan":"p-1","x":"tru"#,
+            ),
+            (r#"{"password":"$a /b"#, r#"{"password":"<removed>"#),
+            (
+                r#"{"out":"{\"password\":\"a\\\"b /c\",\"plan\":\"p-1","x":"tru"#,
+                r#"{"out":"{\"password\":\"<removed>\",\"plan\":\"p-1","x":"tru"#,
+            ),
+            (
+                r#"{"out":"{\"password\":\"a /b","plan":"p-1","x":"tru"#,
+                r#"{"out":"{\"password\":\"<removed>","plan":"p-1","x":"tru"#,
+            ),
+            (
+                r#"{"account_ids":["a]b","c d"],"plan":"p-1","x":"tru"#,
+                r#"{"account_ids":<removed>,"plan":"p-1","x":"tru"#,
+            ),
+            (
+                r#"{"secret":{"a":[{"b":"c}"}]},"plan":"p-1","x":"tru"#,
+                r#"{"secret":<removed>,"plan":"p-1","x":"tru"#,
+            ),
+            (r#"{"secret":{"a":"b","c":"d"#, r#"{"secret":<removed>"#),
+            (
+                r#"{"out":"{\"password\":\"it's /c\",\"plan\":\"p-1","x":"tru"#,
+                r#"{"out":"{\"password\":\"<removed>\",\"plan\":\"p-1","x":"tru"#,
+            ),
+            (
+                r#"{"account":{"name":"a}b","id":"c/d"},"id":"i-1","x":"tru"#,
+                r#"{"account":{"name":"a}b","id":"<removed>"},"id":"i-1","x":"tru"#,
+            ),
+            (
+                r#"{"user_id":-7,"max_tokens":9,"org_id":null,"password":"","x":"tru"#,
+                r#"{"user_id":<removed>,"max_tokens":9,"org_id":null,"password":"","x":"tru"#,
+            ),
+            (
+                r#"{"run":"API_KEY=a/b\nuser_id: c/d","account":{"id": "e/f"},"x":"tru"#,
+                r#"{"run":"API_KEY=<removed>\nuser_id: <removed>","account":{"id": "<removed>"},"x":"tru"#,
+            ),
+            ("{user_id:7,account:{id: 8 next", "{user_id:<removed> next"),
+            ("max_tokens: 9, token:\nnext", "max_tokens: 9, token:\nnext"),
+        ] {
+            assert_eq!(printable(said), expected, "{said}");
+        }
+    }
+
+    #[test]
+    fn a_private_value_is_removed_wherever_the_text_is_cut_off() {
+        let values = [
+            json!("z/z+z=z z"),
+            json!("$z\"z\\z'z\nz\\"),
+            json!("}z],z{z:z=[z"),
+            json!("Bearer z/z z"),
+            json!(["z z", "]z", {"plan": "z\"z"}]),
+            json!({"plan": {"list": ["z}", "'z"]}, "note": "/z"}),
+        ];
+        for value in values {
+            let mut text = json!({
+                "plan": "a-plan",
+                "password": value,
+                "account": {"note": "it's", "id": value},
+                "account_ids": [value],
+                "XAI_API_KEY": value,
+                "last": "b-plan",
+            })
+            .to_string();
+            for _ in 0..3 {
+                for (at, _) in text.char_indices().skip(1) {
+                    let printed = printable(&text[..at]);
+                    assert!(!printed.contains('z'), "{}\n{printed}", &text[..at]);
+                }
+                let printed = printable(&text[..text.len() - 1]);
+                assert!(printed.contains("a-plan"), "{printed}");
+                assert!(printed.contains("b-plan"), "{printed}");
+                text = json!({"out": text, "last": "c-plan"}).to_string();
+            }
+        }
     }
 
     #[test]
