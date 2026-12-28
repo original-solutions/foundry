@@ -248,7 +248,9 @@ A session that has been sent at least one prompt can be resumed for 7 days after
 
 If its workspace was archived, Foundry makes the worktree again from the branch. Uncommitted files lost with the worktree do not come back. **Resume** is off while the session's machine is unreachable. If Foundry refuses, the page says why. When the workspace cannot be made again, for example because its branch is gone, the page also shows **Forget**, which takes the session off the list. The agent keeps its own transcript.
 
-A factory run's session does not resume this way. It resumes through its run: see [Retry or Resume](factory.md#retry-or-resume).
+A factory run's build session does not resume this way. It resumes through its run: see [Retry or Resume](factory.md#retry-or-resume).
+
+Council seats run on Claude today, and an ended one cannot be resumed. Foundry also records the conversation of a seat that runs on Codex, so once seats can run there, an ended one is listed like your own sessions and you resume it here. It comes back as a read-only seat.
 
 ### Archive a workspace
 
