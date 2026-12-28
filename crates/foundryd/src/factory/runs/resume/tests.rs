@@ -8254,7 +8254,10 @@ mod codex_builds {
             let Call::StartSession { model, effort, .. } = call else {
                 unreachable!()
             };
-            assert_eq!((model.as_str(), effort.as_str()), ("gpt-5.5-codex", "medium"));
+            assert_eq!(
+                (model.as_str(), effort.as_str()),
+                ("gpt-5.5-codex", "medium")
+            );
         }
     }
 
