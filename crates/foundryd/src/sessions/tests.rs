@@ -16984,9 +16984,15 @@ mod antigravity_sessions {
     }
 
     const ONE_PROMPT: &str = "- wait_prompt\n- wait_line: never\n";
+    const NO_STATUS_LINE: &str = r#"for given in "$@"; do case "$given" in */settings.json) echo '{}' > "$given";; esac; done"#;
 
     async fn idle_before_its_first_prompt(script: &str) -> (Agy, SessionId) {
+        idle_after(script, "").await
+    }
+
+    async fn idle_after(script: &str, before: &str) -> (Agy, SessionId) {
         let agy = Agy::new(script).await;
+        agy.runs(before);
         let id = agy.start(None).await;
         agy.f.until_state(id, SessionState::Idle).await;
         assert_eq!(agy.f.record(id).unwrap().body.conversation, None);
@@ -16994,8 +17000,16 @@ mod antigravity_sessions {
     }
 
     fn assert_the_conversation_is_recorded(agy: &Agy, id: SessionId) {
-        let conversation = agy.f.record(id).unwrap().body.conversation;
-        assert!(conversation.is_some_and(|held| agy.journal(id).contains(&held)));
+        let body = agy.f.record(id).unwrap().body;
+        let journal = agy.journal(id);
+        assert!(
+            body.conversation
+                .as_ref()
+                .is_some_and(|held| journal.contains(held)),
+            "the {:?} record holds the conversation {:?}, and the journal holds:\n{journal}",
+            body.state,
+            body.conversation,
+        );
     }
 
     fn assert_the_first_prompt_is_recorded(agy: &Agy, id: SessionId) {
@@ -17169,18 +17183,36 @@ mod antigravity_sessions {
 
     #[tokio::test]
     async fn a_first_prompt_the_store_does_not_take_at_once_is_recorded_by_the_same_post() {
-        let (agy, id) = idle_before_its_first_prompt(ONE_PROMPT).await;
+        let (agy, id) = idle_after(ONE_PROMPT, NO_STATUS_LINE).await;
         fail_next_writes(&agy.f, 2);
 
         agy.types(id, "fix it").await;
 
         agy.f.until_state(id, SessionState::Working).await;
         assert_eq!(agy.unwritten(), 0);
-        until("the prompt on the trail", || {
-            agy.count(id, StepKind::Prompt) == 1
+        assert_the_first_prompt_is_recorded(&agy, id);
+        let journal = agy.journal(id);
+        assert_eq!(journal.lines().count(), 2, "{journal}");
+    }
+
+    #[tokio::test]
+    async fn a_first_prompt_records_its_conversation_after_the_status_line_said_working() {
+        let (agy, id) = idle_before_its_first_prompt(ONE_PROMPT).await;
+
+        agy.types(id, "fix it").await;
+
+        until("the conversation in the record", || {
+            agy.f.record(id).unwrap().body.conversation.is_some()
         })
         .await;
+        assert_eq!(agy.f.state(id), Some(SessionState::Working));
         assert_the_first_prompt_is_recorded(&agy, id);
+        let journal = agy.journal(id);
+        let before_the_hook = journal.split("PreInvocation").next().unwrap();
+        assert!(
+            before_the_hook.contains(r#""agent_state":"working""#),
+            "{journal}"
+        );
     }
 
     #[tokio::test]
