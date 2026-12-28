@@ -2356,6 +2356,259 @@ mod gate_session_review {
     }
 }
 
+mod conflict_during_gating {
+    use super::gate_session_in_ci::{PASSING, green, idle, on, placed, receipt};
+    use super::local_gate_session as local;
+    use super::review_session::Flow;
+    use super::*;
+    use crate::factory::ledger::events::CheckRead;
+
+    fn conflict_message() -> messages::Message {
+        messages::gate_failed(
+            &GateFailure::Conflict {
+                base: "main".into(),
+                paths: vec![],
+            },
+            BODY_PATH,
+        )
+    }
+
+    fn draft(hub: &Hub) -> bool {
+        hub.lock().pulls[&12].draft
+    }
+
+    fn ends_of(rig: &Rig, k: u32) -> usize {
+        calls(rig)
+            .iter()
+            .filter(|call| {
+                **call
+                    == Call::EndSessions {
+                        workspace: gate_ws(k),
+                    }
+            })
+            .count()
+    }
+
+    fn sent_back_for_the_conflict(rig: &Rig, run: &RunId, hub: &Hub, step: &GateStep) {
+        assert_eq!(*step, GateStep::SentBack { attempt: 1 });
+        assert_eq!(step_count(rig, run, "gate-failing "), 1);
+        assert!(has_step(rig, run, "gate-failing 1 conflict"));
+        assert!(!has_step(rig, run, "gate-ready-marked"));
+        assert_eq!(sends(rig), vec![sent(1, conflict_message())]);
+        assert!(!calls(rig).contains(&end_of_build()));
+        assert!(draft(hub));
+        assert!(!rig.sim.labels().contains(&"factory:pr-open".to_owned()));
+        let events = rig.events(run);
+        assert!(!gate_holds_slot(&events));
+        let tally = Log::read(&events).tally(2);
+        assert_eq!(tally.gate_retries, 1);
+        assert_eq!(tally.review_rounds, 0);
+    }
+
+    fn review_stopped(mut flow: Flow, gate: u32) {
+        flow.started();
+        assert!(has_step(&flow.rig, &flow.run, "gate-passed "));
+        let ends_before = ends_of(&flow.rig, gate);
+        flow.hub.set_mergeable("CONFLICTING");
+
+        let step = flow.go();
+        sent_back_for_the_conflict(&flow.rig, &flow.run, &flow.hub, &step);
+        assert_eq!(step_count(&flow.rig, &flow.run, "review-dropped "), 1);
+        assert!(ends_of(&flow.rig, gate) > ends_before);
+        assert!(archived(&flow.rig).contains(&gate_ws(gate)));
+    }
+
+    #[test]
+    fn a_conflict_while_the_review_runs_after_ci_passed_stops_the_review() {
+        review_stopped(Flow::ci(), 1);
+    }
+
+    #[test]
+    fn a_conflict_while_the_review_runs_after_a_local_gate_stops_the_review() {
+        review_stopped(Flow::local(), 2);
+    }
+
+    #[test]
+    fn an_unknown_mergeable_state_leaves_the_running_review_alone() {
+        let mut flow = Flow::ci();
+        flow.started();
+        flow.hub.set_mergeable("UNKNOWN");
+        assert_eq!(flow.go(), GateStep::Running);
+        assert!(!has_step(&flow.rig, &flow.run, "gate-failing"));
+        assert!(!has_step(&flow.rig, &flow.run, "review-dropped"));
+    }
+
+    #[test]
+    fn a_conflict_at_the_end_of_a_local_gate_with_no_review_is_sent_back_before_the_pr_is_ready() {
+        let (mut rig, run, hub) = built();
+        place(&mut rig, &run, 1, 1);
+        hub.set_mergeable("CONFLICTING");
+
+        let step = ends(&mut rig, &run, 1, 1, 0, PASS_TAIL);
+        assert!(has_step(&rig, &run, "gate-passed "));
+        sent_back_for_the_conflict(&rig, &run, &hub, &step);
+        assert!(archived(&rig).contains(&gate_ws(1)));
+        assert!(!rig.sim.writes().iter().any(|w| w.contains("pr ready")));
+    }
+
+    #[test]
+    fn a_conflict_found_after_marking_the_pr_ready_failed_is_sent_back() {
+        let (mut rig, run, hub) = built();
+        place(&mut rig, &run, 1, 1);
+        rig.sim.fail("pr ready", 1);
+        show(&mut rig, &run, SessionState::Idle, 1, &[exited(1, 0)]);
+        rig.worker.on_tail(Ok(PASS_TAIL.into()));
+        assert!(matches!(try_go(&rig, &run), Err(RunError::Tracker(_))));
+        assert!(has_step(&rig, &run, "gate-passed "));
+        assert!(!has_step(&rig, &run, "gate-ready-marked"));
+        hub.set_mergeable("CONFLICTING");
+
+        let step = go(&rig, &run);
+        sent_back_for_the_conflict(&rig, &run, &hub, &step);
+    }
+
+    #[test]
+    fn a_conflict_after_the_pr_was_marked_ready_leaves_the_finish_to_complete() {
+        let (mut rig, run, hub) = built();
+        place(&mut rig, &run, 1, 1);
+        rig.sim.fail("--add-label factory:pr-open", 1);
+        show(&mut rig, &run, SessionState::Idle, 1, &[exited(1, 0)]);
+        rig.worker.on_tail(Ok(PASS_TAIL.into()));
+        assert!(matches!(try_go(&rig, &run), Err(RunError::Tracker(_))));
+        assert!(has_step(&rig, &run, "gate-ready-marked 1"));
+        hub.set_mergeable("CONFLICTING");
+
+        assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+        assert!(!has_step(&rig, &run, "gate-failing"));
+        assert_eq!(sends(&rig), vec![]);
+        assert!(!draft(&hub));
+        assert_eq!(rig.sim.labels(), ["factory:pr-open"]);
+    }
+
+    #[test]
+    fn a_conflict_while_the_acceptance_session_runs_in_ci_stops_the_session() {
+        let (mut rig, run, hub) = on();
+        green(&hub);
+        placed(&mut rig, &run, 1);
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        let ends_before = ends_of(&rig, 1);
+        hub.set_mergeable("CONFLICTING");
+
+        let step = go(&rig, &run);
+        sent_back_for_the_conflict(&rig, &run, &hub, &step);
+        assert!(ends_of(&rig, 1) > ends_before);
+        assert!(archived(&rig).contains(&gate_ws(1)));
+        assert!(!has_step(&rig, &run, "gate-receipt"));
+        assert!(!has_step(&rig, &run, "gate-passed"));
+    }
+
+    #[test]
+    fn a_conflict_while_the_local_acceptance_session_runs_stops_the_session() {
+        let (mut rig, run, hub) = local::on();
+        local::passed_setup(&mut rig, &run, PASS_TAIL);
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        let ends_before = ends_of(&rig, 2);
+        hub.set_mergeable("CONFLICTING");
+
+        let step = go(&rig, &run);
+        sent_back_for_the_conflict(&rig, &run, &hub, &step);
+        assert!(ends_of(&rig, 2) > ends_before);
+        assert!(archived(&rig).contains(&gate_ws(2)));
+        assert!(!has_step(&rig, &run, "gate-receipt"));
+        assert!(!has_step(&rig, &run, "gate-passed"));
+    }
+
+    #[test]
+    fn an_unknown_mergeable_state_leaves_the_running_acceptance_sessions_alone() {
+        let (mut rig, run, hub) = on();
+        placed(&mut rig, &run, 1);
+        hub.set_mergeable("UNKNOWN");
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert!(!has_step(&rig, &run, "gate-failing"));
+
+        let (mut rig, run, hub) = local::on();
+        local::passed_setup(&mut rig, &run, PASS_TAIL);
+        hub.set_mergeable("UNKNOWN");
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert!(!has_step(&rig, &run, "gate-failing"));
+    }
+
+    fn checks_recorded(rig: &Rig, run: &RunId, test: &str, reason: &'static str) {
+        let read = |name: &str, state: &str, conclusion: Option<&str>| CheckRead {
+            name: name.into(),
+            state: state.into(),
+            conclusion: conclusion.map(Into::into),
+            url: None,
+        };
+        let failed = (test == "failed").then_some("failure");
+        rig.ctx()
+            .record(
+                run,
+                Event::ChecksRead {
+                    sha: HEAD.into(),
+                    checks: vec![
+                        read("lint", "passed", Some("success")),
+                        read("test", test, failed),
+                    ],
+                },
+                &Cause::new(CauseStep::Gate, reason).attempt(1),
+            )
+            .unwrap();
+    }
+
+    fn decided(rig: &Rig, run: &RunId, failed: bool) {
+        if failed {
+            checks_recorded(rig, run, "failed", "required-checks-failed");
+        } else {
+            checks_recorded(rig, run, "missing", CHECKS_TIMED_OUT);
+        }
+    }
+
+    fn the_check_decision_stands(rig: &Rig, run: &RunId, failed: bool) {
+        let step = go(rig, run);
+        assert!(!has_step(rig, run, "gate-failing 1 conflict"));
+        if failed {
+            assert_eq!(step, GateStep::SentBack { attempt: 1 });
+            assert!(has_step(rig, run, "gate-failing 1 checks"));
+        } else {
+            assert_stuck(
+                rig,
+                run,
+                &step,
+                "checks-timed-out",
+                "a required check was not reported within 30 minutes",
+            );
+        }
+    }
+
+    #[test]
+    fn a_check_decision_recorded_while_waiting_for_ci_is_not_replaced_by_a_conflict() {
+        for failed in [true, false] {
+            let (mut rig, run, hub) = on();
+            placed(&mut rig, &run, 1);
+            decided(&rig, &run, failed);
+            hub.set_mergeable("CONFLICTING");
+            assert_eq!(go(&rig, &run), GateStep::Running);
+            assert!(!has_step(&rig, &run, "gate-failing"));
+            idle(&mut rig, &run, 1);
+            rig.worker.on_factory_file(Ok(receipt(PASSING)));
+            the_check_decision_stands(&rig, &run, failed);
+        }
+    }
+
+    #[test]
+    fn a_check_decision_recorded_after_the_pass_is_not_replaced_by_a_conflict() {
+        for failed in [true, false] {
+            let (mut rig, run, hub) = built();
+            rig.config.required_checks = vec!["lint".into(), "test".into()];
+            assert_eq!(gated(&mut rig, &run, 0, PASS_TAIL), GateStep::ChecksPending);
+            decided(&rig, &run, failed);
+            hub.set_mergeable("CONFLICTING");
+            the_check_decision_stands(&rig, &run, failed);
+        }
+    }
+}
+
 mod ci_rerun {
     use super::gate_session_in_ci::{
         PASSING, green, gsession, idle, on, placed, receipt, red, view,
