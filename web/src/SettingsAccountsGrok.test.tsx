@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyState, type MachineView } from "./fleet";
-import { GROK_SINCE } from "./generated/limits";
+import { GROK_SINCE, INSTALL_CLI_SINCE } from "./generated/limits";
 import type { AccountRecord, AgentHeld } from "./generated/wire";
 import { SettingsAccounts } from "./SettingsAccounts";
 import { settings } from "./test-fixtures";
@@ -36,7 +36,7 @@ const held = [grokAccount("w5", "work", { status: "signed_out" }), grokAccount("
 
 let sync: (accounts: AccountRecord[]) => void;
 
-function Page({ accounts: first, w5, offline }: { accounts: AccountRecord[]; w5: number; offline: string[] }) {
+function Page({ accounts: first, w5, bare, offline }: { accounts: AccountRecord[]; w5: number; bare: number; offline: string[] }) {
   const [accounts, setAccounts] = useState(first);
   useEffect(() => {
     sync = setAccounts;
@@ -49,12 +49,12 @@ function Page({ accounts: first, w5, offline }: { accounts: AccountRecord[]; w5:
     settings: settings({}),
     held: { w4: holds(grok), w5: holds(grok), bare: holds() },
     protocol: GROK_SINCE,
-    protocols: { w5, bare: GROK_SINCE },
+    protocols: { w5, bare },
   };
   const machines = ["w4", "w5", "bare"].map((id) => ({ ...machine(id), ...(offline.includes(id) ? { status: "offline" as const } : {}) }));
   return withFleet(<SettingsAccounts {...pageProps({ state, machines, here: "w4" })} />);
 }
-const page = ({ accounts = held, w5 = GROK_SINCE, offline = [] }: { accounts?: AccountRecord[]; w5?: number; offline?: string[] } = {}) => renderApp(<Page accounts={accounts} w5={w5} offline={offline} />, "/settings/accounts");
+const page = ({ accounts = held, w5 = GROK_SINCE, bare = GROK_SINCE, offline = [] }: { accounts?: AccountRecord[]; w5?: number; bare?: number; offline?: string[] } = {}) => renderApp(<Page accounts={accounts} w5={w5} bare={bare} offline={offline} />, "/settings/accounts");
 const section = async () => within(await screen.findByRole("region", { name: "Grok" }));
 const rows = async () => (await section()).getAllByRole("listitem");
 const rowOf = async (words: string) => within((await rows()).find((row) => row.textContent?.startsWith(words))!);
@@ -263,5 +263,12 @@ describe("Add account for Grok", () => {
     const older = add.getByRole("radio", { name: "name-w5" });
     expect(older.hasAttribute("disabled")).toBe(true);
     expect(add.getByText("name-w5 runs an older Foundry, which cannot run Grok. Update it first.")).toBeDefined();
+  });
+
+  it("does not offer to install Grok on a machine that installs other CLIs", async () => {
+    await page({ bare: INSTALL_CLI_SINCE });
+    const bare = (await adding()).getByRole("radio", { name: "name-bare" });
+    expect(bare.hasAttribute("disabled")).toBe(true);
+    expect(bare.textContent).toContain("Grok not installed");
   });
 });
