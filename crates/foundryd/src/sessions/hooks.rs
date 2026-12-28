@@ -499,11 +499,11 @@ async fn decided(
     }
     let payload = payload.clone();
     if let Some((worktree, folder)) = inner.seat_roots(live.id) {
-        let projects = match &live.body.lock().await.account {
-            Some(account) => Some(FsPath::new(&account.directory).join("projects")),
-            None => crate::skills::hub::service_home(inner.hub_home())
-                .map(|home| home.join(".claude").join("projects")),
-        };
+        let config = live
+            .account_dir
+            .clone()
+            .or_else(|| inner.login.default_dir());
+        let projects = config.map(|config| config.join("projects"));
         return Some(
             super::blocking(move || {
                 seat_decision(&payload, &worktree, &folder, projects.as_deref(), answer_by)
@@ -1007,12 +1007,20 @@ impl Within {
                         .to_owned(),
                 ),
             },
-            Some(serde_json::Value::String(path)) => self.check(path),
+            Some(serde_json::Value::String(path)) => self.check_search(path),
             Some(_) => Err("A search whose path is not text was refused.".to_owned()),
         }
     }
 
     fn check(&self, given: &str) -> Result<(), String> {
+        self.checked(given, Self::inside)
+    }
+
+    fn check_search(&self, given: &str) -> Result<(), String> {
+        self.checked(given, Self::searchable)
+    }
+
+    fn checked(&self, given: &str, allowed: fn(&Self, &FsPath) -> bool) -> Result<(), String> {
         let unresolved = || format!("{given} could not be resolved, so this read was refused.");
         let Some(worktree) = &self.worktree else {
             return Err(unresolved());
@@ -1021,7 +1029,7 @@ impl Within {
             return Err(unresolved());
         }
         let real = resolve(&worktree.join(given)).ok_or_else(unresolved)?;
-        if self.inside(&real) {
+        if allowed(self, &real) {
             Ok(())
         } else {
             Err(format!(
@@ -1031,7 +1039,15 @@ impl Within {
     }
 
     fn inside(&self, real: &FsPath) -> bool {
-        self.roots.iter().any(|root| real.starts_with(root)) || self.is_saved_output(real)
+        self.in_roots(real) || self.is_saved_output(real)
+    }
+
+    fn searchable(&self, real: &FsPath) -> bool {
+        self.in_roots(real) || (self.is_saved_output(real) && real.is_file())
+    }
+
+    fn in_roots(&self, real: &FsPath) -> bool {
+        self.roots.iter().any(|root| real.starts_with(root))
     }
 
     fn is_saved_output(&self, real: &FsPath) -> bool {
@@ -1200,7 +1216,7 @@ fn heads_inside(
             (false, false) => format!("{base}/{head}"),
         };
         if !head.is_empty() {
-            within.check(&joined).map_err(|_| outside())?;
+            within.check_search(&joined).map_err(|_| outside())?;
         }
         let parts = parts_past(&alternative, &head);
         if parts.is_empty() {
@@ -1340,7 +1356,7 @@ impl Walk<'_> {
                 self.spend(any_depth)?;
                 let next = if kind.is_symlink() {
                     match std::fs::canonicalize(entry.path()) {
-                        Ok(real) if self.within.inside(&real) => real,
+                        Ok(real) if self.within.searchable(&real) => real,
                         Ok(_) if any_depth => continue,
                         Ok(_) => return Err(Stray::Outside),
                         Err(error) => {
@@ -3256,6 +3272,47 @@ mod seat_saved_output {
         let file = s.results().join("toolu_1.txt");
         for payload in [read(json!(OWN), &file), grep(json!(OWN), &file)] {
             assert_eq!(s.asked(Some(&s.projects), &payload), Ok(()), "{payload}");
+        }
+    }
+
+    #[test]
+    fn a_search_of_a_folder_in_its_saved_output_is_refused_and_of_a_file_there_is_not() {
+        let s = seat();
+        let page = s.results().join("page");
+        put(&page.join("1.txt"));
+        put(&page.join("leak.jsonl"));
+        for payload in [
+            grep(json!(OWN), &page),
+            call(json!(OWN), "Glob", json!({"pattern": "*", "path": page})),
+            call(json!(OWN), "Glob", json!({"pattern": "**/*", "path": page})),
+        ] {
+            counted(&s.asked(Some(&s.projects), &payload), &payload);
+        }
+        for payload in [
+            read(json!(OWN), &page.join("1.txt")),
+            grep(json!(OWN), &page.join("1.txt")),
+        ] {
+            assert_eq!(s.asked(Some(&s.projects), &payload), Ok(()), "{payload}");
+        }
+    }
+
+    #[test]
+    fn a_search_that_reaches_its_saved_output_through_a_link_in_the_worktree_is_refused() {
+        let s = seat();
+        let page = s.results().join("page");
+        put(&page.join("deep/leak.jsonl"));
+        std::fs::create_dir_all(s.worktree.join("links")).unwrap();
+        symlink(&page, s.worktree.join("links/page")).unwrap();
+        for pattern in ["links/page/*", "links/*/deep/*"] {
+            for (tool, key) in [("Grep", "glob"), ("Glob", "pattern")] {
+                let mut input = json!({"pattern": "kept"});
+                input[key] = json!(pattern);
+                let payload = call(json!(OWN), tool, input);
+                let decision = s.asked(Some(&s.projects), &payload);
+                let refusal = decision.expect_err(&payload.to_string());
+                assert!(refusal.counted, "{payload}");
+                assert!(refusal.reason.contains("outside"), "{}", refusal.reason);
+            }
         }
     }
 

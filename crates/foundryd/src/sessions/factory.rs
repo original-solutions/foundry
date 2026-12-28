@@ -6977,7 +6977,7 @@ exec "$agent" "$@""#;
         const SCRIPT: &str =
             "- print_env: CLAUDE_CONFIG_DIR\n- print_env: DONE_PRINTING\n- wait_input\n";
 
-        async fn held(f: &mut Fx) -> PathBuf {
+        pub(super) async fn held(f: &mut Fx) -> PathBuf {
             let default = f.data.path().join("default-login");
             std::fs::create_dir_all(&default).unwrap();
             let asked = f.data.path().join("auth-asked");
@@ -7004,7 +7004,7 @@ exec "$agent" "$@""#;
             )
         }
 
-        fn account(f: &Fx, email: &str, status: AccountStatus) -> AccountRecord {
+        pub(super) fn account(f: &Fx, email: &str, status: AccountStatus) -> AccountRecord {
             let id = AccountId::random();
             let directory = f.data.path().join("accounts").join(id.to_string());
             std::fs::create_dir_all(&directory).unwrap();
@@ -11984,8 +11984,7 @@ exec "$agent" "$@""#;
     }
 
     mod seat_saved_output {
-        use foundry_proto::factory::IdentityKey;
-        use foundry_proto::record::SessionAccount;
+        use foundry_proto::factory::AccountStatus;
         use foundry_proto::settings::CouncilLens;
 
         use super::*;
@@ -12031,7 +12030,17 @@ exec "$agent" "$@""#;
             file
         }
 
+        fn hold_default(f: &Fx, config: &Path) {
+            f.sessions
+                .login()
+                .hold(f.me, f.store.clone(), Some(config.to_path_buf()));
+        }
+
         async fn read(f: &Fx, id: SessionId, file: &Path) -> String {
+            read_since(f, id, file, Instant::now()).await
+        }
+
+        async fn read_since(f: &Fx, id: SessionId, file: &Path, started: Instant) -> String {
             let inner = f.sessions.inner.clone();
             let live = inner.live(id).unwrap();
             let call = serde_json::json!({
@@ -12045,7 +12054,7 @@ exec "$agent" "$@""#;
                 live,
                 crate::sessions::state::Hook::PreToolUse,
                 call,
-                Instant::now(),
+                started,
             )
             .await;
             let body = axum::body::to_bytes(response.into_body(), usize::MAX)
@@ -12068,49 +12077,74 @@ exec "$agent" "$@""#;
             assert_eq!(f.sessions.seat_reads_refused(id), before + 1);
         }
 
-        async fn on_account(f: &Fx, id: SessionId, directory: &Path) {
-            let inner = &f.sessions.inner;
-            let live = inner.live(id).unwrap();
-            let mut body = live.body.lock().await;
-            body.account = Some(SessionAccount {
-                identity: IdentityKey::new("org", "a@example.com"),
-                directory: directory.to_str().unwrap().to_owned(),
-            });
-            inner.write(body.clone()).await.unwrap();
-        }
-
         #[tokio::test]
-        async fn a_seat_reads_its_own_under_the_service_home_before_and_after_a_restart() {
+        async fn a_seat_reads_its_own_under_the_daemons_default_folder_before_and_after_a_restart()
+        {
             let mut f = Fx::new(IDLE).await;
+            let config = f.data.path().join("claude-config");
+            hold_default(&f, &config);
             let id = seat(&f).await;
-            let config = f.git_home.path().join(".claude");
             let own = saved(&config, f.worktree.path(), OWN);
             let other = saved(&config, f.worktree.path(), OTHER);
+            let home = saved(&f.git_home.path().join(".claude"), f.worktree.path(), OWN);
 
             allows(&f, id, &own).await;
             refuses(&f, id, &other).await;
+            refuses(&f, id, &home).await;
             f.restart().await;
+            hold_default(&f, &config);
             allows(&f, id, &own).await;
             refuses(&f, id, &other).await;
+            refuses(&f, id, &home).await;
         }
 
         #[tokio::test]
         async fn a_seat_on_an_account_reads_its_own_under_that_accounts_folder_only() {
             let mut f = Fx::new(IDLE).await;
+            account_at_start::held(&mut f).await;
+            let account = account_at_start::account(&f, "a@example.com", AccountStatus::Ready);
             let id = seat(&f).await;
-            let account = f.data.path().join("accounts/one");
-            let own = saved(&account, f.worktree.path(), OWN);
-            let other = saved(&account, f.worktree.path(), OTHER);
-            let home = saved(&f.git_home.path().join(".claude"), f.worktree.path(), OWN);
-            on_account(&f, id, &account).await;
+            let default = f.data.path().join("default-login");
+            let directory = Path::new(&account.directory);
+            let own = saved(directory, f.worktree.path(), OWN);
+            let other = saved(directory, f.worktree.path(), OTHER);
+            let at_default = saved(&default, f.worktree.path(), OWN);
 
             allows(&f, id, &own).await;
             refuses(&f, id, &other).await;
-            refuses(&f, id, &home).await;
+            refuses(&f, id, &at_default).await;
             f.restart().await;
+            hold_default(&f, &default);
             allows(&f, id, &own).await;
             refuses(&f, id, &other).await;
-            refuses(&f, id, &home).await;
+            refuses(&f, id, &at_default).await;
+        }
+
+        #[tokio::test]
+        async fn a_read_is_answered_while_the_sessions_record_is_being_written() {
+            let f = Fx::new(IDLE).await;
+            let config = f.data.path().join("claude-config");
+            hold_default(&f, &config);
+            let id = seat(&f).await;
+            let own = saved(&config, f.worktree.path(), OWN);
+            let in_worktree = f.worktree.path().join("a.rs");
+            std::fs::write(&in_worktree, "kept").unwrap();
+            let live = f.sessions.inner.live(id).unwrap();
+            let _written = live.body.lock().await;
+            let almost_over = Instant::now()
+                .checked_sub(Duration::from_millis(3500))
+                .unwrap();
+
+            for file in [&in_worktree, &own] {
+                let answer = tokio::time::timeout(
+                    Duration::from_secs(10),
+                    read_since(&f, id, file, almost_over),
+                )
+                .await
+                .expect("the read waits for the record's lock");
+                assert!(answer.contains(ALLOW), "{answer}");
+            }
+            assert_eq!(f.sessions.seat_reads_refused(id), 0);
         }
 
         #[tokio::test]
@@ -12128,7 +12162,8 @@ exec "$agent" "$@""#;
                 .await
                 .unwrap();
             f.shown(id, |t| value(t, "PROMPT=").is_some()).await;
-            let config = f.git_home.path().join(".claude");
+            let config = f.data.path().join("claude-config");
+            hold_default(&f, &config);
             let own = saved(&config, &folder, OWN);
             let other = saved(&config, &folder, OTHER);
 

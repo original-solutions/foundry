@@ -318,6 +318,7 @@ struct Live {
     /// What the session was given and the store may since have let go of. Read back from the given
     /// file when a daemon takes the session up. Never logged.
     given: Vec<String>,
+    account_dir: Option<PathBuf>,
     /// The body of the session's newest record. Held across each write of the record, so one
     /// session's writes never cross.
     body: tokio::sync::Mutex<Session>,
@@ -752,6 +753,7 @@ impl Inner {
             provider: agent.provider(),
             token,
             given: given_values.clone(),
+            account_dir: bound.as_ref().map(|bound| PathBuf::from(&bound.directory)),
             body: tokio::sync::Mutex::new(Session {
                 provider: agent.provider(),
                 id,
@@ -1794,6 +1796,10 @@ impl Inner {
             provider: session.provider,
             token,
             given,
+            account_dir: session
+                .account
+                .as_ref()
+                .map(|bound| PathBuf::from(&bound.directory)),
             body: tokio::sync::Mutex::new(session),
             activity: watch::Sender::new(Instant::now()),
             started: watch::Sender::new(started),

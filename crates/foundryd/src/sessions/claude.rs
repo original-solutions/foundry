@@ -1934,7 +1934,6 @@ impl Login {
             .collect())
     }
 
-    #[cfg(test)]
     pub(crate) fn default_dir(&self) -> Option<PathBuf> {
         self.held.get().and_then(|held| held.default_dir.clone())
     }
