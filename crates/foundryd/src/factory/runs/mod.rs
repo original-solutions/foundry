@@ -289,6 +289,7 @@ struct KeptPull {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct MergeAnswer {
     pub(super) conflicting: bool,
+    pub(super) auto_resolve: bool,
     pub(super) blocked: Option<&'static str>,
     pub(super) again_after: Duration,
 }
@@ -433,8 +434,14 @@ impl RunReads {
         self.runs.entry(run.clone()).or_default().pull_request = Some(KeptPull { at: now, merge });
     }
 
-    pub(super) fn forget_pull_request(&mut self, run: &RunId) {
+    pub(in crate::factory) fn forget_pull_request(&mut self, run: &RunId) {
         if let Some(kept) = self.runs.get_mut(run) {
+            kept.pull_request = None;
+        }
+    }
+
+    pub(in crate::factory) fn forget_all_pull_requests(&mut self) {
+        for kept in self.runs.values_mut() {
             kept.pull_request = None;
         }
     }
@@ -510,8 +517,9 @@ impl RunReads {
             .is_some_and(|merge| merge.conflicting)
     }
 
-    pub(in crate::factory) fn should_auto_resolve(&self, _run: &RunId) -> bool {
-        false
+    pub(in crate::factory) fn should_auto_resolve(&self, run: &RunId) -> bool {
+        self.merge_answer(run)
+            .is_some_and(|merge| merge.auto_resolve)
     }
 
     pub(crate) fn merge_blocked(&self, run: &RunId) -> Option<String> {

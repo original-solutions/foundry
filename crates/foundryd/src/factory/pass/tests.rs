@@ -6167,12 +6167,13 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
                 let live = live(&rig, &run);
                 assert_eq!(live.step, "pr-open");
                 assert!(live.conflict, "{live:?}");
-                let waiting = report
-                    .waiting
+                let waiting: Vec<_> = report
+                    .status
                     .iter()
-                    .find(|waiting| waiting.run.as_ref() == Some(&run))
-                    .unwrap_or_else(|| panic!("the round waits: {report:?}"));
-                assert_eq!(waiting.reason, NO_SLOT);
+                    .flat_map(|status| &status.feedback_waiting)
+                    .map(|waiting| (waiting.run.as_ref(), waiting.reason.as_str()))
+                    .collect();
+                assert_eq!(waiting, vec![(Some(&run), NO_SLOT)], "{report:?}");
             }
 
             rig.fleet_settings(|f| f.max_runs = 1);

@@ -41,7 +41,7 @@
 //! - Call [`reconcile`] for every run of the project that is not `triage` or `needs-info`,
 //!   before `building::advance` and after `resume::advance` (as the runner calls `watch`
 //!   before `advance`): for a `building` run, a `pr-open` run (its pull request read once per
-//!   [`PR_EVERY`] or [`PR_WAITING_EVERY`] when the context carries a snapshot, and every pass when it does not), a run
+//!   [`PR_EVERY`], [`PR_WAITING_EVERY`] or [`PR_UNKNOWN_EVERY`] when the context carries a snapshot, and every pass when it does not), a run
 //!   whose stuck path this step began, and a finished run, which
 //!   costs no read of GitHub unless the fleet still shows a workspace of a stuck one. A stuck
 //!   run's issue is read only while a workspace of it is kept, and the pass is to read it no
@@ -66,7 +66,7 @@
 //! 3. A `pr-open` run: a pull request merged, closed or gone ends it (`end_run`, as merged or
 //!    closed); an open one with a closed issue abandons it. Nothing else is judged: a person's
 //!    work on a pull request is feedback. With a snapshot, the issue is open while the snapshot
-//!    holds it, and the pull request, once read open, is not read again for [`PR_EVERY`] or [`PR_WAITING_EVERY`]: the
+//!    holds it, and the pull request, once read open, is not read again for [`PR_EVERY`], [`PR_WAITING_EVERY`] or [`PR_UNKNOWN_EVERY`]: the
 //!    run is `Unchanged` in between, unless its issue has left the snapshot and a live read
 //!    finds it closed, when the pull request is read at once to tell its merge from a person's
 //!    close.
@@ -212,7 +212,7 @@ use crate::workspaces::{Checks, Review};
 pub const PR_EVERY: Duration = Duration::from_secs(5 * 60);
 
 pub const PR_WAITING_EVERY: Duration = Duration::from_secs(60);
-pub const PR_UNKNOWN_EVERY: Duration = PR_WAITING_EVERY;
+pub const PR_UNKNOWN_EVERY: Duration = Duration::from_secs(10);
 
 const NEW_COMMITS: &str = "New commits since the gate passed";
 const IS_DRAFT: &str = "The pull request is a draft";
@@ -631,6 +631,7 @@ fn pr_open(
         let bare = without_session(seen);
         let at = progress_from(run, CauseStep::Watch, &bare, State::PrOpen);
         end_run(ctx, &at, &last.url, pull.as_ref(), CauseStep::Watch)?;
+        ctx.reads().forget_all_pull_requests();
         return Ok(ReconcileStep::Ended);
     };
     let gated = seen.pass.as_ref().map(|pass| pass.sha.as_str());
@@ -659,21 +660,32 @@ fn merge_answer(
 ) -> MergeAnswer {
     let answer = |blocked| MergeAnswer {
         conflicting: false,
+        auto_resolve: false,
         blocked,
         again_after: PR_EVERY,
     };
+    let holds_gated = gated.is_some_and(|sha| sha.eq_ignore_ascii_case(&pull.head_sha));
     if pull.mergeable == Mergeable::Conflicting {
         return MergeAnswer {
             conflicting: true,
+            auto_resolve: holds_gated && !pull.is_draft,
             ..answer(None)
         };
     }
-    if gated.is_none_or(|sha| !sha.eq_ignore_ascii_case(&pull.head_sha)) {
+    if !holds_gated {
         return answer(Some(NEW_COMMITS));
     }
     if pull.is_draft {
         return answer(Some(IS_DRAFT));
     }
+    let answer = |blocked| MergeAnswer {
+        again_after: if pull.mergeable == Mergeable::Unknown {
+            PR_UNKNOWN_EVERY
+        } else {
+            PR_EVERY
+        },
+        ..answer(blocked)
+    };
     match pull.merge_state {
         MergeState::Behind => answer(Some(BEHIND_BASE)),
         MergeState::Blocked => match summary() {
@@ -701,8 +713,9 @@ fn merge_answer(
             });
             MergeAnswer {
                 conflicting,
+                auto_resolve: conflicting && before.is_some_and(|before| before.auto_resolve),
                 blocked: kept.map_or(Some(WORKING_OUT), |before| before.blocked),
-                again_after: PR_WAITING_EVERY,
+                again_after: PR_UNKNOWN_EVERY,
             }
         }
         MergeState::Clean
