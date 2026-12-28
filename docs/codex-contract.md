@@ -25,7 +25,7 @@ A test whose variable is missing fails and names the variable.
 
 | Tests | What they use |
 |---|---|
-| `c1`, manual: no question at the start, writes in the worktree, asks before it writes outside | the folder |
+| `c1`, manual: no question at the start, writes in the worktree, asks before it writes outside when approvals are turned on | the folder |
 | the rest of `c1`, all of `c2`, `c3`, `c6` and `c11` | a stand-in server on localhost: no model call |
 | `c4` and `c4_one_attempt`, except a spent quota and a plan's limit | the stand-in server, a closed port, or a name that does not exist: no model call |
 | `c4` and `c4_one_attempt`, a spent quota | the key, at its spending limit |
@@ -70,12 +70,13 @@ Each test starts `codex` in a terminal with the command of AP10, with a profile 
 
 Codex ignores an event name it does not know, and a `-p` whose file is missing, and says nothing about either. So a test takes a hook that arrived as the proof that the profile was read, never that Codex started.
 
-Four things differ from a real session:
+Five things differ from a real session:
 
-- The home folder is a temporary one, with a file at every path the build's profile denies. The temporary folders are under Cargo's `target/tmp`, because `/tmp` is a folder a manual session may write to.
+- The home folder is a temporary one, with a file at every path the build's profile denies. The temporary folders are under Cargo's `target/tmp`, because `/tmp` is a folder a manual session may write to without asking, with approvals turned on or off.
 - Against the stand-in server every profile also sets an idle timeout of 5 seconds, so that a failure ends in seconds. A seat's profile keeps its own retry settings, both 0, so there only the idle timeout differs. The other profiles set one retry. The texts are recorded with those settings. The tests of "C4, one attempt" keep both retry settings at 0 for every profile. The test of a failed call of another kind also sets `model_auto_compact_token_limit = 1`, so that Codex makes such a call.
 - A test that uses the signed-in folder leaves the provider table out of the profile, as the plan pays.
 - The build's profile has no check hook of session-permissions (SP3): the tests try what the profile itself refuses. A seat's profile does have its `apply_patch` refusal.
+- A manual session's profile has `approval_policy = "never"` and `sandbox_mode = "danger-full-access"`, so Codex asks for nothing. `c1::manual_asks_before_it_writes_outside_the_worktree` sets `on-request` and `workspace-write` itself, as a person can in the terminal, so it still tests an approval's hook. No other test of a manual session changes the two lines.
 
 ## Results
 
@@ -84,6 +85,8 @@ Four things differ from a real session:
 Whoever records a run fills in the version from the test's first line, the date and the result, in a pull request that changes only this page and `docs/claude-code-contract.md`. That page's rule for moving `OLDEST_PASSING` applies to its lines. A later run replaces a line here. When a test fails on a newer version than one it passed on, Codex changed: say under "What the other rows found" which version passed and which failed.
 
 **The seat's rows are owed again.** The runs below with a seat's profile were made before that profile turned Codex's own retries off, with `request_max_retries = 0` and `stream_max_retries = 0`. The profile that ships must be the profile that was run. So the seat's lines of C1, C2, C7, C9 and C11 are run again on both systems, together with "C4, one attempt". Until they pass, `CODEX_OPEN.seats` stays `false`.
+
+**The manual rows are owed again.** The runs below with a manual profile were made while that profile had `approval_policy = "on-request"` and `sandbox_mode = "workspace-write"`. It now has `never` and `danger-full-access` (#2407). So every manual line of C1, C2, C3, C4, C5, C6, C7 and C11 is run again on both systems. The one exception is "Asks before it writes outside the worktree" in C1, whose test still runs with the two old settings. #2398 has the runs.
 
 | Row | Question | Test | Profile | System | Codex version | Date | Result |
 |---|---|---|---|---|---|---|---|
@@ -390,7 +393,7 @@ Linux, Codex 0.180.0, 2026-12-26, manual:
 
 ### `PermissionRequest`
 
-From `c1::manual_asks_before_it_writes_outside_the_worktree`, and `c5` when it passes.
+From `c1::manual_asks_before_it_writes_outside_the_worktree`, which turns approvals on itself, and `c5` when it passes.
 
 Linux, Codex 0.180.0, 2026-12-26, manual:
 
@@ -553,7 +556,7 @@ Codex 0.180.0 with the model `gpt-6.3-astra`, on macOS and on Linux (foundry-w4)
 
 Codex 0.180.0, with the tests of `f57ba7277`, on macOS and on Linux (foundry-w4). `FOUNDRY_CODEX_CONTRACT_HOME` named a folder signed in with a ChatGPT plan, and `FOUNDRY_CODEX_CONTRACT_KEY` was not set, so only the six tests that use the folder ran, one at a time. A plan's limit was not tried. Both systems gave the same results: 4 passed and 2 failed.
 
-**A manual session on a plan works as AP11 says.** It started with no question, wrote in the worktree without asking, and asked before it wrote outside. The question arrived as `PermissionRequest`.
+**A manual session on a plan works as AP11 says.** It started with no question, wrote in the worktree without asking, and asked before it wrote outside. The question arrived as `PermissionRequest`. That run had the old profile, with `on-request` and `workspace-write`. A manual session now asks only when a person or the repo turns approvals on.
 
 **What failed:**
 
