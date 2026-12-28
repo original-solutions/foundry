@@ -1579,3 +1579,97 @@ mod factory_build_install {
         }
     }
 }
+
+mod agy_event {
+    use super::*;
+    use serde_json::{Value, json};
+    use std::path::Path;
+
+    fn agy_event(home: &tempfile::TempDir, folder: &Path, source: &str, input: &[u8]) -> Output {
+        let folder = folder.to_str().unwrap();
+        let curl = home.path().join("no-curl-settings");
+        let mut child = isolated(
+            &[
+                "agy-event",
+                "--session-dir",
+                folder,
+                "--curl",
+                curl.to_str().unwrap(),
+                source,
+            ],
+            home,
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("foundryd runs");
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        child.wait_with_output().unwrap()
+    }
+
+    fn assert_ran(out: &Output, printed: &str) {
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), printed, "{out:?}");
+    }
+
+    #[test]
+    fn a_hook_and_a_status_each_add_a_line_with_a_start_time_and_exit_0() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let hook = json!({"hookEventName": "Stop", "conversationId": "c"});
+        let status = json!({"agent_state": "tool_use", "tool_confirmation_pending": true});
+
+        let ran = agy_event(&home, folder.path(), "hook", hook.to_string().as_bytes());
+        assert_ran(&ran, "{}");
+        let ran = agy_event(
+            &home,
+            folder.path(),
+            "status",
+            status.to_string().as_bytes(),
+        );
+        assert_ran(&ran, "");
+
+        let journal = std::fs::read_to_string(folder.path().join("events.jsonl")).unwrap();
+        let lines: Vec<Value> = journal
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2, "{journal}");
+        assert_eq!(lines[0]["hook_event_name"], "Stop");
+        assert_eq!(lines[0]["session_id"], "c");
+        assert_eq!(lines[1]["agent_state"], "tool_use");
+        assert_eq!(lines[1]["tool_confirmation_pending"], true);
+        for line in &lines {
+            assert!(line["started"].as_u64() > Some(0), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_missing_folder_and_input_it_cannot_read_exit_0_and_write_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let missing = folder.path().join("missing");
+        for (source, good, printed) in [
+            ("hook", r#"{"hookEventName":"Stop"}"#, "{}"),
+            ("status", r#"{"agent_state":"idle"}"#, ""),
+        ] {
+            assert_ran(
+                &agy_event(&home, &missing, source, good.as_bytes()),
+                printed,
+            );
+            for bad in [b"".as_slice(), b"not json", b"\xff{"] {
+                assert_ran(&agy_event(&home, folder.path(), source, bad), printed);
+            }
+        }
+        assert!(!missing.exists());
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn help_does_not_list_it() {
+        let out = foundryd(&["--help"]);
+        assert!(out.status.success(), "{out:?}");
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("agy-event"));
+    }
+}

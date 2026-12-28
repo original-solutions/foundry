@@ -1,5 +1,9 @@
+use std::fs::{File, Metadata, OpenOptions};
 use std::io;
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::Path;
+
+use nix::libc;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Plain {
@@ -57,6 +61,62 @@ pub(crate) fn is_missing_or_a_link(error: &io::Error) -> bool {
         error.kind(),
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
     ) || error.raw_os_error() == Some(nix::libc::ELOOP)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Access {
+    Read,
+    Append,
+}
+
+pub(crate) fn open_plain(path: &Path, access: Access) -> io::Result<File> {
+    open_plain_after(path, access, || ())
+}
+
+pub(crate) fn open_plain_after(
+    path: &Path,
+    access: Access,
+    between: impl FnOnce(),
+) -> io::Result<File> {
+    let looked = match std::fs::symlink_metadata(path) {
+        Ok(looked) => {
+            must_be_plain(&looked)?;
+            Some(looked)
+        }
+        Err(error) if access == Access::Append && error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    between();
+    let file = OpenOptions::new()
+        .read(true)
+        .append(access == Access::Append)
+        .create_new(looked.is_none())
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let opened = file.metadata()?;
+    must_be_plain(&opened)?;
+    if looked.is_some_and(|looked| identity(&looked) != identity(&opened)) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the file was swapped while it was opened",
+        ));
+    }
+    Ok(file)
+}
+
+fn must_be_plain(metadata: &Metadata) -> io::Result<()> {
+    if metadata.is_file() && metadata.nlink() == 1 {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "not a regular file with one name",
+    ))
+}
+
+pub(crate) fn identity(metadata: &Metadata) -> (u64, u64) {
+    (metadata.dev(), metadata.ino())
 }
 
 #[cfg(test)]
