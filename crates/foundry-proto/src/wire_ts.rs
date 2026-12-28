@@ -411,6 +411,7 @@ fn sent() -> Vec<UiMessage> {
             acting: Some(mac),
             capabilities: [(mac, Capabilities::of(PROTOCOL))].into(),
             accounts: vec![account(mac), account(vps)],
+            hosts_withheld: true,
         },
         UiMessage::State {
             protocol: PROTOCOL,
@@ -423,6 +424,7 @@ fn sent() -> Vec<UiMessage> {
             acting: None,
             capabilities: BTreeMap::new(),
             accounts: vec![],
+            hosts_withheld: false,
         },
         UiMessage::Record {
             protocol: PROTOCOL,

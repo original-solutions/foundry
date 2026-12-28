@@ -1,5 +1,8 @@
+use std::ffi::OsStr;
 use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -28,6 +31,24 @@ pub enum Ran {
     },
     TimedOut,
     NotStarted(std::io::Error),
+}
+
+pub(crate) fn program_file(command: &[String], search: Option<&OsStr>) -> Option<PathBuf> {
+    let name = command.first()?;
+    let candidate = if name.contains('/') {
+        PathBuf::from(name)
+    } else {
+        std::env::split_paths(search?)
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .map(|dir| dir.join(name))
+            .find(|path| executable(path))?
+    };
+    std::fs::canonicalize(candidate).ok()
+}
+
+fn executable(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
 pub fn kill_group(child: &mut Child) {
