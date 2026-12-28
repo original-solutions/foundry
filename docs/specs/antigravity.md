@@ -17,7 +17,7 @@ A person who has only a Google plan cannot start a session in Foundry. They can 
 
 ## Out
 
-- Council seats, factory builds, scheduled tasks and any other start with nobody at the terminal. S7 and S8 of the shape are still `unknown` for `agy`, and AP-Q2 is not confirmed.
+- Council seats, factory builds, scheduled tasks and any other start that no person makes. A session that a person starts runs without asking (AG5), and that does not open these. S7 and S8 of the shape are still `unknown` for `agy`, and AP-Q2 is not confirmed.
 - More than one Google account on a machine (AG1).
 - A Gemini API key as an account.
 - Gemini CLI. Foundry does not support it.
@@ -114,7 +114,7 @@ A status that is not known does not refuse a start: `agy` asks for the sign-in i
 
 ## Google's terms
 
-Read on 2026-12-22, and quoted in agent-providers.md under "Google". They forbid using Antigravity's credentials outside its own runtime, and sharing one entitlement between people. They permit "running the unmodified Antigravity harness through its supported interfaces", and name a third-party user interface, hooks and settings among them. This spec uses the unmodified `agy`, its flags, its hooks and its status line command, with a person at the terminal. Foundry never reads the sign-in. The person who starts a session uses the account of the machine's user, so a fleet that several people share must not run Antigravity on one person's plan. `docs/guide/` says so.
+Read on 2026-12-22, and quoted in agent-providers.md under "Google". They forbid using Antigravity's credentials outside its own runtime, and sharing one entitlement between people. They permit "running the unmodified Antigravity harness through its supported interfaces", and name a third-party user interface, hooks and settings among them. This spec uses the unmodified `agy`, its flags, its hooks and its status line command. A person starts each session and can open its terminal at any time, but nobody approves its calls and nobody has to be watching (AG5). **The reading still holds without approvals.** The words quoted there permit the harness through its supported interfaces, "using the Antigravity CLI in headless mode" among them, and set no condition that a person approves a call. `--dangerously-skip-permissions` is `agy`'s own flag. The words do not say "unattended", so a start that no person makes is still AP-Q2, and stays out. This is an engineer's reading, not legal advice. Foundry never reads the sign-in. The person who starts a session uses the account of the machine's user, so a fleet that several people share must not run Antigravity on one person's plan. `docs/guide/` says so.
 
 ## Tests
 
@@ -153,7 +153,7 @@ For G9, `not produced` is neither a pass nor a failure. The cases with a slow re
 
 | Risk | What limits it |
 |---|---|
-| **The agent can change its own hooks and journal.** `--add-dir` puts the session folder in the workspace, and in a run on 2026-12-27 `agy` edited its `hooks.json` without asking | A manual session only, with a person at it. The commands run as the same user as `agy`, so it gains no new rights. The harm is that session's own state being wrong. This is a reason why builds are out |
+| **The agent can change its own hooks and journal.** `--add-dir` puts the session folder in the workspace, and in a run on 2026-12-27 `agy` edited its `hooks.json` without asking | Nothing stops it, and nobody is asked first (AG5). It can happen only in a session that a person started. The commands run as the same user as `agy`, so it gains no new rights. The harm is that session's own state being wrong: it can then fail to show that it waits for the person or is done, and nobody may be watching the terminal to notice. This is a reason why builds are out |
 | The agent renames or copies a sign-in file to a name that Foundry opens, or swaps one in between the look and the open (AG8). Foundry would then open it | No check stops this, since `agy` and Foundry run as the same user. The agent can already read that file itself. The daemon and the transcript read keep, log and show nothing from a line that they cannot parse, and the reporter prints `lessons.json` only when it has AG10's form |
 | `agy` updates itself, and a new version changes a field | An unknown value changes no state. The contract tests are run again when a session's state looks wrong, and the page records the version |
 | `SSH_CONNECTION=1` makes `agy`, and tools it runs, think they are in an SSH session | Only on a Linux machine where nothing else works. It may stop working in a later version, and the row then says "Signed out" |
@@ -177,8 +177,9 @@ For G9, `not produced` is neither a pass nor a failure. The cases with a slow re
 1. The status line command counts as a source of session state, for Antigravity only (AG7).
 2. Foundry's reporter reads the last line of an Antigravity transcript, and nothing more (AG9).
 3. A machine has one Google account, and Foundry cannot disable or remove it. A resume uses whichever account is signed in then (AG1). Only the guide says that one person's plan is for that person.
-4. In a manual session the agent can change its own hooks (Risks).
+4. In a manual session the agent can change its own hooks, without asking (Risks).
 5. Foundry never opens a sign-in file by itself, and refuses a link to one. An agent that renames or copies one into Foundry's path can still make Foundry open it (Risks).
+6. An Antigravity session makes every edit and runs every command without asking for approval, with no sandbox and with the rights of the user that `agy` runs as (AG5, Risks). Tom decided this on 2026-12-28.
 
 ## The cut
 
