@@ -108,12 +108,15 @@ async function rewritesHeld(page: Page, rewrite: (held: MachineHeld) => MachineH
 
 const withoutAgents = (page: Page) => rewritesHeld(page, (held) => ({ ...held, agents: [], unread_agents: [] }));
 
+const others = (held: MachineHeld) => ({
+  agents: (held.agents ?? []).filter((agent) => agent.provider !== "antigravity"),
+  unread_agents: (held.unread_agents ?? []).filter((provider) => provider !== "antigravity"),
+});
+
+const withoutAntigravity = (page: Page) => rewritesHeld(page, (held) => ({ ...held, ...others(held) }));
+
 const withAntigravity = (page: Page) =>
-  rewritesHeld(page, (held) => ({
-    ...held,
-    agents: [...(held.agents ?? []).filter((agent) => agent.provider !== "antigravity"), { provider: "antigravity", version: "1.6.4", signed_in: true }],
-    unread_agents: (held.unread_agents ?? []).filter((provider) => provider !== "antigravity"),
-  }));
+  rewritesHeld(page, (held) => ({ ...held, ...others(held), agents: [...others(held).agents, { provider: "antigravity", version: "1.6.4", signed_in: true }] }));
 
 test.describe("the model picker's notes on a phone on its side", () => {
   test.use({ viewport: { width: 667, height: 375 } });
@@ -144,32 +147,65 @@ test.describe("the model picker's notes on a phone on its side", () => {
   });
 });
 
-test.describe("the model picker's three providers on a phone on its side", () => {
+async function newSessionPicker(page: Page, name: string) {
+  await page.goto(`${process.env.FOUNDRY_E2E_URL}/`);
+  await page.keyboard.press("ControlOrMeta+k");
+  await page.getByRole("dialog", { name: "Jump to" }).waitFor();
+  await page.keyboard.type(name);
+  await page.keyboard.press("Tab");
+  await page.getByRole("option", { name: new RegExp(`^New session in ${name}`) }).click();
+  return await openPicker(page, sessionTrigger(page));
+}
+
+const columns = (providers: Locator) => providers.evaluateAll((buttons) => new Set(buttons.map((button) => button.getBoundingClientRect().left)).size);
+
+async function threeModelRowsUnder(popover: Locator, providers: Locator) {
+  for (const provider of await providers.all()) {
+    await expect(provider).toBeInViewport({ ratio: 1 });
+    expect(await provider.evaluate((button) => button.scrollWidth - button.clientWidth), "the name wider than its button").toBeLessThanOrEqual(0);
+  }
+  await expect(popover.getByRole("textbox", { name: "Search models" })).toBeInViewport({ ratio: 1 });
+  await expect(popover.getByRole("group", { name: "Models" }).getByRole("button").nth(2)).toBeInViewport({ ratio: 1 });
+}
+
+test.describe("the model picker's providers on a phone on its side", () => {
   test.use({ viewport: { width: 667, height: 375 } });
 
-  test("are whole above the search and three model rows, on a machine with Codex and Antigravity", async ({ page, request }, testInfo) => {
+  test("are whole above the search and three model rows, and in a column on a larger screen", async ({ page, request }, testInfo) => {
     const name = "model-picker-providers";
     const workspace = await addWorkspace(request, name);
     try {
       await withAntigravity(page);
-      await page.goto(`${process.env.FOUNDRY_E2E_URL}/`);
-      await page.keyboard.press("ControlOrMeta+k");
-      await page.getByRole("dialog", { name: "Jump to" }).waitFor();
-      await page.keyboard.type(name);
-      await page.keyboard.press("Tab");
-      await page.getByRole("option", { name: new RegExp(`^New session in ${name}`) }).click();
-      const popover = await openPicker(page, sessionTrigger(page));
+      const popover = await newSessionPicker(page, name);
       await insideViewport(page, popover);
       const providers = popover.getByRole("group", { name: "Provider" }).getByRole("button");
       await expect(providers).toHaveText(["Claude", "Codex", "Antigravity"]);
       await expect(popover.getByText(/ is not installed on /)).toHaveCount(0);
       await page.screenshot({ path: testInfo.outputPath("picker-667x375.png") });
-      for (const provider of await providers.all()) {
-        await expect(provider).toBeInViewport({ ratio: 1 });
-        expect(await provider.evaluate((button) => button.scrollWidth - button.clientWidth), "the name wider than its button").toBeLessThanOrEqual(0);
+      await threeModelRowsUnder(popover, providers);
+      for (const viewport of [
+        { width: 667, height: 421 },
+        { width: 768, height: 375 },
+      ]) {
+        await page.setViewportSize(viewport);
+        await expect.poll(() => columns(providers), `one column at ${viewport.width} × ${viewport.height}`).toBe(1);
       }
-      await expect(popover.getByRole("textbox", { name: "Search models" })).toBeInViewport({ ratio: 1 });
-      await expect(popover.getByRole("group", { name: "Models" }).getByRole("button").nth(2)).toBeInViewport({ ratio: 1 });
+    } finally {
+      await request.post(api(`/api/workspaces/${workspace}/archive`), { data: { force: true } });
+    }
+  });
+
+  test("stay in a column beside the note, on a machine with Codex and no Antigravity", async ({ page, request }) => {
+    const name = "model-picker-two-providers";
+    const workspace = await addWorkspace(request, name);
+    try {
+      await withoutAntigravity(page);
+      const popover = await newSessionPicker(page, name);
+      const providers = popover.getByRole("group", { name: "Provider" }).getByRole("button");
+      await expect(providers).toHaveText(["Claude", "Codex"]);
+      await expect(popover.getByText("Antigravity is not installed on")).toBeInViewport({ ratio: 1 });
+      expect(await columns(providers)).toBe(1);
+      await threeModelRowsUnder(popover, providers);
     } finally {
       await request.post(api(`/api/workspaces/${workspace}/archive`), { data: { force: true } });
     }
