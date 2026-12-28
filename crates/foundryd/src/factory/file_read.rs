@@ -6,8 +6,8 @@ use crate::factory::worker::{FactoryFile, FileRead};
 use crate::plain_file::plain_file;
 
 const RECEIPT_CAP: usize = 256 * 1024;
-const TEXT_CAP: u64 = 1024 * 1024;
-const TEXTS_CAP: u64 = 3 * 1024 * 1024;
+const TEXT_CAP: u64 = 16 * 1024 * 1024;
+const TEXTS_CAP: u64 = 64 * 1024 * 1024;
 const NAMED_CAP: usize = 500;
 const GIT_LIMIT: Duration = Duration::from_secs(30);
 const READ_LIMIT: Duration = Duration::from_secs(60);
@@ -152,7 +152,7 @@ async fn read_at(
                 total += size;
                 read.push((path, object));
             }
-            let texts = blob_texts(git, worktree, &read).await?;
+            let texts = blob_skips(git, worktree, &read).await?;
             found
                 .texts
                 .extend(read.into_iter().map(|(path, _)| path).zip(texts));
@@ -164,7 +164,7 @@ async fn read_at(
     Ok(found)
 }
 
-async fn blob_texts(
+async fn blob_skips(
     git: &Git,
     worktree: &Path,
     blobs: &[(String, String)],
@@ -192,7 +192,8 @@ async fn blob_texts(
     for (_, object) in blobs {
         let text = batch_blob(&mut rest, object)
             .ok_or(ReadError::Failed("a git call answered what was not asked"))?;
-        texts.push(String::from_utf8_lossy(text).into_owned());
+        let text = String::from_utf8_lossy(text);
+        texts.push(receipt::skip_token(&text).unwrap_or("").to_owned());
     }
     Ok(texts)
 }
@@ -1010,7 +1011,10 @@ mod tests {
         async fn a_receipt_citing_a_large_test_file_is_checked_by_its_skips_not_its_size() {
             let ignored = Verdict::Rejected(vec![receipt::Rejection {
                 criterion: Some("One.".to_owned()),
-                block: None,
+                block: Some(
+                    "criterion: One.\ntest: tests/big.rs\nimplementation: src/a.rs\nresult: pass"
+                        .to_owned(),
+                ),
                 reason: Reason::Ignored("tests/big.rs".to_owned()),
             }]);
             for (last, token, expected) in [

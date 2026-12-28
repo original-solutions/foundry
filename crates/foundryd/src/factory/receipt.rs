@@ -372,14 +372,18 @@ fn suite_test_reason(path: &str, attempt: &Attempt) -> Option<Reason> {
     })
 }
 
-fn skips(text: &str) -> bool {
-    text.lines().any(|line| {
+pub(crate) fn skip_token(text: &str) -> Option<&'static str> {
+    text.lines().find_map(|line| {
         let line = line.trim_start();
-        SKIP_TOKENS.iter().any(|token| {
+        SKIP_TOKENS.into_iter().find(|token| {
             line.strip_prefix(token)
                 .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
         })
     })
+}
+
+fn skips(text: &str) -> bool {
+    skip_token(text).is_some()
 }
 
 pub fn read_only_session_wrote(started_at: &str, head: Option<&str>, status: &[String]) -> bool {
