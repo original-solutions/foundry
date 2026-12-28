@@ -146,6 +146,7 @@ mod a_gate_that_waits_on_its_host {
             url: seen.last_pr.unwrap().url,
             session: session_id(&seen.thread_id.unwrap()).unwrap(),
             read: None,
+            issue_body: std::cell::OnceCell::new(),
             slot_wait: std::cell::Cell::new(None),
         };
         let req = Log::read(&events).gates.reqs.last().cloned().unwrap();
@@ -179,6 +180,7 @@ mod a_gate_that_waits_on_its_host {
             url: seen.last_pr.unwrap().url,
             session: session_id(&seen.thread_id.unwrap()).unwrap(),
             read: None,
+            issue_body: std::cell::OnceCell::new(),
             slot_wait: std::cell::Cell::new(None),
         };
         let req = Log::read(&events).gates.reqs.last().cloned().unwrap();
