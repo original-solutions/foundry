@@ -2859,3 +2859,39 @@ mod rig {
         }
     }
 }
+
+mod shared_helpers {
+    use super::*;
+
+    #[test]
+    fn a_shown_text_has_no_short_github_token_or_google_key() {
+        for start in ["ghp_", "AIza"] {
+            let key = format!("{start}abcdefghijkl");
+            assert!(key.len() < 40);
+            assert_eq!(
+                printable(&format!("key={key}, and {start}")),
+                format!("key=<removed>, and {start}")
+            );
+        }
+    }
+
+    #[test]
+    fn a_key_with_a_percent_code_or_stars_is_removed_whole() {
+        for key in ["xai-0123456789ab%2Ftail", "sk-proj-********tail"] {
+            assert_eq!(printable(&format!("it said {key}")), "it said <removed>");
+        }
+    }
+
+    #[test]
+    fn a_terminal_that_takes_nothing_more_ends_the_send_after_ten_seconds() {
+        let (ours, _theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        ours.set_nonblocking(true).unwrap();
+        let ours = File::from(OwnedFd::from(ours));
+        let started = Instant::now();
+        let ended = send_all(&ours, &vec![b'a'; 16 << 20]).unwrap_err();
+        assert_eq!(ended.kind(), io::ErrorKind::TimedOut);
+        let took = started.elapsed();
+        assert!(took >= Duration::from_secs(10), "{took:?}");
+        assert!(took < Duration::from_secs(20), "{took:?}");
+    }
+}
