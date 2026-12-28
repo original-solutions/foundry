@@ -3390,6 +3390,54 @@ mod tests {
         }
 
         #[test]
+        fn a_slot_given_after_the_place_in_the_queue_is_written_again_still_counts() {
+            for exit in exits() {
+                let seen = queued_then(vec![
+                    step(20 * MINUTE, "gate-queued 1 gate 2000"),
+                    step(50 * MINUTE, &exit),
+                ]);
+                assert_eq!(seen.worked_ms, 12 * MINUTE, "{exit}");
+                assert_eq!(seen.working_since, Some(50 * MINUTE), "{exit}");
+            }
+        }
+
+        #[test]
+        fn a_slot_given_while_the_session_is_at_work_leaves_its_clock_running() {
+            for exit in exits() {
+                let seen = queued_then(vec![
+                    at_work(30 * MINUTE),
+                    step(50 * MINUTE, &exit),
+                    step(51 * MINUTE, "turn-read 2"),
+                ]);
+                assert_eq!(seen.worked_ms, 12 * MINUTE, "{exit}");
+                assert_eq!(seen.working_since, Some(30 * MINUTE), "{exit}");
+            }
+        }
+
+        #[test]
+        fn a_gate_that_moves_on_after_its_slot_is_given_keeps_the_clock_running() {
+            for (first, next) in exits().iter().flat_map(|a| exits().map(|b| (a.clone(), b))) {
+                let seen = queued_then(vec![step(50 * MINUTE, &first), step(55 * MINUTE, &next)]);
+                assert_eq!(seen.worked_ms, 12 * MINUTE, "{first}, {next}");
+                assert_eq!(seen.working_since, Some(50 * MINUTE), "{first}, {next}");
+            }
+        }
+
+        #[test]
+        fn a_gate_that_never_queued_leaves_the_clock_running() {
+            for exit in exits() {
+                let seen = seen_of(&[
+                    line(0, "claimed", json!({})),
+                    moved(0, "ready", "triage"),
+                    moved(0, "triage", "building"),
+                    step(12 * MINUTE, &exit),
+                ]);
+                assert_eq!(seen.worked_ms, 0, "{exit}");
+                assert_eq!(seen.working_since, Some(0), "{exit}");
+            }
+        }
+
+        #[test]
         fn a_slot_that_frees_leaves_a_clock_held_before_the_queue_held() {
             for exit in exits() {
                 for (before, worked) in [(vec![], 10), (vec![at_work(30 * MINUTE)], 30)] {
