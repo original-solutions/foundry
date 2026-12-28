@@ -1,7 +1,9 @@
 import { skipToken, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, type RefObject, useEffect, useRef } from "react";
-import { closable, dismissable, leaveItem, RETRY_SENT, retryable, retryItem, sendItem, settle, type AttentionItem, type AttentionKind } from "../attention/attention";
+import { closable, leaveItem, RETRY_SENT, retryable, retryItem, sendItem, type AttentionItem, type AttentionKind } from "../attention/attention";
+import { closeTerminal } from "../api";
+import { DismissButton } from "../Dismissal";
 import { issueNumber } from "../factory";
 import { type MachineView, numbered, resumesHere, type SettledSession, settledUntil } from "../fleet";
 import type { HeldDraft, HeldRetry } from "../generated/wire";
@@ -63,7 +65,8 @@ function useSettle<V>(mutationKey: string[], run: (vars: V) => Promise<void>, do
 
 type Act =
   | { key: string; does: "open"; terminal: string }
-  | { key: string; does: "retry" | "close" | "dismiss" | "send" | "edit" | "leave"; item: AttentionItem }
+  | { key: string; does: "retry" | "send" | "edit" | "leave"; item: AttentionItem }
+  | { key: string; does: "close"; terminal: string }
   | { key: string; does: "changes"; workspace: string }
   | { key: string; does: "resume"; session: SettledSession; run: () => Promise<boolean> }
   | { key: string; does: "goes"; goes: Goes; machine: string; project: string | null };
@@ -130,8 +133,7 @@ function actsOf(card: Placed, item: AttentionItem | undefined, shown: HeldDraft 
   if (item && retry) acts.push({ act: { key: `retry ${item.id}`, does: "retry", item }, primary: true });
   if (changes) acts.push(changes);
   if (item && row?.goes) acts.push({ act: { key: `goes ${row.goes} ${item.machine}`, does: "goes", goes: row.goes, machine: item.machine, project: item.project }, primary: true });
-  if (item && closable(item)) acts.push({ act: { key: `close ${item.id}`, does: "close", item }, primary: false });
-  if (item && dismissable(item)) acts.push({ act: { key: `dismiss ${item.id}`, does: "dismiss", item }, primary: false });
+  if (item && closable(item)) acts.push({ act: { key: `close ${item.id}`, does: "close", terminal: item.terminal }, primary: false });
   return acts;
 }
 
@@ -321,7 +323,7 @@ export function NeedActions({ card, now, drafts = true, second = false }: { card
   const { openChanges } = useShell();
   const client = useQueryClient();
   const mutationKey = needKey(card);
-  const settling = useSettle(mutationKey, settle);
+  const closing = useSettle(mutationKey, closeTerminal);
   const retriedKey = [RETRIED, ...mutationKey];
   const retried = useQuery<string[]>({ queryKey: retriedKey, queryFn: skipToken }).data ?? [];
   const retrying = useSettle(mutationKey, async (item: AttentionItem) => {
@@ -356,7 +358,8 @@ export function NeedActions({ card, now, drafts = true, second = false }: { card
     if (button.isConnected && lostFocus()) button.focus();
   }, [busy, last]);
   const resume = useRunResume(card.run?.held ? card.run.item : undefined, card.resumable === true);
-  if (acts.length === 0 && !resume.offered && !sent && draft.said === null && (drafts || failed === null)) return null;
+  const reasons = card.reasons ?? [];
+  if (acts.length === 0 && reasons.length === 0 && !resume.offered && !sent && draft.said === null && (drafts || failed === null)) return null;
   const resumeAt = acts.findIndex(({ act }) => act.does === "retry" || act.does === "send") + 1;
   const button = ({ act, primary }: (typeof acts)[number]) => {
     const className = look(primary);
@@ -399,24 +402,28 @@ export function NeedActions({ card, now, drafts = true, second = false }: { card
       case "goes":
         return <GoesLink key={act.key} goes={act.goes} machine={act.machine} project={act.project} className={className} primary={primary} onClick={forgetSent} />;
       case "close":
-      case "dismiss":
         return (
           <button key={act.key} type="button" disabled={busy} onClick={(event) => {
               pressed.current = event.currentTarget;
               forgetSent();
-              settling.mutate(act.item);
+              closing.mutate(act.terminal);
             }} className={className} data-primary={primary || undefined}>
-            {act.does === "close" ? "Close terminal" : "Dismiss"}
+            Close terminal
           </button>
         );
     }
   };
   return (
     <div className="flex flex-col gap-1 pt-1">
-      <div data-actions className="flex flex-wrap gap-1.5 max-md:gap-2">
-        {acts.slice(0, resumeAt).map(button)}
-        <ResumeButton resume={resume} className={look(false)} />
-        {acts.slice(resumeAt).map(button)}
+      <div className="flex flex-wrap gap-1.5 max-md:gap-2">
+        {(acts.length > 0 || resume.offered) && (
+          <div data-actions className="contents">
+            {acts.slice(0, resumeAt).map(button)}
+            <ResumeButton resume={resume} className={look(false)} />
+            {acts.slice(resumeAt).map(button)}
+          </div>
+        )}
+        {reasons.length > 0 && <DismissButton cards={reasons} project={card.project !== undefined} className={look(false)} />}
       </div>
       <ResumePanel resume={resume} look="flow" />
       {failed && (

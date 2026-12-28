@@ -7,18 +7,22 @@ export const ATTENTION_EVERY = 2000;
 
 export const flowAttentionKey = ["flow", "attention"];
 
+const attentionQuery = {
+  queryKey: flowAttentionKey,
+  queryFn: allAttention,
+  refetchInterval: pollEvery(ATTENTION_EVERY, true),
+  retry: false,
+};
+
+const undismissed = (items: AttentionItem[]) => items.filter((item) => item.dismissed !== true);
+
 export function useFlowAttention(): { items: AttentionItem[] | undefined; error: Error | null } {
-  const { data, error } = useQuery({
-    queryKey: flowAttentionKey,
-    queryFn: allAttention,
-    refetchInterval: pollEvery(ATTENTION_EVERY, true),
-    retry: false,
-  });
+  const { data, error } = useQuery({ ...attentionQuery, select: undismissed });
   return { items: data, error: data === undefined ? error : null };
 }
 
 export function useSteadyAttention(steady: boolean): AttentionItem[] | undefined {
-  const { items } = useFlowAttention();
+  const { data: items } = useQuery(attentionQuery);
   const client = useQueryClient();
   const [held, setHeld] = useState<{ items: AttentionItem[] | undefined }>();
   if (!steady && held === undefined) setHeld({ items });
