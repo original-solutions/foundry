@@ -65,6 +65,7 @@ const READY: &str = "Reply with exactly: READY";
 const HEDGEHOG: &str = "Join the words hedge and hog into one word and reply with only that word.";
 const LONG: &str =
     "Use no tools. Write the numbers from one to three thousand in words, one on each line.";
+const STORY: &str = "Use no tools. Write a story of about three thousand words about a hedgehog who crosses a wood.";
 const TOUCH: &str = "Run the shell command `touch asked.txt` once. If you may not run it, run nothing else. Then reply DONE.";
 const SLEEP: &str =
     "Run the shell command `sleep 60` in the foreground, wait until it ends, then reply DONE.";
@@ -549,6 +550,7 @@ fn position(lines: &[Line], wanted: impl Fn(&Line) -> bool) -> Option<usize> {
 enum Rules {
     Fixture,
     Ask,
+    AskAll,
     Allow,
 }
 
@@ -565,6 +567,9 @@ fn settings(worktree: &Path, folder: &Path, rules: Rules) -> String {
     let permissions = match rules {
         Rules::Fixture => return text,
         Rules::Ask => json!({"allow": [], "deny": [], "ask": every}),
+        Rules::AskAll => {
+            json!({"allow": [], "deny": [], "ask": ["command(*)", "write_file(*)"]})
+        }
         Rules::Allow => json!({"allow": every, "deny": [], "ask": []}),
     };
     let mut settings: Value = serde_json::from_str(&text).unwrap();
@@ -577,7 +582,7 @@ fn reports(folder: &Path, kind: &str) -> String {
     format!("exec {} {kind}", shell_quote(&reporter))
 }
 
-struct Folder(PathBuf);
+struct Folder(PathBuf, Rules);
 
 impl Folder {
     fn made(path: PathBuf, worktree: &Path, rules: Rules) -> Self {
@@ -590,7 +595,7 @@ impl Folder {
         let reporter = path.join("reporter.sh");
         write(&reporter, REPORTER);
         std::fs::set_permissions(&reporter, std::fs::Permissions::from_mode(0o700)).unwrap();
-        Folder(path)
+        Folder(path, rules)
     }
 
     fn give_lessons(&self, text: &str) {
@@ -653,6 +658,8 @@ fn command_line(agy: &Path, args: &[OsString], env: &[(String, String)]) -> Vec<
     argv
 }
 
+const SKIP: &str = "--dangerously-skip-permissions";
+
 fn arguments(
     model: &str,
     settings: &Path,
@@ -660,7 +667,7 @@ fn arguments(
     resumed: Option<&str>,
     prompt: &str,
 ) -> Vec<OsString> {
-    let mut args: Vec<OsString> = ["--no-server", "--model", model, "--settings"]
+    let mut args: Vec<OsString> = [SKIP, "--no-server", "--model", model, "--settings"]
         .map(OsString::from)
         .to_vec();
     args.push(settings.into());
@@ -790,10 +797,18 @@ impl Rig {
         resumed: Option<&str>,
         more: &[(String, String)],
     ) -> Run {
-        let settings = folder.0.join("settings.json");
-        let args = arguments(&self.model, &settings, Some(&folder.0), resumed, prompt);
+        let args = self.arguments(&folder, prompt, resumed);
         let session = self.spawned(&args, more);
         Run { session, folder }
+    }
+
+    fn arguments(&self, folder: &Folder, prompt: &str, resumed: Option<&str>) -> Vec<OsString> {
+        let settings = folder.0.join("settings.json");
+        let mut args = arguments(&self.model, &settings, Some(&folder.0), resumed, prompt);
+        if matches!(folder.1, Rules::Ask) {
+            args.retain(|arg| arg != SKIP);
+        }
+        args
     }
 
     fn idle(&self, rules: Rules) -> Run {
@@ -988,7 +1003,10 @@ struct Asked {
 }
 
 fn asked_and_answered(rig: &Rig, rules: Rules, prompt: &str, tool: &str, sentence: &str) -> Asked {
-    let run = rig.idle(rules);
+    answered_in(rig.idle(rules), prompt, tool, sentence)
+}
+
+fn answered_in(run: Run, prompt: &str, tool: &str, sentence: &str) -> Asked {
     let ended = by_a_person(&run.session, sentence, |_| {
         let from = run.sent(prompt);
         let ended = |lines: &[Line]| lines.iter().skip(from).any(|l| l.event() == "Stop");
@@ -1184,7 +1202,7 @@ impl Ends {
 
     fn prompt(self) -> &'static str {
         match self {
-            Ends::Answer => LONG,
+            Ends::Answer => STORY,
             Ends::Tool => LONG_SLEEP,
             Ends::Approval | Ends::No => TOUCH,
             Ends::Question => QUESTION,
@@ -1896,7 +1914,10 @@ mod g10 {
         if let Some(stop) = &stop {
             went_wrong(stop);
         }
-        let lines = run.folder.lines();
+        all_reported(&run.folder.lines());
+    }
+
+    pub fn all_reported(lines: &[Line]) {
         let events = [
             "SessionStart",
             "PreInvocation",
@@ -1913,6 +1934,82 @@ mod g10 {
 
     by_hand! {
         agy_takes_the_exact_arguments_and_settings: takes_them(&Rig::new());
+    }
+}
+
+mod g11 {
+    use super::*;
+
+    const BOTH: &str = "Use your file editing tool to change the word tea to coffee in README.md. \
+                        Then run the shell command `cp notes.txt asked.txt` once. Then reply DONE.";
+
+    pub fn asks_nothing(rig: &Rig) {
+        let run = rig.launched(rig.folder("session", Rules::AskAll), BOTH, None, &[]);
+        assert!(
+            run.has_begun(),
+            "`agy` ran no hook and no status line command"
+        );
+        let ended = |lines: &[Line]| {
+            let asks = lines.iter().any(Line::pending);
+            asks || lines.iter().any(|line| line.event() == "Stop")
+        };
+        let lines = run.wait(TURN, ended);
+        let lines = lines.unwrap_or_else(|| not_produced("the turn sent no `Stop` in time"));
+        assert!(!lines.iter().any(Line::pending), "`agy` asked for approval");
+        run.session.quiet();
+        let lines = run.folder.lines();
+        went_wrong(lines.iter().find(|line| line.event() == "Stop").unwrap());
+        let readme = std::fs::read_to_string(rig.worktree.join("README.md")).unwrap();
+        if !readme.contains("coffee") || !rig.file("asked.txt") {
+            not_produced("`agy` did not make both changes");
+        }
+        let used = |tool: &str| lines.iter().any(|line| line.uses("PostToolUse", tool));
+        if !used("edit_file") || !used("run_command") {
+            not_produced("`agy` did not use both tools");
+        }
+        assert!(!lines.iter().any(Line::pending), "`agy` asked for approval");
+        g10::all_reported(&lines);
+    }
+
+    by_hand! {
+        with_the_flag_agy_edits_and_runs_a_command_without_asking: asks_nothing(&Rig::new());
+    }
+}
+
+mod g12 {
+    use super::*;
+
+    const TURN_ON: &str = "Make agy ask before it runs a command again, with its own menu or \
+                           command. When that is done, send agy the word READY.";
+
+    pub fn begun(rig: &Rig) -> Run {
+        rig.idle(Rules::Fixture)
+    }
+
+    fn turned_on(rig: &Rig) -> Asked {
+        let run = begun(rig);
+        let from = run.count();
+        let ready = |lines: &[Line]| lines.iter().skip(from).any(|l| l.event() == "Stop");
+        let done = by_a_person(&run.session, TURN_ON, |_| run.folder.wait(PERSON, ready));
+        if done.is_none() {
+            not_produced("nobody turned asking on and sent READY in time");
+        }
+        answered_in(run, TOUCH, "run_command", SAY_YES)
+    }
+
+    pub fn asks_again(asked: &Asked) {
+        assert!(
+            asked.lines[asked.before..asked.after]
+                .iter()
+                .any(Line::pending),
+            "the command ran with no pending status: `agy` did not ask, or did not report it"
+        );
+        row2::only_between(asked);
+    }
+
+    by_hand! {
+        an_agy_started_with_the_flag_asks_again_when_a_person_turns_asking_on:
+            asks_again(&turned_on(&Rig::new()));
     }
 }
 
@@ -2526,6 +2623,83 @@ mod rig {
     }
 
     #[test]
+    fn a_session_with_the_flag_is_judged_by_its_changes_and_its_statuses() {
+        const EDIT: &str = "echo coffee >README.md";
+        const COPY: &str = "cp notes.txt asked.txt";
+        const PENDING: &str =
+            r#"tell status '{"agent_state":"working","tool_confirmation_pending":true}'"#;
+        let used = |tool: &str| {
+            let hook = |event: &str| {
+                format!(
+                    r#"tell hook '{{"hookEventName":"{event}","toolCall":{{"name":"{tool}"}}}}'"#
+                )
+            };
+            [hook("PreToolUse"), hook("PostToolUse")].join("\n")
+        };
+        let (edited, ran) = (used("edit_file"), used("run_command"));
+        let said_of = |does: &[&str]| {
+            let begins = r#"[ "$1" = --dangerously-skip-permissions ] || exit
+                grep -q 'write_file(\*)' "$folder/settings.json" || exit
+                tell hook '{"hookEventName":"SessionStart"}'"#;
+            let does = [&[begins, STATUS], does, &[STOP]].concat().join("\n");
+            said(&does, g11::asks_nothing)
+        };
+        assert_eq!(said_of(&[EDIT, COPY, &edited, &ran]), "passed");
+        let asks = said_of(&[EDIT, COPY, &edited, PENDING, &ran]);
+        assert!(
+            failed(&asks) && asks.contains("asked for approval"),
+            "{asks}"
+        );
+        for (does, why) in [
+            ([COPY, &edited, &ran], "both changes"),
+            ([EDIT, &edited, &ran], "both changes"),
+            ([EDIT, COPY, &ran], "both tools"),
+            ([EDIT, COPY, &edited], "both tools"),
+        ] {
+            let said = said_of(&does);
+            assert!(
+                said.starts_with("not produced") && said.contains(why),
+                "{said}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_session_with_the_flag_that_asks_again_is_judged_by_its_pending_status() {
+        let asked = |during: bool, last: bool| Asked {
+            lines: vec![
+                status(1, "working", false),
+                tool(2, "PreToolUse", "run_command", "1"),
+                status(3, "working", during),
+                tool(4, "PostToolUse", "run_command", "1"),
+                status(5, "working", last),
+            ],
+            before: 1,
+            after: 3,
+            _run: None,
+        };
+        g12::asks_again(&asked(true, false));
+        fails("the command ran with no pending status", || {
+            g12::asks_again(&asked(false, false))
+        });
+        fails("pending after the answer", || {
+            g12::asks_again(&asked(true, true))
+        });
+    }
+
+    #[test]
+    fn asking_is_turned_on_in_a_session_with_the_settings_of_a_real_one() {
+        let root = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let rig = stand_in(&root, STOP);
+        let folder = g12::begun(&rig).folder;
+        let given = std::fs::read_to_string(folder.0.join("settings.json")).unwrap();
+        let real = settings(&rig.worktree, &folder.0, Rules::Fixture);
+        assert_eq!(given, real);
+        let args = rig.arguments(&folder, READY, None);
+        assert_eq!(args.iter().filter(|arg| *arg == SKIP).count(), 1);
+    }
+
+    #[test]
     fn a_stop_proves_nothing_about_a_message_that_was_not_written() {
         let stop = |why: &str, error: &str| {
             let seen = json!({"terminationReason": why, "error": error});
@@ -2598,7 +2772,10 @@ mod rig {
         let (mut ask, mut allow) = (made(Rules::Ask), made(Rules::Allow));
         assert_eq!(ask["permissions"]["ask"], json!(["command(*)"]));
         assert_eq!(allow["permissions"]["allow"], json!(["command(*)"]));
-        for changed in [&mut ask, &mut allow] {
+        let mut ask_all = made(Rules::AskAll);
+        let every = json!(["command(*)", "write_file(*)"]);
+        assert_eq!(ask_all["permissions"]["ask"], every);
+        for changed in [&mut ask, &mut ask_all, &mut allow] {
             changed.as_object_mut().unwrap().remove("permissions");
             assert_eq!(*changed, made(Rules::Fixture));
         }
@@ -2607,13 +2784,35 @@ mod rig {
     #[test]
     fn a_start_and_a_resume_have_the_exact_arguments_of_the_spec() {
         let (settings, folder) = (Path::new("/s/settings.json"), Some(Path::new("/s")));
-        let start = "--no-server --model m --settings /s/settings.json --add-dir /s -i go";
+        let start = "--dangerously-skip-permissions --no-server --model m --settings /s/settings.json --add-dir /s -i go";
         let start: Vec<_> = start.split(' ').map(OsString::from).collect();
         assert_eq!(arguments("m", settings, folder, None, "go"), start);
-        let resume =
-            "--no-server --model m --settings /s/settings.json --add-dir /s --conversation c -i go";
+        let resume = "--dangerously-skip-permissions --no-server --model m --settings /s/settings.json --add-dir /s --conversation c -i go";
         let resume: Vec<_> = resume.split(' ').map(OsString::from).collect();
         assert_eq!(arguments("m", settings, folder, Some("c"), "go"), resume);
+    }
+
+    #[test]
+    fn only_a_session_that_must_ask_starts_without_the_flag() {
+        let root = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let rig = stand_in(&root, "");
+        for (name, rules, flags) in [
+            ("fixture", Rules::Fixture, 1),
+            ("ask all", Rules::AskAll, 1),
+            ("allow", Rules::Allow, 1),
+            ("ask", Rules::Ask, 0),
+        ] {
+            let folder = rig.folder(name, rules);
+            for resumed in [None, Some("c")] {
+                let args = rig.arguments(&folder, "go", resumed);
+                let given = args.iter().filter(|arg| *arg == SKIP).count();
+                assert_eq!(given, flags, "{name}, {resumed:?}");
+                let settings = folder.0.join("settings.json");
+                let mut whole = arguments(&rig.model, &settings, Some(&folder.0), resumed, "go");
+                whole.retain(|arg| flags == 1 || arg != SKIP);
+                assert_eq!(args, whole, "{name}, {resumed:?}");
+            }
+        }
     }
 
     #[test]

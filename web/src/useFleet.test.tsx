@@ -1,7 +1,8 @@
 import { act, render, screen } from "@testing-library/react";
 import { useSyncExternalStore } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AnyRecord, MachineSample, UiMessage } from "./api";
+import type { AnyRecord, HostSession, MachineSample, ManualWorkspace, UiMessage } from "./api";
+import type { FleetState } from "./fleet";
 import { sample, settings, workspace, ME } from "./test-fixtures";
 import { FakeSocket } from "./test-utils";
 import { useFleet } from "./useFleet";
@@ -325,6 +326,65 @@ describe("useFleet", () => {
       vi.advanceTimersByTime(10);
     });
     expect(records.at(-1)).toEqual([...fresh, after]);
+  });
+
+  describe("relay records waiting in a burst when a full state arrives inside the window", () => {
+    const relay = (session: string): HostSession => ({
+      session,
+      generation: 1,
+      owner: ME,
+      workspace: "m1",
+      project: "p1",
+      task: { kind: "manual" },
+      state: "working",
+      offset: 0,
+      prompts: 1,
+      steps: { launch: 1, capture: 0, kill: 0, wake: 0 },
+      keyboard: { holder: "person" },
+      power: "asleep",
+    });
+    const manual: ManualWorkspace = { workspace: "m1", owner: ME, name: "scratch", project: "p1", branch: "scratch", source: "tpl", power: "asleep" };
+    const relayRecords = (sessions: HostSession[], workspaces: ManualWorkspace[]): string => JSON.stringify({ type: "host_records", protocol: 1, sessions, workspaces } satisfies UiMessage);
+    const withheld = (records: AnyRecord[]): string => JSON.stringify({ type: "state", protocol: 1, records, settings: settings(), hosts_withheld: true } satisfies UiMessage);
+
+    const heldAfter = (last: string) => {
+      const seen: FleetState[] = [];
+      function RelayProbe() {
+        seen.push(useFleet().state);
+        return null;
+      }
+      render(<RelayProbe />);
+      const socket = FakeSocket.last();
+      act(() => socket.open());
+      act(() => socket.deliver(stateMessage([])));
+      act(() => {
+        socket.deliver(relayRecords([relay("s1")], []));
+        vi.advanceTimersByTime(10);
+      });
+      act(() => {
+        socket.deliver(JSON.stringify({ type: "record", protocol: 1, record: workspace(ME, "w5", "five") } satisfies UiMessage));
+        socket.deliver(JSON.stringify({ type: "record", protocol: 1, record: workspace(ME, "w6", "six") } satisfies UiMessage));
+        socket.deliver(relayRecords([relay("s1"), relay("s2")], [manual]));
+        socket.deliver(last);
+        vi.advanceTimersByTime(10);
+      });
+      return seen.at(-1)!;
+    };
+
+    it("are kept when the state withholds relay records, and the other waiting messages are dropped", () => {
+      const fresh = [workspace(ME, "w1", "a")];
+      const state = heldAfter(withheld(fresh));
+      expect(state.hostSessions).toEqual([relay("s1"), relay("s2")]);
+      expect(state.hostWorkspaces).toEqual([manual]);
+      expect(state.hostsWithheld).toBe(true);
+      expect(state.records).toEqual(fresh);
+    });
+
+    it("are dropped when the state withholds nothing, as the daemon sends them again after it", () => {
+      const state = heldAfter(stateMessage([]));
+      expect(state.hostSessions).toBeUndefined();
+      expect(state.hostWorkspaces).toBeUndefined();
+    });
   });
 
   it("keeps the link object stable across record updates and coalesces rapid record bursts", () => {

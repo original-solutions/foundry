@@ -17,6 +17,7 @@ export interface FleetState {
   acting?: string;
   hostSessions?: HostSession[];
   hostWorkspaces?: ManualWorkspace[];
+  hostsWithheld?: boolean;
   accounts?: AccountRecord[];
   protocols?: Record<string, number>;
   protocol?: number;
@@ -63,13 +64,15 @@ export function apply(state: FleetState, message: UiMessage): FleetState {
         accounts: message.accounts,
         protocols: message.protocols,
         protocol: message.protocol,
+        hostsWithheld: message.hosts_withheld,
+        ...(message.hosts_withheld && { hostSessions: state.hostSessions, hostWorkspaces: state.hostWorkspaces }),
       };
     case "held":
       return { ...state, held: { ...state.held, [message.machine]: message.held } };
     case "factory_status":
       return { ...state, factory: { ...state.factory, [message.status.project]: message.status } };
     case "host_records":
-      return { ...state, hostSessions: message.sessions, hostWorkspaces: message.workspaces };
+      return { ...state, hostSessions: message.sessions, hostWorkspaces: message.workspaces, hostsWithheld: undefined };
     case "settings":
       return { ...state, settings: message.settings, acting: message.acting ?? state.acting };
     case "record":
