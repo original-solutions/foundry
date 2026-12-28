@@ -38,10 +38,12 @@ const EVENT_NAMES: [(Hook, &str); 10] = [
     (Hook::PreSkillShellCommand, "PreSkillShellCommand"),
 ];
 
+pub const INTERRUPT: &str = "Interrupt";
+
 const CODEX_ONLY_EVENT_NAMES: [(Hook, &str); 3] = [
     (Hook::PreModelRequest, "PreModelRequest"),
     (Hook::PostModelRequest, "PostModelRequest"),
-    (Hook::Interrupt, "Interrupt"),
+    (Hook::Interrupt, INTERRUPT),
 ];
 
 /// A Claude Code hook event.
@@ -78,6 +80,7 @@ pub enum Hook {
     CodexPermissionRequest,
     CodexSessionEnd,
     IdlePrompt,
+    GrokQuestion,
     /// Any event the session state does not depend on.
     Other,
 }
@@ -157,7 +160,9 @@ pub fn at_rest_after(hook: Hook, payload: &serde_json::Value) -> Option<bool> {
                     .any(|task| is_at_work(task) && !is_ambient(task))
             }) && list("session_crons").is_none_or(|crons| crons.is_empty()),
         ),
-        Hook::UserPromptSubmit | Hook::PreToolUse | Hook::PostToolUse => Some(false),
+        Hook::UserPromptSubmit | Hook::PreToolUse | Hook::PostToolUse | Hook::GrokQuestion => {
+            Some(false)
+        }
         _ => None,
     }
 }
@@ -234,7 +239,7 @@ pub fn next_state(state: SessionState, event: Event) -> SessionState {
             | Hook::PreModelRequest
             | Hook::PreToolUse
             | Hook::PostToolUse => Working,
-            Hook::CodexPermissionRequest => WaitingForYou,
+            Hook::CodexPermissionRequest | Hook::GrokQuestion => WaitingForYou,
             // A session that is idle, or waits on a question already, is not waiting on a new
             // one: the question it waits on stays.
             Hook::Notification if matches!(state, Starting | Working | Stuck) => WaitingForYou,
@@ -1075,5 +1080,33 @@ mod grok_idle_prompt {
         for state in [Starting, Working, WaitingForYou, Idle, Stuck] {
             assert_eq!(next_state(state, Event::Hook(hook)), state);
         }
+    }
+}
+
+#[cfg(test)]
+mod grok_question {
+    use SessionState::*;
+
+    use super::*;
+
+    #[test]
+    fn a_live_session_waits_for_the_person_even_when_it_was_idle() {
+        for state in [Starting, Working, WaitingForYou, Idle, Stuck] {
+            let next = next_state(state, Event::Hook(Hook::GrokQuestion));
+            assert_eq!(next, WaitingForYou, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn a_session_that_is_over_or_out_of_reach_stays_so() {
+        for state in [Finished, Failed, Unreachable] {
+            assert_eq!(next_state(state, Event::Hook(Hook::GrokQuestion)), state);
+        }
+    }
+
+    #[test]
+    fn the_session_is_not_at_rest() {
+        let payload = serde_json::json!({});
+        assert_eq!(at_rest_after(Hook::GrokQuestion, &payload), Some(false));
     }
 }

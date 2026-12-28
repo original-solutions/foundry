@@ -2,13 +2,11 @@ use std::collections::HashSet;
 
 use serde_json::{Map, Value};
 
-use super::state::{Hook, IDLE_KIND};
+use super::state::{Hook, IDLE_KIND, INTERRUPT};
 
 const QUESTIONS: [&str; 2] = ["ask_user_question", "AskQuestion"];
 
 const ASKED: &str = "Grok asks a question";
-
-const INTERRUPT: &str = "Interrupt";
 
 const UNKNOWN: &str = "unknown";
 
@@ -47,8 +45,10 @@ impl GrokEvents {
             Hook::SessionStart => Some(self.started(&payload)),
             Hook::UserPromptSubmit => Some(self.prompted(&payload)),
             Hook::PreToolUse if asks(&payload) => {
+                self.turn_ended = false;
                 self.wait(Asker::Main);
-                Some(asked(common(Hook::Notification, &payload), ASKED))
+                let given = common(Hook::Notification, &payload);
+                Some((Hook::GrokQuestion, saying(given, ASKED)))
             }
             Hook::PreToolUse | Hook::PostToolUse => self.used_a_tool(event, &payload),
             Hook::Notification => self.notified(&payload),
@@ -133,7 +133,7 @@ impl GrokEvents {
             "permission_prompt" => {
                 self.wait(Asker::Main);
                 let message = text(payload, "message").unwrap_or("Grok asks for approval");
-                Some(asked(given, message))
+                Some((Hook::Notification, saying(given, message)))
             }
             IDLE_KIND => {
                 if self.waits.is_empty() {
@@ -166,7 +166,8 @@ impl GrokEvents {
         match event {
             Hook::PreToolUse if asks(payload) => {
                 self.wait(asker.unwrap_or(Asker::Main));
-                Some(asked(self.for_a_subagent(Hook::Notification), ASKED))
+                let given = self.for_a_subagent(Hook::Notification);
+                Some((Hook::Notification, saying(given, ASKED)))
             }
             Hook::SessionStart
             | Hook::UserPromptSubmit
@@ -215,9 +216,9 @@ fn asks(payload: &Value) -> bool {
     text(payload, "tool_name").is_some_and(|tool| QUESTIONS.contains(&tool))
 }
 
-fn asked(mut given: Map<String, Value>, message: &str) -> (Hook, Value) {
+fn saying(mut given: Map<String, Value>, message: &str) -> Value {
     given.insert("message".into(), message.into());
-    (Hook::Notification, given.into())
+    given.into()
 }
 
 fn named(hook: Hook) -> Map<String, Value> {
@@ -596,7 +597,7 @@ mod tests {
                     assert_eq!(
                         session.translate(before_tool(tool)),
                         Some((
-                            Hook::Notification,
+                            Hook::GrokQuestion,
                             common("Notification", json!({"message": "Grok asks a question"}))
                         ))
                     );
@@ -1046,8 +1047,10 @@ mod tests {
         fn a_replaced_conversation_takes_its_waits_with_it() {
             let mut session = Session::working();
             session.take(of_subagent(A, question()));
-            session.take(of_conversation(OTHER, session_start()));
+            let started = of_conversation(OTHER, session_start());
+            assert_eq!(session.take(started), WaitingForYou);
             assert_eq!(session.hook(of_subagent(A, answered())), None);
+            assert_eq!(session.take(run_command()), Working);
         }
 
         #[test]
@@ -1098,6 +1101,57 @@ mod tests {
             assert_eq!(session.state, WaitingForYou);
             assert_eq!(session.take(command_ran()), WaitingForYou);
             assert_eq!(session.take(of_subagent(A, answered())), Working);
+        }
+    }
+
+    mod a_question_of_the_main_agent_after_its_turn_ended {
+        use super::*;
+
+        #[test]
+        fn it_waits_for_the_person_until_it_is_answered_made_up_failures_included() {
+            for report in reports_with_a_made_up_failure("p1") {
+                let mut session = Session::working();
+                assert_eq!(session.take(report), Idle);
+                assert_eq!(session.take(question()), WaitingForYou);
+                assert_eq!(session.take(idle_prompt()), WaitingForYou);
+                assert_eq!(session.take(answered()), Working);
+            }
+        }
+
+        #[test]
+        fn it_waits_after_an_idle_prompt_too() {
+            let mut session = Session::working();
+            assert_eq!(session.take(idle_prompt()), Idle);
+            assert_eq!(session.take(question()), WaitingForYou);
+            assert_eq!(session.take(answered()), Working);
+        }
+
+        #[test]
+        fn it_is_not_at_rest_though_the_turn_before_it_was() {
+            let mut session = Session::working();
+            let ended = with(stop("p1"), json!({"backgroundTasks": []}));
+            let (hook, given) = session.translate(ended).unwrap();
+            assert_eq!(at_rest_after(hook, &given), Some(true));
+            let (hook, given) = session.translate(question()).unwrap();
+            assert_eq!(at_rest_after(hook, &given), Some(false));
+        }
+
+        #[test]
+        fn it_shows_that_the_turn_runs_so_a_subagents_question_counts_again() {
+            let mut session = Session::working();
+            session.take(stop("p1"));
+            session.take(question());
+            session.take(of_subagent(A, question()));
+            assert_eq!(session.take(answered()), WaitingForYou);
+            assert_eq!(session.take(of_subagent(A, answered())), Working);
+        }
+
+        #[test]
+        fn it_waits_when_it_comes_first_after_a_restart_of_the_daemon() {
+            let mut session = Session::new();
+            session.state = Idle;
+            assert_eq!(session.take(question()), WaitingForYou);
+            assert_eq!(session.take(answered()), Working);
         }
     }
 
