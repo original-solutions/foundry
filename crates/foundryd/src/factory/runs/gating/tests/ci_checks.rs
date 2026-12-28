@@ -2211,6 +2211,19 @@ mod cancel_ci_on_send_back {
     }
 
     #[test]
+    fn a_second_attempt_that_conflicts_before_its_checks_cancels_nothing_more() {
+        let (mut rig, run, hub) = waiting();
+        checks(&hub, HEAD, "completed", Some("failure"));
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+        hub.set_head(MOVED);
+        hub.set_mergeable("CONFLICTING");
+        reported_again(&mut rig, &run, &hub, 2);
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 2 });
+        assert!(has_step(&rig, &run, "gate-failing 2 conflict"));
+        assert_eq!(actions(&hub), cancelled_at_head());
+    }
+
+    #[test]
     fn the_send_back_goes_before_the_cancel() {
         let (rig, run, hub) = waiting();
         checks(&hub, HEAD, "completed", Some("failure"));
@@ -2276,6 +2289,35 @@ mod cancel_ci_on_send_back {
         );
         assert_eq!(flow.go(), GateStep::Resuming { attempt: 1 });
         assert!(has_step(&flow.rig, &flow.run, "gate-failing 1 review"));
+        assert_eq!(actions(&flow.hub), cancelled_at_head());
+    }
+
+    #[test]
+    fn an_arbiters_ruling_a_resume_takes_cancels_nothing_more() {
+        let mut flow = Flow::ci();
+        running(&flow.hub);
+        placed(&mut flow.rig, &flow.run, 1);
+        flow.show(SessionState::Finished);
+        flow.rig.worker.on_factory_file(Ok(receipt(PASSING)));
+        assert_eq!(flow.go(), GateStep::Running);
+        assert_eq!(flow.go(), GateStep::Running);
+        let step = flow.finishes(ReviewState::Done, Some(result(10, "open", 1, (1, 0))));
+        assert_eq!(step, GateStep::SentBack { attempt: 1 });
+        view_at(
+            &mut flow.rig,
+            &flow.run,
+            SessionState::Finished,
+            None,
+            None,
+            2,
+        );
+        let message = messages::arbiter_ruled(HEAD, "", &[], &[], "/body.md");
+        let step = flow
+            .rig
+            .ctx()
+            .send_ruling_back(&flow.run, 1, 2, message)
+            .unwrap();
+        assert_eq!(step, GateStep::Resuming { attempt: 1 });
         assert_eq!(actions(&flow.hub), cancelled_at_head());
     }
 
