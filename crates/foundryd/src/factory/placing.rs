@@ -951,8 +951,8 @@ fn not_held(view: &dyn FleetView, machine: MachineId, who: &For<'_>, need: Need)
         Need::Run | Need::Gate | Need::Thread { .. } => {}
     }
     let runs_claude = match need {
-        Need::Run | Need::Gate | Need::GateSession => true,
-        Need::Council | Need::Shadow => who.claude_seats,
+        Need::Run | Need::Gate | Need::GateSession | Need::Council => true,
+        Need::Shadow => who.claude_seats,
         _ => false,
     };
     if runs_claude {
@@ -966,6 +966,11 @@ fn not_held(view: &dyn FleetView, machine: MachineId, who: &For<'_>, need: Need)
         why.extend(sandbox_reason(held));
     }
     (!why.is_empty()).then(|| why.join(", "))
+}
+
+pub fn codex_seats_wait(view: &dyn FleetView, who: &For<'_>, machine: MachineId) -> Option<String> {
+    let held = view.held(Target::Machine(machine))?;
+    who.codex_seat_reason(view, machine, held, Need::Council)
 }
 
 fn no_factory_account(
@@ -3592,7 +3597,7 @@ mod tests {
         }
 
         #[test]
-        fn a_council_is_checked_for_each_agent_its_seats_use_and_for_no_other() {
+        fn a_council_is_checked_for_claude_and_a_shadow_council_only_when_a_seat_uses_it() {
             let (codex, claude, both) = (
                 MachineId::random(),
                 MachineId::random(),
@@ -3618,7 +3623,6 @@ mod tests {
             };
             let without_codex = "claude: Codex is not installed on claude.".to_owned();
             for need in NEEDS {
-                assert_eq!(on(codex, &all, need), Ok(()), "{need:?}");
                 assert_eq!(on(codex, &one, need), Err(vec![format!("codex: {old}")]));
                 assert_eq!(on(codex, &none, need), Err(vec![format!("codex: {old}")]));
                 assert_eq!(on(claude, &all, need), Err(vec![without_codex.clone()]));
@@ -3628,6 +3632,12 @@ mod tests {
                     assert_eq!(on(both, settings, need), Ok(()), "{need:?}");
                 }
             }
+            assert_eq!(on(codex, &all, Need::Shadow), Ok(()));
+            assert_eq!(
+                on(codex, &all, Need::Council),
+                Err(vec![format!("codex: {old}")]),
+                "the gate session of a council runs on Claude"
+            );
         }
 
         #[test]

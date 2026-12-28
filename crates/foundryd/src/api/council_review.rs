@@ -115,6 +115,8 @@ pub(crate) trait CouncilHost: Send + Sync + 'static {
         first: Message,
     ) -> BoxFuture<'static, Result<SessionId, Refused>>;
 
+    fn codex_ready(&self) -> BoxFuture<'static, Result<(), Refused>>;
+
     fn look(&self, session: SessionId, turn: u64) -> BoxFuture<'static, Look>;
 
     fn send(&self, session: SessionId, message: Message) -> BoxFuture<'static, Result<(), Unsent>>;
@@ -232,6 +234,16 @@ impl CouncilHost for LiveCouncil {
                 })
                 .await
                 .map_err(|failed| refused(failed, provider))
+        })
+    }
+
+    fn codex_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
+        let sessions = self.sessions.clone();
+        Box::pin(async move {
+            sessions
+                .codex_seat_ready()
+                .await
+                .map_err(|error| refused(Failed::Session(error), Provider::Codex))
         })
     }
 
@@ -704,7 +716,7 @@ impl Job {
             Ok(seen) => seen,
             Err(why) => return could(CouncilNoRun::Unprepared, why, None),
         };
-        let mut opened: Vec<(CouncilSeatStart, SessionId)> = Vec::new();
+        let mut asked: Vec<&CouncilSeatStart> = Vec::new();
         for lens in CouncilLens::ALL {
             let Some(seat) = self.start.seats.iter().find(|seat| seat.lens == lens) else {
                 return could(
@@ -713,6 +725,26 @@ impl Job {
                     None,
                 );
             };
+            asked.push(seat);
+        }
+        let on_codex = |seat: &&CouncilSeatStart| seat.provider == Provider::Codex;
+        if asked.iter().any(on_codex) {
+            match self.host.codex_ready().await {
+                Ok(()) => {}
+                Err(Refused::Account(reason)) => return CouncilReviewRead::Waits { reason },
+                Err(Refused::Other(why)) => {
+                    return could(
+                        CouncilNoRun::StartFailed,
+                        format!("a Codex seat's account was not read: {why}"),
+                        None,
+                    );
+                }
+            }
+        }
+        asked.sort_by_key(on_codex);
+        let mut opened: Vec<(CouncilSeatStart, SessionId)> = Vec::new();
+        for seat in asked {
+            let lens = seat.lens;
             let brief = match seat.provider {
                 Provider::Codex => match tokio::fs::canonicalize(worktree).await {
                     Ok(whole) => council::codex_brief(lens, &whole),
@@ -745,6 +777,7 @@ impl Job {
                 }
             }
         }
+        opened.sort_by_key(|(seat, _)| seat.lens as u8);
         let sessions: Vec<SessionId> = opened.iter().map(|(_, session)| *session).collect();
         let begun = Instant::now();
         let cap = begun + self.cap;
@@ -1000,6 +1033,10 @@ pub(crate) mod test_hosts {
             Box::pin(async { Err(Refused::Other("no workspace".to_owned())) })
         }
 
+        fn codex_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
+            Box::pin(async { Ok(()) })
+        }
+
         fn look(&self, _session: SessionId, _turn: u64) -> BoxFuture<'static, Look> {
             Box::pin(async { Look::Gone })
         }
@@ -1039,6 +1076,10 @@ pub(crate) mod test_hosts {
             first: Message,
         ) -> BoxFuture<'static, Result<SessionId, Refused>> {
             Unfound.start(workspace, start, first)
+        }
+
+        fn codex_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
+            Unfound.codex_ready()
         }
 
         fn look(&self, session: SessionId, turn: u64) -> BoxFuture<'static, Look> {
@@ -1480,6 +1521,7 @@ mod tests {
         copies: PathBuf,
         facts_limit: usize,
         scripts: Vec<Script>,
+        codex: Option<Refused>,
         seen: Mutex<Seen>,
     }
 
@@ -1492,11 +1534,25 @@ mod tests {
         }
 
         fn limited(repo: &Repo, scripts: Vec<Script>, facts_limit: usize) -> Scripted {
+            Scripted::of(repo, scripts, facts_limit, None)
+        }
+
+        fn without_codex(repo: &Repo, scripts: Vec<Script>, codex: Refused) -> Scripted {
+            Scripted::of(repo, scripts, FACTS_LIMIT, Some(codex))
+        }
+
+        fn of(
+            repo: &Repo,
+            scripts: Vec<Script>,
+            facts_limit: usize,
+            codex: Option<Refused>,
+        ) -> Scripted {
             Scripted(Arc::new(Inner {
                 worktree: repo.path.clone(),
                 copies: repo.copies(),
                 facts_limit,
                 scripts,
+                codex,
                 seen: Mutex::default(),
             }))
         }
@@ -1572,6 +1628,11 @@ mod tests {
                 seen.started.push((session, start, first));
                 Ok(session)
             })
+        }
+
+        fn codex_ready(&self) -> BoxFuture<'static, Result<(), Refused>> {
+            let refused = self.0.codex.clone();
+            Box::pin(async move { refused.map_or(Ok(()), Err) })
         }
 
         fn look(&self, session: SessionId, turn: u64) -> BoxFuture<'static, Look> {
@@ -1771,7 +1832,8 @@ mod tests {
 
             assert!(matches!(done, CouncilReviewRead::Done(_)), "{done:?}");
             let worktree = std::fs::canonicalize(&repo.path).unwrap();
-            let started = host.started();
+            let mut started = host.started();
+            started.sort_by_key(|(_, start, _)| start.lens as u8);
             for ((_, start, first), lens) in started.iter().zip(CouncilLens::ALL) {
                 let (provider, brief) = if lens == CouncilLens::ALL[1] {
                     (Provider::Codex, council::codex_brief(lens, &worktree))
@@ -1780,6 +1842,128 @@ mod tests {
                 };
                 assert_eq!(start.provider, provider);
                 assert_eq!(*first, Message::new(council::SEAT_LINE.to_owned(), brief));
+            }
+        }
+
+        mod mixed_accounts {
+            use super::*;
+
+            fn codex_on(repo: &Repo, lenses: &[CouncilLens]) -> CouncilReviewStart {
+                let mut start = start(repo);
+                for seat in &mut start.seats {
+                    if lenses.contains(&seat.lens) {
+                        seat.provider = Provider::Codex;
+                    }
+                }
+                start
+            }
+
+            async fn read_of(
+                host: &Scripted,
+                repo: &Repo,
+                start: CouncilReviewStart,
+            ) -> CouncilReviewRead {
+                let limit = Duration::from_secs(20);
+                review_of(host, repo, start, limit, limit).await.1
+            }
+
+            fn waits(reason: &str) -> CouncilReviewRead {
+                CouncilReviewRead::Waits {
+                    reason: reason.to_owned(),
+                }
+            }
+
+            #[tokio::test]
+            async fn no_seat_starts_while_the_account_of_a_codex_seat_is_refused() {
+                for at in 0..CouncilLens::ALL.len() {
+                    let repo = repo();
+                    let host = Scripted::without_codex(
+                        &repo,
+                        vec![answers(yes(), None); 3],
+                        Refused::Account("ours is at its limit".to_owned()),
+                    );
+                    let start = codex_on(&repo, &CouncilLens::ALL[at..=at]);
+
+                    let read = read_of(&host, &repo, start).await;
+
+                    assert_eq!(read, waits("ours is at its limit"));
+                    assert!(host.started().is_empty(), "the Codex seat is {at}");
+                }
+            }
+
+            #[tokio::test]
+            async fn an_account_that_cannot_be_read_starts_no_seat_and_is_start_failed() {
+                let repo = repo();
+                let host = Scripted::without_codex(
+                    &repo,
+                    vec![answers(yes(), None); 3],
+                    Refused::Other("the store is gone".to_owned()),
+                );
+                let start = codex_on(&repo, &CouncilLens::ALL[1..2]);
+
+                let read = read_of(&host, &repo, start).await;
+
+                assert_eq!(
+                    read,
+                    could(
+                        CouncilNoRun::StartFailed,
+                        "a Codex seat's account was not read: the store is gone".to_owned(),
+                        None,
+                    )
+                );
+                assert!(host.started().is_empty());
+            }
+
+            #[tokio::test]
+            async fn a_council_with_no_codex_seat_asks_nothing_of_codex() {
+                let repo = repo();
+                let host = Scripted::without_codex(
+                    &repo,
+                    vec![answers(yes(), None); 3],
+                    Refused::Account("no key".to_owned()),
+                );
+
+                let read = read_of(&host, &repo, start(&repo)).await;
+
+                assert!(matches!(read, CouncilReviewRead::Done(_)), "{read:?}");
+            }
+
+            #[tokio::test]
+            async fn a_refused_claude_account_starts_no_codex_seat_that_comes_before_it() {
+                let repo = repo();
+                let refused = Script {
+                    start: Some(Refused::Account("signed out".to_owned())),
+                    ..Script::default()
+                };
+                let host = Scripted::new(&repo, vec![refused]);
+                let start = codex_on(&repo, &CouncilLens::ALL[..2]);
+
+                let read = read_of(&host, &repo, start).await;
+
+                assert_eq!(read, waits("signed out"));
+                assert!(host.started().is_empty());
+            }
+
+            #[tokio::test]
+            async fn each_verdict_stays_with_its_lens_when_a_codex_seat_comes_first() {
+                let repo = repo();
+                let nth = |at: usize| format!("Started at {at}. {}", yes());
+                let scripts = (0..3).map(|at| answers(nth(at), None)).collect();
+                let host = Scripted::new(&repo, scripts);
+                let start = codex_on(&repo, &CouncilLens::ALL[..1]);
+
+                let read = read_of(&host, &repo, start).await;
+
+                let CouncilReviewRead::Done(done) = read else {
+                    panic!("{read:?}");
+                };
+                let said: Vec<(CouncilLens, String)> = done
+                    .seats
+                    .into_iter()
+                    .map(|seat| (seat.lens, seat.turn_one))
+                    .collect();
+                let [first, second, third] = CouncilLens::ALL;
+                assert_eq!(said, [(first, nth(2)), (second, nth(0)), (third, nth(1))]);
             }
         }
 

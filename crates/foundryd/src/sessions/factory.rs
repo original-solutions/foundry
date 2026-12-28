@@ -1500,6 +1500,14 @@ impl Sessions {
             .await
     }
 
+    pub async fn codex_seat_ready(&self) -> Result<(), SessionError> {
+        self.inner
+            .login
+            .choose_codex_for_factory_work(false)
+            .await
+            .map(drop)
+    }
+
     pub fn seat_reads_refused(&self, session: SessionId) -> u32 {
         if !lock(&self.inner.factory).seats.contains_key(&session) {
             return 0;
