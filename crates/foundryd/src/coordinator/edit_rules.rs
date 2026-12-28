@@ -196,16 +196,18 @@ pub(super) fn codex_listing_refusal(
     name: &str,
     protocol: Option<u16>,
 ) -> Result<Option<String>, StoreError> {
-    let needs = if held_builds_codex(held).is_some() {
+    let builds = held_builds_codex(held).is_some();
+    let seat = has_codex_seat(&held.council);
+    let needs = if builds {
         CODEX_BUILDS_SINCE
-    } else if has_codex_seat(&held.council) {
+    } else if seat {
         CODEX_SEATS_SINCE
-    } else if holds_codex(store, held)? {
-        AGENT_PROVIDERS_SINCE
     } else {
-        return Ok(None);
+        AGENT_PROVIDERS_SINCE
     };
-    if protocol.is_some_and(|speaks| speaks >= needs) {
+    if protocol.is_some_and(|speaks| speaks >= needs)
+        || !(builds || seat || holds_codex(store, held)?)
+    {
         return Ok(None);
     }
     Ok(Some(format!(
