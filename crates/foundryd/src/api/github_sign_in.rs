@@ -7,9 +7,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router, middleware};
 
-use super::accounts::refused;
+use super::accounts::{refused, still_open};
 use super::{Api, carry, error, parse_id};
-use crate::github_sign_in::{Cancelled, SignInError, SignIns};
+use crate::accounts::Cancelled;
+use crate::github_sign_in::{SignInError, SignIns};
 
 pub fn router(api: Api, sign_ins: SignIns) -> Router {
     bare(sign_ins).layer(middleware::from_fn_with_state(api, carry::carry))
@@ -87,9 +88,62 @@ async fn cancel(
     match sign_ins.cancel(sign_in).await {
         Cancelled::Unknown => unknown(sign_in),
         Cancelled::Ended => StatusCode::OK.into_response(),
+        Cancelled::StillOpen => still_open(),
         Cancelled::TooLate => error(
             StatusCode::CONFLICT,
             "it is too late to cancel this sign-in: its account signed in, and this machine is storing its token or has stored it".into(),
         ),
+    }
+}
+
+#[cfg(test)]
+mod cancel_route {
+    use foundry_proto::ids::MachineId;
+
+    use super::*;
+    use crate::github_sign_in::a_terminal_that_sticks::Rig;
+    use crate::github_sign_in::{NOT_FINISHED, Outcome};
+
+    async fn cancelled(
+        rig: &Rig,
+        machine: MachineId,
+        sign_in: uuid::Uuid,
+    ) -> (StatusCode, axum::body::Bytes) {
+        let path = Path((machine.to_string(), sign_in.to_string()));
+        let response = cancel(State(Arc::new(rig.sign_ins.clone())), path).await;
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, body)
+    }
+
+    #[tokio::test]
+    async fn a_terminal_that_stays_open_is_a_500_and_the_next_cancel_ends_it() {
+        let rig = Rig::new();
+        let me = rig.sign_ins.me();
+        let (id, _) = rig.sign_ins.start().await.unwrap();
+        rig.terminal.sticks(true);
+
+        let (status, body) = cancelled(&rig, me, id).await;
+
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body["error"],
+            "the sign-in's terminal could not be closed; cancel it again"
+        );
+        assert!(rig.terminal.is_open());
+        rig.terminal.sticks(false);
+
+        let (status, body) = cancelled(&rig, me, id).await;
+        assert_eq!((status, body.len()), (StatusCode::OK, 0));
+        assert!(!rig.terminal.is_open());
+        assert_eq!(
+            rig.ended(id).await,
+            Outcome::Failed {
+                reason: NOT_FINISHED.into()
+            }
+        );
     }
 }

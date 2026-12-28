@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import { useEffect, useRef, useState } from "react";
 import { Result, scrim, settled, Signing, type Running } from "./AddAccount";
+import { cancelAt } from "./accounts";
 import { get, post, refused } from "./api";
 import type { MachineView } from "./fleet";
 import { primaryButton } from "./Modal";
@@ -25,8 +26,6 @@ async function start(machine: string): Promise<Running> {
   if (status !== 200) throw refused(status, json);
   return { machine, sign_in: String(json.sign_in), terminal: String(json.terminal) };
 }
-
-const cancel = (running: Running) => void post(`${one(running)}/cancel`).catch(() => {});
 
 const ask = async (running: Running) => (await get(one(running))) as unknown as Outcome;
 
@@ -72,26 +71,33 @@ export function SignInWithGithub({ machine, editable, here }: { machine: Machine
       shows.current = false;
     };
   }, []);
-  const opening = useMutation({ mutationFn: start, onSuccess: (running) => (shows.current ? setRunning(running) : cancel(running)) });
+  const ending = useMutation({ mutationFn: (running: Running) => cancelAt(one(running)), retry: 2 });
+  const { mutate: end } = ending;
+  const opening = useMutation({ mutationFn: start, onSuccess: (running) => (shows.current ? setRunning(running) : end(running)) });
   useEffect(() => {
     if (!running) return;
     return () => {
-      if (!settled(client.getQueryData<Outcome>(keyOf(running)))) cancel(running);
+      if (!settled(client.getQueryData<Outcome>(keyOf(running)))) end(running);
     };
-  }, [client, running]);
+  }, [client, end, running]);
+  const begin = () => {
+    if (ending.isError) ending.reset();
+    opening.mutate(machine.id);
+  };
+  const error = opening.error ?? ending.error;
   return (
     <>
       {editable && (
         <div className="mt-2">
-          <button type="button" className={primaryButton} disabled={opening.isPending} onClick={() => opening.mutate(machine.id)}>
+          <button type="button" className={primaryButton} disabled={opening.isPending} onClick={begin}>
             Sign in with GitHub
           </button>
           <p className="mt-1 text-xs text-neutral-400">GitHub's own sign-in, in a terminal on {machine.name}. There is no token to make. To use a token made by hand, paste it below.</p>
         </div>
       )}
-      {opening.error && (
+      {error && (
         <p role="alert" className="mt-1 text-xs text-red-300">
-          {opening.error.message}
+          {error.message}
         </p>
       )}
       <Dialog.Root open={running !== undefined} onOpenChange={(open) => !open && setRunning(undefined)}>
