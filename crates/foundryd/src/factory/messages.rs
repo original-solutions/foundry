@@ -4367,6 +4367,7 @@ mod tests {
             gate_session_first(
                 ".factory/issue.md",
                 &["Tests first.".to_owned(), "The page says hello.".to_owned()],
+                "",
                 &GateRuns::Checks(vec!["lint".to_owned(), "test (1)".to_owned()]),
             )
         }
@@ -4463,6 +4464,7 @@ mod tests {
             let body = gate_session_first(
                 ".factory/issue.md",
                 &["Tests first.".to_owned()],
+                "",
                 &GateRuns::Checks(vec!["lint".to_owned()]),
             )
             .body
@@ -4480,9 +4482,14 @@ mod tests {
         use super::*;
 
         fn body_for(runs: &GateRuns) -> String {
-            gate_session_first(".factory/issue.md", &["Tests first.".to_owned()], runs)
-                .body
-                .expect("the first message has a body")
+            gate_session_first(
+                ".factory/issue.md",
+                &["Tests first.".to_owned()],
+                "",
+                runs,
+            )
+            .body
+            .expect("the first message has a body")
         }
 
         #[test]
@@ -4671,6 +4678,7 @@ mod tests {
             let body = gate_session_first(
                 ".factory/issue.md",
                 &["Tests first.".to_owned()],
+                "",
                 &GateRuns::Commands(vec!["cargo test".to_owned()]),
             )
             .body
@@ -4729,6 +4737,95 @@ mod tests {
                 text,
                 "rejected: crates/a/tests/b.rs was not executed by the suite"
             );
+        }
+    }
+
+    mod gate_session_issue_body {
+        use super::*;
+
+        const ISSUE: &str = "Fix the page.\n\n\
+            ## Acceptance criteria\n\n\
+            - [ ] The page says hello to:\n  - a new user\n  - a returning user, as Notes says\n\n\
+            ## Notes\n\n| user | words |\n|---|---|\n| returning | hello again |\n";
+        const HEADER: &str = "\n\nThe full issue body follows";
+
+        fn body_with(criterion: &str, issue_body: &str) -> String {
+            gate_session_first(
+                ".factory/issue.md",
+                &[criterion.to_owned()],
+                issue_body,
+                &GateRuns::Checks(vec!["lint".to_owned()]),
+            )
+            .body
+            .expect("the first message has a body")
+        }
+
+        fn body_of(issue_body: &str) -> String {
+            body_with("The page says hello to:", issue_body)
+        }
+
+        #[test]
+        fn sub_bullets_and_notes_follow_the_unchanged_instructions_under_a_label() {
+            let plain = body_of("");
+            let body = body_of(ISSUE);
+            let section = body
+                .strip_prefix(plain.as_str())
+                .expect("the instructions are unchanged");
+            assert!(section.starts_with(HEADER), "{section}");
+            assert!(
+                section.contains(
+                    "Each receipt block still starts with the exact single `criterion:` line listed above"
+                ),
+                "{section}"
+            );
+            assert!(section.ends_with(&format!("\n\n{ISSUE}")), "{section}");
+            assert_eq!(body.matches("\ncriterion: ").count(), 1, "{body}");
+        }
+
+        #[test]
+        fn a_blank_issue_body_adds_nothing() {
+            assert_eq!(body_of(" \r\n\t\n"), body_of(""));
+            assert!(!body_of("").contains("full issue body"));
+        }
+
+        #[test]
+        fn a_body_over_the_limit_loses_its_end_and_no_instruction() {
+            let long = format!("{ISSUE}{}the very end", "\u{20ac}".repeat(BODY_LIMIT));
+            let body = body_of(&long);
+            assert!(body.len() <= BODY_LIMIT, "{}", body.len());
+            assert!(body.len() > BODY_LIMIT - 4, "{}", body.len());
+            assert!(body.starts_with(&body_of("")));
+            assert!(body.contains(ISSUE));
+            assert!(!body.contains("the very end"));
+            assert!(body.contains("[The factory cut the issue body here to fit its message."));
+        }
+
+        #[test]
+        fn a_body_that_just_fits_is_whole_and_one_byte_more_is_cut() {
+            let room = BODY_LIMIT - (body_of("x").len() - 1);
+            let fits = body_of(&"x".repeat(room));
+            assert_eq!(fits.len(), BODY_LIMIT);
+            assert!(fits.ends_with("xxx"));
+            let over = body_of(&"x".repeat(room + 1));
+            assert_eq!(over.len(), BODY_LIMIT);
+            assert!(over.contains("[The factory cut the issue body here"));
+        }
+
+        #[test]
+        fn with_no_room_left_the_section_is_omitted_and_the_instructions_stay_whole() {
+            let bare = body_with("", "").len();
+            for spare in [0, 1, 200] {
+                let criterion = "c".repeat(BODY_LIMIT - bare - spare);
+                let plain = body_with(&criterion, "");
+                assert_eq!(plain.len(), BODY_LIMIT - spare);
+                assert_eq!(body_with(&criterion, &ISSUE.repeat(20)), plain);
+            }
+        }
+
+        #[test]
+        fn line_ends_are_normalised_and_a_control_character_is_a_space() {
+            let body = body_of("## Notes\r\n\r\none\0two\r\n");
+            assert!(body.ends_with("\n\n## Notes\n\none two\n"), "{body}");
         }
     }
 }
