@@ -118,6 +118,17 @@ impl Gate<'_, '_> {
         if let Some(step) = self.ci_moved(seen, log, &budget, wait, &pull)? {
             return Ok(step);
         }
+        let ci_decided = seen
+            .checks_failed
+            .as_ref()
+            .is_some_and(|failed| failed.attempt == Some(attempt))
+            || seen
+                .checks_timed_out
+                .as_ref()
+                .is_some_and(|timed| timed.attempt == Some(attempt));
+        if !ci_decided && pull.mergeable == Mergeable::Conflicting {
+            return self.conflicted(seen, attempt, pull, turn);
+        }
         if let Some(step) = self.gate_session(
             log,
             &Gated::in_ci(wait, &self.ctx.config.required_checks),
@@ -127,14 +138,6 @@ impl Gate<'_, '_> {
         )? {
             return Ok(step);
         }
-        let ci_decided = seen
-            .checks_failed
-            .as_ref()
-            .is_some_and(|failed| failed.attempt == Some(attempt))
-            || seen
-                .checks_timed_out
-                .as_ref()
-                .is_some_and(|timed| timed.attempt == Some(attempt));
         if !ci_decided {
             if log.failing.get(&attempt).and_then(|kind| Kind::of(kind)) == Some(Kind::Review) {
                 if let Some(step) = self.drop_session(attempt, log)? {
@@ -632,12 +635,15 @@ impl Gate<'_, '_> {
         turn: Option<u64>,
         slots: &mut Slots,
     ) -> Result<GateStep, RunError> {
-        let (_, log) = self.fresh()?;
+        let (seen, log) = self.fresh()?;
         if let Some(step) = self.resume_session_stuck(&log, setup.attempt)? {
             return Ok(step);
         }
         if let Some(step) = self.finish_exhausted_session_could_not_run(&log, setup.attempt)? {
             return Ok(step);
+        }
+        if pull.mergeable == Mergeable::Conflicting {
+            return self.conflicted(&seen, setup.attempt, pull.clone(), turn);
         }
         let gated = Gated {
             attempt: setup.attempt,

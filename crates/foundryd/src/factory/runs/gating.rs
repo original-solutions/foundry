@@ -4314,6 +4314,20 @@ impl Gate<'_, '_> {
             }
             return self.head_moved(pass.attempt, &pull, log, Move::Spent);
         }
+        let decided = seen
+            .checks_failed
+            .as_ref()
+            .is_some_and(|failed| failed.sha == pass.sha)
+            || seen
+                .checks_timed_out
+                .as_ref()
+                .is_some_and(|timed| timed.sha == pass.sha);
+        if !decided
+            && !log.ready_marked.contains(&pass.attempt)
+            && pull.mergeable == Mergeable::Conflicting
+        {
+            return self.conflicted(seen, pass.attempt, pull, turn);
+        }
         if !wanted {
             return self.reviewed_or_finished(pass, turn);
         }
