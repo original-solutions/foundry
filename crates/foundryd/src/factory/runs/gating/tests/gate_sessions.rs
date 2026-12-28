@@ -4239,6 +4239,31 @@ mod gate_session_start_timeout {
     }
 
     #[test]
+    fn a_retried_session_starts_its_own_count_of_refused_ends() {
+        let (mut rig, run, _hub) = on();
+        placed(&mut rig, &run, 1);
+        let refuse_twice = |rig: &Rig, before: usize| {
+            for refused in 1..=2usize {
+                rig.worker
+                    .on_end_sessions(Err(WorkerError::Failed("busy".into())));
+                let step = try_go(rig, &run);
+                assert!(matches!(step, Err(RunError::Worker(_))), "{step:?}");
+                assert_eq!(step_count(rig, &run, "gate-end-refused"), before + refused);
+            }
+        };
+        for k in 1..=2u32 {
+            rig.view = at_turn(&run, k, SessionState::Starting, None).build();
+            assert_eq!(go(&rig, &run), GateStep::Running);
+            rig.clock.advance(LIMIT);
+            refuse_twice(&rig, (k as usize - 1) * 2);
+            rig.worker.on_start_session(Ok(gsession(k + 1)));
+            assert_eq!(go(&rig, &run), GateStep::Running);
+            assert_eq!(step_count(&rig, &run, "gate-session-retried "), k as usize);
+            assert_eq!(starts(&rig).len(), k as usize + 1);
+        }
+    }
+
+    #[test]
     fn the_timer_counts_from_the_first_look_at_one_session_of_one_run() {
         let (_rig, run, _hub) = on();
         let other = RunId::new(REPO, ISSUE, 2).unwrap();
