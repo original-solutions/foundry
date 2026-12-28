@@ -94,6 +94,8 @@ const VERSION_LIMIT: Duration = Duration::from_secs(10);
 
 const OUTPUT_LIMIT: usize = 1024 * 1024;
 
+const KEEP_VERSIONS: usize = 3;
+
 /// Set once this daemon has run long enough to be healthy; the watchdog reads it.
 static HEALTHY: AtomicBool = AtomicBool::new(false);
 
@@ -560,6 +562,7 @@ fn mark_healthy(home: &Path, running: &str) -> bool {
             state.trial = None;
             save(home, &state)?;
         }
+        prune_versions(home, running, &state);
         Ok(())
     });
     if let Err(error) = result {
@@ -567,6 +570,36 @@ fn mark_healthy(home: &Path, running: &str) -> bool {
         return false;
     }
     true
+}
+
+fn prune_versions(home: &Path, running: &str, state: &State) {
+    let Ok(entries) = fs::read_dir(home.join("versions")) else {
+        return;
+    };
+    let current = current_version(home);
+    let mut pinned = vec![running];
+    pinned.extend(current.as_deref());
+    pinned.extend(state.ready.as_deref().and_then(tag_version));
+    if let Some(trial) = &state.trial {
+        pinned.extend([trial.version.as_str(), trial.previous.as_str()]);
+    }
+    let mut unpacked: Vec<_> = entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            Some((parse(&name)?, name, entry.path()))
+        })
+        .collect();
+    unpacked.sort_unstable_by(|a, b| b.cmp(a));
+    for (_, name, path) in unpacked.into_iter().skip(KEEP_VERSIONS) {
+        if pinned.contains(&name.as_str()) {
+            continue;
+        }
+        if let Err(error) = fs::remove_dir_all(&path) {
+            tracing::warn!("cannot remove the old version {name}, leaving it: {error}");
+        }
+    }
 }
 
 /// True when `version` is lower than `before`, the version `current` named.
@@ -730,6 +763,10 @@ pub(crate) fn commit_version(
     record: impl FnOnce() -> io::Result<()>,
 ) -> Result<(), UpdateError> {
     let _lock = lock(home).map_err(io_error("cannot lock the update state"))?;
+    let dir = home.join("versions").join(version);
+    if let Some(missing) = BINARIES.into_iter().find(|name| !dir.join(name).is_file()) {
+        return Err(UpdateError::Missing(missing));
+    }
     record_and_point(home, version, record)
 }
 
@@ -3131,7 +3168,8 @@ mod tests {
 
     #[test]
     fn commit_version_records_before_it_moves_current() {
-        let home = installed_home();
+        let home = trial_home();
+        point_current(home.path(), "0.1.0").unwrap();
 
         let error = commit_version(home.path(), "0.2.0", || Err(io::Error::other("disk full")))
             .unwrap_err();
@@ -4047,6 +4085,9 @@ mod tests {
     fn a_hand_install_clears_the_ready_tag_whatever_version_it_installs() {
         for version in ["0.1.0", "0.2.0", "0.3.0"] {
             let (home, _) = ready_home(None);
+            let dir = home.path().join("versions").join(version);
+            fs::create_dir_all(&dir).unwrap();
+            release(&dir, version);
             commit_version(home.path(), version, || {
                 placed_by_hand(home.path(), version, Some("0.1.0")).map(drop)
             })
@@ -4110,5 +4151,254 @@ mod tests {
         }
         assert_eq!(current(&path), PathBuf::from("versions/0.3.0"));
         assert_eq!(state(&path).unwrap().ready, None);
+    }
+}
+
+#[cfg(test)]
+mod prune_versions_tests {
+    use super::*;
+
+    const SIX: [&str; 6] = ["0.1.0", "0.2.0", "0.3.0", "0.4.0", "0.5.0", "0.6.0"];
+
+    fn unpacked(versions: &[&str], current: &str, state: &State) -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        for version in versions {
+            let dir = home.path().join("versions").join(version);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("foundryd"), version).unwrap();
+        }
+        point_current(home.path(), current).unwrap();
+        save(home.path(), state).unwrap();
+        home
+    }
+
+    fn left(home: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(home.join("versions"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn trial(version: &str, previous: &str) -> State {
+        State {
+            trial: Some(Trial {
+                version: version.into(),
+                previous: previous.into(),
+                starts: 1,
+            }),
+            ..State::default()
+        }
+    }
+
+    fn ready(tag: &str) -> State {
+        State {
+            ready: Some(tag.into()),
+            ..State::default()
+        }
+    }
+
+    #[test]
+    fn a_healthy_daemon_keeps_the_three_highest_versions() {
+        let home = unpacked(&SIX, "0.6.0", &State::default());
+
+        assert!(mark_healthy(home.path(), "0.6.0"));
+
+        assert_eq!(left(home.path()), ["0.4.0", "0.5.0", "0.6.0"]);
+    }
+
+    #[test]
+    fn versions_rank_by_number_not_by_text() {
+        let versions = ["0.2.0", "0.8.0", "0.9.0", "0.10.0", "0.11.0"];
+        let home = unpacked(&versions, "0.11.0", &State::default());
+
+        assert!(mark_healthy(home.path(), "0.11.0"));
+
+        assert_eq!(left(home.path()), ["0.10.0", "0.11.0", "0.9.0"]);
+    }
+
+    #[test]
+    fn a_running_version_below_the_three_highest_is_kept() {
+        let home = unpacked(&SIX, "0.6.0", &State::default());
+
+        assert!(mark_healthy(home.path(), "0.2.0"));
+
+        assert_eq!(left(home.path()), ["0.2.0", "0.4.0", "0.5.0", "0.6.0"]);
+    }
+
+    #[test]
+    fn a_current_version_below_the_three_highest_is_kept() {
+        let home = unpacked(&SIX, "0.2.0", &State::default());
+
+        assert!(mark_healthy(home.path(), "0.6.0"));
+
+        assert_eq!(left(home.path()), ["0.2.0", "0.4.0", "0.5.0", "0.6.0"]);
+    }
+
+    #[test]
+    fn a_ready_version_is_kept_whether_lower_or_higher() {
+        let lower = unpacked(&SIX, "0.6.0", &ready("v0.1.0"));
+        let higher = unpacked(&SIX, "0.5.0", &ready("v0.6.0"));
+
+        assert!(mark_healthy(lower.path(), "0.6.0"));
+        assert!(mark_healthy(higher.path(), "0.5.0"));
+
+        assert_eq!(left(lower.path()), ["0.1.0", "0.4.0", "0.5.0", "0.6.0"]);
+        assert_eq!(left(higher.path()), ["0.4.0", "0.5.0", "0.6.0"]);
+        assert_eq!(
+            state(lower.path()).unwrap().ready.as_deref(),
+            Some("v0.1.0")
+        );
+    }
+
+    #[test]
+    fn both_versions_of_another_versions_trial_are_kept() {
+        let on_trial = trial("0.2.0", "0.1.0");
+        let home = unpacked(&SIX, "0.6.0", &on_trial);
+
+        assert!(mark_healthy(home.path(), "0.6.0"));
+
+        assert_eq!(
+            left(home.path()),
+            ["0.1.0", "0.2.0", "0.4.0", "0.5.0", "0.6.0"]
+        );
+        assert_eq!(state(home.path()).unwrap().trial, on_trial.trial);
+    }
+
+    #[test]
+    fn the_previous_version_of_a_trial_that_passed_is_kept_only_among_the_three_highest() {
+        let below = unpacked(&SIX, "0.6.0", &trial("0.6.0", "0.1.0"));
+        let among = unpacked(&SIX, "0.6.0", &trial("0.6.0", "0.5.0"));
+
+        for home in [&below, &among] {
+            assert!(mark_healthy(home.path(), "0.6.0"));
+
+            assert_eq!(left(home.path()), ["0.4.0", "0.5.0", "0.6.0"]);
+            assert_eq!(state(home.path()).unwrap().trial, None);
+        }
+    }
+
+    #[test]
+    fn an_entry_that_is_not_an_unpacked_version_is_left_alone() {
+        let home = unpacked(&SIX, "0.6.0", &State::default());
+        let versions = home.path().join("versions");
+        let outside = home.path().join("outside");
+        for dir in [
+            versions.join(".staging-0.7.0-99999"),
+            versions.join("custom"),
+            outside.clone(),
+        ] {
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("kept"), "kept").unwrap();
+        }
+        fs::write(versions.join("0.0.2"), "a plain file").unwrap();
+        fs::write(versions.join("notes"), "a plain file").unwrap();
+        symlink(&outside, versions.join("0.0.1")).unwrap();
+        symlink(&outside, versions.join("9.0.0")).unwrap();
+
+        assert!(mark_healthy(home.path(), "0.6.0"));
+
+        assert_eq!(
+            left(home.path()),
+            [
+                ".staging-0.7.0-99999",
+                "0.0.1",
+                "0.0.2",
+                "0.4.0",
+                "0.5.0",
+                "0.6.0",
+                "9.0.0",
+                "custom",
+                "notes"
+            ]
+        );
+        assert_eq!(fs::read_link(versions.join("0.0.1")).unwrap(), outside);
+        for dir in [
+            versions.join(".staging-0.7.0-99999"),
+            versions.join("custom"),
+            outside,
+        ] {
+            assert_eq!(fs::read_to_string(dir.join("kept")).unwrap(), "kept");
+        }
+    }
+
+    #[test]
+    fn a_version_that_cannot_be_removed_stops_neither_the_rest_nor_the_mark() {
+        let home = unpacked(&SIX, "0.6.0", &trial("0.6.0", "0.5.0"));
+        let stuck = home.path().join("versions/0.2.0");
+        fs::set_permissions(&stuck, fs::Permissions::from_mode(0o500)).unwrap();
+
+        let marked = mark_healthy(home.path(), "0.6.0");
+        fs::set_permissions(&stuck, fs::Permissions::from_mode(0o700)).unwrap();
+
+        assert!(marked);
+        assert_eq!(left(home.path()), ["0.2.0", "0.4.0", "0.5.0", "0.6.0"]);
+        assert_eq!(state(home.path()).unwrap().trial, None);
+    }
+
+    #[test]
+    fn a_home_with_no_versions_directory_is_still_marked_healthy() {
+        let home = tempfile::tempdir().unwrap();
+        save(home.path(), &trial("0.6.0", "0.5.0")).unwrap();
+
+        assert!(mark_healthy(home.path(), "0.6.0"));
+
+        assert_eq!(state(home.path()).unwrap().trial, None);
+    }
+
+    #[test]
+    fn an_unreadable_update_state_prunes_nothing() {
+        let home = unpacked(&SIX, "0.6.0", &State::default());
+        fs::write(home.path().join("update.json"), "not json").unwrap();
+
+        assert!(!mark_healthy(home.path(), "0.6.0"));
+
+        assert_eq!(left(home.path()), SIX);
+    }
+
+    #[test]
+    fn an_install_in_place_of_a_version_pruned_while_it_waited_changes_nothing() {
+        let on_trial = trial("0.6.0", "0.5.0");
+        let home = unpacked(&SIX, "0.6.0", &on_trial);
+        fs::write(home.path().join("versions/0.1.0/foundry-holder"), "").unwrap();
+        let path = home.path().to_path_buf();
+        let held = lock(home.path()).unwrap();
+        let install = std::thread::spawn(move || {
+            commit_version(&path, "0.1.0", || {
+                placed_by_hand(&path, "0.1.0", Some("0.6.0")).map(drop)
+            })
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        prune_versions(home.path(), "0.6.0", &on_trial);
+        drop(held);
+
+        let error = install.join().unwrap().unwrap_err();
+
+        assert!(matches!(error, UpdateError::Missing(_)), "{error}");
+        assert_eq!(current_version(home.path()).as_deref(), Some("0.6.0"));
+        assert_eq!(state(home.path()).unwrap(), on_trial);
+    }
+
+    #[test]
+    fn an_install_in_place_needs_both_binaries() {
+        for gone in BINARIES {
+            let home = unpacked(&SIX, "0.6.0", &State::default());
+            for name in BINARIES.into_iter().filter(|name| *name != gone) {
+                fs::write(home.path().join("versions/0.1.0").join(name), "").unwrap();
+            }
+            let _ = fs::remove_file(home.path().join("versions/0.1.0").join(gone));
+
+            let error = commit_version(home.path(), "0.1.0", || {
+                panic!("{gone} is missing, so nothing may be recorded")
+            })
+            .unwrap_err();
+
+            assert!(
+                matches!(error, UpdateError::Missing(name) if name == gone),
+                "{error}"
+            );
+            assert_eq!(current_version(home.path()).as_deref(), Some("0.6.0"));
+        }
     }
 }
