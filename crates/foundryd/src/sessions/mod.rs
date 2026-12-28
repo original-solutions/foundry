@@ -191,8 +191,8 @@ fn ran(body: &mut Session, model: Option<&str>) {
 }
 
 fn transcript_after(body: &Session, conversation: &str, named: Option<&str>) -> Option<String> {
-    let keeps =
-        body.provider == Provider::Codex && body.conversation.as_deref() == Some(conversation);
+    let keeps = matches!(body.provider, Provider::Codex | Provider::Grok)
+        && body.conversation.as_deref() == Some(conversation);
     named
         .map(str::to_owned)
         .or_else(|| body.transcript.clone().filter(|_| keeps))
@@ -344,6 +344,7 @@ struct Live {
     hook_applied: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     begun: Option<Duration>,
     journal: Option<hooks::Following>,
+    grok: Mutex<grok_events::GrokEvents>,
 }
 
 impl Sessions {
@@ -763,6 +764,9 @@ impl Inner {
                 self.prepare_antigravity(id, worktree, model, prompt, parts)
                     .await?
             }
+            Provider::Grok if factory.is_none() => {
+                self.prepare_grok(id, model, prompt, parts).await?
+            }
             Provider::Grok => {
                 return Err(SessionError::Refused(
                     "This build cannot run Grok yet.".into(),
@@ -821,6 +825,7 @@ impl Inner {
             hook_applied: Mutex::default(),
             begun: Some(self.clock_now()),
             journal: agent.journal(),
+            grok: Mutex::default(),
         });
         // Locked before the session can be found, and kept until its record is written: a hook
         // the child posts before `Terminals::start` returns waits here, and is applied on top
@@ -1443,6 +1448,88 @@ impl Inner {
         })
     }
 
+    async fn prepare_grok(
+        &self,
+        id: SessionId,
+        model: &str,
+        prompt: Option<&str>,
+        parts: Parts<'_>,
+    ) -> Result<Prepared, SessionError> {
+        let choice = parts.choice;
+        let account = match parts.resume.map(|resume| &resume.account) {
+            Some(Some(bound)) => {
+                self.login.resume_grok(bound).await?;
+                bound.clone()
+            }
+            Some(None) => {
+                return Err(SessionError::Refused(
+                    "this Grok session has no account on record, so it cannot be resumed.".into(),
+                ));
+            }
+            None => {
+                self.login
+                    .choose_grok(choice.account.as_ref(), choice.try_again)
+                    .await?
+            }
+        };
+        let shared = self.on_store(|store| store.settings_shared()).await?;
+        let home = PathBuf::from(&account.directory);
+        let token = new_token();
+        let (_, curl, given) = self.files(id);
+        let mut set = grok::env(&home);
+        set.push((
+            grok::HOOK_CONFIG.to_owned(),
+            curl.to_string_lossy().into_owned(),
+        ));
+        let written = {
+            let (url, token) = (self.hook_url(id), token.clone());
+            let (dir, data) = (self.dir.clone(), self.data.clone());
+            let skills_folder = crate::skills::folder(&self.data, id);
+            let hub_home = self.hub_home();
+            let prompt = prompt.map(str::to_owned);
+            blocking(move || {
+                let dir = claude::private_dir(&dir)?;
+                claude::write_curl_config(&curl, &url, &token)?;
+                let given_json = claude::given_json(None, None, &[]);
+                claude::write_new_private(&given, given_json.to_string().as_bytes())?;
+                grok::write_hooks(&home)?;
+                let seen = claude::hub_seen(&data, crate::skills::hub::find(hub_home))?;
+                let lessons = match &seen {
+                    Some(seen) => Some(prepare_lessons(&skills_folder, seen, &shared)?.1),
+                    None => None,
+                };
+                let first = prompt
+                    .map(|prompt| grok::first_message(&prompt, &prompt_file(&dir, id)))
+                    .transpose()?;
+                Ok((lessons.filter(|lessons| !lessons.is_empty()), first))
+            })
+            .await
+        };
+        let (lessons, first) = match written.and_then(|r| r) {
+            Ok(written) => written,
+            Err(error) => {
+                self.discard(id).await;
+                return Err(error);
+            }
+        };
+        Ok(Prepared {
+            token,
+            given: Vec::new(),
+            bound: Some(account),
+            prompt: None,
+            agent: Agent::Grok(
+                grok::Launch {
+                    model: Some(model.to_owned()),
+                    effort: choice.effort.clone(),
+                    lessons,
+                    conversation: parts.resume.map(|resume| resume.conversation.clone()),
+                    first,
+                },
+                set,
+            ),
+        })
+    }
+
     /// Starts following the live session's `terminal` from above `cursor`, and its stuck
     /// timer.
     fn run(
@@ -1843,6 +1930,7 @@ impl Inner {
             hook_applied: Mutex::default(),
             begun: None,
             journal,
+            grok: Mutex::default(),
         });
         lock(&self.live).insert(id, live.clone());
         live
@@ -2003,6 +2091,11 @@ impl Inner {
                 )
             }
             Agent::Antigravity(launch) => (worktree, launch.argv(&self.config.agy), Vec::new()),
+            Agent::Grok(launch, set) => (
+                worktree,
+                grok::wrapped(launch.argv(&self.config.grok), set),
+                set.clone(),
+            ),
         };
         let terminal = self.terminals.start(workspace, folder, &argv, &env).await?;
         Ok((terminal, floor))
@@ -2865,6 +2958,7 @@ enum Agent {
     Claude(claude::Launch),
     Codex(codex::Launch),
     Antigravity(antigravity::Launch),
+    Grok(grok::Launch, Vec<(String, String)>),
 }
 
 impl Agent {
@@ -2873,13 +2967,14 @@ impl Agent {
             Agent::Claude(_) => Provider::Claude,
             Agent::Codex(_) => Provider::Codex,
             Agent::Antigravity(_) => Provider::Antigravity,
+            Agent::Grok(..) => Provider::Grok,
         }
     }
 
     fn journal(&self) -> Option<hooks::Following> {
         match self {
             Agent::Antigravity(launch) => Some(hooks::Following::new(&launch.folder)),
-            Agent::Claude(_) | Agent::Codex(_) => None,
+            Agent::Claude(_) | Agent::Codex(_) | Agent::Grok(..) => None,
         }
     }
 }

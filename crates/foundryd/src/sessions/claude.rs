@@ -1415,6 +1415,7 @@ fn after_turn(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     SignedOut,
+    GrokSignedOut,
     AtLimit,
     Failed,
     TurnFailed,
@@ -1429,7 +1430,7 @@ pub enum Refusal {
 impl Refusal {
     pub fn reason(self) -> &'static str {
         match self {
-            Self::SignedOut => "account_signed_out",
+            Self::SignedOut | Self::GrokSignedOut => "account_signed_out",
             Self::AtLimit => "account_at_limit",
             Self::Failed => "account_failed",
             Self::TurnFailed => "account_turn_failed",
@@ -1446,6 +1447,7 @@ impl Refusal {
             Self::SignedOut => format!(
                 "{email} is signed out on {machine}. Sign in again from Settings › AI accounts, or pick another account."
             ),
+            Self::GrokSignedOut => format!("{email} is signed out on {machine}."),
             Self::AtLimit => format!(
                 "{email} hit its usage limit on {machine}. Try again, or pick another account."
             ),
@@ -1456,6 +1458,7 @@ impl Refusal {
                 "{email} has completed no turn on {machine} since it was added or since the vendor refused it. Try again, or check the account with its vendor."
             ),
             Self::NoAccount(Provider::Codex) => format!("No Codex account is on {machine}."),
+            Self::NoAccount(Provider::Grok) => format!("No Grok account on {machine}."),
             Self::NoAccount(_) => format!("No Claude account is signed in on {machine}."),
             Self::NoFactoryKey => {
                 format!("Codex factory work needs an OpenAI API key or an endpoint on {machine}.")
@@ -2100,6 +2103,60 @@ impl Login {
         };
         self.resume_on(held, Provider::Codex, account).await?;
         self.with_codex_key(account.clone()).await
+    }
+
+    pub(super) async fn choose_grok(
+        &self,
+        pick: Option<&IdentityKey>,
+        try_again: bool,
+    ) -> Result<SessionAccount, SessionError> {
+        let none = Refusal::NoAccount(Provider::Grok);
+        let Some(held) = self.held.get() else {
+            return Err(none.refused("", "this machine"));
+        };
+        let (records, settings) = held.read().await?;
+        let machine = machine_name(&settings, held.me);
+        let candidate = pick
+            .and_then(|pick| chosen(&records, &settings, held.me, Provider::Grok, Some(pick)))
+            .ok_or_else(|| none.refused("", &machine))?;
+        judged(candidate, try_again).map_err(|refusal| {
+            let refusal = match refusal {
+                Refusal::SignedOut => Refusal::GrokSignedOut,
+                other => other,
+            };
+            refusal.refused(&candidate.email, &machine)
+        })?;
+        Ok(SessionAccount {
+            identity: candidate.identity.clone(),
+            directory: candidate.directory.clone(),
+        })
+    }
+
+    pub(super) async fn resume_grok(&self, account: &SessionAccount) -> Result<(), SessionError> {
+        let Some(held) = self.held.get() else {
+            return Err(Refusal::Removed.refused(account.identity.email(), "this machine"));
+        };
+        let (records, settings) = held.read().await?;
+        let on_record = records.iter().find(|record| {
+            record.owner == held.me
+                && record.provider == Provider::Grok
+                && record.identity == account.identity
+                && record.directory == account.directory
+        });
+        let refusal = barred(&settings, Provider::Grok, &account.identity).or_else(|| {
+            match on_record.filter(|record| startable(held.me, Provider::Grok)(record)) {
+                None => Some(Refusal::Removed),
+                Some(record) if record.status == AccountStatus::SignedOut => {
+                    Some(Refusal::GrokSignedOut)
+                }
+                Some(_) => None,
+            }
+        });
+        let Some(refusal) = refusal else {
+            return Ok(());
+        };
+        let email = on_record.map_or(account.identity.email(), |record| record.email.as_str());
+        Err(refusal.refused(email, &machine_name(&settings, held.me)))
     }
 
     async fn resume_on(
