@@ -370,8 +370,7 @@ impl Driver<'_, '_> {
     }
 
     fn away(&self, machine: MachineId) -> bool {
-        !self.ctx.view.online(Target::Machine(machine))
-            && self.shared.machines.iter().any(|known| known.id == machine)
+        !self.ctx.view.online(Target::Machine(machine)) && self.shared.machine(machine).is_some()
     }
 
     fn unshown(&self, shadow: &Shadow) -> Result<(), RunError> {

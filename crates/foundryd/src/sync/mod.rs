@@ -430,7 +430,7 @@ impl Peers {
     /// trouble with it ([`Peers::trouble`]).
     pub async fn check(&self, machine: MachineId) -> Check {
         let peer = match on_store(&self.inner.store, |store| store.settings()).await {
-            Ok(settings) => settings.machines.into_iter().find(|m| m.id == machine),
+            Ok(settings) => settings.machine(machine).cloned(),
             Err(error) => {
                 return Check::Unreached(format!("cannot read the machine list: {error}"));
             }

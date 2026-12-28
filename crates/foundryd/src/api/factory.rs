@@ -3817,9 +3817,11 @@ async fn project_factory(
             }
         }
     }
-    if let Some(unknown) = factory.machines.iter().find(|machine| {
-        !held.machines.contains(machine) && !settings.machines.iter().any(|m| m.id == **machine)
-    }) {
+    if let Some(unknown) = factory
+        .machines
+        .iter()
+        .find(|machine| !held.machines.contains(machine) && settings.machine(**machine).is_none())
+    {
         return Err(unprocessable_field(
             format!(
                 "the factory setting of {:?} was not saved: {unknown} is not a machine of this \

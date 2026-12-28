@@ -21,7 +21,7 @@ use foundry_proto::ids::MachineId;
 use foundry_proto::settings::Edit;
 
 use super::actions::conflict;
-use super::{ApiError, on_store, parse_id};
+use super::{ApiError, listed_machine, on_store, parse_id};
 use crate::coordinator::Coordinator;
 use crate::store::Store;
 
@@ -55,11 +55,7 @@ async fn remove(
         ));
     }
     let settings = on_store(&held.store, |store| store.settings()).await?;
-    if !settings.machines.iter().any(|m| m.id == id) {
-        return Err(ApiError::NotFound(format!(
-            "no machine {id} in the machine list"
-        )));
-    }
+    listed_machine(&settings, id)?;
     match held.coordinator.edit(Edit::RemoveMachine { id }).await {
         Ok(_) => Ok(StatusCode::NO_CONTENT.into_response()),
         Err(e) => Err(e.into()),

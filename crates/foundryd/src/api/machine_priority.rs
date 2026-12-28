@@ -47,16 +47,14 @@ async fn set(
     State(held): State<Arc<Held>>,
     Body(wanted): Body<Wanted>,
 ) -> Result<Response, ApiError> {
-    let listed = on_store(&held.store, |store| store.settings())
-        .await?
-        .machines;
+    let settings = on_store(&held.store, |store| store.settings()).await?;
     let mut order: Vec<MachineId> = Vec::with_capacity(wanted.order.len());
     for text in &wanted.order {
         let id = text
             .parse::<uuid::Uuid>()
             .map(MachineId)
             .ok()
-            .filter(|id| listed.iter().any(|m| m.id == *id))
+            .filter(|id| settings.machine(*id).is_some())
             .ok_or_else(|| unprocessable(format!("no machine {text:?} in the machine list")))?;
         if order.contains(&id) {
             return Err(unprocessable(format!("{id} is in the order twice")));

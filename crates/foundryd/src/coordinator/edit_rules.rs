@@ -97,7 +97,7 @@ fn pause_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
     else {
         return None;
     };
-    if held.machines.iter().any(|m| m.id == *machine) {
+    if held.machine(*machine).is_some() {
         return None;
     }
     Some(Verdict::Breaks(Refusal::of(
@@ -181,7 +181,7 @@ fn listing_refusal(
     let Edit::SetMachine { machine, protocol } = edit else {
         return Ok(None);
     };
-    if held.machines.iter().any(|m| m.id == machine.id) || held.is_removed(machine.id) {
+    if held.machine(machine.id).is_some() || held.is_removed(machine.id) {
         return Ok(None);
     }
     if let Some(why) = relay_refusal(store, held, &machine.name, *protocol)? {

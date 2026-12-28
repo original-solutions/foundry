@@ -3580,7 +3580,7 @@ mod rules_still_copied_after_164 {
         );
     }
 
-    fn finds_by_id(tokens: &[String], list: &str) -> usize {
+    pub(super) fn finds_by_id(tokens: &[String], list: &str) -> usize {
         let tokens: Vec<String> = tokens
             .iter()
             .filter(|token| *token != "{")
@@ -3820,5 +3820,45 @@ mod rules_still_copied_after_164 {
         let plain = "fn f() { prepared(text); prepare_session_text(base); sanitize(text, false) }";
         assert_eq!(drops_an_empty_session_text(&code_tokens(plain)), 0);
         assert_eq!(cuts_a_reason(&code_tokens(plain)), 0);
+    }
+}
+
+mod rules_still_copied_after_167 {
+    use super::rules_still_copied_after_164::finds_by_id;
+    use super::*;
+
+    #[test]
+    fn a_machine_is_found_by_its_id_only_by_the_shared_settings() {
+        assert_eq!(
+            counted(|tokens| finds_by_id(tokens, "machines")),
+            pinned(&[("api/machine_names.rs", 1)]),
+            "ask SharedSettings::machine; machine_names.rs looks for another machine with the same name"
+        );
+    }
+
+    #[test]
+    fn a_machine_that_is_not_listed_is_answered_in_one_place() {
+        assert_eq!(
+            files_with_string("no machine {id} in the machine list"),
+            set(&["api/mod.rs"]),
+            "ask api::listed_machine"
+        );
+    }
+
+    #[test]
+    fn each_way_to_find_a_machine_by_id_is_seen() {
+        for source in [
+            "fn f() { settings.machines.iter().find(|m| m.id == id) }",
+            "fn f() { settings\n.machines\n.into_iter()\n.find(|m| m.id == owner) }",
+            "fn f() { self.shared.machines.iter().any(|known| known.id == machine) }",
+        ] {
+            assert_eq!(finds_by_id(&code_tokens(source), "machines"), 1, "{source}");
+        }
+        for source in [
+            "fn f() { settings.machine(id) }",
+            "fn f() { settings.machines.iter().find(|m| m.name == name) }",
+        ] {
+            assert_eq!(finds_by_id(&code_tokens(source), "machines"), 0, "{source}");
+        }
     }
 }
