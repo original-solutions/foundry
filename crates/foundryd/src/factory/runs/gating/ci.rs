@@ -89,6 +89,38 @@ impl Gate<'_, '_> {
         self.wait_ci(&seen, &log, &wait, Some(pull), turn, slots)
     }
 
+    pub(super) fn left_before_ci(
+        &self,
+        seen: &Seen,
+        log: &Log,
+        attempt: u32,
+        head: &str,
+        base: &str,
+    ) -> Result<Option<GateStep>, RunError> {
+        let Some(pull) = self.ctx.tracker()?.pull_request(self.ctx.repo(), self.pr)? else {
+            return match self.unbound(seen, None)? {
+                Some(step) => Ok(Some(step)),
+                None => Err(gone()),
+            };
+        };
+        if !pull.open {
+            return self.pr_ended(seen, &pull).map(Some);
+        }
+        let since = self.reading()?;
+        let unstarted = CiWaiting {
+            attempt,
+            sha: head.to_owned(),
+            since,
+            base: base.to_owned(),
+        };
+        let budget = Budget {
+            since: Some(since),
+            limit: self.checks_limit(),
+            reread: false,
+        };
+        self.ci_moved(seen, log, &budget, &unstarted, &pull)
+    }
+
     pub(super) fn rerun_cancelled_ci(&self, head: &str) -> Result<(), RunError> {
         let Err(error) = self
             .ctx

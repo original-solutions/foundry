@@ -3287,14 +3287,11 @@ impl Gate<'_, '_> {
         slots: &mut Slots,
     ) -> Result<Option<GateStep>, RunError> {
         if let Some(ruled) = &log.ruled_gate {
-            let closed = log.passed.contains_key(&ruled.attempt)
-                || seen.passed_attempts.contains(&ruled.attempt)
-                || seen.sent_back_attempts.contains(&ruled.attempt)
-                || log.moved.contains(&ruled.attempt);
-            if closed {
+            if log.passed.contains_key(&ruled.attempt) || Self::closed(seen, log, ruled.attempt) {
                 return Ok(None);
             }
-            if let Some((_, n)) = log.passed_root(ruled.from) {
+            let moved = log.moved.contains(&ruled.attempt);
+            if !moved && let Some((_, n)) = log.passed_root(ruled.from) {
                 self.write(
                     &Step::GatePassed {
                         sha: ruled.head.clone(),
@@ -3305,17 +3302,17 @@ impl Gate<'_, '_> {
                 )?;
                 return Ok(Some(GateStep::Running));
             }
-            if self.gates_in_ci()
+            if (moved || self.gates_in_ci())
                 && !log.ci.iter().any(|(wait, _)| wait.attempt == ruled.attempt)
                 && log.setup_req(ruled.attempt).is_none()
                 && let Some(prev) = log.ci_of(ruled.from)
             {
-                let pull = self.ctx.tracker()?.pull_request(self.ctx.repo(), self.pr)?;
-                if pull.is_some_and(|pull| {
-                    pull.open && pull.head_sha.eq_ignore_ascii_case(&ruled.head)
-                }) {
-                    self.rerun_cancelled_ci(&ruled.head)?;
+                if let Some(step) =
+                    self.left_before_ci(seen, log, ruled.attempt, &ruled.head, &prev.base)?
+                {
+                    return Ok(Some(step));
                 }
+                self.rerun_cancelled_ci(&ruled.head)?;
                 let (generation, now) = self.reading()?;
                 self.write(
                     &Step::CiWaiting {

@@ -2332,31 +2332,80 @@ mod cancel_ci_on_send_back {
     }
 
     #[test]
-    fn a_ruled_gate_cut_before_its_wait_never_reruns_a_commit_the_pull_request_left() {
+    fn a_ruled_gate_cut_before_its_wait_starts_none_on_a_commit_the_pull_request_left() {
         let flow = ruling_gate_was_requested();
         flow.hub.leave_unanswered(RERUN, 1);
         assert!(try_go(&flow.rig, &flow.run).is_err());
         assert_eq!(reruns(&flow.hub), ["7"]);
-        flow.hub.set_head(&format!("{:040x}", 9));
-        assert_eq!(flow.go(), GateStep::Running);
-        assert!(has_step(&flow.rig, &flow.run, "ci-waiting 2 "));
+        let next = format!("{:040x}", 9);
+        flow.hub.set_head(&next);
+        assert_eq!(flow.go(), GateStep::NotReady);
+        assert!(has_step(
+            &flow.rig,
+            &flow.run,
+            &format!("gate-moved-while-pending 2 {next}")
+        ));
+        let mut passes = 0;
+        while flow.go() == GateStep::NotReady {
+            assert!(!has_step(&flow.rig, &flow.run, "ci-waiting 2 "));
+            passes += 1;
+            assert!(
+                passes <= UNSEEN_PASSES,
+                "the ruled session is never dropped"
+            );
+        }
+        assert!(has_step(
+            &flow.rig,
+            &flow.run,
+            &format!("ci-waiting 3 {next}")
+        ));
+        assert!(!has_step(&flow.rig, &flow.run, "ci-waiting 2 "));
         assert_eq!(reruns(&flow.hub), ["7"]);
+    }
+
+    #[test]
+    fn a_ruled_gate_left_before_its_wait_is_not_gated_here_while_its_session_is_dropped() {
+        let mut flow = ruling_gate_was_requested();
+        let next = format!("{:040x}", 9);
+        flow.hub.set_head(&next);
+        assert_eq!(flow.go(), GateStep::NotReady);
+        flow.rig.config.gate_in_ci = false;
+        for _ in 1..UNSEEN_PASSES {
+            assert_eq!(flow.go(), GateStep::NotReady);
+        }
         flow.go();
+        assert!(!has_step(&flow.rig, &flow.run, "gate-requested 2 "));
+        assert!(has_step(&flow.rig, &flow.run, "gate-requested 3 "));
+    }
+
+    #[test]
+    fn a_ruled_gate_cut_before_its_wait_asks_again_when_the_moved_heads_checks_are_unread() {
+        let flow = ruling_gate_was_requested();
+        flow.hub.set_head(&format!("{:040x}", 9));
+        flow.hub.leave_unanswered("check-runs", 1);
+        assert!(try_go(&flow.rig, &flow.run).is_err());
+        assert!(!has_step(&flow.rig, &flow.run, "ci-waiting 2 "));
+        assert!(!has_step(
+            &flow.rig,
+            &flow.run,
+            "gate-moved-while-pending 2 "
+        ));
+        assert_eq!(flow.go(), GateStep::NotReady);
         assert!(has_step(
             &flow.rig,
             &flow.run,
             "gate-moved-while-pending 2 "
         ));
-        assert_eq!(reruns(&flow.hub), ["7"]);
+        assert_eq!(reruns(&flow.hub), Vec::<String>::new());
     }
 
     #[test]
-    fn a_ruled_gate_cut_before_its_wait_reruns_nothing_once_the_pull_request_closes() {
+    fn a_ruled_gate_cut_before_its_wait_starts_none_once_the_pull_request_closes() {
         for state in ["CLOSED", "MERGED"] {
             let flow = ruling_gate_was_requested();
             flow.hub.set_state(state);
-            assert_eq!(flow.go(), GateStep::Running, "{state}");
             assert_eq!(flow.go(), GateStep::Ended, "{state}");
+            assert!(!has_step(&flow.rig, &flow.run, "ci-waiting 2 "), "{state}");
             assert_eq!(reruns(&flow.hub), Vec::<String>::new(), "{state}");
         }
     }
