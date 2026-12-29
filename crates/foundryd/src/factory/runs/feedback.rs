@@ -6842,6 +6842,40 @@ mod tests {
         }
 
         #[test]
+        fn is_left_unread_once_for_a_session_that_has_ended_or_is_not_shown() {
+            for view in [
+                building_view(SessionState::Finished, Some((1, 1))),
+                fleet().build(),
+            ] {
+                let mut world = forwarding();
+                script(&world, vec![bare_comment("101", "tom", "one")], None);
+                reported(&world);
+                world.rig.view = view;
+                for _ in 0..2 {
+                    assert_eq!(forward_in(&world), skipped(Skip::SessionGone));
+                }
+                assert_eq!(world.steps_of("comments-unread-from").len(), 1);
+            }
+        }
+
+        #[test]
+        fn is_not_looked_for_on_an_unmoved_issue_whose_snapshot_is_older_than_the_report() {
+            for (age, left) in [(Duration::from_secs(59), 1), (Duration::ZERO, 0)] {
+                let mut world = forwarding();
+                reported(&world);
+                world.rig.snapshot = Some(snapshot_holding(
+                    &["factory:building"],
+                    &[LOGIN],
+                    "2026-01-01T00:00:00Z",
+                ));
+                world.rig.clock.advance(age);
+                assert_eq!(forward_in(&world), outcome(0, false));
+                assert_eq!(activity_reads(&world), Vec::<String>::new());
+                assert_eq!(world.steps_of("comments-unread-from").len(), left);
+            }
+        }
+
+        #[test]
         fn whose_comment_is_gone_before_it_landed_gives_the_report_back() {
             let world = forwarding();
             script(&world, vec![bare_comment("101", "tom", "one")], None);
