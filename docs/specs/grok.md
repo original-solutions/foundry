@@ -90,7 +90,7 @@ One issue (A) lands all of it, behind `GROK_SINCE` (*new*), set as `AGENTS.md` s
 | `GROK_OPEN`, same file | One `bool` constant, `false` until issue G. While it is `false` the web shows nothing new, and a start, a resume or a sign-in is refused with "This build cannot run Grok yet." |
 
 - **An older machine.** A start, a resume, a sign-in or a Remove for a machine below `GROK_SINCE` is not sent: "\<machine> runs an older Foundry, which cannot run Grok. Update it first." A machine below `INSTALL_GROK_SINCE` cannot install `grok`, so the web offers it for a sign-in only when it already has `grok`.
-- **Every place that takes only some providers says so, at the daemon and not only in the web.** The account order, Disable, Enable, the defaults and the fleet-wide Remove refuse `grok` with "A Grok account belongs to one machine.", both where they are asked and where the coordinator judges an edit. The key route refuses it with "Foundry runs Grok on a plan only." Council seats and builds have no field that could name it, and a scheduled task runs Claude.
+- **Every place that takes only some providers says so, at the daemon and not only in the web.** The account order, Disable, Enable, the defaults and the fleet-wide Remove refuse `grok` with "A Grok account belongs to one machine.", both where they are asked and where the coordinator judges an edit. The key route refuses it with "Foundry runs Grok on a plan only." A council seat's `agent` can name it, with a model and an effort ([council.md](council.md), CN1); a save that sets it, and a seat that starts on it, are refused with "This build cannot run Grok seats yet." while `GROK_SEATS_OPEN` is `false`. Builds have no field that could name it, and a scheduled task runs Claude.
 
 ### What the web shows
 
