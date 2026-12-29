@@ -84,7 +84,7 @@ Five things differ from a real session:
 
 Whoever records a run fills in the version from the test's first line, the date and the result, in a pull request that changes only this page and `docs/claude-code-contract.md`. That page's rule for moving `OLDEST_PASSING` applies to its lines. A later run replaces a line here. When a test fails on a newer version than one it passed on, Codex changed: say under "What the other rows found" which version passed and which failed.
 
-**The seat's rows and the manual rows were run again on 2026-12-29,** on both systems, with the profiles that ship: a seat's with `request_max_retries = 0` and `stream_max_retries = 0`, and a manual session's with `approval_policy = "never"` and `sandbox_mode = "danger-full-access"` (#2407). The one line that was not is "Asks before it writes outside the worktree" in C1, whose test sets the two old settings itself. That run was before a seat's profile set `unbounded_connection_retries = false` (#2551). Three tests of "C4, one attempt" have changed since, so their lines below say `not run yet`. A spent quota and a plan's limit were not produced, as the accounts had room.
+**The seat's rows and the manual rows were run again on 2026-12-29,** on both systems, with the profiles that ship: a seat's with `request_max_retries = 0` and `stream_max_retries = 0`, and a manual session's with `approval_policy = "never"` and `sandbox_mode = "danger-full-access"` (#2407). The one line that was not is "Asks before it writes outside the worktree" in C1, whose test sets the two old settings itself. That run was before a seat's profile set `unbounded_connection_retries = false` (#2551). Three tests of "C4, one attempt" have changed since. Their lines below, and those of the two tests of a dead connection in a build's profile, are from a later run on the same day, with that setting, and all five passed: "The run of 2026-12-29 with the endless retries off" has it. The next paragraph is from before that run. A spent quota and a plan's limit were not produced, as the accounts had room.
 
 **Three tests of "C4, one attempt" failed in that run, on both systems:** a refused connection, a failed name lookup and a failed compaction. "The run of 2026-12-29" has the details. "A failed turn" was then written again (#2512), and #2535 changed the rule in the code and what the three tests expect. Longer runs on the same day then showed that a dead connection has no last attempt while Codex's feature `unbounded_connection_retries` is on, so #2551 turns it off and changed the two tests of a dead connection again. "The longer runs of 2026-12-29 on a dead connection" has what they found. Nobody has run the tests on the code as it is now. No Codex seat or build ships before they pass, so `CODEX_OPEN.seats` stays `false`.
 
@@ -212,14 +212,14 @@ Whoever records a run fills in the version from the test's first line, the date 
 | C4, one attempt | A too-long conversation, as a 400: one attempt, and it says `failed` | `c4_one_attempt::seat_too_long_a_conversation_as_a_400_is_one_failed_call` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
 | C4, one attempt | A timeout: one attempt, and it says `failed` | `c4_one_attempt::seat_timeout_is_one_failed_call` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
 | C4, one attempt | A timeout: one attempt, and it says `failed` | `c4_one_attempt::seat_timeout_is_one_failed_call` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
-| C4, one attempt | A refused connection: one attempt, and it says `failed`, with the text `Connection failed: error sending request` | `c4_one_attempt::seat_refused_connection_is_one_failed_call` | seat | macOS | - | - | not run yet |
-| C4, one attempt | A refused connection: one attempt, and it says `failed`, with the text `Connection failed: error sending request` | `c4_one_attempt::seat_refused_connection_is_one_failed_call` | seat | Linux | - | - | not run yet |
-| C4, one attempt | A failed name lookup: one attempt, and it says `failed`, with the text `Connection failed: error sending request` | `c4_one_attempt::seat_failed_name_lookup_is_one_failed_call` | seat | macOS | - | - | not run yet |
-| C4, one attempt | A failed name lookup: one attempt, and it says `failed`, with the text `Connection failed: error sending request` | `c4_one_attempt::seat_failed_name_lookup_is_one_failed_call` | seat | Linux | - | - | not run yet |
-| C4, one attempt | A refused connection: one attempt, and it says `failed`, with the text `Connection failed: error sending request` | `c4_one_attempt::build_refused_connection_is_one_failed_call` | build | macOS | - | - | not run yet |
-| C4, one attempt | A refused connection: one attempt, and it says `failed`, with the text `Connection failed: error sending request` | `c4_one_attempt::build_refused_connection_is_one_failed_call` | build | Linux | - | - | not run yet |
-| C4, one attempt | A failed name lookup: one attempt, and it says `failed`, with the text `Connection failed: error sending request` | `c4_one_attempt::build_failed_name_lookup_is_one_failed_call` | build | macOS | - | - | not run yet |
-| C4, one attempt | A failed name lookup: one attempt, and it says `failed`, with the text `Connection failed: error sending request` | `c4_one_attempt::build_failed_name_lookup_is_one_failed_call` | build | Linux | - | - | not run yet |
+| C4, one attempt | A refused connection: one attempt, and it says `failed`, with the text `Connection failed: error sending request` | `c4_one_attempt::seat_refused_connection_is_one_failed_call` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
+| C4, one attempt | A refused connection: one attempt, and it says `failed`, with the text `Connection failed: error sending request` | `c4_one_attempt::seat_refused_connection_is_one_failed_call` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
+| C4, one attempt | A failed name lookup: one attempt, and it says `failed`, with the text `Connection failed: error sending request` | `c4_one_attempt::seat_failed_name_lookup_is_one_failed_call` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
+| C4, one attempt | A failed name lookup: one attempt, and it says `failed`, with the text `Connection failed: error sending request` | `c4_one_attempt::seat_failed_name_lookup_is_one_failed_call` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
+| C4, one attempt | A refused connection: one attempt, and it says `failed`, with the text `Connection failed: error sending request` | `c4_one_attempt::build_refused_connection_is_one_failed_call` | build | macOS | 0.180.0 | 2026-12-29 | passed |
+| C4, one attempt | A refused connection: one attempt, and it says `failed`, with the text `Connection failed: error sending request` | `c4_one_attempt::build_refused_connection_is_one_failed_call` | build | Linux | 0.180.0 | 2026-12-29 | passed |
+| C4, one attempt | A failed name lookup: one attempt, and it says `failed`, with the text `Connection failed: error sending request` | `c4_one_attempt::build_failed_name_lookup_is_one_failed_call` | build | macOS | 0.180.0 | 2026-12-29 | passed |
+| C4, one attempt | A failed name lookup: one attempt, and it says `failed`, with the text `Connection failed: error sending request` | `c4_one_attempt::build_failed_name_lookup_is_one_failed_call` | build | Linux | 0.180.0 | 2026-12-29 | passed |
 | C4, one attempt | A spent quota: one attempt, and it says `failed` | `c4_one_attempt::seat_spent_quota_is_one_failed_call` | seat | macOS | 0.180.0 | 2026-12-29 | not produced |
 | C4, one attempt | A spent quota: one attempt, and it says `failed` | `c4_one_attempt::seat_spent_quota_is_one_failed_call` | seat | Linux | 0.180.0 | 2026-12-29 | not produced |
 | C4, one attempt | An answer cut off partway: one attempt, and it says `failed` | `c4_one_attempt::seat_answer_cut_off_is_one_failed_call` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
@@ -232,8 +232,8 @@ Whoever records a run fills in the version from the test's first line, the date 
 | C4, one attempt | A refused prompt, as an event in the answer: one attempt, and it says `failed` | `c4_one_attempt::seat_refused_prompt_is_one_failed_call` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
 | C4, one attempt | A sub-agent's failed call has a `thread_id` of its own, and the main turn goes on to its `Stop` | `c4_one_attempt::seat_failed_call_of_a_sub_agent_is_told_apart` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
 | C4, one attempt | A sub-agent's failed call has a `thread_id` of its own, and the main turn goes on to its `Stop` | `c4_one_attempt::seat_failed_call_of_a_sub_agent_is_told_apart` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
-| C4, one attempt | A failed compaction has the `kind` `foreground_compaction` and the main session's `thread_id`, and no `Stop` follows | `c4_one_attempt::seat_failed_call_of_another_kind_is_told_apart` | seat | macOS | - | - | not run yet |
-| C4, one attempt | A failed compaction has the `kind` `foreground_compaction` and the main session's `thread_id`, and no `Stop` follows | `c4_one_attempt::seat_failed_call_of_another_kind_is_told_apart` | seat | Linux | - | - | not run yet |
+| C4, one attempt | A failed compaction has the `kind` `foreground_compaction` and the main session's `thread_id`, and no `Stop` follows | `c4_one_attempt::seat_failed_call_of_another_kind_is_told_apart` | seat | macOS | 0.180.0 | 2026-12-29 | passed |
+| C4, one attempt | A failed compaction has the `kind` `foreground_compaction` and the main session's `thread_id`, and no `Stop` follows | `c4_one_attempt::seat_failed_call_of_another_kind_is_told_apart` | seat | Linux | 0.180.0 | 2026-12-29 | passed |
 | C5 | A question that is not an approval fires `PermissionRequest` | `c5::manual_question_fires_permission_request` | manual | macOS | 0.180.0 | 2026-12-29 | failed |
 | C5 | A question that is not an approval fires `PermissionRequest` | `c5::manual_question_fires_permission_request` | manual | Linux | 0.180.0 | 2026-12-29 | failed |
 | C6 | A pasted message of several lines arrives as one prompt | `c6::manual_pasted_lines_arrive_as_one_prompt` | manual | macOS | 0.180.0 | 2026-12-29 | passed |
@@ -566,11 +566,18 @@ Since #2535 a failed `foreground_compaction` call is read as a `sampling` one is
 
 ### The longer runs of 2026-12-29 on a dead connection
 
-Codex 0.180.0, on macOS and on Linux. The results are in the comments of #2540. None of these runs was on the code as it is now, so the lines above say `not run yet`.
+Codex 0.180.0, on macOS and on Linux. The results are in the comments of #2540. None of these runs was on the code as it is since #2551, so the lines above are not from them but from the run in the next section.
 
 - **With both retry settings at 0 and nothing else, there is no last attempt.** The tests of a refused connection and of a failed name lookup, as #2535 wrote them (`306cee657`), failed on both systems: each reached an eighth attempt, about 256 seconds after the first. The waits between attempts were 5, 10, 20, 40, 60 and 60 seconds, then 60 more. Codex has a feature for this, `unbounded_connection_retries`, which is on by default. While it is on, Codex tries a failed connection again without a limit and does not read the two retry settings.
 - **With `unbounded_connection_retries = false` under `[features]` as well, there is one attempt.** Both failures made one, in a seat's and in a build's profile, on both systems. The code was `main` at `8b012f899` with that line added.
 - **The test of a failed compaction passed on both systems.**
+
+### The run of 2026-12-29 with the endless retries off
+
+Codex 0.180.0, on macOS and on Linux (foundry-w4), at `d24f80f6a`, which has #2551's change. It ran the two tests of a refused connection, the two of a failed name lookup and the one of a failed compaction, one test at a time, with no key and no model call. All five passed on both systems.
+
+- **A refused connection and a failed name lookup made one attempt,** with the text `Connection failed: error sending request`, in a seat's and in a build's profile.
+- **After the failed compaction no `Stop` came.**
 
 ### The run of 2026-12-27, with a key
 
