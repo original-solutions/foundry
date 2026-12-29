@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { News } from "./AlertsBell";
 import type { MachineView } from "./fleet";
+import { CloseIcon } from "./icons";
 import { needsYou } from "./labels";
 import { button, buttonShape } from "./Modal";
 import { arrive, current, TOAST_MS, type Live, type Toast } from "./news";
@@ -116,9 +117,7 @@ function Card({ live, canReply, onOpen, onGone }: { live: Live; canReply: boolea
           </p>
         </div>
         <button type="button" aria-label="Dismiss" title="Dismiss (Esc)" onClick={onGone} className="-mt-0.5 -mr-1 rounded p-1 text-neutral-500 hover:bg-neutral-800 hover:text-neutral-200">
-          <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-            <path d="M4 4l8 8M12 4l-8 8" strokeLinecap="round" />
-          </svg>
+          <CloseIcon size="size-3.5" />
         </button>
       </div>
       {row.now ? (

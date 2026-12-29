@@ -87,17 +87,38 @@ pub fn drain<R: Read + Send + 'static>(
 }
 
 pub(crate) fn ran(what: &str, command: &mut Command, clock: &dyn Clock) -> Result<String, String> {
-    match run_bounded(command, PROBE_LIMIT, PROBE_OUTPUT, clock, None) {
+    let printed = probed(what, command, PROBE_OUTPUT, clock)?;
+    Ok(format!(
+        "{}{}",
+        String::from_utf8_lossy(&printed.stdout),
+        String::from_utf8_lossy(&printed.stderr)
+    ))
+}
+
+pub(crate) struct Printed {
+    pub(crate) stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    pub(crate) truncated: bool,
+}
+
+pub(crate) fn probed(
+    what: &str,
+    command: &mut Command,
+    output_limit: usize,
+    clock: &dyn Clock,
+) -> Result<Printed, String> {
+    match run_bounded(command, PROBE_LIMIT, output_limit, clock, None) {
         Ran::Exit {
             code: Some(0),
             stdout,
             stderr,
+            truncated,
             ..
-        } => Ok(format!(
-            "{}{}",
-            String::from_utf8_lossy(&stdout),
-            String::from_utf8_lossy(&stderr)
-        )),
+        } => Ok(Printed {
+            stdout,
+            stderr,
+            truncated,
+        }),
         Ran::Exit { code, stderr, .. } => {
             let stderr = String::from_utf8_lossy(&stderr);
             let last = stderr.lines().rfind(|line| !line.trim().is_empty());
@@ -228,14 +249,57 @@ pub async fn output_within(
     match waited {
         Ok(output) => Some(output),
         Err(_) => {
-            if let Some(group) = group {
-                let _ = killpg(Pid::from_raw(group), Signal::SIGKILL);
-            }
-            let _ = child.start_kill();
-            let _ = child.wait().await;
+            kill_all(child, group).await;
             None
         }
     }
+}
+
+async fn kill_all(mut child: tokio::process::Child, group: Option<i32>) {
+    if let Some(group) = group {
+        let _ = killpg(Pid::from_raw(group), Signal::SIGKILL);
+    }
+    let _ = child.start_kill();
+    let _ = child.wait().await;
+}
+
+pub(crate) async fn stdout_within(
+    what: &str,
+    command: &mut tokio::process::Command,
+    limit: Duration,
+) -> Result<String, String> {
+    let output = match output_within(command, limit).await {
+        Some(Ok(output)) => output,
+        Some(Err(_)) => return Err(format!("{what} did not start")),
+        None => return Err(format!("{what} did not finish in time")),
+    };
+    match output.status.code() {
+        Some(0) => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
+        Some(code) => Err(format!("{what} exited with code {code}")),
+        None => Err(format!("{what} was stopped by a signal")),
+    }
+}
+
+pub(crate) async fn exit_code_within(
+    command: &mut tokio::process::Command,
+    limit: Duration,
+) -> Result<i32, &'static str> {
+    let mut child = command
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| "spawn failed")?;
+    let group = child.id().and_then(|pid| i32::try_from(pid).ok());
+    let Ok(waited) = tokio::time::timeout(limit, child.wait()).await else {
+        kill_all(child, group).await;
+        return Err("timed out");
+    };
+    waited
+        .map_err(|_| "wait failed")?
+        .code()
+        .ok_or("stopped by a signal")
 }
 
 async fn read_all<R: tokio::io::AsyncRead + Unpin>(

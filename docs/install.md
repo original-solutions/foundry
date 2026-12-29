@@ -10,7 +10,7 @@
 - To run Codex sessions on the machine: Codex CLI, on the `PATH` of the same user. A machine without it still runs Claude Code, and **New session** says `Codex is not installed on <machine>.` Sign in to Codex from **Settings → AI accounts** ([AI accounts](guide/settings.md#ai-accounts)), not with `codex login` in a shell: Foundry does not use the sign-in in `~/.codex`.
 - Optional, to run Antigravity sessions on the machine: Antigravity CLI (`agy`) 1.6.4 or later, on the `PATH` of the same user. A machine without it still runs Claude Code and Codex. Sign in from **Settings → AI accounts**, or as that user with `agy` in a shell: Foundry uses the one Google account that `agy` is signed in to. A fleet that several people share must not run it on one person's plan ([Antigravity](guide/settings.md#antigravity)).
 - Antigravity on a Linux machine with no keyring, such as most servers: there is nothing to set up. `agy` then keeps its sign-in in a file, and reads that file only when `SSH_CONNECTION` is set. Foundry sets it to `1` for the sign-in, for its checks and for the sessions. In a shell on that machine that you did not open over SSH, run `SSH_CONNECTION=1 agy` to use the same sign-in.
-- You need not install a provider's CLI by hand. When you sign in to an account from **Settings → AI accounts** on a machine that lacks its CLI, the sign-in terminal first downloads the vendor's own installer and runs it, then goes on to the sign-in. The installers are `https://claude.ai/install.sh` for Claude Code, `https://chatgpt.com/codex/install.sh` for Codex and `https://antigravity.google/cli/install.sh` for Antigravity. Each puts the CLI in `~/.local/bin` of the user that runs the service, without `sudo`, and may add that folder to the user's shell profile. The machine needs `curl`. The daemon adds `~/.local/bin` to the end of its own `PATH` when it starts, so it finds the CLI with no change to the service and no restart.
+- You need not install a provider's CLI by hand. When you sign in to an account from **Settings → AI accounts** on a machine that lacks its CLI, the sign-in terminal first downloads the vendor's own installer and runs it, then goes on to the sign-in. The installers are `https://claude.ai/install.sh` for Claude Code, `https://chatgpt.com/codex/install.sh` for Codex, `https://antigravity.google/cli/install.sh` for Antigravity and, in a Foundry that offers Grok accounts, `https://x.ai/cli/install.sh` for Grok. Each puts the CLI in `~/.local/bin` of the user that runs the service, without `sudo`, and may edit the user's shell profile. Grok's also links the name `agent` there, in place of any other `agent` in that folder, unless the Cursor CLI has recorded that the name is its own. It also writes to that user's own `~/.grok`: its download, its shell completions, and an `installer` entry in `~/.grok/config.toml`, which it creates when there is none. Its fish completions go in `~/.config/fish/completions`. The machine needs `curl`. The daemon adds `~/.local/bin` to the end of its own `PATH` when it starts, so it finds the CLI with no change to the service and no restart.
 - On a Linux machine that takes factory runs: `bwrap`, `socat` and unprivileged user namespaces. See [Factory runs on Linux](#factory-runs-on-linux).
 
 ## Get the binary
@@ -284,6 +284,8 @@ Write the login in the case GitHub shows it, because the factory looks the token
 
 A run pushes branches, which may change a workflow file, and writes issues, labels, comments and pull requests. Signing in asks GitHub for what that needs, and a classic token with the `repo` and `workflow` scopes covers it too. Neither gives the account access to a repo it does not already have. No restart is needed.
 
+Where a project sets `gate_in_ci`, the factory login's token also needs Actions write, which the `repo` scope includes and a fine-grained token grants as **Actions: Read and write**. On a repo where the factory calls GitHub as [a GitHub App](#a-github-app-key), the App needs that permission instead. Foundry uses it to cancel the GitHub Actions runs of a commit it sends back for review findings or a failed acceptance receipt, and to rerun them if that commit is gated again. Without it Foundry logs a warning and the runs finish as before.
+
 Then name the machine's default login:
 
 ```sh
@@ -303,6 +305,8 @@ Where the org has a GitHub App installed on its repos, the factory calls GitHub 
 ```
 
 The App ID is the first line and the PEM key follows it. No restart is needed. To check that it took, run `foundryd status`: the project's line reads `<project>  factory: app <slug>` after its next pass. A line that still reads `login <login>` means the App is not installed on that repo, its key could not be used, or the machine holding the lease holds no App for the owner.
+
+Where a project sets `gate_in_ci`, give the App the repository permission **Actions: Read and write**. When you add it to an App that is already installed, the org has to accept the new permission before it applies. The factory cancels and reruns GitHub Actions runs as the App there, and a login's token does not stand in for it. Without it Foundry logs a warning and the runs finish as before.
 
 ### The `factory-build` skill
 

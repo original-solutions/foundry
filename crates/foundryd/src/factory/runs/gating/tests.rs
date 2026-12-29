@@ -121,6 +121,15 @@ struct HubRun {
     url: Option<String>,
 }
 
+#[derive(Clone)]
+struct HubWorkflowRun {
+    id: u64,
+    sha: String,
+    status: String,
+    conclusion: Option<String>,
+    attempt: u64,
+}
+
 #[derive(Default)]
 struct HubState {
     pulls: BTreeMap<u64, HubPull>,
@@ -131,9 +140,14 @@ struct HubState {
     head_after_files: Option<String>,
     base_after_files: Option<String>,
     head_after_checks: Option<String>,
+    head_after_view: Option<String>,
     failures: Vec<(String, usize)>,
+    unanswered: Vec<(String, usize)>,
+    errors: Vec<(String, TrackerError)>,
+    refusals: Vec<(String, String)>,
     reads: Vec<String>,
     answers: BTreeMap<String, String>,
+    workflow_runs: Vec<HubWorkflowRun>,
 }
 
 struct Hub {
@@ -253,6 +267,10 @@ impl Hub {
         self.lock().head_after_files = Some(head.into());
     }
 
+    fn set_head_after_view(&self, head: &str) {
+        self.lock().head_after_view = Some(head.into());
+    }
+
     fn set_head_after_checks(&self, head: &str) {
         self.lock().head_after_checks = Some(head.into());
     }
@@ -273,8 +291,59 @@ impl Hub {
         self.lock().failures.push((needle.into(), times));
     }
 
+    fn refuse_saying(&self, needle: &str, message: &str) {
+        self.lock().refusals.push((needle.into(), message.into()));
+    }
+
+    fn leave_unanswered(&self, needle: &str, times: usize) {
+        self.lock().unanswered.push((needle.into(), times));
+    }
+
+    fn answer_once_with(&self, needle: &str, error: TrackerError) {
+        self.lock().errors.push((needle.into(), error));
+    }
+
     fn reads(&self) -> Vec<String> {
         self.lock().reads.clone()
+    }
+
+    fn run_in_progress(&self, sha: &str, id: u64) {
+        let page = |job: u64| format!("https://github.com/{REPO}/actions/runs/{id}/job/{job}");
+        self.set_run_pages(
+            sha,
+            &[
+                ("lint", "completed", Some("success"), &page(1)),
+                ("test", "in_progress", None, &page(2)),
+            ],
+        );
+        self.lock().workflow_runs.push(HubWorkflowRun {
+            id,
+            sha: sha.into(),
+            status: "in_progress".into(),
+            conclusion: None,
+            attempt: 1,
+        });
+    }
+
+    fn posted_to_runs(&self, verb: &str) -> Vec<String> {
+        self.reads()
+            .into_iter()
+            .filter_map(|read| {
+                let path = read.strip_prefix("api -X POST ")?;
+                let run = path.strip_prefix(&format!("repos/{REPO}/actions/runs/"))?;
+                run.strip_suffix(&format!("/{verb}")).map(Into::into)
+            })
+            .collect()
+    }
+
+    fn run_listings(&self) -> Vec<String> {
+        self.reads()
+            .into_iter()
+            .filter_map(|read| {
+                let rest = read.split_once("/actions/runs?head_sha=")?.1.to_owned();
+                rest.split('&').next().map(Into::into)
+            })
+            .collect()
     }
 
     fn failed(args: &[String]) -> TrackerError {
@@ -313,6 +382,34 @@ impl crate::factory::github::Gh for Hub {
                 state.failures[at].1 -= 1;
                 return Err(Self::failed(args));
             }
+            if let Some((_, message)) = state
+                .refusals
+                .iter()
+                .find(|(needle, _)| joined.contains(needle.as_str()))
+            {
+                return Err(TrackerError::Other {
+                    kind: OtherKind::Failed,
+                    message: message.clone(),
+                });
+            }
+            if let Some(at) = state
+                .errors
+                .iter()
+                .position(|(needle, _)| joined.contains(needle.as_str()))
+            {
+                return Err(state.errors.remove(at).1);
+            }
+            if let Some(at) = state
+                .unanswered
+                .iter()
+                .position(|(needle, times)| *times > 0 && joined.contains(needle.as_str()))
+            {
+                state.unanswered[at].1 -= 1;
+                return Err(TrackerError::Timeout {
+                    command: format!("gh {joined}"),
+                    seconds: 60,
+                });
+            }
         }
         match (word(0), word(1)) {
             (Some("pr"), Some("view")) => {
@@ -324,6 +421,12 @@ impl crate::factory::github::Gh for Hub {
                         message: "`gh pr view` failed: Could not resolve to a PullRequest".into(),
                     });
                 };
+                let moved = self.lock().head_after_view.take();
+                if let Some(head) = moved
+                    && let Some(pull) = self.lock().pulls.get_mut(&number)
+                {
+                    pull.head = head;
+                }
                 Ok(json!({
                     "number": number,
                     "isDraft": pull.draft,
@@ -390,6 +493,76 @@ impl crate::factory::github::Gh for Hub {
             }
             (Some("api"), Some(path)) if state.answers.contains_key(path) => {
                 Ok(state.answers[path].clone())
+            }
+            (Some("api"), Some(path)) if path.contains("/actions/runs?head_sha=") => {
+                let sha = path
+                    .split("head_sha=")
+                    .nth(1)
+                    .and_then(|rest| rest.split('&').next())
+                    .unwrap_or_default();
+                let runs: Vec<Value> = state
+                    .workflow_runs
+                    .iter()
+                    .filter(|run| run.sha == sha)
+                    .map(|run| {
+                        json!({"id": run.id, "workflow_id": 1, "status": run.status,
+                                "conclusion": run.conclusion, "same_repo": true})
+                    })
+                    .collect();
+                Ok(Value::Array(runs).to_string())
+            }
+            (Some("api"), Some("-X"))
+                if word(3).is_some_and(|path| path.contains("/actions/runs/")) =>
+            {
+                let path = word(3).unwrap_or_default();
+                let (id, verb) = path
+                    .split("/actions/runs/")
+                    .nth(1)
+                    .and_then(|rest| rest.split_once('/'))
+                    .expect("a workflow run and what to do to it");
+                let state = &mut *state;
+                let run = state
+                    .workflow_runs
+                    .iter_mut()
+                    .find(|run| run.id.to_string() == id)
+                    .ok_or_else(|| Self::not_found(args))?;
+                if verb == "rerun" {
+                    run.status = "queued".into();
+                    run.conclusion = None;
+                    run.attempt += 1;
+                    return Ok(String::new());
+                }
+                assert_eq!(verb, "cancel");
+                run.status = "completed".into();
+                run.conclusion = Some("cancelled".into());
+                let jobs = format!("/actions/runs/{id}/job/");
+                for check in state.checks.get_mut(&run.sha).into_iter().flatten() {
+                    if check.status != "completed"
+                        && check.url.as_ref().is_some_and(|url| url.contains(&jobs))
+                    {
+                        check.status = "completed".into();
+                        check.conclusion = Some("cancelled".into());
+                    }
+                }
+                Ok(String::new())
+            }
+            (Some("api"), Some(path))
+                if state
+                    .workflow_runs
+                    .iter()
+                    .any(|run| path.ends_with(&format!("/actions/runs/{}", run.id))) =>
+            {
+                let run = state
+                    .workflow_runs
+                    .iter()
+                    .find(|run| path.ends_with(&format!("/actions/runs/{}", run.id)))
+                    .expect("a workflow run");
+                Ok(json!({"status": run.status, "run_attempt": run.attempt}).to_string())
+            }
+            (Some("api"), Some(path))
+                if path.contains("/actions/jobs/") && !state.workflow_runs.is_empty() =>
+            {
+                Ok(json!({"status": "completed", "run_attempt": 1}).to_string())
             }
             (Some("api"), Some(path)) if path.contains("/pulls/12/files") => {
                 let files: Vec<Value> = state

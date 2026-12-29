@@ -6,13 +6,12 @@ use foundry_proto::state::SessionState;
 
 use super::{
     ARCHIVE_TRIES, Archive, CHECKS_TIMED_OUT, CI_UNREAD_CHECKS, CI_UNREAD_PULL, ChecksSay, Gate,
-    GateStep, Kind, Log, Mode, Move, Req, ReqKind, check_command, checks_read, checks_say,
-    checks_timed_out, end_call, end_live_in, end_session_in, exhausted, failed_names, gone,
+    GateStep, Kind, Log, Mode, Move, Req, ReqKind, check_command, checks_decided, checks_read,
+    checks_say, checks_timed_out, end_call, end_live_in, end_session_in, exhausted, failed_names,
+    gone,
 };
 use crate::factory::gate;
-use crate::factory::github::{
-    CheckState, CheckStatus, Mergeable, PullRequest, Tracker, TrackerError,
-};
+use crate::factory::github::{CheckState, CheckStatus, PullRequest, Tracker, TrackerError};
 use crate::factory::ledger::cut_output;
 use crate::factory::ledger::events::Event;
 use crate::factory::ledger::steps::{SessionStuck, Step};
@@ -24,6 +23,8 @@ use crate::factory::runs::stuck::StuckCode;
 use crate::factory::runs::{RunError, Stop, issue_detail, session_id, workspace_id};
 use crate::factory::worker::{FactoryFile, Target, WorkerError, fleet_machine};
 use crate::sessions::factory::{BODY_PATH, GateStart};
+
+const CI_RUNS: &str = "the commit's CI runs";
 
 pub(super) struct Gated {
     pub(super) attempt: u32,
@@ -66,6 +67,7 @@ impl Gate<'_, '_> {
         slots: &mut Slots,
     ) -> Result<GateStep, RunError> {
         let head = pull.head_sha.to_lowercase();
+        self.rerun_cancelled_ci(&head)?;
         let (generation, now) = self.reading()?;
         self.write(
             &Step::CiWaiting {
@@ -84,6 +86,71 @@ impl Gate<'_, '_> {
             .cloned()
             .ok_or_else(|| RunError::Invalid("the CI wait is not on record".into()))?;
         self.wait_ci(&seen, &log, &wait, Some(pull), turn, slots)
+    }
+
+    pub(super) fn left_before_ci(
+        &self,
+        seen: &Seen,
+        log: &Log,
+        attempt: u32,
+        head: &str,
+        base: &str,
+    ) -> Result<Option<GateStep>, RunError> {
+        let Some(pull) = self.ctx.tracker()?.pull_request(self.ctx.repo(), self.pr)? else {
+            return match self.unbound(seen, None)? {
+                Some(step) => Ok(Some(step)),
+                None => Err(gone()),
+            };
+        };
+        if !pull.open {
+            return self.pr_ended(seen, &pull).map(Some);
+        }
+        let since = self.reading()?;
+        let unstarted = CiWaiting {
+            attempt,
+            sha: head.to_owned(),
+            since,
+            base: base.to_owned(),
+        };
+        let budget = Budget {
+            since: Some(since),
+            limit: self.checks_limit(),
+            reread: false,
+        };
+        self.ci_moved(seen, log, &budget, &unstarted, &pull)
+    }
+
+    pub(super) fn rerun_cancelled_ci(&self, head: &str) -> Result<(), RunError> {
+        let Err(error) = self
+            .ctx
+            .tracker()?
+            .rerun_cancelled_pull_runs(self.ctx.repo(), head)
+        else {
+            return Ok(());
+        };
+        if !error.refused() {
+            return Err(error.into());
+        }
+        let error = self.redacted(&error.into());
+        tracing::warn!(run = %self.run, head, %error, "GitHub refused to rerun the cancelled CI runs of a commit");
+        Ok(())
+    }
+
+    pub(super) fn cancel_ci(&self, sha: &str) {
+        let cancelled = self.ctx.tracker().and_then(|tracker| {
+            tracker
+                .cancel_pull_runs(self.ctx.repo(), sha)
+                .map_err(RunError::from)
+        });
+        if let Err(error) = cancelled {
+            let error = self.redacted(&error);
+            tracing::warn!(run = %self.run, sha, %error, "the CI runs of a commit sent back were not all cancelled");
+        }
+    }
+
+    fn redacted(&self, error: &RunError) -> String {
+        self.hidden(&error.to_string(), CI_RUNS)
+            .unwrap_or_else(|_| "an error whose text could not be redacted".to_owned())
     }
 
     pub(super) fn wait_ci(
@@ -122,6 +189,10 @@ impl Gate<'_, '_> {
         if let Some(step) = self.ci_moved(seen, log, &budget, wait, &pull)? {
             return Ok(step);
         }
+        let ci_decided = checks_decided(seen, |_, of| of == Some(attempt));
+        if !ci_decided && self.conflict_holds(log, attempt, &pull)? {
+            return self.conflicted(attempt, pull, turn);
+        }
         if let Some(step) = self.gate_session(
             log,
             &Gated::in_ci(wait, &self.ctx.config.required_checks),
@@ -131,14 +202,6 @@ impl Gate<'_, '_> {
         )? {
             return Ok(step);
         }
-        let ci_decided = seen
-            .checks_failed
-            .as_ref()
-            .is_some_and(|failed| failed.attempt == Some(attempt))
-            || seen
-                .checks_timed_out
-                .as_ref()
-                .is_some_and(|timed| timed.attempt == Some(attempt));
         if !ci_decided {
             if log.failing.get(&attempt).and_then(|kind| Kind::of(kind)) == Some(Kind::Review) {
                 if let Some(step) = self.drop_session(attempt, log)? {
@@ -146,34 +209,8 @@ impl Gate<'_, '_> {
                 }
                 return self.send_back(attempt, Kind::Review, turn);
             }
-            if self.ctx.config.review_gate
-                && let Some(req) = log
-                    .reviews
-                    .reqs
-                    .iter()
-                    .rev()
-                    .find(|req| {
-                        req.attempt == attempt
-                            && req.session
-                            && !req.cnr
-                            && !req.dropped
-                            && req.ended.is_some()
-                    })
-                    .filter(|req| {
-                        log.saved.iter().any(|round| {
-                            round.k == req.k
-                                && round.saved.status == "open"
-                                && round.saved.head.eq_ignore_ascii_case(&wait.sha)
-                        })
-                    })
-                    .cloned()
-            {
-                return self.settle_review(req, turn);
-            }
-            if self.council()
-                && let Some(req) = log.council_with_findings(attempt, &wait.sha)
-            {
-                return self.settle_council(req.clone(), turn);
+            if let Some(step) = self.settle_open_verdict(log, attempt, &wait.sha, turn)? {
+                return Ok(step);
             }
         }
         let state = self.ctx.view.session_state(self.session);
@@ -316,8 +353,8 @@ impl Gate<'_, '_> {
         {
             return self.checks_ran_out(timed.missing).map(Err);
         }
-        if pull.mergeable == Mergeable::Conflicting {
-            return self.conflicted(seen, attempt, pull.clone(), turn).map(Err);
+        if self.conflict_holds(log, attempt, pull)? {
+            return self.conflicted(attempt, pull.clone(), turn).map(Err);
         }
         let checks = match self
             .ctx
@@ -642,6 +679,9 @@ impl Gate<'_, '_> {
         }
         if let Some(step) = self.finish_exhausted_session_could_not_run(&log, setup.attempt)? {
             return Ok(step);
+        }
+        if self.conflict_holds(&log, setup.attempt, pull)? {
+            return self.conflicted(setup.attempt, pull.clone(), turn);
         }
         let gated = Gated {
             attempt: setup.attempt,
@@ -1182,7 +1222,7 @@ impl Gate<'_, '_> {
         self.could_not_run(&log, req.attempt, req.k, reason)
     }
 
-    fn open_sessions(log: &Log, attempt: u32) -> impl Iterator<Item = &Req> {
+    pub(super) fn open_sessions(log: &Log, attempt: u32) -> impl Iterator<Item = &Req> {
         log.gates
             .reqs
             .iter()

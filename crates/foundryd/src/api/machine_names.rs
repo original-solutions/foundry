@@ -42,7 +42,7 @@ use serde::Deserialize;
 use tokio::time::Instant;
 
 use super::actions::conflict;
-use super::{ApiError, Body, on_store, parse_id, unprocessable};
+use super::{ApiError, Body, listed_machine, on_store, parse_id, unprocessable};
 use crate::coordinator::{Coordinator, CoordinatorError};
 use crate::store::Store;
 use crate::tailscale::Entry;
@@ -134,7 +134,7 @@ impl Listing {
         let settings = on_store(&self.store, |store| store.settings())
             .await
             .map_err(|e| e.to_string())?;
-        let machine = match settings.machines.iter().find(|m| m.id == self.me) {
+        let machine = match settings.machine(self.me) {
             None => Machine {
                 id: self.me,
                 name: entry.name,
@@ -161,9 +161,8 @@ impl Listing {
             return Ok(());
         }
         let key_only = settings
-            .machines
-            .iter()
-            .any(|held| held.id == self.me && held.address == machine.address);
+            .machine(self.me)
+            .is_some_and(|held| held.address == machine.address);
         let sent = self
             .coordinator
             .edit(Edit::SetMachine {
@@ -244,11 +243,7 @@ async fn rename(
     let id = parse_id(&id, "machine", MachineId)?;
     let name = checked_name(&rename.name, "a machine needs a name")?;
     let settings = on_store(&names.store, |store| store.settings()).await?;
-    let Some(held) = settings.machines.iter().find(|m| m.id == id) else {
-        return Err(ApiError::NotFound(format!(
-            "no machine {id} in the machine list"
-        )));
-    };
+    let held = listed_machine(&settings, id)?;
     let wanted = name.to_lowercase();
     if let Some(other) = settings
         .machines

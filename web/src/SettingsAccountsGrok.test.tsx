@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyState, type MachineView } from "./fleet";
-import { GROK_SINCE, INSTALL_CLI_SINCE } from "./generated/limits";
+import { GROK_SINCE, INSTALL_CLI_SINCE, INSTALL_GROK_SINCE } from "./generated/limits";
 import type { AccountRecord, AgentHeld } from "./generated/wire";
 import { SettingsAccounts } from "./SettingsAccounts";
 import { settings } from "./test-fixtures";
@@ -270,5 +270,45 @@ describe("Add account for Grok", () => {
     const bare = (await adding()).getByRole("radio", { name: "name-bare" });
     expect(bare.hasAttribute("disabled")).toBe(true);
     expect(bare.textContent).toContain("Grok not installed");
+  });
+});
+
+describe("Grok on a machine that installs it", () => {
+  const BARE = "POST /api/machines/bare/accounts/sign-in";
+  const signingInThere = () => signingIn({ [BARE]: () => json(200, { sign_in: "s1", terminal: "t1" }), [`${BARE}/s1`]: () => json(200, { state: "pending" }) });
+
+  it.each([
+    ["Open sign-in terminal", { provider: "grok", label: "lab" }],
+    ["Sign in with a device code", { provider: "grok", label: "lab", device_auth: true }],
+  ])("says so in Add account, and %s starts there", async (button, body) => {
+    const { reads } = signingInThere();
+    await page({ bare: INSTALL_GROK_SINCE });
+    const add = await adding();
+    const bare = add.getByRole<HTMLButtonElement>("radio", { name: "name-bare" });
+    expect([bare.textContent, bare.disabled]).toEqual(["name-bareonline, installs Grok", false]);
+    expect(add.getByRole("radio", { name: "name-w5" }).textContent).toBe("name-w5online");
+    fireEvent.click(bare);
+    fireEvent.change(add.getByRole("textbox", { name: "Label" }), { target: { value: "lab" } });
+    fireEvent.click(add.getByRole("button", { name: button }));
+    await screen.findByTestId("sign-in-terminal-modal");
+    expect(posts(reads).filter((c) => c.url.endsWith("/sign-in"))).toEqual([{ url: "/api/machines/bare/accounts/sign-in", body }]);
+  });
+
+  it("cannot be picked one protocol below, and reads Grok not installed", async () => {
+    await page({ bare: INSTALL_GROK_SINCE - 1 });
+    const bare = (await adding()).getByRole<HTMLButtonElement>("radio", { name: "name-bare" });
+    expect([bare.textContent, bare.disabled]).toEqual(["name-bareGrok not installed", true]);
+  });
+
+  it("is where Sign in again starts for an account there", async () => {
+    const { reads } = signingInThere();
+    await page({ accounts: [grokAccount("bare", "work", { status: "signed_out" })], bare: INSTALL_GROK_SINCE });
+    fireEvent.click((await rowOf("workname-bare")).getByRole("button", { name: "Sign in again" }));
+    const again = await modal();
+    const bare = again.getByRole("radio", { name: "name-bare" });
+    expect([bare.textContent, bare.getAttribute("aria-checked")]).toEqual(["name-bareonline, installs Grok", "true"]);
+    fireEvent.click(again.getByRole("button", { name: "Open sign-in terminal" }));
+    await screen.findByTestId("sign-in-terminal-modal");
+    expect(posts(reads).filter((c) => c.url.endsWith("/sign-in"))).toEqual([{ url: "/api/machines/bare/accounts/sign-in", body: { provider: "grok", label: "work" } }]);
   });
 });

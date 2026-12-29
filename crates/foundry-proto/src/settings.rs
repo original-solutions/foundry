@@ -896,11 +896,7 @@ fn is_unseen(seen: &BTreeMap<MachineId, u64>) -> bool {
 impl SharedSettings {
     pub fn removed(&self) -> impl Iterator<Item = MachineId> + '_ {
         self.stamps.keys().filter_map(|key| match key {
-            StampKey::Setting(SettingKey::Machine(id))
-                if !self.machines.iter().any(|m| m.id == *id) =>
-            {
-                Some(*id)
-            }
+            StampKey::Setting(SettingKey::Machine(id)) if self.machine(*id).is_none() => Some(*id),
             _ => None,
         })
     }
@@ -946,6 +942,10 @@ impl SharedSettings {
 
     pub fn machine_name(&self, machine: MachineId) -> String {
         machine_name(&self.machines, machine)
+    }
+
+    pub fn machine(&self, id: MachineId) -> Option<&Machine> {
+        self.machines.iter().find(|m| m.id == id)
     }
 
     pub fn project(&self, id: ProjectId) -> Option<&Project> {

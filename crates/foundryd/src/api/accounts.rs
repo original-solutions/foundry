@@ -206,14 +206,10 @@ async fn defaults(
 }
 
 pub fn sign_in_router(api: Api, sign_ins: SignIns) -> Router {
-    sign_in_bare(sign_ins).layer(middleware::from_fn_with_state(api, carry::carry))
+    sign_in_bare(sign_ins, GROK_OPEN).layer(middleware::from_fn_with_state(api, carry::carry))
 }
 
-pub(crate) fn sign_in_bare(sign_ins: SignIns) -> Router {
-    sign_in_routes(sign_ins, GROK_OPEN)
-}
-
-fn sign_in_routes(sign_ins: SignIns, grok_open: bool) -> Router {
+pub(crate) fn sign_in_bare(sign_ins: SignIns, grok_open: bool) -> Router {
     let routes = Router::new()
         .route(
             "/api/machines/{id}/accounts/sign-in",
@@ -370,9 +366,6 @@ async fn started(
         }))
         .into_response(),
         Err(SignInError::GrokUnset) => grok_shut().into_response(),
-        Err(cause @ SignInError::NoGrok) => {
-            error(StatusCode::SERVICE_UNAVAILABLE, cause.to_string())
-        }
         Err(cause @ SignInError::Order(NotOrdered::Refused(_))) => {
             error(StatusCode::BAD_GATEWAY, cause.to_string())
         }
@@ -2205,7 +2198,7 @@ mod grok_accounts {
             let rig = Rig::new();
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            let routes = sign_in_routes(rig.sign_ins.clone(), open);
+            let routes = sign_in_bare(rig.sign_ins.clone(), open);
             let server = tokio::spawn(async move {
                 axum::serve(listener, routes).await.unwrap();
             });
@@ -2283,21 +2276,31 @@ mod grok_accounts {
     }
 
     #[tokio::test]
-    async fn a_machine_without_grok_answers_503_and_says_so() {
+    async fn a_machine_without_grok_installs_it_and_signs_in_or_says_why_not() {
         let served = Serving::new(true).await;
         served.rig.has_no_grok();
+        served.rig.installs("exit 5");
+        served.rig.finishes();
 
-        let (status, body) = served
-            .post(
-                &format!("{}/accounts/sign-in", served.rig.me),
-                r#"{"provider":"grok","label":"work"}"#,
-            )
-            .await;
+        let sign_in = served.begins().await;
+        let outcome = served.ends(sign_in).await;
 
-        assert_eq!(status, 503, "{body}");
-        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(body["error"], crate::accounts::NO_GROK);
+        assert_eq!(
+            outcome,
+            serde_json::json!({
+                "state": "failed",
+                "reason": "Grok could not be installed on this machine, so no account was added. Its terminal says why.",
+            })
+        );
+        assert_eq!(served.rig.records(), []);
         assert_eq!(served.rig.folders(), Vec::<std::path::PathBuf>::new());
+
+        served.rig.installs_grok();
+        let sign_in = served.begins().await;
+        let outcome = served.ends(sign_in).await;
+
+        assert_eq!(outcome["state"], "signed_in", "{outcome}");
+        assert_eq!(served.only().status, AccountStatus::Ready);
     }
 
     #[tokio::test]

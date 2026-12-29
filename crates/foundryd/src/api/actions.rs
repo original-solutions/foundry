@@ -17,10 +17,13 @@ use crate::placement::{Created, Refusal, Scheduling, Started, Want};
 use crate::secrets::redact;
 use crate::sessions::{Forgot, StartChoice, Unsettled};
 use crate::sync::call::CallError;
-use crate::workspaces::{PrHead, Restored, WorkspaceError};
+use crate::workspaces::{PrHead, WorkspaceError};
 
 use super::accounts::{can_start, grok_shut};
-use super::{Api, ApiError, Blockers, Body, carry, created, on_store, parse_id, redacted};
+use super::{
+    Api, ApiError, Blockers, Body, carry, created, made_without_setup, on_store, parse_id,
+    redacted, unread_body,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Pick {
@@ -260,12 +263,8 @@ fn made(
                 warning: None,
             },
         )),
-        Err(
-            e @ (WorkspaceError::SetupNotStarted { workspace, .. }
-            | WorkspaceError::SetupNotRecorded { workspace, .. }),
-        ) => {
-            let message = redact(&e.to_string());
-            tracing::warn!("api: {message}");
+        Err(e) => {
+            let (workspace, message) = made_without_setup(e)?;
             Ok((
                 StatusCode::CREATED,
                 workspace,
@@ -276,7 +275,6 @@ fn made(
                 },
             ))
         }
-        Err(e) => Err(e.into()),
     }
 }
 
@@ -623,17 +621,7 @@ pub(super) async fn archive_workspace(
     let archive: Archive = if body.is_empty() {
         Archive::default()
     } else {
-        serde_json::from_slice(&body).map_err(|e| {
-            let status = if e.is_data() {
-                StatusCode::UNPROCESSABLE_ENTITY
-            } else {
-                StatusCode::BAD_REQUEST
-            };
-            ApiError::Rejected(
-                status,
-                format!("the body is not what an archive takes: {e}"),
-            )
-        })?
+        serde_json::from_slice(&body).map_err(|e| unread_body("an archive", &e))?
     };
     if let Some(relay) = api.relay.clone() {
         let manual = on_store(&api.store, move |store| store.manual_workspace(id)).await?;
@@ -980,10 +968,7 @@ pub(super) async fn unsettle_session(
             .unsettle(
                 id,
                 move |workspace, folder| async move {
-                    Ok::<_, ApiError>(match restoring.restore(workspace, folder).await? {
-                        Restored::Ready => Ok(()),
-                        Restored::Refused(refusal) => Err(refusal.to_string()),
-                    })
+                    Ok::<_, ApiError>(restoring.restore(workspace, folder).await?.ready())
                 },
                 move |resume| async move {
                     workspaces

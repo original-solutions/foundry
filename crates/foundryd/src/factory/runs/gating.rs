@@ -1460,6 +1460,56 @@ impl Log {
         }
     }
 
+    fn conflict_stands(&self, attempt: u32, pull: &PullRequest) -> bool {
+        match pull.mergeable {
+            Mergeable::Conflicting => true,
+            Mergeable::Mergeable => self.conflict_committed(attempt),
+            Mergeable::Unknown => self.conflict_recorded(attempt),
+        }
+    }
+
+    fn conflict_committed(&self, attempt: u32) -> bool {
+        match self.failing.get(&attempt) {
+            Some(kind) => Kind::of(kind) == Some(Kind::Conflict),
+            None => self.conflict_recorded(attempt) && self.work_stopped(attempt),
+        }
+    }
+
+    fn work_stopped(&self, attempt: u32) -> bool {
+        let review_dropped = self
+            .reviews
+            .reqs
+            .iter()
+            .rev()
+            .find(|req| req.attempt == attempt)
+            .is_some_and(|req| req.dropped);
+        let session_stopped = self
+            .session_req(attempt)
+            .filter(|req| !req.cnr && req.receipt.is_none())
+            .is_some_and(|req| req.archiving || !req.held());
+        review_dropped || session_stopped
+    }
+
+    fn conflict_recorded(&self, attempt: u32) -> bool {
+        self.lines
+            .iter()
+            .rev()
+            .find(|(of, command, _)| *of == attempt && command == MERGE_COMMAND)
+            .is_some_and(|(_, _, code)| *code != 0)
+    }
+
+    fn owed_before_a_conflict(&self, attempt: u32) -> Option<Kind> {
+        match self.failing.get(&attempt) {
+            Some(kind) => {
+                Kind::of(kind).filter(|kind| matches!(kind, Kind::Review | Kind::Receipt))
+            }
+            None => self
+                .session_req(attempt)
+                .filter(|req| req.receipt == Some(false))
+                .map(|_| Kind::Receipt),
+        }
+    }
+
     fn tally(&self, attempt: u32) -> Tally {
         let review_rounds = self
             .failing
@@ -2380,6 +2430,31 @@ fn can_take_a_message(state: SessionState) -> bool {
     state == SessionState::Idle
 }
 
+fn commands_ran(pass: &PassRecord) -> Vec<CommandResult> {
+    let count = usize::try_from(pass.count).unwrap_or(0);
+    let mut ran: Vec<CommandResult> = pass
+        .lines
+        .iter()
+        .filter(|line| line.command != MERGE_COMMAND)
+        .map(|line| CommandResult {
+            command: line.command.clone(),
+            exit_code: line.exit_code,
+            duration_ms: line.duration_ms,
+        })
+        .collect();
+    ran.split_off(ran.len().saturating_sub(count))
+}
+
+fn checks_decided(seen: &Seen, of: impl Fn(&str, Option<u32>) -> bool) -> bool {
+    seen.checks_failed
+        .as_ref()
+        .is_some_and(|failed| of(&failed.sha, failed.attempt))
+        || seen
+            .checks_timed_out
+            .as_ref()
+            .is_some_and(|timed| of(&timed.sha, timed.attempt))
+}
+
 fn resumed(attempt: u32, step: ResumeStep) -> Result<GateStep, RunError> {
     match step {
         ResumeStep::Archiving { .. } => Ok(GateStep::Resuming { attempt }),
@@ -3194,7 +3269,7 @@ impl Gate<'_, '_> {
         }
         // GitHub already says the head conflicts: the attempt failed, with no gate or slot.
         if pull.mergeable == Mergeable::Conflicting {
-            return self.conflicted(seen, attempt, pull, turn);
+            return self.conflicted(attempt, pull, turn);
         }
         // With `gate_in_ci`, a default-branch pull request outside `.github/` is gated in CI.
         match self.choose(&pull)? {
@@ -3287,14 +3362,11 @@ impl Gate<'_, '_> {
         slots: &mut Slots,
     ) -> Result<Option<GateStep>, RunError> {
         if let Some(ruled) = &log.ruled_gate {
-            let closed = log.passed.contains_key(&ruled.attempt)
-                || seen.passed_attempts.contains(&ruled.attempt)
-                || seen.sent_back_attempts.contains(&ruled.attempt)
-                || log.moved.contains(&ruled.attempt);
-            if closed {
+            if log.passed.contains_key(&ruled.attempt) || Self::closed(seen, log, ruled.attempt) {
                 return Ok(None);
             }
-            if let Some((_, n)) = log.passed_root(ruled.from) {
+            let moved = log.moved.contains(&ruled.attempt);
+            if !moved && let Some((_, n)) = log.passed_root(ruled.from) {
                 self.write(
                     &Step::GatePassed {
                         sha: ruled.head.clone(),
@@ -3305,11 +3377,17 @@ impl Gate<'_, '_> {
                 )?;
                 return Ok(Some(GateStep::Running));
             }
-            if self.gates_in_ci()
+            if (moved || self.gates_in_ci())
                 && !log.ci.iter().any(|(wait, _)| wait.attempt == ruled.attempt)
                 && log.setup_req(ruled.attempt).is_none()
                 && let Some(prev) = log.ci_of(ruled.from)
             {
+                if let Some(step) =
+                    self.left_before_ci(seen, log, ruled.attempt, &ruled.head, &prev.base)?
+                {
+                    return Ok(Some(step));
+                }
+                self.rerun_cancelled_ci(&ruled.head)?;
                 let (generation, now) = self.reading()?;
                 self.write(
                     &Step::CiWaiting {
@@ -3416,6 +3494,7 @@ impl Gate<'_, '_> {
                 )?;
             }
             (None, Some(base)) => {
+                self.rerun_cancelled_ci(&head)?;
                 let (generation, now) = self.reading()?;
                 self.write(
                     &Step::CiWaiting {
@@ -3502,16 +3581,40 @@ impl Gate<'_, '_> {
         Ok(GateStep::Ended)
     }
 
+    fn conflict_holds(
+        &self,
+        log: &Log,
+        attempt: u32,
+        pull: &PullRequest,
+    ) -> Result<bool, RunError> {
+        if log.conflict_stands(attempt, pull) {
+            return Ok(true);
+        }
+        if log.conflict_recorded(attempt) && self.fresh()?.1.conflict_recorded(attempt) {
+            self.record(
+                Event::GateCommand {
+                    attempt,
+                    command: MERGE_COMMAND.into(),
+                    exit_code: 0,
+                    duration_ms: 0,
+                },
+                "gate-merge-conflict-gone",
+                attempt,
+            )?;
+        }
+        Ok(false)
+    }
+
     /// GitHub says the head conflicts with its base: attempt `attempt` failed with the conflict,
     /// recorded once as the `merge` line, and goes back with the conflict message.
     fn conflicted(
         &self,
-        seen: &Seen,
         attempt: u32,
         pull: PullRequest,
         turn: Option<u64>,
     ) -> Result<GateStep, RunError> {
-        if !seen.command_attempts.contains(&attempt) {
+        let (_, log) = self.fresh()?;
+        if !log.conflict_recorded(attempt) {
             self.record(
                 Event::GateCommand {
                     attempt,
@@ -3523,7 +3626,21 @@ impl Gate<'_, '_> {
                 attempt,
             )?;
         }
-        self.fail_attempt(attempt, Kind::Conflict, Some(pull), turn)
+        let owed = log.owed_before_a_conflict(attempt);
+        if owed.is_none()
+            && !log.failing.contains_key(&attempt)
+            && let Some(step) = self.settle_open_verdict(&log, attempt, &pull.head_sha, turn)?
+        {
+            return Ok(step);
+        }
+        let kind = owed.unwrap_or(Kind::Conflict);
+        if kind == Kind::Review {
+            if let Some(step) = self.drop_session(attempt, &log)? {
+                return Ok(step);
+            }
+            return self.send_back(attempt, kind, turn);
+        }
+        self.fail_attempt(attempt, kind, Some(pull), turn)
     }
 
     /// Where the attempt on `pull`, the pull request as this pass first read it, is gated.
@@ -4348,6 +4465,12 @@ impl Gate<'_, '_> {
             }
             return self.head_moved(pass.attempt, &pull, log, Move::Spent);
         }
+        if !checks_decided(seen, |sha, _| sha == pass.sha)
+            && !log.ready_marked.contains(&pass.attempt)
+            && self.conflict_holds(log, pass.attempt, &pull)?
+        {
+            return self.conflicted(pass.attempt, pull, turn);
+        }
         if !wanted {
             return self.reviewed_or_finished(pass, turn);
         }
@@ -4541,17 +4664,7 @@ impl Gate<'_, '_> {
                 _ => true,
             })
             .collect();
-        let count = usize::try_from(pass.count).unwrap_or(0);
-        let results: Vec<CommandResult> = pass
-            .lines
-            .iter()
-            .skip(pass.lines.len().saturating_sub(count))
-            .map(|line| CommandResult {
-                command: line.command.clone(),
-                exit_code: line.exit_code,
-                duration_ms: line.duration_ms,
-            })
-            .collect();
+        let results = commands_ran(pass);
         let comment = if log.is_ci(pass.attempt) {
             // The read that decided the pass, as it was recorded: the same after a restart.
             let read = (seen.checks_passed.as_deref() == Some(pass.sha.as_str()))

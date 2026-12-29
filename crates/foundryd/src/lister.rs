@@ -56,7 +56,7 @@ impl Lister {
         let held = on_store(&self.store, |store| store.settings())
             .await
             .map_err(|error| format!("the machine list could not be read: {error}"))?;
-        if held.machines.iter().any(|m| m.id == id) {
+        if held.machine(id).is_some() {
             return Ok(());
         }
         let refusal = {
