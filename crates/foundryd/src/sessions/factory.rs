@@ -11503,7 +11503,7 @@ exec cat
                         f.worktree.path(),
                         start,
                         Message {
-                            line: SEAT_LINE.into(),
+                            line: format!("{SEAT_LINE} The change is in {BODY_PATH}."),
                             body: Some("the diff".into()),
                         },
                     )
