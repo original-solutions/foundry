@@ -3,6 +3,8 @@ import { useState, type ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useComposerDraft } from "./composerDraft";
 import { emptyState, fleet } from "./fleet";
+import { GROK_SINCE } from "./generated/limits";
+import type { AgentHeld } from "./generated/wire";
 import { field, fieldLook, inlineField } from "./Modal";
 import { NewTask, useNewTask } from "./NewTask";
 import { ME, session, settings, terminal, workspace } from "./test-fixtures";
@@ -1299,5 +1301,61 @@ describe("NewTask from a card's issue and pull request", () => {
     expect(taskBox(dialog).value).toBe(`Issue #42: ${issueUrl}\nPR #77: ${prUrl}\n\n`);
     expect((within(dialog).getByLabelText("Workspace name") as HTMLInputElement).value).toBe("pr-77");
     expect(within(dialog).getByText("On PR #77's branch")).toBeDefined();
+  });
+});
+
+describe("New task names the agent picked", () => {
+  const agents: AgentHeld[] = [
+    { provider: "codex", models: [{ model: "gpt-5-codex", efforts: ["low", "high"] }] },
+    { provider: "antigravity", version: "1.6.4", models: [{ model: "gemini-4-neon-low" }], signed_in: true },
+    { provider: "grok" },
+  ];
+  const holds = (held: AgentHeld[]) => ({ logins: [], skill: false, default: null, gateway: null, vims: null, agents: held });
+  const fleetOf = {
+    here: ME,
+    state: { ...emptyState, synced: true, held: { [ME]: holds(agents), m2: holds([]) }, protocol: GROK_SINCE, protocols: { m2: GROK_SINCE } },
+  };
+  const openDialog = async () => {
+    fakeDaemon({ "/api/machines": () => json(200, { me: ME, machines: [{ id: ME, name: "studio", online: true }, { id: "m2", name: "laptop", online: true }] }) });
+    await renderApp(withFleet(<Harness />, fleetOf));
+    return show();
+  };
+  const pick = (provider: string) => {
+    if (!screen.queryByTestId("model-picker-popover")) fireEvent.click(screen.getByRole("button", { name: /^Model/ }));
+    fireEvent.click(within(screen.getByTestId("model-picker-popover")).getByRole("button", { name: provider }));
+  };
+  const names = (dialog: HTMLElement, heading: string, line: string) => {
+    const asked = `What should ${heading} work on?`;
+    expect(within(dialog).getByRole("heading", { name: asked, hidden: true })).toBeDefined();
+    expect(within(dialog).getByRole("textbox", { name: asked, hidden: true }).id).toBe("new-task");
+    expect(document.getElementById(dialog.getAttribute("aria-describedby")!)?.textContent).toBe(`A branch and a folder of its own, with ${line} at work in it.`);
+  };
+
+  it("reads Claude until another is picked, follows each pick, and goes back", async () => {
+    const dialog = await openDialog();
+    names(dialog, "Claude", "Claude Code");
+    for (const provider of ["Codex", "Antigravity", "Grok"]) {
+      pick(provider);
+      names(dialog, provider, provider);
+    }
+    pick("Claude");
+    names(dialog, "Claude", "Claude Code");
+  });
+
+  it("keeps the task typed and its box when the pick changes", async () => {
+    const dialog = await openDialog();
+    const box = taskBox(dialog);
+    fireEvent.change(box, { target: { value: "Add search" } });
+    pick("Codex");
+    expect(within(dialog).getByRole("textbox", { name: "What should Codex work on?", hidden: true })).toBe(box);
+    expect(box.value).toBe("Add search");
+  });
+
+  it("names Claude again on a machine without the agent picked, since Claude is what starts there", async () => {
+    const dialog = await openDialog();
+    pick("Codex");
+    names(dialog, "Codex", "Codex");
+    fireEvent.change(await within(dialog).findByRole("combobox", { name: "Machine", hidden: true }), { target: { value: "m2" } });
+    names(dialog, "Claude", "Claude Code");
   });
 });

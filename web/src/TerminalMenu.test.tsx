@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { DropdownMenu } from "radix-ui";
 import { useEffect, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AnyRecord } from "./api";
+import type { AnyRecord, SessionState } from "./api";
 import { emptyState, fleet, locate, type MachineView } from "./fleet";
 import { ActItems, menu, TerminalActions, TerminalMenu, TerminalMenuButton, useTerminalActions, WorkspaceMenu, type Context } from "./TerminalMenu";
 import { ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
@@ -397,6 +397,49 @@ describe("the End dialog of a session with a conversation", () => {
     it("says nothing of resuming a session a factory run started", async () => {
       const dialog = await ending("c1", "o__r__12__1");
       expect(dialog.textContent).not.toMatch(/resume/);
+    });
+  });
+});
+
+describe("the End dialog names the session's agent", () => {
+  const run = (state: SessionState, provider?: string) => {
+    const r = session(ME, "s1", "w1", "t1", state, { model: "sonnet" });
+    return { ...r, body: { ...r.body, ...(provider && { provider }) } } as AnyRecord;
+  };
+  async function said(state: SessionState, provider?: string) {
+    daemon();
+    const records = live.map((r) => (r.kind === "session" ? run(state, provider) : r));
+    const machines = fleet(records, settings(), {}, [ME]);
+    const held = { ...emptyState, synced: true, records };
+    await renderApp(
+      withFleet(
+        <TerminalActions current="t1" onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+          <TerminalMenuButton id="t1" />
+        </TerminalActions>,
+        { state: held, sent: held, machines },
+      ),
+      "/terminals/t1",
+    );
+    fireEvent.keyDown(more(), { key: "Enter" });
+    fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "End sonnet…" }));
+    return (await screen.findByRole("dialog", { name: "End sonnet?" })).textContent;
+  }
+  const lines: [SessionState, (agent: string) => string][] = [
+    ["working", (agent) => `It is in the middle of a turn: the turn stops where it is and ${agent} closes.`],
+    ["waiting_for_you", (agent) => `It is waiting for your answer: ${agent} closes without one.`],
+    ["idle", (agent) => `${agent} closes, and so does its terminal.`],
+  ];
+
+  describe.each([
+    [undefined, "Claude Code"],
+    ["claude", "Claude Code"],
+    ["codex", "Codex"],
+    ["antigravity", "Antigravity"],
+    ["grok", "Grok"],
+    ["newagent", "newagent"],
+  ])("with provider %s", (provider, agent) => {
+    it.each(lines)("while %s", async (state, line) => {
+      expect(await said(state, provider)).toContain(`End sonnet?${line(agent)} The workspace, its worktree and its branch stay.`);
     });
   });
 });
