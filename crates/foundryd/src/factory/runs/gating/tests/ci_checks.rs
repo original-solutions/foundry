@@ -1912,7 +1912,7 @@ mod one_failed_read_past_the_ci_deadline {
 
     fn after(rig: &Rig, run: &RunId, seconds: u64) -> Result<GateStep, RunError> {
         rig.clock.advance(Duration::from_secs(seconds));
-        rig.reads.lock().unwrap().retain(|held| held == run);
+        rig.reads.lock().unwrap().begin_pass();
         try_go(rig, run)
     }
 
