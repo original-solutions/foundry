@@ -2615,6 +2615,9 @@ fn posted_for(
 }
 
 pub fn refusal(director: &str, logins: &[String], instructors: &[String]) -> Option<String> {
+    if director.is_empty() {
+        return None;
+    }
     crate::factory::config::director_refusal(director, logins, instructors)
         .map(|refusal| refusal.to_string())
 }

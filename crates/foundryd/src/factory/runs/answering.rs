@@ -318,8 +318,9 @@ impl Desk {
         }
         if let Some(other) = earlier.first() {
             return Err(format!(
-                "a comment of the Director login already answers this run with other words, so \
-                 nothing was posted: delete {} and press Retry",
+                "a comment by {} already answers this run with other words, so nothing was \
+                 posted: delete {} and press Retry",
+                other.author.as_deref().unwrap_or(poster.login()),
                 at(other.id)
             ));
         }

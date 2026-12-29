@@ -384,11 +384,18 @@ impl Trackers {
     pub(crate) fn arbiter_posting(
         &self,
         login: &str,
-        _repo: &str,
-        _logins: &[String],
+        repo: &str,
+        logins: &[String],
     ) -> github::ArbiterPosting {
         let (trackers, login) = (self.clone(), login.to_owned());
-        Arc::new(move || trackers.arbiter_poster(&login))
+        let (repo, logins) = (repo.to_owned(), logins.to_vec());
+        Arc::new(move || {
+            if login.is_empty() {
+                trackers.review_poster(&repo, &logins)
+            } else {
+                trackers.arbiter_poster(&login)
+            }
+        })
     }
 
     pub(crate) fn director_posting(
@@ -501,11 +508,6 @@ impl Trackers {
     }
 
     fn arbiter_poster(&self, login: &str) -> Result<github::Poster, github::NoPoster> {
-        if login.is_empty() {
-            return Err(github::NoPoster::Never(
-                "the project names no Director login in Settings → Projects".into(),
-            ));
-        }
         match usable_token(&*self.secrets, login) {
             Ok(Some(token)) => Ok(github::Poster {
                 login: login.to_owned(),
