@@ -1836,19 +1836,28 @@ mod c4_one_attempt {
     fn is_tried_seven_times(kind: Kind, url: String, cause: &str) {
         let rig = Rig::edited(kind, Pays::At(url), None, &one_attempt);
         let _session = rig.start("Answer with the word done.");
-        let seventh = |hook: &Value| is(hook, "PostModelRequest") && hook["attempt_number"] == 7;
-        let last = rig.posted.first(seventh, TURN);
-        let last = last.unwrap_or_else(|| {
-            panic!(
-                "no seventh attempt after {cause}: {:?}",
-                rig.posted.named("PostModelRequest")
-            )
-        });
+        let mut seen = Instant::now();
+        let mut waits = Vec::new();
+        let mut last = Value::Null;
+        for attempt in 1..=7 {
+            let failed =
+                |hook: &Value| is(hook, "PostModelRequest") && hook["attempt_number"] == attempt;
+            last = rig.posted.first(failed, TURN).unwrap_or_else(|| {
+                panic!(
+                    "no attempt {attempt} after {cause}: {:?}",
+                    rig.posted.named("PostModelRequest")
+                )
+            });
+            waits.push(seen.elapsed());
+            seen = Instant::now();
+        }
         show(&format!(
-            "C4, one attempt, {kind:?}, {cause}: the exact error of the seventh attempt is {}",
+            "C4, one attempt, {kind:?}, {cause}: the exact error of the seventh attempt is {}, and the waits from the start to attempt 1 and from each attempt to the next were {waits:.1?}",
             last["error"]
         ));
-        std::thread::sleep(WATCH);
+        let past_the_seventh = |hook: &Value| hook["attempt_number"].as_u64() > Some(7);
+        let eighth = rig.posted.first(past_the_seventh, TURN);
+        assert_eq!(eighth, None, "an eighth attempt after {cause}");
         for name in ["PreModelRequest", "PostModelRequest"] {
             let calls = rig.posted.named(name);
             let attempts: Vec<_> = calls.iter().map(|call| &call["attempt_number"]).collect();
