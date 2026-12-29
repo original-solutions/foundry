@@ -6,6 +6,8 @@ use serde_json::{Map, Value, json};
 
 use super::state::Hook;
 use super::{SessionError, claude, codex};
+use crate::git_auth::GH_TOKEN_VAR;
+use crate::workspaces::REVIEW_TOKEN_VAR;
 
 const SSH: &str = "SSH_CONNECTION";
 const SETTINGS: &str = "settings.json";
@@ -161,7 +163,7 @@ impl Seat {
         );
         let removed: Vec<&str> = codex::REMOVED
             .into_iter()
-            .chain(["GEMINI_API_KEY", SSH, "GH_TOKEN", "GITHUB_TOKEN"])
+            .chain(["GEMINI_API_KEY", SSH, GH_TOKEN_VAR, REVIEW_TOKEN_VAR])
             .collect();
         claude::without(&removed, argv)
     }
@@ -237,10 +239,10 @@ impl SeatParts<'_> {
             Some(self.refusals),
         );
         json!({
-            "SessionStart": told,
+            claude::event_name(Hook::SessionStart): told,
             PRE_INVOCATION: told,
-            "Stop": told,
-            "PreToolUse": [{
+            claude::event_name(Hook::Stop): told,
+            claude::event_name(Hook::PreToolUse): [{
                 "matcher": "*",
                 "hooks": [{"type": "command", "command": check, "timeout": SEAT_HOOK_SECONDS}],
             }],

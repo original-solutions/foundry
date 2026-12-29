@@ -458,7 +458,7 @@ pub fn scheduled_settings_json(curl_config: &Path) -> Value {
     settings
 }
 
-fn event_name(hook: Hook) -> &'static str {
+pub fn event_name(hook: Hook) -> &'static str {
     hook.name().unwrap_or_default()
 }
 
