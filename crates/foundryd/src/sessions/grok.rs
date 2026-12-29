@@ -45,6 +45,7 @@ const SEAT_ENTRY_SECONDS: u32 = 30;
 const SANDBOX: &str = "foundry-seat";
 const PROFILES: &str = "sandbox.toml";
 const SEATS: &str = "foundry-seats";
+const VENDOR: &str = "vendor";
 const GITHUB_TOKENS: [&str; 2] = [
     crate::git_auth::GH_TOKEN_VAR,
     crate::workspaces::REVIEW_TOKEN_VAR,
@@ -183,23 +184,22 @@ pub fn write_seat_profile(
         .flatten()
         .map(granted)
         .collect::<Result<Vec<_>, _>>()?;
-    let vendor = home.join("vendor");
-    if claude::private_dir(&vendor)? != vendor {
-        return Err(SessionError::Refused(format!(
-            "{} leads to another folder, so a council seat cannot start on this Grok account.",
-            vendor.display()
-        )));
+    let vendor = home.join(VENDOR);
+    for folder in [&vendor, &vendor.join(SEATS), &seat_folder(home, id)] {
+        if claude::private_dir(folder)? != *folder {
+            return Err(SessionError::Refused(format!(
+                "{} leads to another folder, so a council seat cannot start on this Grok account.",
+                folder.display()
+            )));
+        }
     }
-    let vendor = granted(&vendor)?;
-    claude::private_dir(&home.join(SEATS))?;
-    let own = claude::private_dir(&seat_folder(home, id))?;
     claude::write_new_private(&seat_refusals(home, id), b"")?;
     let profile = Table::from_iter([
         ("extends".to_owned(), "strict".into()),
         ("restrict_network".to_owned(), false.into()),
         ("workspace_write".to_owned(), false.into()),
         ("read_only".to_owned(), read.into()),
-        ("read_write".to_owned(), vec![vendor, granted(&own)?].into()),
+        ("read_write".to_owned(), vec![granted(&vendor)?].into()),
     ]);
     let profiles = Table::from_iter([(SANDBOX.to_owned(), profile.into())]);
     let text = as_toml(&Table::from_iter([(
@@ -288,7 +288,7 @@ fn seat_path(home: &Path, id: SessionId) -> PathBuf {
 }
 
 fn seat_folder(home: &Path, id: SessionId) -> PathBuf {
-    home.join(SEATS).join(id.to_string())
+    home.join(VENDOR).join(SEATS).join(id.to_string())
 }
 
 pub fn seat_refusals(home: &Path, id: SessionId) -> PathBuf {
@@ -310,7 +310,8 @@ pub fn remove_seat(session: &Session) {
 pub fn sweep_seats(accounts: &Path, keep: &HashSet<SessionId>) {
     let entries = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten();
     for home in entries(accounts).map(|entry| entry.path()) {
-        for entry in entries(&home.join(SEATS)) {
+        let kept = [home.join(SEATS), home.join(VENDOR).join(SEATS)];
+        for entry in kept.iter().flat_map(|folder| entries(folder)) {
             let name = entry.file_name();
             let id = name
                 .to_str()
@@ -1211,11 +1212,7 @@ mod tests {
                     ),
                     (
                         "read_write".to_owned(),
-                        vec![
-                            text(&place.home.join("vendor")),
-                            text(&place.home.join(format!("foundry-seats/{SEAT_ID}"))),
-                        ]
-                        .into(),
+                        vec![text(&place.home.join("vendor"))].into(),
                     ),
                 ]);
                 let profiles = Table::from_iter([("foundry-seat".to_owned(), profile.into())]);
@@ -1229,7 +1226,7 @@ mod tests {
                 let place = place();
                 place.write(None).unwrap();
                 let notes = seat_refusals(&place.home, SEAT_ID);
-                let folder = place.home.join(format!("foundry-seats/{SEAT_ID}"));
+                let folder = place.home.join(format!("vendor/foundry-seats/{SEAT_ID}"));
                 assert_eq!(notes.parent(), Some(folder.as_path()));
                 assert_eq!(std::fs::read(&notes).unwrap(), b"");
                 assert_eq!([mode(&folder), mode(&notes)], [0o700, 0o600]);
@@ -1241,7 +1238,7 @@ mod tests {
                 let own = place.home.join("sandbox.toml");
                 std::fs::write(own, "profiles = 1\n").unwrap();
                 place.refused();
-                assert!(!place.home.join("foundry-seats").exists());
+                assert!(!place.home.join("vendor/foundry-seats").exists());
             }
 
             #[test]
@@ -1290,6 +1287,21 @@ mod tests {
                 let place = place();
                 std::os::unix::fs::symlink(&place.worktree, place.home.join("vendor")).unwrap();
                 assert!(place.refused().contains("vendor"));
+            }
+
+            #[test]
+            fn a_refusals_folder_that_leads_out_of_vendor_is_refused() {
+                for link in [
+                    "foundry-seats".to_owned(),
+                    format!("foundry-seats/{SEAT_ID}"),
+                ] {
+                    let place = place();
+                    let link = place.home.join("vendor").join(link);
+                    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+                    std::os::unix::fs::symlink(&place.worktree, &link).unwrap();
+                    assert!(place.refused().contains("leads to another folder"));
+                    assert_eq!(std::fs::read_dir(&place.worktree).unwrap().count(), 0);
+                }
             }
 
             #[test]
@@ -1378,7 +1390,7 @@ mod tests {
                 let (_kept, home) = folder();
                 let id = SessionId::random();
                 a_seat(id).keep(&home, id).unwrap();
-                std::fs::create_dir(seat_folder(&home, id)).unwrap();
+                std::fs::create_dir_all(seat_folder(&home, id)).unwrap();
                 std::fs::remove_file(seat_path(&home, id)).unwrap();
                 assert!(is_a_seats(&home, id));
                 std::fs::remove_dir(seat_folder(&home, id)).unwrap();
@@ -1395,7 +1407,7 @@ mod tests {
                         a_seat(id).keep(home, id).unwrap();
                     }
                     for id in [stays, goes, half] {
-                        std::fs::create_dir(seat_folder(home, id)).unwrap();
+                        std::fs::create_dir_all(seat_folder(home, id)).unwrap();
                         std::fs::write(seat_refusals(home, id), "refused\n").unwrap();
                     }
                     std::fs::write(home.join("foundry-seats/mine.toml"), "a person's").unwrap();

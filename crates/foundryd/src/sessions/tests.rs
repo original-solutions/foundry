@@ -19197,20 +19197,20 @@ mod grok_sessions {
                 let mut read = vec![text(&worktree), text(&self.folder(id))];
                 read.extend(first.map(|first| text(&self.messages(first))));
                 let home = home.canonicalize().unwrap();
-                let write = [home.join("vendor"), Self::kept(&home, id)].map(|path| text(&path));
+                let write = vec![text(&home.join("vendor"))];
                 toml::toml! {
                     [profiles.foundry-seat]
                     extends = "strict"
                     restrict_network = false
                     workspace_write = false
                     read_only = (toml::Value::Array(read))
-                    read_write = (toml::Value::Array(write.to_vec()))
+                    read_write = (toml::Value::Array(write))
                 }
                 .into()
             }
 
             fn kept(home: &Path, id: SessionId) -> PathBuf {
-                home.join("foundry-seats").join(id.to_string())
+                home.join("vendor/foundry-seats").join(id.to_string())
             }
 
             fn one_to_go_and_one_to_stay(&self, goes: Session, stays: Session) -> [SessionId; 2] {
@@ -19395,6 +19395,7 @@ mod grok_sessions {
                 assert!(refused.contains("sandbox.toml"), "{refused}");
                 assert!(lock(&seats.grok.f.sessions.inner.live).is_empty());
                 assert_eq!(files_in(home.join("foundry-seats")), 0);
+                assert!(!home.join("vendor/foundry-seats").exists());
             }
         }
 
@@ -19447,8 +19448,9 @@ mod grok_sessions {
             let seats = Seats::new(WAITS).await;
             let record = seats.grok.account("work", AccountStatus::Ready);
             let old = seats.once(&record);
-            let kept = Path::new(&record.directory).join("foundry-seats");
-            std::fs::remove_dir_all(kept).unwrap();
+            let home = Path::new(&record.directory);
+            std::fs::remove_dir_all(home.join("foundry-seats")).unwrap();
+            assert!(!grok::is_a_seats(home, old));
             std::fs::create_dir_all(seats.folder(old)).unwrap();
             let mark = seats.folder(old).join(MARK);
             std::fs::write(mark, seats.project.to_string()).unwrap();
