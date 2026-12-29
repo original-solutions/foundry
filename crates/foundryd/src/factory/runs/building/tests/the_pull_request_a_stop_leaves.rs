@@ -287,6 +287,38 @@ fn is_not_looked_for_after_a_stop_by_a_person() {
 }
 
 #[test]
+fn is_not_looked_for_after_a_stop_by_a_person_once_the_questions_were_posted() {
+    let (mut rig, run) = built();
+    rig.sim.listed_pull(12, BRANCH, "main", LOGIN, false);
+    end_turn(&mut rig, 1, NEEDS_INFO);
+    rig.sim.fail("--add-label", 1);
+    assert!(matches!(
+        advance(&rig.ctx(), &run).unwrap_err(),
+        RunError::Tracker(_)
+    ));
+    assert!(
+        rig.names(&run).contains(&"questions_posted".to_owned()),
+        "{:?}",
+        rig.names(&run)
+    );
+    assert_eq!(rig.sim.labels(), ["factory:building"]);
+    let ctx = rig.ctx();
+    let request = stop::request(ctx.ledger, &AlwaysHeld(1), &run).unwrap();
+    assert_eq!(request.outcome, StopOutcome::Recorded);
+    assert_eq!(
+        stop::advance(&ctx, &run).unwrap(),
+        StopStep::Stuck {
+            reason: messages::STOPPED_BY_HAND.into()
+        }
+    );
+    drop(ctx);
+    assert_eq!(last_event(&rig, &run).data["outcome"], "stuck");
+    assert_eq!(rig.sim.labels(), ["factory:stuck"]);
+    assert!(lookups(&rig).is_empty());
+    assert_eq!(left(&rig, &run), []);
+}
+
+#[test]
 fn is_not_looked_for_after_a_resume_that_is_refused() {
     let mut rig = Rig::new();
     let run = run_id(1);
