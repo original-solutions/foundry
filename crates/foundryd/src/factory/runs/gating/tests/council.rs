@@ -1065,7 +1065,7 @@ mod start {
         held
     }
 
-    fn waits_for(step: GateStep, because: &str) {
+    pub(super) fn waits_for(step: GateStep, because: &str) {
         let GateStep::Waiting { reason } = step else {
             panic!("{step:?}");
         };
@@ -3001,10 +3001,10 @@ mod cleanup {
 }
 
 mod seat_agent {
-    use foundry_proto::factory::{AgentHeld, AgentModel};
+    use foundry_proto::factory::{AgentCan, AgentHeld, AgentModel};
     use foundry_proto::settings::SeatAgent;
 
-    use super::start::{its_machine_has, openai_key, with_a_codex_seat};
+    use super::start::{its_machine_has, openai_key, waits_for, with_a_codex_seat};
     use super::*;
 
     fn agent(provider: Provider, model: &str, effort: Option<&str>) -> CouncilSeat {
@@ -3020,11 +3020,20 @@ mod seat_agent {
         }
     }
 
+    fn with_an_antigravity_seat_too() -> MachineHeld {
+        let mut held = with_a_codex_seat();
+        held.agents.push(AgentHeld {
+            provider: Provider::Antigravity,
+            ..held.agents[0].clone()
+        });
+        held
+    }
+
     fn started_with(council: CouncilSettings) -> Vec<(CouncilLens, Provider, String, String)> {
         let mut flow = begin(Review::Council);
         flow.requested();
         flow.settings.council = council;
-        let mut held = with_a_codex_seat();
+        let mut held = with_an_antigravity_seat_too();
         let grok = AgentHeld {
             provider: Provider::Grok,
             ..held.agents[0].clone()
@@ -3075,6 +3084,30 @@ mod seat_agent {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn a_council_waits_while_its_machine_cannot_run_its_antigravity_seat() {
+        let mut signed_out = with_an_antigravity_seat_too();
+        signed_out.agents[1].seat = AgentCan {
+            can: false,
+            why: Some("Antigravity is not signed in.".into()),
+        };
+        for (held, because) in [
+            (with_a_codex_seat(), "Antigravity is not installed on"),
+            (signed_out, "Antigravity is not signed in."),
+        ] {
+            let mut flow = begin(Review::Council);
+            flow.requested();
+            flow.settings.council.intent = agent(Provider::Antigravity, "gemini-3.6-pro", None);
+            its_machine_has(&mut flow, held, Vec::new());
+            waits_for(flow.go(), because);
+            assert!(flow.starts().is_empty());
+
+            its_machine_has(&mut flow, with_an_antigravity_seat_too(), Vec::new());
+            assert_eq!(flow.go(), GateStep::Running);
+            assert_eq!(flow.starts().len(), 1);
+        }
     }
 
     #[test]

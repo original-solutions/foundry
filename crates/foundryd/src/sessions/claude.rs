@@ -459,7 +459,7 @@ pub fn scheduled_settings_json(curl_config: &Path) -> Value {
     settings
 }
 
-fn event_name(hook: Hook) -> &'static str {
+pub fn event_name(hook: Hook) -> &'static str {
     hook.name().unwrap_or_default()
 }
 
@@ -1204,13 +1204,11 @@ fn check_command(
     unanswered: &str,
     refusals: Option<&Path>,
 ) -> String {
-    let refusals = refusals.map(|refusals| shell_quote(&refusals.to_string_lossy()));
-    check_script(
-        &shell_quote(&curl_config.to_string_lossy()),
-        event,
-        unanswered,
-        refusals.as_deref(),
-    )
+    let answers = Answers {
+        allow: tool_allow(event),
+        deny: &|reason| tool_deny(event, reason),
+    };
+    check_command_by(curl_config, &answers, unanswered, refusals)
 }
 
 pub(super) fn check_script(
@@ -1219,9 +1217,43 @@ pub(super) fn check_script(
     unanswered: &str,
     refusals: Option<&str>,
 ) -> String {
-    let allow = tool_allow(event).to_string();
-    let empty_deny = tool_deny(event, "").to_string();
-    let deny_prefix = empty_deny.strip_suffix("\"}}").unwrap_or(&empty_deny);
+    let answers = Answers {
+        allow: tool_allow(event),
+        deny: &|reason| tool_deny(event, reason),
+    };
+    script_by(config, &answers, unanswered, refusals)
+}
+
+pub(super) struct Answers<'a> {
+    pub allow: Value,
+    pub deny: &'a dyn Fn(&str) -> Value,
+}
+
+pub(super) fn check_command_by(
+    curl_config: &Path,
+    answers: &Answers<'_>,
+    unanswered: &str,
+    refusals: Option<&Path>,
+) -> String {
+    let refusals = refusals.map(|refusals| shell_quote(&refusals.to_string_lossy()));
+    script_by(
+        &shell_quote(&curl_config.to_string_lossy()),
+        answers,
+        unanswered,
+        refusals.as_deref(),
+    )
+}
+
+fn script_by(
+    config: &str,
+    answers: &Answers<'_>,
+    unanswered: &str,
+    refusals: Option<&str>,
+) -> String {
+    let allow = answers.allow.to_string();
+    let empty_deny = (answers.deny)("").to_string();
+    let (deny_prefix, deny_end) =
+        empty_deny.split_at(empty_deny.rfind('"').unwrap_or(empty_deny.len()));
     let noted = refusals.map_or_else(String::new, |refusals| {
         format!(
             "{{ printf '%s' {} >> {refusals}; }} 2>/dev/null; ",
@@ -1237,8 +1269,8 @@ pub(super) fn check_script(
         allow_answer = shell_quote(&format!("{allow}200")),
         allow = shell_quote(&allow),
         deny_prefix = shell_quote(deny_prefix),
-        deny_end = shell_quote("\"}}200"),
-        unanswered = shell_quote(&tool_deny(event, unanswered).to_string()),
+        deny_end = shell_quote(&format!("{deny_end}200")),
+        unanswered = shell_quote(&(answers.deny)(unanswered).to_string()),
     )
 }
 

@@ -27,7 +27,7 @@ use foundry_proto::factory::{
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::SharedSettings;
 
-use crate::antigravity::{AgyEnv, AgyRead, agy_env, agy_read};
+use crate::antigravity::{AgyEnv, AgyRead, OLDEST_VERSION, agy_env, agy_read, new_enough};
 use crate::clock::Clock;
 use crate::codex_models::{self, CODEX_READ_HOME, CodexRead};
 use crate::factory::cutoff::CUT_OFF_AFTER;
@@ -432,10 +432,31 @@ impl AntigravityWatch {
                     efforts: Vec::new(),
                 })
                 .collect(),
-            seat: AgentCan::default(),
+            seat: antigravity_seat(known.map(|read| read.version.as_str()), self.signed_in),
             build: AgentCan::default(),
             signed_in: self.signed_in,
         })
+    }
+}
+
+fn antigravity_seat(version: Option<&str>, signed_in: Option<bool>) -> AgentCan {
+    let why = match (version, signed_in) {
+        (None, _) => "Antigravity's version could not be read.".to_owned(),
+        (Some(version), _) if !new_enough(version) => format!(
+            "Antigravity CLI is {version}. A council seat needs {OLDEST_VERSION} or later. Run `agy update`."
+        ),
+        (Some(_), Some(false)) => "Antigravity is not signed in.".to_owned(),
+        (Some(_), None) => "Antigravity's sign-in could not be checked.".to_owned(),
+        (Some(_), Some(true)) => {
+            return AgentCan {
+                can: true,
+                why: None,
+            };
+        }
+    };
+    AgentCan {
+        can: false,
+        why: Some(why),
     }
 }
 
@@ -3852,6 +3873,12 @@ pub(crate) mod tests {
             models: &[&str],
             signed_in: Option<bool>,
         ) -> AgentHeld {
+            let why = match version {
+                Some(version) => format!(
+                    "Antigravity CLI is {version}. A council seat needs 1.6.4 or later. Run `agy update`."
+                ),
+                None => "Antigravity's version could not be read.".to_owned(),
+            };
             AgentHeld {
                 provider: Provider::Antigravity,
                 version: version.map(str::to_owned),
@@ -3862,7 +3889,10 @@ pub(crate) mod tests {
                         efforts: Vec::new(),
                     })
                     .collect(),
-                seat: AgentCan::default(),
+                seat: AgentCan {
+                    can: false,
+                    why: Some(why),
+                },
                 build: AgentCan::default(),
                 signed_in,
             }
@@ -3874,6 +3904,82 @@ pub(crate) mod tests {
 
         pub(crate) fn signed_out() -> AgentHeld {
             entry(Some("1.4.2"), &[], Some(false))
+        }
+
+        mod antigravity_seat {
+            use super::*;
+
+            fn with_seat(version: &str, signed_in: Option<bool>, seat: AgentCan) -> AgentHeld {
+                let models: &[&str] = match signed_in {
+                    Some(true) => &["gemini-a", "gemini-b"],
+                    _ => &[],
+                };
+                AgentHeld {
+                    seat,
+                    ..entry(Some(version), models, signed_in)
+                }
+            }
+
+            fn cannot(why: &str) -> AgentCan {
+                AgentCan {
+                    can: false,
+                    why: Some(why.to_owned()),
+                }
+            }
+
+            #[tokio::test]
+            async fn a_signed_in_agy_at_its_oldest_version_can_hold_a_seat() {
+                let rig = rig(|agy| {
+                    agy.signs_in();
+                    agy.prints_version("agy 1.6.4");
+                });
+                let able = AgentCan {
+                    can: true,
+                    why: None,
+                };
+
+                rig.machine
+                    .holds(&[with_seat("1.6.4", Some(true), able)])
+                    .await;
+            }
+
+            #[tokio::test]
+            async fn an_agy_below_its_oldest_version_cannot_and_says_which_it_needs() {
+                let rig = rig(|agy| {
+                    agy.signs_in();
+                    agy.prints_version("agy 1.6.3");
+                });
+                let old = cannot(
+                    "Antigravity CLI is 1.6.3. A council seat needs 1.6.4 or later. Run `agy update`.",
+                );
+
+                rig.machine
+                    .holds(&[with_seat("1.6.3", Some(true), old)])
+                    .await;
+            }
+
+            #[tokio::test]
+            async fn a_signed_out_agy_cannot_until_it_signs_in() {
+                let rig = rig(|agy| agy.prints_version("agy 1.7.0"));
+                let out = cannot("Antigravity is not signed in.");
+
+                rig.machine
+                    .holds(&[with_seat("1.7.0", Some(false), out)])
+                    .await;
+            }
+
+            #[tokio::test]
+            async fn a_sign_in_that_could_not_be_checked_is_not_taken_for_one() {
+                let rig = rig(|agy| {
+                    agy.status_exits(7);
+                    agy.prints_version("agy 1.7.0");
+                });
+                let unknown = cannot("Antigravity's sign-in could not be checked.");
+
+                rig.machine
+                    .holds(&[with_seat("1.7.0", None, unknown)])
+                    .await;
+            }
         }
 
         #[tokio::test]

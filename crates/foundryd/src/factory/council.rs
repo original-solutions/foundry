@@ -437,25 +437,38 @@ pub fn brief(lens: CouncilLens) -> String {
 }
 
 pub fn codex_brief(lens: CouncilLens, worktree: &Path) -> String {
-    whole_brief(lens, worktree, "with commands that only read")
-}
-
-pub fn grok_brief(lens: CouncilLens, worktree: &Path) -> String {
-    whole_brief(
+    brief_from_outside(
         lens,
         worktree,
-        "with `read_file`, `grep` and `list_dir` and with full paths",
+        "with commands that only read, and you never write or edit anything.",
     )
 }
 
-fn whole_brief(lens: CouncilLens, worktree: &Path, how: &str) -> String {
+pub fn antigravity_brief(lens: CouncilLens, worktree: &Path) -> String {
+    brief_from_outside(
+        lens,
+        worktree,
+        "with `read_file` and each file's full path, and you never write, edit or run anything.",
+    )
+}
+
+pub fn grok_brief(lens: CouncilLens, worktree: &Path) -> String {
+    brief_from_outside(
+        lens,
+        worktree,
+        "with `read_file`, `grep` and `list_dir` and with full paths, and you never write or edit \
+         anything.",
+    )
+}
+
+fn brief_from_outside(lens: CouncilLens, worktree: &Path, how: &str) -> String {
     let whole = |path: &str| worktree.join(path).display().to_string();
     brief_with(
         lens,
         &whole(COUNCIL_PATCH_PATH),
         &whole(COUNCIL_BODY_PATH),
         &format!(
-            "The repository is in `{}`. You may read its files for context, {how}, and you never write or edit anything.",
+            "The repository is in `{}`. You may read its files for context, {how}",
             worktree.display()
         ),
     )
@@ -5183,6 +5196,34 @@ mod tests {
                 assert!(brief.contains(DATA), "{lens:?}");
                 assert!(brief.contains("commands that only read"), "{lens:?}");
                 assert!(!brief.contains("edit or run anything"), "{lens:?}");
+            }
+        }
+
+        mod antigravity_seats {
+            use super::*;
+
+            #[test]
+            fn the_brief_names_the_workspace_and_both_files_by_their_full_paths() {
+                let worktree = std::path::Path::new("/data/worktrees/two");
+                for lens in CouncilLens::ALL {
+                    let brief = antigravity_brief(lens, worktree);
+
+                    assert!(brief.contains("`/data/worktrees/two`"), "{lens:?}");
+                    for file in ["council-patch.diff", "council-body.md"] {
+                        let whole = format!("`/data/worktrees/two/.factory/{file}`");
+                        assert!(brief.contains(&whole), "{lens:?} {file}");
+                        assert_eq!(brief.matches(file).count(), 1, "{lens:?} {file}");
+                    }
+                    assert!(brief.contains(lens_line(lens)), "{lens:?}");
+                    assert!(brief.contains(RUBRIC_TEXT), "{lens:?}");
+                    assert!(brief.contains(BLOCK_TEXT), "{lens:?}");
+                    assert!(brief.contains(DATA), "{lens:?}");
+                    assert!(brief.contains("read_file"), "{lens:?}");
+                    assert!(
+                        brief.contains("never write, edit or run anything"),
+                        "{lens:?}"
+                    );
+                }
             }
         }
 

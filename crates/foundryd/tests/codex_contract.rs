@@ -1795,7 +1795,7 @@ mod c4_one_attempt {
         call["kind"] == "sampling" && call["thread_id"] == call["session_id"]
     }
 
-    fn attempt_fails(kind: Kind, pays: Pays, cause: &str) {
+    fn attempt_fails(kind: Kind, pays: Pays, cause: &str) -> Value {
         let with_a_key = matches!(pays, Pays::Key);
         let requests = usize::from(matches!(pays, Pays::StandIn(_)));
         let rig = Rig::edited(kind, pays, None, &one_attempt);
@@ -1827,51 +1827,15 @@ mod c4_one_attempt {
             requests,
             "requests after {cause}"
         );
+        ended["error"].clone()
     }
 
     fn answered(kind: Kind, answer: Answer, cause: &str) {
         attempt_fails(kind, Pays::StandIn(answer), cause);
     }
 
-    fn is_tried_seven_times(kind: Kind, url: String, cause: &str) {
-        let rig = Rig::edited(kind, Pays::At(url), None, &one_attempt);
-        let _session = rig.start("Answer with the word done.");
-        let mut seen = Instant::now();
-        let mut waits = Vec::new();
-        let mut last = Value::Null;
-        for attempt in 1..=7 {
-            let failed =
-                |hook: &Value| is(hook, "PostModelRequest") && hook["attempt_number"] == attempt;
-            last = rig.posted.first(failed, TURN).unwrap_or_else(|| {
-                panic!(
-                    "no attempt {attempt} after {cause}: {:?}",
-                    rig.posted.named("PostModelRequest")
-                )
-            });
-            waits.push(seen.elapsed());
-            seen = Instant::now();
-        }
-        show(&format!(
-            "C4, one attempt, {kind:?}, {cause}: the exact error of the seventh attempt is {}, and the waits from the start to attempt 1 and from each attempt to the next were {waits:.1?}",
-            last["error"]
-        ));
-        let past_the_seventh = |hook: &Value| hook["attempt_number"].as_u64() > Some(7);
-        let eighth = rig.posted.first(past_the_seventh, TURN);
-        assert_eq!(eighth, None, "an eighth attempt after {cause}");
-        for name in ["PreModelRequest", "PostModelRequest"] {
-            let calls = rig.posted.named(name);
-            let attempts: Vec<_> = calls.iter().map(|call| &call["attempt_number"]).collect();
-            assert_eq!(attempts, [1, 2, 3, 4, 5, 6, 7], "{name} after {cause}");
-            for call in &calls {
-                assert!(call["request_id"].is_string(), "{call}");
-                assert_eq!(call["request_id"], last["request_id"], "{call}");
-            }
-        }
-        for call in rig.posted.named("PostModelRequest") {
-            assert_eq!(call["status"], "failed", "{call}");
-            assert_eq!(call["error"], LOST, "{call}");
-            assert!(of_the_turn(&call), "not told as the turn's own: {call}");
-        }
+    fn is_lost_once(kind: Kind, url: String, cause: &str) {
+        assert_eq!(attempt_fails(kind, Pays::At(url), cause), LOST);
     }
 
     fn connection_refused(kind: Kind) {
@@ -1879,12 +1843,12 @@ mod c4_one_attempt {
         let port = closed.local_addr().unwrap().port();
         drop(closed);
         let url = format!("http://127.0.0.1:{port}/v1");
-        is_tried_seven_times(kind, url, "a refused connection");
+        is_lost_once(kind, url, "a refused connection");
     }
 
     fn name_lookup_fails(kind: Kind) {
         let url = "http://codex-contract.invalid/v1".to_string();
-        is_tried_seven_times(kind, url, "a failed name lookup");
+        is_lost_once(kind, url, "a failed name lookup");
     }
 
     fn a_sub_agents_call_fails(kind: Kind) {
@@ -1954,6 +1918,8 @@ mod c4_one_attempt {
         seat_timeout_is_one_failed_call: answered(Kind::Seat, Answer::Silent, "a timeout");
         seat_refused_connection_is_one_failed_call: connection_refused(Kind::Seat);
         seat_failed_name_lookup_is_one_failed_call: name_lookup_fails(Kind::Seat);
+        build_refused_connection_is_one_failed_call: connection_refused(Kind::Build);
+        build_failed_name_lookup_is_one_failed_call: name_lookup_fails(Kind::Build);
         seat_spent_quota_is_one_failed_call: attempt_fails(Kind::Seat, Pays::Key, "spent quota");
         seat_answer_cut_off_is_one_failed_call: answered(Kind::Seat, Answer::CutOff, "an answer cut off partway");
         seat_server_error_as_an_event_is_one_failed_call: answered(Kind::Seat, Answer::Events(SERVER_ERROR_EVENT), "a server error, as an event");
@@ -2621,6 +2587,12 @@ mod rig {
                 assert_eq!(soon.matches(name).count(), 1, "{name} in {kind:?}");
                 assert!(soon.contains(&line), "{name} in {kind:?}");
             }
+            let profile: toml::Table = text.parse().unwrap();
+            let endless = profile
+                .get("features")
+                .and_then(|features| features.get("unbounded_connection_retries"));
+            let wanted = (kind != Kind::Manual).then_some(toml::Value::Boolean(false));
+            assert_eq!(endless, wanted.as_ref(), "{kind:?}");
         }
         assert!(Kind::Seat.fixture().contains("project_doc_max_bytes = 0\n"));
         for name in ["request_max_retries", "stream_max_retries"] {

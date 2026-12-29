@@ -44,6 +44,7 @@ use crate::machine::Over;
 use crate::placement;
 use crate::sandbox::SANDBOX_REASON;
 use crate::sessions::claude::{ClaudeVersion, OLDEST_PASSING, factory_candidate};
+use crate::sessions::factory::CouncilStart;
 
 /// The runs placed on each machine, each counting its machine one session fuller for every
 /// later pick: those [`place_claim`] picked with this one.
@@ -130,6 +131,7 @@ pub struct For<'a> {
     claude_seats: bool,
     codex_seats: Option<&'a SharedSettings>,
     grok_seats: Option<&'a SharedSettings>,
+    antigravity_seats: Option<&'a SharedSettings>,
     codex_build: Option<&'a SharedSettings>,
 }
 
@@ -142,6 +144,7 @@ impl<'a> For<'a> {
             claude_seats: true,
             codex_seats: None,
             grok_seats: None,
+            antigravity_seats: None,
             codex_build: None,
         }
     }
@@ -155,32 +158,22 @@ impl<'a> For<'a> {
                 .filter(|machine| allowed.contains(machine))
                 .collect()
         });
-        let seats = CouncilLens::ALL.map(|lens| {
-            settings
-                .council
-                .seat(lens)
-                .resolved_agent()
-                .map_or(Provider::Claude, |(provider, ..)| provider)
-        });
+        let seats =
+            CouncilLens::ALL.map(|lens| CouncilStart::for_seat(project, lens, settings).provider);
         For {
             allowed,
             ..For::any(login)
         }
-        .seats_on(settings, seats)
+        .seats_on(settings, &seats)
     }
 
-    pub fn seats_on(
-        self,
-        settings: &'a SharedSettings,
-        seats: [Provider; CouncilLens::ALL.len()],
-    ) -> Self {
-        let on = |provider| seats.contains(&provider).then_some(settings);
+    pub fn seats_on(self, settings: &'a SharedSettings, seats: &[Provider]) -> Self {
+        let on = |provider| seats.contains(&provider);
         For {
-            claude_seats: seats
-                .iter()
-                .any(|seat| !matches!(seat, Provider::Codex | Provider::Grok)),
-            codex_seats: on(Provider::Codex),
-            grok_seats: on(Provider::Grok),
+            claude_seats: on(Provider::Claude),
+            codex_seats: on(Provider::Codex).then_some(settings),
+            grok_seats: on(Provider::Grok).then_some(settings),
+            antigravity_seats: on(Provider::Antigravity).then_some(settings),
             ..self
         }
     }
@@ -222,21 +215,20 @@ impl<'a> For<'a> {
         if !matches!(need, Need::Council | Need::Shadow) {
             return Vec::new();
         }
+        let can = |agent: &AgentHeld| agent.seat.clone();
         let codex = self.codex_seats.and_then(|settings| {
-            codex_reason(view, settings, machine, held, |codex| &codex.seat, "seat")
+            agent_reason(settings, machine, held, CODEX, can, "a Codex seat")
+                .or_else(|| no_factory_account(view, settings, machine))
         });
         let grok = self.grok_seats.and_then(|settings| {
-            let name = settings.machine_name(machine);
-            agent_reason(
-                held,
-                Provider::Grok,
-                "Grok",
-                &name,
-                |grok| &grok.seat,
-                "seat",
-            )
+            let agent = (Provider::Grok, "Grok");
+            agent_reason(settings, machine, held, agent, can, "a Grok seat")
         });
-        codex.into_iter().chain(grok).collect()
+        let antigravity = self.antigravity_seats.and_then(|settings| {
+            let agent = (Provider::Antigravity, "Antigravity");
+            agent_reason(settings, machine, held, agent, can, "an Antigravity seat")
+        });
+        [codex, grok, antigravity].into_iter().flatten().collect()
     }
 
     fn codex_build_reason(
@@ -247,7 +239,9 @@ impl<'a> For<'a> {
         need: Need,
     ) -> Option<String> {
         let settings = self.codex_build.filter(|_| need == Need::Run)?;
-        codex_reason(view, settings, machine, held, |codex| &codex.build, "build")
+        let can = |codex: &AgentHeld| codex.build.clone();
+        agent_reason(settings, machine, held, CODEX, can, "a Codex build")
+            .or_else(|| no_factory_account(view, settings, machine))
     }
 
     pub fn only_allows(&self, machines: &[MachineId]) -> bool {
@@ -257,36 +251,23 @@ impl<'a> For<'a> {
     }
 }
 
-fn codex_reason(
-    view: &dyn FleetView,
+const CODEX: (Provider, &str) = (Provider::Codex, "Codex");
+
+fn agent_reason(
     settings: &SharedSettings,
     machine: MachineId,
     held: &MachineHeld,
-    can: impl Fn(&AgentHeld) -> &AgentCan,
+    (provider, called): (Provider, &str),
+    can: impl Fn(&AgentHeld) -> AgentCan,
     work: &str,
 ) -> Option<String> {
     let name = settings.machine_name(machine);
-    agent_reason(held, Provider::Codex, "Codex", &name, can, work)
-        .or_else(|| no_factory_account(view, settings, machine))
-}
-
-fn agent_reason(
-    held: &MachineHeld,
-    provider: Provider,
-    agent: &str,
-    machine: &str,
-    can: impl Fn(&AgentHeld) -> &AgentCan,
-    work: &str,
-) -> Option<String> {
-    let Some(found) = held.agents.iter().find(|held| held.provider == provider) else {
-        return Some(format!("{agent} is not installed on {machine}."));
+    let Some(agent) = held.agents.iter().find(|agent| agent.provider == provider) else {
+        return Some(format!("{called} is not installed on {name}."));
     };
-    let can = can(found);
-    (!can.can).then(|| {
-        can.why.clone().unwrap_or_else(|| {
-            format!("{machine} has not reported that it can run a {agent} {work}.")
-        })
-    })
+    let AgentCan { can, why } = can(agent);
+    (!can)
+        .then(|| why.unwrap_or_else(|| format!("{name} has not reported that it can run {work}.")))
 }
 
 #[cfg(test)]
@@ -3805,6 +3786,7 @@ mod tests {
         }
     }
 
+    mod antigravity_seats;
     mod codex_builds;
 
     mod grok_seat {
@@ -3854,7 +3836,7 @@ mod tests {
             seats: [Provider; 3],
             need: Need,
         ) -> Result<MachineId, Vec<String>> {
-            let who = For::project(LOGIN, settings, ProjectId::random()).seats_on(settings, seats);
+            let who = For::project(LOGIN, settings, ProjectId::random()).seats_on(settings, &seats);
             place_check(view, settings, who, need, &|_| 0, &ForGates::default())
                 .map_err(|refused| refused.reasons)
         }
@@ -3962,7 +3944,7 @@ mod tests {
                 let who = For::project(LOGIN, &settings, project);
                 assert_eq!(
                     who,
-                    who.clone().seats_on(&settings, [provider; 3]),
+                    who.clone().seats_on(&settings, &[provider; 3]),
                     "{seat:?}"
                 );
             }
@@ -4001,7 +3983,7 @@ mod tests {
                 let who = For::project(LOGIN, &settings, ProjectId::random());
                 assert_eq!(seats_wait(&view, &who, mac), None);
                 assert_eq!(
-                    seats_wait(&view, &who.seats_on(&settings, ONE_GROK), mac).as_deref(),
+                    seats_wait(&view, &who.seats_on(&settings, &ONE_GROK), mac).as_deref(),
                     Some(why)
                 );
             }

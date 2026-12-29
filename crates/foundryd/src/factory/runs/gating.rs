@@ -970,9 +970,10 @@ pub fn interrupted(
         return stuck_path_end(gate.stuck(verdict.into(), Stop::new(verdict.text()))?);
     }
     if let Some(cnr) = fifth {
-        return stuck_path_end(
-            gate.stuck(StuckCode::GateCouldNotRun, could_not_run_stop(&cnr.reason))?,
-        );
+        return stuck_path_end(gate.stuck(
+            StuckCode::GateCouldNotRun,
+            gate.could_not_run_stop(&log, cnr.attempt, &cnr.reason)?,
+        )?);
     }
     if req.cut_short(&log) {
         return match gate.could_not_run(&log, req.attempt, req.k, GATE_CUT_OFF)? {
@@ -1195,6 +1196,7 @@ struct Log {
     saved: Vec<SavedRound>,
     review_passed: BTreeSet<u32>,
     review_facts: BTreeMap<u32, (String, Option<String>)>,
+    settles_sent: BTreeMap<u32, Vec<String>>,
     posted: Option<(u32, String)>,
     reread: BTreeSet<u32>,
     checks_spent: Duration,
@@ -2012,6 +2014,9 @@ impl Log {
                     req.review_started = true;
                 }
             }
+            Step::ReviewSettlesSent { k, ids } => {
+                self.settles_sent.insert(k, ids);
+            }
             Step::CouncilBase { k, base } => {
                 if let Some(council) = self.req(Some(k)).and_then(|req| req.council.as_mut()) {
                     council.base = base;
@@ -2412,16 +2417,6 @@ fn end_call(ctx: &RunContext<'_>, id: WorkspaceId) -> Result<(), RunError> {
     match ctx.end_sessions(id) {
         Err(RunError::Worker(WorkerError::Gone(_))) => Ok(()),
         done => done,
-    }
-}
-
-/// The stop of a gate that could not run: the factory's words in the comment, what the worker
-/// or the placement said in the ledger's detail only.
-fn could_not_run_stop(reason: &str) -> Stop {
-    Stop {
-        reason: "the gate could not run".into(),
-        detail: Some(format!("the gate could not run: {reason}")),
-        ..Stop::default()
     }
 }
 
@@ -3202,7 +3197,9 @@ impl Gate<'_, '_> {
             Some(req) if req.cut_short(log) => {
                 return self.could_not_run(log, req.attempt, req.k, GATE_CUT_OFF);
             }
-            Some(req) if !req.session && req.ended.is_some() && !closed(req.attempt) => {
+            Some(req)
+                if !req.session && !req.cnr && req.ended.is_some() && !closed(req.attempt) =>
+            {
                 return self.settle(req.clone(), turn, slots);
             }
             _ => {}
@@ -3742,7 +3739,10 @@ impl Gate<'_, '_> {
                 }
                 None => {
                     return self
-                        .stuck(StuckCode::GateCouldNotRun, could_not_run_stop(&cnr.reason))
+                        .stuck(
+                            StuckCode::GateCouldNotRun,
+                            self.could_not_run_stop(log, attempt, &cnr.reason)?,
+                        )
                         .map(Some);
                 }
                 Some(wait) if waited < wait => {
@@ -3855,7 +3855,10 @@ impl Gate<'_, '_> {
             None if kind == ReqKind::Review => {
                 self.review_stuck(review::Stuck::CouldNotRun, Some(&reason), None)
             }
-            None => self.stuck(StuckCode::GateCouldNotRun, could_not_run_stop(&reason)),
+            None => self.stuck(
+                StuckCode::GateCouldNotRun,
+                self.could_not_run_stop(log, attempt, &reason)?,
+            ),
         }
     }
 
@@ -4157,6 +4160,9 @@ impl Gate<'_, '_> {
         let (_, held) = self.fresh()?;
         if let Some(step) = self.resume_session_stuck(&held, req.attempt)? {
             return Ok(step);
+        }
+        if let Some(reason) = self.out_of_memory(code, &tail)? {
+            return self.could_not_run(&held, req.attempt, req.k, &reason);
         }
         // The verdict waits for the gate's workspace to be archived or left.
         if self.archive_gate(ReqKind::Gate, &req, Mode::Place)? == Archive::Waiting {

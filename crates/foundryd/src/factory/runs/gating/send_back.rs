@@ -16,6 +16,7 @@ use crate::factory::messages::{
     self, BODY_LIMIT, CommandFailure, FailedCheck, GateFailure, Message, SESSION_GONE,
     prepare_output_tail,
 };
+use crate::factory::review;
 use crate::factory::runs::progress::Seen;
 use crate::factory::runs::stuck::StuckCode;
 use crate::factory::runs::{
@@ -216,19 +217,59 @@ impl Gate<'_, '_> {
         }
     }
 
+    pub(super) fn could_not_run_stop(
+        &self,
+        log: &Log,
+        attempt: u32,
+        reason: &str,
+    ) -> Result<Stop, RunError> {
+        let mut detail = format!("the gate could not run: {reason}");
+        let ended = log
+            .gates
+            .reqs
+            .iter()
+            .rev()
+            .filter(|req| req.attempt == attempt)
+            .find_map(|req| req.ended.as_ref());
+        if let Some((code, tail)) = ended
+            && self.out_of_memory(*code, tail)?.is_some()
+        {
+            let (failure, _) = self.command_failure(log, attempt)?;
+            detail.push_str("\n\nThe output of the last command that failed:\n\n");
+            detail.push_str(&prepare_output_tail(&failure.output));
+        }
+        Ok(Stop {
+            reason: "the gate could not run".into(),
+            detail: Some(detail),
+            ..Stop::default()
+        })
+    }
+
+    pub(super) fn out_of_memory(&self, code: i32, tail: &str) -> Result<Option<String>, RunError> {
+        if code == 0 || code == gate::TIMED_OUT {
+            return Ok(None);
+        }
+        let (tail, commands) = self.hidden_tail(tail)?;
+        Ok(gate::out_of_memory(code, &tail, &commands))
+    }
+
     pub(super) fn read_tail(
         &self,
         code: i32,
         tail: &str,
     ) -> Result<(GateResult, Vec<String>), RunError> {
+        let (tail, commands) = self.hidden_tail(tail)?;
+        let result = gate::result(TerminalState::Exited, Some(code), &tail, &commands);
+        Ok((result, commands))
+    }
+
+    fn hidden_tail(&self, tail: &str) -> Result<(String, Vec<String>), RunError> {
         let commands = self
             .commands()
             .iter()
             .map(|command| self.hidden(command, GATE_VERDICT))
             .collect::<Result<Vec<_>, _>>()?;
-        let tail = self.hidden(tail, GATE_VERDICT)?;
-        let result = gate::result(TerminalState::Exited, Some(code), &tail, &commands);
-        Ok((result, commands))
+        Ok((self.hidden(tail, GATE_VERDICT)?, commands))
     }
 
     pub(super) fn failed_checks(
@@ -340,6 +381,15 @@ impl Gate<'_, '_> {
             Kind::Review => self.review_found(log, attempt, room)?,
             Kind::Receipt => messages::receipt_failed(&self.receipt_text(log, attempt)?, BODY_PATH),
         };
+        let message = match (kind, &seen.checks_failed) {
+            (Kind::Checks, Some(failed)) => {
+                self.add_posted_findings(message, log, attempt, &failed.sha, room)?
+            }
+            (Kind::Conflict, _) => {
+                self.add_posted_findings(message, log, attempt, &pull.head_sha, room)?
+            }
+            _ => message,
+        };
         let after = if note {
             Some(CONFIG_DIFFERS.to_owned())
         } else {
@@ -351,6 +401,43 @@ impl Gate<'_, '_> {
                 format!("{}\n\n{after}", message.body.unwrap_or_default()),
             ),
             None => message,
+        })
+    }
+
+    fn add_posted_findings(
+        &self,
+        message: Message,
+        log: &Log,
+        attempt: u32,
+        sha: &str,
+        room: usize,
+    ) -> Result<Message, RunError> {
+        let on_record = log
+            .reviews
+            .reqs
+            .iter()
+            .rev()
+            .filter(|req| req.attempt == attempt && req.ended.is_none())
+            .find(|req| {
+                log.saved.iter().any(|round| {
+                    round.k == req.k
+                        && round.saved.status == "open"
+                        && round.saved.head.eq_ignore_ascii_case(sha)
+                })
+            })
+            .and_then(|req| log.tail_of(req.k));
+        let Some(tail) = on_record else {
+            return Ok(message);
+        };
+        let text = self.review_text(tail)?;
+        let Some(file) = review::parse(text.as_bytes()) else {
+            return Ok(message);
+        };
+        Ok(match file.last {
+            Some(saved) if !file.findings.is_empty() => {
+                messages::with_posted_findings(message, &saved, &file.findings, room)
+            }
+            _ => message,
         })
     }
 

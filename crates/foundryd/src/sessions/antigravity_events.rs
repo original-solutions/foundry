@@ -13,13 +13,15 @@ use nix::fcntl::{Flock, FlockArg};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::state::Hook;
+use super::state::{Hook, INTERRUPT};
 use crate::plain_file::{Access, identity, open_plain};
+use crate::secrets::redact;
 
 pub const JOURNAL: &str = "events.jsonl";
 pub const LESSONS: &str = "lessons.json";
 const TRANSCRIPT: &str = "transcript_full.jsonl";
 const TEXT_AT_MOST: usize = 4 * 1024;
+const ERROR_AT_MOST: usize = 200;
 const WRITTEN_AT_MOST: usize = 1024 * 1024;
 const LINE_AT_MOST: u64 = 4 * 1024 * 1024;
 const LESSONS_AT_MOST: u64 = 4 * 1024 * 1024;
@@ -28,6 +30,7 @@ const LOCK_WAIT: Duration = Duration::from_secs(5);
 const LOCK_RETRY: Duration = Duration::from_millis(10);
 const QUESTION: &str = "ask_question";
 const PRE_INVOCATION: &str = "PreInvocation";
+const STARTED: &str = "started";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Source {
@@ -40,10 +43,24 @@ pub fn command(session_dir: &Path, curl: &Path, source: Source) -> ExitCode {
         session_dir,
         curl,
         source,
-        started: start_time(),
+        started: start_time(std::process::id()),
     }
     .run(io::stdin().lock(), io::stdout().lock());
     ExitCode::SUCCESS
+}
+
+pub fn started_command(pid: u32) -> ExitCode {
+    let Some(payload) = stamped(io::stdin().lock(), pid) else {
+        return ExitCode::FAILURE;
+    };
+    let printed = io::stdout().write_all(payload.to_string().as_bytes());
+    ExitCode::from(u8::from(printed.is_err()))
+}
+
+fn stamped(input: impl Read, pid: u32) -> Option<Value> {
+    let mut payload = payload_in(input)?;
+    payload.insert(STARTED.to_owned(), start_time(pid)?.into());
+    Some(payload.into())
 }
 
 struct Reporter<'a> {
@@ -190,6 +207,143 @@ fn status_line(payload: &Map<String, Value>, started: Option<u64>) -> Option<Map
     Some(line)
 }
 
+#[derive(Default)]
+pub struct SeatEvents {
+    turn_runs: bool,
+    set_at: Option<u64>,
+    stopped: Option<Map<String, Value>>,
+}
+
+impl SeatEvents {
+    pub fn translate(&mut self, payload: Value) -> Option<(Hook, Value)> {
+        let Value::Object(mut payload) = payload else {
+            return None;
+        };
+        let started = payload.remove(STARTED).and_then(|started| started.as_u64());
+        let Some(event) = text(payload.get("hookEventName")) else {
+            return self.rested(&payload, started);
+        };
+        match Hook::from_name(event) {
+            Hook::SessionStart => Some(given(Hook::SessionStart, &payload, [])),
+            Hook::Other if event == PRE_INVOCATION => self.prompted(&payload, started),
+            Hook::PreToolUse => Some(called(&payload)),
+            Hook::Stop => self.ended(payload),
+            _ => None,
+        }
+    }
+
+    fn prompted(
+        &mut self,
+        payload: &Map<String, Value>,
+        started: Option<u64>,
+    ) -> Option<(Hook, Value)> {
+        if of_a_subagent(payload) {
+            return None;
+        }
+        if std::mem::replace(&mut self.turn_runs, true) {
+            self.set_at = self.set_at.max(started);
+            return None;
+        }
+        self.set_at = started;
+        self.stopped = None;
+        let prompt = payload.get("lastUserInput").cloned();
+        Some(given(Hook::UserPromptSubmit, payload, [("prompt", prompt)]))
+    }
+
+    fn ended(&mut self, payload: Map<String, Value>) -> Option<(Hook, Value)> {
+        if of_a_subagent(&payload) || self.stopped.as_ref() == Some(&payload) {
+            return None;
+        }
+        self.turn_runs = false;
+        let at_rest = ("background_tasks", Some(Value::Array(Vec::new())));
+        let failed = text(payload.get("terminationReason"))
+            .is_some_and(|reason| reason.eq_ignore_ascii_case("error"));
+        let answer = if failed {
+            let error = ("error", Some(error_of(&payload).into()));
+            given(Hook::StopFailure, &payload, [error, at_rest])
+        } else {
+            let said = text(payload.get("transcriptPath"))
+                .and_then(|transcript| last_message(Path::new(transcript)))
+                .map(Value::from);
+            let said = ("last_assistant_message", said);
+            given(Hook::Stop, &payload, [said, at_rest])
+        };
+        self.stopped = Some(payload);
+        Some(answer)
+    }
+
+    fn rested(
+        &mut self,
+        status: &Map<String, Value>,
+        started: Option<u64>,
+    ) -> Option<(Hook, Value)> {
+        let idle = text(status.get("agent_state")) == Some("idle");
+        let of_this_turn = self
+            .set_at
+            .zip(started)
+            .is_some_and(|(set_at, started)| started > set_at);
+        if !idle || !of_this_turn || !std::mem::take(&mut self.turn_runs) {
+            return None;
+        }
+        let mut line = Map::new();
+        line.insert("hook_event_name".to_owned(), INTERRUPT.into());
+        if let Some(conversation) = text(status.get("session_id")) {
+            line.insert("session_id".to_owned(), conversation.into());
+        }
+        Some((Hook::Interrupt, line.into()))
+    }
+}
+
+fn error_of(payload: &Map<String, Value>) -> String {
+    let error = text(payload.get("error")).unwrap_or_default();
+    let line = redact(error)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    match line.is_empty() {
+        true => "unknown".to_owned(),
+        false => line[..line.floor_char_boundary(ERROR_AT_MOST)].to_owned(),
+    }
+}
+
+fn of_a_subagent(payload: &Map<String, Value>) -> bool {
+    let root = text(payload.get("rootConversationId")).filter(|root| !root.is_empty());
+    root.is_some_and(|root| text(payload.get("conversationId")) != Some(root))
+}
+
+fn called(payload: &Map<String, Value>) -> (Hook, Value) {
+    let tool = payload.get("toolCall").and_then(Value::as_object);
+    let of_tool = |name: &str| tool.and_then(|tool| tool.get(name)).cloned();
+    given(
+        Hook::PreToolUse,
+        payload,
+        [
+            ("tool_name", of_tool("name")),
+            ("tool_use_id", of_tool("id")),
+            ("tool_input", of_tool("args")),
+        ],
+    )
+}
+
+fn given<const N: usize>(
+    hook: Hook,
+    payload: &Map<String, Value>,
+    of_the_event: [(&str, Option<Value>); N],
+) -> (Hook, Value) {
+    let common = [
+        ("hook_event_name", hook.name().map(Value::from)),
+        ("session_id", payload.get("conversationId").cloned()),
+        ("transcript_path", payload.get("transcriptPath").cloned()),
+        ("cwd", payload.get("cwd").cloned()),
+    ];
+    let line: Map<String, Value> = common
+        .into_iter()
+        .chain(of_the_event)
+        .filter_map(|(name, kept)| Some((name.to_owned(), kept?)))
+        .collect();
+    (hook, line.into())
+}
+
 fn event_in(payload: &Map<String, Value>) -> Option<Hook> {
     text(payload.get("hookEventName")).map(Hook::from_name)
 }
@@ -273,8 +427,8 @@ fn last_message(transcript: &Path) -> Option<String> {
 }
 
 #[cfg(target_os = "linux")]
-fn start_time() -> Option<u64> {
-    start_in_stat(&std::fs::read_to_string("/proc/self/stat").ok()?)
+fn start_time(pid: u32) -> Option<u64> {
+    start_in_stat(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
 }
 
 #[cfg(target_os = "linux")]
@@ -284,9 +438,9 @@ fn start_in_stat(stat: &str) -> Option<u64> {
 }
 
 #[cfg(target_os = "macos")]
-fn start_time() -> Option<u64> {
+fn start_time(pid: u32) -> Option<u64> {
     use nix::libc;
-    let pid = libc::c_int::try_from(std::process::id()).ok()?;
+    let pid = libc::c_int::try_from(pid).ok()?;
     let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v0>::zeroed();
     let filled = usage.as_mut_ptr().cast();
     // SAFETY: `filled` is a live, writable `rusage_info_v0`, which is what `RUSAGE_INFO_V0` fills.
@@ -674,6 +828,221 @@ mod tests {
             .expect("it hangs")
     }
 
+    mod a_council_seat {
+        use super::last_message::said;
+        use super::*;
+
+        fn stop(folder: &Folder, answer: &str) -> Value {
+            let transcript = folder.at(TRANSCRIPT);
+            std::fs::write(&transcript, said(answer)).unwrap();
+            let mut stop = payload("Stop");
+            stop["transcriptPath"] = json!(transcript);
+            stop
+        }
+
+        #[test]
+        fn a_turn_is_one_prompt_however_often_the_model_is_called() {
+            let mut events = SeatEvents::default();
+            let mut first = payload(PRE_INVOCATION);
+            first["lastUserInput"] = json!("Review it.");
+
+            let (hook, given) = events.translate(first.clone()).unwrap();
+            assert_eq!(hook, Hook::UserPromptSubmit);
+            assert_eq!(given["hook_event_name"], "UserPromptSubmit");
+            assert_eq!(given["prompt"], "Review it.");
+            assert_eq!(given["session_id"], first["conversationId"]);
+            assert_eq!(given["transcript_path"], first["transcriptPath"]);
+            assert_eq!(events.translate(first.clone()), None);
+
+            let folder = Folder::new();
+            events.translate(stop(&folder, "done")).unwrap();
+            assert_eq!(events.translate(first).unwrap().0, Hook::UserPromptSubmit);
+        }
+
+        #[test]
+        fn its_whole_answer_ends_the_turn_with_nothing_left_at_work() {
+            let folder = Folder::new();
+            let long = "x".repeat(TEXT_AT_MOST * 4);
+            let (hook, given) = SeatEvents::default()
+                .translate(stop(&folder, &long))
+                .unwrap();
+            assert_eq!(hook, Hook::Stop);
+            assert_eq!(given["hook_event_name"], "Stop");
+            assert_eq!(given["last_assistant_message"], long.as_str());
+            assert_eq!(given["background_tasks"], json!([]));
+        }
+
+        #[test]
+        fn the_same_stop_posted_twice_ends_one_turn() {
+            let folder = Folder::new();
+            let mut events = SeatEvents::default();
+            let one = stop(&folder, "done");
+            assert!(events.translate(one.clone()).is_some());
+            assert_eq!(events.translate(one.clone()), None);
+            events.translate(payload(PRE_INVOCATION)).unwrap();
+            assert!(events.translate(one).is_some(), "a new turn's stop counts");
+        }
+
+        #[test]
+        fn a_turn_that_ends_in_an_error_failed() {
+            for reason in ["ERROR", "error"] {
+                let folder = Folder::new();
+                let mut failed = stop(&folder, "half an answer");
+                failed["terminationReason"] = json!(reason);
+                let (hook, given) = SeatEvents::default().translate(failed).unwrap();
+                assert_eq!(hook, Hook::StopFailure);
+                assert_eq!(given["hook_event_name"], "StopFailure");
+                assert_eq!(given["error"], "unknown");
+                assert_eq!(given.get("last_assistant_message"), None);
+            }
+        }
+
+        #[test]
+        fn a_failed_turn_says_antigravitys_error_on_one_short_line_with_no_secret() {
+            let told = |error: Value| {
+                let mut failed = payload("Stop");
+                failed["terminationReason"] = json!("ERROR");
+                failed["error"] = error;
+                let (_, given) = SeatEvents::default().translate(failed).unwrap();
+                given["error"].as_str().unwrap().to_owned()
+            };
+            assert_eq!(told(json!("model\n  overloaded")), "model overloaded");
+            assert_eq!(
+                told(json!("dial https://me:hunter2@example.com/v1 failed")),
+                "dial https://***@example.com/v1 failed"
+            );
+            assert_eq!(told(json!("é".repeat(5000))), "é".repeat(100));
+            for none in [json!(""), json!(" \n"), json!(null), json!(7)] {
+                assert_eq!(told(none), "unknown");
+            }
+        }
+
+        #[test]
+        fn a_tool_call_is_passed_uncut_for_the_read_check() {
+            let mut call = payload("PreToolUse");
+            let path = format!("/{}", "p".repeat(TEXT_AT_MOST * 2));
+            call["toolCall"] = json!({"name": "read_file", "id": "call-1", "args": {"Path": path}});
+            let mut events = SeatEvents::default();
+            for _ in 0..2 {
+                let (hook, given) = events.translate(call.clone()).unwrap();
+                assert_eq!(hook, Hook::PreToolUse);
+                assert_eq!(given["tool_name"], "read_file");
+                assert_eq!(given["tool_use_id"], "call-1");
+                assert_eq!(given["tool_input"], json!({"Path": path}));
+            }
+        }
+
+        #[test]
+        fn a_turn_a_person_cancels_is_over_when_the_status_line_says_idle() {
+            let idle = idle_at(Some(8));
+            let mut events = SeatEvents::default();
+            assert_eq!(events.translate(idle.clone()), None, "no turn runs yet");
+            events.translate(model_call_at(Some(7))).unwrap();
+            let working = json!({"agent_state": "working", "started": 8});
+            assert_eq!(events.translate(working), None);
+            assert_eq!(
+                events.translate(idle.clone()),
+                Some((
+                    Hook::Interrupt,
+                    json!({"hook_event_name": "Interrupt", "session_id": "c1"})
+                ))
+            );
+            assert_eq!(events.translate(idle), None);
+        }
+
+        fn idle_at(started: Option<u64>) -> Value {
+            at(
+                json!({"agent_state": "idle", "session_id": "c1", "email": "p@e.com"}),
+                started,
+            )
+        }
+
+        fn model_call_at(started: Option<u64>) -> Value {
+            at(payload(PRE_INVOCATION), started)
+        }
+
+        fn at(mut payload: Value, started: Option<u64>) -> Value {
+            if let Some(started) = started {
+                payload["started"] = json!(started);
+            }
+            payload
+        }
+
+        #[test]
+        fn an_idle_status_from_before_the_turn_that_arrives_late_does_not_end_it() {
+            let folder = Folder::new();
+            let mut events = SeatEvents::default();
+            events.translate(model_call_at(Some(3))).unwrap();
+            events.translate(stop(&folder, "turn one")).unwrap();
+            events.translate(model_call_at(Some(7))).unwrap();
+
+            for late in [Some(5), Some(7), None] {
+                assert_eq!(events.translate(idle_at(late)), None, "{late:?}");
+            }
+
+            let (hook, given) = events.translate(stop(&folder, "turn two")).unwrap();
+            assert_eq!(hook, Hook::Stop);
+            assert_eq!(given["last_assistant_message"], "turn two");
+        }
+
+        #[test]
+        fn an_idle_status_from_before_the_turns_latest_model_call_does_not_end_it() {
+            let mut events = SeatEvents::default();
+            events.translate(model_call_at(Some(3))).unwrap();
+            assert_eq!(events.translate(model_call_at(Some(9))), None);
+            assert_eq!(events.translate(model_call_at(Some(6))), None);
+            assert_eq!(events.translate(idle_at(Some(8))), None);
+            assert_eq!(
+                events.translate(idle_at(Some(10))).unwrap().0,
+                Hook::Interrupt
+            );
+        }
+
+        #[test]
+        fn a_status_cannot_end_a_turn_whose_start_time_is_unknown() {
+            let mut events = SeatEvents::default();
+            events.translate(model_call_at(Some(3))).unwrap();
+            events.translate(payload("Stop")).unwrap();
+            events.translate(model_call_at(None)).unwrap();
+            assert_eq!(events.translate(idle_at(Some(9))), None);
+        }
+
+        #[test]
+        fn the_start_time_of_the_shell_goes_into_its_payload_in_place_of_any_there() {
+            let pid = std::process::id();
+            let given = stamped(br#"{"agent_state":"idle","started":1}"#.as_slice(), pid);
+            assert_eq!(
+                given,
+                Some(json!({"agent_state": "idle", "started": start_time(pid).unwrap()}))
+            );
+            assert_eq!(stamped(b"not json".as_slice(), pid), None);
+            assert_eq!(stamped(b"{}".as_slice(), u32::MAX), None);
+        }
+
+        #[test]
+        fn a_subagents_turn_is_not_the_seats() {
+            let folder = Folder::new();
+            let mut events = SeatEvents::default();
+            for mut of_a_subagent in [payload(PRE_INVOCATION), stop(&folder, "sub")] {
+                of_a_subagent["conversationId"] = json!("child");
+                of_a_subagent["rootConversationId"] = json!("root");
+                assert_eq!(events.translate(of_a_subagent), None);
+            }
+        }
+
+        #[test]
+        fn anything_else_says_nothing() {
+            for other in [
+                json!("text"),
+                json!({}),
+                json!({"hookEventName": "PostToolUse"}),
+                json!({"hookEventName": "New"}),
+            ] {
+                assert_eq!(SeatEvents::default().translate(other), None);
+            }
+        }
+    }
+
     mod reporter {
         use super::*;
 
@@ -983,9 +1352,9 @@ mod tests {
 
         #[test]
         fn a_process_reads_the_same_start_time_each_time() {
-            let first = start_time().unwrap();
+            let first = start_time(std::process::id()).unwrap();
             std::thread::sleep(Duration::from_millis(50));
-            assert_eq!(start_time(), Some(first));
+            assert_eq!(start_time(std::process::id()), Some(first));
             assert!(first > 0);
         }
 
