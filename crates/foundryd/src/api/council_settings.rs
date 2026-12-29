@@ -858,7 +858,6 @@ mod tests {
                     antigravity(),
                     "This build cannot run Antigravity seats yet.",
                 ),
-                (codex(), "This build cannot run Codex yet."),
             ] {
                 let mut body = whole();
                 body["shipping_risk"] = serde_json::json!({ "agent": agent });
@@ -866,6 +865,28 @@ mod tests {
                 assert_eq!(error, message);
                 assert_eq!(field, "shipping_risk_agent");
             }
+        }
+
+        #[tokio::test]
+        async fn a_save_that_puts_a_seat_on_codex_as_its_agent_is_taken_and_stored() {
+            let served = Served::new().await;
+            let mut body = whole();
+            body["shipping_risk"] = serde_json::json!({ "agent": codex() });
+            let (status, answer) = served.post(&body).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(
+                served.settings().council,
+                CouncilSettings {
+                    shipping_risk: CouncilSeat {
+                        codex: Some(AgentModel {
+                            model: "gpt-5.5".into(),
+                            effort: "high".into(),
+                        }),
+                        ..CouncilSeat::default()
+                    },
+                    ..CouncilSettings::default()
+                }
+            );
         }
 
         #[test]
