@@ -6,7 +6,7 @@ import { ApiError } from "./api";
 import { Unconfirmed } from "./machineSecrets";
 import { fieldLook, useReturnFocus } from "./Modal";
 import { rove } from "./roving";
-import { addKey, cancelSignIn, codexOn, GROK_HELP, grokOn, installsClis, olderForGrok, planName, providerLabel, signInOutcome, startSignIn, type AgentFleet, type SignInOutcome, type SignInRequest, type SignInStarted } from "./accounts";
+import { addKey, cancelSignIn, codexOn, GROK_HELP, grokOn, installsClis, installsGrok, olderForGrok, planName, providerLabel, signInOutcome, startSignIn, type AgentFleet, type SignInOutcome, type SignInRequest, type SignInStarted } from "./accounts";
 import type { MachineView } from "./fleet";
 import { GROK_OPEN } from "./generated/limits";
 import { newId } from "./projectApi";
@@ -146,7 +146,8 @@ function cliOn(provider: SignInProvider, fleet: AgentFleet | undefined, here: st
   if (on === "older") return { words: "older Foundry", usable: false };
   if (on !== "missing") return { words: "online", usable: true };
   const name = providerLabel(provider);
-  return provider === "codex" && installsClis(fleet, here, machine) ? { words: `online, installs ${name}`, usable: true } : { words: `${name} not installed`, usable: false };
+  const installs = provider === "grok" ? installsGrok : installsClis;
+  return installs(fleet, here, machine) ? { words: `online, installs ${name}`, usable: true } : { words: `${name} not installed`, usable: false };
 }
 
 type OnStarted = (machine: string, started: SignInStarted) => void;
