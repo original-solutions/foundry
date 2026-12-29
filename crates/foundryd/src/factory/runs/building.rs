@@ -671,6 +671,7 @@ fn release_old_claim(
 /// that fails is an error with nothing written, so the next call ends the run.
 fn end_needs_info(ctx: &RunContext<'_>, at: &Progress) -> Result<(), RunError> {
     stop_session(ctx, at)?;
+    record_left_pull(ctx, at)?;
     if let Some(workspace) = &at.worktree {
         let workspace = workspace_id(workspace)?;
         if !machine_gone(ctx, workspace, at.machine.as_deref()) {
@@ -685,6 +686,35 @@ fn end_needs_info(ctx: &RunContext<'_>, at: &Progress) -> Result<(), RunError> {
         &Cause::new(CauseStep::Advance, "questions-asked"),
         None,
     )?;
+    Ok(())
+}
+
+pub(super) fn record_left_pull(ctx: &RunContext<'_>, at: &Progress) -> Result<(), RunError> {
+    let seen = ctx.seen(&at.run)?;
+    if seen.last_pr.is_some() || !seen.left.is_empty() {
+        return Ok(());
+    }
+    let Some(branch) = seen
+        .last_branch
+        .as_deref()
+        .filter(|branch| is_safe_branch_name(branch))
+    else {
+        return Ok(());
+    };
+    let base = seen.base.as_deref().unwrap_or(&ctx.config.base);
+    let pulls = ctx
+        .tracker()?
+        .open_pull_requests_on_head(ctx.repo(), branch)?;
+    if let Some(pull) = start::newest_resumable_own_pull(ctx, pulls, base) {
+        ctx.record(
+            &at.run,
+            Event::PrLeft {
+                pr: pull.number,
+                url: pull.url,
+            },
+            &Cause::new(at.step, "pr-left"),
+        )?;
+    }
     Ok(())
 }
 
@@ -935,7 +965,6 @@ impl Step<'_, '_> {
         match result_line::read(Some(&message), self.ctx.repo()) {
             SessionResult::Done { pr, url } => self.done(at, turn, pr, &url, &message),
             SessionResult::NeedsInfo { questions } => {
-                self.record_left_pull(&at.seen)?;
                 let questions = prepare_session_text(&questions);
                 let (_, actions) =
                     transition(at.state, &LifecycleEvent::QuestionsRaised { questions })?;
@@ -954,9 +983,6 @@ impl Step<'_, '_> {
                 reason,
                 session_text,
             } => {
-                if reason == SAID_STUCK {
-                    self.record_left_pull(&at.seen)?;
-                }
                 if reason == SAID_STUCK && says_wrong_account(session_text.as_deref()) {
                     let stop = Stop {
                         reason: WRONG_ACCOUNT.into(),
@@ -1020,47 +1046,6 @@ impl Step<'_, '_> {
                 self.stuck(at, StuckCode::SessionStuck, stop)
             }
         }
-    }
-
-    fn record_left_pull(&self, seen: &Seen) -> Result<(), RunError> {
-        if seen.last_pr.is_some() || !seen.left.is_empty() {
-            return Ok(());
-        }
-        let Some(branch) = seen
-            .last_branch
-            .as_deref()
-            .filter(|branch| is_safe_branch_name(branch))
-        else {
-            return Ok(());
-        };
-        let base = seen.base.as_deref().unwrap_or(&self.ctx.config.base);
-        let identity = self.ctx.project.identity();
-        let left = self
-            .ctx
-            .tracker()?
-            .open_pull_requests_on_head(self.ctx.repo(), branch)?
-            .into_iter()
-            .filter(|pull| {
-                start::is_own_pull(pull.author.as_deref(), &identity)
-                    && start::is_resumable_pull(
-                        pull.cross_repository,
-                        &pull.base_ref,
-                        &pull.head_ref,
-                        base,
-                    )
-            })
-            .max_by_key(|pull| pull.number);
-        if let Some(pull) = left {
-            self.ctx.record(
-                self.run,
-                Event::PrLeft {
-                    pr: pull.number,
-                    url: pull.url,
-                },
-                &self.cause("pr-left"),
-            )?;
-        }
-        Ok(())
     }
 
     /// Sends the session its one reminder to end with a result line, under the turn's count of

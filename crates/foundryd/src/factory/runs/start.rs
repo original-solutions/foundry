@@ -59,7 +59,8 @@ use crate::factory::github::read::{
     is_utc_second,
 };
 use crate::factory::github::{
-    Blocker, Claim, Commenting, FactoryIdentity, IssueDetail, OtherKind, TrackerError, newest_claim,
+    Blocker, Claim, Commenting, FactoryIdentity, IssueDetail, OpenPullRequest, OtherKind,
+    TrackerError, newest_claim,
 };
 use crate::factory::ledger::events::{
     Cause, CauseStep, Event, ModelOption, OptionValue, Outcome, ResumedFrom, names,
@@ -1797,17 +1798,26 @@ fn existing_pull_request(
             }
         }
     }
-    let identity = ctx.project.identity();
-    let newest = ctx
+    let pulls = ctx
         .tracker()?
-        .open_pull_requests_closing(ctx.repo(), issue)?
+        .open_pull_requests_closing(ctx.repo(), issue)?;
+    let newest = newest_resumable_own_pull(ctx, pulls, base);
+    Ok(newest.map(|pull| (pull.head_ref, pull.url)))
+}
+
+pub(super) fn newest_resumable_own_pull(
+    ctx: &RunContext<'_>,
+    pulls: Vec<OpenPullRequest>,
+    base: &str,
+) -> Option<OpenPullRequest> {
+    let identity = ctx.project.identity();
+    pulls
         .into_iter()
         .filter(|pull| {
             is_own_pull(pull.author.as_deref(), &identity)
                 && is_resumable_pull(pull.cross_repository, &pull.base_ref, &pull.head_ref, base)
         })
-        .max_by_key(|pull| pull.number);
-    Ok(newest.map(|pull| (pull.head_ref, pull.url)))
+        .max_by_key(|pull| pull.number)
 }
 
 /// The branch the run lands on: the issue's `## Base`, else `factory.base`. A named branch must

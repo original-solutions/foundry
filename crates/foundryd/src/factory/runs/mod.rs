@@ -81,6 +81,7 @@ use crate::factory::director_thread::Happened;
 use crate::factory::ledger::steps::Step;
 use crate::lock::lock;
 use crate::sessions::factory::SendRefused;
+use crate::sessions::result_line::SAID_STUCK;
 use crate::store::StoreError;
 use crate::store::factory::StoredResumeAsk;
 use progress::{Current, Seen, SendTries};
@@ -1829,6 +1830,7 @@ pub fn go_stuck_after(
 ) -> Result<StuckEnd, RunError> {
     let cause = Cause::new(at.step, code.as_str());
     if at.state == State::Stuck {
+        record_left_by_stop(ctx, at)?;
         ctx.ledger
             .finish(&at.run, Outcome::Stuck, None, None, &cause, None)?;
         return Ok(StuckEnd::Stuck);
@@ -1885,9 +1887,22 @@ pub fn go_stuck_after(
     )?;
     at.stop = Some(stop);
     apply_actions(ctx, issue, at, &actions, &cause, &ActionPayload::default())?;
+    record_left_by_stop(ctx, at)?;
     ctx.ledger
         .finish(&at.run, Outcome::Stuck, None, None, &cause, None)?;
     Ok(StuckEnd::Stuck)
+}
+
+fn record_left_by_stop(ctx: &RunContext<'_>, at: &Progress) -> Result<(), RunError> {
+    let said_stuck = readable_decision(&ctx.seen(&at.run)?).is_some_and(|decision| {
+        decision.code == StuckCode::SessionWrongAccount
+            || decision.code == StuckCode::SessionStuck
+                && decision.stop.reason.starts_with(SAID_STUCK)
+    });
+    if said_stuck {
+        building::record_left_pull(ctx, at)?;
+    }
+    Ok(())
 }
 
 /// Ends a run whose pull request was merged or closed, from `pr-open` or from `building` (a
