@@ -118,6 +118,9 @@ fn make(ctx: &RunContext<'_>, pull: u64, asked: &Asked<'_>) -> Result<Outcome, R
             .holds_base
     {
         let tree = ctx.tracker()?.commit_shape(repo, asked.head)?.tree;
+        if tree == ctx.tracker()?.commit_shape(repo, asked.on)?.tree {
+            return Ok(Outcome::Not(QueueUnbuilt::Nothing));
+        }
         return Ok(Outcome::Built {
             commit: asked.head.to_owned(),
             tree,

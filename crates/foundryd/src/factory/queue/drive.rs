@@ -505,13 +505,8 @@ impl Driver<'_, '_> {
         let Some(Made { on, content, .. }) = member.past.last_made(head) else {
             return Ok(Tested::None);
         };
-        let kept = self
-            .ctx
-            .reads()
-            .queue
-            .compared
-            .get(&content.commit)
-            .cloned();
+        let pair = (on.clone(), content.commit.clone());
+        let kept = self.ctx.reads().queue.compared.get(&pair).cloned();
         if let Some(kept) = kept {
             return Ok(Tested::Read(kept));
         }
@@ -525,7 +520,7 @@ impl Driver<'_, '_> {
                     .reads()
                     .queue
                     .compared
-                    .insert(content.commit.clone(), comparison.clone());
+                    .insert(pair, comparison.clone());
                 Ok(Tested::Read(comparison))
             }
             Err(fault) if passing(&fault) => Err(fault.into()),
@@ -977,10 +972,10 @@ impl Driver<'_, '_> {
     fn forget(&self, tip: &str, members: &[Member]) {
         let mut commits = BTreeSet::from([tip.to_owned()]);
         let mut built = BTreeSet::new();
-        let last: BTreeSet<&str> = members
+        let last: BTreeSet<(&str, &str)> = members
             .iter()
             .filter_map(|member| member.past.last_made(member.head.as_deref()?))
-            .map(|made| made.content.commit.as_str())
+            .map(|made| (made.on.as_str(), made.content.commit.as_str()))
             .collect();
         for member in members {
             if member.unanswered() {
@@ -1006,7 +1001,7 @@ impl Driver<'_, '_> {
         queue.shapes.retain(|commit, _| commits.contains(commit));
         queue
             .compared
-            .retain(|commit, _| last.contains(commit.as_str()));
+            .retain(|(on, commit), _| last.contains(&(on.as_str(), commit.as_str())));
         queue.passed.retain(|commit, _| commits.contains(commit));
         queue.landings.retain(|key, landing| {
             built.contains(key)
