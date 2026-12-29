@@ -271,7 +271,7 @@ It posts the results comment, including `review-gate: round <n>, 5/5`, moves the
 - A worker that lost the token, or a review session open for 50 minutes, is a could-not-run and spends no review round.
 - A gate machine below `REVIEW_SESSION_SINCE` at the review session's start, or gone for `MACHINE_GONE_AFTER` during the review, is a could-not-run, and the next round is asked of that same machine. No other workspace is created for the review.
 - With `review_gate` on, a pass whose attempt has no gate session sticks at once with "the pass has no gate session to review in".
-- A write outside `.factory/`, or a commit, during the review session sticks `gate-session-wrote`, whether the round ended done, lost, or timed out. When red checks or a merge conflict stop a review whose session did either, the failure goes back alone: the factory neither records that review's result nor sends its findings.
+- A write outside `.factory/`, or a commit, during the review session sticks `gate-session-wrote`, whether the round ended done, lost, or timed out. When red checks or a merge conflict stop a review whose session did either, the failure goes back alone: the factory saves the round the review posted, so the next review can name it, but neither records its result nor sends its findings.
 - Exit 0 with a posted 5/5, then a green re-read, marks ready on a CI attempt. A red re-read is sent back. A pending re-read waits inside the rest of `checks_minutes`, and at least 5 minutes, or `checks_minutes` when that is shorter.
 - A local attempt runs `provision` and `gate` once. The session starts only after exit 0. Ready does not read GitHub checks.
 - A write outside `.factory/`, or a commit in the gate worktree, sticks `gate-session-wrote`. The workspace is kept.
