@@ -383,6 +383,18 @@ describe("NewTask", () => {
     expect(await screen.findByRole("dialog", { name: "Projects" })).toBeDefined();
   });
 
+  it("says a private repo needs a git login on the machine, since git's own words read the same as for a wrong address", async () => {
+    mockFetch(json(500, { error: "git fetch failed: fatal: could not read Username for 'https://github.com': terminal prompts disabled", reason: "git_fetch" }));
+    await renderApp(<Harness />);
+
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "x" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
+
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert.textContent).toContain("If the repo is private, git on this machine also needs a login that can read it, such as the one gh auth login makes.");
+  });
+
   it("points at the repo only when the daemon names the failure as a fetch, not when its words merely read like one", async () => {
     mockFetch(json(500, { error: "git fetch failed: fatal: '/nope.git' does not appear to be a git repository" }));
     await renderApp(<Harness />);

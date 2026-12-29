@@ -14391,6 +14391,7 @@ pub(super) mod issued_keys {
             SessionKeyItems::new(keyed.keys.clone(), reader)
                 .items(&Fleet {
                     me: f.me,
+                    accounts: Vec::new(),
                     records: Vec::new(),
                     settings: SharedSettings::default(),
                     online: BTreeSet::from([f.me]),
