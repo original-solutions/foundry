@@ -325,7 +325,7 @@ pub fn sweep_seats(accounts: &Path, keep: &HashSet<SessionId>) {
     }
 }
 
-fn remove_kept(home: &Path, id: SessionId) {
+pub fn remove_kept(home: &Path, id: SessionId) {
     let (record, folder) = (seat_path(home, id), seat_folder(home, id));
     let removed = [
         (&record, std::fs::remove_file(&record)),

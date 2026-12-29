@@ -19400,6 +19400,66 @@ mod grok_sessions {
         }
 
         #[tokio::test]
+        async fn a_seat_whose_record_cannot_be_kept_leaves_nothing_in_its_accounts_folder() {
+            let seats = Seats::new(WAITS).await;
+            let record = seats.grok.account("work", AccountStatus::Ready);
+            let home = Path::new(&record.directory);
+            std::fs::write(home.join("foundry-seats"), "").unwrap();
+
+            let refused = seats.try_start().await;
+
+            assert!(
+                matches!(refused, Err(SessionError::Io { .. })),
+                "{refused:?}"
+            );
+            assert!(lock(&seats.grok.f.sessions.inner.live).is_empty());
+            assert_eq!(files_in(home.join("vendor/foundry-seats")), 0);
+        }
+
+        #[tokio::test]
+        async fn a_seat_ended_while_it_starts_leaves_nothing_in_its_accounts_folder() {
+            let seats = Seats::new(WAITS).await;
+            let record = seats.grok.account("work", AccountStatus::Ready);
+            let home = Path::new(&record.directory);
+            let launch = factory::FactoryLaunch {
+                provider: Provider::Grok,
+                id: SessionId::random(),
+                mark: factory::Mark {
+                    owner: factory::MarkOwner::Project(seats.project),
+                    kind: None,
+                },
+                effort: "high".into(),
+                env: Vec::new(),
+                generation: 1,
+                first_body: None,
+                comment: None,
+                args: factory::FactoryArgs::Council,
+                hub: None,
+                run: None,
+                suite_elsewhere: false,
+            };
+            let f = &seats.grok.f;
+
+            let ended = f
+                .sessions
+                .inner
+                .clone()
+                .start_kind(
+                    seats.workspace,
+                    f.worktree.path(),
+                    MODEL,
+                    None,
+                    Kind::Gate(&launch),
+                )
+                .await;
+
+            assert!(matches!(ended, Err(SessionError::Ended)), "{ended:?}");
+            assert!(home.join("foundry-seats").is_dir());
+            assert_eq!(files_in(home.join("foundry-seats")), 0);
+            assert_eq!(files_in(home.join("vendor/foundry-seats")), 0);
+        }
+
+        #[tokio::test]
         async fn a_seat_that_ended_is_resumed_as_a_seat_with_the_same_profile_name() {
             let seats = Seats::new(&script("- wait_prompt\n- wait_line: \"\"\n- exit: 0\n")).await;
             let record = seats.grok.account("work", AccountStatus::Ready);

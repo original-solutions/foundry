@@ -875,8 +875,10 @@ impl Inner {
             };
             if ended {
                 lock(&self.live).remove(&id);
+                let left = body.clone();
                 drop(body);
                 self.discard(id).await;
+                self.remove_agent_files(left).await;
                 return Err(SessionError::Ended);
             }
             self.ensure_sweeper();
@@ -1290,7 +1292,7 @@ impl Inner {
                 let resolved = resolved_worktree(&worktree)?;
                 let (messages, first) = match seat {
                     Some(seat) => {
-                        let start = seat.prepare(&resolved, prompt)?;
+                        let start = seat.prepare(&resolved, prompt, codex::first_line)?;
                         (Some(start.messages), start.first)
                     }
                     None => {
@@ -1547,14 +1549,16 @@ impl Inner {
         let seat = self.seat_files(id, workspace, factory, &token);
         let written = {
             let (url, token) = (self.hook_url(id), token.clone());
-            let dir = self.dir.clone();
+            let (dir, data) = (self.dir.clone(), self.data.clone());
             let (worktree, model) = (worktree.to_path_buf(), model.to_owned());
             let foundryd = self.config.foundryd.clone();
             let prompt = prompt.map(str::to_owned);
             blocking(move || {
                 claude::private_dir(&dir)?;
+                antigravity::mark_seat(&data, id)?;
                 let worktree = resolved_worktree(&worktree)?;
-                let factory::SeatStart { messages, first } = seat.prepare(&worktree, prompt)?;
+                let factory::SeatStart { messages, first } =
+                    seat.prepare(&worktree, prompt, codex::first_line)?;
                 let folder = messages.parent().unwrap_or(&seat.folder).to_path_buf();
                 claude::write_curl_config(&curl, &url, &token)?;
                 let given_json = claude::given_json(None, None, &[]);
@@ -1655,13 +1659,7 @@ impl Inner {
         let token = new_token();
         let (_, curl, given) = self.files(id);
         let seat = parts.factory.map(|factory| factory::GrokSeat {
-            files: factory::SeatFiles {
-                folder: factory::folder(&self.dir, id),
-                mark: factory.mark,
-                workspace,
-                body: factory.first_body.clone(),
-                hider: self.hider().also(token.clone()),
-            },
+            files: self.seat_files(id, workspace, factory, &token),
             id,
             resumed: parts.resume.map(|resume| resume.from),
             dir: self.dir.clone(),
@@ -1671,6 +1669,7 @@ impl Inner {
             hook_url: self.hook_url(id),
             token: token.clone(),
         });
+        let seat_home = parts.factory.map(|_| home.clone());
         let written = {
             let (url, token) = (self.hook_url(id), token.clone());
             let (dir, data) = (self.dir.clone(), self.data.clone());
@@ -1709,6 +1708,9 @@ impl Inner {
             Ok(written) => written,
             Err(error) => {
                 self.discard(id).await;
+                if let Some(home) = seat_home {
+                    let _ = blocking(move || grok::remove_kept(&home, id)).await;
+                }
                 return Err(error);
             }
         };
@@ -1963,7 +1965,8 @@ impl Inner {
                             .all(|path| !path.exists())
                             && !crate::skills::folder(&data, record.body.id).exists()
                             && !(never_prompted(&record.body)
-                                && antigravity::folder(&data, record.body.id).exists())
+                                && antigravity::folder(&data, record.body.id).exists()
+                                && !antigravity::is_a_seats(&data, record.body.id))
                     }
                     _ => false,
                 };
@@ -2118,8 +2121,10 @@ impl Inner {
         let id = session.id;
         let started = (session.state != SessionState::Starting).then(Instant::now);
         let seat = lock(&self.factory).marks.contains_key(&id);
-        let journal = (session.provider == Provider::Antigravity && !seat)
-            .then(|| hooks::Following::adopted(&antigravity::folder(&self.data, id)));
+        let journal = (session.provider == Provider::Antigravity
+            && !seat
+            && !antigravity::is_a_seats(&self.data, id))
+        .then(|| hooks::Following::adopted(&antigravity::folder(&self.data, id)));
         let live = Arc::new(Live {
             id,
             provider: session.provider,
