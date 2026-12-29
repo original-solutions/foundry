@@ -44,7 +44,10 @@ const SEAT_ENTRY_SECONDS: u32 = 30;
 const SANDBOX: &str = "foundry-seat";
 const PROFILES: &str = "sandbox.toml";
 const SEATS: &str = "foundry-seats";
-const GITHUB_TOKENS: [&str; 2] = [crate::git_auth::GH_TOKEN_VAR, "GITHUB_TOKEN"];
+const GITHUB_TOKENS: [&str; 2] = [
+    crate::git_auth::GH_TOKEN_VAR,
+    crate::workspaces::REVIEW_TOKEN_VAR,
+];
 const SEAT_ONLY: [&str; 8] = [
     "--tools",
     "read_file,grep,list_dir",
@@ -148,12 +151,18 @@ pub fn write_seat_hooks(home: &Path) -> Result<(), SessionError> {
     );
     let folder = home.join("hooks");
     keep(&folder, "foundry-seat.sh", script.as_bytes(), 0o755)?;
-    let hooks = json!({"hooks": {"PreToolUse": [{"hooks": [{
+    let entry = json!([{"hooks": [{
         "type": "command",
         "command": "./foundry-seat.sh",
         "timeout": SEAT_ENTRY_SECONDS,
         "failClosed": true,
-    }]}]}});
+    }]}]);
+    let events = Map::from_iter(
+        Hook::PreToolUse
+            .name()
+            .map(|event| (event.to_owned(), entry)),
+    );
+    let hooks = json!({"hooks": events});
     let hooks = format!("{hooks:#}\n");
     keep(&folder, "foundry-seat.json", hooks.as_bytes(), 0o600)
 }
